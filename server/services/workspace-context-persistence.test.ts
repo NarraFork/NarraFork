@@ -26,6 +26,7 @@ import { eventBus, type NarraForkEvent } from "../lib/event-bus";
 import { generateId } from "../lib/id";
 import * as deviceConnections from "./device-connection-service";
 import { executionPolicyEngine } from "./execution-policy/engine";
+import { messageVersionOf } from "./narrator-runtime-counters";
 import { applySessionDefaultDevice } from "./narrator-session";
 import { type ActiveNarrator, activeNarrators } from "./narrator-session-state";
 import { permissionPolicyChanges } from "./permission-rule-service";
@@ -434,7 +435,8 @@ describe("real SQLite workspace CAS", () => {
 		const versionBefore = (
 			await db.query.narrators.findFirst({
 				where: eq(narrators.id, id),
-				columns: { messageVersion: true },
+				columns: { id: true },
+				extras: (n) => ({ messageVersion: messageVersionOf(n).as("nrt_message_version") }),
 			})
 		)?.messageVersion;
 		const revert = await router.request(`/api/narrators/${id}/revert`, {
@@ -451,7 +453,8 @@ describe("real SQLite workspace CAS", () => {
 			(
 				await db.query.narrators.findFirst({
 					where: eq(narrators.id, id),
-					columns: { messageVersion: true },
+					columns: { id: true },
+					extras: (n) => ({ messageVersion: messageVersionOf(n).as("nrt_message_version") }),
 				})
 			)?.messageVersion,
 		).toBe(versionBefore);

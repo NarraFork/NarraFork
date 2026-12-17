@@ -44,6 +44,7 @@ import {
 	type QuestionHistoryInboxRow,
 	type QuestionHistoryRow,
 } from "./narrator-question-history";
+import { BUMP_MESSAGE_VERSION_SQL, messageVersionSql } from "./narrator-runtime-counters";
 import {
 	isSnapshotSelectionComplete,
 	REVERT_LAZY_CHILD_DEPENDENCY_QUERY,
@@ -450,7 +451,7 @@ export class RevertHistoryCommitService {
 		for (const expected of work.versions) {
 			const current = this.root
 				.query<{ version: number }, [string]>(
-					"SELECT message_version AS version FROM narrators WHERE id=? LIMIT 1",
+					`SELECT ${messageVersionSql("n")} AS version FROM narrators n WHERE n.id=? LIMIT 1`,
 				)
 				.get(expected.narratorId);
 			if (current?.version !== expected.messageVersion)
@@ -837,7 +838,7 @@ export class RevertHistoryCommitService {
 		for (const id of affected) {
 			const narrator = this.one<Narrator>(
 				work,
-				"SELECT id,message_version,fork_message_id FROM narrators WHERE id=? LIMIT 1",
+				`SELECT n.id,${messageVersionSql("n")} AS message_version,n.fork_message_id FROM narrators n WHERE n.id=? LIMIT 1`,
 				[id],
 			);
 			bound(narrator.message_version, Number.MAX_SAFE_INTEGER - 1, "narrator mutation version");
@@ -989,8 +990,10 @@ export class RevertHistoryCommitService {
 				refProgram.push(update("narrator_message_refs", patch, where));
 		}
 		const narratorProgram: Statement[] = [];
+		// The message version lives on narrator_runtime; one bump per narrator rewrite.
+		const versionProgram: Statement[] = [];
 		const now = new Date().toISOString();
-		for (const id of narrators.keys())
+		for (const id of narrators.keys()) {
 			narratorProgram.push(
 				update(
 					"narrators",
@@ -1000,9 +1003,10 @@ export class RevertHistoryCommitService {
 						updated_at: now,
 					},
 					{ id },
-					["message_version"],
 				),
 			);
+			versionProgram.push({ text: BUMP_MESSAGE_VERSION_SQL, values: [id] });
+		}
 		// Count actual unique row mutations too: the collector's conservative budget is a
 		// lower admission gate, never permission to omit narrator/ref/clone side effects.
 		const messageChanges = refProgram.length + messages.filter((m) => m.action !== "unlink").length;
@@ -1030,6 +1034,7 @@ export class RevertHistoryCommitService {
 			...recipient.program,
 			...refProgram,
 			...narratorProgram,
+			...versionProgram,
 			// Source refresh is a metadata side effect, never a CAS on the sender's version.
 			...recipient.refreshes,
 		);
@@ -1207,10 +1212,10 @@ export class RevertHistoryCommitService {
 			),
 		);
 
-		const refreshes = refreshedIds.map((id) => ({
-			text: 'UPDATE "narrators" SET "message_version"="message_version"+1,"updated_at"=? WHERE "id" IS ?',
-			values: [at, id],
-		}));
+		const refreshes: Statement[] = refreshedIds.flatMap((id) => [
+			{ text: 'UPDATE "narrators" SET "updated_at"=? WHERE "id" IS ?', values: [at, id] },
+			{ text: BUMP_MESSAGE_VERSION_SQL, values: [id] },
+		]);
 		work.checks.push(
 			...rowChecks("narrator_buffered_messages", "id", projections.values()),
 			...rowChecks("narrators", "id", sources.values()),

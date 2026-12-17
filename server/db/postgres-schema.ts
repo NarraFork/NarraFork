@@ -222,7 +222,7 @@ export const narrators = pgTable(
 		apiConversationId: text("api_conversation_id"),
 		logicalRunId: text("logical_run_id"),
 		inboxSequence: integer("inbox_sequence").notNull().default(0),
-		nextSeq: integer("next_seq").notNull().default(0),
+		legacyNextSeq: integer("next_seq").notNull().default(0),
 		forkMessageId: text("fork_message_id").references((): PgColumn => narratorMessages.id, {}),
 		type: text("type").notNull().default("primary"),
 		subagentType: text("subagent_type"),
@@ -274,7 +274,7 @@ export const narrators = pgTable(
 			.notNull()
 			.default("inherit"),
 		taskBackend: text("task_backend").notNull().default("spec"),
-		messageCount: integer("message_count").default(0),
+		legacyMessageCount: integer("message_count").default(0),
 		totalCostUsd: doublePrecision("total_cost_usd").default(0),
 		lastMessageAt: text("last_message_at"),
 		lastStopReason: text("last_stop_reason"),
@@ -302,7 +302,7 @@ export const narrators = pgTable(
 		backgroundCompletedAt: text("background_completed_at"),
 		isAskInPassing: boolean("is_ask_in_passing").notNull().default(false),
 		turnStartedAt: text("turn_started_at"),
-		messageVersion: integer("message_version").notNull().default(0),
+		legacyMessageVersion: integer("message_version").notNull().default(0),
 		legacyModelHistoryRevision: integer("model_history_revision").notNull().default(0),
 		messageStructureVersion: integer("message_structure_version").notNull().default(0),
 		defaultDeviceId: text("default_device_id"),
@@ -720,6 +720,9 @@ export const narratorRuntime = pgTable("narrator_runtime", {
 		.notNull()
 		.references((): PgColumn => narrators.id, { onDelete: "cascade" }),
 	modelHistoryRevision: integer("model_history_revision").notNull().default(0),
+	nextSeq: integer("next_seq"),
+	messageVersion: integer("message_version"),
+	messageCount: integer("message_count"),
 });
 
 export const narratorContextPins = pgTable(
@@ -4801,7 +4804,7 @@ export const teamWorkEvents = pgTable(
 // biome-ignore format: coverage is parsed as strict JSON by parity tooling.
 export const POSTGRES_SCHEMA_COVERAGE = {
   "tableCount": 156,
-  "columnCount": 2013,
+  "columnCount": 2016,
   "tables": [
     {
       "exportName": "permissionRuleRequests",
@@ -5840,7 +5843,7 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "defaultExpression": "0"
         },
         {
-          "property": "nextSeq",
+          "property": "legacyNextSeq",
           "name": "next_seq",
           "kind": "integer",
           "pgType": "integer",
@@ -6280,7 +6283,7 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "defaultExpression": "\"spec\""
         },
         {
-          "property": "messageCount",
+          "property": "legacyMessageCount",
           "name": "message_count",
           "kind": "integer",
           "pgType": "integer",
@@ -6550,7 +6553,7 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false
         },
         {
-          "property": "messageVersion",
+          "property": "legacyMessageVersion",
           "name": "message_version",
           "kind": "integer",
           "pgType": "integer",
@@ -8777,6 +8780,33 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false,
           "defaultValue": "0",
           "defaultExpression": "0"
+        },
+        {
+          "property": "nextSeq",
+          "name": "next_seq",
+          "kind": "integer",
+          "pgType": "integer",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "messageVersion",
+          "name": "message_version",
+          "kind": "integer",
+          "pgType": "integer",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "messageCount",
+          "name": "message_count",
+          "kind": "integer",
+          "pgType": "integer",
+          "notNull": false,
+          "primary": false,
+          "unique": false
         }
       ],
       "indexes": [],

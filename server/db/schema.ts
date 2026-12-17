@@ -324,8 +324,12 @@ export const narrators = sqliteTable(
 		 * write, choke points raise the floor to at least MAX(refs.seq)+1 inside the write
 		 * transaction (one-way ratchet) and mark the narrator healed only after that transaction
 		 * commits. Project import raises floors for imported ids after import commits.
+		 *
+		 * LEGACY seed: the counter now lives in `narrator_runtime.next_seq` (written there on the
+		 * first claim, seeded from this value). Never written again; readers take the side row,
+		 * else this value.
 		 */
-		nextSeq: integer("next_seq").notNull().default(0),
+		legacyNextSeq: integer("next_seq").notNull().default(0),
 		// biome-ignore lint/suspicious/noExplicitAny: forward reference to narratorMessages
 		forkMessageId: text("fork_message_id").references((): any => narratorMessages.id),
 		type: text("type", { enum: ["primary", "subagent"] })
@@ -471,7 +475,8 @@ export const narrators = sqliteTable(
 		taskBackend: text("task_backend", { enum: ["spec", "outline"] })
 			.notNull()
 			.default("spec"),
-		messageCount: integer("message_count").default(0),
+		/** LEGACY seed of `narrator_runtime.message_count`; never written again. */
+		legacyMessageCount: integer("message_count").default(0),
 		totalCostUsd: real("total_cost_usd").default(0),
 		lastMessageAt: text("last_message_at"),
 		lastStopReason: text("last_stop_reason", { enum: ["user_interrupt", "error", "normal"] }),
@@ -571,8 +576,12 @@ export const narrators = sqliteTable(
 		isAskInPassing: integer("is_ask_in_passing", { mode: "boolean" }).notNull().default(false),
 		/** ISO timestamp when the current (or last) turn started */
 		turnStartedAt: text("turn_started_at"),
-		/** Monotonically increasing counter bumped on every message add/delete/update */
-		messageVersion: integer("message_version").notNull().default(0),
+		/**
+		 * LEGACY seed of the message sync token, which now lives in `narrator_runtime`
+		 * (bumped on every message add/delete/update). Never written again; readers take the
+		 * side row, else this value.
+		 */
+		legacyMessageVersion: integer("message_version").notNull().default(0),
 		/**
 		 * LEGACY seed of the model-source revision, which now lives in `narrator_runtime` (model
 		 * history contract v6). Never written again; readers take the side row, else this value.
@@ -1409,6 +1418,16 @@ export const narratorRuntime = sqliteTable("narrator_runtime", {
 		.references(() => narrators.id, { onDelete: "cascade" }),
 	/** Durable model-source invalidation, bumped by the model-history triggers (contract v6). */
 	modelHistoryRevision: integer("model_history_revision").notNull().default(0),
+	/*
+	 * The hot message counters. NULL means "not moved yet": the legacy `narrators` column is
+	 * still current, and the first write seeds the side value from it (narrator-runtime-counters).
+	 */
+	/** Next claimable `narrator_message_refs.seq` (the per-narrator claim counter). */
+	nextSeq: integer("next_seq"),
+	/** Message sync token, bumped on every message add/delete/update. */
+	messageVersion: integer("message_version"),
+	/** Insert-count upper bound of the narrator's message refs (narrator-message-count.ts). */
+	messageCount: integer("message_count"),
 });
 
 // === narrator_messages ===

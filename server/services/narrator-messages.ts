@@ -156,6 +156,7 @@ import {
 	hasUnmaterializedRefsBelow,
 	prepareLazyChildrenForHistoryRewrite,
 } from "./narrator-refs-backfill";
+import { bumpMessageVersionSync, messageVersionOf } from "./narrator-runtime-counters";
 import {
 	authorizeRevertHistory,
 	revertNarratorScopedForMessages,
@@ -745,9 +746,11 @@ function planBlockDeletions(
 	grouped: Map<string, number[]>,
 	opts?: BlockDeleteOptions,
 ) {
-	const narrator = tx.query.narrators
-		.findFirst({ where: eq(narrators.id, narratorId), columns: { messageVersion: true } })
-		.sync();
+	const narrator = tx
+		.select({ messageVersion: messageVersionOf(narrators) })
+		.from(narrators)
+		.where(eq(narrators.id, narratorId))
+		.get();
 	if (!narrator) throw new NotFoundError("Narrator", narratorId);
 	let rowCount = 0;
 	let byteCount = 0;
@@ -1159,10 +1162,10 @@ async function deleteBlockSelection(
 		}
 		if (!opts?.skipNarratorUpdate) {
 			writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
+			bumpMessageVersionSync(tx, narratorId);
 			tx.update(narrators)
 				.set({
 					...(opts?.preserveConversationId ? {} : { apiConversationId: null }),
-					messageVersion: sql`${narrators.messageVersion} + 1`,
 					updatedAt: new Date().toISOString(),
 				})
 				.where(eq(narrators.id, narratorId))
@@ -1393,10 +1396,10 @@ function deleteOutputlessAssistantMessage(
 			.sync();
 		if (!otherRef) tx.delete(narratorMessages).where(eq(narratorMessages.id, messageId)).run();
 		writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
+		bumpMessageVersionSync(tx, narratorId);
 		tx.update(narrators)
 			.set({
 				apiConversationId: null,
-				messageVersion: sql`${narrators.messageVersion} + 1`,
 				messageStructureVersion: sql`${narrators.messageStructureVersion} + 1`,
 				updatedAt: new Date().toISOString(),
 			})
@@ -1531,9 +1534,11 @@ function planMessageRangeDeletion(
 	opts?: BlockDeleteOptions,
 ) {
 	const reserve = createHistoryBudget();
-	const narrator = tx.query.narrators
-		.findFirst({ where: eq(narrators.id, narratorId), columns: { messageVersion: true } })
-		.sync();
+	const narrator = tx
+		.select({ messageVersion: messageVersionOf(narrators) })
+		.from(narrators)
+		.where(eq(narrators.id, narratorId))
+		.get();
 	if (!narrator) throw new NotFoundError("Narrator", narratorId);
 	const boundary = tx.query.narratorMessageRefs
 		.findFirst({
@@ -1733,17 +1738,16 @@ async function deleteMessageRange(
 			);
 			measureSync("deleteOrphans", () => deleteOrphanedMessages(tx, planned.orphanIds));
 			writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
-			measureSync("updateNarrator", () =>
-				tx
-					.update(narrators)
+			measureSync("updateNarrator", () => {
+				bumpMessageVersionSync(tx, narratorId);
+				tx.update(narrators)
 					.set({
 						...(opts?.preserveConversationId ? {} : { apiConversationId: null }),
-						messageVersion: sql`${narrators.messageVersion} + 1`,
 						updatedAt: new Date().toISOString(),
 					})
 					.where(eq(narrators.id, narratorId))
-					.run(),
-			);
+					.run();
+			});
 		};
 		await ensureRefsCoverMessage(narratorId, messageId, { signal: opts?.signal });
 		const minimum = (tx: Pick<MessageTx, "select">) => {
@@ -4271,10 +4275,11 @@ const narratorMessageQueriesUnlocked = {
 	 * "bump version ⟺ broadcast" pairing intact.
 	 */
 	async getMessageVersion(narratorId: string): Promise<number> {
-		const row = await db.query.narrators.findFirst({
-			where: eq(narrators.id, narratorId),
-			columns: { messageVersion: true },
-		});
+		const row = await db
+			.select({ messageVersion: messageVersionOf(narrators) })
+			.from(narrators)
+			.where(eq(narrators.id, narratorId))
+			.get();
 		return row?.messageVersion ?? 0;
 	},
 
@@ -4424,7 +4429,8 @@ const narratorMessageQueriesUnlocked = {
 		const buildPage = async () => {
 			const narratorMeta = await db.query.narrators.findFirst({
 				where: eq(narrators.id, narratorId),
-				columns: { ...RUNTIME_SOURCE_COLUMNS, messageVersion: true },
+				columns: RUNTIME_SOURCE_COLUMNS,
+				extras: (n) => ({ messageVersion: messageVersionOf(n).as("nrt_message_version") }),
 			});
 			const placement = narratorMeta ? ownTurnPlacementOf(narratorMeta) : null;
 			const messageVersion = narratorMeta?.messageVersion ?? 0;
@@ -5143,6 +5149,7 @@ const narratorMessageQueriesUnlocked = {
 					contextUsageSnapshotJson: null,
 					...(compactBlock.status === "compacted" ? { contextSummary: null } : {}),
 				});
+				bumpMessageVersionSync(tx, narratorId);
 				tx.update(narrators)
 					.set({
 						...(compactBlock.status === "compacted"
@@ -5151,7 +5158,6 @@ const narratorMessageQueriesUnlocked = {
 									apiConversationId: null,
 								}
 							: {}),
-						messageVersion: sql`${narrators.messageVersion} + 1`,
 						updatedAt: now,
 					})
 					.where(eq(narrators.id, narratorId))
@@ -5223,9 +5229,9 @@ const narratorMessageQueriesUnlocked = {
 				tx.delete(narratorMessages).where(eq(narratorMessages.id, messageId)).run();
 			}
 			writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
+			bumpMessageVersionSync(tx, narratorId);
 			tx.update(narrators)
 				.set({
-					messageVersion: sql`${narrators.messageVersion} + 1`,
 					updatedAt: new Date().toISOString(),
 				})
 				.where(eq(narrators.id, narratorId))
@@ -5290,9 +5296,9 @@ const narratorMessageQueriesUnlocked = {
 				tx.delete(narratorMessages).where(eq(narratorMessages.id, messageId)).run();
 			}
 			writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
+			bumpMessageVersionSync(tx, narratorId);
 			tx.update(narrators)
 				.set({
-					messageVersion: sql`${narrators.messageVersion} + 1`,
 					updatedAt: new Date().toISOString(),
 				})
 				.where(eq(narrators.id, narratorId))
@@ -5363,9 +5369,9 @@ const narratorMessageQueriesUnlocked = {
 				tx.delete(narratorMessages).where(eq(narratorMessages.id, messageId)).run();
 			}
 			writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
+			bumpMessageVersionSync(tx, narratorId);
 			tx.update(narrators)
 				.set({
-					messageVersion: sql`${narrators.messageVersion} + 1`,
 					updatedAt: new Date().toISOString(),
 				})
 				.where(eq(narrators.id, narratorId))
@@ -5428,9 +5434,9 @@ const narratorMessageQueriesUnlocked = {
 				tx.delete(narratorMessages).where(eq(narratorMessages.id, messageId)).run();
 			}
 			writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
+			bumpMessageVersionSync(tx, narratorId);
 			tx.update(narrators)
 				.set({
-					messageVersion: sql`${narrators.messageVersion} + 1`,
 					updatedAt: new Date().toISOString(),
 				})
 				.where(eq(narrators.id, narratorId))
@@ -5452,13 +5458,13 @@ const narratorMessageQueriesUnlocked = {
 		// user never sees a spurious "Message not found" when clicking dismiss.
 		if (!msg) {
 			writeNarratorContextBlobsSync(db, narratorId, { contextUsageSnapshotJson: null });
+			bumpMessageVersionSync(db, narratorId);
 			const committed = versionNarratorStatusCommit(
 				db
 					.update(narrators)
 					.set({
 						errorMessage: null,
 						errorRetryable: null,
-						messageVersion: sql`${narrators.messageVersion} + 1`,
 					})
 					.where(eq(narrators.id, narratorId))
 					.returning(narratorStatusPatchColumns)
@@ -5503,13 +5509,13 @@ const narratorMessageQueriesUnlocked = {
 				tx.delete(narratorMessages).where(eq(narratorMessages.id, messageId)).run();
 			}
 			writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
+			bumpMessageVersionSync(tx, narratorId);
 			return versionNarratorStatusCommit(
 				tx
 					.update(narrators)
 					.set({
 						errorMessage: null,
 						errorRetryable: null,
-						messageVersion: sql`${narrators.messageVersion} + 1`,
 					})
 					.where(eq(narrators.id, narratorId))
 					.returning(narratorStatusPatchColumns)
@@ -5692,11 +5698,11 @@ const narratorMessageQueriesUnlocked = {
 					contextUsageSnapshotJson: null,
 					contextSummary: summary,
 				});
+				bumpMessageVersionSync(tx, narratorId);
 				tx.update(narrators)
 					.set({
 						contextSummaryChars: measureSummaryCharacters(summary),
 						apiConversationId: null,
-						messageVersion: sql`${narrators.messageVersion} + 1`,
 						updatedAt: now,
 					})
 					.where(eq(narrators.id, narratorId))

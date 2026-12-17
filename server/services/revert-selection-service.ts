@@ -54,6 +54,7 @@ import {
 } from "./file-change-identity";
 import type { FileChangeReversalEffect } from "./file-change-reversal";
 import type { NarratorAclRow, NarratorPrincipal } from "./narrator-acl";
+import { messageVersionSql } from "./narrator-runtime-counters";
 import { isNoDispatch } from "./revert-selection-completeness";
 
 export { isSnapshotSelectionComplete } from "./revert-selection-completeness";
@@ -1479,7 +1480,7 @@ const NARRATOR_CONTEXT_COLUMNS = `id, owner_user_id AS ownerUserId, visibility, 
  acl_root_narrator_id AS aclRootNarratorId, context_project_id AS contextProjectId,
  parent_narrator_id AS parentNarratorId, origin_tool_call_id AS originToolCallId`;
 const NARRATOR_CONTEXT_SELECT = `SELECT ${NARRATOR_CONTEXT_COLUMNS} FROM narrators`;
-const NARRATOR_SELECT = `SELECT ${NARRATOR_CONTEXT_COLUMNS}, message_version AS messageVersion,
+const NARRATOR_SELECT = `SELECT ${NARRATOR_CONTEXT_COLUMNS}, ${messageVersionSql("narrators")} AS messageVersion,
  refs_inherited_from AS refsInheritedFrom, refs_backfill_cursor AS refsBackfillCursor, status FROM narrators`;
 /** Same read-only dependency predicate as assertNoLazyChildrenForHistoryRewriteTx, on the injected DB. */
 export const REVERT_LAZY_CHILD_DEPENDENCY_QUERY = `SELECT child.id FROM narrators child INDEXED BY idx_narrators_refs_inherited_from

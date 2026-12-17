@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { db } from "../db";
 import { narrators, narratorToolCalls } from "../db/schema";
 import { readQuery } from "../db/worker-read";
@@ -13,6 +13,7 @@ import { addTrait, parseTraits, removeTrait } from "../lib/narrator-utils";
 import { forcesRelaxedPlan, resolveEffectiveRelaxedPlan } from "../lib/permission-modes";
 import { buildPlanFileRelPath } from "../lib/plan-file-path";
 import { generateWordSlug } from "../lib/words";
+import { bumpMessageVersionSync } from "./narrator-runtime-counters";
 import type { PreparedPlanMode } from "./narrator-session-state";
 
 /** Maximum UTF-8 byte length reserved for the human-readable plan_name prefix. */
@@ -355,6 +356,7 @@ export async function commitPreparedEnterPlanModeResult(
 				})
 				.where(eq(narratorToolCalls.id, toolCall.id))
 				.run();
+			bumpMessageVersionSync(tx, narratorId);
 			tx.update(narrators)
 				.set({
 					traits: nextTraits,
@@ -363,7 +365,6 @@ export async function commitPreparedEnterPlanModeResult(
 					planFileId,
 					relaxedPlan,
 					...(planReflectionDisabled ? { planReflectionAutoApproveOverride: "off" as const } : {}),
-					messageVersion: sql`${narrators.messageVersion} + 1`,
 					updatedAt: now,
 				})
 				.where(eq(narrators.id, narratorId))

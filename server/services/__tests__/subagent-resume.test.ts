@@ -16,6 +16,7 @@ import {
 	users,
 } from "../../db/schema";
 import type { ProviderAdapter } from "../../lib/agent/provider";
+import { exactly, writeRuntimeCountersSync } from "../narrator-runtime-counters";
 import { allowRetainedFileHistoryForTests } from "./retained-file-history";
 
 // The snapshot worker shares the preload-isolated file-backed database.
@@ -202,7 +203,7 @@ function message(
 		.values({ id: `ref-${id}`, narratorId: CHILD, messageId: id, seq: seq++ })
 		.run();
 	// Raw fixture rows bypass the seq allocator; keep its counter ahead of them.
-	db.update(narrators).set({ nextSeq: seq }).where(eq(narrators.id, CHILD)).run();
+	writeRuntimeCountersSync(db, CHILD, [exactly("next_seq", seq)]);
 }
 
 /**

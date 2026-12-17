@@ -24,7 +24,10 @@ import { broadcastToNarrator } from "../websocket/narrator-ws";
 import { CLEARED_TOOL_OUTPUT_SQL, isEnvelopeHistoryCleared } from "./narrator-block-sync";
 import { writeEnvelopeBody } from "./narrator-body-writes";
 import { writeNarratorContextBlobsNative } from "./narrator-context-blobs";
-import { BUMP_MODEL_HISTORY_REVISION_SQL } from "./narrator-runtime-counters";
+import {
+	BUMP_MESSAGE_VERSION_SQL,
+	BUMP_MODEL_HISTORY_REVISION_SQL,
+} from "./narrator-runtime-counters";
 import { withIdleNarratorCleanupAdmission } from "./narrator-session-state";
 import { toolInputStreamSource } from "./tool-input-stream-source";
 
@@ -106,10 +109,12 @@ function clearToolElement(value: unknown, toolUseId: string): unknown {
 
 function invalidate(ids: string[], clearedAt: string): void {
 	const statement = database.sqlite.prepare(`UPDATE narrators SET
-		message_version = message_version + 1, api_conversation_id = NULL, updated_at = ? WHERE id = ?`);
+		api_conversation_id = NULL, updated_at = ? WHERE id = ?`);
 	const bump = database.sqlite.prepare(BUMP_MODEL_HISTORY_REVISION_SQL);
+	const bumpVersion = database.sqlite.prepare(BUMP_MESSAGE_VERSION_SQL);
 	for (const id of ids) {
 		statement.run(clearedAt, id);
+		bumpVersion.run(id);
 		bump.run(id);
 		writeNarratorContextBlobsNative(database.sqlite, id, {
 			contextUsageSnapshotJson: null,

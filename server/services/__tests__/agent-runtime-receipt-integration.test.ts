@@ -12,6 +12,7 @@ import {
 import * as workerRead from "../../db/worker-read";
 import { createMailboxStore } from "../agent-runtime/mailbox";
 import type { MailboxClaim, MailboxRow } from "../agent-runtime/mailbox-types";
+import { messageVersionOf } from "../narrator-runtime-counters";
 import {
 	closeRuntimeTestDb,
 	drainRuntimeTestWork,
@@ -142,7 +143,7 @@ test("semantic block deletion keeps original adopted fact and invalidates sender
 	const adoptedAt = (await store.getByDelivery(row.deliveryId as string))?.adoptedAt;
 	const before =
 		db
-			.select({ version: narrators.messageVersion })
+			.select({ version: messageVersionOf(narrators) })
 			.from(narrators)
 			.where(eq(narrators.id, "sender"))
 			.get()?.version ?? 0;
@@ -169,7 +170,7 @@ test("semantic block deletion keeps original adopted fact and invalidates sender
 	});
 	expect(
 		db
-			.select({ version: narrators.messageVersion })
+			.select({ version: messageVersionOf(narrators) })
 			.from(narrators)
 			.where(eq(narrators.id, "sender"))
 			.get()?.version,

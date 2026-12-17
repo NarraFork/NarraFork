@@ -30,6 +30,7 @@ CREATE TABLE narrators (
 CREATE INDEX idx_narrators_parent ON narrators(parent_narrator_id);
 CREATE INDEX idx_narrators_refs_inherited_from ON narrators(refs_inherited_from) WHERE refs_inherited_from IS NOT NULL;
 CREATE INDEX idx_narrators_fork_message ON narrators(fork_message_id);
+CREATE TABLE narrator_runtime (narrator_id TEXT PRIMARY KEY, model_history_revision INTEGER NOT NULL DEFAULT 0, next_seq INTEGER, message_version INTEGER, message_count INTEGER);
 CREATE TABLE narrator_messages (
  id TEXT PRIMARY KEY, narrator_id TEXT NOT NULL, parent_tool_use_id TEXT, role TEXT NOT NULL DEFAULT 'assistant', content_json TEXT NOT NULL,
  content_text TEXT, original_content_json TEXT, tree_hash_after TEXT, snapshot_commit_sha TEXT, created_at TEXT NOT NULL DEFAULT '2026-09-07'

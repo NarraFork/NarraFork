@@ -63,6 +63,13 @@ import {
 } from "@server/services/narrator-communication/access";
 import { resetNarratorContextBlobsBackfill } from "@server/services/narrator-context-blobs-backfill";
 import { scheduleNarratorPurge } from "@server/services/narrator-purge";
+import { clearNarratorSeqFloorHealed } from "@server/services/narrator-refs/seq-store";
+import {
+	messageCountSql,
+	messageVersionSql,
+	modelHistoryRevisionSql,
+	nextSeqSql,
+} from "@server/services/narrator-runtime-counters";
 import { resetSpecImportStateCache } from "@server/services/outline/spec-import/state";
 import { invalidateTaskBackend } from "@server/services/task-source/backend";
 import { forgetTeamSessions } from "@server/services/teams/team-session-memo";
@@ -1396,6 +1403,51 @@ function planIncomingSessions(
  * 跳过的会话连同它的消息、引用、工具调用、消息块，以及指向它的请求，一起不导入。
  * 整个数据合并在一个事务里完成。
  */
+/** A session's counters as readers saw them before an overwrite replaced its legacy columns. */
+interface LocalRuntimeCounters {
+	rev: number;
+	seq: number;
+	ver: number;
+	cnt: number;
+}
+
+/**
+ * Overwrite merges the archive's refs into a session and writes the archive's counters to the
+ * legacy `narrators` columns, which a local `narrator_runtime` row would keep shadowing. Write
+ * the side row from both sides instead: the next seq clears every merged ref and both high-water
+ * marks, and the message version and model-history revision move past both, so sync tokens,
+ * cached counts and model sources see the merged history as new.
+ */
+function reconcileOverwrittenRuntimeCounters(
+	local: ReadonlyMap<string, LocalRuntimeCounters>,
+): void {
+	if (local.size === 0) return;
+	const write = sqlite.prepare(
+		`INSERT INTO main.narrator_runtime
+			(narrator_id, model_history_revision, next_seq, message_version, message_count)
+		SELECT n.id, max(?, n.model_history_revision) + 1,
+			max(?, n.next_seq, COALESCE((SELECT MAX(r.seq) + 1 FROM main.narrator_message_refs r
+				WHERE r.narrator_id = n.id), 0)),
+			max(?, n.message_version) + 1, max(?, COALESCE(n.message_count, 0))
+		FROM main.narrators n WHERE n.id = ?
+		ON CONFLICT (narrator_id) DO UPDATE SET
+			model_history_revision = max(narrator_runtime.model_history_revision,
+				excluded.model_history_revision),
+			next_seq = excluded.next_seq,
+			message_version = excluded.message_version,
+			message_count = excluded.message_count`,
+	);
+	for (const [id, counters] of local) {
+		write.run(
+			Number(counters.rev),
+			Number(counters.seq),
+			Number(counters.ver),
+			Number(counters.cnt),
+			id,
+		);
+	}
+}
+
 export async function applyImport(token: string, options: ImportOptions): Promise<ImportResult> {
 	const preview = getPreview(token);
 	const result: ImportResult = {
@@ -1486,6 +1538,7 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 			})
 			.join(", ");
 
+		let overwrittenIds: string[] = [];
 		const transaction = sqlite.transaction(() => {
 			const counts: ImportResult = {
 				requestsInserted: 0,
@@ -1535,6 +1588,7 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 			const rejected: string[] = [];
 			const skipped: string[] = [];
 			const touchedNarratorIds: string[] = [];
+			const localCounters = new Map<string, LocalRuntimeCounters>();
 			const principal = include.sessions
 				? resolveCommunicationImportPrincipal(options.importingUserId)
 				: null;
@@ -1577,6 +1631,18 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 							| { task_backend: string | null }
 							| undefined
 					)?.task_backend;
+					// The counters a reader sees now (side row, else legacy), before the archive's
+					// legacy values land: the side row would otherwise keep shadowing them.
+					localCounters.set(
+						id,
+						sqlite
+							.prepare(
+								`SELECT ${modelHistoryRevisionSql("n")} AS rev, ${nextSeqSql("n")} AS seq,
+								${messageVersionSql("n")} AS ver, ${messageCountSql("n")} AS cnt
+								FROM main.narrators n WHERE n.id = ?`,
+							)
+							.get(id) as LocalRuntimeCounters,
+					);
 					sqlite.run(`UPDATE main.narrators SET ${columnAssignments} WHERE id = ?`, [id]);
 					// The Dynamic Spec import's state (outline P2 PR 12b2) is not exported: it relates
 					// this machine's spec rows to its outline content. Kept while the incoming row keeps
@@ -1641,6 +1707,7 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 					excludeNarrators: excludedNarrators,
 				});
 				copyTable(attachName, "narrator_message_refs", { excludeNarrators: excludedNarrators });
+				reconcileOverwrittenRuntimeCounters(localCounters);
 				copyTable(attachName, "narrator_tool_calls", {
 					nullAbsentFks: true,
 					excludeNarrators: excludedNarrators,
@@ -1719,6 +1786,7 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 					}
 				}
 			}
+			overwrittenIds = [...localCounters.keys()];
 			return counts;
 		});
 		// 实例刚启动时后台维护任务（完整性检查、FTS 重建）可能短暂持有写锁。导入是低频
@@ -1727,6 +1795,9 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 		for (let attempt = 1; ; attempt += 1) {
 			try {
 				Object.assign(result, transaction());
+				// Overwritten sessions merged refs this process has not seen: their next claim
+				// re-checks the floor instead of trusting a heal from before the import.
+				if (overwrittenIds.length > 0) clearNarratorSeqFloorHealed(overwrittenIds);
 				if (result.sessionsInserted > 0 || result.sessionsOverwritten > 0) {
 					eventBus.emit({ type: "narrator:imported" });
 					// An archive keeps a deleted session that a kept one still reads; purge it here.

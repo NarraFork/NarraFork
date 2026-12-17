@@ -71,6 +71,7 @@ import {
 import { bumpNarratorMessageVersion } from "../narrator-persistence";
 import { dbTransactionWithSeqFloor } from "../narrator-refs/seq-floor-tx";
 import { claimNextRefSeq } from "../narrator-refs/seq-store";
+import { exactly, writeRuntimeCountersSync } from "../narrator-runtime-counters";
 import { narratorService } from "../narrator-service";
 import { storedTitleSlug } from "../subagent-alias";
 
@@ -426,9 +427,14 @@ function finalizeNarrator(narratorId: string, rows: Insertable[]): void {
 	const last = rows.at(-1)?.message.createdAt ?? null;
 	db.transaction((tx) => {
 		if (summary) writeNarratorContextBlobsSync(tx, narratorId, { contextSummary: summary });
+		const refs = tx
+			.select({ n: sql<number>`count(*)`.mapWith(Number) })
+			.from(narratorMessageRefs)
+			.where(eq(narratorMessageRefs.narratorId, narratorId))
+			.get();
+		writeRuntimeCountersSync(tx, narratorId, [exactly("message_count", refs?.n ?? 0)]);
 		tx.update(narrators)
 			.set({
-				messageCount: sql`(SELECT count(*) FROM ${narratorMessageRefs} WHERE ${narratorMessageRefs.narratorId} = ${narratorId})`,
 				lastMessageAt: last,
 				updatedAt: new Date().toISOString(),
 			})

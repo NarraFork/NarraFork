@@ -18,6 +18,7 @@ import { settings } from "../lib/settings";
 import * as narratorWs from "../websocket/narrator-ws";
 import { getDefaultLocalFileChangeRuntime } from "./file-change-runtime";
 import { ensureConversationIdentityPersisted } from "./narrator-conversation-identity";
+import { exactly, writeRuntimeCountersSync } from "./narrator-runtime-counters";
 import * as scopedRevert from "./narrator-scoped-revert";
 import {
 	previewNarratorScopedForMessages,
@@ -325,10 +326,7 @@ describe("edit regeneration executes only the reviewed plan", () => {
 			let actor = userId;
 			if (drift === "appended_message") {
 				message();
-				db.update(schema.narrators)
-					.set({ messageVersion: 1 })
-					.where(eq(schema.narrators.id, narratorId))
-					.run();
+				writeRuntimeCountersSync(db, narratorId, [exactly("message_version", 1)]);
 			}
 			if (drift === "external_file") await writeFile(call.path, "external user save\n");
 			if (drift === "expired")

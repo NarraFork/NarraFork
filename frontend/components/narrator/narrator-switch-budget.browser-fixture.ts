@@ -137,7 +137,7 @@ export async function createSwitchBudgetFixture() {
 				writeAudience: "owner",
 				model,
 				cwd: repo,
-				messageCount: switchBudgetMessageCount,
+				legacyMessageCount: switchBudgetMessageCount,
 				lastMessageAt: now,
 				status: "idle",
 				permissionMode: "bypassPermissions",

@@ -10,6 +10,11 @@ import {
 import type { RefMessageInput } from "../../../../server/services/narrator-refs/port";
 import { createPostgresNarratorMessageRefsPort } from "../../../../server/services/narrator-refs/postgres-store";
 import { bindNarratorMessageRefs } from "../../../../server/services/narrator-refs/store";
+import {
+	messageCountOf,
+	messageVersionOf,
+	nextSeqOf,
+} from "../../../../server/services/narrator-runtime-counters";
 import { withPostgres } from "../../../db/pg-test-harness";
 import { getTestDb } from "../../../setup";
 import { migrationSql } from "../read/pg-parity-matrix";
@@ -174,9 +179,9 @@ integration(
 				]);
 				const parent = await client.db
 					.select({
-						seq: narrators.nextSeq,
-						count: narrators.messageCount,
-						version: narrators.messageVersion,
+						seq: nextSeqOf(narrators),
+						count: messageCountOf(narrators),
+						version: messageVersionOf(narrators),
 						structure: narrators.messageStructureVersion,
 					})
 					.from(narrators)
@@ -208,9 +213,9 @@ integration(
 				expect((await store.append(message("child-after-copy", "child"))).seq).toBe(24);
 				const child = await client.db
 					.select({
-						next: narrators.nextSeq,
-						count: narrators.messageCount,
-						version: narrators.messageVersion,
+						next: nextSeqOf(narrators),
+						count: messageCountOf(narrators),
+						version: messageVersionOf(narrators),
 					})
 					.from(narrators)
 					.where(eq(narrators.id, "child"));
@@ -257,9 +262,9 @@ integration(
 				).toHaveLength(0);
 				const [rolledBack] = await client.db
 					.select({
-						next: narrators.nextSeq,
-						count: narrators.messageCount,
-						version: narrators.messageVersion,
+						next: nextSeqOf(narrators),
+						count: messageCountOf(narrators),
+						version: messageVersionOf(narrators),
 					})
 					.from(narrators)
 					.where(eq(narrators.id, "rollback"));
@@ -443,9 +448,9 @@ integration(
 					expect((await store.page(target)).rows).toHaveLength(1);
 					const [state] = await client.db
 						.select({
-							next: narrators.nextSeq,
-							count: narrators.messageCount,
-							version: narrators.messageVersion,
+							next: nextSeqOf(narrators),
+							count: messageCountOf(narrators),
+							version: messageVersionOf(narrators),
 						})
 						.from(narrators)
 						.where(eq(narrators.id, target));

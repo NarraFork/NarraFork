@@ -43,6 +43,7 @@ import {
 	ne,
 	notInArray,
 	or,
+	type SQL,
 	type SQLWrapper,
 	sql,
 } from "drizzle-orm";
@@ -456,6 +457,7 @@ import {
 	resolveLazyLineage,
 } from "../services/narrator-refs-backfill";
 import { listNarratorRounds } from "../services/narrator-rounds";
+import { bumpMessageVersionSync, messageCountOf } from "../services/narrator-runtime-counters";
 import { previewNarratorScopedForToolUses } from "../services/narrator-scoped-revert";
 import {
 	handleBashCommand,
@@ -1571,6 +1573,9 @@ const {
 	legacyContextUsageSnapshotJson: _legacyUsageSnapshot,
 	legacyContextCharCacheJson: _legacyCharCache,
 	legacyContextSummary: _legacySummary,
+	legacyNextSeq: _legacyNextSeq,
+	legacyMessageVersion: _legacyMessageVersion,
+	legacyMessageCount: _legacyMessageCount,
 	...narratorRowListColumns
 } = getTableColumns(narrators);
 const narratorListColumns = { ...narratorRowListColumns, ...narratorContextBlobExtras() };
@@ -1788,14 +1793,16 @@ narratorRoutes.get("/", async (c) => {
 	// per-page counts computed after pagination. An approximate ordering with exact
 	// displayed numbers is the right trade here — the alternative is a correlated
 	// count(*) per candidate row, measured at 40ms per list request.
-	const sortColumnMap: Record<string, Column> = {
+	// The count lives on `narrator_runtime` (one primary-key probe per candidate row).
+	const sortColumnMap: Record<string, Column | SQL> = {
 		updatedAt: narrators.updatedAt,
 		createdAt: narrators.createdAt,
 		title: narrators.title,
-		messageCount: narrators.messageCount,
+		messageCount: messageCountOf(narrators),
 	};
 	const sortBy = rawSortBy in sortColumnMap ? rawSortBy : "updatedAt";
-	const column = sortColumnMap[sortBy];
+	// Every sort key is compared as an SQL expression (the count is a subquery).
+	const column = sql`${sortColumnMap[sortBy]}`;
 	const orderFn = sortOrder === "asc" ? asc : desc;
 	const cmpFn = sortOrder === "asc" ? gt : lt;
 
@@ -6653,14 +6660,9 @@ narratorRoutes.post("/:id/ask-in-passing/start", async (c) => {
 			})
 			.run();
 
-		const version = tx
-			.update(narrators)
-			.set({ messageVersion: sql`${narrators.messageVersion} + 1` })
-			.where(eq(narrators.id, id))
-			.returning({ value: narrators.messageVersion })
-			.get();
+		const version = bumpMessageVersionSync(tx, id);
 
-		return { ...insertedMsg, seq: insertSeq, askInsertVersion: version?.value };
+		return { ...insertedMsg, seq: insertSeq, askInsertVersion: version };
 	});
 
 	// Broadcast so the UI updates in real-time
@@ -6778,10 +6780,7 @@ narratorRoutes.post("/:id/ask-in-passing", async (c) => {
 			set: { contentText: resolvedContentText, contextCharsJson: { segments: [] } },
 		});
 
-		tx.update(narrators)
-			.set({ messageVersion: sql`${narrators.messageVersion} + 1` })
-			.where(eq(narrators.id, id))
-			.run();
+		bumpMessageVersionSync(tx, id);
 
 		return {
 			...pendingMsg,
@@ -6838,10 +6837,7 @@ narratorRoutes.delete("/:id/ask-in-passing/:messageId", async (c) => {
 			tx.delete(narratorMessages).where(eq(narratorMessages.id, messageId)).run();
 		}
 
-		tx.update(narrators)
-			.set({ messageVersion: sql`${narrators.messageVersion} + 1` })
-			.where(eq(narrators.id, narratorId))
-			.run();
+		bumpMessageVersionSync(tx, narratorId);
 	});
 
 	// Broadcast deletion

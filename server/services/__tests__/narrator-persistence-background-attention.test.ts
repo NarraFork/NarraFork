@@ -178,7 +178,7 @@ describe("committed status patches", () => {
 			db.update(narrators)
 				.set({
 					updatedAt: future,
-					messageCount: 17,
+					legacyMessageCount: 17,
 					errorMessage: "stale error",
 					errorRetryable: true,
 					archivedWithNarratorId: NARRATOR_ID,

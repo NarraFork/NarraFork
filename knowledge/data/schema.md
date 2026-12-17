@@ -34,7 +34,7 @@ keywords:
   - db 句柄
   - bun:sqlite
 status: draft
-verified_at: 14cdbc08396e2ffb01fa46191477c85f4d73d981
+verified_at: fabb0f57adfec208a4c3268e81deedbb4a2c9ef7
 ---
 # 表结构与 Drizzle
 
@@ -81,7 +81,7 @@ SQLite 表结构的唯一来源是 `server/db/schema.ts`（Drizzle `sqliteTable`
 - `tests/sqlite-template.ts:sqliteTemplateKey` 对 `drizzle/*.sql`、journal 和 `server/db/`、`server/db/backend/` 下非测试 `.ts` 取哈希来缓存测试库模板：改这些文件会自动重建模板，不需要手动清理。
 - 不能破：SQLite 事务回调必须同步——`bun:sqlite` 的 `transaction(fn)` 在 `fn` 返回（即第一个 `await`）时就提交，async 回调会让后续写入落在事务外（`transaction-atomicity-contract.test.ts` 的契约，类型检查拦不住，见上）；`openDatabase` 的 `busy_timeout=250`（见 CLAUDE.md 主线程规则）；写事务默认 IMMEDIATE（`immediate-transactions.test.ts` 用两个连接复现读后写竞态来守），以及测试进程拒绝打开真实 `~/.narrafork` 库。
 - `maintenance_jobs`：非块存储的一次性后台数据任务的游标（`job` 主键、`cursor`、`complete`）。本地维护状态，不进导出快照。目前有 `tool_output_cleared` 和 `narrator_context_blobs_v2`。
-- 运行期计数窄表 `narrator_runtime`（`narrator_id` 主键，外键级联删除）：目前只有 `model_history_revision`，由模型历史触发器（合同 v6）upsert，免得每个流式块都重写宽表 `narrators` 的整行。`narrators.model_history_revision` 旧列保留为种子（TypeScript 名 `legacyModelHistoryRevision`），不再写；读用 `narrator-runtime-counters.ts:modelHistoryRevisionSql`。不进导出快照（本地缓存键），导出时把较大的窄行值填回快照的旧列；清会话数据和清理墓碑会话时一并删。`updated_at` 和状态仍在 `narrators` 上，因为列表分页索引 `idx_narrators_variant_list` 要用。
+- 运行期计数窄表 `narrator_runtime`（`narrator_id` 主键，外键级联删除）：`model_history_revision` 由模型历史触发器（合同 v6）upsert；`next_seq`、`message_version`、`message_count` 三列可空，NULL 表示宽表旧列仍是当前值。都是为了追加消息、流式写块时不重写宽表 `narrators` 的整行。旧列 `model_history_revision`、`next_seq`、`message_version`、`message_count` 保留为种子（TypeScript 名 `legacyModelHistoryRevision`、`legacyNextSeq`、`legacyMessageVersion`、`legacyMessageCount`），不再写，也不回填；新建叙述者仍按旧列的初值插入。写一律走 `narrator-runtime-counters.ts` 的 upsert（`INSERT … SELECT … FROM narrators … ON CONFLICT DO UPDATE SET col = CASE WHEN 窄行为 NULL THEN 由旧列算出的值 ELSE 由窄行算出的值 END`，PG 先 `FOR NO KEY UPDATE` 锁 narrators 行，与 v6 触发器同序），读一律 `COALESCE(窄行, 旧列)`（Drizzle 用 `messageVersionOf`/`messageCountOf`/`nextSeqOf`，原生 SQL 用 `messageVersionSql` 等）。不进导出快照（本地缓存键），导出时把窄行值填回快照的旧列；清会话数据和清理墓碑会话时一并删。`updated_at` 和状态仍在 `narrators` 上，因为列表分页索引 `idx_narrators_variant_list` 要用。
 - 叙述者的大字段（系统提示词、上下文用量快照、字符缓存、上下文摘要）在侧表 `narrator_context_blobs`（`narrator_id` 主键，外键级联删除），不在宽表 `narrators` 上，免得每次计数/状态 UPDATE 都重写它们。`narrators` 上的同名旧列保留（删列会重建整表），TypeScript 名改为 `legacySystemPrompt` / `legacyContextUsageSnapshotJson` / `legacyContextCharCacheJson` / `legacyContextSummary`，只有 `services/narrator-context-blobs.ts` 和它的后台迁移碰它们。读：有侧行就用侧行（哪怕是 NULL，按侧行是否存在做 CASE，不用 COALESCE），没有才回退旧列；例外是摘要，读 `COALESCE(侧行摘要, 旧列摘要)`，因为摘要搬过来前建的侧行（0276 起）摘要是 NULL；对外的叙述者字段名与取值不变。关系查询（`db.query.narrators…`，含读 Worker）里 extras 的 `mapWith` 会被 Drizzle 重新别名时丢掉，JSON 字段要过 `decodeNarratorBlobJson`。写（调用方事务内）：先 `INSERT … SELECT … ON CONFLICT DO NOTHING` 用旧列值建侧行，再把旧列摘要补进摘要为 NULL 的侧行，再改给定字段，再把仍非空的旧列置 NULL。所有写摘要的地方（计划压缩、压缩定稿、清上下文、删压缩块、改压缩摘要、清边界摘要、分叉、子代理提取、会话导入）都走这套写法。创建、分叉、子代理、提取、网关和 ModelTrace 建叙述者都在同一事务写侧行。SQLite 的存量由 `narrator-context-blobs-backfill.ts` 后台按 rowid 每片 32 行搬（每 tick 50ms，游标在 `maintenance_jobs`，导入旧归档后重置）；PostgreSQL 在迁移 0093（摘要在 0095，排在 v5 触发器之后，不递增修订号）的自定义 SQL 里一次搬完。后台任务键为 `narrator_context_blobs_v2`，摘要搬过来后重新扫一遍。注意：搬完后旧版本程序只看得到空的旧列。
 
 ## 相关

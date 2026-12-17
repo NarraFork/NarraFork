@@ -11,6 +11,7 @@ import type { AgentEvent } from "../../lib/agent/types";
 import { DbBusyError } from "../../lib/db-busy";
 import { DEFAULT_DB_RETRY_POLICY, setDbRetryDefaultsForTests } from "../../lib/db-resilience";
 import { eventBus } from "../../lib/event-bus";
+import { messageVersionOf } from "../narrator-runtime-counters";
 
 const { db, sqlite } = getTestDb();
 const realDb = { ...(await import("../../db")) };
@@ -90,7 +91,10 @@ function row(id = "row-owner") {
 	return db.query.narratorToolCalls.findFirst({ where: eq(narratorToolCalls.id, id) });
 }
 function owner(id = "owner") {
-	return db.query.narrators.findFirst({ where: eq(narrators.id, id) });
+	return db.query.narrators.findFirst({
+		where: eq(narrators.id, id),
+		extras: (n) => ({ messageVersion: messageVersionOf(n).as("nrt_message_version") }),
+	});
 }
 function context(narratorId = "owner"): EventHandlerContext {
 	return {

@@ -76,7 +76,8 @@ import {
 	toIntegrationDeviceSummary,
 } from "./integration-resource-service";
 import { blockReadsEnabled } from "./narrator-block-scans";
-import type { LegacyNarratorBlobKey } from "./narrator-context-blobs";
+import type { LegacyNarratorBlobKey, LegacyNarratorCounterKey } from "./narrator-context-blobs";
+import { messageVersionOf } from "./narrator-runtime-counters";
 import {
 	createPreparedNarratorInTransaction,
 	// Reached through `narratorService` rather than by importing `narrator-messages`
@@ -570,7 +571,7 @@ function externalMessageUsage(row: {
 }
 
 function toExternalNarratorDto(
-	row: Omit<typeof narrators.$inferSelect, LegacyNarratorBlobKey>,
+	row: Omit<typeof narrators.$inferSelect, LegacyNarratorBlobKey | LegacyNarratorCounterKey>,
 ): ExternalNarratorDto {
 	return {
 		id: row.id,
@@ -1613,7 +1614,8 @@ export async function listExternalNarratorMessages(
 
 	const narratorMeta = await db.query.narrators.findFirst({
 		where: eq(narrators.id, narratorId),
-		columns: { messageVersion: true },
+		columns: { id: true },
+		extras: (n) => ({ messageVersion: messageVersionOf(n).as("nrt_message_version") }),
 	});
 	if (!narratorMeta) throw new NotFoundError("Narrator", narratorId);
 	const envelope = {

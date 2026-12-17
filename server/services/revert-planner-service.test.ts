@@ -109,7 +109,7 @@ beforeEach(async () => {
 				title: id,
 				ownerUserId: "alice",
 				contextProjectId: "project",
-				messageVersion: 7,
+				legacyMessageVersion: 7,
 				createdAt: now(),
 				updatedAt: now(),
 			})

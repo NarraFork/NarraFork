@@ -39,6 +39,10 @@ import {
 	teamWorkItems,
 } from "../../../server/db/schema";
 import { generateId } from "../../../server/lib/id";
+import {
+	exactly,
+	writeRuntimeCountersSync,
+} from "../../../server/services/narrator-runtime-counters";
 import { narratorService } from "../../../server/services/narrator-service";
 import {
 	listAllRecentTabs,
@@ -218,9 +222,10 @@ beforeAll(async () => {
 	const words = `The export fix is ready for you. ${LAST_WORDS}`;
 	message("assistant", [{ type: "text", text: words }], words);
 	db.update(narrators)
-		.set({ messageCount: seq, lastMessageAt: new Date(clock).toISOString() })
+		.set({ lastMessageAt: new Date(clock).toISOString() })
 		.where(eq(narrators.id, teamId))
 		.run();
+	writeRuntimeCountersSync(db, teamId, [exactly("message_count", seq)]);
 
 	browser = await puppeteer.launch({
 		executablePath,

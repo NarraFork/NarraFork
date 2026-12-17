@@ -67,7 +67,7 @@ beforeEach(async () => {
 			id: "narrator",
 			ownerUserId: principal.userId,
 			cwd: workspace,
-			messageVersion: 7,
+			legacyMessageVersion: 7,
 			createdAt: now(),
 			updatedAt: now(),
 		})
