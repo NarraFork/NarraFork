@@ -73,6 +73,7 @@ import {
 import { resetSpecImportStateCache } from "@server/services/outline/spec-import/state";
 import { invalidateTaskBackend } from "@server/services/task-source/backend";
 import { forgetTeamSessions } from "@server/services/teams/team-session-memo";
+import { resetToolOutputsBackfill } from "@server/services/tool-outputs-backfill";
 import { addImportedRequestsToUsageDaily } from "@server/services/usage-daily";
 import { legacyClearedToolOutputSql } from "@shared/narrator-blocks/retention";
 import type { CommunicationImportReport } from "@shared/narrator-communication";
@@ -1742,6 +1743,9 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 					nullAbsentFks: true,
 					excludeNarrators: excludedNarrators,
 				});
+				// Archives carry each result on its call row: readers fall back to that legacy
+				// column, and the background move (`tool-outputs-backfill.ts`) walks again for it.
+				resetToolOutputsBackfill(sqlite);
 				copyTable(attachName, "narrator_blocks", { excludeNarrators: excludedNarrators });
 				copyTable(attachName, "recent_tab_archive_marks", {
 					excludeNarrators: excludedNarrators,

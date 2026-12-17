@@ -1,7 +1,8 @@
 /**
  * Data portability and moved tool results: a result in `narrator_tool_outputs` is written back
  * into the archive's `narrator_tool_calls.output_json`, so the archive format stays the same and
- * any importer, older ones included, gets every result. Clearing sessions removes moved results.
+ * any importer, older ones included, gets every result. Clearing sessions removes moved results,
+ * and an import walks the background move again for the results it brings.
  */
 import { Database } from "bun:sqlite";
 import { afterAll, beforeEach, expect, test } from "bun:test";
@@ -16,6 +17,12 @@ const testHome = mkdtempSync(join(tmpdir(), "narrafork-portability-tool-outputs-
 process.env.NARRAFORK_HOME = testHome;
 const { sqlite } = await import("../../db");
 const { applyImport, clearData, exportData, previewImport } = await import("../data-portability");
+const {
+	resetToolOutputsBackfillState,
+	runToolOutputsTick,
+	stopToolOutputsBackfill,
+	TOOL_OUTPUTS_JOB,
+} = await import("../tool-outputs-backfill");
 
 const NOW = "2026-12-01T00:00:00Z";
 const include = { sessions: true, requests: false, providers: false };
@@ -62,7 +69,8 @@ beforeEach(() => {
 		[NOW],
 	);
 });
-afterAll(() => {
+afterAll(async () => {
+	await stopToolOutputsBackfill();
 	if (previousHome === undefined) delete process.env.NARRAFORK_HOME;
 	else process.env.NARRAFORK_HOME = previousHome;
 	rmSync(testHome, { recursive: true, force: true });
@@ -96,8 +104,25 @@ test("the archive carries moved results in the ledger column and no side table",
 
 	await clearData("sessions");
 	expect(sideCount()).toBe(0);
+	// A finished move: the import's legacy results need another walk.
+	sqlite.run(
+		`INSERT INTO maintenance_jobs (job, cursor, complete, updated_at) VALUES (?, 99, 1, ?)
+		ON CONFLICT(job) DO UPDATE SET cursor = 99, complete = 1`,
+		[TOOL_OUTPUTS_JOB, NOW],
+	);
 	await applyImport(preview.token, { include, importingUserId: "writer" });
 	expect(legacyOutput(sqlite, "moved")).toEqual({ o: '"side result"' });
 	expect(legacyOutput(sqlite, "legacy")).toEqual({ o: '"legacy result"' });
 	expect(sideCount()).toBe(0);
+	expect(
+		sqlite
+			.query("SELECT cursor, complete FROM maintenance_jobs WHERE job = ?")
+			.get(TOOL_OUTPUTS_JOB),
+	).toEqual({ cursor: 0, complete: 0 });
+	// The background move then takes them to the side table, as readers already see them.
+	await stopToolOutputsBackfill();
+	resetToolOutputsBackfillState();
+	expect(await runToolOutputsTick()).toEqual({ moved: 2, complete: true });
+	expect(legacyOutput(sqlite, "moved")).toEqual({ o: null });
+	expect(sideCount()).toBe(2);
 });
