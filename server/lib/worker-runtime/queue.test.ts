@@ -244,6 +244,25 @@ describe("TaskQueue admission", () => {
 		expect(order.indexOf("c2")).toBeLessThanOrEqual(2);
 	});
 
+	test("a team's ordinary grants do not cost its turn in a full lane", async () => {
+		const q = queue({ concurrency: 3, maxQueued: 8, laneCapacity: { long: 1 } });
+		const order: string[] = [];
+		const track = (label: string, permit: Promise<TaskQueuePermit>) =>
+			permit.then((granted) => {
+				order.push(label);
+				return granted;
+			});
+		const bLong1 = await acquire(q, { key: "b", lane: "long" });
+		const bLong2 = track("b-long2", acquire(q, { key: "b", lane: "long" }));
+		const aLong = track("a-long", acquire(q, { key: "a", lane: "long" }));
+		// Team a's point read starts on a free ordinary slot after b's recall started.
+		await acquire(q, { key: "a" });
+		bLong1.release();
+		(await aLong).release();
+		await bLong2;
+		expect(order).toEqual(["a-long", "b-long2"]);
+	});
+
 	test("a full lane waits while other work takes the free slots", async () => {
 		const q = queue({
 			concurrency: 3,

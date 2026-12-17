@@ -117,9 +117,14 @@ function integer(value: number, minimum: number, name: string): number {
 	return value;
 }
 
-/** Unkeyed work rotates as one group beside the keyed groups. */
-const UNKEYED = Symbol("unkeyed");
-type Group = string | typeof UNKEYED;
+/**
+ * The rotation group of a job: its key, or all unkeyed work as one group. Lane jobs take
+ * turns among themselves, so a team's ordinary grants never cost it a turn in a full lane.
+ */
+function rotationGroup(entry: Pick<Waiting, "key" | "lane">): string {
+	const group = entry.key === undefined ? "u" : `k:${entry.key}`;
+	return entry.lane === undefined ? group : `l:${entry.lane}\0${group}`;
+}
 
 export class TaskQueue {
 	private readonly options: Required<Omit<TaskQueueOptions, "normalQueue" | "laneCapacity">> &
@@ -140,9 +145,9 @@ export class TaskQueue {
 	 * with nothing active or waiting is forgotten; when it comes back it ranks just ahead of
 	 * the group served last, behind every group that has waited longer.
 	 */
-	private readonly servedGroups = new Map<Group, number>();
-	/** Unkeyed jobs waiting or active, so the unkeyed group is forgotten like an idle key. */
-	private unkeyedLoad = 0;
+	private readonly servedGroups = new Map<string, number>();
+	/** Jobs waiting or active per rotation group, so an idle group is forgotten. */
+	private readonly groupLoad = new Map<string, number>();
 	private grants = 0;
 	private active = 0;
 	private activeBytes = 0;
@@ -311,8 +316,8 @@ export class TaskQueue {
 				this.queuedBytesByClass[taskClass] += bytes;
 				if (entry.key !== undefined)
 					this.queuedKeys.set(entry.key, (this.queuedKeys.get(entry.key) ?? 0) + 1);
-				else this.unkeyedLoad++;
-				const group = entry.key ?? UNKEYED;
+				const group = rotationGroup(entry);
+				this.addLoad(group, 1);
 				if (!this.servedGroups.has(group)) this.servedGroups.set(group, this.grants - 0.5);
 				this.notify(entry, "queued", waitReason);
 			}
@@ -394,8 +399,8 @@ export class TaskQueue {
 		return undefined;
 	}
 
-	private servedAt(key: string | undefined): number {
-		return this.servedGroups.get(key ?? UNKEYED) ?? this.grants;
+	private servedAt(entry: Waiting): number {
+		return this.servedGroups.get(rotationGroup(entry)) ?? this.grants;
 	}
 
 	private nextInClass(taskClass?: TaskClass): Waiting | undefined {
@@ -410,7 +415,7 @@ export class TaskQueue {
 			// An unkeyed head keeps plain FIFO, as before keys existed.
 			if (best === undefined && entry.key === undefined) return entry;
 			// Ties go to queue order: the first waiting job of the least recently served group.
-			const servedAt = this.servedAt(entry.key);
+			const servedAt = this.servedAt(entry);
 			if (servedAt < bestServedAt) {
 				best = entry;
 				bestServedAt = servedAt;
@@ -419,11 +424,13 @@ export class TaskQueue {
 		return best;
 	}
 
-	private forgetIdleGroup(key: string | undefined): void {
-		if (key === undefined) {
-			if (this.unkeyedLoad === 0) this.servedGroups.delete(UNKEYED);
-		} else if (!this.activeKeys.has(key) && !this.queuedKeys.has(key))
-			this.servedGroups.delete(key);
+	private addLoad(group: string, delta: number): void {
+		const load = (this.groupLoad.get(group) ?? 0) + delta;
+		if (load > 0) this.groupLoad.set(group, load);
+		else {
+			this.groupLoad.delete(group);
+			this.servedGroups.delete(group);
+		}
 	}
 
 	private next(): Waiting | undefined {
@@ -448,8 +455,8 @@ export class TaskQueue {
 			const count = (this.queuedKeys.get(entry.key) ?? 1) - 1;
 			if (count) this.queuedKeys.set(entry.key, count);
 			else this.queuedKeys.delete(entry.key);
-		} else this.unkeyedLoad--;
-		this.forgetIdleGroup(entry.key);
+		}
+		this.addLoad(rotationGroup(entry), -1);
 		return true;
 	}
 
@@ -501,9 +508,11 @@ export class TaskQueue {
 		this.activeByClass[entry.taskClass]++;
 		this.lastClass = entry.taskClass;
 		this.grants++;
-		this.servedGroups.set(entry.key ?? UNKEYED, this.grants);
-		if (entry.key === undefined) this.unkeyedLoad++;
-		else this.activeKeys.set(entry.key, (this.activeKeys.get(entry.key) ?? 0) + 1);
+		const group = rotationGroup(entry);
+		this.servedGroups.set(group, this.grants);
+		this.addLoad(group, 1);
+		if (entry.key !== undefined)
+			this.activeKeys.set(entry.key, (this.activeKeys.get(entry.key) ?? 0) + 1);
 		if (entry.lane !== undefined)
 			this.activeByLane.set(entry.lane, (this.activeByLane.get(entry.lane) ?? 0) + 1);
 		let released = false;
@@ -522,8 +531,8 @@ export class TaskQueue {
 					const count = (this.activeKeys.get(entry.key) ?? 1) - 1;
 					if (count) this.activeKeys.set(entry.key, count);
 					else this.activeKeys.delete(entry.key);
-				} else this.unkeyedLoad--;
-				this.forgetIdleGroup(entry.key);
+				}
+				this.addLoad(rotationGroup(entry), -1);
 				if (entry.lane !== undefined)
 					this.activeByLane.set(entry.lane, (this.activeByLane.get(entry.lane) ?? 1) - 1);
 				claim?.release();
