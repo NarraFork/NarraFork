@@ -330,13 +330,20 @@ export function warmWindowsSystemProxy(): Promise<WindowsSystemProxyConfig | und
 	return refreshWindowsSystemProxy();
 }
 
-/** 读取已缓存的 WinINET 系统代理；过期时触发去重异步刷新，永不阻塞主线程。 */
-export function getWindowsSystemProxy(target?: string | URL, now = Date.now()): string | undefined {
+/** 读取已缓存的 WinINET 结构化代理配置；过期时触发去重异步刷新，永不阻塞主线程。 */
+export function getWindowsSystemProxyConfig(
+	now = Date.now(),
+): WindowsSystemProxyConfig | undefined {
 	if (!isWindowsPlatform()) return undefined;
 	if (!cacheLoaded || now - cacheCheckedAt >= CACHE_TTL_MS) {
 		void refreshWindowsSystemProxy(now);
 	}
-	return selectWindowsSystemProxy(cachedConfig, target);
+	return cachedConfig;
+}
+
+/** 读取已缓存的 WinINET 系统代理；过期时触发去重异步刷新，永不阻塞主线程。 */
+export function getWindowsSystemProxy(target?: string | URL, now = Date.now()): string | undefined {
+	return selectWindowsSystemProxy(getWindowsSystemProxyConfig(now), target);
 }
 
 /** Test-only: override platform detection / registry reader for deterministic unit tests. */

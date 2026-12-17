@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { settings } from "../settings";
 import { OutboundProxyConfigurationError, outboundFetch } from "./outbound-fetch";
-import { applyProxyExemptions, resolveOverride } from "./proxy";
-import { ambientNoProxy } from "./proxy-env";
+import { applyProxyExemptions } from "./proxy";
+import { ambientNoProxy, ambientSystemProxy } from "./proxy-env";
+import { getWindowsSystemProxyConfig, selectWindowsSystemProxy } from "./windows-system-proxy";
 
 export interface UpdateFetchContext {
 	/** Internal transport cache key; never persist or return proxy credentials. */
@@ -16,16 +17,38 @@ function capturePolicy() {
 	const policy = !override || override.mode === "default" ? settings.proxy : override;
 	if (policy?.mode === "custom" && !policy.url?.trim())
 		throw new OutboundProxyConfigurationError({ code: "INVALID_OUTBOUND_PROXY_URL" });
-	const proxy = resolveOverride(override);
+	const mode = policy?.mode ?? "direct";
+	const customUrl = mode === "custom" ? policy?.url || undefined : undefined;
+	const systemEnvProxy = mode === "system" ? ambientSystemProxy() : undefined;
+	const wininetSnapshot =
+		mode === "system" && !systemEnvProxy ? getWindowsSystemProxyConfig() : undefined;
 	const key = createHash("sha256")
-		.update(JSON.stringify([proxy ?? null, ambientNoProxy()]))
+		.update(
+			JSON.stringify([
+				mode,
+				customUrl ?? null,
+				systemEnvProxy ?? null,
+				wininetSnapshot ?? null,
+				ambientNoProxy(),
+			]),
+		)
 		.digest("hex");
-	return { proxy, key };
+	return {
+		key,
+		resolveForUrl(url: string): string | undefined {
+			if (mode === "direct") return undefined;
+			const rawProxy =
+				mode === "custom"
+					? customUrl
+					: (systemEnvProxy ?? selectWindowsSystemProxy(wininetSnapshot, url));
+			return applyProxyExemptions(rawProxy, url);
+		},
+	};
 }
 
 /** Freeze a request family's policy; redirects still apply target-specific exemptions. */
 export function createUpdateFetchContext(): UpdateFetchContext {
-	const { proxy, key } = capturePolicy();
+	const { resolveForUrl, key } = capturePolicy();
 	return {
 		key,
 		fetch: async (url, init) => {
@@ -33,7 +56,7 @@ export function createUpdateFetchContext(): UpdateFetchContext {
 				// Bun-specific init fields cannot relax the update trust boundary.
 				const securedInit = { ...init, tls: { rejectUnauthorized: true } };
 				return await outboundFetch(url, securedInit, {
-					proxyUrl: applyProxyExemptions(proxy, url),
+					proxyUrl: resolveForUrl(url),
 					tlsRejectUnauthorized: true,
 					retryPolicy: "never",
 				});

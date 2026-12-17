@@ -217,7 +217,7 @@ export class CodexProvider implements ProviderAdapter {
 		// resolved string is passed to OpenAIProvider so it covers both HTTP
 		// (via pfetch precedence) and the WebSocket path, never falling back to
 		// the global policy and losing either override.
-		const proxy = codexProxy(ctx.credential);
+		const proxy = codexProxy(ctx.credential, CODEX_BASE_URL);
 		// A fresh timestamp/signature is not a new upstream task. Bind routing to
 		// the pool's identity, including key rotation, without forwarding private key material.
 		const { authMode, agentRuntimeId, taskId, agentPrivateKey } = ctx.credential;
@@ -672,7 +672,7 @@ export class CodexProvider implements ProviderAdapter {
 			apiKey: ctx.token,
 			authorization: ctx.authorization,
 			accountId: ctx.credential.accountId,
-			proxy: codexProxy(ctx.credential),
+			proxy: codexProxy(ctx.credential, CODEX_BASE_URL),
 			sessionKey,
 			conversationId,
 			narratorId: sessionKey,
@@ -725,7 +725,7 @@ export class CodexProvider implements ProviderAdapter {
 					apiKey: ctx.token,
 					authorization: ctx.authorization,
 					accountId: ctx.credential.accountId,
-					proxy: codexProxy(ctx.credential),
+					proxy: codexProxy(ctx.credential, CODEX_BASE_URL),
 					sessionKey:
 						params.transportSessionKey ?? params.stickySessionKey ?? params.conversationId,
 					conversationId: params.conversationId,
