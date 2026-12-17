@@ -13,6 +13,7 @@ import {
 } from "../../db/schema";
 import type { ProviderAdapter } from "../../lib/agent/provider";
 import type { AgentConfig, ToolCallBinding, ToolContext } from "../../lib/agent/types";
+import { decodeRelationalToolOutputs, toolCallRowQueryOptions } from "../tool-call-output";
 
 // The snapshot worker shares the preload-isolated file-backed database.
 const { db, sqlite } = await import("../../db");
@@ -292,9 +293,12 @@ describe("真实工具行执行绑定", () => {
 		await expect(
 			narratorPersistence.claimToolCallExecution("n", "call_0", binding, Date.now()),
 		).rejects.toThrow("no longer executable");
-		const row = await db.query.narratorToolCalls.findFirst({
-			where: eq(narratorToolCalls.id, binding.toolCallId),
-		});
+		const row = decodeRelationalToolOutputs(
+			await db.query.narratorToolCalls.findFirst({
+				...toolCallRowQueryOptions(),
+				where: eq(narratorToolCalls.id, binding.toolCallId),
+			}),
+		);
 		expect(row?.executionStartedAt).toBeNull();
 		expect(row?.executionAttempt).toBe(1);
 	});
@@ -329,8 +333,12 @@ describe("真实工具行执行绑定", () => {
 				expect(binding.toolCallId).not.toBe("stale");
 			}
 			expect(
-				(await db.query.narratorToolCalls.findFirst({ where: eq(narratorToolCalls.id, "stale") }))
-					?.executionAttempt,
+				decodeRelationalToolOutputs(
+					await db.query.narratorToolCalls.findFirst({
+						...toolCallRowQueryOptions(),
+						where: eq(narratorToolCalls.id, "stale"),
+					}),
+				)?.executionAttempt,
 			).toBe(7);
 		});
 
@@ -371,14 +379,22 @@ describe("真实工具行执行绑定", () => {
 		});
 		await untilPending("row");
 		expect(
-			(await db.query.narratorToolCalls.findFirst({ where: eq(narratorToolCalls.id, "row") }))
-				?.executionAttempt,
+			decodeRelationalToolOutputs(
+				await db.query.narratorToolCalls.findFirst({
+					...toolCallRowQueryOptions(),
+					where: eq(narratorToolCalls.id, "row"),
+				}),
+			)?.executionAttempt,
 		).toBe(1);
 		expect(reprocessAllPendingPermissions("n")).toBe(1);
 		await untilPending("row");
 		expect(
-			(await db.query.narratorToolCalls.findFirst({ where: eq(narratorToolCalls.id, "row") }))
-				?.executionAttempt,
+			decodeRelationalToolOutputs(
+				await db.query.narratorToolCalls.findFirst({
+					...toolCallRowQueryOptions(),
+					where: eq(narratorToolCalls.id, "row"),
+				}),
+			)?.executionAttempt,
 		).toBe(1);
 		await resolvePermission("row", "allow");
 		await execution;
@@ -417,7 +433,12 @@ describe("真实工具行执行绑定", () => {
 		);
 		await untilPending("row");
 		expect(
-			await db.query.narratorToolCalls.findFirst({ where: eq(narratorToolCalls.id, "row") }),
+			decodeRelationalToolOutputs(
+				await db.query.narratorToolCalls.findFirst({
+					...toolCallRowQueryOptions(),
+					where: eq(narratorToolCalls.id, "row"),
+				}),
+			),
 		).toMatchObject({ status: "pending", inputJson: recorded, inputChars: 7 });
 		await resolvePermission("row", "deny");
 		expect((await permission).behavior).toBe("deny");
@@ -452,7 +473,9 @@ describe("真实工具行执行绑定", () => {
 			},
 			context(),
 		);
-		const rows = await db.query.narratorToolCalls.findMany();
+		const rows = decodeRelationalToolOutputs(
+			await db.query.narratorToolCalls.findMany(toolCallRowQueryOptions()),
+		);
 		await expect(
 			narratorPersistence.updateToolCallResult("call_0", { status: "fail", output: "ambiguous" }),
 		).rejects.toThrow("exact tool-call row id");
@@ -477,7 +500,7 @@ describe("真实工具行执行绑定", () => {
 			.update(narratorToolCalls)
 			.set({
 				status: "fail",
-				outputJson: "denied",
+				legacyOutputJson: "denied",
 				permissionDecidedBy: "user",
 				permissionDecidedAt: now,
 				permissionDenyMessage: "no",
@@ -487,9 +510,12 @@ describe("真实工具行执行绑定", () => {
 		await db
 			.insert(narratorMessageRefs)
 			.values({ id: "fork-ref", narratorId: "fork", messageId: "shared", seq: 1 });
-		const before = await db.query.narratorToolCalls.findFirst({
-			where: eq(narratorToolCalls.id, "source"),
-		});
+		const before = decodeRelationalToolOutputs(
+			await db.query.narratorToolCalls.findFirst({
+				...toolCallRowQueryOptions(),
+				where: eq(narratorToolCalls.id, "source"),
+			}),
+		);
 		const prepared = await narratorPersistence.prepareToolCallAttempt("fork", "source");
 		expect(prepared.requiresFreshPermission).toBe(true);
 		expect(prepared.toolCall.id).not.toBe("source");
@@ -499,11 +525,19 @@ describe("真实工具行执行绑定", () => {
 		expect(prepared.toolCall.executionStartedAt).toBeNull();
 		expect(prepared.toolCall.fileChangeOperationId).toBeNull();
 		expect(
-			await db.query.narratorToolCalls.findFirst({ where: eq(narratorToolCalls.id, "source") }),
+			decodeRelationalToolOutputs(
+				await db.query.narratorToolCalls.findFirst({
+					...toolCallRowQueryOptions(),
+					where: eq(narratorToolCalls.id, "source"),
+				}),
+			),
 		).toEqual(before);
-		const forkRows = await db.query.narratorToolCalls.findMany({
-			where: eq(narratorToolCalls.messageId, prepared.toolCall.messageId),
-		});
+		const forkRows = decodeRelationalToolOutputs(
+			await db.query.narratorToolCalls.findMany({
+				...toolCallRowQueryOptions(),
+				where: eq(narratorToolCalls.messageId, prepared.toolCall.messageId),
+			}),
+		);
 		expect(latestToolCallAttempts(forkRows.slice().reverse()).map((r) => r.id)).toEqual([
 			prepared.toolCall.id,
 		]);
@@ -526,13 +560,14 @@ describe("真实工具行执行绑定", () => {
 		);
 		await narratorPersistence.claimToolCallExecution("fork", "call_0", ownBinding, Date.now());
 		expect(
-			(
+			decodeRelationalToolOutputs(
 				await db.query.narratorToolCalls.findFirst({
+					...toolCallRowQueryOptions(),
 					where: and(
 						eq(narratorToolCalls.id, prepared.toolCall.id),
 						eq(narratorToolCalls.narratorId, "fork"),
 					),
-				})
+				}),
 			)?.executionAttempt,
 		).toBe(2);
 	});
@@ -570,12 +605,15 @@ describe("真实工具行执行绑定", () => {
 			.insert(narratorMessageRefs)
 			.values({ id: "clone-ref", narratorId: "fork", messageId: "message", seq: 1 });
 		const messageId = await narratorPersistence.copyOnWriteMessage("fork", "message");
-		const clone = await db.query.narratorToolCalls.findFirst({
-			where: and(
-				eq(narratorToolCalls.messageId, messageId),
-				eq(narratorToolCalls.executionOriginToolCallId, retry.toolCall.id),
-			),
-		});
+		const clone = decodeRelationalToolOutputs(
+			await db.query.narratorToolCalls.findFirst({
+				...toolCallRowQueryOptions(),
+				where: and(
+					eq(narratorToolCalls.messageId, messageId),
+					eq(narratorToolCalls.executionOriginToolCallId, retry.toolCall.id),
+				),
+			}),
+		);
 		if (!clone) throw new Error("missing COW clone");
 		expect(clone.executionAttempt).toBe(1);
 		await expect(
@@ -617,9 +655,12 @@ describe("真实工具行执行绑定", () => {
 			.insert(narratorMessageRefs)
 			.values({ id: "fork-ref", narratorId: "fork", messageId: "shared", seq: 1 });
 		const retry = await narratorPersistence.prepareToolCallAttempt("fork", "source");
-		const rows = await db.query.narratorToolCalls.findMany({
-			where: eq(narratorToolCalls.messageId, retry.toolCall.messageId),
-		});
+		const rows = decodeRelationalToolOutputs(
+			await db.query.narratorToolCalls.findMany({
+				...toolCallRowQueryOptions(),
+				where: eq(narratorToolCalls.messageId, retry.toolCall.messageId),
+			}),
+		);
 		expect(rows.filter((row) => row.fileChangeOperationId === "op")).toHaveLength(1);
 		expect(retry.toolCall.fileChangeOperationId).toBeNull();
 		expect(retry.toolCall.totalCost).toBe(0);
@@ -644,8 +685,12 @@ describe("真实工具行执行绑定", () => {
 		expect((await execution).isError).toBe(true);
 		expect(executed).toHaveLength(0);
 		expect(
-			(await db.query.narratorToolCalls.findFirst({ where: eq(narratorToolCalls.id, "row") }))
-				?.executionStartedAt,
+			decodeRelationalToolOutputs(
+				await db.query.narratorToolCalls.findFirst({
+					...toolCallRowQueryOptions(),
+					where: eq(narratorToolCalls.id, "row"),
+				}),
+			)?.executionStartedAt,
 		).toBeNull();
 	});
 
@@ -714,8 +759,12 @@ describe("真实工具行执行绑定", () => {
 			),
 		).rejects.toThrow("no persisted execution receipt");
 		expect(
-			(await db.query.narratorToolCalls.findFirst({ where: eq(narratorToolCalls.id, "row") }))
-				?.outputJson,
+			decodeRelationalToolOutputs(
+				await db.query.narratorToolCalls.findFirst({
+					...toolCallRowQueryOptions(),
+					where: eq(narratorToolCalls.id, "row"),
+				}),
+			)?.outputJson,
 		).toBeNull();
 	});
 
@@ -748,12 +797,20 @@ describe("真实工具行执行绑定", () => {
 			target.toolCallId,
 		);
 		expect(
-			(await db.query.narratorToolCalls.findFirst({ where: eq(narratorToolCalls.id, "source") }))
-				?.outputJson,
+			decodeRelationalToolOutputs(
+				await db.query.narratorToolCalls.findFirst({
+					...toolCallRowQueryOptions(),
+					where: eq(narratorToolCalls.id, "source"),
+				}),
+			)?.outputJson,
 		).toBeNull();
 		expect(
-			(await db.query.narratorToolCalls.findFirst({ where: eq(narratorToolCalls.id, "older") }))
-				?.outputJson,
+			decodeRelationalToolOutputs(
+				await db.query.narratorToolCalls.findFirst({
+					...toolCallRowQueryOptions(),
+					where: eq(narratorToolCalls.id, "older"),
+				}),
+			)?.outputJson,
 		).toBeNull();
 	});
 
@@ -857,8 +914,12 @@ describe("真实工具行执行绑定", () => {
 			target.toolCallId,
 		);
 		expect(
-			(await db.query.narratorToolCalls.findFirst({ where: eq(narratorToolCalls.id, "source") }))
-				?.outputJson,
+			decodeRelationalToolOutputs(
+				await db.query.narratorToolCalls.findFirst({
+					...toolCallRowQueryOptions(),
+					where: eq(narratorToolCalls.id, "source"),
+				}),
+			)?.outputJson,
 		).toBeNull();
 		await db
 			.update(narrators)
@@ -903,9 +964,12 @@ describe("真实工具行执行绑定", () => {
 			.update(narratorToolCalls)
 			.set({ toolName: "Agent", inputJson: input, executionSegmentId: "agent-source-segment" })
 			.where(eq(narratorToolCalls.id, binding.toolCallId));
-		const otherBefore = await db.query.narratorToolCalls.findFirst({
-			where: eq(narratorToolCalls.id, "older"),
-		});
+		const otherBefore = decodeRelationalToolOutputs(
+			await db.query.narratorToolCalls.findFirst({
+				...toolCallRowQueryOptions(),
+				where: eq(narratorToolCalls.id, "older"),
+			}),
+		);
 		const { agentTool } = await import("../../lib/agent/tools/task");
 		const { getRunControl } = await import("../agent-runtime/ownership");
 		const { readSubagentExecutionBoundary } = await import("../subagent-execution-boundary");
@@ -956,9 +1020,12 @@ describe("真实工具行执行绑定", () => {
 				},
 				context(),
 			);
-			const receiptRow = await db.query.narratorToolCalls.findFirst({
-				where: eq(narratorToolCalls.id, binding.toolCallId),
-			});
+			const receiptRow = decodeRelationalToolOutputs(
+				await db.query.narratorToolCalls.findFirst({
+					where: eq(narratorToolCalls.id, binding.toolCallId),
+					...toolCallRowQueryOptions(),
+				}),
+			);
 			expect(receiptRow).toMatchObject({
 				status: "success",
 				outputJson: { _text: result.output, _metadata: result.metadata },
@@ -970,12 +1037,20 @@ describe("真实工具行执行绑定", () => {
 			expect(await childRun?.terminal).toMatchObject({ hasError: false, finalText: "done" });
 			// Child completion cannot replace the receipt or write through the reused provider id.
 			expect(
-				await db.query.narratorToolCalls.findFirst({
-					where: eq(narratorToolCalls.id, binding.toolCallId),
-				}),
+				decodeRelationalToolOutputs(
+					await db.query.narratorToolCalls.findFirst({
+						where: eq(narratorToolCalls.id, binding.toolCallId),
+						...toolCallRowQueryOptions(),
+					}),
+				),
 			).toEqual(receiptRow);
 			expect(
-				await db.query.narratorToolCalls.findFirst({ where: eq(narratorToolCalls.id, "older") }),
+				decodeRelationalToolOutputs(
+					await db.query.narratorToolCalls.findFirst({
+						...toolCallRowQueryOptions(),
+						where: eq(narratorToolCalls.id, "older"),
+					}),
+				),
 			).toEqual(otherBefore);
 		} finally {
 			releaseChild.resolve();
@@ -1001,9 +1076,12 @@ describe("真实工具行执行绑定", () => {
 		});
 		const binding = requiredBinding(executed[0]);
 		expect(binding.toolCallId).not.toBe("parent-row");
-		const persisted = await db.query.narratorToolCalls.findFirst({
-			where: eq(narratorToolCalls.id, binding.toolCallId),
-		});
+		const persisted = decodeRelationalToolOutputs(
+			await db.query.narratorToolCalls.findFirst({
+				...toolCallRowQueryOptions(),
+				where: eq(narratorToolCalls.id, binding.toolCallId),
+			}),
+		);
 		expect(persisted?.narratorId).toBe("child");
 		await Promise.resolve();
 		expect(executed[0].toolCallBinding).toBe(binding);

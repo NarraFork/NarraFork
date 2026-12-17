@@ -41,7 +41,7 @@ import { settings } from "../../settings";
 import { sideCarBodyWithText } from "../../sidecar-templates";
 import type { ExecutionBackend } from "../execution/backend";
 import { posixPathSemantics } from "../execution/path-semantics";
-import { setRemoteBackendResolver } from "../execution/registry";
+import { setExecutorBackendResolver } from "../execution/registry";
 import {
 	buildExitPlanReflectionPrompt,
 	buildTaskReflectionDenialFingerprint,
@@ -104,7 +104,7 @@ afterEach(() => {
 	toolContinuationService.checkpoint = originalCheckpointContinuation;
 	resetUpdateCoordinationForTests();
 	resetRecoveryHandoffForTests();
-	setRemoteBackendResolver(null);
+	setExecutorBackendResolver(null);
 	setPlanReflectionOverrideLoaderForTests(null);
 	settings.agent.planReflectionAutoApprove = originalPlanReflectionAutoApprove;
 	settings.agent.planReflectionAllowAutoCompact = originalPlanReflectionAllowAutoCompact;
@@ -277,14 +277,14 @@ describe("reflection tool early rejection", () => {
 				expect(result.output).not.toContain("durable receipt");
 				if (locale === "zh-CN") {
 					expect(result.output).toContain("没有执行");
-					expect(result.output).toContain("不得直接编辑文件或执行原操作");
-					expect(result.output).toContain("反馈返回主会话");
+					expect(result.output).toContain("执行原操作都会立刻被拒绝");
+					expect(result.output).toContain("用其中任一决策工具做出本轮决定");
 				} else {
 					expect(result.output).toContain("was not executed");
+					expect(result.output).toContain("executing the original operation, is rejected");
 					expect(result.output).toContain(
-						"Do not edit files directly or execute the original operation",
+						"decide this round with one of the allowed decision tools",
 					);
-					expect(result.output).toContain("return feedback to the main session");
 				}
 				expect(permissionHandler).not.toHaveBeenCalled();
 				expect(authorization).not.toHaveBeenCalled();
@@ -1502,7 +1502,7 @@ describe("executeTool execution target freeze", () => {
 	};
 
 	test("persists the resolved remote target before permission handling", async () => {
-		setRemoteBackendResolver((deviceId) =>
+		setExecutorBackendResolver((deviceId) =>
 			deviceId === remoteBackend.deviceId ? remoteBackend : null,
 		);
 		const order: string[] = [];
@@ -1545,7 +1545,7 @@ describe("executeTool execution target freeze", () => {
 
 	test("routes an explicit call to a secondary authorized remote device", async () => {
 		const secondaryBackend = fakeRemoteBackend("device-secondary", "/secondary/work");
-		setRemoteBackendResolver((deviceId) => {
+		setExecutorBackendResolver((deviceId) => {
 			if (deviceId === remoteBackend.deviceId) return remoteBackend;
 			if (deviceId === secondaryBackend.deviceId) return secondaryBackend;
 			return null;
@@ -1586,7 +1586,7 @@ describe("executeTool execution target freeze", () => {
 	});
 
 	test("freezes both endpoints for TransferFile", async () => {
-		setRemoteBackendResolver((deviceId) =>
+		setExecutorBackendResolver((deviceId) =>
 			deviceId === remoteBackend.deviceId ? remoteBackend : null,
 		);
 		const plans: import("../types").ToolExecutionPlan[] = [];
@@ -1625,7 +1625,7 @@ describe("executeTool execution target freeze", () => {
 	});
 
 	test("persists a canonicalized path before the permission decision", async () => {
-		setRemoteBackendResolver((deviceId) =>
+		setExecutorBackendResolver((deviceId) =>
 			deviceId === remoteBackend.deviceId ? remoteBackend : null,
 		);
 		const order: string[] = [];
@@ -1665,7 +1665,7 @@ describe("executeTool execution target freeze", () => {
 	});
 
 	test("rejects a path redirect that was not frozen before approval", async () => {
-		setRemoteBackendResolver((deviceId) =>
+		setExecutorBackendResolver((deviceId) =>
 			deviceId === remoteBackend.deviceId ? remoteBackend : null,
 		);
 		let persistedCount = 0;
@@ -1692,7 +1692,7 @@ describe("executeTool execution target freeze", () => {
 	});
 
 	test("does not allow permission redirection to change the frozen device", async () => {
-		setRemoteBackendResolver((deviceId) =>
+		setExecutorBackendResolver((deviceId) =>
 			deviceId === remoteBackend.deviceId ? remoteBackend : null,
 		);
 		let persistedCount = 0;
@@ -1723,7 +1723,7 @@ describe("executeTool execution target freeze", () => {
 	});
 
 	test("rejects an online explicit device outside availableDevices before permission", async () => {
-		setRemoteBackendResolver((deviceId) =>
+		setExecutorBackendResolver((deviceId) =>
 			deviceId === remoteBackend.deviceId ? remoteBackend : null,
 		);
 		let permissionCalled = false;
@@ -1753,7 +1753,7 @@ describe("executeTool execution target freeze", () => {
 	});
 
 	test("a project-scoped default device is authorized even when not injected", async () => {
-		setRemoteBackendResolver((deviceId) =>
+		setExecutorBackendResolver((deviceId) =>
 			deviceId === remoteBackend.deviceId ? remoteBackend : null,
 		);
 		let permissionCalled = false;
@@ -1779,7 +1779,7 @@ describe("executeTool execution target freeze", () => {
 	});
 
 	test("an authorized set that omits the device still refuses the call", async () => {
-		setRemoteBackendResolver((deviceId) =>
+		setExecutorBackendResolver((deviceId) =>
 			deviceId === remoteBackend.deviceId ? remoteBackend : null,
 		);
 		let permissionCalled = false;
@@ -1806,7 +1806,7 @@ describe("executeTool execution target freeze", () => {
 	});
 
 	test("rejects a stale session default even when its resolver is online", async () => {
-		setRemoteBackendResolver((deviceId) =>
+		setExecutorBackendResolver((deviceId) =>
 			deviceId === remoteBackend.deviceId ? remoteBackend : null,
 		);
 		let permissionCalled = false;
@@ -1837,7 +1837,7 @@ describe("executeTool execution target freeze", () => {
 	});
 
 	test("fails an unavailable default before permission and never falls back locally", async () => {
-		setRemoteBackendResolver(() => null);
+		setExecutorBackendResolver(() => null);
 		const localPath = join(tmpdir(), `narrafork-no-fallback-${Date.now()}.txt`);
 		rmSync(localPath, { force: true });
 		let permissionCalled = false;
@@ -1924,7 +1924,7 @@ describe("executeTool execution target freeze", () => {
 	});
 
 	test("re-running with a preFrozenTarget pins a remote identity", async () => {
-		setRemoteBackendResolver((deviceId) =>
+		setExecutorBackendResolver((deviceId) =>
 			deviceId === remoteBackend.deviceId ? remoteBackend : null,
 		);
 		const persisted: ToolExecutionTarget[] = [];

@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
-import { getFileTestDb } from "../../../tests/setup";
+import { getWorkerTestDb } from "../../../tests/worker-test-db";
 import {
 	narratorBlacklistDirs,
 	narratorMessages,
@@ -13,12 +13,12 @@ import {
 import type { DangerInfo, PermissionResult } from "../../lib/agent";
 import type { ExecutionBackend, ReadBytesOptions } from "../../lib/agent/execution/backend";
 import { targetPathSemantics } from "../../lib/agent/execution/path-semantics";
-import { localBackend, setRemoteBackendResolver } from "../../lib/agent/execution/registry";
+import { localBackend, setExecutorBackendResolver } from "../../lib/agent/execution/registry";
 import type { ToolExecutionTarget } from "../../lib/agent/types";
 import type { ExecutionTargetContext } from "../execution-policy/types";
 import type { PendingDangerReflection, PendingExecutionTarget } from "../narrator-session-state";
 
-const { db, sqlite, dispose } = getFileTestDb();
+const { db, sqlite, disposeWorkerDb } = getWorkerTestDb();
 
 // The branch intentionally does not generate a migration while permission schema work is under
 // review. Keep this focused test database aligned with the current typed schema without touching
@@ -325,18 +325,18 @@ afterEach(() => {
 	pendingDangerReflections.clear();
 	pendingPermissions.clear();
 	activeNarrators.clear();
-	setRemoteBackendResolver(null);
+	setExecutorBackendResolver(null);
 	sqlite.run("DELETE FROM narrator_tool_calls");
 	sqlite.run("DELETE FROM narrator_messages");
 	sqlite.run("DELETE FROM narrators");
 });
 
-afterAll(() => {
+afterAll(async () => {
 	mock.module("../../db", () => realDbModule);
 	mock.module("../../websocket/narrator-ws", () => realNarratorWsModule);
 	mock.module("../narrator-service", () => realNarratorServiceModule);
 	mock.restore();
-	dispose();
+	await disposeWorkerDb();
 });
 
 describe("confirmDangerReflection ordering", () => {
@@ -828,7 +828,7 @@ describe("pending permission execution identity", () => {
 		});
 
 		try {
-			setRemoteBackendResolver((deviceId) => (deviceId === backend.deviceId ? backend : null));
+			setExecutorBackendResolver((deviceId) => (deviceId === backend.deviceId ? backend : null));
 			await seedPermissionRequest({
 				narratorId: id,
 				messageId: message,
@@ -900,7 +900,7 @@ describe("pending permission execution identity", () => {
 		});
 
 		try {
-			setRemoteBackendResolver((deviceId) => (deviceId === backend.deviceId ? backend : null));
+			setExecutorBackendResolver((deviceId) => (deviceId === backend.deviceId ? backend : null));
 			await seedPermissionRequest({
 				narratorId: id,
 				messageId: message,
@@ -971,7 +971,7 @@ describe("pending permission execution identity", () => {
 		const toolUse = "remote-offline-tool-use";
 		const controller = new AbortController();
 		try {
-			setRemoteBackendResolver((deviceId) => (deviceId === backend.deviceId ? backend : null));
+			setExecutorBackendResolver((deviceId) => (deviceId === backend.deviceId ? backend : null));
 			await seedPermissionRequest({
 				narratorId: id,
 				messageId: message,
@@ -1007,7 +1007,7 @@ describe("pending permission execution identity", () => {
 			);
 			await waitFor(() => pendingPermissions.has(toolCall));
 			const readsBeforeOffline = calls.read.length;
-			setRemoteBackendResolver(null);
+			setExecutorBackendResolver(null);
 			await db
 				.update(narrators)
 				.set({ permissionMode: "bypassPermissions", relaxedPlan: true })
@@ -1040,7 +1040,7 @@ describe("pending permission execution identity", () => {
 			const toolCall = `remote-${drift}-drift-tool-call`;
 			const toolUse = `remote-${drift}-drift-tool-use`;
 			const controller = new AbortController();
-			setRemoteBackendResolver((deviceId) => (deviceId === backend.deviceId ? backend : null));
+			setExecutorBackendResolver((deviceId) => (deviceId === backend.deviceId ? backend : null));
 			await seedPermissionRequest({
 				narratorId: id,
 				messageId: message,
@@ -1084,7 +1084,7 @@ describe("pending permission execution identity", () => {
 							pathFlavor: "windows",
 							platform: { os: "windows", arch: "x64", shellType: "powershell" },
 						} as ExecutionBackend);
-			setRemoteBackendResolver((deviceId) =>
+			setExecutorBackendResolver((deviceId) =>
 				deviceId === backend.deviceId ? driftedBackend : null,
 			);
 			await db

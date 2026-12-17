@@ -13,8 +13,8 @@ import {
 	type SendRpcOptions,
 	sendRpc,
 } from "../device-connection-service";
-import { createRemoteBackend } from "../device-remote-backend";
 import { hashDeviceToken } from "../device-service";
+import { createExecutorBackend } from "../executor-backend";
 
 type Socket = Parameters<typeof handleDeviceWS.message>[0];
 type Frame = { type: string; id?: string; method?: string };
@@ -134,7 +134,7 @@ describe("device RPC lifecycle", () => {
 	});
 
 	test("completed RemoteExecHandles detach their caller's abort bridge", async () => {
-		const backend = createRemoteBackend(deviceId, {
+		const backend = createExecutorBackend(deviceId, {
 			connectionGeneration: getDeviceConnectionGeneration(deviceId) ?? 0,
 		});
 		const controller = new AbortController();
@@ -156,7 +156,7 @@ describe("device RPC lifecycle", () => {
 		}
 	});
 	test("RemoteExecHandle surfaces executor-reported output truncation", async () => {
-		const backend = createRemoteBackend(deviceId, {
+		const backend = createExecutorBackend(deviceId, {
 			connectionGeneration: getDeviceConnectionGeneration(deviceId) ?? 0,
 		});
 		for (const truncated of [true, false]) {
@@ -209,7 +209,7 @@ describe("device RPC lifecycle", () => {
 
 	for (const mode of ["abort", "timeout"] as const) {
 		test(`ordinary remote writes propagate ${mode} into an RPC cancel frame`, async () => {
-			const backend = createRemoteBackend(deviceId, {
+			const backend = createExecutorBackend(deviceId, {
 				connectionGeneration: getDeviceConnectionGeneration(deviceId) ?? 0,
 			});
 			const controller = new AbortController();
@@ -233,7 +233,7 @@ describe("device RPC lifecycle", () => {
 	}
 
 	test("ordinary remote writes reject an already aborted signal before dispatch", async () => {
-		const backend = createRemoteBackend(deviceId, {
+		const backend = createExecutorBackend(deviceId, {
 			connectionGeneration: getDeviceConnectionGeneration(deviceId) ?? 0,
 		});
 		const controller = new AbortController();

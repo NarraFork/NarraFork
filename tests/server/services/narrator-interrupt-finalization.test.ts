@@ -6,6 +6,10 @@ import {
 	narrators,
 	narratorToolCalls,
 } from "../../../server/db/schema";
+import {
+	decodeRelationalToolOutputs,
+	toolCallRowQueryOptions,
+} from "../../../server/services/tool-call-output";
 import { cleanDb, getTestDb } from "../../setup";
 
 // Replay the complete production migration chain, including import-time runtime outbox tables.
@@ -65,7 +69,7 @@ function seedToolCall(params: {
 			toolName: params.toolName ?? "Read",
 			status: params.status,
 			inputJson: params.inputJson ?? { file_path: "a.ts" },
-			outputJson: params.outputJson ?? null,
+			legacyOutputJson: params.outputJson ?? null,
 			createdAt: now,
 		})
 		.run();
@@ -112,10 +116,13 @@ describe("interrupted narrator partial message finalization", () => {
 		await markInterruptedToolCallsForMessage("n1", "m-tools-then-text", "en");
 		await finalizeOrCleanupPartialMessage("m-tools-then-text", "n1");
 
-		const rows = await db.query.narratorToolCalls.findMany({
-			where: eq(narratorToolCalls.messageId, "m-tools-then-text"),
-			orderBy: (tc, { asc }) => [asc(tc.id)],
-		});
+		const rows = decodeRelationalToolOutputs(
+			await db.query.narratorToolCalls.findMany({
+				...toolCallRowQueryOptions(),
+				where: eq(narratorToolCalls.messageId, "m-tools-then-text"),
+				orderBy: (tc, { asc }) => [asc(tc.id)],
+			}),
+		);
 		expect(rows.map((row) => [row.toolUseId, row.status, row.outputJson])).toEqual([
 			["tu-glob", "success", "glob ok"],
 			["tu-read", "success", "read ok"],
@@ -159,18 +166,24 @@ describe("interrupted narrator partial message finalization", () => {
 		await markInterruptedToolCallsForMessage("n1", "m-mixed-tools", "en");
 		await finalizeOrCleanupPartialMessage("m-mixed-tools", "n1");
 
-		const done = await db.query.narratorToolCalls.findFirst({
-			where: and(
-				eq(narratorToolCalls.messageId, "m-mixed-tools"),
-				eq(narratorToolCalls.toolUseId, "tu-done"),
-			),
-		});
-		const interrupted = await db.query.narratorToolCalls.findFirst({
-			where: and(
-				eq(narratorToolCalls.messageId, "m-mixed-tools"),
-				eq(narratorToolCalls.toolUseId, "tu-running"),
-			),
-		});
+		const done = decodeRelationalToolOutputs(
+			await db.query.narratorToolCalls.findFirst({
+				...toolCallRowQueryOptions(),
+				where: and(
+					eq(narratorToolCalls.messageId, "m-mixed-tools"),
+					eq(narratorToolCalls.toolUseId, "tu-done"),
+				),
+			}),
+		);
+		const interrupted = decodeRelationalToolOutputs(
+			await db.query.narratorToolCalls.findFirst({
+				...toolCallRowQueryOptions(),
+				where: and(
+					eq(narratorToolCalls.messageId, "m-mixed-tools"),
+					eq(narratorToolCalls.toolUseId, "tu-running"),
+				),
+			}),
+		);
 
 		expect(done?.status).toBe("success");
 		expect(done?.outputJson).toBe("done output");

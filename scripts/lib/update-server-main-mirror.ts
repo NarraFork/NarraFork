@@ -14,7 +14,7 @@ import {
 	validateMirrorJobTimeoutMs,
 } from "../../shared/mirror-relay";
 import { isValidReleaseVersion } from "../../shared/release-version";
-import { parseUpdateNotes } from "../../shared/update-index";
+import { parseUpdateIndex, parseUpdateNotes } from "../../shared/update-index";
 import { WebDavError } from "../../shared/webdav-transport";
 import {
 	downloadReleaseAsset,
@@ -75,6 +75,7 @@ export interface IndependentMirrorReceipt {
 		| "DRY_RUN"
 		| "SKIPPED_UNCONFIGURED"
 		| "FAILED";
+	promote?: true;
 	transport: "direct" | "webdav";
 	verification: "server-sha256" | "pending-server-pull";
 	relay?: MirrorRelayStageResult;
@@ -139,6 +140,7 @@ export interface MirrorPublishedOptions {
 	relay?: MirrorRelayStageOptions;
 	platforms?: string[];
 	dryRun?: boolean;
+	promote?: boolean;
 	/** Main releases omit full binaries unless explicitly set to false. */
 	patchOnly?: boolean;
 	patchProxyOrigin?: string;
@@ -187,7 +189,7 @@ export function assertMirrorPublicationIdentity(
 export function mirrorReceipt(
 	options: Pick<
 		MirrorPublishedOptions,
-		"kind" | "repository" | "tag" | "transport" | "publication"
+		"kind" | "repository" | "tag" | "transport" | "publication" | "promote"
 	>,
 ): IndependentMirrorReceipt {
 	return {
@@ -196,6 +198,7 @@ export function mirrorReceipt(
 		repository: options.repository,
 		tag: options.tag,
 		status: "FAILED",
+		...(options.promote || options.publication?.promote ? { promote: true } : {}),
 		transport: options.transport ?? "direct",
 		verification: options.transport === "webdav" ? "pending-server-pull" : "server-sha256",
 		uploaded: [],
@@ -216,6 +219,101 @@ function digest(bytes: string): string {
 	return createHash("sha256").update(bytes).digest("hex");
 }
 
+const root = "/api/v3/products/narrafork/mirror";
+
+/** No release asset reads or uploads; relay carries only the signed control request. The server retains its existing projection. */
+async function promoteMainMirror(
+	options: MirrorPublishedOptions,
+	receipt: IndependentMirrorReceipt,
+	signal: AbortSignal,
+) {
+	const { repository, tag, publication } = options;
+	const version = tag.slice(1);
+	if (
+		options.kind !== "main" ||
+		tag !== `v${version}` ||
+		!isValidReleaseVersion(version) ||
+		options.patchOnly !== undefined ||
+		options.platforms ||
+		(publication &&
+			(!publication.promote || publication.source.nativeProof !== "verified-public-index-repair"))
+	)
+		throw new Error("Promotion requires a main channel update");
+	const run = mirrorGhRunner(options.run, signal);
+	const remote = await currentPublicRelease(run, repository, tag);
+	const commit = await publicTagCommit(run, repository, tag);
+	assertMirrorPublicationIdentity(options, remote, commit);
+	const { index, indexCommit } = await readIndexSnapshot(run, repository);
+	const target = index.releases.find((r) => r.tag === tag);
+	if (
+		!target ||
+		target.commit !== commit ||
+		target.prerelease ||
+		remote.prerelease !== false ||
+		index.channels.stable !== version ||
+		(publication && index.generation < (publication.generation ?? Infinity))
+	)
+		throw new Error("Promotion requires the current public stable release");
+	const full = mirrorAssetsForTarget(index, version, 2);
+	for (const asset of full) if (asset.kind !== "notes") matchPublicAsset(remote, asset);
+	if (options.dryRun) {
+		receipt.status = "DRY_RUN";
+		return receipt;
+	}
+	const payload = { schemaVersion: 1, repository, indexCommit, index, targetVersion: version };
+	if (options.transport === "webdav") {
+		if (!options.relay) throw new Error("Promotion requires WebDAV credentials");
+		const stage = new MirrorRelayStage({ ...options, promote: true }, options.relay, signal);
+		await stage.preparePayload(payload, 320 * 1024);
+		receipt.relay = await stage.publish(async () => {
+			const current = await currentPublicRelease(run, repository, tag);
+			const latest = await readIndexSnapshot(run, repository);
+			if (
+				current.id !== remote.id ||
+				current.prerelease !== false ||
+				JSON.stringify(current.assets) !== JSON.stringify(remote.assets) ||
+				(await publicTagCommit(run, repository, tag)) !== commit ||
+				latest.indexCommit !== indexCommit ||
+				JSON.stringify(latest.index) !== JSON.stringify(index)
+			)
+				throw new Error("Public promotion changed before ready publication");
+		});
+		receipt.status = "STAGED_FOR_PULL";
+		return receipt;
+	}
+	if (!options.config) throw new Error("Promotion requires update server credentials");
+	const http =
+		options.http ??
+		new UpdateServerMirrorHttp(options.config, {
+			requestTimeoutMs: MAIN_MIRROR_SNAPSHOT_TIMEOUT_MS,
+		});
+	const ack = await http.postJson(`${root}/promote`, payload, {
+		maxBytes: 320 * 1024,
+		signal,
+		timeoutMs: MAIN_MIRROR_SNAPSHOT_TIMEOUT_MS,
+	});
+	const verified = (ack as { verified?: unknown } | null)?.verified;
+	const assets =
+		Array.isArray(verified) && verified.length === full.length
+			? full
+			: mirrorAssetsForTarget(index, version, 1);
+	assertServerVerified(
+		ack,
+		{ repository, indexCommit, generation: index.generation, targetVersion: version },
+		assets,
+	);
+	receipt.snapshotCommitted = true;
+	receipt.verified = assets.map((a) => a.name);
+	const visible = parseUpdateIndex(
+		await http.readJson(`${root}/index`, { signal, maxBytes: 256 * 1024 }),
+		repository,
+	);
+	if (JSON.stringify(visible) !== JSON.stringify(index))
+		throw new Error("Public mirror index has not converged");
+	receipt.status = "METADATA_ONLY";
+	return receipt;
+}
+
 /** Current public GitHub bytes only: no server history, baseline binary, generation or patch rebuild. */
 export async function mirrorPublishedMainRelease(
 	options: MirrorPublishedOptions,
@@ -227,14 +325,15 @@ export async function mirrorPublishedMainRelease(
 		),
 		...(options.signal ? [options.signal] : []),
 	]);
-	const pool = new MirrorUploadPool(
-		mirrorUploadConcurrency(options.uploadConcurrency, options.transport ?? "direct"),
-		parentSignal,
-	);
-	const signal = pool.signal;
 	let uploadOrder: { name: string }[] = [];
 	let directory: string | undefined;
 	try {
+		if (receipt.promote) return await promoteMainMirror(options, receipt, parentSignal);
+		const pool = new MirrorUploadPool(
+			mirrorUploadConcurrency(options.uploadConcurrency, options.transport ?? "direct"),
+			parentSignal,
+		);
+		const signal = pool.signal;
 		const version = options.tag.slice(1);
 		if (options.kind !== "main" || options.tag !== `v${version}` || !isValidReleaseVersion(version))
 			throw new Error("Main mirror requires exact vX.Y.Z public tag");
@@ -312,7 +411,6 @@ export async function mirrorPublishedMainRelease(
 				new UpdateServerMirrorHttp(options.config as UpdateServerMirrorConfig, {
 					requestTimeoutMs: MAIN_MIRROR_SNAPSHOT_TIMEOUT_MS,
 				}));
-		const root = "/api/v3/products/narrafork/mirror";
 		directory = await mkdtemp(join(tmpdir(), "nf-public-mirror-"));
 		const disk = await statfs(directory);
 		const groups = groupMirrorUploads(assets);

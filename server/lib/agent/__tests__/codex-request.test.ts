@@ -7,10 +7,17 @@
  */
 import { describe, expect, test } from "bun:test";
 import {
+	applyCodexIdentityHeaders,
 	applyCodexStableRequestFields,
+	type CodexRequestIdentity,
 	createCodexRequestIdentity,
 	deriveCodexWindowId,
 } from "../codex-request";
+
+function readTurnMetadata(identity: CodexRequestIdentity): Record<string, string> {
+	if (!identity.turnMetadata) throw new Error("Expected turn metadata");
+	return JSON.parse(identity.turnMetadata) as Record<string, string>;
+}
 
 describe("createCodexRequestIdentity", () => {
 	test("correlates session/thread ids to one conversation id", () => {
@@ -58,11 +65,227 @@ describe("createCodexRequestIdentity", () => {
 		// A minted id must still be internally correlated.
 		expect(first.clientMetadata.thread_id).toBe(first.conversationId);
 	});
+	test("builds minimal main-turn metadata and synchronizes originator", () => {
+		const identity = createCodexRequestIdentity("conv-main", "install-main", {
+			turnId: "turn-main",
+			promptCacheKey: "root-session",
+			originator: "codex-tui",
+		});
+
+		expect(identity.sessionId).toBe("root-session");
+		expect(identity.threadId).toBe("conv-main");
+		expect(identity.clientMetadata.session_id).toBe("root-session");
+		expect(identity.clientMetadata.thread_id).toBe("conv-main");
+		expect(identity.clientMetadata.originator).toBe("codex-tui");
+		expect(identity.clientMetadata.turn_id).toBe("turn-main");
+		expect(identity.clientMetadata.root_turn_id).toBe("turn-main");
+		expect(readTurnMetadata(identity)).toEqual({
+			installation_id: "install-main",
+			session_id: "root-session",
+			thread_id: "conv-main",
+			turn_id: "turn-main",
+			window_id: deriveCodexWindowId("conv-main"),
+			request_kind: "turn",
+			root_turn_id: "turn-main",
+		});
+		expect(identity.clientMetadata["x-codex-turn-metadata"]).toBe(identity.turnMetadata);
+	});
+
+	test("projects subagent lineage into body metadata without losing the root session", () => {
+		const identity = createCodexRequestIdentity("child-thread", "install-1", {
+			turnId: "child-turn",
+			rootTurnId: "root-turn",
+			promptCacheKey: "root-session",
+			lineage: {
+				kind: "subagent",
+				parentThreadId: "parent-thread",
+				parentTurnId: "parent-turn",
+				rootTurnId: "root-turn",
+				agentName: "parent/child",
+			},
+		});
+
+		expect(identity.sessionId).toBe("root-session");
+		expect(identity.clientMetadata.session_id).toBe("root-session");
+		expect(identity.clientMetadata.turn_id).toBe("child-turn");
+		expect(identity.clientMetadata.parent_turn_id).toBe("parent-turn");
+		expect(identity.clientMetadata.root_turn_id).toBe("root-turn");
+		expect(identity.clientMetadata["x-openai-subagent"]).toBe("collab_spawn");
+		expect(identity.clientMetadata["x-codex-parent-thread-id"]).toBe("parent-thread");
+		expect(readTurnMetadata(identity)).toEqual({
+			installation_id: "install-1",
+			session_id: "root-session",
+			thread_id: "child-thread",
+			agent_name: "parent/child",
+			turn_id: "child-turn",
+			window_id: deriveCodexWindowId("child-thread"),
+			request_kind: "turn",
+			parent_thread_id: "parent-thread",
+			parent_turn_id: "parent-turn",
+			root_turn_id: "root-turn",
+			subagent_kind: "thread_spawn",
+			thread_source: "subagent",
+		});
+	});
+
+	test("keeps a side chat's body session on its own thread", () => {
+		const identity = createCodexRequestIdentity("side-thread", "install-1", {
+			turnId: "side-turn",
+			promptCacheKey: "host-session",
+			lineage: {
+				kind: "side",
+				forkedFromThreadId: "host-thread",
+				agentName: "host/side",
+			},
+		});
+
+		expect(identity.sessionId).toBe("host-session");
+		expect(identity.clientMetadata.session_id).toBe("side-thread");
+		expect(identity.clientMetadata.turn_id).toBe("side-turn");
+		expect(identity.clientMetadata.root_turn_id).toBe("side-turn");
+		expect(identity.clientMetadata["x-openai-subagent"]).toBeUndefined();
+		expect(identity.clientMetadata["x-codex-parent-thread-id"]).toBeUndefined();
+		expect(readTurnMetadata(identity)).toEqual({
+			installation_id: "install-1",
+			session_id: "side-thread",
+			thread_id: "side-thread",
+			agent_name: "host/side",
+			turn_id: "side-turn",
+			window_id: deriveCodexWindowId("side-thread"),
+			request_kind: "turn",
+			root_turn_id: "side-turn",
+			forked_from_thread_id: "host-thread",
+			thread_source: "tui_side_chat",
+		});
+	});
+
+	test("does not invent turn metadata for utility requests", () => {
+		const identity = createCodexRequestIdentity("utility-thread", "install-1", {
+			promptCacheKey: "utility-cache",
+		});
+
+		expect(identity.sessionId).toBe("utility-cache");
+		expect(identity.turnMetadata).toBeUndefined();
+		expect(identity.clientMetadata.turn_id).toBeUndefined();
+		expect(identity.clientMetadata.root_turn_id).toBeUndefined();
+		expect(identity.clientMetadata["x-codex-turn-metadata"]).toBeUndefined();
+	});
+
+	test("bounds turn metadata and replaces non-ASCII values without breaking JSON", () => {
+		const identity = createCodexRequestIdentity("side-中文", "install-1", {
+			turnId: `turn-${"x".repeat(5000)}`,
+			lineage: {
+				kind: "side",
+				forkedFromThreadId: "host-来源",
+				agentName: `agent-子-${"z".repeat(5000)}`,
+			},
+		});
+
+		expect(identity.turnMetadata).toBeDefined();
+		expect(identity.turnMetadata?.length).toBeLessThanOrEqual(4096);
+		expect(identity.turnMetadata).toMatch(/^[\x20-\x7E]+$/);
+		const metadata = readTurnMetadata(identity);
+		expect(metadata.agent_name).not.toContain("子");
+		for (const forbidden of ["sandbox", "workspace", "git", "tools", "timestamp", "turn_start"]) {
+			expect(metadata[forbidden]).toBeUndefined();
+		}
+	});
+});
+
+describe("applyCodexIdentityHeaders", () => {
+	test("authoritatively replaces managed names without touching other headers", () => {
+		const identity = createCodexRequestIdentity("conv-1", "install-1", {
+			turnId: "turn-1",
+			promptCacheKey: "root-1",
+		});
+		const headers: Record<string, string> = {
+			Authorization: "Bearer keep",
+			"User-Agent": "keep/1.0",
+			originator: "custom-originator",
+			"X-Extra": "keep",
+			"X-Codex-Installation-Id": "operator-value",
+			"Session-Id": "wrong-session",
+			"THREAD-ID": "wrong-thread",
+			"X-Client-Request-Id": "wrong-request",
+			"X-Codex-Window-Id": "wrong-window",
+			"X-Codex-Parent-Thread-Id": "stale-parent",
+			"X-OpenAI-Subagent": "stale-subagent",
+			"X-Codex-Turn-Metadata": "stale-metadata",
+		};
+
+		applyCodexIdentityHeaders(headers, identity);
+
+		expect(headers).toEqual({
+			Authorization: "Bearer keep",
+			"User-Agent": "keep/1.0",
+			originator: "custom-originator",
+			"X-Extra": "keep",
+			"X-Codex-Installation-Id": "operator-value",
+			"session-id": "root-1",
+			"thread-id": "conv-1",
+			"x-client-request-id": "conv-1",
+			"x-codex-window-id": deriveCodexWindowId("conv-1"),
+			"x-codex-turn-metadata": identity.turnMetadata ?? "",
+		});
+	});
+
+	test("adds only the subagent headers and keeps their turn blob identical to the body", () => {
+		const identity = createCodexRequestIdentity("child-thread", "install-1", {
+			turnId: "child-turn",
+			rootTurnId: "root-turn",
+			promptCacheKey: "root-session",
+			lineage: {
+				kind: "subagent",
+				parentThreadId: "parent-thread",
+				parentTurnId: "parent-turn",
+				agentName: "child",
+			},
+		});
+		const headers: Record<string, string> = {
+			"session-id": "wrong",
+			"x-codex-parent-thread-id": "wrong",
+			"x-openai-subagent": "wrong",
+		};
+
+		applyCodexIdentityHeaders(headers, identity);
+
+		expect(headers["session-id"]).toBe("root-session");
+		expect(headers["thread-id"]).toBe("child-thread");
+		expect(headers["x-client-request-id"]).toBe("child-thread");
+		expect(headers["x-openai-subagent"]).toBe("collab_spawn");
+		expect(headers["x-codex-parent-thread-id"]).toBe("parent-thread");
+		expect(headers["x-codex-turn-metadata"]).toBe(
+			identity.clientMetadata["x-codex-turn-metadata"] ?? "",
+		);
+	});
+
+	test("removes stale subagent/parent headers for a side chat", () => {
+		const identity = createCodexRequestIdentity("side-thread", "install-1", {
+			turnId: "side-turn",
+			promptCacheKey: "host-session",
+			lineage: { kind: "side", forkedFromThreadId: "host-thread" },
+		});
+		const headers: Record<string, string> = {
+			"x-openai-subagent": "collab_spawn",
+			"x-codex-parent-thread-id": "parent-thread",
+		};
+
+		applyCodexIdentityHeaders(headers, identity);
+
+		expect(headers["session-id"]).toBe("host-session");
+		expect(headers["thread-id"]).toBe("side-thread");
+		expect(headers["x-openai-subagent"]).toBeUndefined();
+		expect(headers["x-codex-parent-thread-id"]).toBeUndefined();
+	});
 });
 
 describe("applyCodexStableRequestFields", () => {
 	test("applies the full stable field set", () => {
-		const body: Record<string, unknown> = { model: "gpt-5.3-codex", stream: true };
+		const body: Record<string, unknown> = {
+			model: "gpt-5.3-codex",
+			stream: true,
+			store: false,
+		};
 
 		applyCodexStableRequestFields(body, {
 			identity: createCodexRequestIdentity("conv-1"),
@@ -70,6 +293,7 @@ describe("applyCodexStableRequestFields", () => {
 		});
 
 		expect(body.prompt_cache_key).toBe("conv-1");
+		expect(body.store).toBe(false);
 		expect(body.tool_choice).toBe("auto");
 		// Parallel tool calls must stay enabled: `false` is a responses-lite-only
 		// field, and NarraFork does not send the lite header.
@@ -94,6 +318,21 @@ describe("applyCodexStableRequestFields", () => {
 		expect(body.prompt_cache_key).toBe(clientMetadata.session_id);
 	});
 
+	test("uses identity.sessionId for cache routing while preserving a side body session", () => {
+		const identity = createCodexRequestIdentity("side-thread", "install-1", {
+			promptCacheKey: "host-session",
+			lineage: { kind: "side", forkedFromThreadId: "host-thread" },
+		});
+		const body: Record<string, unknown> = { store: false };
+
+		applyCodexStableRequestFields(body, { identity });
+
+		expect(body.prompt_cache_key).toBe("host-session");
+		expect(body.client_metadata).toBe(identity.clientMetadata);
+		expect(identity.clientMetadata.session_id).toBe("side-thread");
+		expect(body.store).toBe(false);
+	});
+
 	test("preserves caller-owned fields and overwrites only the stable contract", () => {
 		const body: Record<string, unknown> = {
 			model: "gpt-5.3-codex",
@@ -114,7 +353,7 @@ describe("applyCodexStableRequestFields", () => {
 		expect(body.parallel_tool_calls).toBe(true);
 	});
 
-	test("never emits volatile per-turn tracking fields", () => {
+	test("keeps utility bodies free of per-turn tracking fields", () => {
 		const body: Record<string, unknown> = {};
 
 		applyCodexStableRequestFields(body, {
@@ -123,6 +362,9 @@ describe("applyCodexStableRequestFields", () => {
 		});
 
 		expect(body.turn_metadata).toBeUndefined();
+		expect(
+			(body.client_metadata as Record<string, string>)["x-codex-turn-metadata"],
+		).toBeUndefined();
 		expect(body.window_id).toBeUndefined();
 		expect(body.sandbox).toBeUndefined();
 		expect(body.workspace).toBeUndefined();

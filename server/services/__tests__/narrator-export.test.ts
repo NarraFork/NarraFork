@@ -107,7 +107,7 @@ async function seedToolCall(params: {
 		toolUseId: params.toolUseId,
 		toolName: params.toolName ?? "Read",
 		inputJson: params.input ?? { file_path: "a.ts" },
-		outputJson: params.output ?? "ok",
+		legacyOutputJson: params.output ?? "ok",
 		outputCleared: isClearedToolOutput(params.output),
 		status: params.status ?? "success",
 		durationMs: 12,

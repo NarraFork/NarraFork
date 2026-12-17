@@ -83,13 +83,16 @@ import {
 } from "../lib/narrator-custom-traits";
 import {
 	BOT_TRAIT,
+	codexLineageFromTraits,
 	isSubagentVariant,
 	KNOWLEDGE_KIND_TRAIT,
 	type NarratorTrait,
 	parseTraits,
+	promptCacheKeyFromTraits,
 	redactDraftTraits,
 	subagentVariant,
 	TEAM_TRAIT,
+	withCodexLineageTrait,
 	withPromptCacheKeyTrait,
 } from "../lib/narrator-utils";
 import { normalizeLegacyPermissionMode, resolveInitialRelaxedPlan } from "../lib/permission-modes";
@@ -161,13 +164,16 @@ import {
 import {
 	decodeNarratorBlobJson,
 	insertNarratorContextBlobsSync,
-	type NarratorContextBlobField,
+	NARRATOR_CONTEXT_BLOB_FIELDS,
+	NARRATOR_COUNTER_FIELDS,
 	type NarratorContextBlobPatch,
 	type NarratorRecord,
 	narratorContextBlobExtras,
+	narratorExtrasFor,
 	narratorRecordFromRow,
 	narratorRecordQueryOptions,
 	readNarratorContextBlobsSync,
+	readNarratorCountersSync,
 	WITHOUT_LEGACY_BLOB_COLUMNS,
 } from "./narrator-context-blobs";
 import { isFormerChapterSessionWithoutDirectory, resolveNarratorSessionCwd } from "./narrator-cwd";
@@ -510,6 +516,10 @@ interface CreateSubagentInput {
 	/** Only trusted non-tool creation paths may explicitly declare standalone provenance. */
 	subagentOriginKind?: "standalone";
 	parentNarratorId: string;
+	/** Current parent turn when creation originates in an Agent tool call. */
+	parentTurnId?: string;
+	/** Root turn inherited from the parent; falls back to parentTurnId. */
+	rootTurnId?: string;
 	subagentType: string;
 	cwd: string;
 	title?: string;
@@ -1379,9 +1389,9 @@ async function forkTraits(parent: NarratorRecord): Promise<string[]> {
 		"standalone",
 		...parseTraits(parent.traits).filter((trait) => !excluded.has(trait)),
 	];
-	// A borrowed prompt cache key belongs to the aside that was given it; a fork is its own
-	// conversation (the ask-in-passing route sets the key its aside should use).
-	return withPromptCacheKeyTrait(traits, null);
+	// Borrowed cache/lineage belongs to the aside or subagent that was given it; a fork is
+	// its own conversation (the ask-in-passing route sets the side identity it needs).
+	return withCodexLineageTrait(withPromptCacheKeyTrait(traits, null), null);
 }
 
 /**
@@ -2026,7 +2036,17 @@ export const narratorService = {
 				}
 				assertOrigin = (tx) => {
 					const current = tx.query.narratorToolCalls
-						.findFirst({ where: eq(narratorToolCalls.id, input.originToolCallId as string) })
+						.findFirst({
+							where: eq(narratorToolCalls.id, input.originToolCallId as string),
+							columns: {
+								narratorId: true,
+								toolUseId: true,
+								toolName: true,
+								status: true,
+								executionAttempt: true,
+								executionStartedAt: true,
+							},
+						})
 						.sync();
 					assertNarratorSurfaceObservation(origin, current, [
 						"narratorId",
@@ -2098,7 +2118,27 @@ export const narratorService = {
 				),
 				parentDepth > 0 ? parentPolicy : null,
 			);
-			const subTraits = withRuntimePolicyTrait(["standalone"], runtimePolicy);
+			const parentLineage = codexLineageFromTraits(parent.traits);
+			const rootTurnId = input.rootTurnId ?? input.parentTurnId ?? parentLineage?.rootTurnId;
+			const rootSessionId =
+				parentLineage?.sessionId ??
+				promptCacheKeyFromTraits(parent.traits) ??
+				parent.apiConversationId ??
+				undefined;
+			const lineage = {
+				kind: "subagent" as const,
+				// Codex-only root session/cache lineage. The generic prompt-cache-key trait
+				// belongs to full-prefix side forks and must not leak into other providers.
+				...(rootSessionId ? { sessionId: rootSessionId } : {}),
+				...(parent.apiConversationId ? { parentThreadId: parent.apiConversationId } : {}),
+				...(input.parentTurnId ? { parentTurnId: input.parentTurnId } : {}),
+				...(rootTurnId ? { rootTurnId } : {}),
+				agentName: `${parentLineage?.agentName ?? "/root"}/${id}`,
+			};
+			const subTraits = withCodexLineageTrait(
+				withRuntimePolicyTrait(["standalone"], runtimePolicy),
+				lineage,
+			);
 			const preloadTools = subagentPreloadTools(input.subagentType, runtimePolicy, parentPolicy);
 			// The delegator is the policy/model source and the controller; the model pool
 			// the child follows the source within is fixed now, from the template.
@@ -2638,27 +2678,24 @@ export const narratorService = {
 		columns: C,
 		readBudget: NarratorSurfaceReadBudget = {},
 	): Promise<NarratorColumns<C>> {
-		const {
-			systemPrompt: wantsSystemPrompt,
-			contextUsageSnapshotJson: wantsUsageSnapshot,
-			contextCharCacheJson: wantsCharCache,
-			...rowColumns
-		} = columns as NarratorColumnSelection;
-		const selection = { ...rowColumns, id: true } as Record<string, true>;
-		const blobFields = [
-			wantsSystemPrompt && "systemPrompt",
-			wantsUsageSnapshot && "contextUsageSnapshotJson",
-			wantsCharCache && "contextCharCacheJson",
-		].filter((field): field is NarratorContextBlobField => Boolean(field));
+		const selection: Record<string, true> = { id: true };
+		// Blob fields and message counters live on side tables; they are read as extras.
+		const sideFields: string[] = [];
+		for (const [key, wanted] of Object.entries(columns as NarratorColumnSelection)) {
+			if (!wanted) continue;
+			if (
+				(NARRATOR_CONTEXT_BLOB_FIELDS as readonly string[]).includes(key) ||
+				(NARRATOR_COUNTER_FIELDS as readonly string[]).includes(key)
+			)
+				sideFields.push(key);
+			else selection[key] = true;
+		}
 		const narrator = await readQueryFirst(
 			db.query.narrators.findMany({
 				limit: 1,
 				columns: selection,
-				...(blobFields.length > 0 && {
-					extras: (n) => {
-						const extras = narratorContextBlobExtras(n);
-						return Object.fromEntries(blobFields.map((field) => [field, extras[field]]));
-					},
+				...(sideFields.length > 0 && {
+					extras: (n) => narratorExtrasFor(n, sideFields),
 				}),
 				where: and(eq(narrators.id, id), isNull(narrators.deletedAt)),
 			}),
@@ -2781,7 +2818,10 @@ export const narratorService = {
 					.returning()
 					.all();
 				const blobs = readNarratorContextBlobsSync(tx, [narratorId]);
-				return rows.map((row) => narratorRecordFromRow(row, blobs.get(row.id)));
+				const counters = readNarratorCountersSync(tx, [narratorId]);
+				return rows.map((row) =>
+					narratorRecordFromRow(row, blobs.get(row.id), counters.get(row.id)),
+				);
 			});
 			logger.info("Narrator handle updated", { narratorId, handle: displayHandle });
 			return updated;
@@ -3347,7 +3387,6 @@ export const narratorService = {
 								writeAudience: parent.writeAudience,
 								inheritMode,
 								apiConversationId,
-								contextSummary,
 								contextSummaryChars:
 									inheritMode === "full"
 										? parent.contextSummaryChars
@@ -3361,7 +3400,7 @@ export const narratorService = {
 								updatedAt: now,
 							})
 							.run();
-						insertNarratorContextBlobsSync(tx, id, { systemPrompt });
+						insertNarratorContextBlobsSync(tx, id, { systemPrompt, contextSummary });
 
 						// Resolve and copy refs in one synchronous transaction. This closes the
 						// finalize window: either the finalizer commits first (so its stable marker

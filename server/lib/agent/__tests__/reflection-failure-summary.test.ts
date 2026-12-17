@@ -144,8 +144,27 @@ describe("buildReflectionFallbackMessage", () => {
 
 	test("unknown cause explains the decision ceiling and preserves task state", () => {
 		const message = buildReflectionFallbackMessage("taskReflection", undefined);
-		expect(message).toContain("at most two responses");
+		expect(message).toContain("no usable decision");
 		expect(message).toContain("original task status is preserved");
+	});
+
+	test("只报告未决策的事实，不猜测模型的动机", () => {
+		const summary = "the model replied without calling a decision tool";
+		const en = buildReflectionFallbackMessage("Danger reflection", summary);
+		const zh = buildReflectionFallbackMessage("Danger reflection", summary, "zh-CN");
+		expect(en).toContain("without calling a decision tool");
+		expect(en).not.toContain("ordinary conversation");
+		expect(zh).toContain("未调用决策工具");
+		expect(zh).not.toContain("普通对话");
+	});
+
+	test("an empty reviewer response and an exhausted retry chain stay distinguishable", () => {
+		expect(
+			buildReflectionFallbackMessage("Danger reflection", "the model returned an empty response"),
+		).toContain("empty response");
+		expect(
+			buildReflectionFallbackMessage("Danger reflection", "no decision after 2 retries: stale"),
+		).toContain("no valid decision formed after retrying");
 	});
 
 	for (const locale of ["en", "zh-CN"] as const) {

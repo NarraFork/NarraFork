@@ -317,15 +317,6 @@ export const narrators = sqliteTable(
 		logicalRunId: text("logical_run_id"),
 		/** Mailbox arrival counter; capacity reservations never increment it. */
 		inboxSequence: integer("inbox_sequence").notNull().default(0),
-		/**
-		 * Allocation counter for narrator_message_refs.seq: the next claimable seq, claimed by
-		 * `next_seq = next_seq + 1 … RETURNING` (which doubles as the per-narrator row lock).
-		 * Startup does NOT scan all narrators to repair this counter. On process-lifetime first
-		 * write, choke points raise the floor to at least MAX(refs.seq)+1 inside the write
-		 * transaction (one-way ratchet) and mark the narrator healed only after that transaction
-		 * commits. Project import raises floors for imported ids after import commits.
-		 */
-		nextSeq: integer("next_seq").notNull().default(0),
 		// biome-ignore lint/suspicious/noExplicitAny: forward reference to narratorMessages
 		forkMessageId: text("fork_message_id").references((): any => narratorMessages.id),
 		type: text("type", { enum: ["primary", "subagent"] })
@@ -372,7 +363,8 @@ export const narrators = sqliteTable(
 		originToolCallId: text("origin_tool_call_id"),
 		/** Explicit creation provenance; NULL means unknown legacy origin. */
 		subagentOriginKind: text("subagent_origin_kind", { enum: ["tool", "standalone"] }),
-		contextSummary: text("context_summary"),
+		/** Legacy copy: the summary lives in `narrator_context_blobs` (narrator-context-blobs.ts). */
+		legacyContextSummary: text("context_summary"),
 		contextSummaryChars: integer("context_summary_chars").notNull().default(0),
 		contextSystemChars: integer("context_system_chars").notNull().default(0),
 		contextToolsChars: integer("context_tools_chars").notNull().default(0),
@@ -470,7 +462,6 @@ export const narrators = sqliteTable(
 		taskBackend: text("task_backend", { enum: ["spec", "outline"] })
 			.notNull()
 			.default("spec"),
-		messageCount: integer("message_count").default(0),
 		totalCostUsd: real("total_cost_usd").default(0),
 		lastMessageAt: text("last_message_at"),
 		lastStopReason: text("last_stop_reason", { enum: ["user_interrupt", "error", "normal"] }),
@@ -570,10 +561,6 @@ export const narrators = sqliteTable(
 		isAskInPassing: integer("is_ask_in_passing", { mode: "boolean" }).notNull().default(false),
 		/** ISO timestamp when the current (or last) turn started */
 		turnStartedAt: text("turn_started_at"),
-		/** Monotonically increasing counter bumped on every message add/delete/update */
-		messageVersion: integer("message_version").notNull().default(0),
-		/** Durable model-source invalidation, independent of display/WS versions and usage. */
-		modelHistoryRevision: integer("model_history_revision").notNull().default(0),
 		/** Monotonically increasing counter bumped when the visible timeline structure changes. */
 		messageStructureVersion: integer("message_structure_version").notNull().default(0),
 		/**
@@ -1390,6 +1377,41 @@ export const narratorContextBlobs = sqliteTable("narrator_context_blobs", {
 	contextCharCacheJson: text("context_char_cache_json", {
 		mode: "json",
 	}).$type<ContextCharCache>(),
+	contextSummary: text("context_summary"),
+});
+
+/**
+ * The narrow per-narrator counters, kept off the wide `narrators` row so the bumps that fire
+ * on every streamed block, tool result and appended message rewrite a few bytes instead of
+ * the whole session row. A row is created on the first bump and deleted with its narrator; a
+ * narrator with no row reads 0 for every counter.
+ */
+export const narratorRuntime = sqliteTable("narrator_runtime", {
+	narratorId: text("narrator_id")
+		.primaryKey()
+		.references(() => narrators.id, { onDelete: "cascade" }),
+	/**
+	 * Durable model-source invalidation, bumped by the model-history triggers (contract v7). Only
+	 * here: the legacy `narrators` column it was seeded from was copied over and dropped.
+	 */
+	modelHistoryRevision: integer("model_history_revision").notNull().default(0),
+	/*
+	 * The hot message counters, here only (the `narrators` columns they replaced were dropped
+	 * after a backfill). NULL reads as 0: a row created by a model-history bump leaves them
+	 * unset until the first counter write (narrator-runtime-counters).
+	 */
+	/**
+	 * Next claimable `narrator_message_refs.seq`, claimed by `next_seq = next_seq + 1 …
+	 * RETURNING` (the claim also locks the narrator). Startup does not scan every narrator to
+	 * repair it: on a process's first write, choke points raise the floor to at least
+	 * MAX(refs.seq)+1 inside the write transaction (a one-way ratchet), and project import raises
+	 * the floors of imported ids after it commits.
+	 */
+	nextSeq: integer("next_seq"),
+	/** Message sync token, bumped on every message add/delete/update. */
+	messageVersion: integer("message_version"),
+	/** Insert-count upper bound of the narrator's message refs (narrator-message-count.ts). */
+	messageCount: integer("message_count"),
 });
 
 // === narrator_messages ===
@@ -1625,7 +1647,12 @@ export const narratorToolCalls = sqliteTable(
 		/** Incremented transactionally for input/output/status/attempt ordering changes. */
 		modelRevision: integer("model_revision").notNull().default(0),
 		inputJson: text("input_json", { mode: "json" }),
-		outputJson: text("output_json", { mode: "json" }),
+		/**
+		 * LEGACY home of a call's result: results are moving to `narrator_tool_outputs`, so this
+		 * column is NULL once a row's result lives there. Nothing outside `tool-call-output.ts`
+		 * reads it; everyone else reads the effective result through that module.
+		 */
+		legacyOutputJson: text("output_json", { mode: "json" }),
 		inputChars: integer("input_chars").notNull().default(0),
 		outputChars: integer("output_chars").notNull().default(0),
 		/**
@@ -1819,6 +1846,20 @@ export const narratorToolCalls = sqliteTable(
 		index("idx_toolcalls_started_at").on(table.startedAt, table.id),
 	],
 );
+
+/**
+ * A tool call's result, kept off the `narrator_tool_calls` ledger row. Results are most of that
+ * table's bytes (file reads, grep and shell output), and SQLite stores a row's columns in order,
+ * so on the ledger every status, revision or metadata read of a large call walked past the
+ * result first. One row per call that has a result here; a call without one reads its legacy
+ * column (`tool-call-output.ts` is the only module that knows both homes).
+ */
+export const narratorToolOutputs = sqliteTable("narrator_tool_outputs", {
+	toolCallId: text("tool_call_id")
+		.primaryKey()
+		.references(() => narratorToolCalls.id, { onDelete: "cascade" }),
+	outputJson: text("output_json", { mode: "json" }),
+});
 
 // === narrator_blocks (docs/BLOCK_STORAGE-DESIGN.md §4.1) ===
 /**
@@ -4170,6 +4211,12 @@ export const runtimePublicationOutbox = sqliteTable(
 		deliveryId: text("delivery_id").notNull(),
 		dedupeKey: text("dedupe_key").notNull(),
 		lastError: text("last_error"),
+		/**
+		 * A notice the recipient reads on its next run but that never starts one, e.g. a
+		 * background command a server restart settled as failed. Carried into the mailbox
+		 * receipt as `metadataJson.passive`.
+		 */
+		passive: integer("passive", { mode: "boolean" }).notNull().default(false),
 		createdAt: text("created_at").notNull(),
 		updatedAt: text("updated_at").notNull(),
 	},

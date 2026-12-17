@@ -37,6 +37,7 @@ import { resolveInitialRelaxedPlan } from "../lib/permission-modes";
 import { FOLLOW_DEFAULT_MODEL, settings } from "../lib/settings";
 import type { ImageRef } from "../lib/uploads";
 import { insertNarratorContextBlobsSync } from "../services/narrator-context-blobs";
+import { messageCountOf } from "../services/narrator-runtime-counters";
 import { sendMessage } from "../services/narrator-session";
 import { pendingPermissions } from "../services/narrator-session-state";
 import { getRecentTabUserIdsForNarrator, listAllRecentTabs } from "../services/recent-tabs-service";
@@ -710,7 +711,6 @@ class Gateway {
 					status: "idle",
 					model: FOLLOW_DEFAULT_MODEL,
 					permissionMode: gwPermMode,
-					messageCount: 0,
 					totalCostUsd: 0,
 					// 无人值守 IM 不跟随用户的 fastModeDefault，显式关闭以免意外走 priority 计费。
 					fastModeOverride: "off",
@@ -727,7 +727,6 @@ class Gateway {
 					traits: ["standalone"],
 					// A new root session like any other: the outline's while it is switched on.
 					taskBackend: defaultTaskBackendForNewSession(),
-					messageVersion: 0,
 					// Access control: the auto-resolved deployment user owns the session, the
 					// same id already used for attribution and knowledge-base reads below. It
 					// can be null on a brand-new install with no users yet, which leaves the
@@ -1524,9 +1523,9 @@ class Gateway {
 								id: true,
 								status: true,
 								model: true,
-								messageCount: true,
 								totalCostUsd: true,
 							},
+							extras: (n) => ({ messageCount: messageCountOf(n).as("nrt_message_count") }),
 						}),
 						{ executionPolicy: "worker-required", maxRows: 1 },
 					);

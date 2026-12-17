@@ -24,6 +24,7 @@ import (
 	"github.com/narrafork/executor/internal/buildinfo"
 	"github.com/narrafork/executor/internal/config"
 	"github.com/narrafork/executor/internal/handlers"
+	"github.com/narrafork/executor/internal/protocol"
 	"github.com/narrafork/executor/internal/rpc"
 	"github.com/narrafork/executor/internal/wire"
 )
@@ -354,13 +355,13 @@ func (c *Client) hello(includeToken bool) rpc.HelloFrame {
 		rules = append(rules, rpc.PathRuleFrame{Action: rule.Action, Path: rule.Path})
 	}
 	hello := rpc.HelloFrame{
-		Type:            "hello",
+		Type:            protocol.FrameHello,
 		ProtocolVersion: rpc.ProtocolVersion,
 		DeviceRef:       c.cfg.DeviceRef,
 		AgentVersion:    buildinfo.Version,
 		Platform:        c.platform,
 		DefaultCwd:      c.cfg.DefaultCwd,
-		Capabilities:    c.caps,
+		Capabilities:    rpc.AdvertisedCapabilities(c.caps),
 		PathRules:       rules,
 		// Reported explicitly: an empty rule list and "this build does not report
 		// rules" must not look identical to the server, or the UI would show a
@@ -385,7 +386,7 @@ func (c *Client) authenticateDirect(state *connectionState) (rpc.HelloAckFrame, 
 		return rpc.HelloAckFrame{}, err
 	}
 	init := rpc.AuthInitFrame{
-		Type:          "auth_init",
+		Type:          protocol.FrameAuthInit,
 		AuthVersion:   rpc.AuthVersion,
 		DeviceRef:     c.cfg.DeviceRef,
 		ExecutorNonce: executorNonce,
@@ -401,18 +402,18 @@ func (c *Client) authenticateDirect(state *connectionState) (rpc.HelloAckFrame, 
 			return rpc.HelloAckFrame{}, err
 		}
 		switch frame.Type {
-		case "auth_challenge":
+		case protocol.FrameAuthChallenge:
 			if err := json.Unmarshal(data, &challenge); err != nil {
 				return rpc.HelloAckFrame{}, fmt.Errorf("decode auth challenge: %w", err)
 			}
 			goto challengeReceived
-		case "ping":
-			if err := state.writeJSON(handshakeCtx, map[string]string{"type": "pong"}); err != nil {
+		case protocol.FramePing:
+			if err := state.writeJSON(handshakeCtx, protocol.PongFrame{Type: protocol.FramePong}); err != nil {
 				return rpc.HelloAckFrame{}, err
 			}
-		case "pong":
+		case protocol.FramePong:
 			// heartbeat acknowledgement is allowed during the handshake
-		case "rpc", "rpc_cancel":
+		case protocol.FrameRequest, protocol.FrameCancel:
 			return rpc.HelloAckFrame{}, fmt.Errorf("received %s before authentication", frame.Type)
 		default:
 			return rpc.HelloAckFrame{}, fmt.Errorf("unexpected %s during direct authentication", frame.Type)
@@ -443,7 +444,7 @@ challengeReceived:
 		return rpc.HelloAckFrame{}, err
 	}
 	if err := state.writeJSON(handshakeCtx, rpc.AuthProofFrame{
-		Type:          "auth_proof",
+		Type:          protocol.FrameAuthProof,
 		AuthVersion:   rpc.AuthVersion,
 		DeviceRef:     c.cfg.DeviceRef,
 		ExecutorNonce: executorNonce,
@@ -480,7 +481,7 @@ func (c *Client) awaitHelloAck(ctx context.Context, state *connectionState) (rpc
 			return rpc.HelloAckFrame{}, err
 		}
 		switch frame.Type {
-		case "hello_ack":
+		case protocol.FrameHelloAck:
 			var ack rpc.HelloAckFrame
 			if err := json.Unmarshal(data, &ack); err != nil {
 				return rpc.HelloAckFrame{}, fmt.Errorf("decode hello ack: %w", err)
@@ -489,13 +490,13 @@ func (c *Client) awaitHelloAck(ctx context.Context, state *connectionState) (rpc
 				return rpc.HelloAckFrame{}, fmt.Errorf("handshake rejected: %s", ack.Error)
 			}
 			return ack, nil
-		case "ping":
-			if err := state.writeJSON(ctx, map[string]string{"type": "pong"}); err != nil {
+		case protocol.FramePing:
+			if err := state.writeJSON(ctx, protocol.PongFrame{Type: protocol.FramePong}); err != nil {
 				return rpc.HelloAckFrame{}, err
 			}
-		case "pong":
+		case protocol.FramePong:
 			// heartbeat acknowledgement is allowed during the handshake
-		case "rpc", "rpc_cancel":
+		case protocol.FrameRequest, protocol.FrameCancel:
 			return rpc.HelloAckFrame{}, fmt.Errorf("received %s before hello_ack", frame.Type)
 		default:
 			return rpc.HelloAckFrame{}, fmt.Errorf("unexpected %s while awaiting hello_ack", frame.Type)
@@ -524,11 +525,11 @@ func (s *connectionState) serveAuthenticated() error {
 			continue
 		}
 		switch frame.Type {
-		case "ping":
-			_ = s.writeJSON(s.ctx, map[string]string{"type": "pong"})
-		case "pong":
+		case protocol.FramePing:
+			_ = s.writeJSON(s.ctx, protocol.PongFrame{Type: protocol.FramePong})
+		case protocol.FramePong:
 			// heartbeat ack
-		case "rpc":
+		case protocol.FrameRequest:
 			var req rpc.RequestFrame
 			if err := json.Unmarshal(data, &req); err != nil {
 				log.Printf("bad rpc frame: %v", err)
@@ -537,7 +538,7 @@ func (s *connectionState) serveAuthenticated() error {
 			// Register before reading the next frame: an immediately following
 			// rpc_cancel must find this request even if its worker has not run.
 			s.handleRequest(req)
-		case "rpc_cancel":
+		case protocol.FrameCancel:
 			var cf rpc.CancelFrame
 			if err := json.Unmarshal(data, &cf); err == nil {
 				s.cancelRequest(cf.ID)
@@ -584,7 +585,7 @@ func (s *connectionState) runRequest(reqCtx context.Context, req rpc.RequestFram
 			return
 		}
 		_ = s.writeJSON(reqCtx, rpc.StreamFrame{
-			Type:     "rpc_stream",
+			Type:     protocol.FrameStream,
 			ID:       req.ID,
 			Channel:  channel,
 			ChunkB64: base64.StdEncoding.EncodeToString(chunk),
@@ -597,7 +598,7 @@ func (s *connectionState) runRequest(reqCtx context.Context, req rpc.RequestFram
 		return
 	}
 
-	res := rpc.ResultFrame{Type: "rpc_result", ID: req.ID}
+	res := rpc.ResultFrame{Type: protocol.FrameResult, ID: req.ID}
 	if err != nil {
 		res.OK = false
 		res.Error = err.Error()

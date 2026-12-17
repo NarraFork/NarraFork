@@ -33,6 +33,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../db";
 import { narratorMessageRefs, narratorMessages, narrators } from "../db/schema";
 import { type ReadQueryOptions, readQuery, readQueryFirst } from "../db/worker-read";
+import { messageVersionOf } from "./narrator-runtime-counters";
 
 const exactRefCounts = new Map<string, { version: number; count: number }>();
 const EXACT_COUNT_CACHE_LIMIT = 256;
@@ -66,7 +67,7 @@ export async function readNarratorMessageRefCountSnapshot(
 	const row = await readQueryFirst(
 		db
 			.select({
-				version: narrators.messageVersion,
+				version: messageVersionOf(narrators),
 				count: sql<number>`(SELECT count(*) FROM narrator_message_refs exact_refs
 				WHERE exact_refs.narrator_id = ${narratorId})`,
 			})

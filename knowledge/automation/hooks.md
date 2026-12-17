@@ -23,7 +23,7 @@ keywords:
   - stopHooks
   - 钩子
 status: draft
-verified_at: a58f7f0c894d9f5a651529336afeee76f365b82e
+verified_at: 1895cb5abc3f6e3e8688a0d9ef0969054d3264e6
 ---
 # 钩子
 

@@ -40,6 +40,7 @@ import {
 	type RestartRecoveryObservation,
 	type RestartTool,
 } from "./recovery-observation";
+import { toolOutputJson } from "./tool-call-output";
 
 type ContinuationReadOptions = Pick<ReadQueryOptions, "signal" | "deadlineAt" | "timeoutMs">;
 
@@ -1029,7 +1030,7 @@ export const toolContinuationService = {
 				toolUseId: narratorToolCalls.toolUseId,
 				messageId: narratorToolCalls.messageId,
 				status: narratorToolCalls.status,
-				outputJson: narratorToolCalls.outputJson,
+				outputJson: toolOutputJson,
 			})
 			.from(narratorToolCalls)
 			.where(eq(narratorToolCalls.id, toolCallId))

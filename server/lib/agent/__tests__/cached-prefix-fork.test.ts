@@ -118,7 +118,18 @@ describe("cached-prefix-fork", () => {
 	test("buildCachedPrefixForkParams preserves prefix, sets diagnosticFork, and isolates transport", () => {
 		const id = TEST_IDS[1];
 		const adapter = makeAdapter();
-		rememberCachedPrefixAnchor(id, adapter, makeParams(), "openai", "cred-1", () => true);
+		rememberCachedPrefixAnchor(
+			id,
+			adapter,
+			makeParams({
+				turnId: "parent-turn",
+				rootTurnId: "root-turn",
+				codexLineage: { kind: "subagent", parentTurnId: "grandparent-turn" },
+			}),
+			"openai",
+			"cred-1",
+			() => true,
+		);
 		const anchor = requireCachedPrefixAnchor(id);
 
 		const forkParams = buildCachedPrefixForkParams(anchor, {
@@ -132,6 +143,10 @@ describe("cached-prefix-fork", () => {
 		expect(forkParams.conversationId).toBe("conv-test-1");
 		expect(forkParams.stickySessionKey).toBe("sticky-session-1");
 		expect(forkParams.transportSessionKey).toBe("compact:cpf-test-2:1");
+		expect(forkParams.codexSessionId).toBe("compact:cpf-test-2:1");
+		expect(forkParams.turnId).toBe("compact:cpf-test-2:1");
+		expect(forkParams.rootTurnId).toBe("compact:cpf-test-2:1");
+		expect(forkParams.codexLineage).toBeUndefined();
 		expect(forkParams.resetUpstreamSession).toBe(true);
 		expect(forkParams.diagnosticFork?.suffix).toBe("Summarize this session.");
 		expect(forkParams.diagnosticFork?.credentialId).toBe("cred-1");

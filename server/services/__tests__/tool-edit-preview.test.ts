@@ -98,7 +98,7 @@ function tool(
 				old_string: "INPUT_OLD_IS_NOT_EVIDENCE",
 				new_string: "INPUT_NEW_IS_NOT_EVIDENCE",
 			},
-			outputJson: { _metadata: { startLine: 3, endLine: 4, newEndLine: 5 } },
+			legacyOutputJson: { _metadata: { startLine: 3, endLine: 4, newEndLine: 5 } },
 			createdAt: now,
 		})
 		.run();

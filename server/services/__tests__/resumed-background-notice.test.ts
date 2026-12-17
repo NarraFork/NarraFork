@@ -94,7 +94,7 @@ async function seedDestination(time: string) {
 		executionAttempt: 1,
 		executionIdentityVersion: 1,
 		status: "success",
-		outputJson: "START RECEIPT",
+		legacyOutputJson: "START RECEIPT",
 		createdAt: time,
 	});
 }
@@ -185,7 +185,7 @@ describe("a user-continued run keeps its result in its own session", () => {
 				expect(
 					(
 						await db
-							.select({ output: narratorToolCalls.outputJson })
+							.select({ output: narratorToolCalls.legacyOutputJson })
 							.from(narratorToolCalls)
 							.where(eq(narratorToolCalls.id, "notice-agent-call"))
 					)[0]?.output,

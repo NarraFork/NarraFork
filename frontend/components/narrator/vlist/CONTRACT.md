@@ -31,6 +31,7 @@
 - `PreparedRuleBlock` — 分隔线（固定 `height`）
 - `PreparedFixedBlock` — 固定高度块（图标行/单行 dimmed/badge/图片占位/工具详情 maxHeight 区），`height` + `tag` + 可选 `data`
 - `PreparedUnknownBlock` — 不可预测块（mermaid/katex/未知图片），`placeholderHeight` + `tag`
+  - mermaid 的 `placeholderHeight` 不是猜测值，是**收起态的精确高度** `MERMAID_COLLAPSED_HEIGHT`（`shared/pretext-layout/mermaid-geometry.ts`）。分块加载中、mermaid 渲染中、fit 模式成图、渲染失败/超长的源码回退，四种收起态都画在这个固定高度的盒子里（超出部分在盒内裁剪或滚动），所以图加载完成不会改动行高；只有用户点「实际大小」才会让行变高。改任何一个收起态的样式都必须保持这个高度，`mermaid-height.browser.test.ts` 在真实 Chromium 里守着。
 
 所有块共享 `PreparedBlockBase`：`marginTop` / `contentLeft` / `quoteRailLefts` / `markerText` / `markerLeft` / `markerClassName`。
 

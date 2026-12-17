@@ -22,20 +22,16 @@ func loginShell(command string) (string, []string) {
 
 // commandEnv builds the environment for an exec. In fresh mode it keeps a
 // minimal set; otherwise it inherits the executor process env. Extra overrides
-// from params.env are applied last.
-func commandEnv(freshEnv bool, params map[string]any) []string {
+// from the env param are applied last.
+func commandEnv(freshEnv bool, overrides map[string]string) []string {
 	var env []string
 	if freshEnv {
 		env = freshBaseEnv()
 	} else {
 		env = os.Environ()
 	}
-	if overrides, ok := params["env"].(map[string]any); ok {
-		for k, v := range overrides {
-			if s, ok := v.(string); ok {
-				env = append(env, k+"="+s)
-			}
-		}
+	for k, v := range overrides {
+		env = append(env, k+"="+v)
 	}
 	return env
 }

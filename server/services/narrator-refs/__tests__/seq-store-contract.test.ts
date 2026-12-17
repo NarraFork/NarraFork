@@ -30,6 +30,10 @@ import {
 	captureWorkerRejectionThrower,
 	getNarratorWorkerTestDb,
 } from "../../__tests__/narrator-worker-fixture";
+import {
+	nextSeqSql,
+	messageVersionOf as runtimeMessageVersionOf,
+} from "../../narrator-runtime-counters";
 
 const fixture = getNarratorWorkerTestDb();
 const { db, sqlite } = fixture;
@@ -100,7 +104,7 @@ function refsOf(narratorId: string): { messageId: string; seq: number }[] {
 function messageVersionOf(narratorId: string): number {
 	return (
 		db
-			.select({ v: narrators.messageVersion })
+			.select({ v: runtimeMessageVersionOf(narrators) })
 			.from(narrators)
 			.where(eq(narrators.id, narratorId))
 			.get()?.v ?? -1
@@ -205,7 +209,9 @@ describe("concurrent appends", () => {
 			)
 			.run("lag-r", "lagging", "lag-m", 4);
 		expect(
-			sqlite.prepare("SELECT next_seq AS v FROM narrators WHERE id = ?").get("lagging") as {
+			sqlite
+				.prepare(`SELECT ${nextSeqSql("narrators")} AS v FROM narrators WHERE id = ?`)
+				.get("lagging") as {
 				v: number;
 			},
 		).toEqual({ v: 0 });
@@ -222,7 +228,9 @@ describe("concurrent appends", () => {
 		expect(isNarratorSeqFloorHealed("lagging")).toBe(true);
 		expect(
 			(
-				sqlite.prepare("SELECT next_seq AS v FROM narrators WHERE id = ?").get("lagging") as {
+				sqlite
+					.prepare(`SELECT ${nextSeqSql("narrators")} AS v FROM narrators WHERE id = ?`)
+					.get("lagging") as {
 					v: number;
 				}
 			).v,
@@ -550,7 +558,10 @@ describe("fork floor", () => {
 			})
 			.where(eq(narratorMessages.id, "compact"))
 			.run();
-		db.update(narrators).set({ contextSummary: "summary" }).where(eq(narrators.id, "parent")).run();
+		db.update(narrators)
+			.set({ legacyContextSummary: "summary" })
+			.where(eq(narrators.id, "parent"))
+			.run();
 		const child = await narratorService.forkNarrator("parent", null, { inheritMode: "full" });
 		const own = await narratorPersistence.persistUserMessage(child.id, "before backfill");
 		expect(own.seq).toBe(12);

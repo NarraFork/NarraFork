@@ -10,17 +10,24 @@ import { LOCAL_EXECUTOR_ENDPOINT_ID } from "./endpoint";
 export const LOCAL_EXECUTOR_WAIT_MS = 3_000;
 let unavailableLogged = false;
 
+/** Why the local executor cannot take a piece of work now. */
+export type LocalExecutorUnavailableReason = "disabled" | "unavailable" | "missingFeature";
+
+export type LocalExecutorAvailability =
+	| { endpoint: string }
+	| { endpoint: null; reason: LocalExecutorUnavailableReason };
+
 /**
- * The local executor's endpoint when it can take work now: enabled
+ * Whether the local executor can take work needing `features` now: enabled
  * (`workspace.localExecutor`), connected (or started) within `waitMs`, and
- * declaring every feature in `features`. A slower start continues
- * in the background for later work.
+ * declaring every feature. A slower start continues in the background for later
+ * work.
  */
-export async function localExecutorEndpointWithin(
+export async function localExecutorAvailability(
 	features: readonly string[],
 	waitMs = LOCAL_EXECUTOR_WAIT_MS,
-): Promise<string | null> {
-	if (settings.workspace?.localExecutor === false) return null;
+): Promise<LocalExecutorAvailability> {
+	if (settings.workspace?.localExecutor === false) return { endpoint: null, reason: "disabled" };
 	// Loaded on first use: only a NarraFork that uses the local executor needs it.
 	const { localExecutorSupervisor } = await import("./supervisor");
 	const supervisor = localExecutorSupervisor();
@@ -31,8 +38,8 @@ export async function localExecutorEndpointWithin(
 			reason: result.reason,
 		});
 	}
-	if (result?.status !== "ready") return null;
+	if (result?.status !== "ready") return { endpoint: null, reason: "unavailable" };
 	return features.every((feature) => supervisor.hasFeature(feature))
-		? LOCAL_EXECUTOR_ENDPOINT_ID
-		: null;
+		? { endpoint: LOCAL_EXECUTOR_ENDPOINT_ID }
+		: { endpoint: null, reason: "missingFeature" };
 }

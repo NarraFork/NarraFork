@@ -19,10 +19,12 @@ beforeEach(() => {
 		id TEXT PRIMARY KEY, type TEXT DEFAULT 'primary', variant TEXT DEFAULT 'primary',
 		parent_narrator_id TEXT, runtime_registration_json TEXT, context_char_revision INTEGER DEFAULT 0, context_system_chars INTEGER DEFAULT 0,
 		context_summary_chars INTEGER DEFAULT 0, context_tools_chars INTEGER DEFAULT 0,
-		context_usage_snapshot_json TEXT, system_prompt TEXT, context_char_cache_json TEXT);
+		context_usage_snapshot_json TEXT, system_prompt TEXT, context_char_cache_json TEXT,
+		context_summary TEXT);
 	 CREATE TABLE narrator_context_blobs (
 		narrator_id TEXT PRIMARY KEY REFERENCES narrators(id) ON DELETE CASCADE,
-		system_prompt TEXT, context_usage_snapshot_json TEXT, context_char_cache_json TEXT);
+		system_prompt TEXT, context_usage_snapshot_json TEXT, context_char_cache_json TEXT,
+		context_summary TEXT);
 	 CREATE TABLE narrator_message_refs (
 		narrator_id TEXT, message_id TEXT, seq INTEGER, is_compact INTEGER DEFAULT 0, segment_compact_id TEXT);
 	 CREATE INDEX refs_seq ON narrator_message_refs(narrator_id, seq);

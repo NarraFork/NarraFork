@@ -14,6 +14,7 @@ import { NotFoundError } from "../lib/errors";
 import { logger } from "../lib/logger";
 import { buildNarratorCleanupPlan } from "./database-cleanup-utils";
 import { storedBodyBytesSql } from "./narrator-body-reads";
+import { messageCountOf } from "./narrator-runtime-counters";
 import { narratorService } from "./narrator-service";
 import { isLoopRunning } from "./narrator-session";
 import { withIdleNarratorCleanupAdmission } from "./narrator-session-state";
@@ -37,7 +38,7 @@ const cleanupColumns = {
 	traits: narrators.traits,
 	title: narrators.title,
 	status: narrators.status,
-	messageCount: narrators.messageCount,
+	messageCount: messageCountOf(narrators),
 	createdAt: narrators.createdAt,
 	updatedAt: narrators.updatedAt,
 	lastMessageAt: narrators.lastMessageAt,
@@ -46,7 +47,9 @@ const cleanupColumns = {
 	deletedAt: narrators.deletedAt,
 };
 type CleanupRow = typeof narrators.$inferSelect;
-type TreeRow = Pick<CleanupRow, keyof typeof cleanupColumns>;
+type TreeRow = Pick<CleanupRow, Exclude<keyof typeof cleanupColumns, "messageCount">> & {
+	messageCount: number;
+};
 
 /** A truncated subtree must never reach remove(): that method recursively deletes it. */
 async function loadBoundedSubtree(root: TreeRow): Promise<TreeRow[] | null> {

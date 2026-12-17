@@ -48,6 +48,7 @@ import {
 	type LocalFileChangeRuntime,
 } from "./file-change-runtime";
 import { withFileWrite } from "./file-write-queue";
+import { exactly, messageVersionOf, writeRuntimeCountersSync } from "./narrator-runtime-counters";
 import { narratorService } from "./narrator-service";
 import * as narratorState from "./narrator-session-state";
 import * as projectIndex from "./project-index";
@@ -170,11 +171,11 @@ async function seedFixture(owner: HttpFixtureLifetime) {
 				cwd: workspace,
 				ownerUserId: userId,
 				contextProjectId: projectId,
-				messageVersion: 7,
 				createdAt: now(),
 				updatedAt: now(),
 			})
 			.run();
+		db.insert(schema.narratorRuntime).values({ narratorId: narratorId, messageVersion: 7 }).run();
 	});
 	token = await createToken(userId);
 	otherToken = await createToken(otherId);
@@ -314,7 +315,7 @@ function messageRefs() {
 }
 function messageVersion() {
 	return db
-		.select({ version: schema.narrators.messageVersion })
+		.select({ version: messageVersionOf(schema.narrators) })
 		.from(schema.narrators)
 		.where(eq(schema.narrators.id, narratorId))
 		.get()?.version;
@@ -1078,11 +1079,11 @@ describe("action-bound HTTP preview and real local execution", () => {
 				cwd: workspace,
 				ownerUserId: userId,
 				contextProjectId: projectId,
-				messageVersion: 3,
 				createdAt: now(),
 				updatedAt: now(),
 			})
 			.run();
+		db.insert(schema.narratorRuntime).values({ narratorId: parentId, messageVersion: 3 }).run();
 		db.insert(schema.narratorMessages)
 			.values({
 				id: parentMessage,
@@ -3063,10 +3064,7 @@ describe("lazy fork revert preparation", () => {
 		});
 		expect(messageVersion()).toBe(version);
 		expect(messageRefs().map((ref) => ref.messageId)).not.toContain(oldest);
-		db.update(schema.narrators)
-			.set({ messageVersion: (version ?? 0) + 1 })
-			.where(eq(schema.narrators.id, child.id))
-			.run();
+		writeRuntimeCountersSync(db, child.id, [exactly("message_version", (version ?? 0) + 1)]);
 		const staleResponse = await prepare({
 			idempotencyKey: "explicit-old-version",
 			expectedMessageVersion: version,

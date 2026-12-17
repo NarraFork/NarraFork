@@ -11,7 +11,7 @@ import { AnthropicProvider } from "../anthropic-provider";
 import { GeminiInteractionsProvider } from "../gemini-interactions-provider";
 import { GeminiProvider } from "../gemini-provider";
 import { buildAdapterHistory, historyTail } from "../history-build";
-import { LoopTranscript } from "../loop-transcript";
+import { LoopTranscript, withGatedStep, withOpenCallSettled } from "../loop-transcript";
 import { OpenAIProvider } from "../openai-provider";
 import { projectHistory } from "../projection";
 import type { DbMessage, ProviderAdapter } from "../provider";
@@ -381,6 +381,82 @@ describe("loop transcript", () => {
 		expect(turns.at(-1)).toMatchObject({
 			results: [{ wireId: "shot", images: [{ mediaType: "image/png", base64: PNG }] }],
 		});
+	});
+
+	test("a gate reads the step that made its call, every call in it answered", async () => {
+		const transcript = new LoopTranscript();
+		transcript.appendInput("check the browser");
+		const request = transcript.withInput("");
+		const step = [
+			{ type: "text" as const, text: "Checking the prerequisites." },
+			...["done", "gated", "running"].map((id) => ({
+				type: "tool_use" as const,
+				toolUseId: id,
+				name: "Bash",
+				input: { command: `${id} command` },
+			})),
+		];
+		const rows = withGatedStep(
+			request,
+			step,
+			(id) => (id === "done" ? { output: "found it" } : undefined),
+			(id) => (id === "gated" ? "paused" : "pending"),
+		);
+		// The request's rows are kept as they were sent; the step only extends them.
+		expect(rows.slice(0, request.length)).toEqual(request);
+		expect(transcript.rows).toEqual(request);
+		const { turns } = await projectHistory(rows, TARGET);
+		expect(turns.map((turn) => turn.kind)).toEqual(["input", "assistant", "tool_results"]);
+		expect(JSON.stringify(turns[1])).toContain("gated command");
+		expect(turns.at(-1)).toMatchObject({
+			results: [
+				{ wireId: "done", text: "found it" },
+				{ wireId: "gated", text: "paused" },
+				{ wireId: "running", text: "pending" },
+			],
+		});
+		// A step with no call yet adds nothing.
+		expect(
+			withGatedStep(
+				request,
+				[step[0]],
+				() => undefined,
+				() => "x",
+			),
+		).toEqual(request);
+	});
+
+	test("a recovered gate's open call is answered on a copy; settled calls stay as stored", async () => {
+		const transcript = new LoopTranscript();
+		transcript.appendInput("check the browser");
+		toolStep(transcript, ["done", "gated"]);
+		transcript.settleTool("done", { output: "found it" });
+		// As a host rebuild after a restart has it: the gated call's ledger entry is open.
+		const stored = transcript.rows.map((row) =>
+			row.toolCalls
+				? {
+						...row,
+						toolCalls: row.toolCalls.map((call) =>
+							call.toolUseId === "gated" ? { ...call, status: "pending" } : call,
+						),
+					}
+				: row,
+		);
+		const hidden = await projectHistory(stored, TARGET);
+		expect(JSON.stringify(hidden.turns)).not.toContain("gated.txt");
+
+		const rows = withOpenCallSettled(stored, "gated", "paused");
+		expect(stored[1]?.toolCalls?.[1]?.status).toBe("pending");
+		const { turns } = await projectHistory(rows, TARGET);
+		expect(JSON.stringify(turns[1])).toContain("gated.txt");
+		expect(turns.at(-1)).toMatchObject({
+			results: [
+				{ wireId: "done", text: "found it" },
+				{ wireId: "gated", text: "paused" },
+			],
+		});
+		expect(withOpenCallSettled(rows, "done", "x")).toEqual(rows);
+		expect(withOpenCallSettled(rows, "missing", "x")).toEqual(rows);
 	});
 
 	test("the input is sent as written, without a sender marker", async () => {

@@ -1,16 +1,18 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { eq } from "drizzle-orm";
+import { eq, getTableColumns } from "drizzle-orm";
 import { cleanDb, getTestDb } from "../../tests/setup";
 import {
 	aclGrants,
 	narratorMessageRefs,
 	narratorMessages,
+	narratorRuntime,
 	narrators,
 	narratorToolCalls,
 	userRecentTabs,
 	users,
 } from "../db/schema";
 import { readNarratorContextBlobSync } from "./narrator-context-blobs";
+import { nextSeqOf } from "./narrator-runtime-counters";
 
 const { db, sqlite } = getTestDb();
 const NOW = "2026-10-31T00:00:00.000Z";
@@ -54,7 +56,11 @@ function narrator(values: { id: string } & Partial<typeof narrators.$inferInsert
 
 /** The stored row with its context blobs read the way the app reads them. */
 function narratorRow(id: string) {
-	const row = db.select().from(narrators).where(eq(narrators.id, id)).get();
+	const row = db
+		.select({ ...getTableColumns(narrators), nextSeq: nextSeqOf(narrators) })
+		.from(narrators)
+		.where(eq(narrators.id, id))
+		.get();
 	return row && { ...row, ...readNarratorContextBlobSync(db, id) };
 }
 
@@ -152,7 +158,6 @@ describe("modeltrace cabin", () => {
 			id: "cabin",
 			ownerUserId: "alice",
 			status: "working",
-			nextSeq: 4,
 			errorMessage: "stale",
 			apiConversationId: "conv",
 			substatus: '["error"]',
@@ -167,6 +172,7 @@ describe("modeltrace cabin", () => {
 				composition: null,
 			},
 		});
+		db.insert(narratorRuntime).values({ narratorId: "cabin", nextSeq: 4 }).run();
 		narrator({ id: "sibling", ownerUserId: "alice" });
 		db.insert(narratorMessages)
 			.values([

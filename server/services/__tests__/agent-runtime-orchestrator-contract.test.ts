@@ -28,10 +28,15 @@ import { createAgentMessageDelivery } from "../agent-message-delivery";
 import * as historyRevision from "../agent-runtime/model-history-revision";
 import { readSqliteModelHistorySignature } from "../agent-runtime/model-history-revision";
 import { MODEL_HISTORY_REVISION_CONTRACT } from "../agent-runtime/model-history-revision-sql";
-import { writeNarratorContextBlobsSync } from "../narrator-context-blobs";
+import {
+	readNarratorContextBlobSync,
+	writeNarratorContextBlobsSync,
+} from "../narrator-context-blobs";
 import type { ExecuteLoopOptions, ExecuteLoopResult } from "../narrator-executor";
+import { messageVersionOf } from "../narrator-runtime-counters";
 import { narratorService } from "../narrator-service";
 import type { ActiveNarrator } from "../narrator-session-state";
+import { decodeRelationalToolOutputs, toolCallRowQueryOptions } from "../tool-call-output";
 
 /**
  * Exercises the real shared orchestrator and its control/persistence hooks. Only the
@@ -1726,7 +1731,7 @@ describe("real shared orchestrator profile contract", () => {
 	test("the run entry inherits runtime character hooks and excludes the legacy summary", async () => {
 		const summary = "入口历史摘要😀";
 		db.update(narrators)
-			.set({ contextSummary: summary, contextSummaryChars: 0 })
+			.set({ legacyContextSummary: summary, contextSummaryChars: 0 })
 			.where(eq(narrators.id, "contract-child"))
 			.run();
 		writeNarratorContextBlobsSync(db, "contract-child", {
@@ -1771,6 +1776,13 @@ describe("real shared orchestrator profile contract", () => {
 						.where(eq(narrators.id, h.session.narratorId))
 						.get();
 					expect(before?.contextSummaryChars).toBe(6);
+					const version = (id?: string) =>
+						db
+							.select({ v: messageVersionOf(narrators) })
+							.from(narrators)
+							.where(eq(narrators.id, id ?? ""))
+							.get()?.v;
+					const beforeVersion = version(before?.id);
 					expect(options.hooks?.onClearCompactSummary).toBeFunction();
 					await options.hooks?.onClearCompactSummary?.();
 					const after = db
@@ -1778,14 +1790,14 @@ describe("real shared orchestrator profile contract", () => {
 						.from(narrators)
 						.where(eq(narrators.id, h.session.narratorId))
 						.get();
-					expect(after?.contextSummary).toBeNull();
+					expect(readNarratorContextBlobSync(db, h.session.narratorId)?.contextSummary).toBeNull();
 					expect(after?.contextSummaryChars).toBe(0);
-					expect(after?.messageVersion).toBe(before?.messageVersion);
+					expect(version(after?.id)).toBe(beforeVersion);
 					return finished;
 				},
 			]);
 			db.update(narrators)
-				.set({ contextSummary: "cached", contextSummaryChars: 6 })
+				.set({ legacyContextSummary: "cached", contextSummaryChars: 6 })
 				.where(eq(narrators.id, h.session.narratorId))
 				.run();
 			backgroundOccupancyStore.refreshNarrator(h.session.narratorId);
@@ -1817,7 +1829,7 @@ describe("real shared orchestrator profile contract", () => {
 				},
 			]);
 			db.update(narrators)
-				.set({ contextSummary: summary, contextSummaryChars: 0 })
+				.set({ legacyContextSummary: summary, contextSummaryChars: 0 })
 				.where(eq(narrators.id, h.session.narratorId))
 				.run();
 			backgroundOccupancyStore.refreshNarrator(h.session.narratorId);
@@ -1869,9 +1881,12 @@ describe("real shared orchestrator profile contract", () => {
 				isError: false,
 			});
 			expect(
-				await db.query.narratorToolCalls.findFirst({
-					where: eq(narratorToolCalls.id, "detached-row"),
-				}),
+				decodeRelationalToolOutputs(
+					await db.query.narratorToolCalls.findFirst({
+						where: eq(narratorToolCalls.id, "detached-row"),
+						...toolCallRowQueryOptions(),
+					}),
+				),
 			).toMatchObject({
 				status: "success",
 				errorMessage: null,
@@ -2192,7 +2207,7 @@ describe("real shared orchestrator profile contract", () => {
 							status: "success",
 							executionIdentityVersion: 1,
 							executionAttempt: 2,
-							outputJson: "persisted replay output",
+							legacyOutputJson: "persisted replay output",
 							createdAt: now,
 						})
 						.run();

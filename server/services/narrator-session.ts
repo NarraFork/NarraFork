@@ -99,13 +99,14 @@ import { ModelHistoryPreparation } from "../lib/model-history-preparation";
 import { getBlockedSkills, getDisabledToolSet } from "../lib/narrator-custom-traits";
 import {
 	addTrait,
-	askInPassingStickySessionSeed,
 	isKnowledgeStewardNarrator,
 	isPlanModeTrait,
 	isSubagentVariant,
+	narratorCodexLineage,
+	narratorPromptCacheKey,
+	narratorStickySessionSeed,
 	parseSubstatus,
 	parseTraits,
-	promptCacheKeyFromTraits,
 	redactDraftTraits,
 } from "../lib/narrator-utils";
 import { normalizeLegacyPlanPreviousPermissionMode } from "../lib/permission-modes";
@@ -226,6 +227,7 @@ import {
 	ensureReplyContext,
 	syncActiveReplyContext,
 } from "./narrator-reply-context";
+import { bumpMessageVersionSync } from "./narrator-runtime-counters";
 import { enrichToolUseBlocks, narratorService, truncateToolIO } from "./narrator-service";
 import { generateQuickTitle, setProvisionalTitleFromUserMessage } from "./narrator-title";
 import { resolveContinueTurnTiming } from "./narrator-turn-timing";
@@ -456,6 +458,11 @@ import {
 	SnapshotRevertError,
 	unavailableSnapshotRevert,
 } from "./snapshot-revert";
+import {
+	decodeRelationalToolOutputs,
+	toolCallRowQueryOptions,
+	writeToolOutputSync,
+} from "./tool-call-output";
 // Tools that may modify files on disk — git status is tracked after these complete.
 // Defined next to the snapshot hooks so both loops agree on the set.
 import { buildTreeSnapshotExecutionHooks } from "./tree-snapshot-loop-hooks";
@@ -1876,9 +1883,10 @@ async function createNarrator(
 	};
 
 	if (initialOAuthRuntime) {
-		if (initialOAuthRuntime.allowKnowledgeWrite) {
-			active._enabledOptionalTools.add("KnowledgeCreate");
-			active._enabledOptionalTools.add("KnowledgeEdit");
+		for (const toolName of initialOAuthRuntime.allowedTools) {
+			if (OPTIONAL_TOOLS.has(toolName)) {
+				active._enabledOptionalTools.add(toolName);
+			}
 		}
 	} else {
 		// Preload optional tools whose routine mode is `resident` (project override
@@ -1950,7 +1958,7 @@ async function broadcastInterruptedPartialMessage(
 			await db.query.narratorMessages.findFirst({
 				where: eq(narratorMessages.id, partialId),
 				...bodyColumns(),
-				with: { toolCalls: true },
+				with: { toolCalls: toolCallRowQueryOptions() },
 			}),
 		);
 		if (!fullMessage) return;
@@ -3315,6 +3323,47 @@ export function hasTrailingInjectionRow(messages: readonly ContinuableTopLevelMe
 	return false;
 }
 
+/** Block types of host rows that report a change to the session's own context. */
+const CONTEXT_CHANGE_BLOCK_TYPES: ReadonlySet<string> = new Set([
+	"tool_loaded",
+	"tool_unloaded",
+	"context_update",
+]);
+
+/**
+ * A row that only reports a change to the session's own context: a tool loaded or unloaded, or
+ * a context update. The next request carries it, but it is nothing to answer: a session woken for
+ * it alone answers its own tool churn ("tools updated") with nothing new from anyone.
+ */
+function isContextChangeRow(msg: { role: string; contentJson?: unknown }): boolean {
+	if (msg.role !== "user" && msg.role !== "sys") return false;
+	const elements = Array.isArray(msg.contentJson) ? msg.contentJson : [];
+	let change = false;
+	for (const element of elements) {
+		const type =
+			element && typeof element === "object" ? (element as { type?: unknown }).type : undefined;
+		if (typeof type === "string" && CONTEXT_CHANGE_BLOCK_TYPES.has(type)) change = true;
+		else if (type !== "text") return false;
+	}
+	return change;
+}
+
+/**
+ * Whether the history ends on input the session has not answered yet: a `user` or `sys` row
+ * after its last reply. Host rows that are no turn (`isNonTurnHostMessage`) and context-change
+ * rows (`isContextChangeRow`) are looked past, so they alone never make a wake owe a turn.
+ */
+export function hasUnansweredTurnInput(messages: readonly ContinuableTopLevelMessage[]): boolean {
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const msg = messages[i];
+		if (!msg || msg.parentToolUseId) continue;
+		if (isNonTurnHostMessage(msg) || isContextChangeRow(msg)) continue;
+		if (msg.role === "sys" || msg.role === "user") return true;
+		if (msg.role === "assistant") return false;
+	}
+	return false;
+}
+
 // === Shared context management hooks ===
 
 export interface ContextManagementOptions {
@@ -3850,6 +3899,7 @@ async function feedMessageUnlocked(
 		/** Run relations for a recovered/continued run (see StartNarratorRunRequest). */
 		run?: Pick<
 			import("./agent-runtime/run").StartNarratorRunRequest,
+			| "entry"
 			| "resumeRunId"
 			| "recovered"
 			| "cancelSignal"
@@ -4155,8 +4205,12 @@ async function feedMessageUnlocked(
 						onRegistered: requestedRun.onRegistered,
 					}
 				: requestedRun;
+		const recoveredInput = !!(internalOptions?.run?.recovered || recoveryStart);
 		const terminal = runAgentLoop(active, input.text, input.images, {
 			...run,
+			entry:
+				requestedRun?.entry ??
+				(internalOptions?.bufferedId ? "queued_message" : recoveredInput ? "recovery" : "message"),
 			...(freshHumanInput ? { freshHumanInput: true } : {}),
 			...(scheduledTaskId ? { scheduledTaskId } : {}),
 			...(userId !== undefined ? { principal: userId } : {}),
@@ -5151,6 +5205,19 @@ export async function setOutlineRulesForPlugin(
 }
 
 /**
+ * Name the idle entry that started a run nobody asked for. A stray turn after a restart
+ * has exactly one of these sources; without the name, the log cannot tell them apart.
+ */
+function logAutomaticStart(
+	narratorId: string,
+	entry: "spec" | "injection" | "inbound" | "recovery",
+	initiatedBy: "person" | "system" | undefined,
+): void {
+	if (initiatedBy !== "system") return;
+	logger.info("Automatic session start", { narratorId, entry });
+}
+
+/**
  * Start the first execution turn for an explicit `/goal` after its protected
  * task has been persisted to Dynamic Spec. This deliberately bypasses an `off`
  * auto-continuation setting for the first turn only; later turns still respect
@@ -5203,7 +5270,13 @@ export async function startSpecContinuationIfPossible(
 		if (!prompt) return { started: false };
 
 		await narratorService.updateStatus(narratorId, "working", { setTurnStart: true });
+		logAutomaticStart(
+			narratorId,
+			"spec",
+			options.initiatedBy ?? (options.explicitStart !== false ? "person" : "system"),
+		);
 		runAgentLoop(active, "", undefined, {
+			entry: "spec_continuation",
 			principal: userId,
 			initiatedBy: options.initiatedBy ?? (options.explicitStart !== false ? "person" : "system"),
 			...(options.preferTaskId ? { forTaskId: options.preferTaskId } : {}),
@@ -5402,6 +5475,8 @@ export async function recoverPendingQuestionAnswerDeliveries(
 							and(
 								eq(narratorQuestions.narratorId, recipient.id),
 								eq(narratorQuestions.status, "answered"),
+								// 已结案不再唤醒，即使旧记录缺少模型消费回执。
+								isNull(narratorQuestions.resolutionJson),
 								gt(questionRowid, answerCursor),
 								sql`${questionRowid} <= ${questionEnd}`,
 							),
@@ -5505,6 +5580,7 @@ function readQuestionReceiptState(
 				state: narratorBufferedMessages.state,
 				disposition: narratorBufferedMessages.receiptDisposition,
 				questionId: narratorQuestions.id,
+				questionResolved: isNotNull(narratorQuestions.resolutionJson),
 			})
 			.from(narratorMessageRefs)
 			.innerJoin(narratorMessages, eq(narratorMessages.id, narratorMessageRefs.messageId))
@@ -5812,8 +5888,9 @@ async function hasRestorableQuestionAnswer(
 	if (getNarratorMessageRefsPort()) return false;
 	const row = await readQuestionReceiptState(narratorId, messageId);
 	return (
-		!questionReceiptAdopted(row) &&
 		row?.disposition === "active" &&
+		!row.questionResolved &&
+		!questionReceiptAdopted(row) &&
 		(row.state === "queued" || row.state === "materialized")
 	);
 }
@@ -5870,8 +5947,19 @@ export async function startInjectionContinuationIfPossible(
 		active._ttftMs = undefined;
 		active._turnStartedAt = new Date().toISOString();
 
+		// The wake owes a turn only for something unread. Rows the history already ends on
+		// qualify; otherwise only input the run itself materializes from the inbox does, and a
+		// run that finds none stops before its model request. A wake whose rows another turn
+		// already answered (a delivery retried after a restart, a producer repeating itself)
+		// must not make the session answer nothing.
+		const unread = hasUnansweredTurnInput(
+			await narratorService.getModelHistorySinceLastCompact(narratorId),
+		);
 		await narratorService.updateStatus(narratorId, "working", { setTurnStart: true });
+		logAutomaticStart(narratorId, "injection", executionPrincipal ? "person" : "system");
 		runAgentLoop(active, "", undefined, {
+			entry: executionPrincipal ? "question_answer" : "injection",
+			...(unread ? {} : { inboxWake: true }),
 			principal: executionPrincipal?.userId,
 			scheduledTaskId: scheduledAnswer?.origin?.taskId,
 			crossRecallRestricted: scheduledAnswer?.restricted,
@@ -5995,7 +6083,9 @@ export async function startParentInboundContinuationIfPossible(
 		active._turnStartedAt = new Date().toISOString();
 
 		await narratorService.updateStatus(narratorId, "working", { setTurnStart: true });
+		logAutomaticStart(narratorId, "inbound", "system");
 		runAgentLoop(active, "", undefined, {
+			entry: "inbox_wake",
 			principal: principal.userId,
 			initiatedBy: "system",
 			inboxWake: true,
@@ -6421,6 +6511,7 @@ async function retryLastMessageUnlocked(
 	await narratorService.updateStatus(narratorId, "working", { setTurnStart: true });
 
 	runAgentLoop(active, prompt, imageRefs.length > 0 ? imageRefs : undefined, {
+		entry: "retry",
 		principal: userId === undefined && scheduled ? scheduled.userId : userId,
 		scheduledTaskId: scheduled?.scheduledTaskId,
 		crossRecallRestricted,
@@ -6556,6 +6647,7 @@ async function continueNarratorUnlocked(
 		/** Recovery: re-enter a persisted run (deadline kept) and whether it delivers. */
 		run?: Pick<
 			import("./agent-runtime/run").StartNarratorRunRequest,
+			| "entry"
 			| "resumeRunId"
 			| "recovered"
 			| "cancelSignal"
@@ -6596,6 +6688,7 @@ async function continueNarratorUnlocked(
 	// misreads a preceding tool-call turn as "nothing to replay" and degrades the
 	// continuation into a plain "continue" message that abandons its tool results.
 	const { tail: lastTopLevelMessage, danglingReasoningIds } = resolveContinuationTail(rawMsgs);
+	const continueEntry = run?.entry ?? (run?.recovered || recoveryStart ? "recovery" : "continue");
 	const shouldReplayToolResults = shouldReplayToolResultPacket(lastTopLevelMessage);
 	if (lastTopLevelMessage) {
 		const turn = await readRecallTurnScope(narratorId, lastTopLevelMessage.id);
@@ -6683,7 +6776,7 @@ async function continueNarratorUnlocked(
 				...(continueTiming.preserveTurnStart
 					? { preserveTurnStart: true, turnStartedAt: continueTiming.turnStartedAt }
 					: {}),
-				...(run ? { run } : {}),
+				run: { ...run, entry: continueEntry },
 			},
 		);
 		broadcastToNarrator(narratorId, {
@@ -6718,14 +6811,17 @@ async function continueNarratorUnlocked(
 	// tool-result packet, or (for an injection tail) the trailing `sys` run lifted into
 	// the current turn.
 	recoveryStart?.check();
+	const continueInitiatedBy = run?.recovered || recoveryStart ? "system" : "person";
+	logAutomaticStart(narratorId, "recovery", continueInitiatedBy);
 	const terminal = runAgentLoop(active, "", undefined, {
 		...run,
+		entry: continueEntry,
 		...(userId !== undefined ? { principal: userId } : {}),
 		recoveryStart,
 		// Continue or Resume a person asked for is theirs; the system resuming a run after a
 		// restart, an update or a subagent's recovery (`recovered`, a planned update's token) is
 		// not.
-		initiatedBy: run?.recovered || recoveryStart ? "system" : "person",
+		initiatedBy: continueInitiatedBy,
 	});
 	terminal.catch(async (err) => {
 		logger.error("runAgentLoop unhandled error (continue)", { narratorId, error: String(err) });
@@ -6907,6 +7003,9 @@ export async function reExecuteDeniedToolCall(
 	return completeToolCallReexecution(args[0], () => reExecuteDeniedToolCallUnlocked(...args));
 }
 
+/** Relational options for the full tool call rows re-execution reads. */
+const TOOL_CALL_ROW = toolCallRowQueryOptions();
+
 async function reExecuteDeniedToolCallUnlocked(
 	narratorId: string,
 	toolUseId: string,
@@ -6960,29 +7059,35 @@ async function reExecuteDeniedToolCallUnlocked(
 		.orderBy(sql`${narratorMessageRefs.seq} DESC`)
 		.limit(1);
 	const latestAssistantMessageId = lastRef.length ? lastRef[0].messageId : null;
-	let toolCall = await db.query.narratorToolCalls.findFirst({
-		where: options?.persistedToolCallId
-			? and(
-					eq(narratorToolCalls.id, options.persistedToolCallId),
-					eq(narratorToolCalls.narratorId, narratorId),
-					eq(narratorToolCalls.toolUseId, toolUseId),
-				)
-			: and(
-					eq(narratorToolCalls.messageId, latestAssistantMessageId ?? ""),
-					eq(narratorToolCalls.toolUseId, toolUseId),
-				),
-		orderBy: [desc(narratorToolCalls.executionAttempt), desc(narratorToolCalls.createdAt)],
-	});
+	let toolCall = decodeRelationalToolOutputs(
+		await db.query.narratorToolCalls.findFirst({
+			...TOOL_CALL_ROW,
+			where: options?.persistedToolCallId
+				? and(
+						eq(narratorToolCalls.id, options.persistedToolCallId),
+						eq(narratorToolCalls.narratorId, narratorId),
+						eq(narratorToolCalls.toolUseId, toolUseId),
+					)
+				: and(
+						eq(narratorToolCalls.messageId, latestAssistantMessageId ?? ""),
+						eq(narratorToolCalls.toolUseId, toolUseId),
+					),
+			orderBy: [desc(narratorToolCalls.executionAttempt), desc(narratorToolCalls.createdAt)],
+		}),
+	);
 
 	// Distinguish an obsolete call from an unknown ID without preparing either.
 	if (!toolCall && !restoringPersistedCall) {
-		toolCall = await db.query.narratorToolCalls.findFirst({
-			where: and(
-				eq(narratorToolCalls.narratorId, narratorId),
-				eq(narratorToolCalls.toolUseId, toolUseId),
-			),
-			orderBy: [desc(narratorToolCalls.createdAt), desc(narratorToolCalls.executionAttempt)],
-		});
+		toolCall = decodeRelationalToolOutputs(
+			await db.query.narratorToolCalls.findFirst({
+				...TOOL_CALL_ROW,
+				where: and(
+					eq(narratorToolCalls.narratorId, narratorId),
+					eq(narratorToolCalls.toolUseId, toolUseId),
+				),
+				orderBy: [desc(narratorToolCalls.createdAt), desc(narratorToolCalls.executionAttempt)],
+			}),
+		);
 	}
 	const rejectReason = restoringPersistedCall
 		? toolCall
@@ -7085,6 +7190,7 @@ async function reExecuteDeniedToolCallUnlocked(
 					active._currentUserId ?? null,
 				);
 				const taskBackend = await resolveTaskBackend(narratorId).catch(() => "spec" as const);
+				const codexLineage = narratorCodexLineage(narrator);
 				const config: import("../lib/agent").AgentConfig = {
 					narratorId,
 					runtimePolicy,
@@ -7101,8 +7207,10 @@ async function reExecuteDeniedToolCallUnlocked(
 						narrator.planReflectionAutoApproveOverride,
 					),
 					conversationId: active.conversationId,
-					promptCacheKey: promptCacheKeyFromTraits(narrator.traits),
-					stickySessionSeed: askInPassingStickySessionSeed(narrator),
+					promptCacheKey: narratorPromptCacheKey(narrator),
+					codexLineage,
+					rootTurnId: codexLineage?.rootTurnId,
+					stickySessionSeed: narratorStickySessionSeed(narrator),
 					beforeProviderRequest: async () => {
 						const { ensureConversationIdentityPersisted } = await import(
 							"./narrator-conversation-identity"
@@ -7416,6 +7524,7 @@ async function reExecuteDeniedToolCallUnlocked(
 						return { ok: true, shouldContinue: true };
 					}
 					await continueNarrator(narratorId, locale, replyInUserLanguage, replayUserId, {
+						entry: "tool_reexecution",
 						scheduledTaskId: scheduledRun?.taskId,
 						crossRecallRestricted: sourceScope.restricted,
 					});
@@ -8411,6 +8520,7 @@ async function editAndRegenerateUnlocked(
 		projectFileReferenceText(effectivePrompt, selectedReferences),
 		imageRefs.length > 0 ? imageRefs : undefined,
 		{
+			entry: "edit",
 			principal: opts?.userId,
 			media: existingMedia.length > 0 ? existingMedia : undefined,
 			initiatedBy: "person",
@@ -8943,9 +9053,9 @@ async function cleanupPartialMessageUnlocked(partialId: string, narratorId: stri
 			tx.delete(narratorToolCalls).where(eq(narratorToolCalls.messageId, partialId)).run();
 			tx.delete(narratorMessageRefs).where(eq(narratorMessageRefs.messageId, partialId)).run();
 			tx.delete(narratorMessages).where(eq(narratorMessages.id, partialId)).run();
+			bumpMessageVersionSync(tx, narratorId);
 			tx.update(narrators)
 				.set({
-					messageVersion: sql`${narrators.messageVersion} + 1`,
 					messageStructureVersion: sql`${narrators.messageStructureVersion} + 1`,
 					updatedAt: new Date().toISOString(),
 				})
@@ -9169,23 +9279,29 @@ async function markInterruptedToolCallsForMessageUnlocked(
 	messageId: string,
 	locale: Locale = "en",
 ): Promise<void> {
-	await db
-		.update(narratorToolCalls)
-		.set({
-			status: "fail",
-			errorMessage: "Narrator interrupted by user",
-			outputJson: getToolMessage("interruptedByUser", locale),
-			outputCleared: false,
-			outputChars: measureSerializedCharacters(getToolMessage("interruptedByUser", locale)),
-			completedAt: new Date().toISOString(),
-		})
-		.where(
-			and(
-				eq(narratorToolCalls.narratorId, narratorId),
-				eq(narratorToolCalls.messageId, messageId),
-				inArray(narratorToolCalls.status, [...INTERRUPTABLE_TOOL_CALL_STATUSES]),
-			),
-		);
+	const output = getToolMessage("interruptedByUser", locale);
+	db.transaction((tx) => {
+		const rows = tx
+			.update(narratorToolCalls)
+			.set({
+				status: "fail",
+				errorMessage: "Narrator interrupted by user",
+				legacyOutputJson: null,
+				outputCleared: false,
+				outputChars: measureSerializedCharacters(output),
+				completedAt: new Date().toISOString(),
+			})
+			.where(
+				and(
+					eq(narratorToolCalls.narratorId, narratorId),
+					eq(narratorToolCalls.messageId, messageId),
+					inArray(narratorToolCalls.status, [...INTERRUPTABLE_TOOL_CALL_STATUSES]),
+				),
+			)
+			.returning({ id: narratorToolCalls.id })
+			.all();
+		for (const row of rows) writeToolOutputSync(tx, row.id, output);
+	});
 	queueContextCharacterRefresh(narratorId, messageId);
 }
 
@@ -9202,23 +9318,29 @@ async function cleanupOrphanedToolCalls(narratorId: string, locale: Locale = "en
 }
 
 async function cleanupOrphanedToolCallsUnlocked(narratorId: string, locale: Locale): Promise<void> {
-	const changed = await db
-		.update(narratorToolCalls)
-		.set({
-			status: "fail",
-			errorMessage: "Narrator interrupted by user",
-			outputJson: getToolMessage("interruptedByUser", locale),
-			outputCleared: false,
-			outputChars: measureSerializedCharacters(getToolMessage("interruptedByUser", locale)),
-			completedAt: new Date().toISOString(),
-		})
-		.where(
-			and(
-				eq(narratorToolCalls.narratorId, narratorId),
-				inArray(narratorToolCalls.status, [...INTERRUPTABLE_TOOL_CALL_STATUSES]),
-			),
-		)
-		.returning({ messageId: narratorToolCalls.messageId });
+	const output = getToolMessage("interruptedByUser", locale);
+	const changed = db.transaction((tx) => {
+		const rows = tx
+			.update(narratorToolCalls)
+			.set({
+				status: "fail",
+				errorMessage: "Narrator interrupted by user",
+				legacyOutputJson: null,
+				outputCleared: false,
+				outputChars: measureSerializedCharacters(output),
+				completedAt: new Date().toISOString(),
+			})
+			.where(
+				and(
+					eq(narratorToolCalls.narratorId, narratorId),
+					inArray(narratorToolCalls.status, [...INTERRUPTABLE_TOOL_CALL_STATUSES]),
+				),
+			)
+			.returning({ id: narratorToolCalls.id, messageId: narratorToolCalls.messageId })
+			.all();
+		for (const row of rows) writeToolOutputSync(tx, row.id, output);
+		return rows;
+	});
 	for (const row of changed) queueContextCharacterRefresh(narratorId, row.messageId);
 }
 

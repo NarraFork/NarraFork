@@ -602,6 +602,35 @@ describe("WorkerPool retirement and shutdown", () => {
 		expect(fixture.workers[1]?.closeCalls).toBe(1);
 	});
 
+	test("retireAll stops idle workers now and busy ones when their task ends", async () => {
+		const busy = gate();
+		const fixture = setup({
+			concurrency: 2,
+			create: async (_context, id) => {
+				const worker = new FakeWorker(id);
+				if (id === 2)
+					worker.onRun = async (request) => {
+						await busy.promise;
+						return `2:${request}`;
+					};
+				return worker;
+			},
+		});
+		await fixture.pool.run(1);
+		const running = observed(fixture.pool.run(2, { fresh: true }));
+		while (!fixture.workers[1]?.runs.length) await Bun.sleep(0);
+		await fixture.pool.retireAll();
+		expect(fixture.workers[0]?.stopped).toBe(true);
+		// The running task finishes on its worker; that worker is never lent out again.
+		expect(fixture.workers[1]?.closeCalls).toBe(0);
+		busy.open();
+		await expect(running).resolves.toBe("2:2");
+		expect(fixture.workers[1]?.closeCalls).toBe(1);
+		await expect(fixture.pool.run(3)).resolves.toBe("3:3");
+		expect(fixture.createCalls).toBe(3);
+		expect(fixture.workers[2]?.runs.map((run) => run.request)).toEqual([3]);
+	});
+
 	test("a dead idle worker is not borrowed for another task", async () => {
 		const fixture = setup();
 		await fixture.pool.run(1);

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/narrafork/executor/internal/protocol"
 	"github.com/narrafork/executor/internal/wire"
 )
 
@@ -115,8 +116,8 @@ func NewTransfersWithContext(ctx context.Context, h *Handlers, sender BinarySend
 	}
 }
 
-func requiredAbsoluteTransferPath(params map[string]any, key string) (string, error) {
-	raw, err := requiredPathParam(params, key)
+func requiredAbsoluteTransferPath(key, raw string) (string, error) {
+	raw, err := requiredPath(key, raw)
 	if err != nil {
 		return "", err
 	}
@@ -146,7 +147,9 @@ func validateTransferRelPath(rel string) (string, error) {
 // dir. It lives on Handlers (no binary sender needed) so the dispatcher can call
 // it without a per-connection Transfers instance.
 func (h *Handlers) TransferStat(params map[string]any) (any, error) {
-	rawPath, err := requiredAbsoluteTransferPath(params, "path")
+	var p protocol.TransferStatParams
+	decodeParams(params, &p)
+	rawPath, err := requiredAbsoluteTransferPath("path", p.Path)
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +164,7 @@ func (h *Handlers) TransferStat(params map[string]any) (any, error) {
 		}
 		return nil, statErr
 	}
-	if !info.IsDir() || !boolParam(params, "recursive") {
+	if !info.IsDir() || !p.Recursive {
 		return map[string]any{
 			"exists":      true,
 			"isDirectory": info.IsDir(),
@@ -170,7 +173,7 @@ func (h *Handlers) TransferStat(params map[string]any) (any, error) {
 		}, nil
 	}
 
-	maxEntries := int(intParam(params, "maxEntries", 50000))
+	maxEntries := int(intOr(p.MaxEntries, 50000))
 	entries := make([]map[string]any, 0, 128)
 	truncated := false
 	walkErr := filepath.Walk(path, func(p string, fi os.FileInfo, err error) error {
@@ -229,9 +232,11 @@ func (t *Transfers) Begin(ctx context.Context, params map[string]any) (any, erro
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	transferId := stringParam(params, "transferId")
-	direction := stringParam(params, "direction")
-	rawRemotePath, err := requiredAbsoluteTransferPath(params, "remotePath")
+	var p protocol.TransferBeginParams
+	assigned := decodeParams(params, &p)
+	transferId := p.TransferID
+	direction := p.Direction
+	rawRemotePath, err := requiredAbsoluteTransferPath("remotePath", p.RemotePath)
 	if err != nil {
 		return nil, err
 	}
@@ -247,11 +252,16 @@ func (t *Transfers) Begin(ctx context.Context, params map[string]any) (any, erro
 	if err != nil {
 		return nil, fmt.Errorf("invalid remote path %q: %w", rawRemotePath, err)
 	}
-	chunkSize := intParam(params, "chunkSize", 1024*1024)
-	totalChunks := int(intParam(params, "totalChunks", 0))
-	fileSize := intParam(params, "fileSize", 0)
-	verify := stringParam(params, "verify")
-	contentIdentity := contentIdentityParam(params)
+	// chunkSize is required by the schema but still defaults when it is absent
+	// or not a number; totalChunks and fileSize default to zero either way.
+	chunkSize := p.ChunkSize
+	if !assigned["chunkSize"] {
+		chunkSize = 1024 * 1024
+	}
+	totalChunks := p.TotalChunks
+	fileSize := p.FileSize
+	verify := p.Verify
+	contentIdentity := contentIdentityOf(p.ContentIdentity)
 
 	sessCtx, sessCancel := context.WithCancel(t.ctx)
 	sess := &transferSession{
@@ -279,14 +289,10 @@ func (t *Transfers) Begin(ctx context.Context, params map[string]any) (any, erro
 			return nil, statErr
 		}
 		sess.fileSize = info.Size()
-		if rawCompleted, ok := params["completedChunks"].([]any); ok {
-			for _, raw := range rawCompleted {
-				if value, ok := raw.(float64); ok {
-					idx := int(value)
-					if idx >= 0 && idx < sess.totalChunks {
-						sess.received[idx] = true
-					}
-				}
+		// Non-number entries are skipped and fractions truncated, as before.
+		for _, idx := range p.CompletedChunks {
+			if idx >= 0 && idx < sess.totalChunks {
+				sess.received[idx] = true
 			}
 		}
 		if registerErr := t.register(ctx, sess); registerErr != nil {
@@ -579,7 +585,9 @@ func (t *Transfers) Complete(ctx context.Context, params map[string]any) (any, e
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	transferId := stringParam(params, "transferId")
+	var p protocol.TransferCompleteParams
+	decodeParams(params, &p)
+	transferId := p.TransferID
 	sess := t.take(transferId)
 	if sess == nil {
 		return map[string]any{"ok": true, "fileSize": 0}, nil
@@ -620,7 +628,7 @@ func (t *Transfers) Complete(ctx context.Context, params map[string]any) (any, e
 		}, nil
 	}
 
-	wantHash := stringParam(params, "sha256")
+	wantHash := p.Sha256
 	if sess.contentIdentity.valid() {
 		if wantHash != "" && wantHash != sess.contentIdentity.Digest {
 			return map[string]any{
@@ -665,8 +673,10 @@ func (t *Transfers) Complete(ctx context.Context, params map[string]any) (any, e
 // Abort cancels a transfer. preservePartial keeps the durable checkpoint so a
 // later begin request can resume with a new transfer id.
 func (t *Transfers) Abort(params map[string]any) (any, error) {
-	transferId := stringParam(params, "transferId")
-	preserve := boolParam(params, "preservePartial")
+	var p protocol.TransferAbortParams
+	decodeParams(params, &p)
+	transferId := p.TransferID
+	preserve := p.PreservePartial
 	sess := t.take(transferId)
 	if sess == nil {
 		return map[string]any{}, nil

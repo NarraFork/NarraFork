@@ -27,6 +27,22 @@ export function assertOpenMessageTask(row: { receiptInboxId: string | null } | u
 	if (row.receiptInboxId) throw new TaskAlreadyResolved(row.receiptInboxId);
 }
 
+/**
+ * Whether a task notice is passive: the recipient reads it on its next run, but it never
+ * starts one. A started or cancelled event is passive, and so is a notice its publisher
+ * marked `passive` (a command a server restart settled as failed). The SQL wake predicates
+ * in `inbox.ts` and `postgres-runtime-queue.ts` mirror this test.
+ */
+export function isPassiveTaskNotice(
+	metadata: { eventKind?: unknown; passive?: unknown } | null | undefined,
+): boolean {
+	return (
+		metadata?.eventKind === "started" ||
+		metadata?.eventKind === "cancelled" ||
+		metadata?.passive === true
+	);
+}
+
 /** Durable cancellation disposition shared by both adapters and the history consumer. */
 export const RETIRED_AGENT_NOTICE_REASON = "Agent results stay in the child session";
 export const AWAITED_TERMINAL_CONSUMED_REASON = "Terminal result consumed by Await";

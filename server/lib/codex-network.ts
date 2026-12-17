@@ -6,16 +6,17 @@
  */
 import type { CredentialNetwork } from "@shared/credential-network";
 import { getInstallationId } from "./installation-id";
-import { resolveOverride } from "./net/proxy";
+import { resolveOverride, resolveProxyForUrl } from "./net/proxy";
 import { settings } from "./settings";
 import type { UserAgentMode } from "./user-agent";
 
 type WithNetwork = { network?: CredentialNetwork } | undefined;
 
 /** Resolved proxy URL; undefined means direct. */
-export function codexProxy(credential?: WithNetwork): string | undefined {
+export function codexProxy(credential?: WithNetwork, target?: string | URL): string | undefined {
 	const own = credential?.network?.proxy;
-	return resolveOverride(own && own.mode !== "default" ? own : settings.codex?.proxy);
+	const effective = own && own.mode !== "default" ? own : settings.codex?.proxy;
+	return target !== undefined ? resolveProxyForUrl(target, effective) : resolveOverride(effective);
 }
 
 /** Client fingerprint settings; the Codex client is presented unless configured otherwise. */

@@ -163,8 +163,14 @@ describe("GenUI file preview route", () => {
 	test("real full fork and COW keep the preview attached to its visible historical copy", async () => {
 		const { eq } = await import("drizzle-orm");
 		const { db } = await import("../../db");
-		const { narrators, users, narratorMessages, narratorMessageRefs, narratorToolCalls } =
-			await import("../../db/schema");
+		const {
+			narrators,
+			users,
+			narratorMessages,
+			narratorMessageRefs,
+			narratorToolCalls,
+			narratorToolOutputs,
+		} = await import("../../db/schema");
 		const { narratorService } = await import("../../services/narrator-service");
 		const { narratorPersistence } = await import("../../services/narrator-persistence");
 		const now = new Date().toISOString();
@@ -211,7 +217,7 @@ describe("GenUI file preview route", () => {
 			toolName: "GenUI",
 			status: "success",
 			createdAt: now,
-			outputJson: { _metadata: { genUi: original } },
+			legacyOutputJson: { _metadata: { genUi: original } },
 		});
 		const fork = await narratorService.forkNarrator(parent, null, { inheritMode: "full" });
 		const copiedMessage = await narratorPersistence.copyOnWriteMessage(fork.id, messageId, {
@@ -223,8 +229,13 @@ describe("GenUI file preview route", () => {
 		});
 		if (!copy) throw new Error("COW did not preserve the UI tool row");
 		expect(copy.executionOriginToolCallId).toBe(original.toolCallId);
-		// No UI-specific COW rewriting: the original output remains unchanged.
-		expect(copy.outputJson).toEqual({ _metadata: { genUi: original } });
+		// No UI-specific COW rewriting: the original output remains unchanged (the copy holds it in
+		// its side row).
+		const copiedOutput = await db.query.narratorToolOutputs.findFirst({
+			where: eq(narratorToolOutputs.toolCallId, copy.id),
+		});
+		expect(copy.legacyOutputJson).toBeNull();
+		expect(copiedOutput?.outputJson).toEqual({ _metadata: { genUi: original } });
 		const seen: GenUiFileReference[] = [];
 		const app = createGenUiRoutes({
 			authorize: async () => "ui-cow-owner",

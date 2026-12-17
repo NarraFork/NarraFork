@@ -49,6 +49,7 @@ import {
 	narratorToolCalls as pgToolCalls,
 } from "../../../../server/db/postgres-schema";
 import { TaskAlreadyResolved } from "../../../../server/services/agent-runtime/mailbox-shared";
+import { messageVersionOf } from "../../../../server/services/narrator-runtime-counters";
 import { withPostgres } from "../../../db/pg-test-harness";
 import { getTestDb } from "../../../setup";
 
@@ -380,7 +381,7 @@ test.skipIf(!PG_ENABLED)(
 				);
 				expect(materialized.state).toBe("materialized");
 				const versionBefore = await db
-					.select({ v: pgNarrators.messageVersion })
+					.select({ v: messageVersionOf(pgNarrators) })
 					.from(pgNarrators)
 					.where(eq(pgNarrators.id, "sender"));
 				await markAgentMessageConsumed({
@@ -402,7 +403,7 @@ test.skipIf(!PG_ENABLED)(
 					.where(eq(pgRefs.id, refId));
 				expect(refAfter[0]?.consumed).not.toBeNull();
 				const versionAfter = await db
-					.select({ v: pgNarrators.messageVersion })
+					.select({ v: messageVersionOf(pgNarrators) })
 					.from(pgNarrators)
 					.where(eq(pgNarrators.id, "sender"));
 				expect(required(versionAfter[0]).v).toBe(required(versionBefore[0]).v + 1);

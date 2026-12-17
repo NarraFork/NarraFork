@@ -1212,6 +1212,38 @@ describe("local terminals backed by the local executor", () => {
 		await new BufferManager(terminal.id).deleteFromDisk();
 	});
 
+	test("a terminal set to run only on the executor fails instead of opening directly", async () => {
+		settings.workspace.executorRoutes = { terminal: "executor" };
+		try {
+			sendRpc.mockImplementation((endpoint, method, params, options) => {
+				if (method === "session.open") return Promise.reject(new Error("session limit reached"));
+				return defaultRpc(endpoint, method, params, options);
+			});
+			const before = (await db.select().from(terminals)).length;
+			await expect(terminalService.create({ name: "forced" })).rejects.toThrow(
+				"set to run only there",
+			);
+			expect((await db.select().from(terminals)).length).toBe(before);
+		} finally {
+			settings.workspace.executorRoutes = undefined;
+		}
+	});
+
+	test("a terminal the route refuses starts nothing", async () => {
+		settings.workspace.executorRoutes = { terminal: "executor" };
+		ensure?.mockResolvedValue({ status: "unavailable", reason: "Go is not installed" });
+		const flush = spyOn(BufferManager.prototype, "startPeriodicFlush");
+		try {
+			await expect(terminalService.create({ name: "refused" })).rejects.toThrow(
+				"set to run only there",
+			);
+			expect(flush).not.toHaveBeenCalled();
+		} finally {
+			flush.mockRestore();
+			settings.workspace.executorRoutes = undefined;
+		}
+	});
+
 	test("a local terminal reports its shell's pid; a device's session never does", async () => {
 		sendRpc.mockImplementation((endpoint, method, params, options) => {
 			if (method === "session.open" || method === "session.info")

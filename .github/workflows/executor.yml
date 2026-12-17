@@ -30,6 +30,7 @@ on:
       - "server/lib/local-executor/**"
       - "server/services/__tests__/terminal-local-executor.integration.ts"
       - "server/services/__tests__/background-bash-local-executor.integration.ts"
+      - "server/services/executor-backend.ts"
       - "server/services/remote-session-exec.ts"
       - "server/services/background-task-service.ts"
       - "server/lib/executor-*.ts"
@@ -68,6 +69,7 @@ on:
       - "server/lib/local-executor/**"
       - "server/services/__tests__/terminal-local-executor.integration.ts"
       - "server/services/__tests__/background-bash-local-executor.integration.ts"
+      - "server/services/executor-backend.ts"
       - "server/services/remote-session-exec.ts"
       - "server/services/background-task-service.ts"
       - "server/lib/executor-*.ts"
@@ -165,6 +167,11 @@ jobs:
       - name: Run local background Bash in the local executor end to end
         run: bun test ./server/services/__tests__/background-bash-local-executor.integration.ts
 
+      # The shared backend cases (fs, search, exec) against the executor; main CI runs
+      # the same cases against the in-process LocalBackend.
+      - name: Run the backend consistency cases against the local executor
+        run: bun test ./server/lib/agent/execution/__tests__/backend-consistency.executor.integration.ts
+
       - name: Upload executor binaries
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -237,6 +244,10 @@ jobs:
         if: runner.os == 'Windows'
         working-directory: .
         run: bun test ./server/services/__tests__/background-bash-local-executor.integration.ts
+      - name: Run the backend consistency cases against the local executor
+        if: runner.os == 'Windows'
+        working-directory: .
+        run: bun test ./server/lib/agent/execution/__tests__/backend-consistency.executor.integration.ts
       # This explicit remote peer is separate from the fresh Host, which forbids helper bootstrap.
       - name: Build controlled remote editor fixture
         working-directory: .

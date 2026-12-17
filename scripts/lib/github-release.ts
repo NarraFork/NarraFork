@@ -660,7 +660,7 @@ async function assertStableLatestDoesNotRegress(
 				!release.draft &&
 				!release.prerelease &&
 				isValidReleaseVersion(previous) &&
-				releaseChannel(previous) === "stable" &&
+				// A promoted patch version is stable regardless of its initial channel.
 				compareReleaseVersions(previous, version) > 0
 			) {
 				throw new Error(`Refusing stable latest rollback from ${previous} to ${version}`);

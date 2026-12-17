@@ -67,11 +67,11 @@ beforeEach(async () => {
 			id: "narrator",
 			ownerUserId: principal.userId,
 			cwd: workspace,
-			messageVersion: 7,
 			createdAt: now(),
 			updatedAt: now(),
 		})
 		.run();
+	db.insert(schema.narratorRuntime).values({ narratorId: "narrator", messageVersion: 7 }).run();
 	runtime = new LocalFileChangeRuntime({
 		db,
 		privateRoot: join(root, "private"),
@@ -181,7 +181,7 @@ async function call(input: Extract<GenUiInput, { action: "create" | "show" }>) {
 				executeGenUiTool(input, ctx, { ...deps, ...overrides }),
 			);
 			db.update(schema.narratorToolCalls)
-				.set({ status: "success", outputJson: result })
+				.set({ status: "success", legacyOutputJson: result })
 				.where(eq(schema.narratorToolCalls.id, toolCallId))
 				.run();
 			return result;

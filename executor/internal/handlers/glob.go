@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/bmatcuk/doublestar/v4"
+
+	"github.com/narrafork/executor/internal/protocol"
 )
 
 // Glob retains the direct-call API; RPC dispatch supplies its cancellable context.
@@ -29,9 +31,11 @@ func (h *Handlers) GlobContext(parent context.Context, params map[string]any) (a
 	if err := parent.Err(); err != nil {
 		return nil, err
 	}
-	timeoutMs := intParam(params, "timeoutMs", 10000)
-	maxResults := intParam(params, "maxResults", 500)
-	maxBytes := intParam(params, "maxBytes", h.maxRpcBytes)
+	var p protocol.GlobParams
+	decodeParams(params, &p)
+	timeoutMs := intOr(p.TimeoutMs, 10000)
+	maxResults := intOr(p.MaxResults, 500)
+	maxBytes := intOr(p.MaxBytes, h.maxRpcBytes)
 	if timeoutMs <= 0 || maxResults <= 0 || maxBytes <= 0 {
 		return nil, fmt.Errorf("glob limits must be positive")
 	}
@@ -46,7 +50,7 @@ func (h *Handlers) GlobContext(parent context.Context, params map[string]any) (a
 	}
 	ctx, cancel := context.WithTimeout(parent, time.Duration(timeoutMs)*time.Millisecond)
 	defer cancel()
-	pattern := stringParam(params, "pattern")
+	pattern := p.Pattern
 	// Walk paths are relative without a leading ./; use the same spelling for
 	// validation, matching, and directory pruning. Do not clean the rest: glob
 	// alternatives, escapes, and parent segments must retain their semantics.
@@ -56,13 +60,13 @@ func (h *Handlers) GlobContext(parent context.Context, params map[string]any) (a
 	if !doublestar.ValidatePattern(pattern) || strings.HasPrefix(pattern, "/") || filepath.IsAbs(pattern) || filepath.VolumeName(pattern) != "" {
 		return nil, fmt.Errorf("invalid glob pattern")
 	}
-	cwd, err := h.guardedExistingPath(params, "cwd")
+	cwd, err := h.existingPath("cwd", p.Cwd)
 	if err != nil {
 		return nil, err
 	}
-	dot := boolParam(params, "dot")
-	includeDirs := boolParam(params, "includeDirectories")
-	query := strings.ToLower(stringParam(params, "query"))
+	dot := p.Dot
+	includeDirs := p.IncludeDirectories
+	query := strings.ToLower(p.Query)
 	type match struct {
 		path    string
 		modTime int64

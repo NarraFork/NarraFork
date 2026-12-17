@@ -27,8 +27,8 @@
  * process environment. From that point on the ONLY thing that decides whether a
  * request is proxied is the explicit per-request `proxy` value that
  * `outbound-fetch.ts` passes, which is exactly what the settings policy
- * computes. `detectSystemProxy()` reads the snapshot, so "system" mode keeps
- * working.
+ * computes. `detectSystemProxy()` reads the snapshot and, when it is empty on
+ * Windows, falls back to the current WinINET system proxy.
  *
  * Subprocesses (user shells, git, podman, the agent Bash tool) must NOT inherit
  * the blanked values — their proxy needs are the user's, not ours — so they are
@@ -83,8 +83,9 @@ export function neutralizeAmbientProxyEnv(): void {
 }
 
 /**
- * The ambient proxy URL the process was started with, in the standard precedence
- * order (HTTPS → HTTP → ALL). This is what "system" proxy mode resolves to.
+ * The startup environment proxy URL in the standard precedence order
+ * (HTTPS → HTTP → ALL). Empty on Windows processes started without proxy
+ * environment variables; callers that need the OS proxy use `detectSystemProxy()`.
  *
  * Reads the snapshot rather than `process.env`, because the live environment has
  * been deliberately blanked.

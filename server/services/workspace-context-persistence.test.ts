@@ -18,7 +18,7 @@ import {
 	projects,
 	users,
 } from "../db/schema";
-import { localBackend, setRemoteBackendResolver } from "../lib/agent/execution/registry";
+import { localBackend, setExecutorBackendResolver } from "../lib/agent/execution/registry";
 import { switchDeviceTool } from "../lib/agent/tools/switch-device";
 import type { ToolContext } from "../lib/agent/types";
 import { AppError } from "../lib/errors";
@@ -26,6 +26,7 @@ import { eventBus, type NarraForkEvent } from "../lib/event-bus";
 import { generateId } from "../lib/id";
 import * as deviceConnections from "./device-connection-service";
 import { executionPolicyEngine } from "./execution-policy/engine";
+import { messageVersionOf } from "./narrator-runtime-counters";
 import { applySessionDefaultDevice } from "./narrator-session";
 import { type ActiveNarrator, activeNarrators } from "./narrator-session-state";
 import { permissionPolicyChanges } from "./permission-rule-service";
@@ -179,7 +180,7 @@ describe("real SQLite workspace CAS", () => {
 			},
 		];
 		const deviceSpy = spyOn(deviceConnections, "getSessionDevices").mockResolvedValue(devices);
-		setRemoteBackendResolver((deviceId) =>
+		setExecutorBackendResolver((deviceId) =>
 			deviceId === "remote-fixture"
 				? Object.assign(Object.create(localBackend), {
 						kind: "remote",
@@ -310,11 +311,11 @@ describe("real SQLite workspace CAS", () => {
 			activeNarrators.delete(id);
 			eventBus.off("narrator:message_broadcast", handler);
 			deviceSpy.mockRestore();
-			setRemoteBackendResolver(null);
+			setExecutorBackendResolver(null);
 		}
 	});
 	test("a device without a recorded directory never yields a local hybrid context", async () => {
-		setRemoteBackendResolver((deviceId) =>
+		setExecutorBackendResolver((deviceId) =>
 			Object.assign(Object.create(localBackend), { kind: "remote", deviceId, defaultCwd: "" }),
 		);
 		try {
@@ -342,7 +343,7 @@ describe("real SQLite workspace CAS", () => {
 				.update(narrators)
 				.set({ defaultDeviceId: "offline", workspaceDirectories: {} })
 				.where(eq(narrators.id, id));
-			setRemoteBackendResolver(null);
+			setExecutorBackendResolver(null);
 			const context = await workspaceContextService.get(id);
 			expect(context.deviceId).toBe("offline");
 			expect(context.cwd).toBe("");
@@ -352,7 +353,7 @@ describe("real SQLite workspace CAS", () => {
 				reason: "Remote device is unavailable; no local fallback",
 			});
 		} finally {
-			setRemoteBackendResolver(null);
+			setExecutorBackendResolver(null);
 		}
 	});
 	test("project-filtered pagination preserves narrator ACL and lists every linked project", async () => {
@@ -434,7 +435,8 @@ describe("real SQLite workspace CAS", () => {
 		const versionBefore = (
 			await db.query.narrators.findFirst({
 				where: eq(narrators.id, id),
-				columns: { messageVersion: true },
+				columns: { id: true },
+				extras: (n) => ({ messageVersion: messageVersionOf(n).as("nrt_message_version") }),
 			})
 		)?.messageVersion;
 		const revert = await router.request(`/api/narrators/${id}/revert`, {
@@ -451,7 +453,8 @@ describe("real SQLite workspace CAS", () => {
 			(
 				await db.query.narrators.findFirst({
 					where: eq(narrators.id, id),
-					columns: { messageVersion: true },
+					columns: { id: true },
+					extras: (n) => ({ messageVersion: messageVersionOf(n).as("nrt_message_version") }),
 				})
 			)?.messageVersion,
 		).toBe(versionBefore);
@@ -523,7 +526,7 @@ describe("real SQLite workspace CAS", () => {
 			},
 		];
 		const deviceSpy = spyOn(deviceConnections, "getSessionDevices").mockResolvedValue(devices);
-		setRemoteBackendResolver((deviceId) =>
+		setExecutorBackendResolver((deviceId) =>
 			deviceId === "remote-fixture"
 				? Object.assign(Object.create(localBackend), {
 						kind: "remote",
@@ -581,7 +584,7 @@ describe("real SQLite workspace CAS", () => {
 			expect(unchanged?.workspaceDirectories).toEqual(row?.workspaceDirectories);
 			expect(unchanged?.cwd).toBe("/remote/work");
 		} finally {
-			setRemoteBackendResolver(null);
+			setExecutorBackendResolver(null);
 			deviceSpy.mockRestore();
 		}
 	});

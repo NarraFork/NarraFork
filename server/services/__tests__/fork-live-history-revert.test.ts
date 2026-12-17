@@ -15,6 +15,7 @@ import type { ToolExecutionTarget } from "../../lib/agent/types";
 import { generateId } from "../../lib/id";
 import { settings } from "../../lib/settings";
 import { getDefaultLocalFileChangeRuntime } from "../file-change-runtime";
+import { messageVersionOf } from "../narrator-runtime-counters";
 import {
 	allowRetainedFileHistoryForTests,
 	retainFileHistoryForTests,
@@ -113,7 +114,7 @@ function forkMessageId(forkId: string): string {
 
 function version(id: string): number {
 	const row = db
-		.select({ version: narrators.messageVersion })
+		.select({ version: messageVersionOf(narrators) })
 		.from(narrators)
 		.where(eq(narrators.id, id))
 		.get();

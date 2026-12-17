@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/narrafork/executor/internal/protocol"
 )
 
 const gitWorkspaceMaxBytes int64 = 2 * 1024 * 1024
@@ -96,7 +98,7 @@ func (g *workspaceGit) runNUL(args ...string) (string, int, error) {
 	return out, code, err
 }
 
-func gitWorkspaceEnv(identity map[string]any) []string {
+func gitWorkspaceEnv(identity map[string]string) []string {
 	env := make([]string, 0, len(os.Environ())+6)
 	for _, item := range os.Environ() {
 		key := strings.ToUpper(strings.SplitN(item, "=", 2)[0])
@@ -106,17 +108,18 @@ func gitWorkspaceEnv(identity map[string]any) []string {
 	}
 	env = append(env, "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C")
 	for _, key := range []string{"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"} {
-		if v, ok := identity[key].(string); ok {
+		if v, ok := identity[key]; ok {
 			env = append(env, key+"="+v)
 		}
 	}
 	return env
 }
 
-func validateGitIdentity(params map[string]any) (map[string]any, error) {
-	identity, _ := params["identity"].(map[string]any)
+// identity holds only the string entries the caller sent; a missing or
+// non-string entry is refused below.
+func validateGitIdentity(identity map[string]string) (map[string]string, error) {
 	for _, key := range []string{"GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"} {
-		v, ok := identity[key].(string)
+		v, ok := identity[key]
 		if !ok || strings.TrimSpace(v) == "" || strings.ContainsAny(v, "\x00\r\n<>") || len(v) > 1024 {
 			return nil, fmt.Errorf("current operation user Git identity is required (%s)", key)
 		}
@@ -213,7 +216,9 @@ func validateGitFilePath(path string) error {
 	return nil
 }
 
-func (h *Handlers) gitFilePaths(g *workspaceGit, root string, params map[string]any) ([]string, error) {
+// gitFilePaths stays strict on the raw files param: a non-array or a non-string
+// entry is an error, where the lenient decode would quietly drop it.
+func (h *Handlers) gitFilePaths(g *workspaceGit, root, op string, params map[string]any) ([]string, error) {
 	raw, present := params["files"]
 	if !present {
 		return nil, nil
@@ -231,7 +236,7 @@ func (h *Handlers) gitFilePaths(g *workspaceGit, root string, params map[string]
 		if err := validateGitFilePath(path); err != nil {
 			return nil, err
 		}
-		if stringParam(params, "operation") == "stage" && stagingInternalPath(path) {
+		if op == "stage" && stagingInternalPath(path) {
 			return nil, fmt.Errorf("staging internal project files cannot be staged")
 		}
 		joined, err := h.checkGitEntryPath(root, path)
@@ -317,18 +322,20 @@ func validGitRevision(ref string) bool {
 // GitWorkspace is the only full Git-management RPC. It accepts operations, not
 // caller-supplied argv or shell text. Its deadline covers probing and all steps.
 func (h *Handlers) GitWorkspace(ctx context.Context, params map[string]any) (any, error) {
-	op := stringParam(params, "operation")
+	var req protocol.GitWorkspaceRequest
+	decodeParams(params, &req)
+	op := req.Operation
 	if len(op) > 32 {
 		return nil, fmt.Errorf("invalid Git operation")
 	}
 	started := time.Now()
 	defer func() {
 		// Never log cwd, file names, messages, patches, or credentials.
-		key := sha256.Sum256([]byte(stringParam(params, "cwd")))
+		key := sha256.Sum256([]byte(req.Cwd))
 		log.Printf("git.workspace operation=%q workspace=%x duration_ms=%d", op, key[:8], time.Since(started).Milliseconds())
 	}()
-	timeout := intParam(params, "timeoutMs", 30000)
-	maxBytes := intParam(params, "maxBytes", gitWorkspaceMaxBytes)
+	timeout := intOr(req.TimeoutMs, 30000)
+	maxBytes := intOr(req.MaxBytes, gitWorkspaceMaxBytes)
 	if timeout < 1 || timeout > gitWorkspaceMaxTimeout || maxBytes < 1 {
 		return nil, fmt.Errorf("invalid Git operation budget")
 	}
@@ -352,7 +359,7 @@ func (h *Handlers) GitWorkspace(ctx context.Context, params map[string]any) (any
 		}
 		return map[string]any{"state": state, "reason": err.Error()}, nil
 	}
-	cwd, err := h.guardedExistingPath(params, "cwd")
+	cwd, err := h.existingPath("cwd", req.Cwd)
 	if err != nil {
 		state := "access_denied"
 		if errors.Is(err, os.ErrNotExist) {
@@ -451,7 +458,7 @@ func (h *Handlers) GitWorkspace(ctx context.Context, params map[string]any) (any
 		}
 		return map[string]any{"state": "ready", "rootPath": root, "repositoryPath": common, "branch": label}, nil
 	}
-	if expected := stringParam(params, "expectedRoot"); expected == "" || !samePath(expected, root) {
+	if expected := req.ExpectedRoot; expected == "" || !samePath(expected, root) {
 		return nil, fmt.Errorf("Git workspace changed; refresh before retrying")
 	}
 	g.remaining, g.truncated = maxBytes, false
@@ -468,9 +475,9 @@ func (h *Handlers) GitWorkspace(ctx context.Context, params map[string]any) (any
 		if err := h.checkGitHelpers(g, false); err != nil {
 			return nil, err
 		}
-		return h.workspaceCommitPreview(g, op, params, maxBytes)
+		return h.workspaceCommitPreview(g, op, &req, maxBytes)
 	}
-	files, err := h.gitFilePaths(g, root, params)
+	files, err := h.gitFilePaths(g, root, op, params)
 	if err != nil {
 		return nil, err
 	}
@@ -514,13 +521,13 @@ func (h *Handlers) GitWorkspace(ctx context.Context, params map[string]any) (any
 		}()
 	}
 	if op == "commit" || op == "stashPush" {
-		identity, err := validateGitIdentity(params)
+		identity, err := validateGitIdentity(req.Identity)
 		if err != nil {
 			return nil, err
 		}
 		g.env = gitWorkspaceEnv(identity)
 	}
-	message := stringParam(params, "message")
+	message := req.Message
 	if len(message) > 100000 || strings.ContainsRune(message, 0) {
 		return nil, fmt.Errorf("invalid Git message")
 	}
@@ -572,7 +579,7 @@ func (h *Handlers) GitWorkspace(ctx context.Context, params map[string]any) (any
 		if len(files) != 1 {
 			return nil, fmt.Errorf("diff requires exactly one file")
 		}
-		out, err = h.workspaceFileDiff(g, files[0], boolParam(params, "staged"))
+		out, err = h.workspaceFileDiff(g, files[0], req.Staged)
 	case "fullDiff":
 		var parts []string
 		for _, args := range [][]string{{"diff", "--no-ext-diff", "--no-textconv", "--cached"}, {"diff", "--no-ext-diff", "--no-textconv"}} {
@@ -598,7 +605,7 @@ func (h *Handlers) GitWorkspace(ctx context.Context, params map[string]any) (any
 				if path == "" || g.truncated {
 					continue
 				}
-				if _, e := h.gitFilePaths(g, root, map[string]any{"files": []any{path}}); e != nil {
+				if _, e := h.gitFilePaths(g, root, "", map[string]any{"files": []any{path}}); e != nil {
 					continue
 				}
 				part, e := h.workspaceFileDiff(g, path, false)
@@ -611,11 +618,11 @@ func (h *Handlers) GitWorkspace(ctx context.Context, params map[string]any) (any
 		}
 		out = strings.Join(parts, "")
 	case "stage", "unstage":
-		if !boolParam(params, "all") && len(files) == 0 {
+		if !req.All && len(files) == 0 {
 			break
 		}
 		args := []string{"add"}
-		if op == "stage" && boolParam(params, "all") {
+		if op == "stage" && req.All {
 			// Only these fixed pathspecs use magic; explicit user paths remain literal.
 			out, err = run("--no-literal-pathspecs", "add", "-A", "--", ".", stagingStashExcludeSpec())
 			break
@@ -628,7 +635,7 @@ func (h *Handlers) GitWorkspace(ctx context.Context, params map[string]any) (any
 			}
 		}
 		args = append(args, "--")
-		if boolParam(params, "all") {
+		if req.All {
 			args = append(args, ".")
 		} else {
 			args = append(args, files...)
@@ -644,17 +651,17 @@ func (h *Handlers) GitWorkspace(ctx context.Context, params map[string]any) (any
 			out, err = run("rev-parse", "HEAD")
 		}
 	case "discard":
-		out, err = h.workspaceDiscard(g, files, boolParam(params, "all"), hasHead)
+		out, err = h.workspaceDiscard(g, files, req.All, hasHead)
 	case "log":
 		if !hasHead {
 			break
 		}
-		limit, skip := intParam(params, "limit", 50), intParam(params, "skip", 0)
+		limit, skip := intOr(req.Limit, 50), intOr(req.Skip, 0)
 		if limit < 1 || limit > 200 || skip < 0 || skip > 1000000 {
 			return nil, fmt.Errorf("invalid Git history pagination")
 		}
 		args := []string{"log", fmt.Sprintf("--max-count=%d", limit), fmt.Sprintf("--skip=%d", skip), "--format=%H%x00%h%x00%s%x00%an%x00%aI%x00%P"}
-		if branch := stringParam(params, "branch"); branch != "" {
+		if branch := req.Branch; branch != "" {
 			if !validGitRevision(branch) {
 				return nil, fmt.Errorf("invalid Git revision")
 			}
@@ -682,13 +689,13 @@ func (h *Handlers) GitWorkspace(ctx context.Context, params map[string]any) (any
 			}
 		}
 	case "stashDrop":
-		index := intParam(params, "index", -1)
+		index := intOr(req.Index, -1)
 		if index < 0 || index > 1000000 {
 			return nil, fmt.Errorf("invalid stash index")
 		}
 		out, err = run("stash", "drop", "stash@{"+strconv.FormatInt(index, 10)+"}")
 	case "reset":
-		mode, target := stringParam(params, "mode"), stringParam(params, "target")
+		mode, target := req.Mode, req.Target
 		if (mode != "soft" && mode != "hard") || !validGitRevision(target) {
 			return nil, fmt.Errorf("invalid reset target or mode")
 		}
@@ -696,7 +703,7 @@ func (h *Handlers) GitWorkspace(ctx context.Context, params map[string]any) (any
 	case "branches":
 		return h.gitWorkspaceBranches(g, head, hasHead)
 	case "checkout":
-		out, err = h.gitWorkspaceCheckout(g, params)
+		out, err = h.gitWorkspaceCheckout(g, &req)
 	case "push":
 		if h.disableShell {
 			// A push runs the credential helper and pre-push hooks: both are external
@@ -717,12 +724,12 @@ func (h *Handlers) GitWorkspace(ctx context.Context, params map[string]any) (any
 			}
 			return nil, errDetachedHead
 		}
-		remote, remoteErr := h.gitRemote(g, params)
+		remote, remoteErr := h.gitRemote(g, req.Remote)
 		if remoteErr != nil {
 			return nil, remoteErr
 		}
 		args := []string{"push", "--porcelain"}
-		if boolParam(params, "setUpstream") {
+		if req.SetUpstream {
 			args = append(args, "--set-upstream")
 		}
 		// Explicit refspec and never "+": a non-fast-forward must be reported.
@@ -737,12 +744,12 @@ func (h *Handlers) GitWorkspace(ctx context.Context, params map[string]any) (any
 		if h.disableShell {
 			return nil, fmt.Errorf("shell execution is disabled; Git fetch may run credential helpers")
 		}
-		remote, remoteErr := h.gitRemote(g, params)
+		remote, remoteErr := h.gitRemote(g, req.Remote)
 		if remoteErr != nil {
 			return nil, remoteErr
 		}
 		args := []string{"fetch"}
-		if boolParam(params, "prune") {
+		if req.Prune {
 			args = append(args, "--prune")
 		}
 		out, err = run(append(args, remote)...)
@@ -846,7 +853,7 @@ func validGitRemoteName(name string) bool {
 // resolver: the caller's choice must be a remote git itself lists, otherwise the
 // current branch's upstream, then "origin", then a repository with one remote.
 // Only names are ever accepted, so no URL, flag or refspec can reach the command.
-func (h *Handlers) gitRemote(g *workspaceGit, params map[string]any) (string, error) {
+func (h *Handlers) gitRemote(g *workspaceGit, requested string) (string, error) {
 	out, _, err := g.metadata(4096, "remote")
 	if err != nil {
 		if g.ctx.Err() != nil {
@@ -860,7 +867,7 @@ func (h *Handlers) gitRemote(g *workspaceGit, params map[string]any) (string, er
 			remotes = append(remotes, name)
 		}
 	}
-	if requested := stringParam(params, "remote"); requested != "" {
+	if requested != "" {
 		if !validGitRemoteName(requested) {
 			return "", fmt.Errorf("invalid Git remote name")
 		}
@@ -917,8 +924,8 @@ func gitBranchTarget(g *workspaceGit, branch string) ([]string, error) {
 	return nil, fmt.Errorf("Git branch not found: %s", branch)
 }
 
-func (h *Handlers) gitWorkspaceCheckout(g *workspaceGit, params map[string]any) (string, error) {
-	branch := stringParam(params, "branch")
+func (h *Handlers) gitWorkspaceCheckout(g *workspaceGit, req *protocol.GitWorkspaceRequest) (string, error) {
+	branch := req.Branch
 	if !validGitRevision(branch) {
 		return "", fmt.Errorf("invalid Git branch name")
 	}
@@ -930,9 +937,9 @@ func (h *Handlers) gitWorkspaceCheckout(g *workspaceGit, params map[string]any) 
 		return "", fmt.Errorf("invalid Git branch name")
 	}
 	args := []string{"checkout"}
-	if boolParam(params, "create") {
+	if req.Create {
 		args = append(args, "-b", branch)
-		if start := stringParam(params, "startPoint"); start != "" {
+		if start := req.StartPoint; start != "" {
 			if !validGitRevision(start) {
 				return "", fmt.Errorf("invalid Git start point")
 			}

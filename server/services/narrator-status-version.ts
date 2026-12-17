@@ -4,6 +4,7 @@ import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
 import { parseSubstatus } from "../lib/narrator-utils";
 import { readNarratorMessageRefCountSnapshot } from "./narrator-message-count";
+import { messageVersionOf } from "./narrator-runtime-counters";
 
 export interface NarratorStatusVersion {
 	statusEpoch: string;
@@ -28,16 +29,16 @@ export const narratorStatusPatchColumns = {
 	turnStartedAt: narrators.turnStartedAt,
 	updatedAt: narrators.updatedAt,
 	// Internal count-cache key only. The stored messageCount is not an exact UI count.
-	messageVersion: narrators.messageVersion,
+	// (The token lives on `narrator_runtime`; a bump earlier in the transaction is visible.)
+	messageVersion: messageVersionOf(narrators),
 	errorMessage: narrators.errorMessage,
 	errorRetryable: narrators.errorRetryable,
 	archivedWithNarratorId: narrators.archivedWithNarratorId,
 };
 export type CommittedNarratorStatus = Pick<
 	typeof narrators.$inferSelect,
-	keyof typeof narratorStatusPatchColumns
-> &
-	NarratorStatusVersion;
+	Exclude<keyof typeof narratorStatusPatchColumns, "messageVersion">
+> & { messageVersion: number } & NarratorStatusVersion;
 
 /** Call inside the synchronous transaction immediately after UPDATE RETURNING. Rollback gaps are safe. */
 export function versionNarratorStatusCommit<T extends object>(

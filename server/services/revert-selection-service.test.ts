@@ -23,13 +23,16 @@ const DDL = `
 CREATE TABLE narrators (
  id TEXT PRIMARY KEY, owner_user_id TEXT, visibility TEXT NOT NULL DEFAULT 'private',
  write_audience TEXT NOT NULL DEFAULT 'owner', type TEXT NOT NULL DEFAULT 'primary',
- acl_root_narrator_id TEXT, context_project_id TEXT, message_version INTEGER NOT NULL DEFAULT 7,
+ acl_root_narrator_id TEXT, context_project_id TEXT,
  refs_inherited_from TEXT, refs_backfill_cursor INTEGER, status TEXT NOT NULL DEFAULT 'idle', parent_narrator_id TEXT, origin_tool_call_id TEXT,
  fork_message_id TEXT
 );
 CREATE INDEX idx_narrators_parent ON narrators(parent_narrator_id);
 CREATE INDEX idx_narrators_refs_inherited_from ON narrators(refs_inherited_from) WHERE refs_inherited_from IS NOT NULL;
 CREATE INDEX idx_narrators_fork_message ON narrators(fork_message_id);
+CREATE TABLE narrator_runtime (narrator_id TEXT PRIMARY KEY, model_history_revision INTEGER NOT NULL DEFAULT 0, next_seq INTEGER, message_version INTEGER, message_count INTEGER);
+-- Every fixture session starts at message version 7.
+CREATE TRIGGER fixture_runtime_seed AFTER INSERT ON narrators BEGIN INSERT INTO narrator_runtime(narrator_id,message_version) VALUES(NEW.id,7); END;
 CREATE TABLE narrator_messages (
  id TEXT PRIMARY KEY, narrator_id TEXT NOT NULL, parent_tool_use_id TEXT, role TEXT NOT NULL DEFAULT 'assistant', content_json TEXT NOT NULL,
  content_text TEXT, original_content_json TEXT, tree_hash_after TEXT, snapshot_commit_sha TEXT, created_at TEXT NOT NULL DEFAULT '2026-09-07'
@@ -51,6 +54,7 @@ CREATE TABLE narrator_tool_calls (
  input_json TEXT, output_json TEXT, execution_targets_json TEXT
 );
 CREATE INDEX idx_toolcalls_message ON narrator_tool_calls(message_id);
+CREATE TABLE narrator_tool_outputs (tool_call_id TEXT PRIMARY KEY, output_json TEXT);
 CREATE TABLE background_tasks (
  id TEXT PRIMARY KEY, status TEXT NOT NULL, type TEXT NOT NULL, parent_narrator_id TEXT NOT NULL,
  subagent_narrator_id TEXT, tool_call_id TEXT, execution_attempt INTEGER
@@ -434,7 +438,8 @@ describe("authorized stable source selection", () => {
 	test("working runtime state is nonblocking and excluded from the selected digest", async () => {
 		const id = message(10);
 		const selected = await collect({ kind: "messages", messageIds: [id] });
-		sqlite.query("UPDATE narrators SET status='working',message_version=8 WHERE id='root'").run();
+		sqlite.query("UPDATE narrators SET status='working' WHERE id='root'").run();
+		sqlite.query("UPDATE narrator_runtime SET message_version=8 WHERE narrator_id='root'").run();
 		const current = await collect(
 			{ kind: "messages", messageIds: [id] },
 			{ expectedMessageVersion: undefined },
@@ -458,12 +463,18 @@ describe("authorized stable source selection", () => {
 			{
 				authorize: async (...args) => {
 					await authorize(...args);
-					if (++calls === 2)
+					if (++calls === 2) {
 						sqlite
 							.query(
-								"UPDATE narrators SET status='working',refs_backfill_cursor=50,message_version=message_version+1 WHERE id='root'",
+								"UPDATE narrators SET status='working',refs_backfill_cursor=50 WHERE id='root'",
 							)
 							.run();
+						sqlite
+							.query(
+								"UPDATE narrator_runtime SET message_version=message_version+1 WHERE narrator_id='root'",
+							)
+							.run();
+					}
 				},
 			},
 		);
@@ -1585,7 +1596,9 @@ describe("bounded metadata collection and drift", () => {
 			if (query.includes("FROM narrator_message_refs r") && query.includes("ORDER BY r.seq")) {
 				pages++;
 				sqlite
-					.query("UPDATE narrators SET message_version=message_version+1 WHERE id='other'")
+					.query(
+						"UPDATE narrator_runtime SET message_version=message_version+1 WHERE narrator_id='other'",
+					)
 					.run();
 				sqlite
 					.query("UPDATE narrator_messages SET content_text=? WHERE id=?")
@@ -1620,7 +1633,11 @@ describe("bounded metadata collection and drift", () => {
 				.get()?.data_version;
 			const pending = collect();
 			await new Promise<void>((resolve) => setImmediate(resolve));
-			writer.query("UPDATE narrators SET message_version=message_version+1 WHERE id='other'").run();
+			writer
+				.query(
+					"UPDATE narrator_runtime SET message_version=message_version+1 WHERE narrator_id='other'",
+				)
+				.run();
 			expect(
 				source.query<{ data_version: number }, []>("PRAGMA data_version").get()?.data_version,
 			).not.toBe(initial);
@@ -1806,7 +1823,9 @@ describe("bounded metadata collection and drift", () => {
 							.run(selected.id);
 					if (kind === "suffix") message(9);
 					sqlite
-						.query("UPDATE narrators SET message_version=message_version+1 WHERE id='root'")
+						.query(
+							"UPDATE narrator_runtime SET message_version=message_version+1 WHERE narrator_id='root'",
+						)
 						.run();
 				},
 			},
@@ -1859,9 +1878,10 @@ describe("bounded metadata collection and drift", () => {
 			writes++;
 			sqlite
 				.query(
-					"UPDATE narrators SET message_version=message_version+1,status='working' WHERE id='root'",
+					"UPDATE narrator_runtime SET message_version=message_version+1 WHERE narrator_id='root'",
 				)
 				.run();
+			sqlite.query("UPDATE narrators SET status='working' WHERE id='root'").run();
 			sqlite
 				.query("UPDATE narrator_messages SET content_json=? WHERE id=?")
 				.run(JSON.stringify([{ type: "text", text: String(writes) }]), unrelated);

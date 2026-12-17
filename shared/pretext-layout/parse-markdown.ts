@@ -41,6 +41,7 @@ import type { GlyphVerticalResolver, GlyphWidthResolver, KatexRuntime } from "./
 import { measureKatex } from "./katex-geometry";
 import { inlineTokensToPlainText, slugifyHeading } from "./markdown-anchor";
 import { normalizeMathDelimiters, splitMathOutsideCode } from "./math-delimiters";
+import { MERMAID_COLLAPSED_HEIGHT } from "./mermaid-geometry";
 import type {
 	InlineMathFragment,
 	PreparedBlock,
@@ -95,11 +96,15 @@ const IMAGE_PREVIEW_HEIGHT = 200;
 const TABLE_NATURAL_WIDTH_BOUND = 1e7;
 
 /**
- * Conservative placeholder heights for intrinsically unpredictable blocks.
- * Render/shell may refine once via a one-shot local measurement (the only
- * controlled DOM exception in the vlist path).
+ * Placeholder heights for intrinsically unpredictable blocks. Render/shell may
+ * refine once via a one-shot local measurement (the only controlled DOM exception
+ * in the vlist path).
+ *
+ * Mermaid's is not a guess: it is the exact height every collapsed state of the
+ * diagram paints (see mermaid-geometry), so a diagram that finishes loading leaves
+ * its row where the arithmetic put it. Only "actual size" makes it report more.
  */
-export const MERMAID_PLACEHOLDER_HEIGHT = 240;
+export const MERMAID_PLACEHOLDER_HEIGHT = MERMAID_COLLAPSED_HEIGHT;
 export const KATEX_PLACEHOLDER_HEIGHT = 64;
 
 const MARKER_GAP = 6;
@@ -626,6 +631,10 @@ function parseBlockTokens(tokens: readonly Token[], ctx: ParseContext): Prepared
 							buildUnknownBlock("mermaid", MERMAID_PLACEHOLDER_HEIGHT, ctx, {
 								source: token.text,
 								lang: "mermaid",
+								// A fence still being streamed has no closing line yet. Its
+								// source is a prefix of the final diagram, so a parse error
+								// in it is provisional, not a verdict (see MermaidDiagram).
+								closed: isFencedCodeClosed(token.raw),
 							}),
 						],
 						typographyMetrics().margin.code,
@@ -1530,6 +1539,26 @@ function boldenPiece(piece: InlinePiece): InlinePiece {
 	const bold = piece.font === font.bodyItalic ? font.bodyBoldItalic : font.bodyBold;
 	if (piece.font === bold) return piece;
 	return { ...piece, font: bold };
+}
+
+/**
+ * Whether a fenced code token's raw source ends with its closing fence.
+ *
+ * marked lexes an unterminated fence as a code block running to the end of the
+ * input, which is exactly what a streaming reply looks like mid-fence. The closing
+ * line must repeat the opening run, as marked itself requires.
+ */
+export function isFencedCodeClosed(raw: string): boolean {
+	const lines = raw.replace(/\n+$/, "").split("\n");
+	if (lines.length < 2) return false;
+	const opening = /^ {0,3}(`{3,}|~{3,})/.exec(lines[0] ?? "");
+	if (!opening) return false;
+	// Mirror marked's own closing-fence rule (up to three spaces of indent, the
+	// opening run, more fence characters, trailing spaces only): a line marked keeps
+	// in the code body, like one indented four spaces, must not count as the close.
+	const fence = opening[1] as string;
+	const close = new RegExp(`^ {0,3}${fence}[~\`]* *$`);
+	return close.test(lines[lines.length - 1] ?? "");
 }
 
 /** Build an unknown-height placeholder block (mermaid / katex). */

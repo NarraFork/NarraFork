@@ -68,6 +68,7 @@ function alterSnapshot(snapshotPath: string, change: (snapshot: Database) => voi
 beforeEach(async () => {
 	await stopNarratorContextBlobsBackfill();
 	sqlite.run("DELETE FROM narrator_context_blobs");
+	sqlite.run("DELETE FROM narrator_runtime");
 	sqlite.run("DELETE FROM narrators");
 	sqlite.run("DELETE FROM maintenance_jobs");
 	sqlite.run(
@@ -149,4 +150,59 @@ test("the archive also carries side rows in the legacy columns for a pre-split i
 	// The live database is untouched.
 	expect(legacy("split")).toEqual({ p: null });
 	expect(legacy("cleared")).toEqual({ p: "stale legacy prompt" });
+});
+
+test("the summary travels like the other blobs, and an older side row keeps its legacy summary", async () => {
+	narrator("moved");
+	sqlite.run(
+		"INSERT INTO narrator_context_blobs (narrator_id, context_summary) VALUES ('moved', 'side summary')",
+	);
+	// Split before the summary moved: the side row has none, the legacy column still has it.
+	narrator("older");
+	sideRow("older", "side prompt");
+	sqlite.run("UPDATE narrators SET context_summary = 'legacy summary' WHERE id = 'older'");
+	const preview = await archive();
+	const snapshot = new Database(preview.snapshotPath, { readonly: true });
+	try {
+		const summary = (id: string) =>
+			snapshot.query("SELECT context_summary AS s FROM narrators WHERE id = ?").get(id);
+		expect(summary("moved")).toEqual({ s: "side summary" });
+		expect(summary("older")).toEqual({ s: "legacy summary" });
+	} finally {
+		snapshot.close();
+	}
+	await clearData("sessions");
+	await applyImport(preview.token, { include, importingUserId: "writer" });
+	expect(readNarratorContextBlobSync(db, "moved")?.contextSummary).toBe("side summary");
+	expect(readNarratorContextBlobSync(db, "older")?.contextSummary).toBe("legacy summary");
+	expect(readNarratorContextBlobSync(db, "older")?.systemPrompt).toBe("side prompt");
+});
+
+test("the archive carries the runtime revision in a narrators column for older importers, and clearing drops runtime rows", async () => {
+	narrator("bumped");
+	narrator("never");
+	sqlite.run(
+		"INSERT OR REPLACE INTO narrator_runtime (narrator_id, model_history_revision) VALUES ('bumped', 77)",
+	);
+	const preview = await archive();
+	const snapshot = new Database(preview.snapshotPath, { readonly: true });
+	try {
+		const revision = (id: string) =>
+			snapshot.query("SELECT model_history_revision AS r FROM narrators WHERE id = ?").get(id);
+		expect(revision("bumped")).toEqual({ r: 77 });
+		// No runtime row: never bumped, so 0.
+		expect(revision("never")).toEqual({ r: 0 });
+	} finally {
+		snapshot.close();
+	}
+	// The live narrators table has no such column (contract v7).
+	expect(
+		sqlite
+			.query(
+				"SELECT name FROM pragma_table_info('narrators') WHERE name = 'model_history_revision'",
+			)
+			.all(),
+	).toEqual([]);
+	await clearData("sessions");
+	expect(sqlite.query("SELECT COUNT(*) AS n FROM narrator_runtime").get()).toEqual({ n: 0 });
 });

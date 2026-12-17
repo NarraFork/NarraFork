@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { appendFile, lstat, mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { setImmediate } from "node:timers/promises";
@@ -35,13 +36,22 @@ import { CI_RELEASE_TARGETS, type CiReleasePlan } from "./lib/ci-release-types";
 import { readTargetComponentDependencies } from "./lib/component-release-inputs";
 import { type GhRunner, publishGitHubRelease, runGh } from "./lib/github-release";
 import { selectGitHubBaselines } from "./lib/github-release-baseline";
-import { type PublicationBuildSource, writePublicationReceipt } from "./lib/publication-receipt";
+import {
+	type PublicationBuildSource,
+	prepareIndexRepairReceiptAssets,
+	writePublicationReceipt,
+} from "./lib/publication-receipt";
 import {
 	prepareRemotePeerRelease,
 	restoreRemotePeerReleasePlan,
 } from "./lib/remote-peer-release-prepare";
 import { prepareUpdateIndexRelease } from "./lib/update-index";
-import { preparePublishedUpdateIndexRelease, publishUpdateIndex } from "./lib/update-index-github";
+import {
+	executeGitHubPromotion,
+	prepareGitHubPromotion,
+	preparePublishedUpdateIndexRelease,
+	publishUpdateIndex,
+} from "./lib/update-index-github";
 
 const FLAGS: Record<string, readonly string[]> = {
 	preflight: [
@@ -50,6 +60,7 @@ const FLAGS: Record<string, readonly string[]> = {
 		"source-run-id",
 		"plan",
 		"index-only",
+		"promote",
 		"build-run-id",
 		"build-run-attempt",
 		"smoke-target",
@@ -72,7 +83,7 @@ const FLAGS: Record<string, readonly string[]> = {
 	"prepare-bridge": [],
 	mirror: [],
 	publish: ["tag", "source-run-id", "bundle-dir"],
-	index: ["plan", "source-run-id", "bundle-dir", "publish", "preview-dir"],
+	index: ["plan", "promote", "source-run-id", "bundle-dir", "publish", "preview-dir"],
 	gate: [],
 };
 
@@ -91,6 +102,19 @@ export function parseCiReleaseArgs(argv: string[]) {
 		if (!key || value === undefined || !FLAGS[command]?.includes(key) || Object.hasOwn(values, key))
 			throw new Error("Unknown or duplicate CI release argument");
 		values[key] = value;
+	}
+	if (values.promote !== undefined && !["true", "false"].includes(values.promote))
+		throw new Error("promote must be true or false");
+	if (values.promote === "true") {
+		if (
+			values["source-run-id"] ||
+			values["build-run-id"] ||
+			values["build-run-attempt"] ||
+			values["smoke-target"] ||
+			(values["index-only"] ?? "false") !== "false"
+		)
+			throw new Error("Promotion cannot be combined with recovery or diagnostic inputs");
+		if (command === "preflight") values["index-only"] = "true";
 	}
 	return { command, values };
 }
@@ -281,11 +305,12 @@ async function writeIndexPreview(
 		notes?: { path: string; content: string; size: number; sha256: string };
 	},
 	repository: string,
+	previewIndex?: ReturnType<typeof mergeUpdateIndex>,
 ) {
 	await mkdir(directory, { recursive: true });
 	await writeFile(
 		join(directory, UPDATE_INDEX_FILE),
-		`${JSON.stringify(mergeUpdateIndex(null, prepared.release, repository, prepared.release.publishedAt), null, 2)}\n`,
+		`${JSON.stringify(previewIndex ?? mergeUpdateIndex(null, prepared.release, repository, prepared.release.publishedAt), null, 2)}\n`,
 		{ flag: "wx" },
 	);
 	await writeFile(
@@ -436,7 +461,7 @@ export async function runCiRelease(argv: string[]) {
 								: String(plan.runId),
 					});
 					await summary(
-						`Release ${plan.repository}@${plan.tag}; source ${plan.commit}; control ${plan.workflowCommit}; index-only=${indexOnly}; publish=${publish}.`,
+						`Release ${plan.repository}@${plan.tag}; source ${plan.commit}; control ${plan.workflowCommit}; promote=${values.promote ?? "false"}; index-only=${indexOnly}; publish=${publish}.`,
 					);
 					return;
 				}
@@ -552,7 +577,7 @@ export async function runCiRelease(argv: string[]) {
 						run,
 						signal,
 					});
-					let prepared: Awaited<ReturnType<typeof preparePublishedUpdateIndexRelease>>;
+					const promote = values.promote === "true";
 					let buildSource: PublicationBuildSource | undefined;
 					if (values["source-run-id"]) {
 						const destination = resolve(required(values, "bundle-dir"));
@@ -581,7 +606,7 @@ export async function runCiRelease(argv: string[]) {
 					}
 					// Bundle verification proves immutable bytes; the public reader supplies
 					// the approved announcement state for both preview and actual repair.
-					prepared = await preparePublishedUpdateIndexRelease({
+					const prepared = await preparePublishedUpdateIndexRelease({
 						repository: plan.repository,
 						version: plan.version,
 						commit: plan.commit,
@@ -589,14 +614,49 @@ export async function runCiRelease(argv: string[]) {
 						run,
 						signal: signal,
 					});
+					const identity = {
+						repository: plan.repository,
+						version: plan.version,
+						commit: plan.commit,
+						run,
+						signal,
+					};
+					const receiptAssets = await prepareIndexRepairReceiptAssets({
+						...identity,
+						tag: plan.tag,
+						release: prepared.release,
+					});
+					const promotion = promote
+						? await prepareGitHubPromotion({ ...identity, published: prepared })
+						: undefined;
+					if (promotion) {
+						if (promotion.releaseId !== receiptAssets.expectedReleaseId)
+							throw new Error("Promotion Release identity changed");
+						// Bind the protected write to the exact read-only preview, excluding generated timestamps.
+						const proof = createHash("sha256")
+							.update(
+								JSON.stringify([
+									plan.repository,
+									plan.tag,
+									plan.commit,
+									promotion.head,
+									receiptAssets,
+								]),
+							)
+							.digest("hex");
+						if (shouldPublish === "false") await output({ "promotion-proof": proof });
+						else if (process.env.PROMOTE !== "true" || process.env.PROMOTION_PROOF !== proof)
+							throw new Error("Promotion preview changed or missing; request a fresh preview");
+					}
 					if (shouldPublish === "false") {
 						await writeIndexPreview(
 							resolve(values["preview-dir"] ?? ".ci-release/index-preview"),
-							prepared,
+							promotion ? { release: promotion.release } : prepared,
 							plan.repository,
+							promotion?.index,
 						);
 						await summary(
-							`Read-only index repair preview prepared for ${plan.repository}@${plan.tag}; no Release or ref was changed.`,
+							`Read-only ${promote ? "stable promotion" : "index repair"} preview prepared for ${plan.repository}@${plan.tag}; no Release or ref was changed.`,
 						);
 						return;
 					}
@@ -611,12 +671,14 @@ export async function runCiRelease(argv: string[]) {
 						"core.index.publish",
 						{},
 						() =>
-							publishUpdateIndex({
-								repository: plan.repository,
-								...prepared,
-								run,
-								signal: signal,
-							}),
+							promotion
+								? executeGitHubPromotion({ ...identity, prepared: promotion })
+								: publishUpdateIndex({
+										repository: plan.repository,
+										...prepared,
+										run,
+										signal: signal,
+									}),
 						signal,
 					);
 					await writePublicationReceipt({
@@ -625,15 +687,8 @@ export async function runCiRelease(argv: string[]) {
 						tag: plan.tag,
 						version: plan.version,
 						commit: plan.commit,
-						expectedAssets: prepared.release.files.flatMap((binary) => [
-							binary,
-							binary.metadata,
-							...binary.patches.flatMap((patch) => [patch, patch.metadata]),
-						]),
-						additionalAssetNames: [
-							`narrafork-${plan.version}-SHA256SUMS`,
-							`narrafork-${plan.version}-checksums.txt`,
-						],
+						...receiptAssets,
+						...(promote ? { promote: true as const } : {}),
 						indexCommit: receipt.commit,
 						generation: receipt.generation,
 						source: {
@@ -652,7 +707,7 @@ export async function runCiRelease(argv: string[]) {
 						"publication-status": "INDEXED",
 					});
 					await summary(
-						`Update index repaired: ${receipt.commit}, generation ${receipt.generation}. Existing Release assets were not changed.`,
+						`${promote ? "Release promoted; mirror metadata sync pending" : "Update index repaired"}: ${receipt.commit}, generation ${receipt.generation}. Existing Release assets were not changed.`,
 					);
 					return;
 				}

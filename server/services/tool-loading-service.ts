@@ -10,13 +10,16 @@ import {
 	type ToolDefinitionSnapshot,
 } from "../lib/agent/tool-loading";
 import { toolRegistry } from "../lib/agent/tool-registry";
+import { KNOWLEDGE_KIND_DENY_CORE } from "../lib/agent/tools/knowledge-kind";
 import type { ToolContext, ToolDefinition } from "../lib/agent/types";
 import {
 	getBuiltinRoutine,
 	getBuiltinToolNames,
 	getBuiltinToolRoutines,
 } from "../lib/builtin-routines";
+import { resolveInjectedDevices } from "../lib/device-injection-trait";
 import { getDisabledToolSet } from "../lib/narrator-custom-traits";
+import { isKnowledgeStewardNarrator } from "../lib/narrator-utils";
 import { getToolMessageWithParams, type Locale } from "../lib/prompt-i18n";
 import { policySourceIdOf } from "../lib/runtime-source";
 import { type ModelProtocol, settings } from "../lib/settings";
@@ -218,10 +221,22 @@ async function resolveLoadCatalog(
 			.filter((server) => resolveMcpLoadingMode(server) !== "disabled")
 			.map((server) => server.id),
 	);
+	const isKnowledgeSteward = isKnowledgeStewardNarrator(narrator.traits);
+	const { filterOAuthSessionDevices, resolveSessionDevices } = await import("./narrator-session");
+	const rawSessionDevices = (await resolveSessionDevices(projectId ?? null, userId ?? null)) ?? [];
+	const authorizedDevices = oauth
+		? filterOAuthSessionDevices(rawSessionDevices, oauth)
+		: rawSessionDevices;
+	const sessionDevices = resolveInjectedDevices(authorizedDevices, traits.deviceInjection);
+	const hasOnlineRemoteDevice = sessionDevices.some((device) => device.online);
+	const hasRemoteDefault = !!(oauth?.defaultDeviceId ?? narrator.defaultDeviceId);
 	const allowed = (tool: ToolDefinition) =>
 		(!tool.metadata?.mcpServerId || enabledMcpServers.has(tool.metadata.mcpServerId)) &&
 		(!tool.isAvailable || tool.isAvailable()) &&
 		!disabled.has(tool.name) &&
+		!(isKnowledgeSteward && KNOWLEDGE_KIND_DENY_CORE.has(tool.name)) &&
+		(tool.name !== "SwitchDevice" || hasOnlineRemoteDevice || hasRemoteDefault) &&
+		(tool.name !== "TransferFile" || hasOnlineRemoteDevice) &&
 		runtimeFilter(tool) &&
 		(!contextFilter || contextFilter(tool)) &&
 		(!oauth || oauth.allowedTools.has(tool.name)) &&
@@ -317,6 +332,34 @@ function localizedGroupDescription(group: LoadableToolGroup, locale: Locale): st
 		routine.tool.descriptionEn ??
 		group.description
 	);
+}
+
+/**
+ * Prompt text listing every tool group ToolSearch can load right now, derived from the
+ * same candidate view ToolSearch searches so it never advertises an unreturnable group.
+ * Load state is deliberately not part of the text, keeping the prompt part stable.
+ */
+export async function buildToolCatalogHint(input: {
+	narratorId: string;
+	userId?: string | null;
+	locale: Locale;
+}): Promise<string> {
+	const candidates = await getToolSearchCandidates(input.narratorId, input.userId ?? null);
+	if (candidates.length === 0) return "";
+	const lines = candidates.map((group) => {
+		if (group.marker) {
+			// Do not inject untrusted external MCP tool descriptions into the system prompt
+			// before selection; advertise the tool name only for ToolSearch discovery.
+			return `- ${group.toolNames.join(", ")}`;
+		}
+		const description = localizedGroupDescription(group, input.locale).replace(/\s+/g, " ").trim();
+		return `- ${group.toolNames.join(", ")} — ${description}`;
+	});
+	const header =
+		input.locale === "zh-CN"
+			? "## 可选工具目录\n\n以下工具未在本次请求中声明；用 ToolSearch 按名称或能力搜索并加载，加载后的完整定义会在下一次请求中声明："
+			: "## Optional tool catalogue\n\nThese tools are not declared in this request; use ToolSearch with a name or capability to load a group, and its full definitions are declared on the next request:";
+	return [header, ...lines].join("\n");
 }
 
 export type ToolGroupChangeStatus =

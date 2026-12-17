@@ -27,6 +27,7 @@ import { Hono } from "hono";
 import { AppError } from "../../lib/errors";
 
 const previousHome = process.env.NARRAFORK_HOME;
+const previousMultiple = process.env.NARRAFORK_ALLOW_MULTIPLE;
 const testHome = mkdtempSync(join(tmpdir(), "narrafork-reflection-gate-"));
 process.env.NARRAFORK_HOME = testHome;
 process.env.NARRAFORK_ALLOW_MULTIPLE = "1";
@@ -34,7 +35,8 @@ process.env.NARRAFORK_ALLOW_MULTIPLE = "1";
 // Imported after NARRAFORK_HOME is redirected: these modules initialise the DB at
 // import time and must not touch the developer's real instance.
 const { narratorRoutes } = await import("../narrators");
-const { db } = await import("../../db");
+const { db, sqlite, releaseDatabaseInstanceLockOnly } = await import("../../db");
+const { closeReadDatabase } = await import("../../lib/db-worker/pool");
 const { narrators, narratorMessages, narratorToolCalls, users } = await import("../../db/schema");
 const { generateId } = await import("../../lib/id");
 
@@ -45,10 +47,18 @@ const { createExitPlanReflectionDecision } = await import(
 );
 const { createTaskReflectionDecision } = await import("../../lib/agent/tools/task-reflection");
 
-afterAll(() => {
-	if (previousHome === undefined) delete process.env.NARRAFORK_HOME;
-	else process.env.NARRAFORK_HOME = previousHome;
-	rmSync(testHome, { recursive: true, force: true });
+afterAll(async () => {
+	try {
+		await closeReadDatabase(sqlite.filename);
+		releaseDatabaseInstanceLockOnly();
+		sqlite.close(true);
+		rmSync(testHome, { recursive: true, force: true });
+	} finally {
+		if (previousHome === undefined) delete process.env.NARRAFORK_HOME;
+		else process.env.NARRAFORK_HOME = previousHome;
+		if (previousMultiple === undefined) delete process.env.NARRAFORK_ALLOW_MULTIPLE;
+		else process.env.NARRAFORK_ALLOW_MULTIPLE = previousMultiple;
+	}
 });
 
 const OWNER = "reflection-gate-owner";

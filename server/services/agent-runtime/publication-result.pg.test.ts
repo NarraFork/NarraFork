@@ -209,7 +209,9 @@ const PG_ENABLED = process.env.PG_INTEGRATION === "1";
 					summary: "done",
 					toolConclusion: terminalConclusion,
 				});
-				expect((await db.select().from(toolCalls))[0]?.outputJson).toBe("RECOVERED PARENT RESULT");
+				expect((await db.select().from(toolCalls))[0]?.legacyOutputJson).toBe(
+					"RECOVERED PARENT RESULT",
+				);
 				await db.delete(toolCalls);
 				const missingParent = await engine.commitAgentTerminal({
 					run: first,

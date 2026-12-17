@@ -77,6 +77,7 @@ export class MirrorRelayStage {
 			kind: "main" | "helpers" | "executor" | "remote-peer";
 			repository: string;
 			tag: string;
+			promote?: boolean;
 		},
 		private readonly options: MirrorRelayStageOptions,
 		private readonly signal: AbortSignal,
@@ -91,6 +92,7 @@ export class MirrorRelayStage {
 			kind: identity.kind,
 			repository: identity.repository,
 			tag: identity.tag,
+			...(identity.promote ? { promote: true } : {}),
 			jobId: options.jobId ?? randomUUID(),
 			createdAt: now.toISOString(),
 			expiresAt: new Date(now.getTime() + 7 * 24 * 60 * 60_000).toISOString(),
@@ -170,6 +172,17 @@ export class MirrorRelayStage {
 		asset: { name: string; size: number; sha256: string },
 		body: ReadableStream<Uint8Array> | Uint8Array,
 	) {
+		if (this.manifest.promote) {
+			this.failed = true;
+			if (body instanceof ReadableStream) void body.cancel().catch(() => {});
+			throw new Error("Promotion cannot upload assets");
+		}
+		return this.putObject(asset, body);
+	}
+	private async putObject(
+		asset: { size: number; sha256: string },
+		body: ReadableStream<Uint8Array> | Uint8Array,
+	) {
 		const existing = this.inFlight.get(asset.sha256);
 		const size = existing?.size ?? this.uploaded.get(asset.sha256);
 		if (size !== undefined) {
@@ -218,8 +231,13 @@ export class MirrorRelayStage {
 		const bytes = new TextEncoder().encode(JSON.stringify(projection));
 		if (bytes.length > Math.min(maxBytes, 1024 * 1024))
 			throw new Error("Relay commit payload exceeds byte limit");
+		if (
+			this.manifest.promote &&
+			Object.hasOwn(JSON.parse(new TextDecoder().decode(bytes)), "assets")
+		)
+			throw new Error("Promotion cannot include assets");
 		this.manifest.payload = { size: bytes.length, sha256: sha256(bytes) };
-		await this.uploadObject({ name: "commit-payload.json", ...this.manifest.payload }, bytes);
+		await this.putObject(this.manifest.payload, bytes);
 		this.payloadReady = true;
 	}
 	async publish(revalidate: () => Promise<void>): Promise<MirrorRelayStageResult> {

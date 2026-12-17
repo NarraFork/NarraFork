@@ -96,6 +96,7 @@ import {
 } from "../recovery-observation";
 import { trackCommunicationWork } from "./async-work";
 import { MAILBOX_LIMITS as L } from "./limits";
+import { isPassiveTaskNotice } from "./mailbox-shared";
 import type { NoticeKind, RuntimeDb, RuntimeTx } from "./mailbox-types";
 import {
 	type ArchivedOrphanBackgroundClaim,
@@ -760,7 +761,7 @@ export function createRuntimePublicationService(database: RuntimeDb) {
 
 	async function notifyTransfer(recipientId: string, deliveryId?: string) {
 		if (!wake || !deliveryId) return;
-		let event: string | undefined;
+		let metadata: { eventKind?: string; passive?: boolean } | undefined;
 		try {
 			const row = await readQueryFirst(
 				database
@@ -770,14 +771,15 @@ export function createRuntimePublicationService(database: RuntimeDb) {
 					.limit(1),
 				{ executionPolicy: "worker-required", maxRows: 1 },
 			);
-			event = row?.metadataJson
-				? (JSON.parse(row.metadataJson) as { eventKind?: string }).eventKind
+			metadata = row?.metadataJson
+				? (JSON.parse(row.metadataJson) as { eventKind?: string; passive?: boolean })
 				: undefined;
 		} catch (error) {
 			logger.warn("Publication wake metadata unavailable", { recipientId, error: String(error) });
 		}
-		// Restart/cancel notices are observable on the next pass, not permission to spend a turn.
-		if (event === "started" || event === "cancelled") return;
+		// Start, cancel and restart-settled notices are observable on the next pass, not
+		// permission to spend a turn.
+		if (isPassiveTaskNotice(metadata)) return;
 		try {
 			void trackCommunicationWork(
 				Promise.resolve(wake(recipientId)).catch((error) =>
@@ -2185,11 +2187,12 @@ function createPgPublicationService(queue: RuntimeQueuePort): AsyncRuntimePublic
 		const handler = pgPublicationRegistrations.wake;
 		if (!handler || !deliveryId) return;
 		const row = await queue.mailbox.getByDelivery(deliveryId);
-		const event = row?.metadataJson
-			? (JSON.parse(row.metadataJson) as { eventKind?: string }).eventKind
+		const metadata = row?.metadataJson
+			? (JSON.parse(row.metadataJson) as { eventKind?: string; passive?: boolean })
 			: undefined;
-		// Restart/cancel notices are observable on the next pass, not permission to spend a turn.
-		if (event === "started" || event === "cancelled") return;
+		// Start, cancel and restart-settled notices are observable on the next pass, not
+		// permission to spend a turn.
+		if (isPassiveTaskNotice(metadata)) return;
 		try {
 			void trackCommunicationWork(
 				Promise.resolve(handler(recipientId)).catch((error) =>

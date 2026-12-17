@@ -1249,6 +1249,18 @@ export function migrationScript(queries: string[]): string {
 }
 
 /**
+ * `migrationScript`, with PostgreSQL's NOTICE messages turned off for the session.
+ *
+ * Each model-history contract install drops every older contract's triggers and functions
+ * with `IF EXISTS`, and on a fresh database each absent one prints a NOTICE. Across the whole
+ * journal those lines pass the harness's output limit, which stops `psql` before the
+ * migration finishes. Warnings and errors still print.
+ */
+export function quietMigrationScript(queries: string[]): string {
+	return `SET client_min_messages = warning;\n${migrationScript(queries)}`;
+}
+
+/**
  * Whether a migration only replaces constraints: every statement drops or adds a table
  * constraint, and each one it adds it also drops (a widened CHECK, a changed foreign key).
  * Such a migration re-runs cleanly by construction, so it says nothing about whether a

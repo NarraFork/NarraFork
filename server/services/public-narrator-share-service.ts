@@ -16,6 +16,7 @@ import {
 } from "../lib/validators/public-narrator-shares";
 import { ensureNarratorDiscussionRoomForShare } from "./chat-service";
 import { canManageNarratorAcl, NARRATOR_ACL_COLUMNS, type NarratorPrincipal } from "./narrator-acl";
+import { messageVersionOf } from "./narrator-runtime-counters";
 
 export function unavailablePublicShare(): AppError {
 	return new AppError("Share link unavailable", 404, "PUBLIC_SHARE_UNAVAILABLE");
@@ -220,7 +221,7 @@ export function getPublicSharedSession(auth: VerifiedPublicShare): PublicSharedS
 		.select({
 			title: sql<string>`substr(${narrators.title}, 1, 240)`,
 			status: narrators.status,
-			messageVersion: narrators.messageVersion,
+			messageVersion: messageVersionOf(narrators),
 		})
 		.from(narrators)
 		.where(eq(narrators.id, current.narratorId))

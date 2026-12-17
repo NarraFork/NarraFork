@@ -39,7 +39,7 @@ const { toolRegistry } = await import("../tool-registry");
 const { handlePermission, resolvePermissionDecision } = await import(
 	"../../../services/narrator-permission"
 );
-const { localBackend, setRemoteBackendResolver } = await import("../execution/registry");
+const { localBackend, setExecutorBackendResolver } = await import("../execution/registry");
 const permission = mock(async () => ({ behavior: "allow" as const }));
 const persistedTarget = mock(async () => {});
 const executed = mock(async () => ({ output: "done" }));
@@ -100,7 +100,7 @@ const fileRouting: ToolDefinition["executionRouting"] = {
 afterEach(() => {
 	for (const name of names) toolRegistry.unregister(name);
 	names.clear();
-	setRemoteBackendResolver(null);
+	setExecutorBackendResolver(null);
 	for (const fn of [
 		databaseAccess,
 		permission,
@@ -153,7 +153,7 @@ describe("executor Spec path validation", () => {
 
 	test("raw Write typo is rejected by execute and freeze before resolver, permissions or scope", async () => {
 		register("Write", fileRouting);
-		setRemoteBackendResolver(backendResolution);
+		setExecutorBackendResolver(backendResolution);
 		for (const path of [
 			"/spec://tasks.json",
 			"spec:/tasks.json",
@@ -192,7 +192,7 @@ describe("executor Spec path validation", () => {
 				],
 			}),
 		});
-		setRemoteBackendResolver(backendResolution);
+		setExecutorBackendResolver(backendResolution);
 		const use = { name: "__SpecMulti", toolUseId: "multi", input: {} };
 		await expect(freezeToolExecutionTarget(use, config())).rejects.toThrow(/spec:\/\//);
 		expect((await executeTool(use, config())).isError).toBe(true);
@@ -209,7 +209,7 @@ describe("executor Spec path validation", () => {
 
 	test("pre-frozen remote targets cannot bypass raw input validation", async () => {
 		register("Write", fileRouting);
-		setRemoteBackendResolver(backendResolution);
+		setExecutorBackendResolver(backendResolution);
 		const result = await executeTool(
 			{ name: "Write", toolUseId: "retry", input: { file_path: "/spec://tasks.json" } },
 			config(),
@@ -232,7 +232,7 @@ describe("executor Spec path validation", () => {
 
 	test("permission returned or callback-updated inputs are revalidated before a second resolution", async () => {
 		register("Write", fileRouting);
-		setRemoteBackendResolver(backendResolution);
+		setExecutorBackendResolver(backendResolution);
 		for (const mode of ["returned", "callback", "mutated"]) {
 			pathIdentity.mockClear();
 			persistedTarget.mockClear();
@@ -262,7 +262,7 @@ describe("executor Spec path validation", () => {
 
 	test("valid Spec freezes host-only without physical path resolution", async () => {
 		register("Write", fileRouting);
-		setRemoteBackendResolver(backendResolution);
+		setExecutorBackendResolver(backendResolution);
 		const original = localBackend.resolvePathIdentity;
 		localBackend.resolvePathIdentity = pathIdentity as typeof original;
 		try {

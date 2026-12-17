@@ -1,6 +1,9 @@
 /**
- * RemoteBackend — an ExecutionBackend implementation that forwards each atomic
- * operation to a remote executor device via RPC (device-connection-service).
+ * ExecutorBackend — an ExecutionBackend implementation that forwards each atomic
+ * operation to an executor endpoint via RPC (device-connection-service). One
+ * implementation for every endpoint: today devices use it; the local executor's
+ * endpoint is served the same way once local capabilities route to it
+ * (docs/EXECUTOR_TRANSITION-DESIGN.md §3).
  *
  * Byte payloads cross the wire base64-encoded. Streaming exec output is bridged
  * from rpc_stream frames into the ExecHandle's onData callback.
@@ -130,7 +133,7 @@ export function remoteExecDeadlineMs(params: ExecParams, rpcTimeoutMs: unknown):
 	);
 }
 
-export interface RemoteBackendOptions {
+export interface ExecutorBackendOptions {
 	connectionGeneration: number;
 	platform?: DevicePlatform;
 	defaultCwd?: string | null;
@@ -219,7 +222,7 @@ class RemoteExecHandle implements ExecHandle {
 	}
 }
 
-export class RemoteBackend implements ExecutionBackend {
+export class ExecutorBackend implements ExecutionBackend {
 	readonly kind = "remote" as const;
 	readonly deviceId: string;
 	readonly platform?: DevicePlatform;
@@ -235,7 +238,7 @@ export class RemoteBackend implements ExecutionBackend {
 	/** Whether fs.write can verify a previously authorized canonical create/existing identity. */
 	readonly supportsFsWriteAtomicResolvedPath: boolean;
 
-	constructor(deviceId: string, options: RemoteBackendOptions) {
+	constructor(deviceId: string, options: ExecutorBackendOptions) {
 		this.deviceId = deviceId;
 		this.platform = options.platform;
 		this.defaultCwd = options.defaultCwd ?? null;
@@ -850,9 +853,9 @@ export class RemoteBackend implements ExecutionBackend {
 	}
 }
 
-export function createRemoteBackend(
+export function createExecutorBackend(
 	deviceId: string,
-	options: RemoteBackendOptions,
-): RemoteBackend {
-	return new RemoteBackend(deviceId, options);
+	options: ExecutorBackendOptions,
+): ExecutorBackend {
+	return new ExecutorBackend(deviceId, options);
 }

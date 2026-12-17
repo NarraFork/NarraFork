@@ -151,6 +151,13 @@ export function createMirrorRoutes(
 		if (!c.req.raw.body) throw new Error("Missing upload body");
 		return c.json(await ingest.ingestAsset(product, asset, c.req.raw.body, c.req.raw.signal));
 	});
+	routes.post("/:product/mirror/promote", requireAuth("upload"), async (c) => {
+		const signal = c.req.raw.signal;
+		const input = JSON.parse(
+			(await readMirrorBounded(c.req.raw.body, MAX_MIRROR_SNAPSHOT_BYTES, signal)).toString("utf8"),
+		);
+		return c.json(await ingest.promoteMain(c.req.param("product") as string, input, signal));
+	});
 	routes.post("/:product/mirror/snapshot", requireAuth("upload"), async (c) => {
 		// readMirrorBounded retains its own 15s metadata-body deadline; commitMain starts
 		// the longer verification budget only after the small JSON has been parsed.

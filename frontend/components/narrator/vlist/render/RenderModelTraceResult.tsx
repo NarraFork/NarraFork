@@ -81,15 +81,14 @@ export function RenderModelTraceResult({
 	if (!block || block.kind !== "fixed") return null;
 	const data = block.data as unknown as ModelTraceResultBlock;
 	const footnote = data.decision === "partial" ? t("modelTracePartial") : t("modelTraceFootnote");
-	const emptyMessage =
-		data.error ||
-		(data.progressOnly
-			? t("modelTraceSampling")
-			: data.decision === "not_model"
-				? t("modelTraceNotModel")
-				: data.decision === "unscorable"
-					? t("modelTraceUnscorable")
-					: t("modelTraceUnavailable"));
+	const fallbackMessage = data.progressOnly
+		? t("modelTraceSampling")
+		: data.decision === "not_model"
+			? t("modelTraceNotModel")
+			: data.decision === "unscorable"
+				? t("modelTraceUnscorable")
+				: t("modelTraceUnavailable");
+	const emptyMessage = data.stopped ? t("modelTraceStopped") : data.error || fallbackMessage;
 	const cacheNote = data.cacheReadTokens?.length
 		? t("modelTraceCacheReads", {
 				reads: data.cacheReadTokens
@@ -179,7 +178,7 @@ export function RenderModelTraceResult({
 						fz={12}
 						lh={`${C.name}px`}
 						h={C.name}
-						c={data.progressOnly && !data.error ? "dimmed" : "red"}
+						c={data.stopped || (data.progressOnly && !data.error) ? "dimmed" : "red"}
 						truncate
 						title={emptyMessage}
 					>

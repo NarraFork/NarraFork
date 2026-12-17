@@ -76,6 +76,7 @@ import { mcpManager } from "./lib/mcp/manager";
 import { prepareMcpTools } from "./lib/mcp/tool-bridge";
 import { getNarraforkHome } from "./lib/narrafork-home";
 import { listenWithLanFallback, resolveListenHost } from "./lib/net/listen-host";
+import { warmWindowsSystemProxy } from "./lib/net/windows-system-proxy";
 import { startNugRelayOwner, stopAllNugRelayClients } from "./lib/nug-relay/manager";
 import { openFrontendOnce } from "./lib/open-frontend";
 import { IS_WINDOWS, initWslFlag } from "./lib/platform";
@@ -221,6 +222,10 @@ import {
 	startToolOutputClearedBackfill,
 	stopToolOutputClearedBackfill,
 } from "./services/tool-output-cleared-backfill";
+import {
+	startToolOutputsBackfill,
+	stopToolOutputsBackfill,
+} from "./services/tool-outputs-backfill";
 import { UNATTENDED_SHUTDOWN_REASON, unattendedMode } from "./services/unattended-mode";
 import { markUpdateRestarting } from "./services/update-coordinator";
 import {
@@ -306,6 +311,8 @@ if (activeDatabaseBackend === "sqlite") {
 
 // Track event-loop stalls early so blocking operations are visible in logs/diagnostics.
 startEventLoopMonitor();
+// Pre-warm the Windows WinINET proxy cache off the request path so system mode never blocks.
+void warmWindowsSystemProxy();
 
 // Diagnose old-install permissions before the first tool call, without blocking
 // HTTP/login or the administrator's repair UI. This reads directory metadata only.
@@ -1647,6 +1654,10 @@ async function initializeDatabaseStartup(): Promise<void> {
 		// One-time background walk that moves narrator prompts/context snapshots from the legacy
 		// `narrators` columns into `narrator_context_blobs`; sharded, resumable, SQLite only.
 		if (httpLifecycle.accepting) startNarratorContextBlobsBackfill();
+		// One-time background walk that moves tool results from the legacy
+		// `narrator_tool_calls.output_json` into `narrator_tool_outputs`; sharded by rows and
+		// bytes, resumable, SQLite only.
+		if (httpLifecycle.accepting) startToolOutputsBackfill();
 		// Re-derive which project every session belongs to, in bounded background pages.
 		void scheduleProjectIndexRebuild();
 		// Model aggregations become auto:/provider values; batched, logs and retries on failure.
@@ -2092,6 +2103,7 @@ async function performGracefulShutdown(
 		const tableRetentionStop = stopTableRetentionMaintenance();
 		const toolOutputClearedStop = stopToolOutputClearedBackfill();
 		const narratorContextBlobsStop = stopNarratorContextBlobsBackfill();
+		const toolOutputsStop = stopToolOutputsBackfill();
 		const notificationBackgroundStop = stopNotificationBackgroundWork({
 			deadlineAt: ownerDeadlineAt,
 		});
@@ -2112,6 +2124,7 @@ async function performGracefulShutdown(
 			tableRetentionStop,
 			toolOutputClearedStop,
 			narratorContextBlobsStop,
+			toolOutputsStop,
 			notificationBackgroundStop,
 		])
 			void Promise.resolve(stopping).catch(() => {});

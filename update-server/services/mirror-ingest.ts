@@ -104,6 +104,31 @@ function fingerprint(index: UpdateIndexV1, version: string): string | undefined 
 	const target = index.releases.find((r) => r.version === version);
 	return target ? digest(target) : undefined;
 }
+function promotionSnapshot(input: unknown, repo: string, previous: CatalogState | null) {
+	if (
+		!input ||
+		typeof input !== "object" ||
+		!("schemaVersion" in input) ||
+		input.schemaVersion !== 1 ||
+		!("targetVersion" in input) ||
+		typeof input.targetVersion !== "string" ||
+		"assets" in input
+	)
+		throw new Error("Invalid mirror promotion request");
+	// The committed marker, never caller-supplied asset lists or shared object presence,
+	// determines whether this product must reverify and retain full binaries.
+	const marker = previous?.targets.find((t) => t.version === input.targetVersion);
+	if (!previous || !marker) throw new MirrorIngestError(409, "MIRROR_TARGET_NOT_COMMITTED");
+	return parseMirrorSnapshot(
+		{
+			...input,
+			schemaVersion: marker.projectionVersion,
+			assets: mirrorAssetsForTarget(previous.index, marker.version, marker.projectionVersion),
+		},
+		repo,
+	);
+}
+
 function checkToolsIdentity(kind: string, tag: string) {
 	if (kind === "remote-peer") {
 		parseRemotePeerReleaseTag(tag);
@@ -410,26 +435,46 @@ export class MirrorIngestService {
 		}
 	}
 
-	public async commitMain(
+	public commitMain(
 		product: string,
 		input: unknown,
 		signal: AbortSignal,
+	): Promise<MirrorMainReceipt> {
+		return this.commitCatalog(product, input, signal, "snapshot");
+	}
+
+	public promoteMain(
+		product: string,
+		input: unknown,
+		signal: AbortSignal,
+	): Promise<MirrorMainReceipt> {
+		return this.commitCatalog(product, input, signal, "promote");
+	}
+
+	private async commitCatalog(
+		product: string,
+		input: unknown,
+		signal: AbortSignal,
+		operation: "snapshot" | "promote",
 	): Promise<MirrorMainReceipt> {
 		const repo = this.repository(product);
 		if (!this.storage.saveAtomicFile)
 			throw new MirrorIngestError(503, "STORAGE_COMMIT_UNAVAILABLE");
 		if (this.commits.size >= 2 || this.commits.has(product))
 			throw new MirrorIngestError(409, "MIRROR_COMMIT_IN_PROGRESS");
-		const snapshot = parseMirrorSnapshot(input, repo);
+		let snapshot = operation === "snapshot" ? parseMirrorSnapshot(input, repo) : undefined;
 		const started = Date.now();
 		this.commits.add(product);
-		const deadline = AbortSignal.any([
-			signal,
-			AbortSignal.timeout(snapshot.schemaVersion === 2 ? MIRROR_MAIN_COMMIT_TIMEOUT_MS : 120_000),
-		]);
 		try {
-			deadline.throwIfAborted();
+			signal.throwIfAborted();
 			const previous = await this.catalog(product);
+			snapshot ??= promotionSnapshot(input, repo, previous);
+			const budget = snapshot.schemaVersion === 2 ? MIRROR_MAIN_COMMIT_TIMEOUT_MS : 120_000;
+			const deadline = AbortSignal.any([
+				signal,
+				AbortSignal.timeout(Math.max(0, budget - (Date.now() - started))),
+			]);
+			deadline.throwIfAborted();
 			if (previous && snapshot.index.generation < previous.index.generation)
 				throw new MirrorIngestError(409, "STALE_CANONICAL_SNAPSHOT");
 			if (
@@ -439,18 +484,44 @@ export class MirrorIngestService {
 					JSON.stringify(snapshot.index) !== JSON.stringify(previous.index))
 			)
 				throw new MirrorIngestError(409, "CANONICAL_SNAPSHOT_CONFLICT");
+			const replay = previous?.index.generation === snapshot.index.generation;
+			if (operation === "promote" && previous) {
+				const { targetVersion, index } = snapshot;
+				const expected = previous.index.releases.map((r) =>
+					r.version === targetVersion ? { ...r, prerelease: false } : r,
+				);
+				if (
+					index.channels.stable !== targetVersion ||
+					JSON.stringify(index.releases) !== JSON.stringify(expected) ||
+					(!replay &&
+						(previous.index.channels.stable === targetVersion ||
+							snapshot.indexCommit === previous.indexCommit))
+				)
+					throw new MirrorIngestError(409, "MIRROR_PROMOTION_CONFLICT");
+			}
 			for (const asset of snapshot.assets) {
 				const bytes = await verifyMirrorAsset(this.storage, asset, deadline);
 				if (bytes) validateMirrorMetadata(snapshot, asset, bytes);
 			}
-			const targets = (previous?.targets ?? []).filter(
-				(t) =>
-					t.version !== snapshot.targetVersion &&
-					fingerprint(snapshot.index, t.version) === t.fingerprint,
-			);
-			const targetFingerprint = fingerprint(snapshot.index, snapshot.targetVersion) as string;
+			const { index, targetVersion } = snapshot;
+			const targets: TargetMarker[] = [];
+			for (const marker of previous?.targets ?? []) {
+				if (marker.version === targetVersion) continue;
+				const release = index.releases.find((r) => r.version === marker.version);
+				if (!release) continue;
+				const next = digest(release);
+				if (next === marker.fingerprint) targets.push(marker);
+				// A later relay snapshot can arrive before the promotion. Rebind only when
+				// undoing the prerelease flip reproduces the entire verified record.
+				else if (
+					!release.prerelease &&
+					digest({ ...release, prerelease: true }) === marker.fingerprint
+				)
+					targets.push({ ...marker, fingerprint: next });
+			}
+			const targetFingerprint = fingerprint(index, targetVersion) as string;
 			const priorTarget = previous?.targets.find(
-				(t) => t.version === snapshot.targetVersion && t.fingerprint === targetFingerprint,
+				(t) => t.version === targetVersion && t.fingerprint === targetFingerprint,
 			);
 			targets.push({
 				version: snapshot.targetVersion,
@@ -468,7 +539,8 @@ export class MirrorIngestService {
 			const bytes = Buffer.from(JSON.stringify(state));
 			if (bytes.length > STATE_LIMIT) throw new Error("Mirror catalog state byte limit");
 			deadline.throwIfAborted();
-			await this.storage.saveAtomicFile(statePath(product), bytes, deadline);
+			if (operation !== "promote" || !replay)
+				await this.storage.saveAtomicFile(statePath(product), bytes, deadline);
 			return {
 				schemaVersion: 1,
 				verification: "server-sha256",
@@ -480,7 +552,7 @@ export class MirrorIngestService {
 			};
 		} finally {
 			this.commits.delete(product);
-			if (Date.now() - started >= 1000)
+			if (snapshot && Date.now() - started >= 1000)
 				logger.info("Slow mirror snapshot verification", {
 					projectionVersion: snapshot.schemaVersion,
 					assets: snapshot.assets.length,

@@ -122,7 +122,7 @@ function dropDeletedSessions(out: Database): void {
 /**
  * Copy each side row (`narrator_context_blobs`) back into the archive's legacy `narrators`
  * columns, so an instance from before the split, which reads only those columns, still imports the
- * system prompt and context caches. Only the snapshot changes, never the live database. A narrator
+ * system prompt, context caches and compaction summary. Only the snapshot changes, never the live database. A narrator
  * with a side row takes its values as they are, NULL included; one without keeps its legacy
  * values. A current importer prefers the side row and clears the legacy columns later.
  */
@@ -147,6 +147,9 @@ function fillLegacyContextBlobColumns(out: Database): void {
 		!blobColumns.every((column) => narratorColumns.has(column) && sideColumns.has(column))
 	)
 		return;
+	// The summary moved later and reads as the side value, else the narrator's own (a side row
+	// written before the move has no summary of its own).
+	const hasSummary = narratorColumns.has("context_summary") && sideColumns.has("context_summary");
 	// The snapshot's tables come from `CREATE TABLE … AS SELECT` and have no indexes. A build-only
 	// index keeps this one join per narrator a seek instead of a scan; it is dropped again, so the
 	// archive's schema is unchanged.
@@ -156,11 +159,82 @@ function fillLegacyContextBlobColumns(out: Database): void {
 			`UPDATE main.narrators SET
 				system_prompt = b.system_prompt,
 				context_usage_snapshot_json = b.context_usage_snapshot_json,
-				context_char_cache_json = b.context_char_cache_json
+				context_char_cache_json = b.context_char_cache_json${
+					hasSummary
+						? ",\n\t\t\t\tcontext_summary = COALESCE(b.context_summary, narrators.context_summary)"
+						: ""
+				}
 			 FROM main.narrator_context_blobs AS b WHERE b.narrator_id = narrators.id`,
 		);
 	} finally {
 		out.run("DROP INDEX main.snapshot_build_context_blobs");
+	}
+}
+
+/**
+ * A tool call's result may live in `narrator_tool_outputs` instead of its own `output_json`.
+ * The archive carries no side table: the effective result is written back into the archive's
+ * `narrator_tool_calls.output_json`, so the archive format stays the same and an older importer,
+ * which reads only that column, still gets every result. Runs inside the copy's transaction so
+ * the side rows read are the ones of the copied ledger rows. Only the snapshot changes.
+ */
+function fillLegacyToolOutputs(out: Database): void {
+	const hasSide = out
+		.query(
+			"SELECT 1 FROM src.sqlite_master WHERE type = 'table' AND name = 'narrator_tool_outputs'",
+		)
+		.get();
+	if (!hasSide) return;
+	out.run(
+		`UPDATE main.narrator_tool_calls SET output_json = s.output_json
+		 FROM src.narrator_tool_outputs AS s WHERE s.tool_call_id = narrator_tool_calls.id`,
+	);
+}
+
+/**
+ * The per-narrator counters live only in `narrator_runtime`: the model-history revision
+ * (contract v7) and the message counters (`next_seq`, `message_version`, `message_count`). Their
+ * `narrators` columns were dropped, and an archive does not carry `narrator_runtime`. The
+ * archive keeps them as `narrators` columns, added back here with their old definitions, so the
+ * archive format stays the same: an older importer reads them where it always did, and the
+ * current one moves them to its own side rows. No side row (or NULL) is 0. The revision is the
+ * value a reader saw, so an importer seeds from it and never sees an older revision for the
+ * same session.
+ */
+const ARCHIVE_COUNTER_COLUMNS = {
+	model_history_revision: "INTEGER NOT NULL DEFAULT 0",
+	next_seq: "INTEGER NOT NULL DEFAULT 0",
+	message_version: "INTEGER NOT NULL DEFAULT 0",
+	message_count: "INTEGER DEFAULT 0",
+} as const;
+
+/**
+ * Give the archive's `narrators` table the counter columns back, whether or not sessions were
+ * selected: an older importer names them in its preview query even when the table is empty.
+ */
+function restoreArchiveCounterColumns(out: Database): void {
+	const present = new Set(
+		(out.query("PRAGMA main.table_info(narrators)").all() as { name: string }[]).map(
+			(row) => row.name,
+		),
+	);
+	for (const [column, definition] of Object.entries(ARCHIVE_COUNTER_COLUMNS))
+		if (!present.has(column))
+			out.run(`ALTER TABLE main.narrators ADD COLUMN ${column} ${definition}`);
+}
+
+function fillArchiveCounters(out: Database): void {
+	const has = (schema: string, table: string, column: string) =>
+		(out.query(`PRAGMA ${schema}.table_info(${table})`).all() as { name: string }[]).some(
+			(row) => row.name === column,
+		);
+	for (const column of Object.keys(ARCHIVE_COUNTER_COLUMNS)) {
+		if (!has("src", "narrator_runtime", column) || !has("main", "narrators", column)) continue;
+		out.run(
+			`UPDATE main.narrators SET ${column} = rt.${column}
+			 FROM src.narrator_runtime AS rt
+			 WHERE rt.narrator_id = narrators.id AND rt.${column} IS NOT NULL`,
+		);
 	}
 }
 
@@ -192,11 +266,16 @@ function build(): SnapshotBuildResult {
 				captureTombstones(out as Database);
 				for (const table of copied) {
 					out?.run(`INSERT INTO main.${table} SELECT * FROM src.${table}`);
+					if (table === "narrator_tool_calls") fillLegacyToolOutputs(out as Database);
 				}
 			})();
 			out.transaction(() => dropDeletedSessions(out as Database))();
+			out.transaction(() => restoreArchiveCounterColumns(out as Database))();
 			if (copied.includes("narrators") && copied.includes("narrator_context_blobs")) {
 				out.transaction(() => fillLegacyContextBlobColumns(out as Database))();
+			}
+			if (copied.includes("narrators")) {
+				out.transaction(() => fillArchiveCounters(out as Database))();
 			}
 			// Prefix snapshots now live in their own file next to the main database. The archive
 			// format is unchanged: they join the main database's (old, draining) rows in the same

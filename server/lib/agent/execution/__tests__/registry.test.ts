@@ -5,7 +5,7 @@ import {
 	ExecutionTargetError,
 	localBackend,
 	resolveBackend,
-	setRemoteBackendResolver,
+	setExecutorBackendResolver,
 } from "../registry";
 import { getToolBackend } from "../tool-backend";
 
@@ -26,7 +26,7 @@ function bareContext(overrides: Partial<ToolContext> = {}): ToolContext {
 }
 
 afterEach(() => {
-	setRemoteBackendResolver(null);
+	setExecutorBackendResolver(null);
 });
 
 describe("execution backend routing", () => {
@@ -37,27 +37,27 @@ describe("execution backend routing", () => {
 	});
 
 	test("resolves an explicit remote target", () => {
-		setRemoteBackendResolver((deviceId) => (deviceId === "device-1" ? remoteBackend : null));
+		setExecutorBackendResolver((deviceId) => (deviceId === "device-1" ? remoteBackend : null));
 
 		expect(resolveBackend({ requested: "device-1" })).toBe(remoteBackend);
 	});
 
 	test("resolves the session default when no explicit target is provided", () => {
-		setRemoteBackendResolver((deviceId) => (deviceId === "device-1" ? remoteBackend : null));
+		setExecutorBackendResolver((deviceId) => (deviceId === "device-1" ? remoteBackend : null));
 
 		expect(resolveBackend({ sessionDefault: "device-1" })).toBe(remoteBackend);
 	});
 
 	test("rejects invalid resolver results instead of accepting the wrong backend", () => {
-		setRemoteBackendResolver(() => localBackend);
+		setExecutorBackendResolver(() => localBackend);
 		expect(() => resolveBackend({ requested: "device-1" })).toThrow(ExecutionTargetError);
 
-		setRemoteBackendResolver(() => remoteBackend);
+		setExecutorBackendResolver(() => remoteBackend);
 		expect(() => resolveBackend({ requested: "device-2" })).toThrow(ExecutionTargetError);
 	});
 
 	test("throws a typed error for an unknown or offline explicit remote target", () => {
-		setRemoteBackendResolver(() => null);
+		setExecutorBackendResolver(() => null);
 
 		expect(() => resolveBackend({ requested: "missing-device" })).toThrow(ExecutionTargetError);
 		try {
@@ -72,7 +72,7 @@ describe("execution backend routing", () => {
 	});
 
 	test("throws instead of falling back for an unavailable session default", () => {
-		setRemoteBackendResolver(() => null);
+		setExecutorBackendResolver(() => null);
 
 		try {
 			resolveBackend({ sessionDefault: "stale-default" });
@@ -85,7 +85,7 @@ describe("execution backend routing", () => {
 	});
 
 	test("bare tool contexts use the registry instead of silently selecting local", () => {
-		setRemoteBackendResolver((deviceId) => (deviceId === "device-1" ? remoteBackend : null));
+		setExecutorBackendResolver((deviceId) => (deviceId === "device-1" ? remoteBackend : null));
 
 		expect(getToolBackend(bareContext())).toBe(localBackend);
 		expect(getToolBackend(bareContext({ defaultDeviceId: "device-1" }))).toBe(remoteBackend);
@@ -96,7 +96,7 @@ describe("execution backend routing", () => {
 	});
 
 	test("bare tool contexts enforce a frozen target without local fallback", () => {
-		setRemoteBackendResolver((deviceId) => (deviceId === "device-1" ? remoteBackend : null));
+		setExecutorBackendResolver((deviceId) => (deviceId === "device-1" ? remoteBackend : null));
 		const ctx = bareContext({
 			executionTarget: {
 				deviceId: "device-1",
@@ -108,7 +108,7 @@ describe("execution backend routing", () => {
 
 		expect(getToolBackend(ctx)).toBe(remoteBackend);
 		expect(() => getToolBackend(ctx, "local")).toThrow("attempted to change");
-		setRemoteBackendResolver(() => null);
+		setExecutorBackendResolver(() => null);
 		expect(() => getToolBackend(ctx)).toThrow(ExecutionTargetError);
 	});
 });

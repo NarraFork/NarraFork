@@ -659,6 +659,62 @@
 			"when": 1797353725935,
 			"tag": "0093_narrator-context-blobs",
 			"breakpoints": true
+		},
+		{
+			"idx": 94,
+			"version": "7",
+			"when": 1797416583609,
+			"tag": "0094_publication-passive-notice",
+			"breakpoints": true
+		},
+		{
+			"idx": 95,
+			"version": "7",
+			"when": 1797420555813,
+			"tag": "0095_narrator-context-summary",
+			"breakpoints": true
+		},
+		{
+			"idx": 96,
+			"version": "7",
+			"when": 1797426351368,
+			"tag": "0096_narrator-runtime",
+			"breakpoints": true
+		},
+		{
+			"idx": 97,
+			"version": "7",
+			"when": 1797441806402,
+			"tag": "0097_narrator-runtime-counters",
+			"breakpoints": true
+		},
+		{
+			"idx": 98,
+			"version": "7",
+			"when": 1797484338396,
+			"tag": "0098_narrator-counter-columns",
+			"breakpoints": true
+		},
+		{
+			"idx": 99,
+			"version": "7",
+			"when": 1797488768059,
+			"tag": "0099_narrator-model-history-revision",
+			"breakpoints": true
+		},
+		{
+			"idx": 100,
+			"version": "7",
+			"when": 1797498930021,
+			"tag": "0100_tool-outputs",
+			"breakpoints": true
+		},
+		{
+			"idx": 101,
+			"version": "7",
+			"when": 1797510727930,
+			"tag": "0101_tool-outputs-v8",
+			"breakpoints": true
 		}
   ]
 }

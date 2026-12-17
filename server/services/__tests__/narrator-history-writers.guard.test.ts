@@ -80,6 +80,10 @@ const DIRECT_WRITERS: Record<string, string> = {
 	"server/services/narrator-service.ts": "fork refs, ownership transfer, purge",
 	"server/services/narrator-purge.ts": "background purge of deleted sessions",
 	"server/services/tool-output-cleared-backfill.ts": "one-time output_cleared flag backfill",
+	"server/services/tool-outputs-backfill.ts":
+		"background move of legacy results to narrator_tool_outputs; readers see the same value",
+	"server/services/tool-call-output.ts":
+		"a copied call's legacy result to its side row, inside the caller's COW/checkpoint transaction",
 	"server/services/narrator-session.ts": "partial cleanup, interrupted calls",
 	"server/services/narrator-refs-backfill.ts": "lazy fork ref backfill",
 	"server/services/narrator-refs/seq-store.ts": "ref seq shifting",

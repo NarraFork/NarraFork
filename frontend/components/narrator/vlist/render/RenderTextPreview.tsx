@@ -1,4 +1,6 @@
 import { TEXT_PREVIEW_BUTTON_GAP } from "@shared/pretext-layout/text-preview";
+import type { ReactNode } from "react";
+import { MermaidViewBodyKeyContext } from "../../markdown/mermaid-view-state";
 import { typographyMetrics } from "../pretext-fonts";
 import type { RenderMarkdownProps } from "./RenderMarkdown";
 import { RenderMarkdown } from "./RenderMarkdown";
@@ -18,6 +20,20 @@ export interface RenderTextPreviewProps extends RenderMarkdownProps {
 	controlWidth?: number;
 }
 
+/**
+ * A row hosting several bodies (a trace's rows) names the one below, so each body's
+ * diagrams keep their own remembered view (mermaid-view-state).
+ */
+function withBodyKey(bodyKey: string | undefined, children: ReactNode): ReactNode {
+	return bodyKey === undefined ? (
+		children
+	) : (
+		<MermaidViewBodyKeyContext.Provider value={bodyKey}>
+			{children}
+		</MermaidViewBodyKeyContext.Provider>
+	);
+}
+
 /** Shared in-place text disclosure. Only body space and its own button belong here. */
 export function RenderTextPreview({
 	textPreviewLabels,
@@ -27,10 +43,11 @@ export function RenderTextPreview({
 	...props
 }: RenderTextPreviewProps) {
 	const preview = props.measured.textPreview;
-	if (!preview) return <RenderMarkdown {...props} />;
+	if (!preview) return withBodyKey(bodyKey, <RenderMarkdown {...props} />);
 	const topButton = preview.direction === "tail";
 	const metrics = typographyMetrics();
-	return (
+	return withBodyKey(
+		bodyKey,
 		<div
 			data-vlist-text-preview={preview.expanded ? "expanded" : "collapsed"}
 			style={{
@@ -114,6 +131,6 @@ export function RenderTextPreview({
 					onUnknownHeight={preview.expanded ? props.onUnknownHeight : undefined}
 				/>
 			</div>
-		</div>
+		</div>,
 	);
 }

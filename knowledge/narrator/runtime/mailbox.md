@@ -63,10 +63,10 @@ verified_at: 15ac8734e99e0dcdc8020dcc8510e4ae7b414d06
   - 叙述者已归档或不存在 → 否。
   - 上次以 `error` 或 `user_interrupt` 结束且队里没有用户输入 → 不唤醒，除非 `resumeStopped` 明确放行。
   - 队首带 `questionAnswer` → 把持久消息 ID 和执行主体传给与直接答复共用的唤醒入口；启动锁内只允许尚未采用的准确回执触发唤醒，再按原提问工具调用复核任务和主体。已有采用证据的重复回执不新开运行；未采用的 queued 或 materialized 回执仍可用原身份恢复，不重写答案历史。问答回执从通用历史及 after-tools 确认中排除；只有实际送进模型的 `answerEventIds` 可通过专用确认更新引用和邮箱记录，即使实际正文在邮箱通知物化前已随历史送达。
-  - 无可唤醒输入时，只有 `eventKind` 不是 started/cancelled 的任务通知才唤醒。
+  - 无可唤醒输入时，只有非被动的任务通知才唤醒。被动 = `eventKind` 为 started/cancelled，或元数据带 `passive: true`（重启结算成失败的后台 Bash 与 Watch，见[发布](publication.md)）；判断在 `mailbox-shared.ts:isPassiveTaskNotice`，SQLite（`inbox.ts`）与 PG（`postgres-runtime-queue.ts`）的 SQL 谓词与它一致。被动通知照常入队，叙述者下一次运行时读到。
   - 队里有用户输入走 `resumeBufferedMessagesIfIdle`，否则走父级入站续跑。
 - 冷启动：`recoverInboxClaimsOnColdStartup` 把其他进程遗留的 claimed 行放回 queued；无进程标识的旧 token 须该叙述者当前无 owner 才恢复。
-- 冷启动补唤醒：`wakeQueuedTaskNoticeRecipientsOnStartup` 按 id 分页（默认每页 100）找 `state=queued`、`kind=task_notice` 且 `eventKind` 不是 started/cancelled 的行，对每个接收方各探测一次 `wakeInboxIfEligible`（已停止、归档、忙、被占的照常不唤醒）；单个失败只记警告。原因：通知已入收件箱但提交后的唤醒随上个进程丢了。
+- 冷启动补唤醒：`wakeQueuedTaskNoticeRecipientsOnStartup` 按 id 分页（默认每页 100）找 `state=queued`、`kind=task_notice` 且非被动的行，对每个接收方各探测一次 `wakeInboxIfEligible`（已停止、归档、忙、被占的照常不唤醒）；单个失败只记警告。原因：通知已入收件箱但提交后的唤醒随上个进程丢了。
   - PostgreSQL：走 `port.mailbox.listQueuedTaskNoticeRecipients`（`postgres-runtime-queue.ts`，只返回接收方 id）。
   - SQLite（无队列端口）：直接查 mailbox 表。
   - 仅 `main.ts` 在 `automaticResumeEnabled()` 为真、恢复句柄挂好之后后台调用；关闭自动续接则不跑。

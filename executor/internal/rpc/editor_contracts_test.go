@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/narrafork/executor/internal/handlers"
+	"github.com/narrafork/executor/internal/protocol"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -204,7 +205,7 @@ func TestEditorCapabilitiesRawSaveOptionalBool(t *testing.T) {
 // Only implemented editor features may be advertised; frozen future contracts
 // alone must not enable write, stage, query, or watch capabilities.
 func TestEditorContractsAdvertiseImplementedFeaturesOnly(t *testing.T) {
-	encoded, err := json.Marshal(Capabilities{})
+	encoded, err := json.Marshal(AdvertisedCapabilities(Capabilities{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,11 +214,11 @@ func TestEditorContractsAdvertiseImplementedFeaturesOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, feature := range caps.Features {
-		if strings.HasPrefix(feature, "editor.") && feature != FeatureEditorRawReadV1 {
+		if strings.HasPrefix(feature, "editor.") && feature != protocol.FeatureEditorRawReadV1 {
 			t.Fatalf("executor advertises an unimplemented editor feature: %s", feature)
 		}
 	}
-	if !containsFeature(caps.Features, FeatureEditorRawReadV1) {
+	if !containsFeature(caps.Features, protocol.FeatureEditorRawReadV1) {
 		t.Fatal("implemented raw-read feature missing")
 	}
 	d := NewDispatcher(handlers.New(handlers.NewPathGuard(nil), 1024))

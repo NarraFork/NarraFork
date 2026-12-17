@@ -3,7 +3,9 @@ import { NARRATOR_WS_MAX_SUBSCRIPTIONS_PER_CONNECTION } from "@shared/recent-tab
 import { coerceMessageReplacementAliases, coerceNarratorStatusPatch } from "../hooks/useNarratorWS";
 import { getAuthSnapshot, setToken } from "./api/client";
 import {
+	CONNECT_TIMEOUT_MS,
 	chunkNarratorIds,
+	decideNarratorForegroundRecovery,
 	limitNarratorSubscriptionIds,
 	matchesListenerFilter,
 	NarratorWSManager,
@@ -1399,7 +1401,7 @@ describe("reconnect resilience", () => {
 				try {
 					manager.connect();
 					const socket = MockWebSocket.instances[0];
-					fire(10_000);
+					fire(CONNECT_TIMEOUT_MS);
 					expect(manager.disconnected).toBe(true);
 					expect(reconnectInternals(manager).reconnectAttempts).toBe(1);
 					fire(1000);
@@ -1421,7 +1423,7 @@ describe("reconnect resilience", () => {
 					if (!socket) throw new Error("Missing socket");
 					socket.readyState = MockWebSocket.OPEN;
 					socket.onopen?.();
-					fire(10_000);
+					fire(CONNECT_TIMEOUT_MS);
 					expect(manager.connected).toBe(true);
 					expect(MockWebSocket.instances).toHaveLength(1);
 				} finally {
@@ -1429,6 +1431,59 @@ describe("reconnect resilience", () => {
 				}
 			}),
 		);
+	});
+	test("a pending handshake survives online and foreground events until its own deadline", () => {
+		// Chromium counts every socket closed before its handshake finishes as a failure
+		// for the whole renderer process and delays later handshakes for it; a reload
+		// keeps that process. Aborting pending handshakes on these events made a stuck
+		// tab worse with every retry, and only closing the tab recovered it.
+		withMockBrowserGlobals(() =>
+			withSocketTimers((fire) => {
+				const manager = new NarratorWSManager();
+				const internals = manager as unknown as {
+					_handleNetworkOnline(): void;
+					_recoverForeground(): void;
+				};
+				try {
+					manager.connect();
+					const socket = MockWebSocket.instances[0];
+					if (!socket) throw new Error("Missing socket");
+					fire(CONNECT_TIMEOUT_MS - 1000);
+					internals._handleNetworkOnline();
+					internals._recoverForeground();
+					expect(socket.readyState).toBe(MockWebSocket.CONNECTING);
+					expect(MockWebSocket.instances).toHaveLength(1);
+					socket.readyState = MockWebSocket.OPEN;
+					socket.onopen?.();
+					expect(manager.connected).toBe(true);
+				} finally {
+					manager.disconnect();
+				}
+			}),
+		);
+	});
+	test("online still replaces an open socket after a network change", () => {
+		withMockBrowserGlobals(() => {
+			const manager = new NarratorWSManager();
+			try {
+				manager.connect();
+				const socket = MockWebSocket.instances[0];
+				if (!socket) throw new Error("Missing socket");
+				socket.readyState = MockWebSocket.OPEN;
+				socket.onopen?.();
+				(manager as unknown as { _handleNetworkOnline(): void })._handleNetworkOnline();
+				expect(MockWebSocket.instances).toHaveLength(2);
+			} finally {
+				manager.disconnect();
+			}
+		});
+	});
+	test("a long hide leaves a pending handshake alone unless the browser discarded it", () => {
+		const base = { hiddenElapsedMs: 120_000, hasPendingReconnect: false };
+		const decide = decideNarratorForegroundRecovery;
+		expect(decide({ ...base, socketState: "connecting" })).toBe("none");
+		expect(decide({ ...base, socketState: "connecting", socketDiscarded: true })).toBe("reconnect");
+		expect(decide({ ...base, socketState: "open" })).toBe("reconnect");
 	});
 	test("credential generations identify the token used by the live socket, not a later cache update", () => {
 		withMockBrowserGlobals(() => {
@@ -1633,6 +1688,52 @@ describe("reconnect resilience", () => {
 				expect(internals.reconnectAttempts).toBe(501);
 			} finally {
 				manager.disconnect();
+			}
+		});
+	});
+
+	test("a probe re-checks the browser, so a missed online event does not strand it", () => {
+		withSocketTimers((fire) =>
+			withMockBrowserGlobals(() => {
+				const navigatorState = { onLine: false };
+				const navigatorPatch = patchGlobal("navigator", navigatorState);
+				const manager = new NarratorWSManager();
+				try {
+					manager.connect();
+					expect(MockWebSocket.instances).toHaveLength(0);
+					// The network came back but no `online` event reached the page.
+					navigatorState.onLine = true;
+					fire(1000);
+					expect(MockWebSocket.instances).toHaveLength(1);
+				} finally {
+					manager.disconnect();
+					restoreGlobal(navigatorPatch);
+				}
+			}),
+		);
+	});
+
+	test("the banner's reconnect opens a socket even when the browser claims to be offline", () => {
+		withMockBrowserGlobals(() => {
+			const navigatorPatch = patchGlobal("navigator", { onLine: false });
+			const manager = new NarratorWSManager();
+			try {
+				manager.connect();
+				expect(MockWebSocket.instances).toHaveLength(0);
+				// An automatic reconnect still honours the browser's offline report.
+				manager.reconnect();
+				expect(MockWebSocket.instances).toHaveLength(0);
+				manager.reconnect({ manual: true });
+				expect(MockWebSocket.instances).toHaveLength(1);
+				const ws = MockWebSocket.instances[0];
+				if (!ws) return;
+				ws.readyState = MockWebSocket.OPEN;
+				ws.onopen?.();
+				expect(manager.connected).toBe(true);
+				expect(manager.disconnected).toBe(false);
+			} finally {
+				manager.disconnect();
+				restoreGlobal(navigatorPatch);
 			}
 		});
 	});

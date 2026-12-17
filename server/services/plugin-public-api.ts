@@ -12,6 +12,7 @@ import type { JsonValue, PublicErrorCode } from "../lib/plugins/protocol";
 import { EXTERNAL_V1_MAX_MESSAGE_CHARS } from "../lib/validators/external";
 import { listIntegrationProjects } from "./integration-resource-service";
 import { narratorProjectIdColumn } from "./narrator-project";
+import { messageCountOf } from "./narrator-runtime-counters";
 import { narratorService } from "./narrator-service";
 import {
 	addSpecTaskForPlugin as addSpecTaskForPluginSession,
@@ -3391,7 +3392,7 @@ export function createCorePluginPublicApiAdapters(options: {
 							model: narrators.model,
 							permissionMode: narrators.permissionMode,
 							reasoningEffort: narrators.reasoningEffort,
-							messageCount: narrators.messageCount,
+							messageCount: messageCountOf(narrators),
 							lastMessageAt: narrators.lastMessageAt,
 							createdAt: narrators.createdAt,
 							updatedAt: narrators.updatedAt,

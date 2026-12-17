@@ -16,6 +16,7 @@ import {
 	users,
 } from "../../db/schema";
 import type { ProviderAdapter } from "../../lib/agent/provider";
+import { exactly, writeRuntimeCountersSync } from "../narrator-runtime-counters";
 import { allowRetainedFileHistoryForTests } from "./retained-file-history";
 
 // The snapshot worker shares the preload-isolated file-backed database.
@@ -148,7 +149,7 @@ function seed(shape: (typeof shapes)[number] = shapes[0]) {
 			toolUseId: ORIGIN,
 			toolName: "Agent",
 			inputJson: {},
-			outputJson: "FIRST RESULT",
+			legacyOutputJson: "FIRST RESULT",
 			status: "success",
 			executionIdentityVersion: 1,
 			executionAttempt: 1,
@@ -202,7 +203,7 @@ function message(
 		.values({ id: `ref-${id}`, narratorId: CHILD, messageId: id, seq: seq++ })
 		.run();
 	// Raw fixture rows bypass the seq allocator; keep its counter ahead of them.
-	db.update(narrators).set({ nextSeq: seq }).where(eq(narrators.id, CHILD)).run();
+	writeRuntimeCountersSync(db, CHILD, [exactly("next_seq", seq)]);
 }
 
 /**
@@ -221,7 +222,8 @@ function scriptPasses() {
 }
 
 const toolOutput = () =>
-	db.select().from(narratorToolCalls).where(eq(narratorToolCalls.id, ORIGIN_ROW)).get()?.outputJson;
+	db.select().from(narratorToolCalls).where(eq(narratorToolCalls.id, ORIGIN_ROW)).get()
+		?.legacyOutputJson;
 
 /** The parent's Send: a receipted tool call of the parent session. */
 function sendCall() {

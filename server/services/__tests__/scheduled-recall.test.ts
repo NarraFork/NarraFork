@@ -17,6 +17,7 @@ import { registerCoreTools } from "../../lib/agent/tools/index";
 import { recallTool } from "../../lib/agent/tools/recall";
 import type { ToolContext } from "../../lib/agent/types";
 import { settings } from "../../lib/settings";
+import { decodeRelationalToolOutputs, toolCallRowQueryOptions } from "../tool-call-output";
 
 // Match the service initialization order of the runtime host.
 await import("../narrator-service");
@@ -83,7 +84,7 @@ async function setup() {
 		toolUseId: "scheduled-saved-tool",
 		toolName: "Read",
 		status: "success",
-		outputJson: { output: "evidence contents" },
+		legacyOutputJson: { output: "evidence contents" },
 		createdAt: stamp,
 	});
 }
@@ -157,9 +158,12 @@ test("scheduled Recall discovers and reads only authorized evidence, including a
 		return handle;
 	});
 	async function toolOutput(toolUseId: string) {
-		const row = await db.query.narratorToolCalls.findFirst({
-			where: eq(narratorToolCalls.toolUseId, toolUseId),
-		});
+		const row = decodeRelationalToolOutputs(
+			await db.query.narratorToolCalls.findFirst({
+				...toolCallRowQueryOptions(),
+				where: eq(narratorToolCalls.toolUseId, toolUseId),
+			}),
+		);
 		if (!row || row.status !== "success")
 			throw new Error(`Unexpected ${toolUseId} tool result: ${JSON.stringify(row)}`);
 		return historyStrings(row.outputJson);
@@ -288,9 +292,12 @@ test("scheduled Recall discovers and reads only authorized evidence, including a
 		);
 		expect(childPass).toBe(2);
 		expect(await toolOutput("child-read")).toContain("Original 进展");
-		const forbidden = await db.query.narratorToolCalls.findFirst({
-			where: eq(narratorToolCalls.toolUseId, "child-forbidden"),
-		});
+		const forbidden = decodeRelationalToolOutputs(
+			await db.query.narratorToolCalls.findFirst({
+				...toolCallRowQueryOptions(),
+				where: eq(narratorToolCalls.toolUseId, "child-forbidden"),
+			}),
+		);
 		expect(forbidden?.status).toBe("fail");
 		expect(historyStrings(forbidden?.outputJson)).toContain("not readable");
 		const audited = await db
