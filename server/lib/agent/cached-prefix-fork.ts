@@ -51,6 +51,8 @@ export interface CachedPrefixForkAnchor {
 	/** Wall-clock timestamp (ms) when this upstream request started. */
 	capturedAt: number;
 	params: CachedPrefixAnchorParams;
+	/** Preserve only the Codex cache override, not the source's turn or lineage. */
+	codexPromptCacheKey?: string;
 	/**
 	 * Id of the last persisted message the request's history was projected from.
 	 * `null`: the prefix carried no persisted message (everything in the current
@@ -142,7 +144,7 @@ const MAX_ANCHORS = 64;
 export function rememberCachedPrefixAnchor(
 	narratorId: string,
 	adapter: ProviderAdapter,
-	params: CachedPrefixAnchorParams,
+	params: CachedPrefixAnchorParams & Pick<ChatParams, "codexSessionId" | "codexLineage">,
 	provider: string,
 	credentialId?: string,
 	validateCredential?: () => boolean,
@@ -155,6 +157,7 @@ export function rememberCachedPrefixAnchor(
 		credentialId,
 		validateCredential,
 		capturedAt: Date.now(),
+		codexPromptCacheKey: params.codexSessionId ?? params.codexLineage?.sessionId,
 		...(source
 			? {
 					lastMessageId: source.lastMessageId,
@@ -347,6 +350,7 @@ export function buildCachedPrefixForkParams(
 		diagnostic: true,
 		diagnosticFork: {
 			suffix: prompt,
+			codexPromptCacheKey: anchor.codexPromptCacheKey,
 			credentialId: anchor.credentialId,
 			validateCredential: () => {
 				assertCachedPrefixCredential(anchor);

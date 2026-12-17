@@ -50,6 +50,7 @@ export interface CodexRequestIdentity {
 const CODEX_TURN_METADATA_HEADER = "x-codex-turn-metadata";
 const MAX_CODEX_TURN_METADATA_LENGTH = 4096;
 const CODEX_IDENTITY_HEADERS = new Set([
+	"x-codex-turn-state",
 	"session-id",
 	"thread-id",
 	"x-client-request-id",

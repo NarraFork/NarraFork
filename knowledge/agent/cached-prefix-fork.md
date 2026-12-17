@@ -32,7 +32,7 @@ verified_at: 1895cb5abc3f6e3e8688a0d9ef0969054d3264e6
   - `contextSummary`：系统提示所基于的压缩摘要，空串归一为 `null`。
   - `promptTokens` / `contextWindow`：用量到达后由 `noteCachedPrefixAnchorUsage` 补上，锚点已被替换则忽略。
 - 锚点保留请求的 `promptCacheKey`（顺便提问借用宿主会话的缓存键时才有，见[分叉与前缀快照](../narrator/fork.md)），重放时沿用同一个键。
-- `diagnosticFork` 是独立的辅助 turn，不是父请求的 in-turn reflection：`buildCachedPrefixForkParams` 把 `codexSessionId`、`turnId`、`rootTurnId` 都置为本次 `transportSessionKey`，并清除 `codexLineage`。Codex 的 header `session-id` / `thread-id` 与 body `client_metadata.session_id` / `thread_id` 因而都是诊断自己的传输 id，只有 `prompt_cache_key` 沿用父请求的 `promptCacheKey ?? conversationId`；父会话的凭证亲和字段仍保留，用独立传输会话重放借来的缓存前缀。
+- `diagnosticFork` 是独立的辅助 turn，不是父请求的 in-turn reflection：`buildCachedPrefixForkParams` 把 `codexSessionId`、`turnId`、`rootTurnId` 都置为本次 `transportSessionKey`，并清除 `codexLineage`。Codex 的 header `session-id` / `thread-id` 与 body `client_metadata.session_id` / `thread_id` 因而都是诊断自己的传输 id，只有 `prompt_cache_key` 沿用父请求的有效缓存键。Codex 优先使用锚点另存的 `codexPromptCacheKey`，普通 Responses 仍用 `promptCacheKey ?? conversationId`；父会话的凭证亲和字段仍保留，用独立传输会话重放借来的缓存前缀。
 - 可用性 `isCachedPrefixAnchorUsable(anchor, expect)`：必须有上述必需字段（`hasCachedPrefixAnchorFields`）、凭证仍有效；`expect.model` / `provider` 严格相等；`expect` 带了 `contextSummary` 键（即使为 null）时，锚点摘要必须一致。
 - 取尾部 `selectMessagesAfterCachedPrefix(anchor, history)`：按 `lastMessageId` 定位，不按时间或 seq；id 为 null 返回整段历史，找不到或缺字段返回 null（调用方回退）。
 - 失效：上游会话重置统一走 `narrator-session-state.ts:resetActiveUpstreamSession`，它先 `forgetCachedPrefixAnchor`（叙述者不活跃也执行）；消息编辑/删除、压缩摘要编辑等写入点也各自遗忘。

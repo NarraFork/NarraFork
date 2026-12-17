@@ -99,10 +99,10 @@ import { ModelHistoryPreparation } from "../lib/model-history-preparation";
 import { getBlockedSkills, getDisabledToolSet } from "../lib/narrator-custom-traits";
 import {
 	addTrait,
-	codexLineageFromTraits,
 	isKnowledgeStewardNarrator,
 	isPlanModeTrait,
 	isSubagentVariant,
+	narratorCodexLineage,
 	narratorPromptCacheKey,
 	narratorStickySessionSeed,
 	parseSubstatus,
@@ -7149,7 +7149,7 @@ async function reExecuteDeniedToolCallUnlocked(
 					active._currentUserId ?? null,
 				);
 				const taskBackend = await resolveTaskBackend(narratorId).catch(() => "spec" as const);
-				const codexLineage = codexLineageFromTraits(narrator.traits);
+				const codexLineage = narratorCodexLineage(narrator);
 				const config: import("../lib/agent").AgentConfig = {
 					narratorId,
 					runtimePolicy,

@@ -101,8 +101,8 @@ NarraFork 的 Codex WebSocket 传输基于 Responses WebSocket。
 沿用缓存的 delta（仍带 `previous_response_id`）会让"本该救回这一轮"的重发在新 socket 上
 必然失败——症状看起来像重连没用，实际是重连时带了一个新连接根本不认识的基线。
 
-`turnState` **不清**：sticky-routing token 属于 turn 而非连接，同一 turn 内经由替换 socket
-发出的请求仍必须回放它。
+`turnState` 只在同一 turn、握手身份不变时保留，替换 socket 后仍可回放。
+切换 turn 或握手身份时先清除旧令牌；即使新 turn 能复用连接和响应链，也不能复用上一轮的令牌。
 
 ### 重连必须清空 accumulator
 

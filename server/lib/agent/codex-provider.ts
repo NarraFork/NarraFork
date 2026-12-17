@@ -230,6 +230,7 @@ export class CodexProvider implements ProviderAdapter {
 				defaultModel: "gpt-5.5",
 				apiMode: "codex",
 				codexAccountId: ctx.credential.accountId,
+				codexCredentialId: ctx.id,
 				codexWebSearch: this.useWebSearch,
 				codexImageGeneration: this.useImageGeneration,
 				...codexFingerprintConfig(ctx.credential),
@@ -947,7 +948,7 @@ export class CodexProvider implements ProviderAdapter {
 
 		applyOpenAIModelMetadata(request, params.model, "codex", params.maxOutputTokens);
 		appendDiagnosticOpenAIInput(request, params, true);
-		if (params.diagnosticFork) request.prompt_cache_key = requestPromptCacheKey(params);
+		if (params.diagnosticFork) request.prompt_cache_key = requestPromptCacheKey(params, true);
 		return request;
 	}
 

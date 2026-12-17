@@ -537,6 +537,7 @@ function requestTurnMetadata(server: TestServer, requestIndex: number): Record<s
 
 test("reuses the connection across turns without freezing turn metadata in the handshake", async () => {
 	const server = startServer(({ requestIndex, send }) => {
+		if (requestIndex === 0) send(turnStateFrame());
 		for (const frame of completedFrames(`turn-response-${requestIndex}`)) send(frame);
 	});
 	activeServer = server;
@@ -560,6 +561,7 @@ test("reuses the connection across turns without freezing turn metadata in the h
 	expect(server.requests[1]?.body.previous_response_id).toBe("turn-response-0");
 	expect(requestClientMetadata(server, 0).turn_id).toBe("turn-1");
 	expect(requestClientMetadata(server, 1).turn_id).toBe("turn-2");
+	expect(requestTurnState(server, 1)).toBeUndefined();
 	expect(requestTurnMetadata(server, 0)).toMatchObject({
 		turn_id: "turn-1",
 		root_turn_id: "turn-1",
@@ -570,8 +572,25 @@ test("reuses the connection across turns without freezing turn metadata in the h
 	});
 });
 
+test("same-turn routing survives follow-ups only under the same handshake identity", async () => {
+	const server = startServer(({ requestIndex, send }) => {
+		if (requestIndex === 0) send(turnStateFrame());
+		for (const frame of completedFrames(`response-${requestIndex}`)) send(frame);
+	});
+	activeServer = server;
+	const provider = createChatProvider(server);
+	for (const promptCacheKey of ["host-root", "host-root", "other-root"]) {
+		const result = await runChat(provider, { turnId: "same-turn", promptCacheKey });
+		expect(result.error).toBeUndefined();
+	}
+	expect(server.connectionCount()).toBe(2);
+	expect(requestTurnState(server, 1)).toBe("sticky-1");
+	expect(requestTurnState(server, 2)).toBeUndefined();
+});
+
 test("promoting a side chat reconnects with its own session and discards the old chain", async () => {
 	const server = startServer(({ requestIndex, send }) => {
+		if (requestIndex === 0) send(turnStateFrame());
 		for (const frame of completedFrames(`identity-response-${requestIndex}`)) send(frame);
 	});
 	activeServer = server;
@@ -623,6 +642,7 @@ test("promoting a side chat reconnects with its own session and discards the old
 		forked_from_thread_id: "host-thread",
 		agent_name: "host/side",
 	});
+	expect(requestTurnState(server, 1)).toBeUndefined();
 	const promotedTurn = requestTurnMetadata(server, 1);
 	expect(promotedTurn).toMatchObject({
 		turn_id: "promoted-turn",

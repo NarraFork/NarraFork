@@ -8,9 +8,17 @@
  * Locks the outbound HTTP chat request against the shared stable contract.
  */
 import { describe, expect, test } from "bun:test";
+import { narratorCodexLineage, narratorPromptCacheKey } from "../../narrator-utils";
 import { ORIGINATOR, ORIGINATOR_CODEX } from "../../user-agent";
+import {
+	buildCachedPrefixForkParams,
+	forgetCachedPrefixAnchor,
+	rememberCachedPrefixAnchor,
+} from "../cached-prefix-fork";
+import { CodexProvider } from "../codex-provider";
 import type { CodexRequestLineage } from "../codex-request";
 import { OpenAIProvider } from "../openai-provider";
+import type { ChatParams } from "../provider";
 
 type Captured = { url: string; headers: Record<string, string>; body: Record<string, unknown> };
 
@@ -26,6 +34,7 @@ async function captureChat(
 		diagnosticFork?: boolean;
 		transportSessionKey?: string;
 		codexLineage?: CodexRequestLineage;
+		params?: ChatParams;
 	} = {},
 ): Promise<Captured> {
 	const provider = new OpenAIProvider({
@@ -94,6 +103,7 @@ async function captureChat(
 					}
 				: undefined,
 			codexLineage: overrides.codexLineage,
+			...overrides.params,
 		})) {
 			// Drain the stream so the request completes.
 		}
@@ -271,6 +281,65 @@ describe("codex HTTP chat request parity", () => {
 			turn_id: "diagnostic-turn",
 			root_turn_id: "diagnostic-turn",
 		});
+	});
+
+	test("compaction reuses the subagent's Codex cache without inheriting its session", async () => {
+		const provider = new CodexProvider({ useWebSearch: false, useImageGeneration: false });
+		const source: ChatParams = {
+			model: "codex:gpt-5.3-codex",
+			conversationId: "worker-thread",
+			codexLineage: { kind: "subagent", sessionId: "root-session" },
+			content: "hello",
+			cwd: process.cwd(),
+			history: [],
+			tools: [],
+			toolResults: [],
+			signal: new AbortController().signal,
+		};
+		const live = await captureChat({ params: source });
+		expect(live.body.prompt_cache_key).toBe("root-session");
+		const id = "compact-worker-test";
+		const anchor = rememberCachedPrefixAnchor(id, provider, source, "codex", "cred-test");
+		forgetCachedPrefixAnchor(id);
+		const params = buildCachedPrefixForkParams(anchor, {
+			prompt: "Summarize",
+			transportSessionKey: "compact-session",
+			signal: source.signal,
+		});
+		const http = await captureChat({ params, diagnosticFork: true });
+		const ws = (
+			provider as unknown as {
+				buildResponsesWebSocketRequest(params: ChatParams): Record<string, unknown>;
+			}
+		).buildResponsesWebSocketRequest(params);
+		for (const body of [http.body, ws]) {
+			expect(body.prompt_cache_key).toBe(live.body.prompt_cache_key);
+			expect(body.client_metadata).toMatchObject({
+				session_id: "compact-session",
+				thread_id: "compact-session",
+			});
+			expect(body.client_metadata).not.toHaveProperty("x-openai-subagent");
+		}
+		const generic = await captureChat({ params, diagnosticFork: true, apiMode: "responses" });
+		expect(generic.body.prompt_cache_key).toBe("worker-thread");
+	});
+
+	test("legacy asides borrow the host cache without guessing a source thread", async () => {
+		const aside = { isAskInPassing: true, traits: ["prompt-cache-key:host-session"] };
+		const req = await captureChat({
+			turnId: "legacy-aside-turn",
+			promptCacheKey: narratorPromptCacheKey(aside),
+			codexLineage: narratorCodexLineage(aside),
+		});
+		expect(req.headers["session-id"]).toBe("host-session");
+		expect(req.body.prompt_cache_key).toBe("host-session");
+		expect(req.body.client_metadata).toMatchObject({
+			session_id: "conv-http-1",
+			thread_id: "conv-http-1",
+		});
+		const turn = JSON.parse(req.headers["x-codex-turn-metadata"] as string);
+		expect(turn.thread_source).toBe("tui_side_chat");
+		expect(turn).not.toHaveProperty("forked_from_thread_id");
 	});
 
 	test("does not project Codex lineage into another Responses provider", async () => {

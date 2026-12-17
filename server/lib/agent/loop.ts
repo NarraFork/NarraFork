@@ -3135,6 +3135,8 @@ async function* agentLoopInMetadataSnapshot(
 	// spreads this same object so an in-turn review cannot accidentally open a new turn.
 	const turnId = config.turnId ?? randomUUID();
 	config.turnId = turnId;
+	const codexHttpTurn = config.codexHttpTurn ?? {};
+	config.codexHttpTurn = codexHttpTurn;
 	const rootTurnId = config.rootTurnId ?? turnId;
 	config.rootTurnId = rootTurnId;
 	const guidanceSignal =
@@ -5578,6 +5580,7 @@ async function* agentLoopInMetadataSnapshot(
 						conversationId: config.conversationId,
 						...(config.promptCacheKey ? { promptCacheKey: config.promptCacheKey } : {}),
 						turnId,
+						codexHttpTurn,
 						rootTurnId,
 						...(config.codexLineage ? { codexLineage: config.codexLineage } : {}),
 						content: requestContent,

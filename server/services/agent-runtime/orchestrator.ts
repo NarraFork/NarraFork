@@ -59,10 +59,10 @@ import {
 	getDisabledToolSet,
 } from "../../lib/narrator-custom-traits";
 import {
-	codexLineageFromTraits,
 	isBotNarrator,
 	isPlanModeTrait,
 	isTeamNarrator,
+	narratorCodexLineage,
 	narratorPromptCacheKey,
 	narratorStickySessionSeed,
 	redactDraftTraits,
@@ -2012,7 +2012,7 @@ export async function runAgentLoopUnlocked(
 			};
 
 			const resolvedReasoningEffort = active.reasoningEffort ?? undefined;
-			const codexLineage = codexLineageFromTraits(freshNarrator.traits);
+			const codexLineage = narratorCodexLineage(freshNarrator);
 
 			// Restrictions come from the same strict per-pass resolution as the ceiling.
 			runState.stopHooks = runtimePolicy.capabilities.stopHooks;

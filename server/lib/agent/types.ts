@@ -1055,6 +1055,8 @@ export interface AgentConfig {
 	promptCacheKey?: string;
 	/** Generated once per agentLoop and reused by every request and nested reflection in that turn. */
 	turnId?: string;
+	/** Opaque HTTP turn lifetime inherited by nested reflections. */
+	codexHttpTurn?: object;
 	/** The root turn of a delegation chain; defaults to this loop's turnId. */
 	rootTurnId?: string;
 	/** Persisted Codex delegation/side-conversation lineage, if this narrator has one. */

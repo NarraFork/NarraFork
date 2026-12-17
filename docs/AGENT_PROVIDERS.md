@@ -67,6 +67,8 @@
 - 临时顺便提问复用宿主 `session-id` 与缓存键，body `client_metadata.session_id` 保留自己的会话，`thread-id` 独立；turn metadata 标 `thread_source:"tui_side_chat"` 和直接 `forked_from_thread_id`。通用缓存键只属于这种确实重放父前缀的 full-prefix side，并记录源在当前 provider 下实际使用的键；若源是子代理，Codex 根键另存 `codex-lineage.sessionId`，普通 Responses/Completions 仍用源的子线程键。Codex body 的缓存键只从同一 identity 读取，不再有第二个 override。普通 fork 与旁问 promote 清除借来的 cache/lineage。
 - cached-prefix diagnosticFork 是独立辅助 turn：`codexSessionId`、thread 与 turn 都取独立 transport key，只有 `prompt_cache_key` 借用父会话。恢复已持久化工具时，`executePersistedToolAfterReflections` 在 reflection/Agent 委派前生成新的 `turnId`，并保留已有根 turn；主会话根默认为这个新 turn。
 - 每次 `agentLoop` 只生成一个 `turnId`，重试和 in-turn reflection 复用。reflection 不新建 turn、不标 subagent；busy reflection 使用独立 WS 仅是本地 response-chain 隔离，不改变线上身份。
+- HTTP 同轮工具续写与重试可复用该轮首个 `x-codex-turn-state`；令牌不进入序列化请求参数，切换轮次、凭证、线程或上游端点时隔离，独立诊断请求不借用它。WS 复用连接也不跨轮继承令牌。
+- 压缩重放单独保存 Codex 的有效缓存键，不覆盖普通 Responses 的通用键。旧旁问缺少 lineage 时按旁问标记保留自身 body session，不把借来的缓存键当作父线程。
 - turn metadata 是有界 ASCII 的最小身份/血缘 JSON，不发送虚构的 sandbox、workspace、Git、工具清单或时间信息。HTTP/NUG 保持 `store:false`、完整 history 与无 `previous_response_id`；内置 WS 的严格前缀续链和 busy reflection 的防污染规则不变。
 - 生产 WS 不在握手中发送会过期的 per-turn `x-codex-turn-metadata`，逐轮权威值始终在 `response.create.client_metadata`。缓存连接会比较大小写归一、稳定排序后的全部实际握手 headers；session/thread/父子关系、originator、认证或 operator header 改变时丢弃旧 response chain 并重连，只有 turnId 改变仍可复用。旁问 promote 后因 session 改变自动换连接，不残留宿主身份。字段对齐不等于保证上游缓存命中或风控结果。
 

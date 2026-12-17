@@ -239,6 +239,17 @@ export function codexLineageFromTraits(raw: unknown): CodexRequestLineage | unde
 	return undefined;
 }
 
+/** Pre-lineage asides borrowed a cache key, but it need not identify their source thread. */
+export function narratorCodexLineage(narrator: {
+	traits: unknown;
+	isAskInPassing?: boolean | null;
+}): CodexRequestLineage | undefined {
+	return (
+		codexLineageFromTraits(narrator.traits) ??
+		(narrator.isAskInPassing ? { kind: "side" } : undefined)
+	);
+}
+
 /** Replace (or, with no lineage, remove) the server-only Codex lineage trait. */
 export function withCodexLineageTrait(
 	traits: string[],

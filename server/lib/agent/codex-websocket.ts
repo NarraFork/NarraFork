@@ -157,6 +157,8 @@ interface CachedSession {
 	lastRequest: RequestSignatureSnapshot | null;
 	lastCompleted: CompletedSignatureSnapshot | null;
 	turnState: string | null;
+	/** Unlike the socket's handshakeIdentity, this survives same-turn reconnects. */
+	turnStateOwner?: { turnId: string | null; handshakeIdentity: string };
 	busy: boolean;
 	lastUsedAt: number;
 }
@@ -943,6 +945,7 @@ async function resetSession(session: CachedSession, disable = false): Promise<vo
 	session.lastRequest = null;
 	session.lastCompleted = null;
 	session.turnState = null;
+	session.turnStateOwner = undefined;
 	session.disabled = disable;
 }
 
@@ -1241,6 +1244,16 @@ async function ensureConnection(
 	}
 	options.validateBeforeDispatch?.();
 	const currentHandshakeIdentity = handshakeHeadersIdentity(handshakeHeaders);
+	const rawTurnId = asRecord(options.request.client_metadata)?.turn_id;
+	const turnId = typeof rawTurnId === "string" ? rawTurnId : null;
+	// A new turn may reuse the socket and response chain, but not the routing token.
+	if (
+		session.turnStateOwner?.turnId !== turnId ||
+		session.turnStateOwner.handshakeIdentity !== currentHandshakeIdentity
+	) {
+		session.turnState = null;
+		session.turnStateOwner = { turnId, handshakeIdentity: currentHandshakeIdentity };
+	}
 	if (
 		session.connection?.isOpen() &&
 		session.handshakeIdentity === currentHandshakeIdentity &&
