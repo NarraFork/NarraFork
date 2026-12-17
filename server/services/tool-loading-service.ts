@@ -17,6 +17,7 @@ import {
 	getBuiltinToolNames,
 	getBuiltinToolRoutines,
 } from "../lib/builtin-routines";
+import { resolveInjectedDevices } from "../lib/device-injection-trait";
 import { getDisabledToolSet } from "../lib/narrator-custom-traits";
 import { isKnowledgeStewardNarrator } from "../lib/narrator-utils";
 import { getToolMessageWithParams, type Locale } from "../lib/prompt-i18n";
@@ -221,11 +222,21 @@ async function resolveLoadCatalog(
 			.map((server) => server.id),
 	);
 	const isKnowledgeSteward = isKnowledgeStewardNarrator(narrator.traits);
+	const { filterOAuthSessionDevices, resolveSessionDevices } = await import("./narrator-session");
+	const rawSessionDevices = (await resolveSessionDevices(projectId ?? null, userId ?? null)) ?? [];
+	const authorizedDevices = oauth
+		? filterOAuthSessionDevices(rawSessionDevices, oauth)
+		: rawSessionDevices;
+	const sessionDevices = resolveInjectedDevices(authorizedDevices, traits.deviceInjection);
+	const hasOnlineRemoteDevice = sessionDevices.some((device) => device.online);
+	const hasRemoteDefault = !!(oauth?.defaultDeviceId ?? narrator.defaultDeviceId);
 	const allowed = (tool: ToolDefinition) =>
 		(!tool.metadata?.mcpServerId || enabledMcpServers.has(tool.metadata.mcpServerId)) &&
 		(!tool.isAvailable || tool.isAvailable()) &&
 		!disabled.has(tool.name) &&
 		!(isKnowledgeSteward && KNOWLEDGE_KIND_DENY_CORE.has(tool.name)) &&
+		(tool.name !== "SwitchDevice" || hasOnlineRemoteDevice || hasRemoteDefault) &&
+		(tool.name !== "TransferFile" || hasOnlineRemoteDevice) &&
 		runtimeFilter(tool) &&
 		(!contextFilter || contextFilter(tool)) &&
 		(!oauth || oauth.allowedTools.has(tool.name)) &&

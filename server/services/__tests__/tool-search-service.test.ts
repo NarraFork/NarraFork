@@ -881,11 +881,33 @@ test("buildToolCatalogHint lists every ToolSearch-loadable group once per prompt
 	expect(zh).toContain("可选工具目录");
 });
 
+test("remote device tools stay out of discovery and loading without an online remote device", async () => {
+	const id = await fixture();
+	const candidates = await getToolSearchCandidates(id, null);
+	expect(candidates.some((g) => g.toolNames.includes("SwitchDevice"))).toBe(false);
+	expect(candidates.some((g) => g.toolNames.includes("TransferFile"))).toBe(false);
+	expect(
+		await changeLoadedToolGroup(
+			id,
+			{ id: "switch_device", toolNames: ["SwitchDevice"], description: "SwitchDevice" },
+			true,
+		),
+	).toBe("denied");
+	expect(
+		await changeLoadedToolGroup(
+			id,
+			{ id: "transfer_file", toolNames: ["TransferFile"], description: "TransferFile" },
+			true,
+		),
+	).toBe("denied");
+});
+
 test("disabling TransferFile does not block SwitchDevice discovery or loading", async () => {
 	const id = await fixture();
 	await db
 		.update(narrators)
 		.set({
+			defaultDeviceId: "remote-device-1",
 			traits: upsertEncodedTrait([], DISABLED_TOOLS_TRAIT_PREFIX, {
 				version: 1,
 				tools: ["TransferFile"],
