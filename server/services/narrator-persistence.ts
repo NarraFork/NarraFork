@@ -4189,6 +4189,7 @@ const sqliteNarratorPersistence = {
 			substatus?: string[];
 			errorMessage?: string;
 			diagnostics?: ApiRequestDiagnostics;
+			recoveryObservation?: RestartNarrator;
 		},
 	): Promise<boolean> {
 		// When transitioning to an active status without explicit substatus,
@@ -4233,6 +4234,11 @@ const sqliteNarratorPersistence = {
 				async () =>
 					db.transaction((tx) => {
 						if (requestedSubstatus !== undefined) assertNarratorRead(tx, narratorId, observed);
+						const recoveryObservation = options?.recoveryObservation;
+						if (recoveryObservation) {
+							if (recoveryObservation.id !== narratorId) throw new RuntimeReadConflictError();
+							assertRestartRecoveryObservation(tx, { narrator: recoveryObservation });
+						}
 						const committed = tx
 							.update(narrators)
 							.set({

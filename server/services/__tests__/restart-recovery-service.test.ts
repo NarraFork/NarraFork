@@ -1356,6 +1356,45 @@ describe("ordinary restart with real persisted recovery records", () => {
 		expect(row).toMatchObject({ status: "idle", substatus: "[]" });
 	});
 
+	test("a stale recovery target does not settle a replacement run", async () => {
+		await seedPrimary("replaced");
+		await db.insert(narratorTurns).values({
+			id: "turn-replaced",
+			narratorId: "replaced",
+			status: "completed",
+			startedAt: now,
+			endedAt: now,
+			stopReason: "end_turn",
+		});
+		coordinator.registerNarratorLoop("replaced", "en");
+		await recovery.prepareSignalRestartRecovery();
+
+		coldReset();
+		const prepared = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
+		expect(prepared.manifest?.targets).toEqual([
+			{ narratorId: "replaced", logicalRunId: "run-replaced" },
+		]);
+		// Another run took over the narrator and was interrupted before the stale target ran.
+		await db
+			.update(narrators)
+			.set({
+				logicalRunId: "run-replacement",
+				status: "idle",
+				substatus: '["interrupted"]',
+			})
+			.where(eq(narrators.id, "replaced"));
+
+		await (await recovery.restoreOrdinaryRestartRecovery(prepared))?.completion;
+
+		expect(started()).toEqual([]);
+		const row = await db.query.narrators.findFirst({ where: eq(narrators.id, "replaced") });
+		expect(row).toMatchObject({
+			logicalRunId: "run-replacement",
+			status: "idle",
+			substatus: '["interrupted"]',
+		});
+	});
+
 	test("lastTurnUnfinished reads the latest run, not the narrator status row", async () => {
 		const { lastTurnUnfinished } = await import("../narrator-turns");
 		await seedPrimary("turns");

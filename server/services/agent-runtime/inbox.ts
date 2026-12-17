@@ -685,11 +685,6 @@ async function findQuestionAnswerWake(
 		passive?: boolean;
 	}>(head);
 	const port = getRuntimeQueuePort();
-	if (port && metadata.questionAnswer)
-		return {
-			messageId: head.recipientMessageId,
-			executionPrincipal: metadata.questionAnswer.executionPrincipal,
-		};
 	const needsPrefix =
 		metadata.questionAnswer ||
 		(head.kind === "agent_message" &&
