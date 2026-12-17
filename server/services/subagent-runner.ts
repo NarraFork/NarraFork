@@ -86,6 +86,10 @@ export function cancelBackgroundTask(narratorId: string): Promise<boolean> {
 export interface RunSubagentInput {
 	toolCallBinding?: ToolCallBinding;
 	parentNarratorId: string;
+	/** Current parent-loop turn; absent for trusted creation paths outside a model turn. */
+	parentTurnId?: string;
+	/** Root turn inherited from the parent delegation chain. */
+	rootTurnId?: string;
 	toolUseId: string;
 	subagentType: string;
 	prompt?: string;
@@ -229,6 +233,8 @@ async function launch(input: RunSubagentInput): Promise<string> {
 		}
 		const subagent = await narratorService.createSubagent({
 			parentNarratorId,
+			...(input.parentTurnId ? { parentTurnId: input.parentTurnId } : {}),
+			...(input.rootTurnId ? { rootTurnId: input.rootTurnId } : {}),
 			originToolCallId: input.toolCallBinding?.toolCallId,
 			historyToolUseId: toolUseId,
 			subagentType,

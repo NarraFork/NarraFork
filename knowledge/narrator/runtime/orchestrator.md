@@ -38,7 +38,7 @@ keywords:
   - 跟随父会话模型
   - RuntimePolicy
 status: draft
-verified_at: c738a7f3e195b21ab858a5b03f00f93b915d2f54
+verified_at: 1895cb5abc3f6e3e8688a0d9ef0969054d3264e6
 ---
 # 调度与执行
 
@@ -69,6 +69,7 @@ verified_at: c738a7f3e195b21ab858a5b03f00f93b915d2f54
   - 其余 → `completed`。
 - 失败状态按 pass 结算：`onErrorCleanup` 可提前置 `hadError` 并记录 `terminalStatus`；只有既有续跑规则已准入的新 pass（例如工作区重放、held 运行接收明确输入）到达模型调用前，才可清旧 `hadError`、`terminalStatus`、`finalText`。先检查 `active.alive`、当前 owner 与未取消的请求信号，成功写 `working`（`unlessArchived`）后再次检查；归档拒绝写入则中断，不清旧状态。新 pass 成功后不遗留旧诊断；新 pass 失败则按其自身错误收尾（`orchestrator.ts:runAgentLoopUnlocked`）。
 - 每个 pass 开始时重读的叙述者配置（模型、权限模式、覆盖项等）和前缀构建读的行都按列投影（`orchestrator.ts:PASS_NARRATOR_COLUMNS`、`PREFIX_NARRATOR_COLUMNS`，经 `narratorService.getColumns`），不读整行大列；不缓存，改配置后下一次请求即生效。运行的 `finally` 把请求期间留在内存的上下文用量快照写库一次（`flushNarratorContextUsage`，见[上下文与压缩](../context.md)）。
+- 组装 `AgentConfig` 时，orchestrator 从 `freshNarrator.traits` 恢复 `codexLineage` 与 `promptCacheKey`：子代理根 session/cache 在 `codexLineage.sessionId`，通用 `promptCacheKey` 经 `narratorPromptCacheKey` 读取，来自 full-prefix aside 的 `prompt-cache-key:` trait，记录源在当前 provider 的实际缓存键；普通子代理即使遗留旧通用 trait 也会忽略它，新建子代理不再写后者，二级 aside 的普通 Responses 子线程键与 Codex 根键因此可以不同。`rootTurnId` 取血缘里的根 turn（缺省由 loop 等于本次 turnId）；`stickySessionSeed` 对子代理取直接 `parentNarratorId`，对顺便提问取 `askInPassingGroupId`，而 `stickySessionKey` 仍是当前 narratorId。血缘 trait 不下发前端，且只有 Codex 模式投影到线上，见 [Codex](../../agent/providers/codex.md)。
 - 轮后的 `injection-drain` 只在 `hadError` 为 false 时排空注入并续跑；失败前排队的 Watch/agent 通知不能自行授权恢复。没有获准的新 pass 时，真实失败保留错误终态，`allowInboxWake` 为 false，排队输入保留。错误清理不扩大续跑来源，也不改变取消、held 本地 Stop 与整次运行取消的区别。
 - 预算：上下文溢出重试 2 次（`MAX_CONTEXT_OVERFLOW_RETRIES`），回合中断重试 3 次，配额等待每次运行 3 次，`auto:` 源切换每次运行 3 次（`MAX_AUTO_SWITCHES_PER_RUN`）。
 - `auto:` 模型：等待不超过 15 分钟则等，否则切到另一个能服务同模型的来源；`<前缀>:<模型>` 不切换（`auto-forced-switch.ts`）。

@@ -584,6 +584,8 @@ async function launchSession(
 	try {
 		const result = await runSubagent({
 			parentNarratorId: ctx.narratorId,
+			...(ctx.turnId ? { parentTurnId: ctx.turnId } : {}),
+			...(ctx.rootTurnId ? { rootTurnId: ctx.rootTurnId } : {}),
 			toolUseId,
 			toolCallBinding,
 			subagentType: subagent_type || (workItem?.created ? "worker" : "general"),

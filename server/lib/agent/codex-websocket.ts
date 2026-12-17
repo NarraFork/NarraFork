@@ -151,10 +151,14 @@ interface CompletedSignatureSnapshot {
 
 interface CachedSession {
 	connection: ReusableWebSocketConnection | null;
+	/** Canonical identity of the headers used by the currently open connection. */
+	handshakeIdentity: string | null;
 	disabled: boolean;
 	lastRequest: RequestSignatureSnapshot | null;
 	lastCompleted: CompletedSignatureSnapshot | null;
 	turnState: string | null;
+	/** Unlike the socket's handshakeIdentity, this survives same-turn reconnects. */
+	turnStateOwner?: { turnId: string | null; handshakeIdentity: string };
 	busy: boolean;
 	lastUsedAt: number;
 }
@@ -597,6 +601,7 @@ export async function clearCodexResponsesWebSocketSessions(): Promise<void> {
 function createSessionState(): CachedSession {
 	return {
 		connection: null,
+		handshakeIdentity: null,
 		disabled: false,
 		lastRequest: null,
 		lastCompleted: null,
@@ -648,10 +653,10 @@ function isOfficialChatGPTDomain(baseUrl: string): boolean {
  * Exported for tests: a typo or a wrong conditional here only shows up as a
  * silent fallback to HTTP, which is hard to diagnose from logs.
  *
- * Depends only on `options` — nothing session- or turn-scoped reaches the
- * handshake, matching codex-rs's `build_websocket_headers`, which takes no turn
- * state either. Anything learned mid-turn (the turn-state token) must travel in
- * the request body instead; see {@link applyTurnStateToRequest}.
+ * Depends only on `options` — no response-learned turn state reaches the
+ * handshake, matching codex-rs's `build_websocket_headers`. Anything learned
+ * mid-turn (the turn-state token) must travel in the request body instead; see
+ * {@link applyTurnStateToRequest}.
  *
  * See docs/codex-websocket.md for the documented header contract.
  */
@@ -686,22 +691,48 @@ export function buildHandshakeHeaders(
 	// instead (see applyTurnStateToRequest). codex-rs makes the same split: its
 	// build_websocket_headers passes `/*turn_state*/ None` and puts the token in the
 	// websocket client_metadata, while the HTTP path sends it as a request header.
-	if (options.turnMetadata) {
-		headers[TURN_METADATA_HEADER] = options.turnMetadata;
-	}
 	// Client fingerprint (originator, session-id/thread-id, window id,
-	// user-configured headers) applied last so it overrides built-in defaults such as
-	// originator. The session-id/thread-id pair (matching the real Codex CLI's hyphenated
+	// user-configured headers) overrides built-in defaults such as originator. The
+	// session-id/thread-id pair (matching the real Codex CLI's hyphenated
 	// header names) is supplied here rather than hardcoded above.
 	//
 	// `"User-Agent"` matches the casing written above, so an operator UA override
 	// replaces that key rather than adding a second differently-cased one that the
 	// handshake would send alongside it.
 	mergeExtraHeaders(headers, options.extraHeaders, "User-Agent");
-	// extraHeaders is merged last, so it is also the one place that could put the
-	// lite opt-in back on the wire. Strip it for the same reason it is not set above.
+	// The explicit turn blob belongs to the same identity as response.create's
+	// client_metadata. Reapply it after extras so a differently-cased or stale
+	// extraHeader cannot split the body/header pair. Other managed ids are already
+	// projected into extraHeaders by the provider's applyCodexIdentityHeaders call.
+	if (options.turnMetadata) {
+		for (const key of Object.keys(headers)) {
+			if (key.toLowerCase() === TURN_METADATA_HEADER) delete headers[key];
+		}
+		headers[TURN_METADATA_HEADER] = options.turnMetadata;
+	}
+	// extraHeaders can also re-introduce the lite opt-in. Strip it for the same
+	// reason it is not set above.
 	stripResponsesLiteHeader(headers);
 	return headers;
+}
+
+function removeHandshakeHeader(headers: Record<string, string>, lowerCaseName: string): void {
+	for (const key of Object.keys(headers)) {
+		if (key.toLowerCase() === lowerCaseName) delete headers[key];
+	}
+}
+
+/** Header names are case-insensitive; entry order and casing are not connection identity. */
+function handshakeHeadersIdentity(headers: Record<string, string>): string {
+	const normalized = Object.entries(headers).map(
+		([name, value]) => [name.toLowerCase(), value] as const,
+	);
+	normalized.sort(([leftName, leftValue], [rightName, rightValue]) => {
+		if (leftName !== rightName) return leftName < rightName ? -1 : 1;
+		if (leftValue === rightValue) return 0;
+		return leftValue < rightValue ? -1 : 1;
+	});
+	return JSON.stringify(normalized);
 }
 
 /**
@@ -906,6 +937,7 @@ async function closeSessionConnection(session: CachedSession): Promise<void> {
 		await session.connection.close();
 		session.connection = null;
 	}
+	session.handshakeIdentity = null;
 }
 
 async function resetSession(session: CachedSession, disable = false): Promise<void> {
@@ -913,6 +945,7 @@ async function resetSession(session: CachedSession, disable = false): Promise<vo
 	session.lastRequest = null;
 	session.lastCompleted = null;
 	session.turnState = null;
+	session.turnStateOwner = undefined;
 	session.disabled = disable;
 }
 
@@ -1204,14 +1237,26 @@ class ReusableWebSocketConnection {
 async function ensureConnection(
 	session: CachedSession,
 	options: StreamCodexResponsesWebSocketOptions,
-	handshakeHeaders?: Record<string, string>,
+	handshakeHeaders: Record<string, string>,
 ): Promise<ReusableWebSocketConnection> {
 	if (options.signal.aborted) {
 		throw createCodexWebSocketAbortError();
 	}
 	options.validateBeforeDispatch?.();
+	const currentHandshakeIdentity = handshakeHeadersIdentity(handshakeHeaders);
+	const rawTurnId = asRecord(options.request.client_metadata)?.turn_id;
+	const turnId = typeof rawTurnId === "string" ? rawTurnId : null;
+	// A new turn may reuse the socket and response chain, but not the routing token.
+	if (
+		session.turnStateOwner?.turnId !== turnId ||
+		session.turnStateOwner.handshakeIdentity !== currentHandshakeIdentity
+	) {
+		session.turnState = null;
+		session.turnStateOwner = { turnId, handshakeIdentity: currentHandshakeIdentity };
+	}
 	if (
 		session.connection?.isOpen() &&
+		session.handshakeIdentity === currentHandshakeIdentity &&
 		!session.connection.isExpiring() &&
 		!session.connection.hasPendingFrames()
 	) {
@@ -1238,7 +1283,7 @@ async function ensureConnection(
 	const url = buildCodexResponsesWebSocketUrl(options.baseUrl);
 	const connection = new ReusableWebSocketConnection(
 		url,
-		handshakeHeaders ?? buildHandshakeHeaders(options),
+		handshakeHeaders,
 		options.proxy,
 		(response) => {
 			connection.handshakeMeta = {
@@ -1265,6 +1310,7 @@ async function ensureConnection(
 		throw createCodexWebSocketAbortError();
 	}
 	session.connection = connection;
+	session.handshakeIdentity = currentHandshakeIdentity;
 	logger.info("Codex Responses WebSocket connected", {
 		sessionKey: options.sessionKey,
 		credentialId: options.credentialId,
@@ -1329,6 +1375,11 @@ export async function* streamCodexResponsesWebSocket(
 		let previousResponseRetries = 0;
 		let hasYieldedEvents = false;
 		const handshakeHeaders = buildHandshakeHeaders(options);
+		// The upgrade is immutable for the socket's lifetime. Turn metadata belongs in
+		// each response.create body, where later turns can replace it without reusing a
+		// stale handshake value. Keep buildHandshakeHeaders' explicit helper behavior,
+		// but never put this per-turn field on the production transport's upgrade.
+		removeHandshakeHeader(handshakeHeaders, TURN_METADATA_HEADER);
 		let requestReported = false;
 		const beginAttempt = () =>
 			options.requestDump?.beginResponseAttempt({
