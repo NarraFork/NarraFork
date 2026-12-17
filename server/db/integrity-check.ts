@@ -10,6 +10,7 @@ import {
 	type DatabaseIntegrityState,
 	unsupportedDatabaseIntegrityState,
 } from "@shared/database-integrity";
+import { diskSafetySettings, diskSpaceMonitor } from "../lib/disk-safety";
 import { hotSafe } from "../lib/hot-safe";
 import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
@@ -198,6 +199,27 @@ async function stopIntegrityProbe(
 	await exited;
 }
 
+/** A read snapshot can pin WAL frames for the entire check. Watch usable space on the
+ * database volume (including WAL growth and other writers), not elapsed time or DB size.
+ * Keep headroom above the write-blocking tier even if optional write guards are disabled. */
+const SPACE_INTERVAL_MS = 2_000;
+async function scanSpaceFailure(dbPath: string): Promise<string | null> {
+	const config = diskSafetySettings();
+	const { space } = await diskSpaceMonitor.assess(dbPath, {
+		...config,
+		mode: "enforce",
+		checkIntervalMs: 1_000,
+	});
+	if (!space) return "Cannot verify free disk space for the database WAL. Check storage and retry.";
+	const minimumMb = Math.max(
+		config.warningFreeMb,
+		config.blockFreeMb + config.reserveMb,
+		config.criticalFreeMb,
+	);
+	return space.freeBytes <= minimumMb * 1024 * 1024
+		? `Insufficient disk space for the database WAL. Free more than ${minimumMb} MiB and retry.`
+		: null;
+}
 /** Run the read-only probe in a subprocess. Failures remain inconclusive, never a false healthy result. */
 async function executeIntegrityProbe(
 	mode: IntegrityProbeMode,
@@ -224,9 +246,18 @@ async function executeIntegrityProbe(
 	let handle: WorkerHandle<Bun.Subprocess<"ignore", "pipe", "pipe">> | undefined;
 	let permit: Awaited<ReturnType<TaskQueue["acquire"]>> | undefined;
 	let abort: (() => void) | undefined;
+	let spaceTimer: ReturnType<typeof setInterval> | undefined;
 	const outputController = new AbortController();
 	try {
 		permit = await probeState.queue.acquire({ deadlineAt: Infinity, signal: options.signal });
+		let spaceFailure = await scanSpaceFailure(dbPath);
+		if (spaceFailure)
+			return {
+				status: "unavailable",
+				mode,
+				details: spaceFailure,
+				durationMs: Date.now() - startedAt,
+			};
 		if (probeState.cancelled || options.signal?.aborted)
 			return {
 				status: "unavailable",
@@ -266,6 +297,23 @@ async function executeIntegrityProbe(
 		abort = stop;
 		options.signal?.addEventListener("abort", abort, { once: true });
 		if (options.signal?.aborted) abort();
+		let checkingSpace = false;
+		spaceTimer = setInterval(async () => {
+			if (checkingSpace || outputController.signal.aborted) return;
+			checkingSpace = true;
+			try {
+				const failure = await scanSpaceFailure(dbPath).catch(
+					() => "Cannot verify database WAL free space.",
+				);
+				if (failure && !outputController.signal.aborted) {
+					spaceFailure = failure;
+					stop();
+				}
+			} finally {
+				checkingSpace = false;
+			}
+		}, SPACE_INTERVAL_MS);
+		spaceTimer.unref();
 		let overflow = false;
 		const onOverflow = () => {
 			overflow = true;
@@ -277,11 +325,11 @@ async function executeIntegrityProbe(
 		]);
 		const exitCode = await handle.exited;
 
-		if (overflow || probeState.cancelled || options.signal?.aborted) {
+		if (spaceFailure || overflow || probeState.cancelled || options.signal?.aborted) {
 			return {
 				status: "unavailable",
 				mode,
-				details: overflow ? "probe output limit exceeded" : "probe cancelled",
+				details: spaceFailure ?? (overflow ? "probe output limit exceeded" : "probe cancelled"),
 				durationMs: Date.now() - startedAt,
 			};
 		}
@@ -304,6 +352,7 @@ async function executeIntegrityProbe(
 			durationMs: Date.now() - startedAt,
 		};
 	} finally {
+		clearInterval(spaceTimer);
 		if (abort) options.signal?.removeEventListener("abort", abort);
 		outputController.abort();
 		if (handle) {
@@ -339,6 +388,7 @@ interface ManualCheckOptions {
 
 function pendingRepair(): DatabaseIntegrityState["repair"] {
 	const marker = readPendingDatabaseRepair();
+	if (marker?.state === "unknown") return "verify";
 	if (marker) return shouldAttemptAutomaticRepair(marker) ? "database" : "manual";
 	return readPendingFtsRepair() ? "fts" : null;
 }

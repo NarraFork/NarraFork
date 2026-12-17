@@ -780,6 +780,19 @@ describe("manual SQLite integrity check", () => {
 		expect(pollingInterval()).toBeGreaterThan(0);
 	});
 
+	test("an unreadable marker asks for verification, not a restore or automatic check", async () => {
+		state = { ...state, repair: "verify" };
+		await render(<DatabaseIntegrityCard />);
+		expect(document.body.textContent).toContain(en.storageIntegrityRepair_verify);
+		expect(document.body.textContent).not.toContain(en.storageIntegrityRepair_manual);
+		await act(async () => {
+			await i18n.changeLanguage("zh-CN");
+		});
+		expect(document.body.textContent).toContain(zh.storageIntegrityRepair_verify);
+		expect(document.body.textContent).not.toContain(zh.storageIntegrityRepair_manual);
+		expect(run).not.toHaveBeenCalled();
+	});
+
 	test.each([
 		"fts",
 		"database",

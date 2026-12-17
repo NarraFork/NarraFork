@@ -60,7 +60,7 @@ keywords:
   - 更新交接
   - 异常关闭
 status: draft
-verified_at: 362366a43d835ef9d6e21eeda4e8bb716c82e41e
+verified_at: b105ad3b0f5ba12563a527ba3cd8a8f8713eeb9b
 ---
 # 实例锁、完整性与重启恢复
 
@@ -74,6 +74,7 @@ verified_at: 362366a43d835ef9d6e21eeda4e8bb716c82e41e
 - 「维护权」比启动更严：`getInstanceMaintenanceAuthority` 只在锁是全新获得（或已验证接管）且 token 仍属本进程时允许，覆盖变量、未验证复用、清锁后获得一律拒绝；冷启动接管续接记录前由 `tool-continuation-service.ts:assertColdInstanceAuthority` 检查。
 - 正常关闭标记：`finishCleanly` 把 SQLite `application_id` 写成 `NFRC` 标记，下次启动 `consumeCleanShutdownState` 读出后立即清零。`abandonWithoutCleanMarker` 只释放锁。非正常关闭本身不再触发完整性扫描或全文索引重建。
 - SQLite 完整性检查只由管理员在[存储设置](../data/storage.md)手动发起。旧 `NARRAFORK_DB_INTEGRITY_CHECK` 和 `NARRAFORK_DB_FULL_INTEGRITY_CHECK` 不再触发扫描。`startDatabaseIntegrityCheck` 在只读子进程执行 quick/full，不设扫描时限；并发请求复用当前任务。按任务 ID 取消，停服时关闭准入并等子进程真实退出。输出每路限 256 KiB；超限、运行失败或取消不作健康判定，也不写损坏标记。`withDbRetry` 遇 `SQLITE_CORRUPT` / `SQLITE_NOTADB` 记错误日志提示备份与手动检查，不调度扫描。
+- 只读扫描持有快照期间 WAL 可能持续增长。启动检查前及运行中每 2 秒异步检查数据库卷的可用空间，不按扫描耗时中止。无法确认空间或达到预留阈值（取 `warningFreeMb`、`blockFreeMb + reserveMb`、`criticalFreeMb` 的最大值）则不启动或终止并回收子进程，结果为 `unavailable`。修复标记不可读时提示手动完整检查，不推断库已损坏。
 - 仅 FTS 损坏写 `fts-repair.json`，下次启动定向重建；库损坏写 `db-integrity-state.json`，普通启动保留标记并告警。备份后仅显式以 `NARRAFORK_DB_REPAIR=1` 冷启动且标记为 `pending` 才运行 `runPendingRepair`：先记一次尝试，WAL checkpoint 加完整校验，不行则 `sqlite3 .recover`。最多两次，耗尽转 `manual`；快速检查通过不清除完整检查发现的损坏。
 - 普通重启：收到信号时 `prepareSignalRestartRecovery` 把仍在 `working/waiting` 的叙述者写入 `restart-recovery.json`（≤1000 目标、≤256KB，原子换名）；下次启动 `prepareOrdinaryRestartRecovery` 读它并按工具状态落成续接记录：已开始执行或有文件变更操作的工具直接标失败并说明结果未知、不重试（`restartToolDisposition`），待审批的保留为待审批。带 `--no-auto-resume` 时只保护事实，用户点“继续”才恢复（`manuallyResumeRestartRecovery`）。
 - 更新后恢复：`update-recovery-service.ts` 读取 `updates/planned-update-recovery.json`；`classifyRecoveryManifestOwnership` 判定清单仅为证据、本进程不是接班进程或交接标记不匹配时就丢弃清单，避免每次启动重放。恢复项带 5 分钟租约、30 秒续租；非幂等的延迟工具/待审批工具租约过期后标为「执行结果未知」，不重跑。

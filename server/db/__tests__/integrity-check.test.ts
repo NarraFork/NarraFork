@@ -1,8 +1,9 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { diskSpaceMonitor } from "../../lib/disk-safety";
 import { consumeCleanShutdownState, ensureFts, ftsIndexFindings, markCleanShutdown } from "../fts";
 import {
 	DB_INTEGRITY_REPORT_PREFIX,
@@ -168,6 +169,18 @@ describe("integrity probe subprocess", () => {
 
 	test("does not arm a scan deadline, even for a long-running subprocess", async () => {
 		createHealthyDb();
+		// The volume probe has its own short I/O budget; isolate it from the scan clock.
+		const assess = spyOn(diskSpaceMonitor, "assess").mockResolvedValue({
+			path: home,
+			level: "ok",
+			space: {
+				key: "local",
+				mountPath: home,
+				freeBytes: 2 ** 40,
+				totalBytes: 2 ** 41,
+				checkedAt: 0,
+			},
+		});
 		const timer = spyOn(globalThis, "setTimeout");
 		try {
 			const result = await probeIn(home, {
@@ -182,9 +195,91 @@ describe("integrity probe subprocess", () => {
 			expect(timer.mock.calls.filter(([, ms]) => Number(ms) > 250)).toEqual([]);
 		} finally {
 			timer.mockRestore();
+			assess.mockRestore();
 		}
 	}, 30_000);
 
+	test("unknown disk headroom refuses admission without launching a reader", async () => {
+		createHealthyDb();
+		const assess = spyOn(diskSpaceMonitor, "assess").mockResolvedValue({
+			path: home,
+			level: "unknown",
+			space: null,
+		});
+		const spawn = spyOn(Bun, "spawn");
+		try {
+			const result = await probeIn(home);
+			expect(result.status).toBe("unavailable");
+			expect(result.details).toContain("disk space");
+			expect(spawn).not.toHaveBeenCalled();
+		} finally {
+			spawn.mockRestore();
+			assess.mockRestore();
+		}
+	});
+
+	test("disk pressure reaps a pinned WAL reader so writes can checkpoint again", async () => {
+		createHealthyDb();
+		const path = join(home, "narrafork.db");
+		const ready = join(home, "reader-ready");
+		const writer = new Database(path);
+		writer.run("PRAGMA wal_autocheckpoint = 0");
+		writer.run("PRAGMA wal_checkpoint(TRUNCATE)");
+		// Ensure the WAL and its shared-memory index exist before the read-only child opens it.
+		writer.run("INSERT INTO t (b) VALUES ('before scan')");
+		let held = false;
+		const assess = spyOn(diskSpaceMonitor, "assess").mockImplementation(async () => {
+			const reading = existsSync(ready);
+			if (reading) {
+				writer.run("INSERT INTO t (b) VALUES ('during scan')");
+				const row = writer.query("PRAGMA wal_checkpoint(PASSIVE)").get() as {
+					log: number;
+					checkpointed: number;
+				};
+				held = row.log > row.checkpointed;
+			}
+			return {
+				path,
+				level: reading ? "critical" : "ok",
+				space: {
+					key: "test",
+					mountPath: home,
+					freeBytes: reading ? 0 : 2 ** 40,
+					totalBytes: 2 ** 41,
+					checkedAt: Date.now(),
+				},
+			};
+		});
+		try {
+			const result = await probeIn(home, {
+				command: [
+					process.execPath,
+					"-e",
+					`
+				import {Database} from "bun:sqlite";
+				const db = new Database(${JSON.stringify(path)}, {readonly:true});
+				db.run("BEGIN");
+				db.query("SELECT * FROM t").all();
+				await Bun.write(${JSON.stringify(ready)}, "ready");
+				await Bun.sleep(15000);
+				db.run("ROLLBACK");
+				db.close();
+			`,
+				],
+			});
+			expect(held, result.details).toBe(true);
+			expect(result.status).toBe("unavailable");
+			expect(result.details).toContain("Insufficient disk space");
+			writer.run("INSERT INTO t (b) VALUES ('after scan')");
+			expect(writer.query("PRAGMA wal_checkpoint(TRUNCATE)").get()).toMatchObject({
+				busy: 0,
+				log: 0,
+			});
+		} finally {
+			assess.mockRestore();
+			writer.close();
+		}
+	}, 25_000);
 	test("does not report ok when output exceeds the capture cap and the report is cut off", async () => {
 		createHealthyDb();
 		const { MAX_PROBE_OUTPUT_BYTES } = await import("../integrity-check");
@@ -402,6 +497,19 @@ describe("manual integrity checks", () => {
 		rmSync(home, { recursive: true, force: true });
 	});
 
+	test("unknown repair marker prompts a full check, not backup restoration", async () => {
+		const { startDatabaseIntegrityCheck: start, getDatabaseIntegrityState: state } = await import(
+			"../integrity-check"
+		);
+		writeFileSync(join(home, MARKER_FILE), "{");
+		expect(state()).toMatchObject({ status: "idle", repair: "verify" });
+		start("quick", { probe: async () => report() });
+		await Promise.resolve();
+		expect(state().repair).toBe("verify");
+		start("full", { probe: async () => report({ mode: "full" }) });
+		await Promise.resolve();
+		expect(state().repair).toBeNull();
+	});
 	test("a manual full scan uses a real read-only subprocess and publishes its verdict", async () => {
 		const { startDatabaseIntegrityCheck, getDatabaseIntegrityState, runIntegrityProbe } =
 			await import("../integrity-check");
@@ -761,11 +869,13 @@ describe("cancelBackgroundIntegrityCheck", () => {
 		db.run("CREATE TABLE t (a integer primary key)");
 		db.close();
 		const original = Bun.spawn;
+		const spawned = Promise.withResolvers<void>();
 		const processes: ReturnType<typeof Bun.spawn>[] = [];
 		let stopRequests = 0;
 		const spawn = spyOn(Bun, "spawn").mockImplementation((command, options?) => {
 			const child = original(command as string[], options as never) as ReturnType<typeof Bun.spawn>;
 			processes.push(child);
+			spawned.resolve();
 			return new Proxy(child, {
 				get(target, key) {
 					if (key === "kill")
@@ -780,7 +890,7 @@ describe("cancelBackgroundIntegrityCheck", () => {
 			const first = runIntegrityProbe("quick", {
 				command: [process.execPath, "-e", "await Bun.sleep(60000)"],
 			});
-			await new Promise<void>((resolve) => setImmediate(resolve));
+			await spawned.promise;
 			const second = runIntegrityProbe("quick");
 			let finished = false;
 			const closing = cancelBackgroundIntegrityCheck().then((value) => {

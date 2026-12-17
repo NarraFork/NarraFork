@@ -2268,6 +2268,7 @@
 	"storageIntegrityStatus_unavailable": "检查失败，无法判断数据库是否完好。",
 	"storageIntegrityStatus_unsupported": "此检查仅适用于 SQLite，不支持 PostgreSQL。",
 	"storageIntegrityElapsed": "耗时 {{duration}}",
+	"storageIntegrityRepair_verify": "无法读取上次检查的修复标记，尚不能确认数据库损坏。请手动运行完整检查。",
 	"storageIntegrityRepair_fts": "仅搜索索引需要修复，下次启动时会重建搜索索引。",
 	"storageIntegrityRepair_database": "请先备份数据库。如需离线修复，请停止服务，再显式设置 NARRAFORK_DB_REPAIR=1 启动服务。",
 	"storageIntegrityRepair_manual": "需要人工恢复。请保留数据库文件，并从确认完好的备份中恢复。",

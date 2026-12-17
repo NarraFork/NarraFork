@@ -2268,6 +2268,7 @@
 	"storageIntegrityStatus_unavailable": "Check failed. Database integrity is unknown.",
 	"storageIntegrityStatus_unsupported": "This check is only available for SQLite, not PostgreSQL.",
 	"storageIntegrityElapsed": "Elapsed: {{duration}}",
+	"storageIntegrityRepair_verify": "The previous repair marker is unreadable. Corruption is unconfirmed. Run a full check to verify the database.",
 	"storageIntegrityRepair_fts": "Only the search index needs repair. It will be rebuilt on the next startup.",
 	"storageIntegrityRepair_database": "Back up the database first. For offline repair, stop the server and explicitly start it with NARRAFORK_DB_REPAIR=1.",
 	"storageIntegrityRepair_manual": "Manual recovery is required. Preserve the database files and restore from a known good backup.",

@@ -8,6 +8,7 @@ import {
 	unlinkSync,
 	writeFileSync,
 } from "node:fs";
+import { isIntegrityCorruption } from "../db/integrity-protocol";
 import { DbBusyError, runInDbRetryScope, safeDbOperationLabel } from "./db-busy";
 import { sqliteLockCode, UNCODED_LOCK_ERROR, workerFailureDetails } from "./db-worker/failure";
 import { logger } from "./logger";
@@ -144,8 +145,7 @@ export async function withDbRetry<T>(
 				try {
 					const failure = workerFailureDetails(err, false);
 					// A driver error warrants an alert, not a scan or permission to replace a live DB.
-					const suspectedCorruption =
-						failure.code === "SQLITE_CORRUPT" || failure.code === "SQLITE_NOTADB";
+					const suspectedCorruption = isIntegrityCorruption(failure);
 					logger.error(
 						suspectedCorruption
 							? "Possible SQLite corruption — back up the database and run a manual integrity check in Settings > Storage"

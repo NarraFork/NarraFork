@@ -16,7 +16,7 @@ export interface DatabaseIntegrityState {
 	startedAt: number | null;
 	finishedAt: number | null;
 	details: string | null;
-	repair: "fts" | "database" | "manual" | null;
+	repair: "fts" | "database" | "manual" | "verify" | null;
 }
 
 export const unsupportedDatabaseIntegrityState: DatabaseIntegrityState = {
