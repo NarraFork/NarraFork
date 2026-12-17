@@ -56,7 +56,10 @@ const retryModelTrace = mock(
 );
 const invalidateQueries = mock((_options: unknown) => Promise.resolve());
 const showNotification = mock((_notification: unknown) => {});
-mock.module("../../lib/api", () => ({ api: { retryModelTrace } }));
+const interruptNarrator = mock(
+	(_id: string): Promise<{ interrupted: boolean }> => Promise.resolve({ interrupted: true }),
+);
+mock.module("../../lib/api", () => ({ api: { retryModelTrace, interruptNarrator } }));
 mock.module("@mantine/notifications", () => ({ notifications: { show: showNotification } }));
 mock.module("@tanstack/react-query", () => ({ useQueryClient: () => ({ invalidateQueries }) }));
 mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -320,6 +323,8 @@ afterEach(async () => {
 	}
 	savedGlobals.clear();
 	retryModelTrace.mockReset();
+	interruptNarrator.mockReset();
+	interruptNarrator.mockImplementation(() => Promise.resolve({ interrupted: true }));
 	invalidateQueries.mockClear();
 	showNotification.mockClear();
 });
@@ -415,4 +420,47 @@ test("HTTP retry failure toasts without clearing persisted failure or restoring 
 	expect(button("modelTraceReturn")).toBeDefined();
 	expect(container.textContent).not.toContain("original result error");
 	expect(container.querySelector('[data-region="composer"]')).toBeNull();
+});
+
+test("modeltrace stop aborts the running child once and leaves return available", async () => {
+	let resolve!: (value: { interrupted: boolean }) => void;
+	interruptNarrator.mockImplementation(
+		() =>
+			new Promise((done) => {
+				resolve = done;
+			}),
+	);
+	const { render, button } = await mountTrace("working");
+	await act(async () => {
+		button("modelTraceStop")?.click();
+		button("modelTraceStop")?.click();
+	});
+	expect(interruptNarrator).toHaveBeenCalledTimes(1);
+	expect(interruptNarrator).toHaveBeenCalledWith("trace");
+	expect(button("modelTraceStop")?.disabled).toBe(true);
+	expect(button("modelTraceReturn")?.disabled).toBe(false);
+	await act(async () => {
+		resolve({ interrupted: true });
+	});
+	expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ["narrators", "trace"] });
+	// Once stopped, the child is idle and interrupted: no stop, but a retry.
+	await render("idle", ["interrupted"], null);
+	expect(button("modelTraceStop")).toBeUndefined();
+	expect(button("modelTraceRetry")?.disabled).toBe(false);
+});
+
+test("modeltrace stop failure toasts and keeps the stop button usable", async () => {
+	interruptNarrator.mockImplementation(() => Promise.reject(new Error("Network unavailable")));
+	const { button } = await mountTrace("waiting");
+	await act(async () => {
+		button("modelTraceStop")?.click();
+	});
+	expect(showNotification).toHaveBeenCalledWith({ color: "red", message: "Network unavailable" });
+	expect(button("modelTraceStop")?.disabled).toBe(false);
+});
+
+test("an idle modeltrace child has no stop button", async () => {
+	const { button } = await mountTrace("idle");
+	expect(button("modelTraceStop")).toBeUndefined();
+	expect(button("modelTraceRetry")).toBeUndefined();
 });

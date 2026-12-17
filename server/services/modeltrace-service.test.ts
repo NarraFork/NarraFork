@@ -283,6 +283,10 @@ afterEach(() => {
 	cancelModelTrace("probe");
 });
 
+function idleStatus() {
+	return status.mock.calls.findLast((call) => call[1] === "idle")?.[2];
+}
+
 function reportedResult(): ModelTraceResultBlock {
 	return required(Array.from(reports.values()).at(-1));
 }
@@ -1082,6 +1086,59 @@ describe("ModelTrace independent single-request probe", () => {
 		expect(persistAssistant).not.toHaveBeenCalled();
 	});
 
+	test("an answer with more than 1,000 numbers stops at once and fails without retry", async () => {
+		events = [
+			{ text: `[${Array(600).fill(17).join(",")},` },
+			{ text: `${Array(401).fill(17).join(",")}]` },
+			{ stopReason: "end_turn" },
+		];
+		await complete();
+		expect(reportedResult().error).toContain("more than 1,000 numbers");
+		expect(reportedResult().stopped).toBeUndefined();
+		expect(analyze).not.toHaveBeenCalled();
+		expect(chat).toHaveBeenCalledTimes(1);
+		expect(finishRequest).toHaveBeenCalledTimes(1);
+		expect(finishRequest.mock.calls[0]?.[1]).toMatchObject({
+			errorMessage: "ModelTrace failed: answer has more than 1,000 numbers",
+		});
+		expect(idleStatus()).toMatchObject({ substatus: ["error"] });
+	});
+
+	test("exactly 1,000 numbers split mid-number across chunks stay under the cap", async () => {
+		const answer = JSON.stringify(Array(1000).fill(17));
+		events = [
+			...Array.from({ length: Math.ceil(answer.length / 3) }, (_, index) => ({
+				text: answer.slice(index * 3, index * 3 + 3),
+			})),
+			{ stopReason: "end_turn" },
+		];
+		await complete();
+		expect(reportedResult().error).toBeUndefined();
+		expect(reportedResult().decision).toBe("partial");
+		expect(analyze.mock.calls[0]?.[0]).toEqual([{ text: answer, expected_count: 300 }]);
+	});
+
+	test("a manual stop reports a stopped result and leaves the child interrupted, not failed", async () => {
+		const started = Promise.withResolvers<void>();
+		chat.mockImplementation((params: ChatParams) => {
+			received = params;
+			started.resolve();
+			return {
+				next: () => new Promise(() => {}),
+				return: async () => ({ done: true, value: undefined }),
+			} as unknown as AsyncGenerator<ParsedStreamEvent>;
+		});
+		await startModelTrace("parent", "operator");
+		await started.promise;
+		expect(cancelModelTrace("probe")).toBe(true);
+		await idle.promise;
+		await woke.promise;
+		expect(received?.signal.aborted).toBe(true);
+		expect(reportedResult()).toMatchObject({ stopped: true, error: "ModelTrace canceled" });
+		expect(idleStatus()).toMatchObject({ substatus: ["interrupted"], errorMessage: undefined });
+		expect(release).toHaveBeenCalledTimes(1);
+	});
+
 	test("child cancellation releases ownership even if the provider ignores its signal", async () => {
 		const started = Promise.withResolvers<void>();
 		chat.mockImplementation((params: ChatParams) => {
@@ -1212,6 +1269,9 @@ describe("ModelTrace independent single-request probe", () => {
 			);
 			await complete();
 			expect(reportedResult().error).toContain("timed out");
+			// A timeout is a failure, not a manual stop.
+			expect(reportedResult().stopped).toBeUndefined();
+			expect(idleStatus()).toMatchObject({ substatus: ["error"] });
 			expect(release).toHaveBeenCalledTimes(1);
 		} finally {
 			timer.mockRestore();

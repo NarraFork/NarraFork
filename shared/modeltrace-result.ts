@@ -29,4 +29,6 @@ export interface ModelTraceResultBlock {
 	/** Fork only: per-request cache reads; null means not reported or not sent. */
 	cacheReadTokens?: (number | null)[];
 	error?: string;
+	/** The user stopped the run; `error` keeps the server's short reason. */
+	stopped?: boolean;
 }

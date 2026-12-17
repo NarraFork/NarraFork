@@ -145,9 +145,33 @@ function ModelTraceInteraction({
 	const { t } = useTranslation("narrator");
 	const queryClient = useQueryClient();
 	const submitting = useRef(false);
+	const stopping = useRef(false);
 	const [pending, setPending] = useState(false);
+	const [stopPending, setStopPending] = useState(false);
 	const sampling = narrator?.status === "working" || narrator?.status === "waiting";
-	const failed = narrator?.status === "idle" && narrator.substatus?.includes("error");
+	// A manual stop leaves the child idle and "interrupted"; it can be retried like a failure.
+	const failed =
+		narrator?.status === "idle" &&
+		(narrator.substatus?.includes("error") || narrator.substatus?.includes("interrupted"));
+	// The server aborts the diagnostic's upstream requests and counting, then reports a
+	// stopped result card; the status stream ends the sampling state.
+	const stop = async () => {
+		if (stopping.current || !sampling) return;
+		stopping.current = true;
+		setStopPending(true);
+		try {
+			await api.interruptNarrator(narratorId);
+			await queryClient.invalidateQueries({ queryKey: ["narrators", narratorId] });
+		} catch (error) {
+			notifications.show({
+				color: "red",
+				message: error instanceof Error ? error.message : t("modelTraceStopFailed"),
+			});
+		} finally {
+			stopping.current = false;
+			setStopPending(false);
+		}
+	};
 	const retry = async () => {
 		if (submitting.current || sampling || !failed) return;
 		submitting.current = true;
@@ -177,6 +201,18 @@ function ModelTraceInteraction({
 						{t("modelTraceSampling")}
 					</Text>
 				</Group>
+			)}
+			{sampling && (
+				<Button
+					fullWidth
+					variant="light"
+					color="red"
+					loading={stopPending}
+					disabled={stopPending}
+					onClick={stop}
+				>
+					{t("modelTraceStop")}
+				</Button>
 			)}
 			{failed && (
 				<Button fullWidth variant="light" loading={pending} disabled={pending} onClick={retry}>
