@@ -12,6 +12,10 @@ import {
 // Rejections settle natively before matching: Bun's `.rejects` stalls on a reused read Worker.
 import { captureWorkerRejectionThrower } from "../../../server/services/__tests__/narrator-worker-fixture";
 import { messageVersionOf } from "../../../server/services/narrator-runtime-counters";
+import {
+	decodeRelationalToolOutputs,
+	toolCallRowQueryOptions,
+} from "../../../server/services/tool-call-output";
 import { cleanDb } from "../../setup";
 
 // Reads run on the database Worker, which needs a file-backed WAL database.
@@ -422,15 +426,18 @@ describe("commitPreparedEnterPlanModeResult", () => {
 			where: eq(narrators.id, "n1"),
 			extras: (n) => ({ messageVersion: messageVersionOf(n).as("nrt_message_version") }),
 		});
-		const toolCall = await db.query.narratorToolCalls.findFirst({
-			where: eq(narratorToolCalls.id, "tool-call-1"),
-		});
+		const toolCall = decodeRelationalToolOutputs(
+			await db.query.narratorToolCalls.findFirst({
+				...toolCallRowQueryOptions(),
+				where: eq(narratorToolCalls.id, "tool-call-1"),
+			}),
+		);
 		expect(narrator?.planMode).toBe(false);
 		expect(narrator?.planFileId).toBeNull();
 		expect(narrator?.traits).not.toContain("plan");
 		expect(narrator?.planReflectionAutoApproveOverride).toBe("on");
 		expect(toolCall?.status).toBe("running");
-		expect(toolCall?.legacyOutputJson).toBeNull();
+		expect(toolCall?.outputJson).toBeNull();
 
 		// The failed transaction must not consume the in-memory prepared identity.
 		sqlite.exec("DROP TRIGGER test_fail_plan_mode_update");
@@ -441,12 +448,15 @@ describe("commitPreparedEnterPlanModeResult", () => {
 		const retriedNarrator = await db.query.narrators.findFirst({
 			where: eq(narrators.id, "n1"),
 		});
-		const retriedToolCall = await db.query.narratorToolCalls.findFirst({
-			where: eq(narratorToolCalls.id, "tool-call-1"),
-		});
+		const retriedToolCall = decodeRelationalToolOutputs(
+			await db.query.narratorToolCalls.findFirst({
+				...toolCallRowQueryOptions(),
+				where: eq(narratorToolCalls.id, "tool-call-1"),
+			}),
+		);
 		expect(retriedNarrator?.planMode).toBe(true);
 		expect(retriedNarrator?.planFileId).toBe(prepared.planFileId);
 		expect(retriedToolCall?.status).toBe("success");
-		expect(retriedToolCall?.legacyOutputJson).toBe("retried successfully");
+		expect(retriedToolCall?.outputJson).toBe("retried successfully");
 	});
 });

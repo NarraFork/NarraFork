@@ -14,6 +14,7 @@ import { cleanDb, getTestDb } from "../../../tests/setup";
 import { openSchemaCopyAt } from "../../../tests/sqlite-schema-image";
 import * as relations from "../../db/relations";
 import * as schema from "../../db/schema";
+import { toolOutputSql } from "../../lib/tool-output-sql";
 import { messageVersionSql } from "../narrator-runtime-counters";
 
 const directory = mkdtempSync(join(tmpdir(), "nf-history-mutation-test-"));
@@ -315,7 +316,7 @@ describe("retention payload references", () => {
 			const beforeBody = content(messageId);
 			const beforeCall = sqlite
 				.query(
-					"SELECT input_json AS input, output_json AS output FROM narrator_tool_calls WHERE id = ?",
+					`SELECT input_json AS input, ${toolOutputSql()} AS output FROM narrator_tool_calls WHERE id = ?`,
 				)
 				.get(id);
 			const prepared = Promise.withResolvers<void>();
@@ -349,7 +350,7 @@ describe("retention payload references", () => {
 			expect(
 				sqlite
 					.query(
-						"SELECT input_json AS input, output_json AS output FROM narrator_tool_calls WHERE id = ?",
+						`SELECT input_json AS input, ${toolOutputSql()} AS output FROM narrator_tool_calls WHERE id = ?`,
 					)
 					.get(id),
 			).toEqual(beforeCall);
@@ -545,7 +546,7 @@ describe("atomic storage history retention", () => {
 		expect((await clear(messageId)).cleared).toBe(true);
 		const call = sqlite
 			.query(
-				"SELECT input_json AS input, output_json AS output FROM narrator_tool_calls WHERE id = ?",
+				`SELECT input_json AS input, ${toolOutputSql()} AS output FROM narrator_tool_calls WHERE id = ?`,
 			)
 			.get(id) as { input: string; output: string };
 		expect(call.input).toContain("private-command");
@@ -585,7 +586,7 @@ describe("atomic storage history retention", () => {
 		expect((await clear(id, true)).cleared).toBe(true);
 		const call = sqlite
 			.query(
-				"SELECT tool_name AS name, status, input_json AS input, output_json AS output, output_cleared AS flagged FROM narrator_tool_calls WHERE id = ?",
+				`SELECT tool_name AS name, status, input_json AS input, ${toolOutputSql()} AS output, output_cleared AS flagged FROM narrator_tool_calls WHERE id = ?`,
 			)
 			.get(id) as { name: string; status: string; input: null; output: string; flagged: number };
 		// The marker and its flag land in one statement; readers trust the flag alone.

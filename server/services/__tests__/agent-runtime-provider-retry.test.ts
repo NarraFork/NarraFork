@@ -21,6 +21,7 @@ import type { RunControl } from "../agent-runtime/ownership";
 import { runtimePolicyForContext } from "../agent-runtime/policy";
 import type { ExecuteLoopOptions } from "../narrator-executor";
 import type { ActiveNarrator } from "../narrator-session-state";
+import { toolCallRowColumns } from "../tool-call-output";
 
 // Real configured provider classification, real provider history and the real outer
 // runtime; only model I/O and its bounded delay are replaced. Run in an isolated process.
@@ -1102,11 +1103,11 @@ for (const kind of ["primary", "subagent"] as const)
 			.from(narratorMessages)
 			.where(eq(narratorMessages.narratorId, id));
 		const calls = await db
-			.select()
+			.select(toolCallRowColumns)
 			.from(narratorToolCalls)
 			.where(eq(narratorToolCalls.narratorId, id));
 		expect(calls).toHaveLength(1);
-		expect(calls[0].legacyOutputJson).toMatchObject({ _media: [block] });
+		expect(calls[0].outputJson).toMatchObject({ _media: [block] });
 		const message = stored.find((entry) => entry.id === calls[0].messageId);
 		expect(message?.bodyFormat).toBe(2);
 		const ledger = await db
@@ -1124,7 +1125,10 @@ for (const kind of ["primary", "subagent"] as const)
 		expect(
 			JSON.stringify([
 				await db.select().from(narratorMessages).where(eq(narratorMessages.narratorId, id)),
-				await db.select().from(narratorToolCalls).where(eq(narratorToolCalls.narratorId, id)),
+				await db
+					.select(toolCallRowColumns)
+					.from(narratorToolCalls)
+					.where(eq(narratorToolCalls.narratorId, id)),
 				await db
 					.select()
 					.from(narratorBlocks)

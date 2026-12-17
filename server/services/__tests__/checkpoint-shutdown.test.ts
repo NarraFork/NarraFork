@@ -13,6 +13,7 @@ import {
 } from "../../db/schema";
 import type { ProviderAdapter } from "../../lib/agent/provider";
 import type { ActiveNarrator } from "../narrator-session-state";
+import { toolOutputJson } from "../tool-call-output";
 import { closeRuntimeTestDb, getRuntimeTestDb } from "./agent-runtime-test-database";
 
 // A real isolated WAL database and real run/orchestrator/finalizers. Only the model-pass
@@ -583,7 +584,7 @@ test.each([
 		expect(childRunId).toBeTruthy();
 		const readReceipt = () =>
 			db
-				.select({ status: narratorToolCalls.status, output: narratorToolCalls.legacyOutputJson })
+				.select({ status: narratorToolCalls.status, output: toolOutputJson })
 				.from(narratorToolCalls)
 				.where(
 					and(
@@ -668,7 +669,7 @@ for (const failPersistence of [false, true]) {
 		const parentActive = active(ids[1]);
 		const readTool = (toolUseId: string) =>
 			db
-				.select({ status: narratorToolCalls.status, output: narratorToolCalls.legacyOutputJson })
+				.select({ status: narratorToolCalls.status, output: toolOutputJson })
 				.from(narratorToolCalls)
 				.where(
 					and(eq(narratorToolCalls.narratorId, ids[1]), eq(narratorToolCalls.toolUseId, toolUseId)),
