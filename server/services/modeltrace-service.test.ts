@@ -1205,6 +1205,7 @@ describe("ModelTrace independent single-request probe", () => {
 				error: errorMessage,
 				calibrationRequested: false,
 				cacheReadTokens: [null],
+				...(timeout ? {} : { stopped: true }),
 			});
 			expect(analyze.mock.calls[0]?.[2]?.aborted).toBe(true);
 			expect(patchStepMeta).not.toHaveBeenCalled();
