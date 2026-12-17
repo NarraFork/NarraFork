@@ -167,6 +167,8 @@ describe("OpenAIProvider offline reflection request shape", () => {
 			tools,
 			conversationId: "conv-offline-reflection",
 			stickySessionKey: "narrator-offline",
+			turnId: "turn-parent",
+			rootTurnId: "turn-root",
 			reasoningEffort: "high",
 			serviceTier: "priority",
 		});
@@ -198,6 +200,19 @@ describe("OpenAIProvider offline reflection request shape", () => {
 		expect((reflection.body.client_metadata as Record<string, unknown>).thread_id).toBe(
 			"conv-offline-reflection",
 		);
+		expect((reflection.body.client_metadata as Record<string, unknown>).turn_id).toBe(
+			"turn-parent",
+		);
+		expect(reflection.headers["x-openai-subagent"]).toBeUndefined();
+		expect(reflection.headers["x-codex-parent-thread-id"]).toBeUndefined();
+		const turn = JSON.parse(reflection.headers["x-codex-turn-metadata"] as string);
+		expect(turn).toMatchObject({
+			session_id: "conv-offline-reflection",
+			thread_id: "conv-offline-reflection",
+			turn_id: "turn-parent",
+			root_turn_id: "turn-root",
+			request_kind: "turn",
+		});
 		expect(reflection.body.tools).toEqual(parent.body.tools);
 		expect((reflection.body.input as unknown[]).slice(0, -1)).toEqual(
 			(parent.body.input as unknown[]).slice(0, -1),

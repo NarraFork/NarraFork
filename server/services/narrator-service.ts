@@ -83,13 +83,16 @@ import {
 } from "../lib/narrator-custom-traits";
 import {
 	BOT_TRAIT,
+	codexLineageFromTraits,
 	isSubagentVariant,
 	KNOWLEDGE_KIND_TRAIT,
 	type NarratorTrait,
 	parseTraits,
+	promptCacheKeyFromTraits,
 	redactDraftTraits,
 	subagentVariant,
 	TEAM_TRAIT,
+	withCodexLineageTrait,
 	withPromptCacheKeyTrait,
 } from "../lib/narrator-utils";
 import { normalizeLegacyPermissionMode, resolveInitialRelaxedPlan } from "../lib/permission-modes";
@@ -513,6 +516,10 @@ interface CreateSubagentInput {
 	/** Only trusted non-tool creation paths may explicitly declare standalone provenance. */
 	subagentOriginKind?: "standalone";
 	parentNarratorId: string;
+	/** Current parent turn when creation originates in an Agent tool call. */
+	parentTurnId?: string;
+	/** Root turn inherited from the parent; falls back to parentTurnId. */
+	rootTurnId?: string;
 	subagentType: string;
 	cwd: string;
 	title?: string;
@@ -1382,9 +1389,9 @@ async function forkTraits(parent: NarratorRecord): Promise<string[]> {
 		"standalone",
 		...parseTraits(parent.traits).filter((trait) => !excluded.has(trait)),
 	];
-	// A borrowed prompt cache key belongs to the aside that was given it; a fork is its own
-	// conversation (the ask-in-passing route sets the key its aside should use).
-	return withPromptCacheKeyTrait(traits, null);
+	// Borrowed cache/lineage belongs to the aside or subagent that was given it; a fork is
+	// its own conversation (the ask-in-passing route sets the side identity it needs).
+	return withCodexLineageTrait(withPromptCacheKeyTrait(traits, null), null);
 }
 
 /**
@@ -2101,7 +2108,27 @@ export const narratorService = {
 				),
 				parentDepth > 0 ? parentPolicy : null,
 			);
-			const subTraits = withRuntimePolicyTrait(["standalone"], runtimePolicy);
+			const parentLineage = codexLineageFromTraits(parent.traits);
+			const rootTurnId = input.rootTurnId ?? input.parentTurnId ?? parentLineage?.rootTurnId;
+			const rootSessionId =
+				parentLineage?.sessionId ??
+				promptCacheKeyFromTraits(parent.traits) ??
+				parent.apiConversationId ??
+				undefined;
+			const lineage = {
+				kind: "subagent" as const,
+				// Codex-only root session/cache lineage. The generic prompt-cache-key trait
+				// belongs to full-prefix side forks and must not leak into other providers.
+				...(rootSessionId ? { sessionId: rootSessionId } : {}),
+				...(parent.apiConversationId ? { parentThreadId: parent.apiConversationId } : {}),
+				...(input.parentTurnId ? { parentTurnId: input.parentTurnId } : {}),
+				...(rootTurnId ? { rootTurnId } : {}),
+				agentName: `${parentLineage?.agentName ?? "/root"}/${id}`,
+			};
+			const subTraits = withCodexLineageTrait(
+				withRuntimePolicyTrait(["standalone"], runtimePolicy),
+				lineage,
+			);
 			const preloadTools = subagentPreloadTools(input.subagentType, runtimePolicy, parentPolicy);
 			// The delegator is the policy/model source and the controller; the model pool
 			// the child follows the source within is fixed now, from the template.

@@ -8,8 +8,17 @@
  * Locks the outbound HTTP chat request against the shared stable contract.
  */
 import { describe, expect, test } from "bun:test";
+import { narratorCodexLineage, narratorPromptCacheKey } from "../../narrator-utils";
 import { ORIGINATOR, ORIGINATOR_CODEX } from "../../user-agent";
+import {
+	buildCachedPrefixForkParams,
+	forgetCachedPrefixAnchor,
+	rememberCachedPrefixAnchor,
+} from "../cached-prefix-fork";
+import { CodexProvider } from "../codex-provider";
+import type { CodexRequestLineage } from "../codex-request";
 import { OpenAIProvider } from "../openai-provider";
+import type { ChatParams } from "../provider";
 
 type Captured = { url: string; headers: Record<string, string>; body: Record<string, unknown> };
 
@@ -17,6 +26,15 @@ async function captureChat(
 	overrides: {
 		reasoningEffort?: "none" | "low" | "medium" | "high" | "xhigh" | "max";
 		userAgentMode?: "narrafork" | "claude-code" | "codex" | "custom";
+		apiMode?: "codex" | "responses";
+		extraHeaders?: Record<string, string>;
+		turnId?: string;
+		rootTurnId?: string;
+		promptCacheKey?: string;
+		diagnosticFork?: boolean;
+		transportSessionKey?: string;
+		codexLineage?: CodexRequestLineage;
+		params?: ChatParams;
 	} = {},
 ): Promise<Captured> {
 	const provider = new OpenAIProvider({
@@ -26,9 +44,12 @@ async function captureChat(
 		apiKey: "sk-test-key",
 		baseUrl: "https://chatgpt.com/backend-api/codex",
 		defaultModel: "gpt-5.3-codex",
-		apiMode: "codex",
+		apiMode: overrides.apiMode ?? "codex",
 		// Match codexFingerprintConfig() used by the built-in CodexProvider.
 		userAgentMode: overrides.userAgentMode ?? "codex",
+		extraHeaders: overrides.extraHeaders,
+		codexWebSearch: !overrides.diagnosticFork,
+		codexImageGeneration: !overrides.diagnosticFork,
 		// biome-ignore lint/suspicious/noExplicitAny: test config subset
 	} as any);
 
@@ -69,6 +90,20 @@ async function captureChat(
 			toolResults: [],
 			signal: new AbortController().signal,
 			reasoningEffort: overrides.reasoningEffort ?? "high",
+			turnId: overrides.turnId,
+			rootTurnId: overrides.rootTurnId,
+			promptCacheKey: overrides.promptCacheKey,
+			transportSessionKey: overrides.transportSessionKey,
+			codexSessionId: overrides.diagnosticFork ? overrides.transportSessionKey : undefined,
+			diagnosticFork: overrides.diagnosticFork
+				? {
+						suffix: "diagnostic suffix",
+						credentialId: "diagnostic-credential",
+						validateCredential: () => true,
+					}
+				: undefined,
+			codexLineage: overrides.codexLineage,
+			...overrides.params,
 		})) {
 			// Drain the stream so the request completes.
 		}
@@ -168,5 +203,212 @@ describe("codex HTTP chat request parity", () => {
 			/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
 		);
 		expect(clientMetadata["x-codex-window-id"]).toBe(req.headers["x-codex-window-id"]);
+	});
+
+	test("projects a spawned subagent into the root session with its own thread", async () => {
+		const req = await captureChat({
+			turnId: "turn-child",
+			rootTurnId: "turn-root",
+			codexLineage: {
+				kind: "subagent",
+				sessionId: "root-session",
+				parentThreadId: "parent-thread",
+				parentTurnId: "turn-parent",
+				rootTurnId: "turn-root",
+				agentName: "/root/worker",
+			},
+			extraHeaders: {
+				originator: "operator-originator",
+				"session-id": "operator-session",
+				"thread-id": "operator-thread",
+				"x-codex-turn-metadata": "operator-metadata",
+			},
+		});
+		const metadata = req.body.client_metadata as Record<string, string>;
+		const turn = JSON.parse(req.headers["x-codex-turn-metadata"] as string);
+
+		expect(req.headers.originator).toBe("operator-originator");
+		expect(metadata.originator).toBe("operator-originator");
+		expect(req.headers["session-id"]).toBe("root-session");
+		expect(req.headers["thread-id"]).toBe("conv-http-1");
+		expect(req.headers["x-client-request-id"]).toBe("conv-http-1");
+		expect(req.headers["x-openai-subagent"]).toBe("collab_spawn");
+		expect(req.headers["x-codex-parent-thread-id"]).toBe("parent-thread");
+		expect(req.body.prompt_cache_key).toBe("root-session");
+		expect(metadata.session_id).toBe("root-session");
+		expect(metadata.thread_id).toBe("conv-http-1");
+		expect(metadata.turn_id).toBe("turn-child");
+		expect(metadata["x-codex-parent-thread-id"]).toBe("parent-thread");
+		expect(turn).toMatchObject({
+			session_id: "root-session",
+			thread_id: "conv-http-1",
+			turn_id: "turn-child",
+			parent_thread_id: "parent-thread",
+			parent_turn_id: "turn-parent",
+			root_turn_id: "turn-root",
+			request_kind: "turn",
+			subagent_kind: "thread_spawn",
+			thread_source: "subagent",
+			agent_name: "/root/worker",
+		});
+		expect(turn).not.toHaveProperty("workspaces");
+		expect(turn).not.toHaveProperty("sandbox");
+	});
+
+	test("normalizes mixed-case operator originator into both HTTP header and body", async () => {
+		const req = await captureChat({
+			extraHeaders: { Originator: "operator-mixed-case" },
+		});
+
+		expect(req.headers.originator).toBe("operator-mixed-case");
+		expect(req.body.client_metadata).toMatchObject({ originator: "operator-mixed-case" });
+	});
+
+	test("keeps a diagnostic fork's own session while borrowing only the parent cache", async () => {
+		const req = await captureChat({
+			diagnosticFork: true,
+			transportSessionKey: "diagnostic-session",
+			turnId: "diagnostic-turn",
+		});
+		const metadata = req.body.client_metadata as Record<string, string>;
+
+		expect(req.headers["session-id"]).toBe("diagnostic-session");
+		expect(req.headers["thread-id"]).toBe("diagnostic-session");
+		expect(req.body.prompt_cache_key).toBe("conv-http-1");
+		expect(metadata).toMatchObject({
+			session_id: "diagnostic-session",
+			thread_id: "diagnostic-session",
+			turn_id: "diagnostic-turn",
+			root_turn_id: "diagnostic-turn",
+		});
+	});
+
+	test("compaction reuses the subagent's Codex cache without inheriting its session", async () => {
+		const provider = new CodexProvider({ useWebSearch: false, useImageGeneration: false });
+		const source: ChatParams = {
+			model: "codex:gpt-5.3-codex",
+			conversationId: "worker-thread",
+			codexLineage: { kind: "subagent", sessionId: "root-session" },
+			content: "hello",
+			cwd: process.cwd(),
+			history: [],
+			tools: [],
+			toolResults: [],
+			signal: new AbortController().signal,
+		};
+		const live = await captureChat({ params: source });
+		expect(live.body.prompt_cache_key).toBe("root-session");
+		const id = "compact-worker-test";
+		const anchor = rememberCachedPrefixAnchor(id, provider, source, "codex", "cred-test");
+		forgetCachedPrefixAnchor(id);
+		const params = buildCachedPrefixForkParams(anchor, {
+			prompt: "Summarize",
+			transportSessionKey: "compact-session",
+			signal: source.signal,
+		});
+		const http = await captureChat({ params, diagnosticFork: true });
+		const ws = (
+			provider as unknown as {
+				buildResponsesWebSocketRequest(params: ChatParams): Record<string, unknown>;
+			}
+		).buildResponsesWebSocketRequest(params);
+		for (const body of [http.body, ws]) {
+			expect(body.prompt_cache_key).toBe(live.body.prompt_cache_key);
+			expect(body.client_metadata).toMatchObject({
+				session_id: "compact-session",
+				thread_id: "compact-session",
+			});
+			expect(body.client_metadata).not.toHaveProperty("x-openai-subagent");
+		}
+		const generic = await captureChat({ params, diagnosticFork: true, apiMode: "responses" });
+		expect(generic.body.prompt_cache_key).toBe("worker-thread");
+	});
+
+	test("legacy asides borrow the host cache without guessing a source thread", async () => {
+		const aside = { isAskInPassing: true, traits: ["prompt-cache-key:host-session"] };
+		const req = await captureChat({
+			turnId: "legacy-aside-turn",
+			promptCacheKey: narratorPromptCacheKey(aside),
+			codexLineage: narratorCodexLineage(aside),
+		});
+		expect(req.headers["session-id"]).toBe("host-session");
+		expect(req.body.prompt_cache_key).toBe("host-session");
+		expect(req.body.client_metadata).toMatchObject({
+			session_id: "conv-http-1",
+			thread_id: "conv-http-1",
+		});
+		const turn = JSON.parse(req.headers["x-codex-turn-metadata"] as string);
+		expect(turn.thread_source).toBe("tui_side_chat");
+		expect(turn).not.toHaveProperty("forked_from_thread_id");
+	});
+
+	test("does not project Codex lineage into another Responses provider", async () => {
+		const req = await captureChat({
+			apiMode: "responses",
+			turnId: "turn-child",
+			rootTurnId: "turn-root",
+			codexLineage: {
+				kind: "subagent",
+				sessionId: "root-session",
+				parentThreadId: "parent-thread",
+				parentTurnId: "turn-parent",
+				rootTurnId: "turn-root",
+			},
+		});
+
+		expect(req.body.prompt_cache_key).toBe("conv-http-1");
+		expect(req.headers["x-openai-subagent"]).toBeUndefined();
+		expect(req.headers["x-codex-parent-thread-id"]).toBeUndefined();
+		expect(req.headers["x-codex-turn-metadata"]).toBeUndefined();
+	});
+
+	test("keeps generic and Codex aside cache ancestry independent", async () => {
+		const lineage: CodexRequestLineage = {
+			kind: "side",
+			sessionId: "codex-root",
+			forkedFromThreadId: "child-thread",
+		};
+		const codex = await captureChat({
+			promptCacheKey: "child-cache",
+			codexLineage: lineage,
+		});
+		const responses = await captureChat({
+			apiMode: "responses",
+			promptCacheKey: "child-cache",
+			codexLineage: lineage,
+		});
+
+		expect(codex.body.prompt_cache_key).toBe("codex-root");
+		expect(codex.headers["session-id"]).toBe("codex-root");
+		expect(responses.body.prompt_cache_key).toBe("child-cache");
+	});
+
+	test("keeps an aside's own session in metadata while routing through its host", async () => {
+		const req = await captureChat({
+			turnId: "turn-aside",
+			promptCacheKey: "host-session",
+			codexLineage: { kind: "side", forkedFromThreadId: "host-thread" },
+		});
+		const metadata = req.body.client_metadata as Record<string, string>;
+		const turn = JSON.parse(req.headers["x-codex-turn-metadata"] as string);
+
+		expect(req.headers["session-id"]).toBe("host-session");
+		expect(req.headers["thread-id"]).toBe("conv-http-1");
+		expect(req.headers["x-openai-subagent"]).toBeUndefined();
+		expect(req.headers["x-codex-parent-thread-id"]).toBeUndefined();
+		expect(req.body.prompt_cache_key).toBe("host-session");
+		expect(metadata.session_id).toBe("conv-http-1");
+		expect(metadata.thread_id).toBe("conv-http-1");
+		expect(turn).toMatchObject({
+			session_id: "conv-http-1",
+			thread_id: "conv-http-1",
+			turn_id: "turn-aside",
+			root_turn_id: "turn-aside",
+			forked_from_thread_id: "host-thread",
+			request_kind: "turn",
+			thread_source: "tui_side_chat",
+		});
+		expect(turn).not.toHaveProperty("subagent_kind");
+		expect(req.body).not.toHaveProperty("previous_response_id");
 	});
 });

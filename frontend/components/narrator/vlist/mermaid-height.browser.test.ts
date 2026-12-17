@@ -185,3 +185,85 @@ for (const width of [390, 800]) {
 		);
 	}, 15_000);
 }
+
+/**
+ * The collapsed box after the fence closed. The closing line lets the paragraph
+ * after the fence in, so the body legitimately grows below the diagram; what must
+ * not change is the diagram's own box.
+ */
+function closedBox(value: Snapshot) {
+	expect(Math.abs((value.blockHeight ?? -1) - value.collapsedHeight)).toBeLessThan(0.02);
+	expect(Math.abs((value.bodyHeight ?? -1) - value.predictedBody)).toBeLessThan(0.02);
+	expect(value.contained).toBe(true);
+	expect(errors).toEqual([]);
+}
+
+/** A diagram as the model writes it: each chunk is the fence content so far. */
+const STREAM = [
+	"flowchart TD\n  A-->",
+	"flowchart TD\n  A-->B",
+	"flowchart TD\n  A-->B\n  B-->",
+	"flowchart TD\n  A-->B\n  B-->C",
+	"flowchart TD\n  A-->B\n  B-->C\n  C-->",
+	"flowchart TD\n  A-->B\n  B-->C\n  C-->D",
+];
+
+async function streamStep(source: string, closed: boolean): Promise<Snapshot> {
+	await page.evaluate(
+		(value) => (window as unknown as FixtureWindow).fixture.streamTo(value.source, value.closed),
+		{ source, closed },
+	);
+	// Longer than the streaming render interval, so this chunk's render has run.
+	await new Promise((resolve) => setTimeout(resolve, 300));
+	return snapshot();
+}
+
+async function painted(): Promise<string[]> {
+	return page.evaluate(() => (window as unknown as FixtureWindow).fixture.paintedStates());
+}
+
+for (const width of [390, 800]) {
+	test(`${width}px: a streaming diagram never flashes the failure state, and keeps its height`, async () => {
+		await page.setViewport({ width: width + 40, height: 900, deviceScaleFactor: 1 });
+		const first = await page.evaluate(
+			(value) => (window as unknown as FixtureWindow).fixture.renderStreaming(value),
+			{ width, source: STREAM[0] as string, diagram: TALL },
+		);
+		collapsed(first);
+		const streaming = await waitForState("streaming");
+		collapsed(streaming, first);
+
+		for (const chunk of STREAM.slice(1)) {
+			const step = await streamStep(chunk, false);
+			// Failing chunks in between leave the last good diagram up, in the same box.
+			expect(step.state).toBe("fit");
+			collapsed(step, first);
+		}
+		expect(await painted()).not.toContain("fallback");
+		expect(await painted()).not.toContain("rendering");
+
+		// The closing line arrives: the finished diagram, still the same box.
+		const done = await streamStep(STREAM[5] as string, true);
+		expect(done.state).toBe("fit");
+		closedBox(done);
+		expect(await painted()).not.toContain("fallback");
+	}, 20_000);
+
+	test(`${width}px: a broken diagram shows its failure only once its fence closes`, async () => {
+		await page.setViewport({ width: width + 40, height: 900, deviceScaleFactor: 1 });
+		const first = await page.evaluate(
+			(value) => (window as unknown as FixtureWindow).fixture.renderStreaming(value),
+			{ width, source: STREAM[1] as string, diagram: TALL },
+		);
+		collapsed(first);
+		await waitForState("fit");
+		const broken = `${STREAM[1]}\n  FAIL`;
+		const open = await streamStep(broken, false);
+		expect(open.state).toBe("fit");
+		collapsed(open, first);
+
+		const closed = await streamStep(broken, true);
+		expect(closed.state).toBe("fallback");
+		closedBox(closed);
+	}, 20_000);
+}

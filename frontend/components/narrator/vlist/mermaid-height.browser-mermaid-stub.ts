@@ -25,7 +25,8 @@ export default {
 		const current = control();
 		current.renders++;
 		await current.gate;
-		if (code.includes("FAIL")) throw new Error("Parse error on line 2");
+		// A statement cut off at its arrow is what a streamed chunk usually ends on.
+		if (code.includes("FAIL") || /-->\s*$/.test(code)) throw new Error("Parse error on line 2");
 		return { svg: current.svg };
 	},
 };

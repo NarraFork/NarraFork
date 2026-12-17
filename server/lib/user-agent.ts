@@ -1,5 +1,9 @@
 import os from "node:os";
-import { deriveCodexWindowId } from "./agent/codex-request";
+import {
+	applyCodexIdentityHeaders,
+	type CodexRequestIdentity,
+	deriveCodexWindowId,
+} from "./agent/codex-request";
 import { APP_VERSION } from "./version";
 
 export const ORIGINATOR = "narrafork";
@@ -233,7 +237,7 @@ export function sanitizeUserAgent(userAgent: string): string {
 }
 
 /**
- * Merge `extraHeaders` into `headers`, keeping the User-Agent to ONE key.
+ * Merge `extraHeaders` into `headers`, keeping User-Agent and originator to ONE key.
  *
  * WHY: a plain header object is case-SENSITIVE, HTTP header names are not. The
  * providers write opposite casings (`openai-provider` → `"User-Agent"`,
@@ -260,6 +264,13 @@ export function mergeExtraHeaders(
 		if (!value) continue;
 		if (key.toLowerCase() === "user-agent") {
 			headers[userAgentKey] = sanitizeUserAgent(value);
+			continue;
+		}
+		if (key.toLowerCase() === "originator") {
+			for (const existing of Object.keys(headers)) {
+				if (existing.toLowerCase() === "originator") delete headers[existing];
+			}
+			headers.originator = value;
 			continue;
 		}
 		headers[key] = value;
@@ -289,15 +300,15 @@ export function getHttpCodexUserAgent(): string {
 
 /**
  * Build the stable Codex client headers, transcribed from captured codex-tui
- * traffic, while deliberately omitting the volatile per-turn tracking headers
- * the real client also sends (x-codex-turn-metadata).
+ * traffic. Per-turn identity is projected later from the same
+ * {@link CodexRequestIdentity} that builds the request body.
  *
- * The turn-metadata blob carries runtime environment and timing detail —
- * sandbox mode, workspace git state, turn start timestamp — that NarraFork has
- * no reason to report upstream. Every header below is stable for the lifetime
- * of a conversation, including x-codex-window-id, which codex-rs keeps stable
- * per TUI window and NarraFork derives deterministically per conversation
- * (see deriveCodexWindowId).
+ * NarraFork's turn metadata contains only minimal identity/lineage. It never
+ * carries the real client's runtime environment and timing detail (sandbox mode,
+ * workspace git state, turn start timestamp). Every header built here is stable
+ * for the lifetime of a conversation, including x-codex-window-id, which codex-rs
+ * keeps stable per TUI window and NarraFork derives deterministically per
+ * conversation (see deriveCodexWindowId).
  *
  * Also omitted: x-codex-beta-features. The real client derives it from the beta
  * features it actually has enabled (responses_websockets_v2,
@@ -328,7 +339,7 @@ export function getHttpCodexUserAgent(): string {
  *
  * Also omitted: x-codex-installation-id as a direct header. codex-rs only puts
  * the installation id in the request body's `client_metadata` (and inside the
- * turn-metadata blob we deliberately do not send); its `compatibility_headers()`
+ * minimal turn-metadata blob); its `compatibility_headers()`
  * projects window-id / session-id / thread-id onto real headers but never the
  * installation id — the only place that constant is sent as a real HTTP header
  * is the remote-control enrollment API, a different service. Emitting it here
@@ -425,8 +436,8 @@ export function resolveHttpUserAgent(options: {
  *
  * Header precedence (later wins):
  *   1. Codex client headers — emitted whenever `installationId` is supplied.
- *   2. User-configured `extraHeaders` — always applied last so operators can
- *      override or clear any emitted header.
+ *   2. User-configured `extraHeaders` — operators can customize non-managed headers.
+ *   3. The optional request identity — managed ids and lineage always match the body.
  *
  * Passing `installationId` is what opts a caller into the Codex header set, so
  * non-codex providers never leak codex-specific identifiers.
@@ -441,6 +452,8 @@ export function resolveClientFingerprint(options: {
 	extraHeaders?: Record<string, string>;
 	installationId?: string;
 	conversationId?: string;
+	/** The exact identity used for the request body, applied after extraHeaders. */
+	identity?: CodexRequestIdentity;
 }): { userAgent: string; headers: Record<string, string> } {
 	const userAgent = resolveHttpUserAgent({
 		mode: options.mode,
@@ -463,5 +476,6 @@ export function resolveClientFingerprint(options: {
 	// operator override replaces that key instead of adding a second one.
 	mergeExtraHeaders(headers, options.extraHeaders, "User-Agent");
 	stripResponsesLiteHeader(headers);
+	if (options.identity) applyCodexIdentityHeaders(headers, options.identity);
 	return { userAgent, headers };
 }

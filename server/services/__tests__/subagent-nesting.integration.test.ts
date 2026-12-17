@@ -31,6 +31,7 @@ import {
 import { teamStatusTool } from "../../lib/agent/tools/team-status";
 import type { ToolContext } from "../../lib/agent/types";
 import { generateId } from "../../lib/id";
+import { codexLineageFromTraits, promptCacheKeyFromTraits } from "../../lib/narrator-utils";
 import { parseRuntimePolicyTraits, withRuntimePolicyTrait } from "../../lib/runtime-policy-trait";
 import * as ws from "../../websocket/narrator-ws";
 import {
@@ -310,6 +311,63 @@ describe("depth backstops", () => {
 		expect(await captureWorkerRejectionThrower(subagent(sibling, "general"))).toThrow(
 			"capability ceiling",
 		);
+	});
+
+	test("creation: Codex lineage and the root cache key persist across nesting", async () => {
+		const primary = (await narratorService.create({ locale: "en" })).id;
+		created.push(primary);
+		await db
+			.update(narrators)
+			.set({ apiConversationId: "root-thread" })
+			.where(eq(narrators.id, primary));
+		const worker = await narratorService.createSubagent({
+			subagentOriginKind: "standalone",
+			parentNarratorId: primary,
+			parentTurnId: "root-turn",
+			subagentType: "worker",
+			cwd: ".",
+		});
+		created.push(worker.id);
+
+		expect(codexLineageFromTraits(worker.traits)).toEqual({
+			kind: "subagent",
+			sessionId: "root-thread",
+			parentThreadId: "root-thread",
+			parentTurnId: "root-turn",
+			rootTurnId: "root-turn",
+			agentName: `/root/${worker.id}`,
+		});
+		expect(promptCacheKeyFromTraits(worker.traits)).toBeUndefined();
+
+		await db
+			.update(narrators)
+			.set({ apiConversationId: "worker-thread" })
+			.where(eq(narrators.id, worker.id));
+		const helper = await narratorService.createSubagent({
+			subagentOriginKind: "standalone",
+			parentNarratorId: worker.id,
+			parentTurnId: "worker-turn",
+			rootTurnId: "root-turn",
+			subagentType: "general",
+			cwd: ".",
+		});
+		created.push(helper.id);
+		const persistedHelper = await narratorService.getById(helper.id);
+
+		expect(codexLineageFromTraits(persistedHelper.traits)).toEqual({
+			kind: "subagent",
+			sessionId: "root-thread",
+			parentThreadId: "worker-thread",
+			parentTurnId: "worker-turn",
+			rootTurnId: "root-turn",
+			agentName: `/root/${worker.id}/${helper.id}`,
+		});
+		expect(promptCacheKeyFromTraits(persistedHelper.traits)).toBeUndefined();
+
+		const noTurn = await subagent(primary, "general");
+		const noTurnLineage = codexLineageFromTraits((await narratorService.getById(noTurn)).traits);
+		expect(noTurnLineage?.parentTurnId).toBeUndefined();
+		expect(noTurnLineage?.rootTurnId).toBeUndefined();
 	});
 
 	test("control: the worker controls its helper; a level-2 narrator controls nobody", async () => {

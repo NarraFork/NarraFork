@@ -84,6 +84,28 @@ test("OpenAI/NUG Codex delegates isolate the socket without changing wire cache 
 	expectIsolatedTransport();
 });
 
+test("Codex WebSocket aligns a mixed-case operator originator in handshake and body", async () => {
+	const provider = new OpenAIProvider({
+		id: "test-originator-ws",
+		name: "test",
+		prefix: "test-originator-ws",
+		apiKey: "test-key",
+		baseUrl: "https://chatgpt.com/backend-api/codex",
+		defaultModel: "gpt-5.5",
+		apiMode: "codex",
+		codexWebSocket: true,
+		extraHeaders: { Originator: "operator-mixed-case" },
+	});
+	await drain(provider, params());
+	expect(captured?.request.client_metadata).toMatchObject({
+		originator: "operator-mixed-case",
+	});
+	expect(captured?.extraHeaders?.originator).toBe("operator-mixed-case");
+	expect(
+		Object.keys(captured?.extraHeaders ?? {}).filter((key) => key.toLowerCase() === "originator"),
+	).toEqual(["originator"]);
+});
+
 test("fork keeps the complete Codex input and cache key, but replaces socket and wire thread identity", async () => {
 	const provider = new OpenAIProvider({
 		id: "test-codex-fork",
@@ -120,6 +142,14 @@ test("fork keeps the complete Codex input and cache key, but replaces socket and
 		{ role: "user", content: [{ type: "input_text", text: "diagnostic suffix" }] },
 	]);
 	expect(diagnostic?.request.prompt_cache_key).toBe(original?.request.prompt_cache_key);
+	expect(diagnostic?.request.client_metadata).toMatchObject({
+		session_id: "probe-local-socket",
+		thread_id: "probe-local-socket",
+	});
+	expect(diagnostic?.extraHeaders).toMatchObject({
+		"session-id": "probe-local-socket",
+		"thread-id": "probe-local-socket",
+	});
 	expect(diagnostic?.resetSessionBeforeRequest).toBe(true);
 	expect(diagnostic?.sessionKey).toBe("probe-local-socket");
 	expect(diagnostic?.conversationId).toBe("probe-local-socket");

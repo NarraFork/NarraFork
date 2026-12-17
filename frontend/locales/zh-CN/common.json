@@ -225,6 +225,7 @@
 	"fullscreen": "全屏查看",
 	"contentViewerTruncated": "[预览已截断以保持界面响应。可使用复制按钮获取完整内容。]",
 	"mermaidRendering": "正在渲染图表…",
+	"mermaidStreaming": "正在生成图表…",
 	"mermaidRenderFailed": "图表渲染失败，显示源码：",
 	"mermaidFitSize": "适应大小",
 	"mermaidActualSize": "实际大小",

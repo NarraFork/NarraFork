@@ -1725,7 +1725,10 @@ function UnknownBlockView({
 							</pre>
 						}
 					>
-						<LazyMermaidDiagram code={source} />
+						{/* An unterminated fence is still streaming: its parse errors are
+						    provisional, so the diagram keeps its last good render instead of
+						    flashing the failure state on every incomplete chunk. */}
+						<LazyMermaidDiagram code={source} provisional={block.data?.closed === false} />
 					</Suspense>
 				) : (
 					<div style={{ padding: 8, color: "var(--mantine-color-dimmed)" }}>(empty mermaid)</div>

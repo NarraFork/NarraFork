@@ -1405,6 +1405,8 @@ async function executeToolUntraced(
 			signal: config.signal,
 			guidanceSignal: config.guidanceSignal,
 			provider: config.provider,
+			turnId: config.turnId,
+			rootTurnId: config.rootTurnId,
 			model: config.model,
 			pipelineUnusedToolCallThreshold: config.pipelineUnusedToolCallThreshold,
 			locale: config.locale ?? "en",
