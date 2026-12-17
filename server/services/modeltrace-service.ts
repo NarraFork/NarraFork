@@ -792,11 +792,11 @@ async function runRound(round: Round) {
 		controller.abort();
 		try {
 			const { narratorPersistence } = await import("./narrator-persistence");
-			// A manual stop is not an error: the panel offers a retry for both.
-			const stopped = result?.stopped === true;
+			// A manual stop keeps the "error" substatus on purpose: leaving the page clears
+			// "interrupted" (`POST /:id/leave`), which would drop the panel's Retry.
 			await narratorPersistence.updateStatus(id, "idle", {
-				substatus: stopped ? ["interrupted"] : result?.error ? ["error"] : [],
-				errorMessage: stopped ? undefined : result?.error,
+				substatus: result?.error ? ["error"] : [],
+				errorMessage: result?.error,
 				skipErrorMessage: true,
 			});
 		} finally {

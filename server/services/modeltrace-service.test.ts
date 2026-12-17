@@ -1118,7 +1118,7 @@ describe("ModelTrace independent single-request probe", () => {
 		expect(analyze.mock.calls[0]?.[0]).toEqual([{ text: answer, expected_count: 300 }]);
 	});
 
-	test("a manual stop reports a stopped result and leaves the child interrupted, not failed", async () => {
+	test("a manual stop reports a stopped result and keeps the child retryable", async () => {
 		const started = Promise.withResolvers<void>();
 		chat.mockImplementation((params: ChatParams) => {
 			received = params;
@@ -1135,7 +1135,11 @@ describe("ModelTrace independent single-request probe", () => {
 		await woke.promise;
 		expect(received?.signal.aborted).toBe(true);
 		expect(reportedResult()).toMatchObject({ stopped: true, error: "ModelTrace canceled" });
-		expect(idleStatus()).toMatchObject({ substatus: ["interrupted"], errorMessage: undefined });
+		// Not "interrupted": leaving the page clears that substatus and with it the Retry button.
+		expect(idleStatus()).toMatchObject({
+			substatus: ["error"],
+			errorMessage: "ModelTrace canceled",
+		});
 		expect(release).toHaveBeenCalledTimes(1);
 	});
 
