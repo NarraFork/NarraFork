@@ -267,3 +267,200 @@ for (const width of [390, 800]) {
 		closedBox(closed);
 	}, 20_000);
 }
+
+/**
+ * "Actual size" survives the row leaving the list window.
+ *
+ * The reader's choice lived in the diagram's own state, so it went with the row
+ * when the list unmounted it. The shell still held the row at the tall height the
+ * diagram had reported; the remounted diagram came back collapsed and reported the
+ * short height, and a row nobody touched shrank. The choice now lives in the
+ * shell's view memory, and a remounted diagram paints at it from its first frame.
+ */
+type RowOptions = Fixture.RowOptions;
+type RemountOptions = Fixture.RemountOptions;
+
+async function mountRow(options: RowOptions): Promise<Snapshot> {
+	await page.setViewport({ width: options.width + 40, height: 900, deviceScaleFactor: 1 });
+	return page.evaluate(
+		(value) => (window as unknown as FixtureWindow).fixture.renderRow(value),
+		options,
+	);
+}
+
+async function toggle(index = 0): Promise<void> {
+	await page.evaluate(
+		(value) => (window as unknown as FixtureWindow).fixture.toggleSize(value),
+		index,
+	);
+}
+
+async function waitForBlocks(states: string[]): Promise<Snapshot> {
+	await page.waitForFunction(
+		(expected) =>
+			JSON.stringify(
+				(window as unknown as FixtureWindow).fixture.snapshot().blocks.map((block) => block.state),
+			) === JSON.stringify(expected),
+		{},
+		states,
+	);
+	return snapshot();
+}
+
+async function leaveWindow(): Promise<Snapshot> {
+	const away = await page.evaluate(() => (window as unknown as FixtureWindow).fixture.unmountRow());
+	expect(away.blocks).toEqual([]);
+	return away;
+}
+
+/** The first committed frame after the row is back, then the settled one. */
+async function comeBack(options: RemountOptions = {}): Promise<[Snapshot, Snapshot]> {
+	const first = await page.evaluate(
+		(value) => (window as unknown as FixtureWindow).fixture.remountRow(value),
+		options,
+	);
+	return [first, await snapshot()];
+}
+
+/** The row is exactly as it was: same diagrams, same heights, nothing new reported. */
+function unchanged(value: Snapshot, before: Snapshot) {
+	expect(value.blocks.map((block) => block.state)).toEqual(
+		before.blocks.map((block) => block.state),
+	);
+	value.blocks.forEach((block, index) => {
+		expect(Math.abs(block.height - (before.blocks[index]?.height ?? -1))).toBeLessThan(0.02);
+	});
+	expect(Math.abs((value.bodyHeight ?? -1) - (before.bodyHeight ?? -2))).toBeLessThan(0.02);
+	expect(Math.abs((value.rowHeight ?? -1) - (before.rowHeight ?? -2))).toBeLessThan(0.02);
+	expect(value.sentinelTop).toBe(before.sentinelTop);
+	// Whatever the body reports to the shell is the height the shell already holds.
+	const held = Math.round(before.bodyHeight ?? -1);
+	for (const height of value.reported) expect(height).toBe(held);
+	expect(errors).toEqual([]);
+}
+
+for (const width of [390, 800]) {
+	test(`${width}px: a diagram set to actual size is still actual after leaving the window`, async () => {
+		const first = await mountRow({
+			width,
+			sources: [SHORT],
+			diagram: TALL,
+			rowKey: "msg-1-b0",
+			lifecycleId: "blk:a",
+		});
+		expect(first.blocks.length).toBe(1);
+		await waitForBlocks(["fit"]);
+		await toggle();
+		const actual = await waitForBlocks(["actual"]);
+		expect(actual.blocks[0]?.height ?? 0).toBeGreaterThan(actual.collapsedHeight);
+
+		await leaveWindow();
+		const [back, settled] = await comeBack();
+		unchanged(back, actual);
+		unchanged(settled, actual);
+		expect(await painted()).toEqual(["actual"]);
+
+		// The reader can still go back to fit, and that sticks too.
+		await toggle();
+		const fit = await waitForBlocks(["fit"]);
+		await leaveWindow();
+		const [again, againSettled] = await comeBack();
+		expect(again.blocks.map((block) => block.state)).toEqual(["fit"]);
+		expect(Math.abs((againSettled.blocks[0]?.height ?? -1) - fit.collapsedHeight)).toBeLessThan(
+			0.02,
+		);
+	}, 20_000);
+}
+
+test("several diagrams in one row each keep their own size", async () => {
+	await mountRow({
+		width: 800,
+		sources: [SHORT, `${SHORT}\n  C-->D`, `${SHORT}\n  C-->E`],
+		diagram: TALL,
+		rowKey: "msg-2-b0",
+	});
+	await waitForBlocks(["fit", "fit", "fit"]);
+	await toggle(1);
+	const before = await waitForBlocks(["fit", "actual", "fit"]);
+	await leaveWindow();
+	const [back, settled] = await comeBack();
+	unchanged(back, before);
+	unchanged(settled, before);
+}, 20_000);
+
+test("the live reply's diagram stays actual when the committed row replaces it", async () => {
+	await mountRow({
+		width: 800,
+		sources: [SHORT],
+		diagram: TALL,
+		rowKey: "__streaming__-b0",
+		lifecycleId: "blk:live",
+	});
+	await waitForBlocks(["fit"]);
+	await toggle();
+	const before = await waitForBlocks(["actual"]);
+	await leaveWindow();
+	// Same text block, new row key: the hand-off from the live row to the stored one.
+	const [back, settled] = await comeBack({ rowKey: "msg-3-b0" });
+	unchanged(back, before);
+	unchanged(settled, before);
+}, 20_000);
+
+test("a diagram whose render was forgotten holds its actual height until it renders again", async () => {
+	await mountRow({ width: 800, sources: [SHORT], diagram: TALL, rowKey: "msg-4-b0" });
+	await waitForBlocks(["fit"]);
+	await toggle();
+	const before = await waitForBlocks(["actual"]);
+	await leaveWindow();
+	const [back] = await comeBack({ evictRenders: true, holdRenders: true });
+	expect(back.blocks.map((block) => block.state)).toEqual(["rendering"]);
+	expect(Math.abs((back.blocks[0]?.height ?? -1) - (before.blocks[0]?.height ?? -2))).toBeLessThan(
+		0.02,
+	);
+	expect(back.sentinelTop).toBe(before.sentinelTop);
+	await page.evaluate(() => (window as unknown as FixtureWindow).fixture.finishRender());
+	unchanged(await waitForBlocks(["actual"]), before);
+}, 20_000);
+
+test("a streaming diagram comes back actual, showing the diagram it had on screen", async () => {
+	await mountRow({
+		width: 800,
+		sources: [STREAM[1] as string],
+		diagram: TALL,
+		rowKey: "__streaming__-b0",
+		lifecycleId: "blk:stream",
+		streaming: true,
+	});
+	await waitForBlocks(["fit"]);
+	await toggle();
+	const before = await waitForBlocks(["actual"]);
+	await leaveWindow();
+	// The reply went on while the row was away; its newest source has not rendered.
+	const [back] = await comeBack({
+		sources: [STREAM[3] as string],
+		streaming: true,
+		holdRenders: true,
+	});
+	expect(back.blocks.map((block) => block.state)).toEqual(["actual"]);
+	expect(back.blocks[0]?.stale).toBe(true);
+	expect(Math.abs((back.blocks[0]?.height ?? -1) - (before.blocks[0]?.height ?? -2))).toBeLessThan(
+		0.02,
+	);
+	expect(back.sentinelTop).toBe(before.sentinelTop);
+	expect(errors).toEqual([]);
+}, 20_000);
+
+test("switching away forgets the choice together with the held height", async () => {
+	await mountRow({ width: 800, sources: [SHORT], diagram: TALL, rowKey: "msg-5-b0" });
+	await waitForBlocks(["fit"]);
+	await toggle();
+	await waitForBlocks(["actual"]);
+	await leaveWindow();
+	await page.evaluate(() => (window as unknown as FixtureWindow).fixture.forgetRowState());
+	const [back, settled] = await comeBack();
+	// Back to the arithmetic layout: collapsed from the first frame, nothing grows.
+	expect(back.blocks.map((block) => block.state)).toEqual(["fit"]);
+	expect(Math.abs((settled.blocks[0]?.height ?? -1) - settled.collapsedHeight)).toBeLessThan(0.02);
+	for (const height of settled.reported) expect(height).toBe(Math.round(settled.predictedBody));
+	expect(errors).toEqual([]);
+}, 20_000);

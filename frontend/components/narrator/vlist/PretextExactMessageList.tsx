@@ -84,6 +84,7 @@ import {
 	resolveOlderHistoryAutoLoadEnabled,
 } from "../history/older-history-auto-load";
 import { useRenderLod } from "../lod/RenderLodCtx";
+import { MermaidViewMemory, MermaidViewMemoryContext } from "../markdown/mermaid-view-state";
 import { type MessageSelectionResolver, useMessageSelection } from "../message/MessageSelectionCtx";
 import { resolveEditorInitialText } from "../message/message-edit-text";
 import type { MessageListHandle, MessageListTailMeta } from "../message/message-list-handle";
@@ -1055,6 +1056,15 @@ export const PretextExactMessageList = memo(
 			const dynamicRowKeysRef = useRef<ReadonlySet<string>>(new Set<string>());
 			const rowWidthsRef = useRef<Pick<ReadonlyMap<string, number>, "get">>(new Map());
 			const heightOverrideWidthsRef = useRef(new Map<string, number>());
+			// The reader's per-diagram size choices, kept beside the overrides they produce:
+			// a row that leaves the window unmounts, and a diagram left at "actual size"
+			// must come back at it while its tall override still stands. Cleared wherever
+			// the overrides are forgotten (a narrator switch), or a restored diagram would
+			// grow a row the arithmetic layout had just reset.
+			const mermaidViewMemoryRef = useRef<MermaidViewMemory | null>(null);
+			if (mermaidViewMemoryRef.current === null)
+				mermaidViewMemoryRef.current = new MermaidViewMemory();
+			const mermaidViewMemory = mermaidViewMemoryRef.current;
 			const heightOverridesForResizeRef = useRef<ReadonlyMap<string, number>>(new Map());
 			const readHeightOverrides = useCallback(() => heightOverridesForResizeRef.current, []);
 			// Sub-pixel jitter guard: ignore reports within 1px of the recorded value so a
@@ -2500,6 +2510,7 @@ export const PretextExactMessageList = memo(
 				reflectionTakeOverCacheRef.current.clear();
 				permissionHeightReportersRef.current.clear();
 				heightOverrideWidthsRef.current.clear();
+				mermaidViewMemoryRef.current?.clear();
 				resizeDirtyKeysRef.current.clear();
 				// Closing rows are released by `MotionOp.onDone`, which only runs for
 				// animations this shell still owns. A narrator switch is not an unmount, so
@@ -6013,7 +6024,9 @@ export const PretextExactMessageList = memo(
 								})}
 								<ReasoningTranslationVisibilityContext.Provider value={translationVisibility}>
 									<VListInteractionAdmissionContext.Provider value={interactionAdmission}>
-										{windowRowElements}
+										<MermaidViewMemoryContext.Provider value={mermaidViewMemory}>
+											{windowRowElements}
+										</MermaidViewMemoryContext.Provider>
 									</VListInteractionAdmissionContext.Provider>
 								</ReasoningTranslationVisibilityContext.Provider>
 							</div>

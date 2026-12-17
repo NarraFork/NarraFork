@@ -11,11 +11,21 @@ import {
 	IconArrowsMinimize,
 	IconDownload,
 } from "@tabler/icons-react";
-import { type CSSProperties, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+	type CSSProperties,
+	memo,
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { PANZOOM_TOOLTIP_Z, PanZoomStage } from "../../common/PanZoomStage";
 import classes from "./MarkdownContent.module.css";
+import type { MermaidSizeMode, MermaidViewMemory } from "./mermaid-view-state";
 
 /**
  * Lazily-loaded mermaid renderer. mermaid is a large dependency (~500KB+), so it
@@ -284,7 +294,7 @@ const toolbarStyle: CSSProperties = {
 	zIndex: 1,
 };
 
-type SizeMode = "fit" | "actual";
+type SizeMode = MermaidSizeMode;
 
 /**
  * Build a standalone PNG data blob from a rendered <svg> element.
@@ -353,6 +363,14 @@ interface MermaidDiagramProps {
 	 * failure only surfaces once the source is final (or stops changing).
 	 */
 	provisional?: boolean;
+	/**
+	 * Where the reader's size choice outlives this component (see mermaid-view-state):
+	 * the exact list unmounts a row that leaves its window, and a diagram the reader
+	 * set to "actual size" must come back at that size, or the row the shell still
+	 * holds at the tall height would shrink with nobody touching it. Both or neither.
+	 */
+	viewMemory?: MermaidViewMemory;
+	viewId?: string;
 }
 
 type Shown = { code: string; svg: string };
@@ -361,21 +379,35 @@ export const MermaidDiagram = memo(function MermaidDiagram({
 	code,
 	defaultSizeMode = "fit",
 	provisional = false,
+	viewMemory,
+	viewId,
 }: MermaidDiagramProps) {
 	const { t } = useTranslation("common");
 	const source = code.trim();
 	const tooLarge = code.length > MERMAID_MAX_CHARS;
 	// A remount of a diagram rendered moments ago (scrolled back into the window,
 	// or the live row swapped for the committed one) paints its result at once.
+	// A diagram the reader resized comes back at that size (see `viewMemory`).
 	const [initial] = useState(() => {
+		const record = viewMemory && viewId ? viewMemory.get(viewId) : undefined;
 		const cached = !tooLarge && source ? readRenderCache(source) : undefined;
+		let shown: Shown | null =
+			cached?.kind === "svg" ? { code: source, svg: adoptCachedSvg(cached, nextRenderId()) } : null;
+		// Mid-stream the newest source has usually not rendered yet: show the diagram
+		// that was on screen before the remount (marked stale) while it does.
+		if (!cached && !tooLarge && record?.shownCode && record.shownCode !== source) {
+			const previous = readRenderCache(record.shownCode);
+			if (previous?.kind === "svg") {
+				shown = { code: record.shownCode, svg: adoptCachedSvg(previous, nextRenderId()) };
+			}
+		}
+		const sizeMode = record?.mode ?? defaultSizeMode;
 		return {
-			shown:
-				cached?.kind === "svg"
-					? { code: source, svg: adoptCachedSvg(cached, nextRenderId()) }
-					: null,
+			shown,
 			failedCode: cached?.kind === "error" ? source : null,
 			settledCode: cached ? source : null,
+			sizeMode,
+			reservedHeight: sizeMode === "actual" ? record?.height : undefined,
 		};
 	});
 	/** The newest successful render. Kept up while a newer source renders or fails provisionally. */
@@ -387,7 +419,7 @@ export const MermaidDiagram = memo(function MermaidDiagram({
 	/** A provisional source that failed and then stopped changing (see mermaidStreamingTimings). */
 	const [stalledCode, setStalledCode] = useState<string | null>(null);
 	const svg = shown?.svg ?? null;
-	const [sizeMode, setSizeMode] = useState<SizeMode>(defaultSizeMode);
+	const [sizeMode, setSizeMode] = useState<SizeMode>(initial.sizeMode);
 	const [exportError, setExportError] = useState(false);
 	const [fullscreen, { open: openFullscreen, close: closeFullscreen }] = useDisclosure(false);
 	const svgHostRef = useRef<HTMLDivElement>(null);
@@ -521,10 +553,45 @@ export const MermaidDiagram = memo(function MermaidDiagram({
 	// the <svg> node and discarding the sizing written here. With a fresh literal the
 	// node was rebuilt on re-renders this effect does not observe, so the sizing was
 	// silently lost. `[svg, sizeMode]` covers every case in which the node can change.
-	useEffect(() => {
+	//
+	// A layout effect, not a passive one: a diagram remounted in "actual" mode must be
+	// at its full height before the first paint and before the row's height reporter
+	// reads it, or the row would report the capped height and then grow back.
+	useLayoutEffect(() => {
 		if (!svg) return;
 		applySvgSize(svgHostRef.current, sizeMode);
 	}, [svg, sizeMode]);
+
+	// Keep the reader's choice where the next mount of this diagram finds it. Only a
+	// mode other than the default is a choice; going back to it forgets the record.
+	useLayoutEffect(() => {
+		if (!viewMemory || !viewId) return;
+		if (sizeMode === defaultSizeMode) viewMemory.delete(viewId);
+		else viewMemory.update(viewId, { mode: sizeMode });
+	}, [viewMemory, viewId, sizeMode, defaultSizeMode]);
+
+	const shownCode = shown?.code;
+	useLayoutEffect(() => {
+		if (!viewMemory || !viewId || sizeMode === defaultSizeMode || !shownCode) return;
+		viewMemory.update(viewId, { shownCode });
+	}, [viewMemory, viewId, sizeMode, defaultSizeMode, shownCode]);
+
+	// The painted height in "actual" mode, for a remount that cannot paint at once.
+	const recordHeight = useCallback(
+		(node: HTMLDivElement | null) => {
+			if (!node || !viewMemory || !viewId || sizeMode !== "actual") return;
+			const write = () => {
+				const height = node.offsetHeight;
+				if (height > 0) viewMemory.update(viewId, { height });
+			};
+			write();
+			if (typeof ResizeObserver === "undefined") return;
+			const observer = new ResizeObserver(write);
+			observer.observe(node);
+			return () => observer.disconnect();
+		},
+		[viewMemory, viewId, sizeMode],
+	);
 
 	// Size the fullscreen SVG to contain within the viewport as a starting point;
 	// PanZoomStage then handles wheel/drag/pinch zoom from there. We MUST give the
@@ -600,7 +667,11 @@ export const MermaidDiagram = memo(function MermaidDiagram({
 	if (tooLarge || failed) {
 		const boxed = sizeMode === "fit";
 		return (
-			<div data-nf-mermaid-state="fallback" style={boxed ? fallbackBoxStyle : undefined}>
+			<div
+				ref={recordHeight}
+				data-nf-mermaid-state="fallback"
+				style={boxed ? fallbackBoxStyle : undefined}
+			>
 				{failed && (
 					<Text size="xs" c="red" mb={boxed ? 0 : 4} style={{ flex: "none" }}>
 						{t("mermaidRenderFailed")}
@@ -627,7 +698,18 @@ export const MermaidDiagram = memo(function MermaidDiagram({
 		if (provisional) {
 			const boxed = sizeMode === "fit";
 			return (
-				<div data-nf-mermaid-state="streaming" style={boxed ? fallbackBoxStyle : undefined}>
+				<div
+					ref={recordHeight}
+					data-nf-mermaid-state="streaming"
+					style={
+						boxed
+							? fallbackBoxStyle
+							: // Remounted in "actual" mode: never shorter than it last was.
+								initial.reservedHeight
+								? { minHeight: initial.reservedHeight }
+								: undefined
+					}
+				>
 					<Text size="xs" c="dimmed" fs="italic" mb={boxed ? 0 : 4} style={{ flex: "none" }}>
 						{t("mermaidStreaming")}
 					</Text>
@@ -640,7 +722,17 @@ export const MermaidDiagram = memo(function MermaidDiagram({
 			);
 		}
 		return (
-			<div data-nf-mermaid-state="rendering" style={collapsedBoxStyle}>
+			<div
+				ref={recordHeight}
+				data-nf-mermaid-state="rendering"
+				style={
+					sizeMode === "actual" && initial.reservedHeight
+						? // Remounted in "actual" mode with no render to paint yet: hold the
+							// height it last had, so the row neither shrinks nor grows back.
+							{ ...collapsedBoxStyle, height: initial.reservedHeight }
+						: collapsedBoxStyle
+				}
+			>
 				<Text size="xs" c="dimmed" fs="italic">
 					{t("mermaidRendering")}
 				</Text>
@@ -655,6 +747,7 @@ export const MermaidDiagram = memo(function MermaidDiagram({
 	return (
 		<>
 			<div
+				ref={recordHeight}
 				className={classes.mermaidContainer}
 				data-nf-mermaid-state={sizeMode}
 				data-nf-mermaid-stale={stale ? "" : undefined}
