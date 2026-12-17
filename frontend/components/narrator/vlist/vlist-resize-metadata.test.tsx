@@ -417,6 +417,8 @@ it("bounds production row caches through repeated mounts/trims and narrator swit
 		reflectionTakeOverCacheRef: ref(),
 		permissionHeightReportersRef: ref(),
 		heightOverrideWidthsRef: ref(),
+		// Reader size choices for Mermaid diagrams are cleared with the height overrides.
+		mermaidViewMemoryRef: ref(),
 		resizeDirtyKeysRef: { current: new Set<string>() },
 		resizeFormHeightsRef: ref(),
 		pendingTrimSweepRef: { current: true },
@@ -476,7 +478,9 @@ it("bounds production row caches through repeated mounts/trims and narrator swit
 		expect(state.resizeDirtyKeysRef.current.size).toBe(10);
 		expect(state.resizeFormHeightsRef.current.size).toBe(1);
 	}
+	state.mermaidViewMemoryRef.current.set("diagram", { mode: "actual" });
 	reset(runtime, state, []);
+	expect(state.mermaidViewMemoryRef.current.size).toBe(0);
 	expect(state.textReadingDetachedRef.current).toBe(false);
 	expect(state.loadedTopNarratorRef.current).toBeNull();
 	for (const map of rowMaps) expect(map.size).toBe(0);

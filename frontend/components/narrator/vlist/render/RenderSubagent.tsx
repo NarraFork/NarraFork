@@ -89,6 +89,7 @@ import { CategoryChip } from "./category-chip";
 import { categoryIcon } from "./category-icons";
 import { DiffStatsText } from "./diff-stats-text";
 import { swallowSelectionClick } from "./key-activate";
+import { MermaidBodyPart } from "./MermaidBodyPart";
 import { RenderMarkdown } from "./RenderMarkdown";
 import { RenderInlinePermission } from "./RenderPermission";
 import {
@@ -862,7 +863,9 @@ function SubagentInner({
 				}}
 			>
 				{measured.effectiveExpanded && measured.descriptionMeasured ? (
-					<RenderMarkdown measured={measured.descriptionMeasured} />
+					<MermaidBodyPart part="subagent:description">
+						<RenderMarkdown measured={measured.descriptionMeasured} />
+					</MermaidBodyPart>
 				) : (
 					<p className={ROW_TEXT_CLASS} data-truncate="end" style={{ color: DIMMED }}>
 						{description}
@@ -1245,11 +1248,13 @@ function SubagentBody({
 				</Group>
 				{promptOpen && measured.promptMeasured ? (
 					<div style={{ marginTop: PROMPT_BODY_MARGIN_TOP }}>
-						<RenderToolBody
-							measured={measured.promptMeasured}
-							viewTarget={promptTarget}
-							viewControls={viewControls}
-						/>
+						<MermaidBodyPart part="subagent:prompt">
+							<RenderToolBody
+								measured={measured.promptMeasured}
+								viewTarget={promptTarget}
+								viewControls={viewControls}
+							/>
+						</MermaidBodyPart>
 					</div>
 				) : null}
 			</div>,
@@ -1482,11 +1487,13 @@ function SubagentBody({
 					boxSizing: "border-box",
 				}}
 			>
-				<RenderToolBody
-					measured={measured.resultMeasured}
-					viewTarget={resultTarget}
-					viewControls={viewControls}
-				/>
+				<MermaidBodyPart part="subagent:result">
+					<RenderToolBody
+						measured={measured.resultMeasured}
+						viewTarget={resultTarget}
+						viewControls={viewControls}
+					/>
+				</MermaidBodyPart>
 			</div>,
 		);
 		top += measured.resultBlockHeight;
