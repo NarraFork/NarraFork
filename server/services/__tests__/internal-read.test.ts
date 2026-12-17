@@ -9,6 +9,7 @@ import {
 	narratorToolCalls,
 } from "../../db/schema";
 import type { AgentConfig, ToolContext } from "../../lib/agent/types";
+import { decodeRelationalToolOutputs, toolCallRowQueryOptions } from "../tool-call-output";
 
 const { db, sqlite, dispose } = getFileTestDb();
 const realDb = { ...(await import("../../db")) };
@@ -71,7 +72,12 @@ async function run(cfg = config()) {
 	});
 }
 async function childRow() {
-	return db.query.narratorToolCalls.findFirst({ where: eq(narratorToolCalls.toolName, "Read") });
+	return decodeRelationalToolOutputs(
+		await db.query.narratorToolCalls.findFirst({
+			...toolCallRowQueryOptions(),
+			where: eq(narratorToolCalls.toolName, "Read"),
+		}),
+	);
 }
 beforeEach(async () => {
 	cleanDb(sqlite);
@@ -149,7 +155,7 @@ test("内部Read持久行关联真实父attempt，不修改模型消息", async 
 		__internalRead: { parentToolCallId: "parent-row", parentAttempt: 1, sequence: 1 },
 	});
 	expect(child?.status).toBe("success");
-	expect(child?.legacyOutputJson).toMatchObject({
+	expect(child?.outputJson).toMatchObject({
 		output: "complete text",
 		metadata: { complete: true },
 	});

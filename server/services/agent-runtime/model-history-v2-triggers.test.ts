@@ -426,6 +426,99 @@ describe("model-history v2 triggers", () => {
 		expect(readSqliteModelHistorySignature(sqlite, "n1").revision).toBe(String(revision()));
 	});
 
+	test("v8: a result counts where readers see it, on its side row or its legacy column", () => {
+		envelope("m1", 2, "assistant");
+		block("t1", "m1", { kind: "tool", phase: "done", wireId: "call-1" });
+		sqlite.run(
+			`INSERT INTO narrator_tool_calls (id, narrator_id, message_id, tool_use_id, tool_name, status, output_json, execution_attempt, block_id, created_at) VALUES ('a1', 'n1', 'm1', 'call-1', 'Read', 'running', NULL, 1, 't1', ?)`,
+			[NOW],
+		);
+		sqlite.run(
+			`UPDATE narrator_tool_calls SET status = 'success', output_json = '"ok"' WHERE id = 'a1'`,
+		);
+		expect(phase("t1")).toBe("done");
+		const queued = () =>
+			(sqlite.prepare("SELECT count(*) AS n FROM narrator_block_sync_queue").get() as { n: number })
+				.n;
+		const modelRevision = () =>
+			(
+				sqlite
+					.prepare("SELECT model_revision AS r FROM narrator_tool_calls WHERE id = 'a1'")
+					.get() as {
+					r: number;
+				}
+			).r;
+		const side =
+			(sql: string, ...params: string[]) =>
+			() =>
+				sqlite.run(sql, params);
+		const ledger = (output: string | null) => () =>
+			sqlite.run("UPDATE narrator_tool_calls SET output_json = ? WHERE id = 'a1'", [output]);
+		sqlite.run("DELETE FROM narrator_block_sync_queue");
+		const calls = modelRevision();
+		// Moving the same value, side row first, changes nothing readers see.
+		expect(
+			bumps(
+				side(`INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES ('a1', '"ok"')`),
+			),
+		).toBe(false);
+		expect(bumps(ledger(null))).toBe(false);
+		expect(queued()).toBe(0);
+		expect(modelRevision()).toBe(calls);
+		// The side row is what readers see now.
+		expect(
+			bumps(
+				side(`UPDATE narrator_tool_outputs SET output_json = '"new"' WHERE tool_call_id = 'a1'`),
+			),
+		).toBe(true);
+		expect(modelRevision()).toBe(calls + 1);
+		expect(queued()).toBe(1);
+		sqlite.run("DELETE FROM narrator_block_sync_queue");
+		expect(bumps(ledger('"hidden"'))).toBe(false);
+		expect(queued()).toBe(0);
+		expect(
+			bumps(
+				side(
+					`UPDATE narrator_tool_outputs SET output_json = '{"_text":"bad","_broken":true}' WHERE tool_call_id = 'a1'`,
+				),
+			),
+		).toBe(true);
+		expect(phase("t1")).toBe("failed");
+		// Deleting the side row shows the legacy value again.
+		expect(bumps(side("DELETE FROM narrator_tool_outputs WHERE tool_call_id = 'a1'"))).toBe(true);
+		expect(phase("t1")).toBe("done");
+		// With no side row, the legacy column counts by itself.
+		sqlite.run("DELETE FROM narrator_block_sync_queue");
+		expect(bumps(ledger('"again"'))).toBe(true);
+		expect(queued()).toBe(1);
+		// A status change still counts and queues under a side row.
+		sqlite.run(
+			`INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES ('a1', '"again"')`,
+		);
+		sqlite.run("DELETE FROM narrator_block_sync_queue");
+		expect(
+			bumps(() => sqlite.run("UPDATE narrator_tool_calls SET status = 'fail' WHERE id = 'a1'")),
+		).toBe(true);
+		expect(queued()).toBe(1);
+		// A writer's upsert enqueues a message already queued without a conflict: an outer
+		// upsert overrides a trigger's OR IGNORE.
+		expect(queued()).toBe(1);
+		expect(
+			bumps(() =>
+				sqlite.run(
+					`INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES ('a1', '"upserted"') ON CONFLICT (tool_call_id) DO UPDATE SET output_json = excluded.output_json`,
+				),
+			),
+		).toBe(true);
+		expect(queued()).toBe(1);
+		// Deleting the call cascades to its side row without failing.
+		sqlite.run("DELETE FROM narrator_tool_calls WHERE id = 'a1'");
+		expect(
+			sqlite.prepare("SELECT count(*) AS n FROM narrator_tool_outputs").get() as { n: number },
+		).toEqual({ n: 0 });
+		expect(readSqliteModelHistorySignature(sqlite, "n1").trusted).toBe(true);
+	});
+
 	test("the installed contract is exactly the rendered trigger set", () => {
 		const names = (
 			sqlite

@@ -74,6 +74,7 @@ import { claimNextRefSeq } from "../narrator-refs/seq-store";
 import { exactly, writeRuntimeCountersSync } from "../narrator-runtime-counters";
 import { narratorService } from "../narrator-service";
 import { storedTitleSlug } from "../subagent-alias";
+import { writeToolOutputSync } from "../tool-call-output";
 
 /** Messages per insert transaction. Small enough that one batch never stalls the loop. */
 export const IMPORT_BATCH_MESSAGES = 200;
@@ -411,7 +412,12 @@ async function insertRows(
 						isCompact: row.isCompact ? 1 : 0,
 					})
 					.run();
-				for (const call of row.toolCalls) tx.insert(narratorToolCalls).values(call).run();
+				for (const { legacyOutputJson, ...call } of row.toolCalls) {
+					tx.insert(narratorToolCalls)
+						.values({ ...call, legacyOutputJson: null })
+						.run();
+					writeToolOutputSync(tx, call.id, legacyOutputJson);
+				}
 			}
 		});
 		await yieldToLoop();

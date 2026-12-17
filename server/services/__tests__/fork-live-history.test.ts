@@ -14,6 +14,7 @@ import {
 	narratorToolContinuations,
 } from "../../db/schema";
 import { readNarratorContextBlobSync } from "../narrator-context-blobs";
+import { toolCallRowColumns } from "../tool-call-output";
 import { captureWorkerRejectionThrower, getNarratorWorkerTestDb } from "./narrator-worker-fixture";
 
 const fixture = getNarratorWorkerTestDb();
@@ -88,7 +89,7 @@ function blocksOf(messageId: string) {
 
 function callsOf(messageId: string) {
 	return db
-		.select()
+		.select(toolCallRowColumns)
 		.from(narratorToolCalls)
 		.where(eq(narratorToolCalls.messageId, messageId))
 		.all();
@@ -515,12 +516,12 @@ for (const ancestorDepth of [0, 1, 2]) {
 		const snapshotId = childRefs.find((ref) => ref.seq === refsOf("source")[1].seq)
 			?.messageId as string;
 		expect(snapshotId).toBeString();
-		expect(callsOf(snapshotId)[0].legacyOutputJson).toEqual({
+		expect(callsOf(snapshotId)[0].outputJson).toEqual({
 			taskId: "old-task",
 			output: "before fork",
 		});
 		expect(snapshotId).not.toBe(partial.id);
-		expect(callsOf(partial.id)[0].legacyOutputJson).toEqual({
+		expect(callsOf(partial.id)[0].outputJson).toEqual({
 			taskId: "old-task",
 			output: "after fork",
 		});
@@ -615,8 +616,8 @@ for (const detached of [false, true]) {
 			callId,
 		);
 		await ensureAllRefsMaterialized(child.id);
-		expect(callsOf(snapshotId)[0].legacyOutputJson).toBe("before fork");
-		expect(callsOf(partial.id)[0].legacyOutputJson).toBe("after fork");
+		expect(callsOf(snapshotId)[0].outputJson).toBe("before fork");
+		expect(callsOf(partial.id)[0].outputJson).toBe("after fork");
 	});
 }
 
@@ -691,8 +692,8 @@ test("exhausted auxiliary provenance discovery still freezes a real producer via
 		callId,
 	);
 	await ensureAllRefsMaterialized(child.id);
-	expect(callsOf(snapshotId)[0].legacyOutputJson).toBe("before fork");
-	expect(callsOf(partial.id)[0].legacyOutputJson).toBe("after fork");
+	expect(callsOf(snapshotId)[0].outputJson).toBe("before fork");
+	expect(callsOf(partial.id)[0].outputJson).toBe("after fork");
 });
 
 test("producer queries seek parent/status despite large unrelated and completed task histories", async () => {
@@ -865,7 +866,12 @@ test("129 COW and retained pending tool cards stay shared despite their open nat
 		.update(narrators)
 		.set({ parentNarratorId: "source", inheritMode: "full" })
 		.where(eq(narrators.id, "historical"));
-	const calls = callsOf(partial.id);
+	// cowEnvelopeTx copies ledger rows as stored.
+	const calls = db
+		.select()
+		.from(narratorToolCalls)
+		.where(eq(narratorToolCalls.messageId, partial.id))
+		.all();
 	db.transaction((tx) => {
 		const original = readEnvelope(tx, partial.id);
 		if (!original) throw new Error("Missing source message");

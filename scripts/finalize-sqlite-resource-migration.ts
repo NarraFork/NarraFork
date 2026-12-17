@@ -9,7 +9,10 @@ import {
 	MODEL_HISTORY_REVISION_CONTRACT_V1,
 	MODEL_HISTORY_REVISION_CONTRACT_V4,
 	MODEL_HISTORY_REVISION_CONTRACT_V5,
+	MODEL_HISTORY_REVISION_CONTRACT_V7,
 	MODEL_HISTORY_TRIGGER_TABLES,
+	modelHistoryContractOnlyContract,
+	modelHistoryContractOnlySql,
 	modelHistoryReinstall,
 	modelHistoryTriggerSuffix,
 	modelHistoryTriggerTables,
@@ -538,7 +541,13 @@ interface ModelHistoryParts {
 	contract?: string;
 	/** `prefix` + `suffix` are the versioned reinstall around a trigger-table rebuild. */
 	reinstall: boolean;
+	/** The whole migration is `suffix`: a trigger-only install of the current contract. */
+	contractOnly?: boolean;
 }
+/** The contract a trigger-only migration replaces: what the previous migrations installed. */
+const CONTRACT_ONLY_PREVIOUS: Record<string, string> = {
+	[MODEL_HISTORY_REVISION_CONTRACT]: MODEL_HISTORY_REVISION_CONTRACT_V7,
+};
 /** Byte-exact allowlist, not a grammar relaxation: anything else stays schema SQL, which the
  * ordinary parser rejects (DROP/CREATE TRIGGER, altered bodies, extra statements). */
 function modelHistoryParts(
@@ -554,6 +563,16 @@ function modelHistoryParts(
 		);
 		return { prefix: "", schemaSql, suffix: triggerSql, contract, reinstall: false };
 	}
+	const only = modelHistoryContractOnlyContract(before, after, "sqlite");
+	if (only && sql === modelHistoryContractOnlySql("sqlite", only))
+		return {
+			prefix: "",
+			schemaSql: "",
+			suffix: sql,
+			contract: only,
+			reinstall: false,
+			contractOnly: true,
+		};
 	const reinstall = modelHistoryReinstall(before, after, "sqlite");
 	if (
 		reinstall &&
@@ -604,7 +623,9 @@ export function appendModelHistoryReinstall(
 	const retirement = narratorCounterRetirementPrefix(before, after, "sqlite");
 	const head = retirement && sql.startsWith(retirement) ? retirement : "";
 	const body = sql.slice(head.length);
-	if (!reinstall || modelHistoryParts(body, before, after).reinstall) return sql;
+	if (!reinstall) return sql;
+	const parts = modelHistoryParts(body, before, after);
+	if (parts.reinstall || parts.contractOnly) return sql;
 	const guarded = modelHistoryGuardedTables(before);
 	return statementsOf(body).some(({ tokens }) => dropsGuardedTable(tokens, guarded))
 		? `${head}${reinstall.prefix}${body.trim()}${reinstall.suffix}`
@@ -661,6 +682,13 @@ function validateTargetDDL(
 				),
 			);
 			actual.exec(modelHistory.prefix);
+		}
+		if (modelHistory.contractOnly) {
+			// Install over the contract the earlier migrations left: the catalog check below then
+			// proves the trigger-only migration replaces every one of its triggers.
+			const previous = modelHistory.contract && CONTRACT_ONLY_PREVIOUS[modelHistory.contract];
+			if (!previous) throw new Error("Trigger-only migration without a previous contract");
+			actual.exec(renderModelHistoryContractSql("sqlite", previous));
 		}
 		for (const statement of statements) {
 			const t = statement.tokens;
@@ -988,10 +1016,17 @@ export function finalizeResourceMigration(
 	// One canonical form per schema change: a reinstall that rebuilds no trigger table is noise.
 	if (modelHistory.reinstall && !rebuildsTriggerTable)
 		throw new Error("Model-history reinstall without a trigger table rebuild");
-	const finalizedSchema = `${["PRAGMA foreign_keys=OFF;", ...output, "PRAGMA foreign_keys=ON;"].join("\n--> statement-breakpoint\n")}\n`;
-	const finalized = `${retirement}${modelHistory.prefix}${
-		modelHistory.suffix ? `${finalizedSchema.trimEnd()}${modelHistory.suffix}` : finalizedSchema
-	}`;
+	// A trigger-only migration changes no table: it is the contract's SQL and nothing else.
+	if (modelHistory.contractOnly && (statements.length || retirement))
+		throw new Error("Trigger-only migration with schema statements");
+	const finalizedSchema = modelHistory.contractOnly
+		? ""
+		: `${["PRAGMA foreign_keys=OFF;", ...output, "PRAGMA foreign_keys=ON;"].join("\n--> statement-breakpoint\n")}\n`;
+	const finalized = modelHistory.contractOnly
+		? modelHistory.suffix
+		: `${retirement}${modelHistory.prefix}${
+				modelHistory.suffix ? `${finalizedSchema.trimEnd()}${modelHistory.suffix}` : finalizedSchema
+			}`;
 	if (Buffer.byteLength(finalized) > 1024 * 1024)
 		throw new Error("Finalized migration exceeds byte budget");
 	validateTargetDDL(statementsOf(finalizedSchema), before, after, modelHistory, retirement);

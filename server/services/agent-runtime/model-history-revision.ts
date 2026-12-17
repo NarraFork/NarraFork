@@ -11,17 +11,19 @@ const tableOf = (name: string) => {
 	const kind = name.replace(/^model_history_v\d+_/, "");
 	return kind.startsWith("message") || kind.startsWith("sync_message")
 		? "narrator_messages"
-		: kind.startsWith("tool") || kind.startsWith("sync_tool")
-			? "narrator_tool_calls"
-			: kind.startsWith("ref")
-				? "narrator_message_refs"
-				: kind.startsWith("block")
-					? "narrator_blocks"
-					: kind === "sender"
-						? "users"
-						: kind.startsWith("summary")
-							? "narrator_context_blobs"
-							: "narrators";
+		: kind.startsWith("tool_output")
+			? "narrator_tool_outputs"
+			: kind.startsWith("tool") || kind.startsWith("sync_tool")
+				? "narrator_tool_calls"
+				: kind.startsWith("ref")
+					? "narrator_message_refs"
+					: kind.startsWith("block")
+						? "narrator_blocks"
+						: kind === "sender"
+							? "users"
+							: kind.startsWith("summary")
+								? "narrator_context_blobs"
+								: "narrators";
 };
 const sqliteTriggerPredicate = MODEL_HISTORY_SQLITE_TRIGGERS.map(
 	(name) => `(name='${name}' AND tbl_name='${tableOf(name)}')`,

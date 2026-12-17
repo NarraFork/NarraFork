@@ -808,6 +808,14 @@
 			"prevId": "920322a7-9ce8-43db-be48-0f79698dacde",
 			"version": "7",
 			"snapshotDigest": "1fb3e1c7b28b65b8b310c4369c35dcd38191f00a6b725e863c78a77021630d44"
+		},
+		{
+			"idx": 101,
+			"tag": "0101_tool-outputs-v8",
+			"id": "704b6f9e-7771-4251-9bbd-0b5899ce9e51",
+			"prevId": "a21f26d3-05a1-4f49-90bb-80e866ea7765",
+			"version": "7",
+			"snapshotDigest": "00b61a63e6e9d0563b347da647329bb5761add5e4edc81924fdb942b91ed591e"
 		}
 	]
 }

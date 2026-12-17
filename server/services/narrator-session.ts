@@ -458,7 +458,11 @@ import {
 	SnapshotRevertError,
 	unavailableSnapshotRevert,
 } from "./snapshot-revert";
-import { decodeRelationalToolOutputs, toolCallRowQueryOptions } from "./tool-call-output";
+import {
+	decodeRelationalToolOutputs,
+	toolCallRowQueryOptions,
+	writeToolOutputSync,
+} from "./tool-call-output";
 // Tools that may modify files on disk — git status is tracked after these complete.
 // Defined next to the snapshot hooks so both loops agree on the set.
 import { buildTreeSnapshotExecutionHooks } from "./tree-snapshot-loop-hooks";
@@ -9275,23 +9279,29 @@ async function markInterruptedToolCallsForMessageUnlocked(
 	messageId: string,
 	locale: Locale = "en",
 ): Promise<void> {
-	await db
-		.update(narratorToolCalls)
-		.set({
-			status: "fail",
-			errorMessage: "Narrator interrupted by user",
-			legacyOutputJson: getToolMessage("interruptedByUser", locale),
-			outputCleared: false,
-			outputChars: measureSerializedCharacters(getToolMessage("interruptedByUser", locale)),
-			completedAt: new Date().toISOString(),
-		})
-		.where(
-			and(
-				eq(narratorToolCalls.narratorId, narratorId),
-				eq(narratorToolCalls.messageId, messageId),
-				inArray(narratorToolCalls.status, [...INTERRUPTABLE_TOOL_CALL_STATUSES]),
-			),
-		);
+	const output = getToolMessage("interruptedByUser", locale);
+	db.transaction((tx) => {
+		const rows = tx
+			.update(narratorToolCalls)
+			.set({
+				status: "fail",
+				errorMessage: "Narrator interrupted by user",
+				legacyOutputJson: null,
+				outputCleared: false,
+				outputChars: measureSerializedCharacters(output),
+				completedAt: new Date().toISOString(),
+			})
+			.where(
+				and(
+					eq(narratorToolCalls.narratorId, narratorId),
+					eq(narratorToolCalls.messageId, messageId),
+					inArray(narratorToolCalls.status, [...INTERRUPTABLE_TOOL_CALL_STATUSES]),
+				),
+			)
+			.returning({ id: narratorToolCalls.id })
+			.all();
+		for (const row of rows) writeToolOutputSync(tx, row.id, output);
+	});
 	queueContextCharacterRefresh(narratorId, messageId);
 }
 
@@ -9308,23 +9318,29 @@ async function cleanupOrphanedToolCalls(narratorId: string, locale: Locale = "en
 }
 
 async function cleanupOrphanedToolCallsUnlocked(narratorId: string, locale: Locale): Promise<void> {
-	const changed = await db
-		.update(narratorToolCalls)
-		.set({
-			status: "fail",
-			errorMessage: "Narrator interrupted by user",
-			legacyOutputJson: getToolMessage("interruptedByUser", locale),
-			outputCleared: false,
-			outputChars: measureSerializedCharacters(getToolMessage("interruptedByUser", locale)),
-			completedAt: new Date().toISOString(),
-		})
-		.where(
-			and(
-				eq(narratorToolCalls.narratorId, narratorId),
-				inArray(narratorToolCalls.status, [...INTERRUPTABLE_TOOL_CALL_STATUSES]),
-			),
-		)
-		.returning({ messageId: narratorToolCalls.messageId });
+	const output = getToolMessage("interruptedByUser", locale);
+	const changed = db.transaction((tx) => {
+		const rows = tx
+			.update(narratorToolCalls)
+			.set({
+				status: "fail",
+				errorMessage: "Narrator interrupted by user",
+				legacyOutputJson: null,
+				outputCleared: false,
+				outputChars: measureSerializedCharacters(output),
+				completedAt: new Date().toISOString(),
+			})
+			.where(
+				and(
+					eq(narratorToolCalls.narratorId, narratorId),
+					inArray(narratorToolCalls.status, [...INTERRUPTABLE_TOOL_CALL_STATUSES]),
+				),
+			)
+			.returning({ id: narratorToolCalls.id, messageId: narratorToolCalls.messageId })
+			.all();
+		for (const row of rows) writeToolOutputSync(tx, row.id, output);
+		return rows;
+	});
 	for (const row of changed) queueContextCharacterRefresh(narratorId, row.messageId);
 }
 

@@ -27,6 +27,7 @@ import {
 	registerRecoverySource,
 	withRecoveryAdvance,
 } from "./recovery-handoff";
+import { writeToolOutputSync } from "./tool-call-output";
 import {
 	type EpochScope,
 	hasPersistedToolContinuationResult,
@@ -683,26 +684,32 @@ async function finalizeInterruptedRecoveryParent(
 	}
 	const ordinary = interruptedToolResults.filter((record) => record.kind !== "send_await");
 	if (ordinary.length > 0) {
-		const changed = await db
-			.update(narratorToolCalls)
-			.set({
-				status: "fail",
-				errorMessage,
-				legacyOutputJson: getToolMessage("interruptedByUser", locale),
-				outputCleared: false,
-				outputChars: measureSerializedCharacters(getToolMessage("interruptedByUser", locale)),
-				completedAt: new Date().toISOString(),
-			})
-			.where(
-				and(
-					inArray(
-						narratorToolCalls.id,
-						ordinary.map((record) => record.toolCallId),
+		const output = getToolMessage("interruptedByUser", locale);
+		const changed = db.transaction((tx) => {
+			const rows = tx
+				.update(narratorToolCalls)
+				.set({
+					status: "fail",
+					errorMessage,
+					legacyOutputJson: null,
+					outputCleared: false,
+					outputChars: measureSerializedCharacters(output),
+					completedAt: new Date().toISOString(),
+				})
+				.where(
+					and(
+						inArray(
+							narratorToolCalls.id,
+							ordinary.map((record) => record.toolCallId),
+						),
+						inArray(narratorToolCalls.status, ["initializing", "pending", "running"]),
 					),
-					inArray(narratorToolCalls.status, ["initializing", "pending", "running"]),
-				),
-			)
-			.returning({ messageId: narratorToolCalls.messageId });
+				)
+				.returning({ id: narratorToolCalls.id, messageId: narratorToolCalls.messageId })
+				.all();
+			for (const row of rows) writeToolOutputSync(tx, row.id, output);
+			return rows;
+		});
 		for (const row of changed) queueContextCharacterRefresh(narratorId, row.messageId);
 	}
 	await narratorService.updateStatus(narratorId, "idle", {

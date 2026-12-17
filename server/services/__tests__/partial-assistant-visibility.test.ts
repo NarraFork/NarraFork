@@ -22,6 +22,7 @@ import { cleanDb, readTestMessageContent } from "../../../tests/setup";
 import { OutputContentAccumulator } from "../../lib/agent/output-content";
 import { toTurns } from "../../lib/agent/projection/turns";
 import type { AgentConfig, AgentEvent, ContentBlock } from "../../lib/agent/types";
+import { toolOutputSql } from "../../lib/tool-output-sql";
 import type { EventHandlerContext } from "../narrator-event-handler";
 import { messageVersionSql } from "../narrator-runtime-counters";
 import { getNarratorWorkerTestDb } from "./narrator-worker-fixture";
@@ -301,7 +302,7 @@ describe("partial assistant visibility", () => {
 
 		const stored = sqlite
 			.prepare(
-				"SELECT input_json AS input, output_json AS output FROM narrator_tool_calls WHERE id = ?",
+				`SELECT input_json AS input, ${toolOutputSql()} AS output FROM narrator_tool_calls WHERE id = ?`,
 			)
 			.get(toolCallId) as { input: string; output: string };
 		expect(JSON.parse(stored.input)).toEqual(input);

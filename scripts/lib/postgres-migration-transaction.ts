@@ -16,6 +16,10 @@ import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
 import {
 	appendGeneratedModelHistoryTriggers,
 	generatedModelHistoryTriggerContract,
+	MODEL_HISTORY_REVISION_CONTRACT,
+	modelHistoryContractInstalled,
+	modelHistoryContractOnlyContract,
+	modelHistoryContractOnlySql,
 	modelHistoryTriggerSuffix,
 	renderModelHistoryContractSql,
 	splitGeneratedModelHistoryTriggers,
@@ -38,6 +42,9 @@ import {
 import { acquireSqliteGenerationLock } from "./sqlite-generation-lock";
 
 export type PostgresMigrationOperation = "baseline" | "generate" | "check" | "resume";
+/** What `drizzle-kit generate --custom` writes: an empty migration, no table changes. */
+const DRIZZLE_CUSTOM_MIGRATION_PLACEHOLDER =
+	"-- Custom SQL migration file, put your code below! --";
 export interface PostgresMigrationOptions {
 	root?: string;
 	runKit?: typeof runPostgresKit;
@@ -453,10 +460,13 @@ function validateReceiptPayload(root: string, receipt: Receipt): string {
 			}
 			if (sqlDigest !== digest(rendered))
 				throw new Error("PostgreSQL pending model-history trigger renderer changed");
-			splitGeneratedModelHistoryTriggers(
-				readBounded(join(stage, "publish", `${latest.tag}.sql`), MAX_SQL_BYTES),
-				modelHistoryTriggerSuffix("postgres", contract),
-			);
+			const sql = readBounded(
+				join(stage, "publish", `${latest.tag}.sql`),
+				MAX_SQL_BYTES,
+			).toString();
+			// A trigger-only migration is the contract's SQL alone; anything else ends with it.
+			if (sql !== modelHistoryContractOnlySql("postgres", contract))
+				splitGeneratedModelHistoryTriggers(sql, modelHistoryTriggerSuffix("postgres", contract));
 		}
 	}
 	return stage;
@@ -557,21 +567,29 @@ async function publish(
 function parseArgs(
 	operation: PostgresMigrationOperation,
 	args: string[],
-): { dryRun: boolean; custom: boolean } {
+): { dryRun: boolean; custom: boolean; triggersOnly: boolean; kitArgs: string[] } {
 	if (operation === "baseline") {
 		if (args.some((arg) => arg !== "--dry-run") || args.length > 1)
 			throw new Error("baseline accepts only --dry-run (structural convergence, not SQL squash)");
-		return { dryRun: args.includes("--dry-run"), custom: false };
+		return {
+			dryRun: args.includes("--dry-run"),
+			custom: false,
+			triggersOnly: false,
+			kitArgs: args,
+		};
 	}
 	if (operation !== "generate") {
 		if (args.length) throw new Error(`${operation} does not accept additional flags`);
-		return { dryRun: false, custom: false };
+		return { dryRun: false, custom: false, triggersOnly: false, kitArgs: args };
 	}
 	let custom = false;
+	let triggersOnly = false;
 	let named = false;
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i] ?? "";
 		if (arg === "--custom" && !custom) custom = true;
+		// Drizzle's empty custom file, filled with the current model-history contract.
+		else if (arg === "--triggers-only" && !triggersOnly) triggersOnly = true;
 		else if ((arg === "--name" || arg.startsWith("--name=")) && !named) {
 			named = true;
 			const name = arg === "--name" ? args[++i] : arg.slice(7);
@@ -579,7 +597,13 @@ function parseArgs(
 				throw new Error("Invalid PostgreSQL migration --name");
 		} else throw new Error(`Unsupported PostgreSQL generate flag: ${arg}`);
 	}
-	return { dryRun: false, custom };
+	if (custom && triggersOnly) throw new Error("--triggers-only already is a custom generation");
+	return {
+		dryRun: false,
+		custom: custom || triggersOnly,
+		triggersOnly,
+		kitArgs: args.map((arg) => (arg === "--triggers-only" ? "--custom" : arg)),
+	};
 }
 function result(
 	operation: PostgresMigrationOperation,
@@ -604,7 +628,7 @@ export async function executePostgresMigrations(
 ): Promise<PostgresMigrationResult> {
 	if (!["baseline", "generate", "check", "resume"].includes(operation))
 		throw new Error(`Unsupported PostgreSQL migration operation: ${operation}`);
-	const { dryRun, custom } = parseArgs(operation, args);
+	const { dryRun, custom, triggersOnly, kitArgs } = parseArgs(operation, args);
 	const { root, folder, meta } = rootPaths(options.root);
 	if (operation !== "resume" && exists(join(meta, PENDING_FILE)))
 		throw new Error("Unfinished PostgreSQL generation pending receipt exists; use resume");
@@ -666,6 +690,19 @@ export async function executePostgresMigrations(
 		const before = readPgMetadata(folder, { allowLegacy: operation === "baseline" });
 		if (operation === "baseline" && before.mode === "baseline")
 			return result(operation, before, false);
+		// Refused before Drizzle runs: an installer's plain CREATE statements fail on a replay.
+		if (
+			triggersOnly &&
+			modelHistoryContractInstalled(
+				parseJournal(before.journalText).entries.map((prior) =>
+					readBounded(join(folder, `${prior.tag}.sql`), MAX_SQL_BYTES).toString(),
+				),
+				MODEL_HISTORY_REVISION_CONTRACT,
+			)
+		)
+			throw new Error(
+				`An earlier migration already installs ${MODEL_HISTORY_REVISION_CONTRACT}; a trigger-only migration would install it twice`,
+			);
 		owned = makeStage(root);
 		let files: Record<string, string | Uint8Array>;
 		let schema: Receipt["schema"];
@@ -680,7 +717,7 @@ export async function executePostgresMigrations(
 					root,
 					stageOut: owned.stageRelative,
 					operation: "generate",
-					args,
+					args: kitArgs,
 					schemaPath: schema.path,
 					interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
 				}),
@@ -803,21 +840,37 @@ export async function executePostgresMigrations(
 			validateHistory(parseJournal(preservedJournal), history, snapshotText);
 			// Append only to this freshly generated schema transition, after native
 			// snapshot convergence but BEFORE any durable receipt/hash is produced.
-			const triggerContract = generatedModelHistoryTriggerContract(
-				{ tables: before.snapshot.tables },
-				{ tables: snapshot.tables },
-				"postgres",
-			);
+			const rawSql = readBounded(join(owned.stage, sqlPath), MAX_SQL_BYTES).toString();
+			const onlyContract = triggersOnly
+				? modelHistoryContractOnlyContract(
+						{ tables: before.snapshot.tables },
+						{ tables: snapshot.tables },
+						"postgres",
+					)
+				: undefined;
+			if (triggersOnly && (!onlyContract || rawSql !== DRIZZLE_CUSTOM_MIGRATION_PLACEHOLDER))
+				throw new Error(
+					"A trigger-only migration installs only the current model-history contract, once its schema is in place",
+				);
+			const triggerContract =
+				onlyContract ??
+				generatedModelHistoryTriggerContract(
+					{ tables: before.snapshot.tables },
+					{ tables: snapshot.tables },
+					"postgres",
+				);
 			// Dropping the narrators counter columns starts with their narrator_runtime backfill.
-			const generatedSql = prependNarratorCounterRetirement(
-				appendGeneratedModelHistoryTriggers(
-					readBounded(join(owned.stage, sqlPath), MAX_SQL_BYTES),
-					triggerContract ? modelHistoryTriggerSuffix("postgres", triggerContract) : "",
-				),
-				{ tables: before.snapshot.tables },
-				{ tables: snapshot.tables },
-				"postgres",
-			);
+			const generatedSql = onlyContract
+				? modelHistoryContractOnlySql("postgres", onlyContract)
+				: prependNarratorCounterRetirement(
+						appendGeneratedModelHistoryTriggers(
+							rawSql,
+							triggerContract ? modelHistoryTriggerSuffix("postgres", triggerContract) : "",
+						),
+						{ tables: before.snapshot.tables },
+						{ tables: snapshot.tables },
+						"postgres",
+					);
 			if (Buffer.byteLength(generatedSql) > MAX_SQL_BYTES)
 				throw new Error("PostgreSQL generated SQL with triggers exceeds byte budget");
 			if (triggerContract)

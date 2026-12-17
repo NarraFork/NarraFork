@@ -126,6 +126,36 @@ export function ledgerRowWithOutput<R extends { legacyOutputJson: unknown }>(
 type SyncRunner = { run(query: SQL): unknown };
 
 /**
+ * The statement that makes `output` a call's result: its side row holds the JSON (the same
+ * encoding Drizzle gives a JSON text column), and a NULL result has no side row. The caller
+ * clears the ledger's legacy column in the same transaction, so the side row is the only copy.
+ */
+function toolOutputWrite(toolCallId: string, output: unknown): SQL {
+	return output === null || output === undefined
+		? sql`DELETE FROM narrator_tool_outputs WHERE tool_call_id = ${toolCallId}`
+		: sql`INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES (${toolCallId}, ${JSON.stringify(output)})
+			ON CONFLICT (tool_call_id) DO UPDATE SET output_json = excluded.output_json`;
+}
+
+/**
+ * Writes a call's result where it now lives, in the caller's SQLite transaction. Use it with
+ * the ledger update that sets `legacyOutputJson: null` (and only for the rows that update
+ * matched), so a reader never sees two results.
+ */
+export function writeToolOutputSync(runner: SyncRunner, toolCallId: string, output: unknown): void {
+	runner.run(toolOutputWrite(toolCallId, output));
+}
+
+/** {@link writeToolOutputSync} in a PostgreSQL transaction. */
+export async function writeToolOutput(
+	runner: { execute(query: SQL): Promise<unknown> },
+	toolCallId: string,
+	output: unknown,
+): Promise<void> {
+	await runner.execute(toolOutputWrite(toolCallId, output));
+}
+
+/**
  * Gives each copied tool call (`to`) the side-table result of the call it was copied from
  * (`from`), in the caller's transaction. A copy spreads the source's ledger columns, which
  * carries a legacy result; this carries one that already moved. Sources without a side row are

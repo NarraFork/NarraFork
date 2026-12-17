@@ -3,13 +3,15 @@
  * copies them into `narrator_runtime`: a side value that is already set wins (it is newer), a NULL
  * or missing side value takes the legacy one. The later migration that drops
  * `narrators.model_history_revision` (contract v7) does the same for the revision. Each test
- * replays the real journal up to its migration.
+ * replays the real journal; it ends on the current contract (v8, installed by a later
+ * trigger-only migration).
  */
 import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { MODEL_HISTORY_REVISION_CONTRACT } from "../../services/agent-runtime/model-history-revision-sql";
 import { applyPendingMigrationsByHash } from "../run-migrations";
 
 type JournalEntry = { tag: string; when: number };
@@ -163,7 +165,7 @@ test("the legacy model-history revision moves into narrator_runtime before its c
 		{ id: "legacy-only", rev: 5 },
 		{ id: "side-current", rev: 7 },
 	]);
-	// The v7 triggers are live: a rename creates the missing row, starting from 0.
+	// The current triggers are live: a rename creates the missing row, starting from 0.
 	database.run("UPDATE narrators SET title = 'renamed' WHERE id = 'zero'");
 	expect(
 		database
@@ -174,18 +176,25 @@ test("the legacy model-history revision moves into narrator_runtime before its c
 	).toEqual({ rev: 1 });
 	expect(
 		database.query("SELECT installed_version AS v FROM model_history_revision_contracts").all(),
-	).toEqual([{ v: "model-history-v7" }]);
+	).toEqual([{ v: MODEL_HISTORY_REVISION_CONTRACT }]);
 });
 
 /**
  * Hash holes: a source-built database already ran equivalent local migrations, so a release
- * build finds some of these hashes missing and replays them on a v7 database. The retirement
- * backfills find their source column gone (the values already moved), and the v6 install would
- * put back triggers that name the dropped column; the runner skips the one and restores v7 after
- * the other.
+ * build finds some of these hashes missing and replays them on a current-contract database. The
+ * retirement backfills find their source column gone (the values already moved), and the v6 and
+ * v7 installs would put back older triggers (v6's name the dropped column); the runner skips the
+ * one and restores the current contract after the others.
  */
-for (const holes of [["0282"], ["0281"], ["0279"], ["0279", "0281", "0282"]] as const) {
-	test(`a v7 database replays a hash hole at ${holes.join(", ")} and keeps working`, () => {
+for (const holes of [
+	["0282"],
+	["0281"],
+	["0279"],
+	["0284"],
+	["0279", "0281", "0282"],
+	["0282", "0283", "0284"],
+] as const) {
+	test(`a current-contract database replays a hash hole at ${holes.join(", ")} and keeps working`, () => {
 		const journal = readJournal();
 		const database = new Database(":memory:");
 		databases.push(database);
@@ -219,10 +228,10 @@ for (const holes of [["0282"], ["0281"], ["0279"], ["0279", "0281", "0282"]] as 
 		applyPendingMigrationsByHash(database, folder);
 
 		expect(triggers()).toEqual(installed);
-		expect(triggers().every((name) => name.startsWith("model_history_v7_"))).toBe(true);
+		expect(triggers().every((name) => name.startsWith("model_history_v8_"))).toBe(true);
 		expect(
 			database.query("SELECT installed_version AS v FROM model_history_revision_contracts").all(),
-		).toEqual([{ v: "model-history-v7" }]);
+		).toEqual([{ v: MODEL_HISTORY_REVISION_CONTRACT }]);
 		expect(revision()).toEqual({ rev: 1 });
 		// The triggers still work: a rename bumps the runtime row.
 		database.run("UPDATE narrators SET title = 'c' WHERE id = 'kept'");
@@ -306,5 +315,5 @@ test("a local revision retirement ahead of the counters keeps every counter on r
 	]);
 	expect(
 		database.query("SELECT installed_version AS v FROM model_history_revision_contracts").all(),
-	).toEqual([{ v: "model-history-v7" }]);
+	).toEqual([{ v: MODEL_HISTORY_REVISION_CONTRACT }]);
 });

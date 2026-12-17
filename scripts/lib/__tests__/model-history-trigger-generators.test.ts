@@ -10,6 +10,7 @@ import {
 	MODEL_HISTORY_V4_SQLITE_TRIGGERS,
 	MODEL_HISTORY_V5_SQLITE_TRIGGERS,
 	MODEL_HISTORY_V6_SQLITE_TRIGGERS,
+	MODEL_HISTORY_V7_SQLITE_TRIGGERS,
 } from "../../../server/services/agent-runtime/model-history-revision-sql";
 import { generateSqliteMigrations } from "../../generate-sqlite-migrations";
 import {
@@ -20,6 +21,8 @@ import {
 	MODEL_HISTORY_REVISION_CONTRACT_V4,
 	MODEL_HISTORY_REVISION_CONTRACT_V5,
 	MODEL_HISTORY_REVISION_CONTRACT_V6,
+	MODEL_HISTORY_REVISION_CONTRACT_V7,
+	modelHistoryContractOnlySql,
 	modelHistoryReinstall,
 	modelHistoryTriggerSuffix,
 } from "../generated-model-history-triggers";
@@ -33,6 +36,7 @@ import {
 	modelHistoryStateSnapshot,
 	modelHistorySummarySnapshot,
 	modelHistoryTombstoneSnapshot,
+	modelHistoryToolOutputSnapshot,
 } from "./model-history-migration-fixture";
 
 const repository = resolve(import.meta.dir, "../../..");
@@ -106,25 +110,28 @@ function writeSchema(
 		| "summary"
 		| "runtime"
 		| "runtimeOnly"
+		| "toolOutputs"
 		| "rebuild",
 ) {
 	const snapshots = modelHistorySnapshots();
 	const snapshot =
-		stage === "runtimeOnly" || stage === "rebuild"
-			? modelHistoryRuntimeOnlySnapshot()
-			: stage === "runtime"
-				? modelHistoryRuntimeSnapshot()
-				: stage === "summary"
-					? modelHistorySummarySnapshot()
-					: stage === "tombstone"
-						? modelHistoryTombstoneSnapshot()
-						: stage === "state"
-							? modelHistoryStateSnapshot()
-							: stage === "blocks"
-								? modelHistoryBlockSnapshot()
-								: stage === "revisions"
-									? snapshots.after
-									: snapshots.before;
+		stage === "toolOutputs" || stage === "rebuild"
+			? modelHistoryToolOutputSnapshot()
+			: stage === "runtimeOnly"
+				? modelHistoryRuntimeOnlySnapshot()
+				: stage === "runtime"
+					? modelHistoryRuntimeSnapshot()
+					: stage === "summary"
+						? modelHistorySummarySnapshot()
+						: stage === "tombstone"
+							? modelHistoryTombstoneSnapshot()
+							: stage === "state"
+								? modelHistoryStateSnapshot()
+								: stage === "blocks"
+									? modelHistoryBlockSnapshot()
+									: stage === "revisions"
+										? snapshots.after
+										: snapshots.before;
 	// SQLite cannot alter a default in place, so Kit rebuilds the trigger table `narrators`.
 	if (stage === "rebuild")
 		snapshot.tables.narrators.columns.title = {
@@ -200,9 +207,28 @@ test("real SQLite Kit through the official wrapper publishes fields and triggers
 	writeSchema(root, "sqlite", "runtimeOnly");
 	await generateSqliteMigrations(["--name", "model_runtime_only"], { root });
 	const runtimeOnlyReinstall = readFileSync(join(folder, "0008_model_runtime_only.sql"), "utf8");
-	expect(runtimeOnlyReinstall.endsWith(modelHistoryTriggerSuffix("sqlite"))).toBe(true);
+	expect(
+		runtimeOnlyReinstall.endsWith(
+			modelHistoryTriggerSuffix("sqlite", MODEL_HISTORY_REVISION_CONTRACT_V7),
+		),
+	).toBe(true);
 	// The legacy column is copied to the runtime row before the v6 triggers that name it go.
 	expect(runtimeOnlyReinstall.startsWith("INSERT INTO `narrator_runtime`")).toBe(true);
+	// The tool result side table comes alone; v8 follows in a trigger-only migration.
+	writeSchema(root, "sqlite", "toolOutputs");
+	await generateSqliteMigrations(["--name", "model_tool_outputs"], { root });
+	const toolOutputs = readFileSync(join(folder, "0009_model_tool_outputs.sql"), "utf8");
+	expect(toolOutputs).toContain("CREATE TABLE `narrator_tool_outputs`");
+	expect(toolOutputs).not.toContain("TRIGGER");
+	await generateSqliteMigrations(["--triggers-only", "--name", "model_tool_outputs_v8"], { root });
+	const triggersOnly = readFileSync(join(folder, "0010_model_tool_outputs_v8.sql"), "utf8");
+	expect(triggersOnly).toBe(modelHistoryContractOnlySql("sqlite", MODEL_HISTORY_REVISION_CONTRACT));
+	// A second trigger-only run would install v8 twice, so it is refused.
+	await expect(
+		generateSqliteMigrations(["--triggers-only", "--name", "model_tool_outputs_v8_again"], {
+			root,
+		}),
+	).rejects.toThrow(`already installs ${MODEL_HISTORY_REVISION_CONTRACT}`);
 	const db = new Database(":memory:");
 	try {
 		db.exec(baseline);
@@ -249,8 +275,15 @@ test("real SQLite Kit through the official wrapper publishes fields and triggers
 		db.exec("INSERT INTO narrator_runtime(narrator_id, model_history_revision) VALUES ('both', 9)");
 		// And the retirement: the legacy column moves to the runtime row, then v7 replaces v6.
 		db.exec(runtimeOnlyReinstall);
-		expect(triggers()).toEqual([...MODEL_HISTORY_SQLITE_TRIGGERS].sort());
+		expect(triggers()).toEqual([...MODEL_HISTORY_V7_SQLITE_TRIGGERS].sort());
 		expect(triggers().every((name) => name.startsWith("model_history_v7_"))).toBe(true);
+		expect(contract()).toEqual([{ v: MODEL_HISTORY_REVISION_CONTRACT_V7 }]);
+		// The side table keeps v7; the trigger-only migration then replaces it with v8.
+		db.exec(toolOutputs);
+		expect(contract()).toEqual([{ v: MODEL_HISTORY_REVISION_CONTRACT_V7 }]);
+		db.exec(triggersOnly);
+		expect(triggers()).toEqual([...MODEL_HISTORY_SQLITE_TRIGGERS].sort());
+		expect(triggers().every((name) => name.startsWith("model_history_v8_"))).toBe(true);
 		expect(contract()).toEqual([{ v: MODEL_HISTORY_REVISION_CONTRACT }]);
 		expect(
 			db
@@ -272,7 +305,7 @@ test("real SQLite Kit through the official wrapper publishes fields and triggers
 	} finally {
 		db.close();
 	}
-	await generateSqliteMigrations(["--name", "model_runtime_only"], { root });
+	await generateSqliteMigrations(["--name", "model_tool_outputs_v8"], { root });
 	expect(readFileSync(join(folder, "0001_model_base.sql"), "utf8")).toBe(baseline);
 	expect(readFileSync(join(folder, "0002_model_revision.sql"), "utf8")).toBe(generated);
 	expect(readFileSync(join(folder, "0003_model_blocks.sql"), "utf8")).toBe(reinstall);
@@ -283,6 +316,8 @@ test("real SQLite Kit through the official wrapper publishes fields and triggers
 	expect(readFileSync(join(folder, "0008_model_runtime_only.sql"), "utf8")).toBe(
 		runtimeOnlyReinstall,
 	);
+	expect(readFileSync(join(folder, "0009_model_tool_outputs.sql"), "utf8")).toBe(toolOutputs);
+	expect(readFileSync(join(folder, "0010_model_tool_outputs_v8.sql"), "utf8")).toBe(triggersOnly);
 }, 60_000);
 
 test("real SQLite Kit wraps a rebuild of an installed contract's table in its versioned reinstall", async () => {
@@ -297,16 +332,22 @@ test("real SQLite Kit wraps a rebuild of an installed contract's table in its ve
 		["summary", "model_summary"],
 		["runtime", "model_runtime"],
 		["runtimeOnly", "model_runtime_only"],
+		["toolOutputs", "model_tool_outputs"],
+		["toolOutputs", "model_tool_outputs_v8"],
 		["rebuild", "model_rebuild"],
 	] as const) {
 		writeSchema(root, "sqlite", stage);
-		await generateSqliteMigrations(["--name", name], { root });
-		migrations.push(readFileSync(join(folder, `000${migrations.length + 1}_${name}.sql`), "utf8"));
+		await generateSqliteMigrations(
+			name === "model_tool_outputs_v8" ? ["--triggers-only", "--name", name] : ["--name", name],
+			{ root },
+		);
+		const idx = String(migrations.length + 1).padStart(4, "0");
+		migrations.push(readFileSync(join(folder, `${idx}_${name}.sql`), "utf8"));
 	}
-	const rebuild = migrations[8];
-	const runtime = modelHistoryRuntimeOnlySnapshot();
-	const wrapper = modelHistoryReinstall(runtime, runtime, "sqlite");
-	if (!wrapper) throw new Error("v7 schema must offer a reinstall");
+	const rebuild = migrations[10];
+	const current = modelHistoryToolOutputSnapshot();
+	const wrapper = modelHistoryReinstall(current, current, "sqlite");
+	if (!wrapper) throw new Error("v8 schema must offer a reinstall");
 	expect(rebuild.startsWith(wrapper.prefix)).toBe(true);
 	expect(rebuild.endsWith(wrapper.suffix)).toBe(true);
 	expect(rebuild).toContain("DROP TABLE `narrators`;");
@@ -317,13 +358,13 @@ test("real SQLite Kit wraps a rebuild of an installed contract's table in its ve
 			.query("SELECT name, tbl_name, sql FROM sqlite_master WHERE type='trigger' ORDER BY name")
 			.all();
 	try {
-		for (const migration of migrations.slice(0, 8)) db.exec(migration);
+		for (const migration of migrations.slice(0, 10)) db.exec(migration);
 		db.exec("INSERT INTO narrators(id, title) VALUES ('owner', 'kept')");
 		const kept = db.query("SELECT id, title FROM narrators").all();
 		db.exec(rebuild);
 		expect(db.query("SELECT id, title FROM narrators").all()).toEqual(kept);
 		// Byte-identical to a database that installed the contract without any rebuild.
-		for (const migration of migrations.slice(0, 8)) clean.exec(migration);
+		for (const migration of migrations.slice(0, 10)) clean.exec(migration);
 		expect(catalog(db)).toEqual(catalog(clean));
 		expect(catalog(db).map((row) => (row as { name: string }).name)).toEqual(
 			[...MODEL_HISTORY_SQLITE_TRIGGERS].sort(),
@@ -337,7 +378,7 @@ test("real SQLite Kit wraps a rebuild of an installed contract's table in its ve
 	}
 	// History stays immutable: a no-change run only validates the wrapped batch read-only.
 	await generateSqliteMigrations(["--name", "model_rebuild"], { root });
-	expect(readFileSync(join(folder, "0009_model_rebuild.sql"), "utf8")).toBe(rebuild);
+	expect(readFileSync(join(folder, "0011_model_rebuild.sql"), "utf8")).toBe(rebuild);
 }, 60_000);
 
 test("real PG Kit through the official wrapper binds fields and trigger functions to the same convergent snapshot", async () => {
@@ -434,9 +475,37 @@ test("real PG Kit through the official wrapper binds fields and trigger function
 		"utf8",
 	);
 	expect(runtimeOnlyReinstall.startsWith('INSERT INTO "narrator_runtime"')).toBe(true);
-	expect(runtimeOnlyReinstall.endsWith(modelHistoryTriggerSuffix("postgres"))).toBe(true);
+	expect(
+		runtimeOnlyReinstall.endsWith(
+			modelHistoryTriggerSuffix("postgres", MODEL_HISTORY_REVISION_CONTRACT_V7),
+		),
+	).toBe(true);
 	expect(runtimeOnly.journal.entries).toHaveLength(9);
 	expect(runtimeOnly.snapshot.prevId).toBe(runtime.snapshot.id);
+	// The side table comes alone; v8 follows in a trigger-only migration.
+	writeSchema(root, "postgres", "toolOutputs");
+	await executePostgresMigrations("generate", ["--name", "model_tool_outputs"], { root });
+	const toolOutputs = readPgMetadata(folder);
+	const toolOutputsSql = readFileSync(
+		join(folder, `${toolOutputs.journal.entries.at(-1)?.tag}.sql`),
+		"utf8",
+	);
+	expect(toolOutputsSql).toContain('CREATE TABLE "narrator_tool_outputs"');
+	expect(toolOutputsSql).not.toContain("TRIGGER");
+	await executePostgresMigrations("generate", ["--triggers-only", "--name", "model_v8"], { root });
+	const triggersOnly = readPgMetadata(folder);
+	expect(
+		readFileSync(join(folder, `${triggersOnly.journal.entries.at(-1)?.tag}.sql`), "utf8"),
+	).toBe(modelHistoryContractOnlySql("postgres", MODEL_HISTORY_REVISION_CONTRACT));
+	expect(triggersOnly.journal.entries).toHaveLength(11);
+	expect(triggersOnly.snapshot.prevId).toBe(toolOutputs.snapshot.id);
+	// A second trigger-only run would install v8 twice, so it is refused and publishes nothing.
+	await expect(
+		executePostgresMigrations("generate", ["--triggers-only", "--name", "model_v8_again"], {
+			root,
+		}),
+	).rejects.toThrow(`already installs ${MODEL_HISTORY_REVISION_CONTRACT}`);
+	expect(readPgMetadata(folder).journal.entries).toHaveLength(11);
 	expect(await executePostgresMigrations("generate", [], { root })).toMatchObject({
 		changed: false,
 	});

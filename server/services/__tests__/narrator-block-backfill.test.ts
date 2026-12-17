@@ -7,6 +7,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { assembleContent } from "@shared/narrator-blocks/storage";
 import { cleanDb } from "../../../tests/setup";
+import { setStoredToolOutput } from "../../../tests/tool-output";
 import { getNarratorWorkerTestDb } from "./narrator-worker-fixture";
 
 const fixture = getNarratorWorkerTestDb();
@@ -537,9 +538,10 @@ describe("block reindex", () => {
 				if (!raced) {
 					raced = true;
 					// The tool's block row stays as read; only the ledger moves, and its sync runs.
-					sqlite.run("UPDATE narrator_tool_calls SET output_json = ? WHERE tool_use_id = 'c1'", [
-						JSON.stringify("jam/medlar.md"),
-					]);
+					const call = sqlite
+						.query("SELECT id FROM narrator_tool_calls WHERE tool_use_id = 'c1'")
+						.get() as { id: string };
+					setStoredToolOutput(sqlite, call.id, JSON.stringify("jam/medlar.md"));
 					blockSync.flushChangedEnvelopes();
 				}
 				return slice;
