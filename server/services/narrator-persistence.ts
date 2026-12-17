@@ -84,6 +84,7 @@ import { getExecutionOwner } from "./agent-runtime/ownership";
 import type { PgMaterializer } from "./agent-runtime/postgres-runtime-queue";
 import { RuntimeReadConflictError } from "./agent-runtime/read-conflict";
 import { backgroundOccupancyStore } from "./background-occupancy-store";
+import { touchNarratorActivitySync } from "./narrator-activity-touch";
 import {
 	CLEARED_TOOL_OUTPUT_SQL,
 	contentByAttempt,
@@ -319,12 +320,7 @@ export function updateRecipientMessageRef(
 		.all();
 	for (const parent of parents) if (parent.id) ids.add(parent.id);
 	bumpMessageVersionsSync(tx, [...ids]);
-	tx.update(narrators)
-		.set({
-			updatedAt: new Date().toISOString(),
-		})
-		.where(inArray(narrators.id, [...ids]))
-		.run();
+	touchNarratorActivitySync(tx, [...ids]);
 }
 
 /** Preserve negative dedupe before removing recipient refs, in the caller's real transaction. */
@@ -1166,12 +1162,7 @@ async function bumpNarratorMessageVersions(
 	const ids = [...new Set([...narratorIds].filter((id): id is string => !!id))];
 	if (ids.length === 0) return;
 	bumpMessageVersionsSync(db, ids);
-	await db
-		.update(narrators)
-		.set({
-			updatedAt: new Date().toISOString(),
-		})
-		.where(inArray(narrators.id, ids));
+	touchNarratorActivitySync(db, ids);
 }
 
 export async function bumpParentNarratorMessageVersion(
@@ -1200,12 +1191,7 @@ export async function bumpParentNarratorMessageVersion(
 		)
 			throw new RuntimeReadConflictError();
 		bumpMessageVersionSync(tx, parentToolCall.narratorId);
-		tx.update(narrators)
-			.set({
-				updatedAt: new Date().toISOString(),
-			})
-			.where(eq(narrators.id, parentToolCall.narratorId))
-			.run();
+		touchNarratorActivitySync(tx, [parentToolCall.narratorId]);
 	});
 }
 
@@ -5135,10 +5121,7 @@ const sqliteNarratorPersistence = {
 										: undefined;
 							const versioned = or(inArray(narrators.id, ownerIds), parentCondition);
 							bumpMessageVersionsWhereSync(tx, versioned);
-							tx.update(narrators)
-								.set({ updatedAt: new Date().toISOString() })
-								.where(versioned)
-								.run();
+							touchNarratorActivitySync(tx, versioned);
 						}
 						return updated;
 					},

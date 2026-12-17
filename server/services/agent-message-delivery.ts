@@ -20,6 +20,7 @@ import type { MailboxClaim, RuntimeStoreDb } from "./agent-runtime/mailbox-types
 import { RuntimeReadConflictError } from "./agent-runtime/read-conflict";
 import type { RuntimeReadOptions } from "./agent-runtime/read-options";
 import { getRuntimeQueuePort } from "./agent-runtime/runtime-queue-port";
+import { touchNarratorActivitySync } from "./narrator-activity-touch";
 import { bumpMessageVersionsSync } from "./narrator-runtime-counters";
 
 /** An exact delivery, never inferred from model text or a text hash. */
@@ -477,12 +478,7 @@ async function persistAgentMessageConsumption(
 				if (sender?.type === "subagent" && sender.parentNarratorId)
 					ids.add(sender.parentNarratorId);
 				bumpMessageVersionsSync(tx, [...ids]);
-				tx.update(narrators)
-					.set({
-						updatedAt: new Date().toISOString(),
-					})
-					.where(inArray(narrators.id, [...ids]))
-					.run();
+				touchNarratorActivitySync(tx, [...ids]);
 				return true;
 			});
 			if (changed && senderToolUseId) {
