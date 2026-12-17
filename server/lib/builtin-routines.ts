@@ -347,16 +347,26 @@ export const BUILTIN_ROUTINES: BuiltinRoutine[] = [
 		},
 	},
 	{
-		id: "remote_device",
+		id: "switch_device",
 		type: "tool",
 		category: "tools",
 		defaultMode: "auto",
 		tool: {
 			toolName: "SwitchDevice",
-			toolNames: ["SwitchDevice", "TransferFile"],
 			descriptionEn:
-				"Remote execution devices — switch the session's default device, transfer files between the server and a remote device",
-			descriptionZh: "远程执行设备 — 切换会话默认设备，在本机与远程设备间传输文件",
+				"Switch the session's default execution device between the server and an online remote device",
+			descriptionZh: "切换会话默认执行设备（本机或在线远程设备）",
+		},
+	},
+	{
+		id: "transfer_file",
+		type: "tool",
+		category: "tools",
+		defaultMode: "auto",
+		tool: {
+			toolName: "TransferFile",
+			descriptionEn: "Transfer files between the server and an online remote execution device",
+			descriptionZh: "在本机与在线远程执行设备之间传输文件",
 		},
 	},
 	{

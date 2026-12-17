@@ -11,6 +11,7 @@ import { toolSearchTool } from "../../lib/agent/tools/tool-search";
 import type { AgentConfig, ToolContext } from "../../lib/agent/types";
 import { generateId } from "../../lib/id";
 import { DISABLED_TOOLS_TRAIT_PREFIX, upsertEncodedTrait } from "../../lib/narrator-custom-traits";
+import { KNOWLEDGE_KIND_TRAIT } from "../../lib/narrator-utils";
 import { settings } from "../../lib/settings";
 import { handleLoadToolCommand, narratorService } from "../narrator-service";
 import { mcpToolMarker, parseMcpToolMarker } from "../tool-load-markers";
@@ -869,10 +870,54 @@ test("buildToolCatalogHint lists every ToolSearch-loadable group once per prompt
 	const id = await fixture();
 	const hint = await buildToolCatalogHint({ narratorId: id, locale: "en" });
 	expect(hint).toContain("## Optional tool catalogue");
-	expect(hint).toContain(NAMES[0]);
+	expect(hint).toContain(`- ${NAMES[0]}`);
+	// Untrusted MCP tool descriptions must not be injected into the system prompt before selection.
+	expect(hint).not.toContain(`- ${NAMES[0]} —`);
 	expect(hint).toContain("TeamStatus");
 	// Load state never changes the text, so the prompt part stays stable across loads.
 	expect(await buildToolCatalogHint({ narratorId: id, locale: "en" })).toBe(hint);
 	const zh = await buildToolCatalogHint({ narratorId: id, locale: "zh-CN" });
 	expect(zh).toContain("可选工具目录");
+});
+
+test("disabling TransferFile does not block SwitchDevice discovery or loading", async () => {
+	const id = await fixture();
+	await db
+		.update(narrators)
+		.set({
+			traits: upsertEncodedTrait([], DISABLED_TOOLS_TRAIT_PREFIX, {
+				version: 1,
+				tools: ["TransferFile"],
+			}),
+		})
+		.where(eq(narrators.id, id));
+	resetTraitLayerCaches();
+
+	const candidates = await getToolSearchCandidates(id, null);
+	const switchDeviceGroup = candidates.find((g) => g.toolNames.includes("SwitchDevice"));
+	expect(switchDeviceGroup).toBeDefined();
+	expect(candidates.some((g) => g.toolNames.includes("TransferFile"))).toBe(false);
+	if (!switchDeviceGroup) throw new Error("Missing SwitchDevice candidate");
+	expect(await changeLoadedToolGroup(id, switchDeviceGroup, true)).toBe("loaded");
+});
+
+test("Knowledge Steward narrators cannot discover or load WebFetch", async () => {
+	const id = await fixture();
+	await db
+		.update(narrators)
+		.set({ traits: ["standalone", KNOWLEDGE_KIND_TRAIT] })
+		.where(eq(narrators.id, id));
+	resetTraitLayerCaches();
+
+	const candidates = await getToolSearchCandidates(id, null);
+	expect(candidates.some((g) => g.toolNames.includes("WebFetch"))).toBe(false);
+	const hint = await buildToolCatalogHint({ narratorId: id, locale: "en" });
+	expect(hint).not.toContain("WebFetch");
+	expect(
+		await changeLoadedToolGroup(
+			id,
+			{ id: "web_fetch", toolNames: ["WebFetch"], description: "WebFetch" },
+			true,
+		),
+	).toBe("denied");
 });

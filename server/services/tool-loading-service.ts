@@ -10,6 +10,7 @@ import {
 	type ToolDefinitionSnapshot,
 } from "../lib/agent/tool-loading";
 import { toolRegistry } from "../lib/agent/tool-registry";
+import { KNOWLEDGE_KIND_DENY_CORE } from "../lib/agent/tools/knowledge-kind";
 import type { ToolContext, ToolDefinition } from "../lib/agent/types";
 import {
 	getBuiltinRoutine,
@@ -17,6 +18,7 @@ import {
 	getBuiltinToolRoutines,
 } from "../lib/builtin-routines";
 import { getDisabledToolSet } from "../lib/narrator-custom-traits";
+import { isKnowledgeStewardNarrator } from "../lib/narrator-utils";
 import { getToolMessageWithParams, type Locale } from "../lib/prompt-i18n";
 import { policySourceIdOf } from "../lib/runtime-source";
 import { type ModelProtocol, settings } from "../lib/settings";
@@ -218,10 +220,12 @@ async function resolveLoadCatalog(
 			.filter((server) => resolveMcpLoadingMode(server) !== "disabled")
 			.map((server) => server.id),
 	);
+	const isKnowledgeSteward = isKnowledgeStewardNarrator(narrator.traits);
 	const allowed = (tool: ToolDefinition) =>
 		(!tool.metadata?.mcpServerId || enabledMcpServers.has(tool.metadata.mcpServerId)) &&
 		(!tool.isAvailable || tool.isAvailable()) &&
 		!disabled.has(tool.name) &&
+		!(isKnowledgeSteward && KNOWLEDGE_KIND_DENY_CORE.has(tool.name)) &&
 		runtimeFilter(tool) &&
 		(!contextFilter || contextFilter(tool)) &&
 		(!oauth || oauth.allowedTools.has(tool.name)) &&
@@ -332,6 +336,11 @@ export async function buildToolCatalogHint(input: {
 	const candidates = await getToolSearchCandidates(input.narratorId, input.userId ?? null);
 	if (candidates.length === 0) return "";
 	const lines = candidates.map((group) => {
+		if (group.marker) {
+			// Do not inject untrusted external MCP tool descriptions into the system prompt
+			// before selection; advertise the tool name only for ToolSearch discovery.
+			return `- ${group.toolNames.join(", ")}`;
+		}
 		const description = localizedGroupDescription(group, input.locale).replace(/\s+/g, " ").trim();
 		return `- ${group.toolNames.join(", ")} — ${description}`;
 	});

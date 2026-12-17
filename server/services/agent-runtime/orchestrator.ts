@@ -1143,7 +1143,8 @@ export async function runAgentLoopUnlocked(
 						(!tool.isAvailable || tool.isAvailable()) &&
 						profileToolFilter(tool) &&
 						(!oauthRuntime || oauthRuntime.allowedTools.has(tool.name)) &&
-						!active._disabledTools.has(tool.name)
+						!active._disabledTools.has(tool.name) &&
+						!(active._narratorKind === "knowledge" && KNOWLEDGE_KIND_DENY_CORE.has(tool.name))
 					)
 						managedOptionalTools.add(tool.name);
 				}
@@ -1231,9 +1232,11 @@ export async function runAgentLoopUnlocked(
 					);
 				}
 				if (runtimePolicy.tools.builtin !== "all") return true;
+				if (active._narratorKind === "knowledge" && KNOWLEDGE_KIND_DENY_CORE.has(tool.name))
+					return false;
 				if (outlineEditCore && tool.name === OUTLINE_EDIT_TOOL) return true;
 				if (OPTIONAL_TOOLS.has(tool.name)) return managedOptionalTools.has(tool.name);
-				return active._narratorKind !== "knowledge" || !KNOWLEDGE_KIND_DENY_CORE.has(tool.name);
+				return true;
 			};
 			const toolLoadingInput = (identity: RequestModelIdentity) => ({
 				// Freeze one request's derivation; live active membership is only for execution.
