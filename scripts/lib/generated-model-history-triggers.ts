@@ -289,6 +289,21 @@ export function modelHistoryContractOnlyContract(
 		: undefined;
 }
 
+/**
+ * Whether an earlier migration already installs `contract`. Each contract's installer ends by
+ * recording itself in model_history_revision_contracts, and renders plain CREATE statements for
+ * its own objects, so a second installer of the same contract fails on replay: a trigger-only
+ * migration is refused once the journal holds one.
+ */
+export function modelHistoryContractInstalled(
+	priorSql: Iterable<string>,
+	contract: string,
+): boolean {
+	const seed = `VALUES ('model-history', '${contract}')`;
+	for (const sql of priorSql) if (sql.includes(seed)) return true;
+	return false;
+}
+
 /** The byte-exact SQL of a trigger-only migration: the contract's renderer output alone. */
 export function modelHistoryContractOnlySql(dialect: MigrationDialect, contract: string): string {
 	return `${renderModelHistoryContractSql(dialect, contract).trimEnd()}\n`;

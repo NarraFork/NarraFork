@@ -16,6 +16,8 @@ import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
 import {
 	appendGeneratedModelHistoryTriggers,
 	generatedModelHistoryTriggerContract,
+	MODEL_HISTORY_REVISION_CONTRACT,
+	modelHistoryContractInstalled,
 	modelHistoryContractOnlyContract,
 	modelHistoryContractOnlySql,
 	modelHistoryTriggerSuffix,
@@ -688,6 +690,19 @@ export async function executePostgresMigrations(
 		const before = readPgMetadata(folder, { allowLegacy: operation === "baseline" });
 		if (operation === "baseline" && before.mode === "baseline")
 			return result(operation, before, false);
+		// Refused before Drizzle runs: an installer's plain CREATE statements fail on a replay.
+		if (
+			triggersOnly &&
+			modelHistoryContractInstalled(
+				parseJournal(before.journalText).entries.map((prior) =>
+					readBounded(join(folder, `${prior.tag}.sql`), MAX_SQL_BYTES).toString(),
+				),
+				MODEL_HISTORY_REVISION_CONTRACT,
+			)
+		)
+			throw new Error(
+				`An earlier migration already installs ${MODEL_HISTORY_REVISION_CONTRACT}; a trigger-only migration would install it twice`,
+			);
 		owned = makeStage(root);
 		let files: Record<string, string | Uint8Array>;
 		let schema: Receipt["schema"];

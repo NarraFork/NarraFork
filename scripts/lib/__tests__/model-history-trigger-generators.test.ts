@@ -223,6 +223,12 @@ test("real SQLite Kit through the official wrapper publishes fields and triggers
 	await generateSqliteMigrations(["--triggers-only", "--name", "model_tool_outputs_v8"], { root });
 	const triggersOnly = readFileSync(join(folder, "0010_model_tool_outputs_v8.sql"), "utf8");
 	expect(triggersOnly).toBe(modelHistoryContractOnlySql("sqlite", MODEL_HISTORY_REVISION_CONTRACT));
+	// A second trigger-only run would install v8 twice, so it is refused.
+	await expect(
+		generateSqliteMigrations(["--triggers-only", "--name", "model_tool_outputs_v8_again"], {
+			root,
+		}),
+	).rejects.toThrow(`already installs ${MODEL_HISTORY_REVISION_CONTRACT}`);
 	const db = new Database(":memory:");
 	try {
 		db.exec(baseline);
@@ -493,6 +499,13 @@ test("real PG Kit through the official wrapper binds fields and trigger function
 	).toBe(modelHistoryContractOnlySql("postgres", MODEL_HISTORY_REVISION_CONTRACT));
 	expect(triggersOnly.journal.entries).toHaveLength(11);
 	expect(triggersOnly.snapshot.prevId).toBe(toolOutputs.snapshot.id);
+	// A second trigger-only run would install v8 twice, so it is refused and publishes nothing.
+	await expect(
+		executePostgresMigrations("generate", ["--triggers-only", "--name", "model_v8_again"], {
+			root,
+		}),
+	).rejects.toThrow(`already installs ${MODEL_HISTORY_REVISION_CONTRACT}`);
+	expect(readPgMetadata(folder).journal.entries).toHaveLength(11);
 	expect(await executePostgresMigrations("generate", [], { root })).toMatchObject({
 		changed: false,
 	});

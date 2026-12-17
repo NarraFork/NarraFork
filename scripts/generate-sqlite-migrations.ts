@@ -12,6 +12,7 @@ import {
 	appendGeneratedModelHistoryTriggers,
 	generatedModelHistoryTriggerSuffix,
 	MODEL_HISTORY_REVISION_CONTRACT,
+	modelHistoryContractInstalled,
 	modelHistoryContractOnlyContract,
 	modelHistoryContractOnlySql,
 	modelHistoryRendererFingerprint,
@@ -175,6 +176,7 @@ async function generateLocked(
 		const baseline = journalOf(readBounded(journalPath, 1024 * 1024));
 		const latest = baseline.entries.at(-1) as Entry;
 		const baselineSqlDigests: Record<string, string> = {};
+		const baselineSql: string[] = [];
 		let baselineBytes = 0;
 		for (const entry of baseline.entries) {
 			const source = readBounded(sqlPath(entry.tag), 1024 * 1024);
@@ -182,7 +184,16 @@ async function generateLocked(
 			if (baselineBytes > 32 * 1024 * 1024)
 				throw new Error("Migration history exceeds provenance budget");
 			baselineSqlDigests[entry.tag] = digest(source);
+			baselineSql.push(source);
 		}
+		// Refused before Drizzle runs: an installer's plain CREATE statements fail on a replay.
+		if (
+			isTriggerOnly(args) &&
+			modelHistoryContractInstalled(baselineSql, MODEL_HISTORY_REVISION_CONTRACT)
+		)
+			throw new Error(
+				`An earlier migration already installs ${MODEL_HISTORY_REVISION_CONTRACT}; a trigger-only migration would install it twice`,
+			);
 		pending = {
 			version: 1,
 			phase: "started",

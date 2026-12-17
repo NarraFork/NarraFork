@@ -723,6 +723,22 @@ test("--triggers-only fills Drizzle's empty custom file with the current contrac
 		).rejects.toThrow("installs only the current model-history contract");
 		expect(raw(root)).toBe(source);
 	}
+	// Never a second installer of the contract an earlier migration already installs: replaying
+	// its plain CREATE statements would fail.
+	{
+		const root = fixture();
+		const runGenerate = custom(root, v8, placeholder);
+		writeFileSync(
+			join(root, "drizzle/0188_fixture.sql"),
+			modelHistoryContractOnlySql("sqlite", MODEL_HISTORY_REVISION_CONTRACT),
+		);
+		await expect(
+			generateSqliteMigrations(["--triggers-only", "--name", "v8"], { root, runGenerate }),
+		).rejects.toThrow(`already installs ${MODEL_HISTORY_REVISION_CONTRACT}`);
+		// Refused before Drizzle runs: no new file and nothing pending.
+		expect(existsSync(join(root, "drizzle/0189_fixture.sql"))).toBe(false);
+		expect(existsSync(join(root, "drizzle/meta/_generation_pending.json"))).toBe(false);
+	}
 	const root = fixture();
 	await generateSqliteMigrations(["--triggers-only", "--name", "v8"], {
 		root,
