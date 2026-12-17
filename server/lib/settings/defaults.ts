@@ -870,7 +870,7 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 		valid: "true / false，默认 true",
 	},
 	"workspace.executorRoutes": {
-		desc: "按能力指定本机工作在哪边执行，键为能力名（fs.read、fs.write、search、git.workspace、exec.foreground、exec.background、terminal），值为 auto（默认，按代码里该能力的阶段）、executor（只走本机执行器；执行器不可用时报错，不悄悄回退）或 inProcess（留在 NarraFork 进程里，用于单项回退）。尚未开放执行器路径的能力（S0）忽略 executor；workspace.localExecutor 关闭时都走进程内。修改后对新的调用立即生效，不需要重启。",
+		desc: "按能力指定本机工作在哪边执行，键为能力名（fs.read、fs.write、search、git.workspace、exec.foreground、exec.background、terminal），值为 auto（默认，按代码里该能力的阶段）、executor（只走本机执行器；执行器不可用时报错，不悄悄回退）或 inProcess（留在 NarraFork 进程里，用于单项回退）。尚未开放执行器路径的能力（S0）忽略 executor；workspace.localExecutor 关闭时都走进程内。每次修改只影响补丁里列出的能力（auto 删除该项），其余能力保持原样。修改后对新的调用立即生效，不需要重启。",
 		type: "object",
 		valid: '{ "git.workspace": "executor" } 等；未列出的能力为 auto',
 	},

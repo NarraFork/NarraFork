@@ -7,7 +7,11 @@ import {
 	MAX_CUSTOM_DANGER_PROMPT_CHARS,
 	MAX_CUSTOM_DANGER_RULES,
 } from "@shared/custom-danger-rules";
-import { type ExecutorRoutesResponse, executorRouteSettingsSchema } from "@shared/executor-routes";
+import {
+	type ExecutorRoutesResponse,
+	executorRouteSettingsSchema,
+	mergeExecutorRouteSettings,
+} from "@shared/executor-routes";
 import {
 	noProxyRulesSchema,
 	proxyOverrideSchema,
@@ -1931,6 +1935,22 @@ settingsRoutes.patch("/", requireAdmin, async (c) => {
 								...oauthPatch.externalWebSocket,
 							}
 						: current.oauth?.externalWebSocket,
+				};
+			} else if (key === "workspace" && val && typeof val === "object") {
+				// Each executor route is its own setting: a patch names the ones it changes,
+				// so two admins editing different routes never undo each other.
+				const patch = val as NonNullable<typeof current.workspace>;
+				merged.workspace = {
+					...current.workspace,
+					...patch,
+					...(patch.executorRoutes
+						? {
+								executorRoutes: mergeExecutorRouteSettings(
+									current.workspace?.executorRoutes,
+									patch.executorRoutes,
+								),
+							}
+						: {}),
 				};
 			} else if (val && typeof val === "object" && !Array.isArray(val)) {
 				// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure

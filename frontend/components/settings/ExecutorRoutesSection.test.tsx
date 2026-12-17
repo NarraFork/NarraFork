@@ -89,9 +89,7 @@ beforeEach(async () => {
 			localExecutor: workspace.localExecutor ?? server.localExecutor,
 			routes: server.routes.map((route) => ({
 				...route,
-				choice: workspace.executorRoutes
-					? (workspace.executorRoutes[route.capability] ?? "auto")
-					: route.choice,
+				choice: workspace.executorRoutes?.[route.capability] ?? route.choice,
 			})),
 		};
 		return { providerReadiness: [] };
@@ -178,20 +176,19 @@ test.each(["en", "zh-CN"])("lists every capability with its choice in %s", async
 	expect(save).not.toHaveBeenCalled();
 });
 
-test("a choice sends every non-auto choice, as the setting is replaced whole", async () => {
+test("a choice sends only that capability, so other routes stay as they are", async () => {
 	server.routes = server.routes.map((route) =>
 		route.capability === "exec.background" ? { ...route, choice: "inProcess" } : route,
 	);
 	await render();
 	await choose("terminal", "executor");
-	expect(save).toHaveBeenCalledWith({
-		workspace: { executorRoutes: { "exec.background": "inProcess", terminal: "executor" } },
-	});
+	expect(save).toHaveBeenCalledWith({ workspace: { executorRoutes: { terminal: "executor" } } });
 	expect(select("terminal").value).toBe("executor");
+	expect(select("exec.background").value).toBe("inProcess");
 	await choose("terminal", "auto");
-	expect(save).toHaveBeenLastCalledWith({
-		workspace: { executorRoutes: { "exec.background": "inProcess" } },
-	});
+	expect(save).toHaveBeenLastCalledWith({ workspace: { executorRoutes: { terminal: "auto" } } });
+	expect(select("terminal").value).toBe("auto");
+	expect(select("exec.background").value).toBe("inProcess");
 });
 
 test("the master switch turns the executor off and locks the choices", async () => {

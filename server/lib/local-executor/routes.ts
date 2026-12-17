@@ -141,12 +141,15 @@ export async function localExecutorEndpointFor(
 export class LocalExecutorRouteUnavailableError extends AppError {
 	constructor(
 		readonly capability: ExecutorCapability,
-		readonly reason: "disabled" | "unavailable" | "missingFeature",
+		readonly reason: "disabled" | "unavailable" | "missingFeature" | "refused",
+		detail?: string,
 	) {
 		super(
 			reason === "missingFeature"
 				? `The local executor does not support ${capability} yet; update it, or set workspace.executorRoutes.${capability} to auto`
-				: `The local executor is unavailable, and ${capability} is set to run only there`,
+				: reason === "refused"
+					? `The local executor refused ${capability}${detail ? ` (${detail})` : ""}, and ${capability} is set to run only there`
+					: `The local executor is unavailable, and ${capability} is set to run only there`,
 			503,
 			"LOCAL_EXECUTOR_UNAVAILABLE",
 		);

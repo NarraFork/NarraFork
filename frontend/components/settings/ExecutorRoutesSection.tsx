@@ -38,15 +38,9 @@ export function ExecutorRoutesSection() {
 	const data = routes.data;
 	if (!data) return null;
 
-	// The setting is replaced as a whole object, so send every choice that is not auto.
-	const choose = (capability: ExecutorRouteCapability, choice: ExecutorRouteChoice) => {
-		const next: ExecutorRouteSettings = {};
-		for (const route of data.routes) {
-			const value = route.capability === capability ? choice : route.choice;
-			if (value !== "auto") next[route.capability] = value;
-		}
-		save.mutate({ executorRoutes: next });
-	};
+	// Only the changed route: the server keeps the others as they are now.
+	const choose = (capability: ExecutorRouteCapability, choice: ExecutorRouteChoice) =>
+		save.mutate({ executorRoutes: { [capability]: choice } });
 
 	return (
 		<Card withBorder mt="lg" padding="md" data-executor-routes>

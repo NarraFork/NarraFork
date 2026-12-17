@@ -64,3 +64,21 @@ export const executorRouteSettingsSchema = z
 	)
 	.partial()
 	.strict();
+
+/**
+ * Apply a patch of route choices: each capability it names takes the new choice
+ * (`auto` removes the override); the ones it leaves out keep theirs.
+ */
+export function mergeExecutorRouteSettings(
+	current: ExecutorRouteSettings | undefined,
+	patch: ExecutorRouteSettings,
+): ExecutorRouteSettings {
+	const merged: ExecutorRouteSettings = { ...current };
+	for (const capability of EXECUTOR_ROUTE_CAPABILITIES) {
+		const choice = patch[capability];
+		if (choice === undefined) continue;
+		if (choice === "auto") delete merged[capability];
+		else merged[capability] = choice;
+	}
+	return merged;
+}
