@@ -23,6 +23,7 @@ import {
 	MODEL_HISTORY_REVISION_CONTRACT_V4,
 	MODEL_HISTORY_REVISION_CONTRACT_V5,
 	MODEL_HISTORY_REVISION_CONTRACT_V6,
+	renderModelHistoryReinstallSql,
 	renderModelHistoryRevisionSql,
 	renderModelHistoryRevisionSqlV1,
 	renderModelHistoryRevisionSqlV2,
@@ -749,6 +750,84 @@ function isAlreadySatisfiedDropError(sqlite: Database, err: unknown, stmt: strin
 	return false;
 }
 
+/** The `narrators` columns whose values moved to `narrator_runtime` before they were dropped. */
+const MOVED_NARRATOR_COLUMNS = [
+	"next_seq",
+	"message_version",
+	"message_count",
+	"model_history_revision",
+] as const;
+
+/**
+ * Whether a failed statement is a narrator retirement backfill (the `INSERT INTO narrator_runtime
+ * … SELECT … FROM narrators` the generators put in front of SQLite 0281 and 0282) replayed after
+ * its column was already dropped. That happens in a hash hole: a source-built database already ran
+ * an equivalent local migration, so the values already moved and the column is gone. Skipping it
+ * leaves the runtime rows as they are, which is what the backfill would have kept anyway.
+ *
+ * Guards: the statement must be such a backfill, the column SQLite reported missing must be one of
+ * the moved columns, absent from `narrators` right now, and present on `narrator_runtime`.
+ */
+function isMovedNarratorBackfillError(sqlite: Database, err: unknown, stmt: string): boolean {
+	const normalized = normalizeMigrationSql(stmt);
+	if (
+		!normalized.startsWith("INSERT INTO `narrator_runtime` (") ||
+		!normalized.includes(" FROM `narrators` ")
+	)
+		return false;
+	const missing = missingColumnFromError(err);
+	const column = MOVED_NARRATOR_COLUMNS.find(
+		(name) => missing !== null && sameObjectName(name, missing),
+	);
+	if (!column) return false;
+	return (
+		tableExists(sqlite, "narrators") &&
+		!columnExists(sqlite, "narrators", column) &&
+		columnExists(sqlite, "narrator_runtime", column)
+	);
+}
+
+/**
+ * A hash hole can replay a superseded model-history install (v1–v6) on a database that already
+ * runs v7. Their triggers name `narrators.model_history_revision`, which v7 dropped, so they would
+ * break every write that fires them. Once the batch is done, a database whose revision lives only
+ * on the runtime row gets the current contract back exactly (drop the current triggers, then the
+ * full install, which also drops v1–v6), unless it already holds it. Only called when a migration
+ * that ran in this batch touched the contract table.
+ */
+function restoreCurrentModelHistoryContract(sqlite: Database): boolean {
+	if (
+		!tableExists(sqlite, "narrator_runtime") ||
+		!columnExists(sqlite, "narrator_runtime", "model_history_revision") ||
+		!tableExists(sqlite, "narrators") ||
+		columnExists(sqlite, "narrators", "model_history_revision")
+	)
+		return false;
+	if (
+		isModelHistoryContractInstalled(
+			sqlite,
+			MODEL_HISTORY_REVISION_CONTRACT,
+			MODEL_HISTORY_V7_TRIGGERS,
+		)
+	)
+		return false;
+	for (const statement of renderModelHistoryReinstallSql("sqlite").after.split(
+		"--> statement-breakpoint",
+	)) {
+		const trimmed = statement.trim();
+		if (trimmed) sqlite.run(trimmed);
+	}
+	if (
+		!isModelHistoryContractInstalled(
+			sqlite,
+			MODEL_HISTORY_REVISION_CONTRACT,
+			MODEL_HISTORY_V7_TRIGGERS,
+		)
+	)
+		throw new Error("Restoring the current model-history contract did not install it");
+	return true;
+}
+
 /**
  * Known historical index DDL superseded by a later table rebuild. Do not generalize
  * this to every CREATE INDEX error: a missing required index must still abort startup.
@@ -1119,6 +1198,7 @@ export function applyPendingMigrationsByHash(sqlite: Database, migrationsFolder:
 	if (foreignKeysWereEnabled) sqlite.run("PRAGMA foreign_keys = OFF");
 
 	let stampedWithoutRun = 0;
+	let ranModelHistoryInstall = false;
 	let activeMigration:
 		| { migrationIndex: number; folderMillis: number; executionStatementIndex?: number }
 		| undefined;
@@ -1222,6 +1302,13 @@ export function applyPendingMigrationsByHash(sqlite: Database, migrationsFolder:
 								// An index/column drop whose target is already gone: the statement's
 								// own goal is satisfied, verified against the live catalog.
 								if (isAlreadySatisfiedDropError(sqlite, err, stmt)) continue;
+								// A retirement backfill whose source column is already gone.
+								if (isMovedNarratorBackfillError(sqlite, err, stmt)) {
+									logger.info("Skipped narrator backfill whose values already moved", {
+										folderMillis: migration.folderMillis,
+									});
+									continue;
+								}
 								if (isRetiredIndexCreateError(sqlite, err, stmt, migrations.slice(index + 1))) {
 									logger.info("Skipped retired historical index DDL", {
 										folderMillis: migration.folderMillis,
@@ -1245,6 +1332,8 @@ export function applyPendingMigrationsByHash(sqlite: Database, migrationsFolder:
 					}
 				}
 
+				if (statements.some((stmt) => stmt.includes("model_history_revision_contracts")))
+					ranModelHistoryInstall = true;
 				const nativeKind = nativeUpgradeKind(migration.sql);
 				if (nativeKind) assertNativeUpgradeInstalled(sqlite, nativeKind);
 				delete activeMigration.executionStatementIndex;
@@ -1257,6 +1346,9 @@ export function applyPendingMigrationsByHash(sqlite: Database, migrationsFolder:
 					...activeMigration,
 					durationMs: Math.round(performance.now() - migrationStarted),
 				});
+			}
+			if (ranModelHistoryInstall && restoreCurrentModelHistoryContract(sqlite)) {
+				logger.warn("Restored the current model-history contract after replaying an older one");
 			}
 		});
 		apply();

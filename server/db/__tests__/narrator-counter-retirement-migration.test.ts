@@ -176,3 +176,59 @@ test("the legacy model-history revision moves into narrator_runtime before its c
 		database.query("SELECT installed_version AS v FROM model_history_revision_contracts").all(),
 	).toEqual([{ v: "model-history-v7" }]);
 });
+
+/**
+ * Hash holes: a source-built database already ran equivalent local migrations, so a release
+ * build finds some of these hashes missing and replays them on a v7 database. The retirement
+ * backfills find their source column gone (the values already moved), and the v6 install would
+ * put back triggers that name the dropped column; the runner skips the one and restores v7 after
+ * the other.
+ */
+for (const holes of [["0282"], ["0281"], ["0279"], ["0279", "0281", "0282"]] as const) {
+	test(`a v7 database replays a hash hole at ${holes.join(", ")} and keeps working`, () => {
+		const journal = readJournal();
+		const database = new Database(":memory:");
+		databases.push(database);
+		const folder = migrationsFolder(journal.entries, journal);
+		applyPendingMigrationsByHash(database, folder);
+		database.run(
+			"INSERT INTO narrators (id, title, created_at, updated_at) VALUES ('kept', 'a', 'now', 'now')",
+		);
+		database.run("UPDATE narrators SET title = 'b' WHERE id = 'kept'");
+		const revision = () =>
+			database
+				.query(
+					"SELECT model_history_revision AS rev FROM narrator_runtime WHERE narrator_id = 'kept'",
+				)
+				.get() as { rev: number };
+		expect(revision()).toEqual({ rev: 1 });
+		const triggers = () =>
+			database
+				.query<{ name: string }, []>(
+					"SELECT name FROM sqlite_schema WHERE type = 'trigger' AND name LIKE 'model_history_%' ORDER BY name",
+				)
+				.all()
+				.map((row) => row.name);
+		const installed = triggers();
+		for (const prefix of holes) {
+			const entry = journal.entries.find((candidate) => candidate.tag.startsWith(`${prefix}_`));
+			if (!entry) throw new Error(`No migration ${prefix}`);
+			database.run("DELETE FROM __drizzle_migrations WHERE created_at = ?", [entry.when]);
+		}
+
+		applyPendingMigrationsByHash(database, folder);
+
+		expect(triggers()).toEqual(installed);
+		expect(triggers().every((name) => name.startsWith("model_history_v7_"))).toBe(true);
+		expect(
+			database.query("SELECT installed_version AS v FROM model_history_revision_contracts").all(),
+		).toEqual([{ v: "model-history-v7" }]);
+		expect(revision()).toEqual({ rev: 1 });
+		// The triggers still work: a rename bumps the runtime row.
+		database.run("UPDATE narrators SET title = 'c' WHERE id = 'kept'");
+		expect(revision()).toEqual({ rev: 2 });
+		expect(
+			(database.query("SELECT COUNT(*) AS n FROM __drizzle_migrations").get() as { n: number }).n,
+		).toBe(journal.entries.length);
+	});
+}
