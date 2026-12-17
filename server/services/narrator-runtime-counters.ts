@@ -2,9 +2,9 @@
  * The narrow per-narrator counters (`narrator_runtime`), kept off the wide `narrators` row.
  * Dialect-neutral SQL (SQLite and PostgreSQL), so raw callers on either backend share it.
  *
- * The model-history revision moved here with contract v6: its triggers write the side row,
- * created on the first bump and seeded from the legacy `narrators.model_history_revision`.
- * Until a narrator's first bump the legacy value is the current one.
+ * The model-history revision lives here only (contract v7): its triggers write the side row,
+ * created on the first bump. The legacy `narrators.model_history_revision` it was seeded from
+ * under v6 was copied over and dropped (SQLite 0282, PostgreSQL 0099), so a missing row reads 0.
  *
  * The hot message counters (`next_seq`, `message_version`, `message_count`) live only here: the
  * `narrators` columns they started in were dropped after a migration copied them over (SQLite
@@ -13,7 +13,7 @@
  * Every write is one upsert that creates the side row when it is missing.
  *
  * Locking (PostgreSQL): every write takes the narrators row `FOR NO KEY UPDATE` before it
- * touches the side row, the order the v6 trigger bumps use. So a side row is only ever locked
+ * touches the side row, the order the model-history trigger bumps use. So a side row is only ever locked
  * under its narrator's lock (no lock cycle), and the claim keeps serializing appends per
  * narrator as the old `UPDATE narrators SET next_seq = …` did, without rewriting that row.
  */
@@ -22,14 +22,14 @@ import { type SQL, sql } from "drizzle-orm";
 export type RuntimeCounterDialect = "sqlite" | "postgres";
 export type RuntimeCounterColumn = "next_seq" | "message_version" | "message_count";
 
-/** The revision a reader sees for `narrators` row `alias` (side row, else the legacy seed). */
+/** The revision a reader sees for `narrators` row `alias` (no side row: 0). */
 export function modelHistoryRevisionSql(alias: string): string {
-	return `COALESCE((SELECT model_history_revision FROM narrator_runtime WHERE narrator_id = ${alias}.id), ${alias}.model_history_revision)`;
+	return `COALESCE((SELECT model_history_revision FROM narrator_runtime WHERE narrator_id = ${alias}.id), 0)`;
 }
 
-/** One bump for narrator `?`, as the v6 triggers write it (a tombstoned narrator included). */
+/** One bump for narrator `?`, as the v7 triggers write it (a tombstoned narrator included). */
 export const BUMP_MODEL_HISTORY_REVISION_SQL = `INSERT INTO narrator_runtime (narrator_id, model_history_revision)
-	SELECT id, model_history_revision + 1 FROM narrators WHERE id = ?
+	SELECT id, 1 FROM narrators WHERE id = ?
 	ON CONFLICT (narrator_id) DO UPDATE SET model_history_revision = narrator_runtime.model_history_revision + 1`;
 
 /** A counter as a reader sees it for `narrators` row `alias` (raw SQL). */
@@ -123,7 +123,7 @@ export function runtimeCounterUpsert(
 	const updates = writes.map(updateOf(dialect));
 	const lock = dialect === "postgres" ? " FOR NO KEY UPDATE" : "";
 	const tail = returning.length ? ` RETURNING narrator_id, ${returning.join(", ")}` : "";
-	return sql`INSERT INTO narrator_runtime (narrator_id, model_history_revision, ${sql.raw(columns.join(", "))}) SELECT id, model_history_revision, ${sql.raw(seeds.join(", "))} FROM narrators WHERE ${where}${sql.raw(lock)} ON CONFLICT (narrator_id) DO UPDATE SET ${sql.raw(updates.join(", "))}${sql.raw(tail)}`;
+	return sql`INSERT INTO narrator_runtime (narrator_id, ${sql.raw(columns.join(", "))}) SELECT id, ${sql.raw(seeds.join(", "))} FROM narrators WHERE ${where}${sql.raw(lock)} ON CONFLICT (narrator_id) DO UPDATE SET ${sql.raw(updates.join(", "))}${sql.raw(tail)}`;
 }
 
 /** The upsert for one narrator id. */
@@ -157,7 +157,7 @@ export function runtimeCounterUpsertText(writes: readonly RuntimeCounterWrite[])
 	const columns = writes.map((write) => write.column);
 	const seeds = writes.map((write) => render("sqlite", write.next, "0"));
 	const updates = writes.map(updateOf("sqlite"));
-	return `INSERT INTO narrator_runtime (narrator_id, model_history_revision, ${columns.join(", ")}) SELECT id, model_history_revision, ${seeds.join(", ")} FROM narrators WHERE id = ? ON CONFLICT (narrator_id) DO UPDATE SET ${updates.join(", ")}`;
+	return `INSERT INTO narrator_runtime (narrator_id, ${columns.join(", ")}) SELECT id, ${seeds.join(", ")} FROM narrators WHERE id = ? ON CONFLICT (narrator_id) DO UPDATE SET ${updates.join(", ")}`;
 }
 
 /** The message-version bump most writers make, as native SQLite text (`?` = narrator id). */

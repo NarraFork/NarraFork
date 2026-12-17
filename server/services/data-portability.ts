@@ -1433,8 +1433,9 @@ function writeImportedRuntimeCounters(
 ): void {
 	if (inserted.length === 0 && local.size === 0) return;
 	const archive = new Set(tableColumns(attachName, "narrators"));
-	const incoming = (column: "next_seq" | "message_version" | "message_count") =>
-		archive.has(column) ? `COALESCE(a.${column}, 0)` : "0";
+	const incoming = (
+		column: "model_history_revision" | "next_seq" | "message_version" | "message_count",
+	) => (archive.has(column) ? `COALESCE(a.${column}, 0)` : "0");
 	const from = `FROM main.narrators n LEFT JOIN ${attachName}.narrators a ON a.id = n.id WHERE n.id = ?`;
 	// An archive's counter can trail its refs (one from before the counter existed reads 0).
 	const refsHigh = `COALESCE((SELECT MAX(r.seq) + 1
@@ -1448,7 +1449,7 @@ function writeImportedRuntimeCounters(
 	const insert = sqlite.prepare(
 		`INSERT INTO main.narrator_runtime
 			(narrator_id, model_history_revision, next_seq, message_version, message_count)
-		SELECT n.id, n.model_history_revision, max(${incoming("next_seq")}, ${refsHigh}),
+		SELECT n.id, ${incoming("model_history_revision")}, max(${incoming("next_seq")}, ${refsHigh}),
 			${incoming("message_version")}, ${incoming("message_count")}
 		${from}
 		${conflict}`,
@@ -1457,7 +1458,7 @@ function writeImportedRuntimeCounters(
 	const merge = sqlite.prepare(
 		`INSERT INTO main.narrator_runtime
 			(narrator_id, model_history_revision, next_seq, message_version, message_count)
-		SELECT n.id, max(?, n.model_history_revision) + 1,
+		SELECT n.id, max(?, ${incoming("model_history_revision")}) + 1,
 			max(?, ${incoming("next_seq")}, ${refsHigh}),
 			max(?, ${incoming("message_version")}) + 1, max(?, ${incoming("message_count")})
 		${from}

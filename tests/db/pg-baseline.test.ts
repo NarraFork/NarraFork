@@ -49,10 +49,10 @@ import {
 	type FacetName,
 	type JournalEntry,
 	type LedgerRow,
-	migrationScript,
 	parseCatalog,
 	parseDeparseOutput,
 	psqlProxyCallback,
+	quietMigrationScript,
 	type Snapshot,
 } from "./pg-baseline-model";
 import { physicalColumnOrderFromSql } from "./pg-baseline-sql-order";
@@ -223,7 +223,7 @@ describe("PostgreSQL baseline", () => {
 					db,
 					async (queries) => {
 						migrationStatements += queries.length;
-						const applied = await exec(migrationScript(queries));
+						const applied = await exec(quietMigrationScript(queries));
 						if (applied.code !== 0) {
 							throw new Error(`migration failed (${applied.code}): ${applied.stderr.slice(-600)}`);
 						}
@@ -521,7 +521,7 @@ CREATE UNIQUE INDEX "idx_integration_authorities_source_grant" ON "integration_a
 							await migrate(
 								db,
 								async (queries) => {
-									const applied = await exec(migrationScript(queries));
+									const applied = await exec(quietMigrationScript(queries));
 									if (applied.code !== 0)
 										throw new Error(`prefix migration failed: ${applied.stderr.slice(-600)}`);
 								},
@@ -596,7 +596,7 @@ CREATE UNIQUE INDEX "idx_integration_authorities_source_grant" ON "integration_a
 							migrate(
 								db,
 								async (queries) => {
-									await run(`BEGIN;\n${migrationScript(queries)}\nCOMMIT;`);
+									await run(`BEGIN;\n${quietMigrationScript(queries)}\nCOMMIT;`);
 								},
 								{ migrationsFolder: folder },
 							);

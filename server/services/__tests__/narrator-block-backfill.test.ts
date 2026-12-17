@@ -98,7 +98,11 @@ function assembled(messageId: string): unknown[] {
 
 const historyRevision = () =>
 	(
-		sqlite.prepare("SELECT model_history_revision AS n FROM narrators WHERE id = 'n1'").get() as {
+		sqlite
+			.prepare(
+				"SELECT COALESCE((SELECT model_history_revision FROM narrator_runtime WHERE narrator_id = 'n1'), 0) AS n",
+			)
+			.get() as {
 			n: number;
 		}
 	).n;

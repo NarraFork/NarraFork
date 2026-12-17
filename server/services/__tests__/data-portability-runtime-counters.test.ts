@@ -188,7 +188,7 @@ test("an archive without counter columns imports with counters past its refs", a
 	const preview = await archive();
 	const snapshot = new Database(preview.snapshotPath);
 	try {
-		for (const column of ["next_seq", "message_version", "message_count"])
+		for (const column of ["next_seq", "message_version", "message_count", "model_history_revision"])
 			snapshot.run(`ALTER TABLE narrators DROP COLUMN ${column}`);
 	} finally {
 		snapshot.close();
@@ -198,6 +198,7 @@ test("an archive without counter columns imports with counters past its refs", a
 	sqlite.run("DELETE FROM narrator_runtime");
 	sqlite.run("DELETE FROM narrators");
 	await applyImport(preview.token, { include, importingUserId: "writer" });
+	// The imported rows bump the revision through the triggers; the missing column only starts it at 0.
 	expect(counters("x")).toMatchObject({ seq: 3, ver: 0, cnt: 0 });
 });
 

@@ -300,7 +300,6 @@ export const narrators = pgTable(
 		backgroundCompletedAt: text("background_completed_at"),
 		isAskInPassing: boolean("is_ask_in_passing").notNull().default(false),
 		turnStartedAt: text("turn_started_at"),
-		legacyModelHistoryRevision: integer("model_history_revision").notNull().default(0),
 		messageStructureVersion: integer("message_structure_version").notNull().default(0),
 		defaultDeviceId: text("default_device_id"),
 		oauthOwnerGrantId: text("oauth_owner_grant_id").references((): PgColumn => oauthGrants.id, {
@@ -4801,7 +4800,7 @@ export const teamWorkEvents = pgTable(
 // biome-ignore format: coverage is parsed as strict JSON by parity tooling.
 export const POSTGRES_SCHEMA_COVERAGE = {
   "tableCount": 156,
-  "columnCount": 2013,
+  "columnCount": 2012,
   "tables": [
     {
       "exportName": "permissionRuleRequests",
@@ -6526,17 +6525,6 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "notNull": false,
           "primary": false,
           "unique": false
-        },
-        {
-          "property": "legacyModelHistoryRevision",
-          "name": "model_history_revision",
-          "kind": "integer",
-          "pgType": "integer",
-          "notNull": true,
-          "primary": false,
-          "unique": false,
-          "defaultValue": "0",
-          "defaultExpression": "0"
         },
         {
           "property": "messageStructureVersion",
