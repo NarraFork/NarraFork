@@ -193,3 +193,16 @@ export function modelHistoryRuntimeOnlySnapshot(): ResourceMigrationSnapshot {
 	delete snapshot.tables.narrators.columns.model_history_revision;
 	return snapshot;
 }
+
+/** The v8 contract's schema: tool results in their side row beside the ledger. */
+export function modelHistoryToolOutputSnapshot(): ResourceMigrationSnapshot {
+	const snapshot = modelHistoryRuntimeOnlySnapshot();
+	snapshot.tables.narrator_tool_outputs = {
+		columns: {
+			tool_call_id: { name: "tool_call_id", type: "text", primaryKey: true },
+			output_json: { name: "output_json", type: "text" },
+		},
+		foreignKeys: {},
+	};
+	return snapshot;
+}

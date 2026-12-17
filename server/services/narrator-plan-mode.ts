@@ -15,6 +15,7 @@ import { buildPlanFileRelPath } from "../lib/plan-file-path";
 import { generateWordSlug } from "../lib/words";
 import { bumpMessageVersionSync } from "./narrator-runtime-counters";
 import type { PreparedPlanMode } from "./narrator-session-state";
+import { writeToolOutputSync } from "./tool-call-output";
 
 /** Maximum UTF-8 byte length reserved for the human-readable plan_name prefix. */
 export const PLAN_NAME_MAX_BYTES = 48;
@@ -338,7 +339,7 @@ export async function commitPreparedEnterPlanModeResult(
 					...(inputOverride
 						? { inputJson: inputOverride, inputChars: measureSerializedCharacters(inputOverride) }
 						: {}),
-					legacyOutputJson: result.output ?? null,
+					legacyOutputJson: null,
 					outputCleared: false,
 					outputChars: measureSerializedCharacters(result.output ?? null),
 					status: "success",
@@ -356,6 +357,7 @@ export async function commitPreparedEnterPlanModeResult(
 				})
 				.where(eq(narratorToolCalls.id, toolCall.id))
 				.run();
+			writeToolOutputSync(tx, toolCall.id, result.output ?? null);
 			bumpMessageVersionSync(tx, narratorId);
 			tx.update(narrators)
 				.set({

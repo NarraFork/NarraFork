@@ -156,6 +156,7 @@ import {
 	decodeRelationalToolOutputs,
 	ledgerRowWithOutput,
 	toolCallRowQueryOptions,
+	writeToolOutputSync,
 } from "./tool-call-output";
 
 // ── Internal helpers ───────────────────────────────────────────────────────
@@ -5058,7 +5059,7 @@ const sqliteNarratorPersistence = {
 						const updated = tx
 							.update(narratorToolCalls)
 							.set({
-								legacyOutputJson: result.output ?? null,
+								legacyOutputJson: null,
 								outputCleared: false,
 								outputChars: measureSerializedCharacters(
 									result.output ?? result.errorMessage ?? null,
@@ -5105,6 +5106,7 @@ const sqliteNarratorPersistence = {
 						// A redirected or sanitized input is stored with the result it produced.
 						if (result.input !== undefined)
 							for (const row of updated) overwriteToolInputTx(tx, row.id, toolUseId, result.input);
+						for (const row of updated) writeToolOutputSync(tx, row.id, result.output ?? null);
 						result.onPersist?.(tx);
 						// The settled tool block (phase, binding, searchable result) commits with it.
 						flushQueuedSince(queueMark);
@@ -5200,10 +5202,10 @@ const sqliteNarratorPersistence = {
 		const affectedToolCalls = db.transaction((tx) => {
 			if (recoveryObservation) assertRestartRecoveryObservation(tx, recoveryObservation);
 			recoveryGuard?.(tx);
-			return tx
+			const rows = tx
 				.update(narratorToolCalls)
 				.set({
-					legacyOutputJson: result.output ?? null,
+					legacyOutputJson: null,
 					outputCleared: false,
 					outputChars: measureSerializedCharacters(result.output ?? result.errorMessage ?? null),
 					status: result.status,
@@ -5229,10 +5231,13 @@ const sqliteNarratorPersistence = {
 				})
 				.where(condition)
 				.returning({
+					id: narratorToolCalls.id,
 					narratorId: narratorToolCalls.narratorId,
 					messageId: narratorToolCalls.messageId,
 				})
 				.all();
+			for (const row of rows) writeToolOutputSync(tx, row.id, result.output ?? null);
+			return rows;
 		});
 		if (affectedToolCalls.length === 0) return false;
 		const affectedNarratorIds = affectedToolCalls.map((tc) => tc.narratorId);

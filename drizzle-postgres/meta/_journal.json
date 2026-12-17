@@ -708,6 +708,13 @@
 			"when": 1797498930021,
 			"tag": "0100_tool-outputs",
 			"breakpoints": true
+		},
+		{
+			"idx": 101,
+			"version": "7",
+			"when": 1797510727930,
+			"tag": "0101_tool-outputs-v8",
+			"breakpoints": true
 		}
   ]
 }

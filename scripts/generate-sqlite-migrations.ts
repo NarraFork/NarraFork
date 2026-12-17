@@ -12,6 +12,8 @@ import {
 	appendGeneratedModelHistoryTriggers,
 	generatedModelHistoryTriggerSuffix,
 	MODEL_HISTORY_REVISION_CONTRACT,
+	modelHistoryContractOnlyContract,
+	modelHistoryContractOnlySql,
 	modelHistoryRendererFingerprint,
 } from "./lib/generated-model-history-triggers";
 import { prependNarratorCounterRetirement } from "./lib/narrator-counter-retirement";
@@ -84,14 +86,34 @@ function journalOf(source: string): Journal {
 		throw new Error("Invalid SQLite generator journal");
 	return parsed;
 }
+/** What `drizzle-kit generate --custom` writes: an empty migration, no table changes. */
+export const DRIZZLE_CUSTOM_MIGRATION_PLACEHOLDER =
+	"-- Custom SQL migration file, put your code below! --";
+const TRIGGERS_ONLY_FLAG = "--triggers-only";
+/**
+ * `--triggers-only --name x` asks for a trigger-only migration: Drizzle's empty custom file,
+ * filled with the current model-history contract. It never takes hand-written SQL.
+ */
+function isTriggerOnly(args: string[]): boolean {
+	return args[0] === TRIGGERS_ONLY_FLAG;
+}
+/** The flags Drizzle itself is given. */
+function kitArgs(args: string[]): string[] {
+	return isTriggerOnly(args) ? ["--custom", ...args.slice(1)] : args;
+}
 function validateArgs(args: string[]) {
-	if (args.length > 2) throw new Error("Unsupported SQLite generator arguments");
-	if (!args.length) return;
+	const rest = isTriggerOnly(args) ? args.slice(1) : args;
+	if (rest.length > 2) throw new Error("Unsupported SQLite generator arguments");
+	if (!rest.length) {
+		if (isTriggerOnly(args))
+			throw new Error("A trigger-only migration needs --name; history rewrite flags are forbidden");
+		return;
+	}
 	const name =
-		args.length === 1 && args[0].startsWith("--name=")
-			? args[0].slice(7)
-			: args.length === 2 && args[0] === "--name"
-				? args[1]
+		rest.length === 1 && rest[0].startsWith("--name=")
+			? rest[0].slice(7)
+			: rest.length === 2 && rest[0] === "--name"
+				? rest[1]
 				: "";
 	if (!/^[\p{L}\p{N}_-]{1,128}$/u.test(name))
 		throw new Error("Unsupported SQLite generator arguments; history rewrite flags are forbidden");
@@ -223,7 +245,7 @@ async function generateLocked(
 	let current = journalOf(readBounded(journalPath, 1024 * 1024));
 	if (pending.phase === "started" && JSON.stringify(current) === JSON.stringify(pending.baseline)) {
 		const result = await (options.runGenerate
-			? options.runGenerate(root, args)
+			? options.runGenerate(root, kitArgs(args))
 			: safeSpawn({
 					cmd: [
 						"bunx",
@@ -231,7 +253,7 @@ async function generateLocked(
 						"generate",
 						"--config",
 						resolve(root, "drizzle.config.ts"),
-						...args,
+						...kitArgs(args),
 					],
 					cwd: root,
 					timeout: 60_000,
@@ -280,6 +302,20 @@ async function generateLocked(
 		throw new Error("Pending generated SQL/snapshot digest changed; refusing history rewrite");
 	const before = snapshot(baselineLast.idx);
 	const after = snapshot(latest.idx);
+	// A trigger-only migration: Drizzle wrote its empty custom file and an unchanged snapshot;
+	// the SQL is the current contract's renderer output, never text typed into the file.
+	let source = original;
+	if (isTriggerOnly(pending.args)) {
+		const contract = modelHistoryContractOnlyContract(before, after, "sqlite");
+		const sql = contract && modelHistoryContractOnlySql("sqlite", contract);
+		// A resumed commit may find the file already rewritten to exactly that SQL.
+		const resumed = pending.phase === "validated" && original === sql;
+		if (!sql || (original !== DRIZZLE_CUSTOM_MIGRATION_PLACEHOLDER && !resumed))
+			throw new Error(
+				"A trigger-only migration installs only the current model-history contract, once its schema is in place",
+			);
+		source = sql;
+	}
 	const triggerSuffix = generatedModelHistoryTriggerSuffix(before, after, "sqlite");
 	// A contract's first install appends its triggers; a rebuild of a table the installed
 	// contract's triggers live on or name is wrapped in its versioned reinstall. Dropping the
@@ -287,7 +323,7 @@ async function generateLocked(
 	const finalized = (options.finalize ?? finalizeResourceMigration)(
 		prependNarratorCounterRetirement(
 			appendModelHistoryReinstall(
-				appendGeneratedModelHistoryTriggers(original, triggerSuffix),
+				appendGeneratedModelHistoryTriggers(source, triggerSuffix),
 				before,
 				after,
 			),

@@ -90,6 +90,7 @@ import {
 } from "../narrator-refs/postgres-store";
 import { assertRecoveryFields, assertRecoveryRunAdmission } from "../recovery-observation";
 import { TERMINAL_WATCH_COMMAND_PREFIX, WATCH_COMMAND_PREFIX } from "../terminal-watch-constants";
+import { writeToolOutput } from "../tool-call-output";
 import { MAILBOX_LIMITS as L } from "./limits";
 import {
 	assertAgentStartFailureIdentity,
@@ -1552,7 +1553,7 @@ export function createPostgresRuntimePublication(
 					const updated = await tx
 						.update(narratorToolCalls)
 						.set({
-							legacyOutputJson: conclusion.output,
+							legacyOutputJson: null,
 							outputCleared: false,
 							outputChars: conclusion.output.length,
 							status: conclusion.status,
@@ -1574,6 +1575,7 @@ export function createPostgresRuntimePublication(
 							),
 						)
 						.returning({ id: narratorToolCalls.id });
+					for (const row of updated) await writeToolOutput(tx, row.id, conclusion.output);
 					conclusionApplied = updated.length === 1;
 					if (updated.length !== 1 && !conclusion.onlyIfActive)
 						throw new Error("Detached terminal tool conclusion is stale");

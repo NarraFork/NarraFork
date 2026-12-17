@@ -23,6 +23,7 @@ import {
 	MODEL_HISTORY_REVISION_CONTRACT_V4,
 	MODEL_HISTORY_REVISION_CONTRACT_V5,
 	MODEL_HISTORY_REVISION_CONTRACT_V6,
+	MODEL_HISTORY_REVISION_CONTRACT_V7,
 	renderModelHistoryReinstallSql,
 	renderModelHistoryRevisionSql,
 	renderModelHistoryRevisionSqlV1,
@@ -31,6 +32,7 @@ import {
 	renderModelHistoryRevisionSqlV4,
 	renderModelHistoryRevisionSqlV5,
 	renderModelHistoryRevisionSqlV6,
+	renderModelHistoryRevisionSqlV7,
 } from "../services/agent-runtime/model-history-revision-sql";
 import {
 	completeDeferredLegacyRequestRetirement,
@@ -822,14 +824,16 @@ function restoreCurrentModelHistoryContract(sqlite: Database): boolean {
 		!tableExists(sqlite, "narrator_runtime") ||
 		!columnExists(sqlite, "narrator_runtime", "model_history_revision") ||
 		!tableExists(sqlite, "narrators") ||
-		columnExists(sqlite, "narrators", "model_history_revision")
+		columnExists(sqlite, "narrators", "model_history_revision") ||
+		// v8 reads results from their side table: a batch that has run brought it in.
+		!tableExists(sqlite, "narrator_tool_outputs")
 	)
 		return false;
 	if (
 		isModelHistoryContractInstalled(
 			sqlite,
 			MODEL_HISTORY_REVISION_CONTRACT,
-			MODEL_HISTORY_V7_TRIGGERS,
+			MODEL_HISTORY_V8_TRIGGERS,
 		)
 	)
 		return false;
@@ -843,7 +847,7 @@ function restoreCurrentModelHistoryContract(sqlite: Database): boolean {
 		!isModelHistoryContractInstalled(
 			sqlite,
 			MODEL_HISTORY_REVISION_CONTRACT,
-			MODEL_HISTORY_V7_TRIGGERS,
+			MODEL_HISTORY_V8_TRIGGERS,
 		)
 	)
 		throw new Error("Restoring the current model-history contract did not install it");
@@ -954,15 +958,16 @@ const contractTriggers = (sql: string) =>
 	);
 /**
  * The v2 (block storage), v3 (state writes), v4 (tombstone-aware), v5 (summary on its side row),
- * v6 (revision on the runtime row) and current v7 (legacy revision column dropped) contracts'
- * triggers: each supersedes the ones before.
+ * v6 (revision on the runtime row), v7 (legacy revision column dropped) and current v8 (tool
+ * results on their side table) contracts' triggers: each supersedes the ones before.
  */
 const MODEL_HISTORY_V2_TRIGGERS = contractTriggers(renderModelHistoryRevisionSqlV2("sqlite"));
 const MODEL_HISTORY_V3_TRIGGERS = contractTriggers(renderModelHistoryRevisionSqlV3("sqlite"));
 const MODEL_HISTORY_V4_TRIGGERS = contractTriggers(renderModelHistoryRevisionSqlV4("sqlite"));
 const MODEL_HISTORY_V5_TRIGGERS = contractTriggers(renderModelHistoryRevisionSqlV5("sqlite"));
 const MODEL_HISTORY_V6_TRIGGERS = contractTriggers(renderModelHistoryRevisionSqlV6("sqlite"));
-const MODEL_HISTORY_V7_TRIGGERS = contractTriggers(renderModelHistoryRevisionSql("sqlite"));
+const MODEL_HISTORY_V7_TRIGGERS = contractTriggers(renderModelHistoryRevisionSqlV7("sqlite"));
+const MODEL_HISTORY_V8_TRIGGERS = contractTriggers(renderModelHistoryRevisionSql("sqlite"));
 
 function isOfficialModelHistoryMigration(statements: readonly string[]): boolean {
 	return (
@@ -976,8 +981,9 @@ function isOfficialModelHistoryMigration(statements: readonly string[]): boolean
 /**
  * Bounded catalog proof only; this never installs or repairs live DDL. A database whose
  * v1 contract was later reinstalled as v2 (block storage), v3 (state writes), v4 (session
- * tombstones), v5 (summary on its side row), v6 (revision on the runtime row) or v7 (legacy
- * revision column dropped) has the v1 migration's effect too.
+ * tombstones), v5 (summary on its side row), v6 (revision on the runtime row), v7 (legacy
+ * revision column dropped) or v8 (tool results on their side table) has the v1 migration's
+ * effect too.
  */
 function isModelHistoryRevisionInstalled(sqlite: Database): boolean {
 	return (
@@ -1013,8 +1019,13 @@ function isModelHistoryRevisionInstalled(sqlite: Database): boolean {
 		) ||
 		isModelHistoryContractInstalled(
 			sqlite,
-			MODEL_HISTORY_REVISION_CONTRACT,
+			MODEL_HISTORY_REVISION_CONTRACT_V7,
 			MODEL_HISTORY_V7_TRIGGERS,
+		) ||
+		isModelHistoryContractInstalled(
+			sqlite,
+			MODEL_HISTORY_REVISION_CONTRACT,
+			MODEL_HISTORY_V8_TRIGGERS,
 		)
 	);
 }
@@ -1052,8 +1063,8 @@ function isModelHistoryContractInstalled(
 		["model_history_revision_contracts", "installed_version", "TEXT", null, 0],
 		["narrator_messages", "body_revision", "INTEGER", "0", 0],
 		["narrator_tool_calls", "model_revision", "INTEGER", "0", 0],
-		// v7 keeps the revision only on the runtime row; the v1 column moved there.
-		contract === MODEL_HISTORY_REVISION_CONTRACT
+		// v7 on keeps the revision only on the runtime row; the v1 column moved there.
+		contract === MODEL_HISTORY_REVISION_CONTRACT || contract === MODEL_HISTORY_REVISION_CONTRACT_V7
 			? (["narrator_runtime", "model_history_revision", "INTEGER", "0", 0] as const)
 			: (["narrators", "model_history_revision", "INTEGER", "0", 0] as const),
 	] as const) {
