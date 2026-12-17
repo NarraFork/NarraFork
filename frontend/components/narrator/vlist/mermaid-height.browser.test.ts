@@ -1,0 +1,187 @@
+/**
+ * Real Chromium: a mermaid block keeps one height from first paint to rendered.
+ *
+ * The bug: the list reserved 240px, the lazy chunk's fallback painted the whole
+ * source, the "rendering" state painted one line, and the fit view painted up to
+ * 320px plus theme padding. Each step resized the row with no user action, so a
+ * diagram finishing its load moved everything below it. Every collapsed state now
+ * paints exactly MERMAID_COLLAPSED_HEIGHT, which is also what the list reserves;
+ * only the reader's "actual size" toggle may change the height.
+ */
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
+import { basename, join } from "node:path";
+import puppeteer, { type Browser, type Page } from "puppeteer-core";
+import type * as Fixture from "./mermaid-height.browser-fixture";
+
+type FixtureWindow = Window & { fixture: typeof Fixture };
+type Snapshot = ReturnType<typeof Fixture.snapshot>;
+type Options = Fixture.FixtureOptions;
+
+let browser: Browser | undefined;
+let server: ReturnType<typeof Bun.serve> | undefined;
+let page: Page;
+const errors: string[] = [];
+
+beforeAll(async () => {
+	const executablePath = process.env.NF_TEST_CHROMIUM_PATH;
+	if (!executablePath) throw new Error("需要通过 NF_TEST_CHROMIUM_PATH 指定可启动的 Chromium");
+	if (!existsSync(executablePath)) throw new Error(`Chromium unavailable: ${executablePath}`);
+	const stubPath = join(import.meta.dir, "mermaid-height.browser-mermaid-stub.ts");
+	const bundle = await Bun.build({
+		entrypoints: [join(import.meta.dir, "mermaid-height.browser-fixture.tsx")],
+		target: "browser",
+		format: "esm",
+		splitting: true,
+		define: { "process.env.NODE_ENV": '"production"' },
+		plugins: [
+			{
+				name: "mermaid-stub",
+				setup(build) {
+					build.onResolve({ filter: /^mermaid$/ }, () => ({ path: stubPath }));
+				},
+			},
+		],
+	});
+	if (!bundle.success) throw new Error(bundle.logs.join("\n"));
+	const assets = new Map(bundle.outputs.map((output) => [`/${basename(output.path)}`, output]));
+	const entry = bundle.outputs.find((output) => output.kind === "entry-point");
+	if (!entry) throw new Error("Mermaid fixture entry missing");
+	const css = [...assets.keys()].filter((path) => path.endsWith(".css"));
+	server = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		idleTimeout: 20,
+		fetch(request) {
+			const url = new URL(request.url);
+			if (url.pathname === "/")
+				return new Response(
+					`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${css.map((path) => `<link rel="stylesheet" href="${path}">`).join("")}<style>html,body{margin:0}</style></head><body><div id="root"></div><script type="module">window.fixture=await import(${JSON.stringify(`/${basename(entry.path)}`)});</script></body></html>`,
+					{ headers: { "content-type": "text/html" } },
+				);
+			const asset = assets.get(url.pathname);
+			return asset ? new Response(asset) : new Response("Not found", { status: 404 });
+		},
+	});
+	browser = await puppeteer.launch({
+		executablePath,
+		headless: true,
+		timeout: 20_000,
+		protocolTimeout: 20_000,
+		args: ["--no-sandbox", "--disable-dev-shm-usage"],
+	});
+	page = await browser.newPage();
+	page.setDefaultTimeout(10_000);
+	page.on("pageerror", (error) => errors.push(String(error)));
+	await page.goto(`http://127.0.0.1:${server.port}/`);
+	await page.waitForFunction(() => !!(window as unknown as FixtureWindow).fixture);
+}, 60_000);
+
+afterAll(async () => {
+	await browser?.close();
+	server?.stop(true);
+});
+
+async function mount(options: Options): Promise<Snapshot> {
+	await page.setViewport({ width: options.width + 40, height: 900, deviceScaleFactor: 1 });
+	return page.evaluate(
+		(value) => (window as unknown as FixtureWindow).fixture.render(value),
+		options,
+	);
+}
+
+async function snapshot(): Promise<Snapshot> {
+	await page.evaluate(() => (window as unknown as FixtureWindow).fixture.settle());
+	return page.evaluate(() => (window as unknown as FixtureWindow).fixture.snapshot());
+}
+
+async function waitForState(state: string): Promise<Snapshot> {
+	await page.waitForFunction(
+		(expected) => (window as unknown as FixtureWindow).fixture.snapshot().state === expected,
+		{},
+		state,
+	);
+	return snapshot();
+}
+
+/** The collapsed contract: block = reservation, body = arithmetic, row never moved. */
+function collapsed(value: Snapshot, baseline?: Snapshot) {
+	// Chromium quantizes layout coordinates to 1/64px.
+	expect(Math.abs((value.blockHeight ?? -1) - value.collapsedHeight)).toBeLessThan(0.02);
+	expect(Math.abs((value.bodyHeight ?? -1) - value.predictedBody)).toBeLessThan(0.02);
+	expect(value.contained).toBe(true);
+	// Whatever the body reported to the shell is the height it already had.
+	for (const height of value.reported) expect(height).toBe(Math.round(value.predictedBody));
+	if (baseline) expect(value.sentinelTop).toBe(baseline.sentinelTop);
+	expect(errors).toEqual([]);
+}
+
+const SHORT = "flowchart TD\n  A-->B\n  B-->C";
+const LONG = `flowchart TD\n${Array.from({ length: 80 }, (_, i) => `  N${i}-->N${i + 1}`).join("\n")}`;
+const TALL = { width: 400, height: 900 };
+const WIDE = { width: 2400, height: 120 };
+
+test("the lazy chunk's loading fallback already has the collapsed height", async () => {
+	// Must run first: React's lazy() resolves once per page, so only the first
+	// mount ever shows the chunk-loading fallback. A long source is the case that
+	// used to grow the row the most.
+	const first = await mount({ width: 800, source: LONG, diagram: TALL });
+	expect(first.state).toBe("loading");
+	collapsed(first);
+	const rendering = await waitForState("rendering");
+	collapsed(rendering, first);
+	await page.evaluate(() => (window as unknown as FixtureWindow).fixture.finishRender());
+	collapsed(await waitForState("fit"), first);
+});
+
+for (const width of [390, 800]) {
+	for (const [name, diagram] of [
+		["tall", TALL],
+		["wide", WIDE],
+	] as const) {
+		test(`${width}px ${name}: rendering → fit keeps the row; only the toggle resizes it`, async () => {
+			const first = await mount({ width, source: SHORT, diagram });
+			expect(["loading", "rendering"]).toContain(first.state ?? "");
+			collapsed(first);
+			const rendering = await waitForState("rendering");
+			collapsed(rendering, first);
+			await page.evaluate(() => (window as unknown as FixtureWindow).fixture.finishRender());
+			const fit = await waitForState("fit");
+			collapsed(fit, first);
+			expect(fit.svgHeight ?? 0).toBeGreaterThan(0);
+
+			// The reader's own action is the one thing allowed to change the height.
+			await page.evaluate(() => (window as unknown as FixtureWindow).fixture.toggleSize());
+			const actual = await waitForState("actual");
+			if (name === "tall") {
+				expect(actual.blockHeight ?? 0).toBeGreaterThan(fit.collapsedHeight);
+				expect(actual.sentinelTop).toBeGreaterThan(first.sentinelTop);
+			}
+			await page.evaluate(() => (window as unknown as FixtureWindow).fixture.toggleSize());
+			const back = await waitForState("fit");
+			expect(Math.abs((back.blockHeight ?? -1) - back.collapsedHeight)).toBeLessThan(0.02);
+			expect(back.sentinelTop).toBe(first.sentinelTop);
+			expect(errors).toEqual([]);
+		}, 15_000);
+	}
+
+	test(`${width}px: a failed render falls back to source inside the same box`, async () => {
+		const first = await mount({ width, source: `${LONG}\n  FAIL`, diagram: TALL });
+		collapsed(first);
+		await waitForState("rendering");
+		await page.evaluate(() => (window as unknown as FixtureWindow).fixture.finishRender());
+		collapsed(await waitForState("fallback"), first);
+	}, 15_000);
+
+	test(`${width}px: an oversized diagram shows its source inside the same box`, async () => {
+		const huge = `flowchart TD\n${Array.from({ length: 1200 }, (_, i) => `  Node${i}-->Node${i + 1}`).join("\n")}`;
+		expect(huge.length).toBeGreaterThan(20_000);
+		const first = await mount({ width, source: huge, diagram: TALL });
+		collapsed(first);
+		const fallback = await waitForState("fallback");
+		collapsed(fallback, first);
+		expect(await page.evaluate(() => (window as unknown as FixtureWindow).fixture.renders())).toBe(
+			0,
+		);
+	}, 15_000);
+}

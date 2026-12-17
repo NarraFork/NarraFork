@@ -59,6 +59,10 @@ import { hasUnpredictableBlock } from "../vlist-unpredictable-blocks";
 import "../vlist-markdown.css";
 import { inlineFlowForWidth } from "@shared/pretext-layout/agent-reference-flow";
 import { fragmentTextStyle, letterSpacingForFont } from "@shared/pretext-layout/fragment-style";
+import {
+	MERMAID_COLLAPSED_HEIGHT,
+	MERMAID_COLLAPSED_PADDING,
+} from "@shared/pretext-layout/mermaid-geometry";
 import { getTypographyRevision } from "@shared/pretext-layout/typography";
 import { TokenText } from "../../content/TokenLines";
 import { VListCodeCopyButton } from "../VListCodeCopyButton";
@@ -1700,10 +1704,18 @@ function UnknownBlockView({
 				return source ? (
 					<Suspense
 						fallback={
+							// Same fixed box as every other collapsed diagram state: the
+							// source may be any number of lines, but while the chunk loads
+							// it must occupy exactly the reserved height, or the row moves
+							// when the diagram arrives.
 							<pre
+								data-nf-mermaid-state="loading"
 								style={{
 									margin: 0,
-									padding: 8,
+									height: MERMAID_COLLAPSED_HEIGHT,
+									boxSizing: "border-box",
+									overflow: "hidden",
+									padding: MERMAID_COLLAPSED_PADDING,
 									font: codeFont(),
 									whiteSpace: "pre-wrap",
 									color: "var(--mantine-color-dimmed)",

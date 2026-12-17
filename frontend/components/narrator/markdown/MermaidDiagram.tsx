@@ -1,6 +1,11 @@
 import { ActionIcon, Code, Group, Text, Tooltip } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
 import {
+	MERMAID_COLLAPSED_HEIGHT,
+	MERMAID_COLLAPSED_PADDING,
+	MERMAID_FIT_MAX_HEIGHT,
+} from "@shared/pretext-layout/mermaid-geometry";
+import {
 	IconArrowsDiagonal,
 	IconArrowsMaximize,
 	IconArrowsMinimize,
@@ -87,9 +92,6 @@ function getMermaidSandbox(): HTMLDivElement {
 /** Diagrams larger than this are not rendered (rendering would be slow/janky). */
 const MERMAID_MAX_CHARS = 20_000;
 
-/** In "fit" mode the diagram is capped to this height and scaled down to fit. */
-const FIT_MAX_HEIGHT = 320;
-
 /** PNG export renders at this pixel scale for crisp output on hi-dpi screens. */
 const PNG_EXPORT_SCALE = 2;
 
@@ -113,7 +115,8 @@ function readSvgIntrinsicSize(svg: SVGSVGElement): { width: number; height: numb
  *
  * Both modes fill the container width (so no diagram ever renders tiny — the
  * complaint that motivated this). The toggle is purely a HEIGHT control:
- * - "fit": full width, height capped at FIT_MAX_HEIGHT (compact scrollback).
+ * - "fit": full width, height capped at MERMAID_FIT_MAX_HEIGHT, centred in a box
+ *   that is always exactly MERMAID_COLLAPSED_HEIGHT tall (compact scrollback).
  * - "actual": full width, height uncapped (the whole diagram, however tall).
  * For finer inspection the user opens the fullscreen pan/zoom view.
  */
@@ -127,7 +130,7 @@ function applySvgSize(host: HTMLDivElement | null, mode: SizeMode): void {
 	svg.style.width = "100%";
 	svg.style.maxWidth = "none";
 	svg.style.height = "auto";
-	svg.style.maxHeight = mode === "fit" ? `${FIT_MAX_HEIGHT}px` : "none";
+	svg.style.maxHeight = mode === "fit" ? `${MERMAID_FIT_MAX_HEIGHT}px` : "none";
 }
 
 const containerStyle: CSSProperties = {
@@ -137,7 +140,34 @@ const containerStyle: CSSProperties = {
 	overflowX: "auto",
 	display: "flex",
 	justifyContent: "center",
-	padding: "var(--mantine-spacing-xs)",
+	boxSizing: "border-box",
+	// Fixed px, not a theme spacing token: the collapsed box height below is a
+	// px constant the exact list reserves, so the padding inside it must not scale.
+	padding: MERMAID_COLLAPSED_PADDING,
+};
+
+/**
+ * Every collapsed state paints inside this box: loading, rendering, the fit-mode
+ * diagram and the raw-source fallback. Its height is the exact vlist reservation
+ * (mermaid-geometry), so finishing a load never resizes the row. Content that
+ * would be taller scrolls (source) or is capped (diagram) INSIDE it.
+ */
+const collapsedBoxStyle: CSSProperties = {
+	...containerStyle,
+	height: MERMAID_COLLAPSED_HEIGHT,
+	// Longhands only: the base style sets overflowX, and React warns when a
+	// toggle swaps a shorthand against its own longhand.
+	overflowX: "hidden",
+	overflowY: "hidden",
+	alignItems: "center",
+};
+
+const fallbackBoxStyle: CSSProperties = {
+	...collapsedBoxStyle,
+	flexDirection: "column",
+	alignItems: "stretch",
+	justifyContent: "flex-start",
+	gap: 4,
 };
 
 const fallbackCodeStyle: CSSProperties = {
@@ -145,6 +175,14 @@ const fallbackCodeStyle: CSSProperties = {
 	whiteSpace: "pre-wrap",
 	wordBreak: "break-word",
 	overflowWrap: "break-word",
+};
+
+/** Inside the fixed fallback box the source takes the rest and scrolls. */
+const boxedFallbackCodeStyle: CSSProperties = {
+	...fallbackCodeStyle,
+	flex: "1 1 auto",
+	minHeight: 0,
+	overflow: "auto",
 };
 
 const toolbarStyle: CSSProperties = {
@@ -367,15 +405,19 @@ export const MermaidDiagram = memo(function MermaidDiagram({
 	if (!code.trim()) return null;
 
 	// Oversized or failed → fall back to the raw source as a plain code block.
+	// Collapsed, it keeps the diagram's fixed box and scrolls inside it; only a
+	// diagram already in "actual" mode (a live-streamed one) lets the source
+	// decide its own height.
 	if (tooLarge || failed) {
+		const boxed = sizeMode === "fit";
 		return (
-			<div>
+			<div data-nf-mermaid-state="fallback" style={boxed ? fallbackBoxStyle : undefined}>
 				{failed && (
-					<Text size="xs" c="red" mb={4}>
+					<Text size="xs" c="red" mb={boxed ? 0 : 4} style={{ flex: "none" }}>
 						{t("mermaidRenderFailed")}
 					</Text>
 				)}
-				<Code block fz="xs" style={fallbackCodeStyle}>
+				<Code block fz="xs" style={boxed ? boxedFallbackCodeStyle : fallbackCodeStyle}>
 					{code}
 				</Code>
 			</div>
@@ -384,9 +426,11 @@ export const MermaidDiagram = memo(function MermaidDiagram({
 
 	if (pending || !svg || !svgHtml) {
 		return (
-			<Text size="xs" c="dimmed" fs="italic" p="xs">
-				{t("mermaidRendering")}
-			</Text>
+			<div data-nf-mermaid-state="rendering" style={collapsedBoxStyle}>
+				<Text size="xs" c="dimmed" fs="italic">
+					{t("mermaidRendering")}
+				</Text>
+			</div>
 		);
 	}
 
@@ -396,7 +440,11 @@ export const MermaidDiagram = memo(function MermaidDiagram({
 
 	return (
 		<>
-			<div className={classes.mermaidContainer} style={containerStyle}>
+			<div
+				className={classes.mermaidContainer}
+				data-nf-mermaid-state={sizeMode}
+				style={sizeMode === "fit" ? collapsedBoxStyle : containerStyle}
+			>
 				<Group gap={4} className={classes.mermaidToolbar} style={toolbarStyle}>
 					<Tooltip
 						label={sizeMode === "fit" ? t("mermaidSwitchToActual") : t("mermaidSwitchToFit")}
