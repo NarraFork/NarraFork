@@ -475,7 +475,7 @@ test("scoped stage validates the authenticated complete range before dispatching
 	const stage = mock(async () => {
 		trace.push("write");
 	});
-	spyOn(management, "gitManagementService").mockReturnValue({ ...gitService, stageFiles: stage });
+	spyOn(management, "gitManagementService").mockResolvedValue({ ...gitService, stageFiles: stage });
 	spyOn(management, "getGitWorkspaceStatus").mockResolvedValue({
 		hasChanges: false,
 		staged: 0,
@@ -512,7 +512,7 @@ test("an evicted, partial or changed scope returns 409 without executing its wri
 		new GitStatusPageError("GIT_STATUS_PAGE_EXPIRED"),
 	);
 	const stage = mock(async () => {});
-	spyOn(management, "gitManagementService").mockReturnValue({ ...gitService, stageFiles: stage });
+	spyOn(management, "gitManagementService").mockResolvedValue({ ...gitService, stageFiles: stage });
 	const response = await app.request(`${BASE}/stage`, {
 		method: "POST",
 		headers: { "content-type": "application/json" },
@@ -534,7 +534,7 @@ test("a scoped action cannot substitute a proof for its opposite partition", asy
 		undefined,
 	);
 	const stage = mock(async () => {});
-	spyOn(management, "gitManagementService").mockReturnValue({ ...gitService, stageFiles: stage });
+	spyOn(management, "gitManagementService").mockResolvedValue({ ...gitService, stageFiles: stage });
 	const response = await app.request(`${BASE}/stage`, {
 		method: "POST",
 		headers: { "content-type": "application/json" },
@@ -557,7 +557,7 @@ test("single-file and unfiltered all writes retain their proof-free semantics", 
 	);
 	const stage = mock(async () => {});
 	const stageAll = mock(async () => {});
-	spyOn(management, "gitManagementService").mockReturnValue({
+	spyOn(management, "gitManagementService").mockResolvedValue({
 		...gitService,
 		stageFiles: stage,
 		stageAll,

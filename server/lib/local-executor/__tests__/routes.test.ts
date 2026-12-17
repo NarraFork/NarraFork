@@ -55,13 +55,7 @@ describe("local executor routes", () => {
 	});
 
 	test("S0 capabilities stay in-process without asking for the executor", async () => {
-		for (const capability of [
-			"fs.read",
-			"fs.write",
-			"search",
-			"git.workspace",
-			"exec.foreground",
-		] as const) {
+		for (const capability of ["fs.read", "fs.write", "search", "exec.foreground"] as const) {
 			expect(EXECUTOR_ROUTES[capability].stage).toBe("S0");
 			expect(await localExecutorEndpointFor(capability)).toBeNull();
 		}
@@ -72,6 +66,19 @@ describe("local executor routes", () => {
 		settings.workspace.executorRoutes = { "fs.read": "executor" };
 		expect(await localExecutorEndpointFor("fs.read")).toBeNull();
 		expect(asked).toEqual([]);
+	});
+
+	test("an S1 capability runs on the executor only when chosen", async () => {
+		expect(EXECUTOR_ROUTES["git.workspace"].stage).toBe("S1");
+		expect(await localExecutorEndpointFor("git.workspace")).toBeNull();
+		expect(asked).toEqual([]);
+		settings.workspace.executorRoutes = { "git.workspace": "executor" };
+		expect(await localExecutorEndpointFor("git.workspace")).toBe("local-executor");
+		available = null;
+		await expect(localExecutorEndpointFor("git.workspace")).rejects.toBeInstanceOf(
+			LocalExecutorRouteUnavailableError,
+		);
+		expect(fallbacksOf("git.workspace")).toEqual({});
 	});
 
 	test("terminals and background commands ask for the features they need", async () => {

@@ -49,7 +49,7 @@
 
 | 能力 | 覆盖的方法 | 需要的特性 | 阶段 | 回退策略 |
 |---|---|---|---|---|
-| `git.workspace` | `gitWorkspace` 全部操作、`gitStatus`、`gitDiff` | `git.workspace.v1` 及各子特性 | S1 | 只读操作：未知结果可重试；写操作：只在"确定没发出"时回退 |
+| `git.workspace` | `gitWorkspace` 全部操作、`gitStatus`、`gitDiff`（P3b 起本机 Git 管理和工作区监听可走执行器；变更列表、暂存列表、状态分页、行统计仍在 TS） | `git.workspace.v1` 及各子特性 | S1 | 只读操作：未知结果可重试；写操作：只在"确定没发出"时回退 |
 | `fs.read` | `statFile`、`readFileBytes`、`listDir`、`fileExists`、`resolvePathIdentity` | `fs.read.bounded.v1`、`fs.read.offset.v1`… | S0 | 可重试 |
 | `fs.write` | `writeFileBytes`、`conditionalWriteFileBytes`、`removeFile`、`mkdirp`、`mkdirExclusive` | `fs.write.conditional.v1`… | S0 | 只在"确定没发出"时回退 |
 | `search` | `glob`、`grep` | 对应特性 | S0 | 可重试 |

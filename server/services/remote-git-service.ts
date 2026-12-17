@@ -170,6 +170,20 @@ export function getRemoteGitStatusQueryKey(
 	return JSON.stringify(["remote", backend.deviceId, backend.runtimeGeneration, cwd, expectedRoot]);
 }
 
+export interface RemoteGitServiceOptions {
+	signal?: AbortSignal;
+	/**
+	 * Set when the executor serves a local workspace (the local executor): status
+	 * results use a local-scoped key, writes take the in-process worktree lock and
+	 * invalidate the local caches, so in-process readers of the same tree see them.
+	 */
+	local?: {
+		statusKey(cwd: string): string;
+		serializeWrite<T>(cwd: string, write: () => Promise<T>): Promise<T>;
+		afterWrite(cwd: string): void;
+	};
+}
+
 /**
  * Caller must authorize narrator + project + device + canonical root on EVERY
  * request before constructing this adapter. Status results share a bounded cache,
@@ -179,16 +193,30 @@ export function getRemoteGitStatusQueryKey(
  */
 export function createRemoteGitService(
 	backend: ExecutionBackend,
-	options?: AbortSignal | { signal?: AbortSignal },
+	options?: AbortSignal | RemoteGitServiceOptions,
 	beforeWrite?: () => Promise<void>,
 ) {
 	const signal = options instanceof AbortSignal ? options : options?.signal;
-	const statusKey = (cwd: string) => getRemoteGitStatusQueryKey(backend, cwd);
-	async function request(
+	const local = options instanceof AbortSignal ? undefined : options?.local;
+	const statusKey = (cwd: string) =>
+		local ? local.statusKey(cwd) : getRemoteGitStatusQueryKey(backend, cwd);
+	function request(
 		cwd: string,
 		operation: GitWorkspaceOperation,
 		args: Partial<GitWorkspaceRequest> = {},
 		overrideSignal = signal,
+	): Promise<GitWorkspaceResult> {
+		// Local writes share this process's worktree lock with the in-process paths
+		// (staging lists, worktree lifecycle), so the two never interleave.
+		return local && WRITES.has(operation)
+			? local.serializeWrite(cwd, () => dispatch(cwd, operation, args, overrideSignal))
+			: dispatch(cwd, operation, args, overrideSignal);
+	}
+	async function dispatch(
+		cwd: string,
+		operation: GitWorkspaceOperation,
+		args: Partial<GitWorkspaceRequest>,
+		overrideSignal: AbortSignal | undefined,
 	): Promise<GitWorkspaceResult> {
 		if (!supportsRemoteGitWorkspace(backend) || !backend.gitWorkspace) {
 			throw new GitError("Remote executor lacks git.workspace.v1; upgrade the device executor");
@@ -231,6 +259,7 @@ export function createRemoteGitService(
 				invalidateGitStatusQuery(queryKey);
 				invalidateGitLineStats(queryKey);
 				eventBus.emit({ type: "git:workspace_invalidated", queryKey });
+				local?.afterWrite(cwd);
 			}
 		}
 	}
