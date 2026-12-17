@@ -80,7 +80,6 @@ function seed() {
 				title: i < 2 ? null : `title-${Math.floor(i / 2)}`,
 				status: i === 5 ? "archived" : i % 2 ? "waiting" : "working",
 				hiddenFromLists: i === 7,
-				legacyMessageCount: Math.floor(i / 2) * 10,
 				traits: ["standalone"],
 				substatus: '["thinking"]',
 				enabledTools: ["Read"],
@@ -88,6 +87,9 @@ function seed() {
 				createdAt: new Date(Date.parse(now) + Math.floor(i / 2) * 1000).toISOString(),
 				updatedAt: new Date(Date.parse(now) + Math.floor(i / 3) * 1000).toISOString(),
 			})
+			.run();
+		db.insert(schema.narratorRuntime)
+			.values({ narratorId: id, messageCount: Math.floor(i / 2) * 10 })
 			.run();
 		db.insert(terminals)
 			.values({

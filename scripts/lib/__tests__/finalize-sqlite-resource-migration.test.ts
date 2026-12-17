@@ -21,6 +21,11 @@ import {
 	modelHistoryReinstall,
 } from "../generated-model-history-triggers";
 import {
+	narratorCounterRetirementPrefix,
+	narratorCounterRetirementSql,
+	prependNarratorCounterRetirement,
+} from "../narrator-counter-retirement";
+import {
 	modelHistoryBlockSnapshot,
 	modelHistoryRuntimeSnapshot,
 	modelHistorySnapshots,
@@ -982,4 +987,74 @@ test("PG maps exact UTC text defaults and byte rather than character budgets", (
 	expect(generated.coverage.tables[0]?.checkDefinitions[0]?.expression).toBe(
 		'"config" is null or octet_length("config") <= 16384',
 	);
+});
+
+test("dropping the narrators counters needs the exact narrator_runtime backfill in front", () => {
+	const read = (path: string) => readFileSync(resolve(import.meta.dir, "../../..", path), "utf8");
+	const journal = JSON.parse(read("drizzle/meta/_journal.json")) as {
+		entries: { idx: number; tag: string }[];
+	};
+	const snapshot = (idx: number) =>
+		JSON.parse(
+			read(`drizzle/meta/${String(idx).padStart(4, "0")}_snapshot.json`),
+		) as ResourceMigrationSnapshot;
+	const target = journal.entries.find((entry) =>
+		/ALTER TABLE `narrators` DROP COLUMN `next_seq`/.test(read(`drizzle/${entry.tag}.sql`)),
+	);
+	if (!target) throw new Error("No counter retirement migration in the journal");
+	const before = snapshot(target.idx - 1);
+	const after = snapshot(target.idx);
+	const sql = read(`drizzle/${target.tag}.sql`);
+	const prefix = narratorCounterRetirementPrefix(before, after, "sqlite");
+	expect(prefix).not.toBe("");
+	expect(sql.startsWith(prefix)).toBe(true);
+	expect(() => assertResourceMigrationValidated(sql, before, after)).not.toThrow();
+	expect(finalizeResourceMigration(sql, before, after)).toBe(sql);
+	expect(prependNarratorCounterRetirement(sql, before, after, "sqlite")).toBe(sql);
+
+	// Drizzle's bare DROP would lose every legacy counter: refused, then repaired by the generator.
+	const bare = sql.slice(prefix.length);
+	expect(() => finalizeResourceMigration(bare, before, after)).toThrow(
+		"requires the narrator_runtime backfill first",
+	);
+	expect(prependNarratorCounterRetirement(bare, before, after, "sqlite")).toBe(sql);
+	// A reworded backfill is not the canonical one.
+	const reworded = sql.replace("COALESCE(`message_count`, 0)", "`message_count`");
+	expect(() => finalizeResourceMigration(reworded, before, after)).toThrow();
+
+	// Unrelated transitions need nothing; a partial retirement is refused outright.
+	expect(narratorCounterRetirementSql(before, before, "sqlite")).toBeUndefined();
+	const partial = structuredClone(before);
+	const narrators = (partial.tables as Record<string, { columns: Record<string, unknown> }>)
+		.narrators;
+	delete narrators.columns.next_seq;
+	expect(() => narratorCounterRetirementSql(before, partial, "sqlite")).toThrow("dropped together");
+});
+
+test("the PostgreSQL counter retirement opens with the backfill", () => {
+	const read = (path: string) => readFileSync(resolve(import.meta.dir, "../../..", path), "utf8");
+	const journal = JSON.parse(read("drizzle-postgres/meta/_journal.json")) as {
+		entries: { tag: string }[];
+	};
+	const target = journal.entries.find((entry) =>
+		/ALTER TABLE "narrators" DROP COLUMN "next_seq"/.test(
+			read(`drizzle-postgres/${entry.tag}.sql`),
+		),
+	);
+	if (!target) throw new Error("No PostgreSQL counter retirement migration in the journal");
+	const sql = read(`drizzle-postgres/${target.tag}.sql`);
+	const columns = { next_seq: {}, message_version: {}, message_count: {} };
+	const before = {
+		tables: {
+			"public.narrators": { columns: { ...columns, model_history_revision: {} } },
+			"public.narrator_runtime": { columns },
+		},
+	};
+	const after = {
+		tables: {
+			"public.narrators": { columns: { model_history_revision: {} } },
+			"public.narrator_runtime": { columns },
+		},
+	};
+	expect(sql.startsWith(narratorCounterRetirementPrefix(before, after, "postgres"))).toBe(true);
 });

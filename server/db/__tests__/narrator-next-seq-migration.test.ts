@@ -1,5 +1,6 @@
 /**
- * narrators.next_seq: column shape + the NEW write-path contract.
+ * The narrator next_seq counter: column shape + the write-path contract. It was added to
+ * `narrators` and later moved to `narrator_runtime` (NULL or no row reads 0).
  *
  * Startup no longer scans every narrator to raise next_seq. After DDL the counter
  * may stay 0 while refs hold historical seqs; the first process-lifetime claim via
@@ -32,7 +33,9 @@ afterEach(() => {
 
 function nextSeqOf(database: Database, narratorId: string): number {
 	const row = database
-		.query<{ v: number }, [string]>("SELECT next_seq AS v FROM narrators WHERE id = ?")
+		.query<{ v: number }, [string]>(
+			"SELECT COALESCE((SELECT next_seq FROM narrator_runtime WHERE narrator_id = n.id), 0) AS v FROM narrators n WHERE n.id = ?",
+		)
 		.get(narratorId);
 	if (!row) throw new Error(`Missing narrator ${narratorId}`);
 	return row.v;
@@ -150,29 +153,33 @@ function firstClaimRepairingFloor(database: Database, narratorId: string): numbe
 				)
 				.get(narratorId)?.v ?? null;
 		const floor = (top ?? -1) + 1;
-		database.run("UPDATE narrators SET next_seq = max(next_seq, ?) WHERE id = ?", [
-			floor,
+		database.run(
+			"INSERT INTO narrator_runtime (narrator_id, next_seq) VALUES (?, ?) ON CONFLICT(narrator_id) DO UPDATE SET next_seq = max(COALESCE(next_seq, 0), excluded.next_seq)",
+			[narratorId, floor],
+		);
+		const before = nextSeqOf(database, narratorId);
+		database.run("UPDATE narrator_runtime SET next_seq = next_seq + 1 WHERE narrator_id = ?", [
 			narratorId,
 		]);
-		const before = nextSeqOf(database, narratorId);
-		database.run("UPDATE narrators SET next_seq = next_seq + 1 WHERE id = ?", [narratorId]);
 		return before;
 	})();
 }
 
-describe("narrators.next_seq column (fresh migration replay)", () => {
-	test("exists as INTEGER NOT NULL DEFAULT 0 after a full replay", async () => {
+describe("next_seq column (fresh migration replay)", () => {
+	test("lives only in narrator_runtime after a full replay", async () => {
 		const database = openDatabase();
 		await upgrade(database);
-		const columns = database
-			.query<{ name: string; type: string; notnull: number; dflt_value: string }, []>(
-				"PRAGMA table_info(narrators)",
-			)
-			.all();
-		expect(columns.find((row) => row.name === "next_seq")).toMatchObject({
+		const columns = (table: string) =>
+			database
+				.query<{ name: string; type: string; notnull: number; dflt_value: string | null }, []>(
+					`PRAGMA table_info(${table})`,
+				)
+				.all();
+		expect(columns("narrators").some((row) => row.name === "next_seq")).toBe(false);
+		expect(columns("narrator_runtime").find((row) => row.name === "next_seq")).toMatchObject({
 			type: "INTEGER",
-			notnull: 1,
-			dflt_value: "0",
+			notnull: 0,
+			dflt_value: null,
 		});
 	});
 
@@ -183,7 +190,7 @@ describe("narrators.next_seq column (fresh migration replay)", () => {
 	});
 });
 
-describe("narrators.next_seq is NOT repaired at startup", () => {
+describe("next_seq is NOT repaired at startup", () => {
 	test("applySqliteDataBackfills leaves next_seq at 0 even when refs have high seqs", async () => {
 		const database = legacyDatabaseBeforeNextSeq();
 		await runMigrations(database);
@@ -215,7 +222,7 @@ describe("narrators.next_seq is NOT repaired at startup", () => {
 
 	test("already-raised counters are not lowered by a later first-write repair", async () => {
 		const database = await upgradedLegacyDatabase();
-		database.run("UPDATE narrators SET next_seq = 41 WHERE id = 'narrator-refs'");
+		database.run("UPDATE narrator_runtime SET next_seq = 41 WHERE narrator_id = 'narrator-refs'");
 		const seq = firstClaimRepairingFloor(database, "narrator-refs");
 		expect(seq).toBe(41);
 		expect(nextSeqOf(database, "narrator-refs")).toBe(42);
@@ -226,7 +233,7 @@ describe("narrators.next_seq is NOT repaired at startup", () => {
 		expect(() =>
 			database.transaction(() => {
 				database.run(
-					"UPDATE narrators SET next_seq = max(next_seq, COALESCE((SELECT MAX(seq)+1 FROM narrator_message_refs WHERE narrator_id = narrators.id), 0)) WHERE id = ?",
+					"UPDATE narrator_runtime SET next_seq = max(next_seq, COALESCE((SELECT MAX(seq)+1 FROM narrator_message_refs WHERE narrator_id = narrator_runtime.narrator_id), 0)) WHERE narrator_id = ?",
 					["narrator-refs"],
 				);
 				expect(nextSeqOf(database, "narrator-refs")).toBe(5);
