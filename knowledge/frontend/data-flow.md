@@ -47,7 +47,7 @@ keywords:
   - 重连
   - 订阅粒度
 status: draft
-verified_at: 14cdbc08396e2ffb01fa46191477c85f4d73d981
+verified_at: 50bd27e74bc7ca2cdc82a08cec80d3247b222b8e
 ---
 # 数据获取与实时同步
 
@@ -59,7 +59,7 @@ verified_at: 14cdbc08396e2ffb01fa46191477c85f4d73d981
 - `frontend/lib/api/index.ts:api` 是各领域对象（`projectsApi`、`narratorsApi`、`gitApi`、`knowledgeApi`…）展开合并而成的单一入口，hooks 里统一写 `api.xxx()`。路径经 `apiUrl` 加挂载前缀，不要手写 `/api`。
 - `lib/query-client.ts:queryClient`：`staleTime` 5s、`gcTime` 2min、查询重试 1 次；mutation 默认 `onError` 弹全局错误 toast，mutation 自己渲染错误时设 `meta.suppressErrorToast`；自带 `onError` 的乐观更新需手动调 `reportMutationError` 才会出 toast。
 - `lib/ws.ts:buildWsUrl`：开发态直连 Vite 端口时绕过 Vite 的 WS 代理直接连后端端口；否则按页面 origin + 挂载前缀拼地址。`safeCloseWs` 处理 CONNECTING 状态下关闭的告警。
-- `narrator-ws-manager.ts:narratorWSManager` 是进程内单例：全站只有一条 `/ws/narrator`，按叙述者引用计数订阅，订阅粒度 `list | panel | messages | activity`（一个叙述者只有所有句柄都是 `activity` 时才停在最轻级别），再把消息按 `narratorIds`/`types`/`typePrefixes` 分发给监听器。断线重连指数退避 1s→30s；`online`/`offline` 事件维护 `networkOffline`，离线时自动重连暂停，但每次退避定时器到点前会再问一次 `navigator.onLine`，漏掉 `online` 事件也不会卡在离线；横幅和面板上的手动重连走 `reconnect({ manual: true })`，忽略浏览器的离线判断直接开新套接字；页面隐藏 ≥60s 回来强制重连；重连时带 catch-up 游标（`@shared/narrator-catch-up`），用来补拉断线期间的消息（补拉流程未核实：游标类型和按叙述者的记录存在，服务端回放路径没追）。聊天房间订阅每帧最多 `CHAT_ROOM_SUBSCRIBE_BATCH_SIZE`=50 个。
+- `narrator-ws-manager.ts:narratorWSManager` 是进程内单例：全站只有一条 `/ws/narrator`，按叙述者引用计数订阅，订阅粒度 `list | panel | messages | activity`（一个叙述者只有所有句柄都是 `activity` 时才停在最轻级别），再把消息按 `narratorIds`/`types`/`typePrefixes` 分发给监听器。断线重连指数退避 1s→30s；`online`/`offline` 事件维护 `networkOffline`，离线时自动重连暂停，但每次退避定时器到点前会再问一次 `navigator.onLine`，漏掉 `online` 事件也不会卡在离线；横幅和面板上的手动重连走 `reconnect({ manual: true })`，忽略浏览器的离线判断直接开新套接字；页面隐藏 ≥60s 回来强制重连；握手超时 `CONNECT_TIMEOUT_MS`=30s，还在握手（CONNECTING）的套接字不会因为 `online` 或回到前台被提前关掉，只在超时或浏览器丢弃页面连接时才换（Chromium 按渲染进程把握手完成前关掉的连接记为失败、给之后的握手加延迟，刷新保留进程、关标签页才清零；以前 10s 超时加这些事件中途掐断，慢服务器上会越掐越慢）；`reconnect()` 本身（换凭据、手动重连、套接字已断）仍会换掉在握手的套接字；重连时带 catch-up 游标（`@shared/narrator-catch-up`），用来补拉断线期间的消息（补拉流程未核实：游标类型和按叙述者的记录存在，服务端回放路径没追）。聊天房间订阅每帧最多 `CHAT_ROOM_SUBSCRIBE_BATCH_SIZE`=50 个。
 - 小型控制面恢复：`narratorWSManager.onControlPlaneRecovery` 只在合并后的前台恢复选择 `sync` 且连接仍在线时触发；普通帧、心跳不触发，真正重连走 `onConnectionChange`。面板、Agent 收件箱、执行设备和无人值守状态各自对账，不为此增加常态轮询。
 - `useNarratorWS.ts:coerceNarratorStatusPatch` 对 `status_change` 和带主状态的 `substatus_change` 只接收状态白名单：`status`、合法 `substatus`、`turnStartedAt/updatedAt`、`errorMessage/errorRetryable`、`archivedWithNarratorId`、`backgroundWorkActive`、非负安全整数 `messageCount`，另保留 `statusEpoch/statusRevision`。完整子状态帧与主状态帧走同一路径；旧的仅标签 `substatus_change` 仍走稀疏回调。缺省字段不清空，显式 `null` 才清空可空值。面板直接合并缓存；可选精确 `messageCount` 缺省时保留原计数，不能当作零或触发每帧详情读取。完整补丁无需再 GET 详情，旧稀疏状态帧只在跨运行生命周期边界时兜底读取，`working ↔ waiting` 不触发该读取。
 - 状态乱序水位（`narrator-ws-manager.ts`）：同一 socket 接受一个服务进程 epoch；合法版本的完整 status/substatus 帧先拒绝旧 epoch 和小于该会话 live 水位的 revision，相等允许。普通 live 帧推进共享 live 水位；带 `subscriptionRequestId` 的快照只推进实际接收 listener 的水位，不推进共享水位，以免压掉兄弟 listener 尚未收到的 live 帧；未知请求的版本快照直接丢弃。无合法版本的 legacy 帧不制造排序保证，仍兼容分发。新连接清水位和旧分发队列，最后一个会话订阅解除时清对应会话水位。

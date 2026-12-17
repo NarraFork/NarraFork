@@ -54,7 +54,12 @@ const SESSION_EXPIRED_CLOSE_CODE = 4001;
 const SERVER_RESTART_CLOSE_CODES = new Set([1001, 1012]);
 /** Close the connection if no server ping is received within this window. */
 const CLIENT_PING_TIMEOUT_MS = 60_000;
-const CONNECT_TIMEOUT_MS = 10_000;
+/**
+ * How long a handshake may stay pending. Kept generous, and a pending handshake is
+ * never aborted for anything weaker, because Chromium counts each one closed early
+ * as a failure for the whole tab, and that penalty survives a reload.
+ */
+export const CONNECT_TIMEOUT_MS = 30_000;
 /**
  * How long the tab must be hidden before we force a reconnect on return.
  * Matches the server heartbeat interval — if we missed at least one ping
@@ -67,7 +72,9 @@ export class TerminalWSManager {
 	private connectTimer: ReturnType<typeof setTimeout> | undefined;
 	private connectingAt = 0;
 	private onOnline = () => {
-		if (!this.disposed && this.ws?.readyState !== WebSocket.OPEN) this.resetReconnect();
+		// An open socket is kept, and so is a pending handshake: it already runs on the
+		// network that came back, and closing it would count as a failed handshake.
+		if (!this.disposed && !this.ws) this.resetReconnect();
 	};
 	private listeners = new Map<string, Set<Listener>>();
 	private reconnectAttempts = 0;
@@ -317,8 +324,10 @@ export class TerminalWSManager {
 			return;
 		}
 
-		// Only act if the tab was hidden long enough for messages to be lost
+		// Only act if the tab was hidden long enough for messages to be lost. A pending
+		// handshake is left to its own deadline (see CONNECT_TIMEOUT_MS).
 		if (elapsed < VISIBILITY_RECONNECT_THRESHOLD_MS) return;
+		if (this.ws.readyState === WebSocket.CONNECTING) return;
 
 		// Force a clean reconnect
 		this.resetReconnect();
