@@ -149,9 +149,11 @@ function ModelTraceInteraction({
 	const [pending, setPending] = useState(false);
 	const [stopPending, setStopPending] = useState(false);
 	const sampling = narrator?.status === "working" || narrator?.status === "waiting";
-	// A manual stop also ends idle with "error" (the result card says it was stopped), so
-	// Retry survives leaving and reopening the trace.
-	const failed = narrator?.status === "idle" && narrator.substatus?.includes("error");
+	// A manual stop ends idle with "modeltrace_stopped" (not "interrupted", which leaving the
+	// page clears): it can be retried like a failure.
+	const failed =
+		narrator?.status === "idle" &&
+		(narrator.substatus?.includes("error") || narrator.substatus?.includes("modeltrace_stopped"));
 	// The server aborts the diagnostic's upstream requests and counting, then reports a
 	// stopped result card; the status stream ends the sampling state.
 	const stop = async () => {

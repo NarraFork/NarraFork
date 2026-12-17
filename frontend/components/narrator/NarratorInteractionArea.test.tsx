@@ -443,8 +443,8 @@ test("modeltrace stop aborts the running child once and leaves return available"
 		resolve({ interrupted: true });
 	});
 	expect(invalidateQueries).toHaveBeenCalledWith({ queryKey: ["narrators", "trace"] });
-	// Once stopped, the child is idle with "error" (the card says stopped): no stop, but a retry.
-	await render("idle", ["error"], "ModelTrace canceled");
+	// Once stopped, the child is idle and "modeltrace_stopped": no stop, but a retry.
+	await render("idle", ["modeltrace_stopped"], null);
 	expect(button("modelTraceStop")).toBeUndefined();
 	expect(button("modelTraceRetry")?.disabled).toBe(false);
 });

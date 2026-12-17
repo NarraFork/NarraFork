@@ -1135,10 +1135,10 @@ describe("ModelTrace independent single-request probe", () => {
 		await woke.promise;
 		expect(received?.signal.aborted).toBe(true);
 		expect(reportedResult()).toMatchObject({ stopped: true, error: "ModelTrace canceled" });
-		// Not "interrupted": leaving the page clears that substatus and with it the Retry button.
+		// Neither "error" (failure toasts, attention hooks) nor "interrupted" (cleared on leave).
 		expect(idleStatus()).toMatchObject({
-			substatus: ["error"],
-			errorMessage: "ModelTrace canceled",
+			substatus: ["modeltrace_stopped"],
+			errorMessage: undefined,
 		});
 		expect(release).toHaveBeenCalledTimes(1);
 	});

@@ -23,6 +23,7 @@ keywords:
   - modeltraceKey
   - MODELTRACE_MAX_NUMBERS
   - ModelTraceStoppedError
+  - modeltrace_stopped
   - unscorable
   - not_model
   - calibrationRequested
@@ -48,7 +49,7 @@ verified_at: 43eccc2ec32433b51191f641ea3aeddda32d6724
 - 评分在本地：`lib/modeltrace/` 的检测器和词库（`shared_detector.bin`、`unified_bank.json`）随构建内嵌，不联网、无缓存；每次分析起一个一次性工作线程、不排队（`maxQueued: 0`）、超时 5 秒；工作线程被禁用（`NARRAFORK_DISABLE_MODELTRACE_WORKER=1`）、起不来或失败时结果为 `unscorable`（「本地检测暂不可用」），不在主线程重算。取消返回「检测已取消」。结果块 `decision` 取值：`scored`（概率为 null）、`partial`（单样本，概率是未校准的相对权重，温度 1 的 softmax）、`unscorable`、`not_model`；最多 5 行，每行 model/displayName ≤256 字符。
 - 诊断叙述者：默认模式按（用户、提供商、模型）复用一个私有、不进列表、trait 为 `modeltrace` 的叙述者（`modeltraceKey` 唯一，`modeltrace-store.ts:ensureTraceNarrator`），启动时先抢占执行锁再清空历史（只去掉本舱的消息引用，独占消息连同工具调用一并删除）；fork 模式每次新建一个 `fork/<id>` 键的一次性诊断叙述者。
 - 取消与互斥：同一诊断叙述者同时只能有一个执行（`tryClaimExecution`）；会话中断时 `cancelModelTrace` 只取消诊断子会话，不碰来源会话的运行（`narrator-session.ts`）。
-- 手动停止：诊断面板采样中显示「停止」按钮（`NarratorInteractionArea.tsx:ModelTraceInteraction`），调普通的 `POST /api/narrators/:id/interrupt` → `interruptNarrator` → `cancelModelTrace`，以 `ModelTraceStoppedError` 中止整轮（进行中的上游请求、重试等待和本地分析都停）；结果块带 `stopped: true`（卡片显示「已手动停止」，`error` 仍是服务端短原因），子会话仍置 `idle` + `error`（不用 `interrupted`：离开页面的 `POST /:id/leave` 会清掉它，重开诊断就没了「重试」），面板据此给「重试」。超时不算手动停止。
+- 手动停止：诊断面板采样中显示「停止」按钮（`NarratorInteractionArea.tsx:ModelTraceInteraction`），调普通的 `POST /api/narrators/:id/interrupt` → `interruptNarrator` → `cancelModelTrace`，以 `ModelTraceStoppedError` 中止整轮（进行中的上游请求、重试等待和本地分析都停）；结果块带 `stopped: true`（卡片显示「已手动停止」，`error` 仍是服务端短原因），子会话置 `idle` + `modeltrace_stopped`（`MODELTRACE_STOPPED_SUBSTATUS`）：不用 `error`（`updateStatus` 会发错误提示和 attention 钩子），也不用 `interrupted`（离开页面的 `POST /:id/leave` 会清掉它，重开就没了「重试」）；面板对 `error` 与 `modeltrace_stopped` 都给「重试」。超时不算手动停止。
 - 旧数据兼容：改造前每次 `/modeltrace` 都 fork 一个主叙述者；启动时（`main.ts`，仅 SQLite）`adoptLegacyModelTraceNarrators` 把每个用户每个可解析模型最近的一条收编为「舱」，其余只隐藏，解析不了或无所有者的写成 `legacy/<id>`，并清掉相关最近标签页（`modeltrace-compat.ts`）。
 
 ## 从哪读起

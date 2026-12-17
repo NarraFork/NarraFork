@@ -95,6 +95,9 @@ const MAX_PROGRESS_TEXT = 120;
 const PROGRESS_TEXT_STEP = 24;
 const PROGRESS_INTERVAL_MS = 150;
 
+/** Substatus of a diagnostic child the user stopped; it stays retryable like a failure. */
+export const MODELTRACE_STOPPED_SUBSTATUS = "modeltrace_stopped";
+
 class TransientSampleError extends Error {}
 class PermanentSampleError extends Error {}
 class RoundTimeoutError extends Error {}
@@ -792,11 +795,12 @@ async function runRound(round: Round) {
 		controller.abort();
 		try {
 			const { narratorPersistence } = await import("./narrator-persistence");
-			// A manual stop keeps the "error" substatus on purpose: leaving the page clears
-			// "interrupted" (`POST /:id/leave`), which would drop the panel's Retry.
+			// A manual stop is neither "error" (that raises failure toasts and attention
+			// hooks) nor "interrupted" (leaving the page clears it, dropping Retry).
+			const stopped = result?.stopped === true;
 			await narratorPersistence.updateStatus(id, "idle", {
-				substatus: result?.error ? ["error"] : [],
-				errorMessage: result?.error,
+				substatus: stopped ? [MODELTRACE_STOPPED_SUBSTATUS] : result?.error ? ["error"] : [],
+				errorMessage: stopped ? undefined : result?.error,
 				skipErrorMessage: true,
 			});
 		} finally {
