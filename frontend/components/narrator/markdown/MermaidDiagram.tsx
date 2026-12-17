@@ -11,16 +11,7 @@ import {
 	IconArrowsMinimize,
 	IconDownload,
 } from "@tabler/icons-react";
-import {
-	type CSSProperties,
-	memo,
-	useCallback,
-	useEffect,
-	useId,
-	useMemo,
-	useRef,
-	useState,
-} from "react";
+import { type CSSProperties, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { PANZOOM_TOOLTIP_Z, PanZoomStage } from "../../common/PanZoomStage";
@@ -155,9 +146,23 @@ export function resetMermaidRenderCache(): void {
 }
 
 /**
- * A cached SVG carries the DOM ids of the instance that rendered it (the root
+ * Every render attempt, and every reuse of a cached SVG, gets a DOM id of its own.
+ * mermaid looks its target <svg> up by id in the whole document (strict security
+ * level), so reusing the id of a diagram still on screen made it draw into that
+ * visible SVG while serializing the empty sandbox copy: the result was a blank
+ * diagram, and a failed render could paint its error over the good one.
+ */
+let renderAttemptSeq = 0;
+
+function nextRenderId(): string {
+	renderAttemptSeq += 1;
+	return `nf-mermaid-${renderAttemptSeq}`;
+}
+
+/**
+ * A cached SVG carries the DOM ids of the attempt that rendered it (the root
  * <svg id>, its scoped <style>, marker references). Two diagrams on screen must
- * not share ids, so a reused SVG is rewritten to this instance's id.
+ * not share ids, so a reused SVG is rewritten to a fresh id.
  */
 function adoptCachedSvg(entry: { svg: string; renderId: string }, renderId: string): string {
 	if (entry.renderId === renderId) return entry.svg;
@@ -358,9 +363,6 @@ export const MermaidDiagram = memo(function MermaidDiagram({
 	provisional = false,
 }: MermaidDiagramProps) {
 	const { t } = useTranslation("common");
-	// useId yields a stable, unique id per instance; mermaid needs a DOM-id-safe value.
-	const rawId = useId();
-	const renderId = `mermaid-${rawId.replace(/[^a-zA-Z0-9-]/g, "")}`;
 	const source = code.trim();
 	const tooLarge = code.length > MERMAID_MAX_CHARS;
 	// A remount of a diagram rendered moments ago (scrolled back into the window,
@@ -369,7 +371,9 @@ export const MermaidDiagram = memo(function MermaidDiagram({
 		const cached = !tooLarge && source ? readRenderCache(source) : undefined;
 		return {
 			shown:
-				cached?.kind === "svg" ? { code: source, svg: adoptCachedSvg(cached, renderId) } : null,
+				cached?.kind === "svg"
+					? { code: source, svg: adoptCachedSvg(cached, nextRenderId()) }
+					: null,
 			failedCode: cached?.kind === "error" ? source : null,
 			settledCode: cached ? source : null,
 		};
@@ -432,12 +436,12 @@ export const MermaidDiagram = memo(function MermaidDiagram({
 		const cached = readRenderCache(target);
 		if (cached) {
 			attemptedRef.current = target;
-			settle(
-				target,
-				cached.kind === "svg"
-					? { kind: "svg", svg: adoptCachedSvg(cached, renderId), renderId }
-					: cached,
-			);
+			if (cached.kind === "svg") {
+				const renderId = nextRenderId();
+				settle(target, { kind: "svg", svg: adoptCachedSvg(cached, renderId), renderId });
+			} else {
+				settle(target, cached);
+			}
 			return;
 		}
 		if (provisionalRef.current) {
@@ -452,6 +456,7 @@ export const MermaidDiagram = memo(function MermaidDiagram({
 		}
 		attemptedRef.current = target;
 		inFlightRef.current = true;
+		const renderId = nextRenderId();
 		lastStartRef.current = Date.now();
 		loadMermaid()
 			.then((mermaid) => {
@@ -480,7 +485,7 @@ export const MermaidDiagram = memo(function MermaidDiagram({
 				settle(target, result);
 				pump();
 			});
-	}, [renderId, settle]);
+	}, [settle]);
 
 	useEffect(() => {
 		aliveRef.current = true;

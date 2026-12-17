@@ -80,6 +80,27 @@ describe("mermaid fence closure (streaming)", () => {
 		expect(closed.source).toBe("flowchart TD\n  A-->B");
 	});
 
+	it("calls a fence closed exactly when marked ends the code body there", async () => {
+		const { parseMarkdownToPreparedBlocks } = await import("./parse-markdown");
+		const cases: [string, boolean][] = [
+			// Four spaces of indent: marked keeps the line in the diagram source.
+			["```mermaid\nflowchart TD\n  A-->B\n    ```", false],
+			["```mermaid\nflowchart TD\n  A-->B\n   ```", true],
+			["```mermaid\nflowchart TD\n  A-->B\n```  ", true],
+			// Only spaces may trail a closing fence.
+			["```mermaid\nflowchart TD\n  A-->B\n```\t", false],
+			["```mermaid\nflowchart TD\n  A-->B\n````", true],
+			["- item\n\n  ```mermaid\n  flowchart TD\n    A-->B\n  ```", true],
+			["> ```mermaid\n> flowchart TD\n>   A-->B\n> ```", true],
+		];
+		for (const [markdown, closed] of cases) {
+			const data = mermaidData(parseMarkdownToPreparedBlocks(markdown));
+			expect({ markdown, closed: data.closed }).toEqual({ markdown, closed });
+			// A closed fence never leaves fence characters in the source it renders.
+			expect(data.source?.includes("```")).toBe(!closed);
+		}
+	});
+
 	it("needs the same fence character, at least as long", async () => {
 		const { isFencedCodeClosed } = await import("./parse-markdown");
 		expect(isFencedCodeClosed("```mermaid\nA\n```")).toBe(true);

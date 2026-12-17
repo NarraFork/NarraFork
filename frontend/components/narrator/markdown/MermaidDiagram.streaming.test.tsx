@@ -27,7 +27,7 @@ mock.module("react-i18next", () => ({
 }));
 
 /** Every render call, in order; a held render waits for `release`. */
-const calls: { id: string; code: string }[] = [];
+const calls: { id: string; code: string; idOnScreen: boolean }[] = [];
 let hold = false;
 let releases: (() => void)[] = [];
 
@@ -40,7 +40,9 @@ mock.module("mermaid", () => ({
 	default: {
 		initialize: () => {},
 		render: async (id: string, code: string) => {
-			calls.push({ id, code });
+			// mermaid finds its target <svg> by id in the whole document, so an id that
+			// is already on screen makes it draw into the visible diagram.
+			calls.push({ id, code, idOnScreen: document.getElementById(id) !== null });
 			if (hold) await new Promise<void>((resolve) => releases.push(resolve));
 			if (isIncomplete(code)) throw new Error("Parse error");
 			const nodes = (code.match(/-->/g) ?? []).length;
@@ -220,6 +222,15 @@ describe("a streaming diagram", () => {
 		await show(STREAM[3] as string, true);
 		expect(shownNodes()).toBe(2);
 		expect(document.querySelector("[data-nf-mermaid-stale]")).toBeNull();
+	});
+
+	test("renders every chunk under an id that no diagram on screen uses", async () => {
+		for (const chunk of STREAM) await show(chunk, true);
+		await show(STREAM[STREAM.length - 1] as string, false);
+
+		expect(calls.length).toBeGreaterThan(1);
+		expect(calls.filter((call) => call.idOnScreen)).toEqual([]);
+		expect(new Set(calls.map((call) => call.id)).size).toBe(calls.length);
 	});
 
 	test("shows the source under a neutral label until the first chunk parses", async () => {

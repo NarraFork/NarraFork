@@ -1546,18 +1546,19 @@ function boldenPiece(piece: InlinePiece): InlinePiece {
  *
  * marked lexes an unterminated fence as a code block running to the end of the
  * input, which is exactly what a streaming reply looks like mid-fence. The closing
- * line must repeat the opening character at least as many times (CommonMark).
+ * line must repeat the opening run, as marked itself requires.
  */
 export function isFencedCodeClosed(raw: string): boolean {
-	const lines = raw.replace(/\s+$/, "").split("\n");
+	const lines = raw.replace(/\n+$/, "").split("\n");
 	if (lines.length < 2) return false;
-	const opening = /^\s*(`{3,}|~{3,})/.exec(lines[0] ?? "");
+	const opening = /^ {0,3}(`{3,}|~{3,})/.exec(lines[0] ?? "");
 	if (!opening) return false;
+	// Mirror marked's own closing-fence rule (up to three spaces of indent, the
+	// opening run, more fence characters, trailing spaces only): a line marked keeps
+	// in the code body, like one indented four spaces, must not count as the close.
 	const fence = opening[1] as string;
-	const closing = /^\s*(`{3,}|~{3,})\s*$/.exec(lines[lines.length - 1] ?? "");
-	if (!closing) return false;
-	const close = closing[1] as string;
-	return close[0] === fence[0] && close.length >= fence.length;
+	const close = new RegExp(`^ {0,3}${fence}[~\`]* *$`);
+	return close.test(lines[lines.length - 1] ?? "");
 }
 
 /** Build an unknown-height placeholder block (mermaid / katex). */
