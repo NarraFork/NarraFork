@@ -317,19 +317,6 @@ export const narrators = sqliteTable(
 		logicalRunId: text("logical_run_id"),
 		/** Mailbox arrival counter; capacity reservations never increment it. */
 		inboxSequence: integer("inbox_sequence").notNull().default(0),
-		/**
-		 * Allocation counter for narrator_message_refs.seq: the next claimable seq, claimed by
-		 * `next_seq = next_seq + 1 … RETURNING` (which doubles as the per-narrator row lock).
-		 * Startup does NOT scan all narrators to repair this counter. On process-lifetime first
-		 * write, choke points raise the floor to at least MAX(refs.seq)+1 inside the write
-		 * transaction (one-way ratchet) and mark the narrator healed only after that transaction
-		 * commits. Project import raises floors for imported ids after import commits.
-		 *
-		 * LEGACY seed: the counter now lives in `narrator_runtime.next_seq` (written there on the
-		 * first claim, seeded from this value). Never written again; readers take the side row,
-		 * else this value.
-		 */
-		legacyNextSeq: integer("next_seq").notNull().default(0),
 		// biome-ignore lint/suspicious/noExplicitAny: forward reference to narratorMessages
 		forkMessageId: text("fork_message_id").references((): any => narratorMessages.id),
 		type: text("type", { enum: ["primary", "subagent"] })
@@ -475,8 +462,6 @@ export const narrators = sqliteTable(
 		taskBackend: text("task_backend", { enum: ["spec", "outline"] })
 			.notNull()
 			.default("spec"),
-		/** LEGACY seed of `narrator_runtime.message_count`; never written again. */
-		legacyMessageCount: integer("message_count").default(0),
 		totalCostUsd: real("total_cost_usd").default(0),
 		lastMessageAt: text("last_message_at"),
 		lastStopReason: text("last_stop_reason", { enum: ["user_interrupt", "error", "normal"] }),
@@ -576,12 +561,6 @@ export const narrators = sqliteTable(
 		isAskInPassing: integer("is_ask_in_passing", { mode: "boolean" }).notNull().default(false),
 		/** ISO timestamp when the current (or last) turn started */
 		turnStartedAt: text("turn_started_at"),
-		/**
-		 * LEGACY seed of the message sync token, which now lives in `narrator_runtime`
-		 * (bumped on every message add/delete/update). Never written again; readers take the
-		 * side row, else this value.
-		 */
-		legacyMessageVersion: integer("message_version").notNull().default(0),
 		/**
 		 * LEGACY seed of the model-source revision, which now lives in `narrator_runtime` (model
 		 * history contract v6). Never written again; readers take the side row, else this value.
@@ -1409,8 +1388,8 @@ export const narratorContextBlobs = sqliteTable("narrator_context_blobs", {
 /**
  * The narrow per-narrator counters, kept off the wide `narrators` row so the bumps that fire
  * on every streamed block, tool result and appended message rewrite a few bytes instead of
- * the whole session row. A row is created on the first bump (seeded from the legacy
- * `narrators` column) and deleted with its narrator.
+ * the whole session row. A row is created on the first bump (its model-history revision
+ * seeded from the legacy `narrators` column) and deleted with its narrator.
  */
 export const narratorRuntime = sqliteTable("narrator_runtime", {
 	narratorId: text("narrator_id")
@@ -1419,10 +1398,17 @@ export const narratorRuntime = sqliteTable("narrator_runtime", {
 	/** Durable model-source invalidation, bumped by the model-history triggers (contract v6). */
 	modelHistoryRevision: integer("model_history_revision").notNull().default(0),
 	/*
-	 * The hot message counters. NULL means "not moved yet": the legacy `narrators` column is
-	 * still current, and the first write seeds the side value from it (narrator-runtime-counters).
+	 * The hot message counters, here only (the `narrators` columns they replaced were dropped
+	 * after a backfill). NULL reads as 0: a row created by a model-history bump leaves them
+	 * unset until the first counter write (narrator-runtime-counters).
 	 */
-	/** Next claimable `narrator_message_refs.seq` (the per-narrator claim counter). */
+	/**
+	 * Next claimable `narrator_message_refs.seq`, claimed by `next_seq = next_seq + 1 …
+	 * RETURNING` (the claim also locks the narrator). Startup does not scan every narrator to
+	 * repair it: on a process's first write, choke points raise the floor to at least
+	 * MAX(refs.seq)+1 inside the write transaction (a one-way ratchet), and project import raises
+	 * the floors of imported ids after it commits.
+	 */
 	nextSeq: integer("next_seq"),
 	/** Message sync token, bumped on every message add/delete/update. */
 	messageVersion: integer("message_version"),

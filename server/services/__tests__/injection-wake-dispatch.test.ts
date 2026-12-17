@@ -461,7 +461,10 @@ function seedRow(narratorId: string, role: string, contentJson: unknown[], text 
 			"INSERT INTO narrator_message_refs (id, narrator_id, message_id, seq) VALUES (?, ?, ?, ?)",
 		)
 		.run(`${id}-ref`, narratorId, id, seq);
-	sqlite.run("UPDATE narrators SET next_seq = ? WHERE id = ?", [seq + 1, narratorId]);
+	sqlite.run(
+		"INSERT INTO narrator_runtime (narrator_id, next_seq) VALUES (?, ?) ON CONFLICT(narrator_id) DO UPDATE SET next_seq = excluded.next_seq",
+		[narratorId, seq + 1],
+	);
 }
 const reply = (id: string) => seedRow(id, "assistant", [{ type: "text", text: "Done." }], "Done.");
 const toolNotice = (id: string, type: "tool_loaded" | "tool_unloaded", name: string) =>

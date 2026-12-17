@@ -47,7 +47,7 @@ keywords:
   - __agg__
   - auto: 前缀
 status: draft
-verified_at: 3efbfaad56b2205b75d1f9dc72002948d0960805
+verified_at: 0f6104089da8ecb103703e1313d1b96b46c0c998
 ---
 # 迁移（SQLite 与 PostgreSQL）
 
@@ -80,7 +80,8 @@ verified_at: 3efbfaad56b2205b75d1f9dc72002948d0960805
 - 加迁移会让这些检查对新文件重新计算：`scripts/check-sqlite-migration-assets.ts`（CI static-checks 里跑，上限：4096 文件、总 128MiB、单 SQL 1MiB，测试 `tests/db/sqlite-migration-assets.test.ts`）、`tests/db/pg-*.test.ts`（PG 谱系与单基线，例如 `pg-metadata-assets.test.ts` 断言只留一份全量基线快照）、`server/db/run-migrations.test.ts`。
 - 编译后的二进制只用内嵌迁移数据：新增迁移文件由 `scripts/lib/build-materials.ts` 在构建时打进 `embedded-migrations-data.ts` / `embedded-postgres-migrations-data.ts`，无需另外登记。
 - 启动期数据回填写在 `data-backfills.ts`，必须幂等、每次启动都会跑、位置在迁移与 `ensureColumns` 之后、FTS 初始化之前（文件头注释的约束；挪动顺序会让索引建在错误内容上且不报错）；回填默认非致命，只有草稿迁移失败按 ERROR 记录。
-- `narrators.next_seq` 不在启动时修复（写路径首次占用时抬升下限），不要把全表扫描加回启动。
+- `narrator_runtime.next_seq` 不在启动时修复（写路径首次占用时抬升下限），不要把全表扫描加回启动。
+- 删 `narrators` 的 `next_seq`、`message_version`、`message_count` 的迁移（SQLite 0281、PG 0098）开头是生成器加的回填语句（`scripts/lib/narrator-counter-retirement.ts`：窄行已有值的保留，NULL 或缺行的取旧列），SQLite 收尾脚本只接受逐字节一致的这一条，缺了就拒绝生成；三列必须一起删。
 
 ## 相关
 - [表结构与 Drizzle](schema.md)

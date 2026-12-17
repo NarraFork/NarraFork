@@ -711,7 +711,6 @@ class Gateway {
 					status: "idle",
 					model: FOLLOW_DEFAULT_MODEL,
 					permissionMode: gwPermMode,
-					legacyMessageCount: 0,
 					totalCostUsd: 0,
 					// 无人值守 IM 不跟随用户的 fastModeDefault，显式关闭以免意外走 priority 计费。
 					fastModeOverride: "off",
@@ -728,7 +727,6 @@ class Gateway {
 					traits: ["standalone"],
 					// A new root session like any other: the outline's while it is switched on.
 					taskBackend: defaultTaskBackendForNewSession(),
-					legacyMessageVersion: 0,
 					// Access control: the auto-resolved deployment user owns the session, the
 					// same id already used for attribution and knowledge-base reads below. It
 					// can be null on a brand-new install with no users yet, which leaves the

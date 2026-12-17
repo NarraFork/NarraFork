@@ -1,5 +1,5 @@
 /**
- * `narrators.message_count` used to be a turn counter dressed up as a message
+ * The stored message count (`message_count`, now in `narrator_runtime`) used to be a turn counter dressed up as a message
  * counter: `updateStats` ran once per finished agent loop and did `+1`, so a
  * conversation with hundreds of stored messages displayed a single-digit number.
  *

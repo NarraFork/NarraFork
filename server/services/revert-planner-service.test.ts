@@ -102,18 +102,19 @@ beforeEach(async () => {
 			updatedAt: now(),
 		})
 		.run();
-	for (const id of ["root", "fork"])
+	for (const id of ["root", "fork"]) {
 		db.insert(schema.narrators)
 			.values({
 				id,
 				title: id,
 				ownerUserId: "alice",
 				contextProjectId: "project",
-				legacyMessageVersion: 7,
 				createdAt: now(),
 				updatedAt: now(),
 			})
 			.run();
+		db.insert(schema.narratorRuntime).values({ narratorId: id, messageVersion: 7 }).run();
+	}
 	runtime = makeRetainedHistoryRuntimeForTests({
 		db,
 		privateRoot: join(root, "private"),
@@ -1032,9 +1033,10 @@ describe("mandatory authorization, freshness and idempotency", () => {
 					seq: 999,
 				})
 				.run();
+			sqlite.query("UPDATE narrators SET status='idle' WHERE id='root'").run();
 			sqlite
 				.query(
-					"UPDATE narrators SET status='idle',message_version=message_version+1 WHERE id='root'",
+					"INSERT INTO narrator_runtime(narrator_id,message_version) VALUES('root',1) ON CONFLICT(narrator_id) DO UPDATE SET message_version=COALESCE(message_version,0)+1",
 				)
 				.run();
 		};
@@ -1065,7 +1067,11 @@ describe("mandatory authorization, freshness and idempotency", () => {
 			db.insert(schema.narratorMessageRefs)
 				.values({ id: "late-suffix-ref", narratorId: "root", messageId: "late-suffix", seq: 999 })
 				.run();
-			sqlite.query("UPDATE narrators SET message_version=message_version+1 WHERE id='root'").run();
+			sqlite
+				.query(
+					"INSERT INTO narrator_runtime(narrator_id,message_version) VALUES('root',1) ON CONFLICT(narrator_id) DO UPDATE SET message_version=COALESCE(message_version,0)+1",
+				)
+				.run();
 		};
 		(await rejected(prepare({ selector: { kind: "from_seq", minSeq: 0 } }))).toMatchObject({
 			code: "REVERT_PLANNER_STALE",

@@ -155,13 +155,13 @@ function narrator(
 			id,
 			ownerUserId,
 			title: id,
-			legacyMessageVersion: 7,
 			apiConversationId: "upstream",
 			createdAt: time,
 			updatedAt: time,
 			...extra,
 		})
 		.run();
+	db.insert(schema.narratorRuntime).values({ narratorId: id, messageVersion: 7 }).run();
 }
 function message(
 	seq: number,
@@ -1630,9 +1630,12 @@ describe("drift, ACL and capability/transaction boundaries", () => {
 			.run(time);
 		fileDb
 			.query(
-				"INSERT INTO narrators(id,owner_user_id,message_version,created_at,updated_at) VALUES('root','alice',7,?,?)",
+				"INSERT INTO narrators(id,owner_user_id,created_at,updated_at) VALUES('root','alice',?,?)",
 			)
 			.run(time, time);
+		fileDb
+			.query("INSERT INTO narrator_runtime(narrator_id,message_version) VALUES('root',7)")
+			.run();
 		fileDb
 			.query(
 				"INSERT INTO narrator_messages(id,narrator_id,role,content_json,created_at) VALUES('m','root','assistant','[]',?)",

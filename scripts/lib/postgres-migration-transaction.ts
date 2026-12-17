@@ -20,6 +20,7 @@ import {
 	renderModelHistoryContractSql,
 	splitGeneratedModelHistoryTriggers,
 } from "./generated-model-history-triggers";
+import { prependNarratorCounterRetirement } from "./narrator-counter-retirement";
 import { runPostgresKit } from "./postgres-kit";
 import {
 	CURRENT_SNAPSHOT,
@@ -807,9 +808,15 @@ export async function executePostgresMigrations(
 				{ tables: snapshot.tables },
 				"postgres",
 			);
-			const generatedSql = appendGeneratedModelHistoryTriggers(
-				readBounded(join(owned.stage, sqlPath), MAX_SQL_BYTES),
-				triggerContract ? modelHistoryTriggerSuffix("postgres", triggerContract) : "",
+			// Dropping the narrators counter columns starts with their narrator_runtime backfill.
+			const generatedSql = prependNarratorCounterRetirement(
+				appendGeneratedModelHistoryTriggers(
+					readBounded(join(owned.stage, sqlPath), MAX_SQL_BYTES),
+					triggerContract ? modelHistoryTriggerSuffix("postgres", triggerContract) : "",
+				),
+				{ tables: before.snapshot.tables },
+				{ tables: snapshot.tables },
+				"postgres",
 			);
 			if (Buffer.byteLength(generatedSql) > MAX_SQL_BYTES)
 				throw new Error("PostgreSQL generated SQL with triggers exceeds byte budget");

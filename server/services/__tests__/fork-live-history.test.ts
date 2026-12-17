@@ -61,7 +61,9 @@ function lastRef(refs: ReturnType<typeof refsOf>) {
 
 function versionsOf(narratorId: string) {
 	return sqlite
-		.prepare("SELECT message_version, model_history_revision FROM narrators WHERE id = ?")
+		.prepare(
+			"SELECT message_version, model_history_revision FROM narrator_runtime WHERE narrator_id = ?",
+		)
 		.get(narratorId);
 }
 

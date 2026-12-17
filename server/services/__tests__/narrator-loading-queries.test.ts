@@ -287,7 +287,9 @@ describe("request-local narrator loading", () => {
 		message("one", 1, []);
 		message("two", 2, []);
 		sqlite
-			.prepare("UPDATE narrators SET message_count = 99, message_version = 7 WHERE id = 'n1'")
+			.prepare(
+				"INSERT INTO narrator_runtime (narrator_id, message_count, message_version) VALUES ('n1', 99, 7) ON CONFLICT(narrator_id) DO UPDATE SET message_count = 99, message_version = 7",
+			)
 			.run();
 		const queries = queryTrace();
 		const dispatch = spyOn(workerPool, "runReadTask");
@@ -296,7 +298,9 @@ describe("request-local narrator loading", () => {
 		expect(await countNarratorMessageRefs("n1", 7)).toBe(2);
 		expect(dispatch.mock.calls).toHaveLength(afterFirst);
 		sqlite.prepare("DELETE FROM narrator_message_refs WHERE id = 'ref-two'").run();
-		sqlite.prepare("UPDATE narrators SET message_version = 8 WHERE id = 'n1'").run();
+		sqlite
+			.prepare("UPDATE narrator_runtime SET message_version = 8 WHERE narrator_id = 'n1'")
+			.run();
 		expect(await countNarratorMessageRefs("n1", 8)).toBe(1);
 		for (let i = 0; i < 260; i++) {
 			narrator(`evict-${i}`);
@@ -487,7 +491,8 @@ describe("request-local narrator loading", () => {
 		expect(
 			queries.some(
 				(query) =>
-					query.includes('"runtime_registration_json"') && query.includes('"message_version"'),
+					query.includes('"runtime_registration_json"') &&
+					query.includes("nrt.message_version FROM narrator_runtime"),
 			),
 		).toBe(true);
 		expect(
