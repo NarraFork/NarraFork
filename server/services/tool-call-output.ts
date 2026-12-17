@@ -17,6 +17,7 @@
  * is a primary-key probe of the side table.
  */
 
+import { legacyClearedToolOutputSql } from "@shared/narrator-blocks/retention";
 import { type AnyColumn, getTableColumns, type SQL, sql } from "drizzle-orm";
 import * as pg from "../db/postgres-schema";
 import { narratorToolCalls, narratorToolOutputs } from "../db/schema";
@@ -159,10 +160,11 @@ export async function writeToolOutput(
  * Gives each copied tool call (`to`) its result in a side row, in the caller's transaction, as a
  * writer would: the source's (`from`) side row when it has one, otherwise the legacy result the
  * copy carried over by spreading the source's ledger columns. The copy's legacy column is then
- * nulled, so no call written after contract v8 holds a legacy result and the background move
- * (`tool-outputs-backfill.ts`), which stops at the rowid it saw when it started, misses none.
- * The side row holds what readers already saw, so no revision moves. A copy with no result gets
- * no side row.
+ * nulled, with `output_cleared` set when it held a cleared-output marker (readers probe only the
+ * legacy column for one), so no call written after contract v8 holds a legacy result and the
+ * background move (`tool-outputs-backfill.ts`), which stops at the rowid it saw when it started,
+ * misses none. The side row holds what readers already saw, so no revision moves. A copy with no
+ * result gets no side row.
  */
 export function copyToolOutputsSync(
 	runner: SyncRunner,
@@ -179,7 +181,9 @@ export function copyToolOutputsSync(
 				WHERE result IS NOT NULL`,
 		);
 		runner.run(
-			sql`UPDATE narrator_tool_calls SET output_json = NULL WHERE id = ${to} AND output_json IS NOT NULL`,
+			sql`UPDATE narrator_tool_calls
+				SET output_cleared = (output_cleared OR ${sql.raw(legacyClearedToolOutputSql())}), output_json = NULL
+				WHERE id = ${to} AND output_json IS NOT NULL`,
 		);
 	}
 }

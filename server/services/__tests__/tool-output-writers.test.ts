@@ -2,7 +2,8 @@
  * tool-output-writers.test.ts — a written result lands in `narrator_tool_outputs` and the ledger's
  * legacy column is cleared in the same transaction, so readers never see two copies; a NULL result
  * leaves no side row. A copied call gets its result in a side row too, also when the source's
- * result had not moved yet, so no copy is left with a legacy result.
+ * result had not moved yet, so no copy is left with a legacy result, and a copied cleared-output
+ * marker keeps the copy flagged as cleared.
  */
 import { afterAll, beforeEach, expect, mock, test } from "bun:test";
 import { sql } from "drizzle-orm";
@@ -157,6 +158,20 @@ test("copyToolOutputsSync gives a copy a side row, from the source's side row or
 	copy("moved");
 	db.transaction((tx) => copyToolOutputsSync(tx, [{ from: "call", to: "moved" }]));
 	expect(row("moved")).toEqual({ legacy: null, side: '"side"' });
+	// A cleared-output marker the copy carried over keeps it cleared once the legacy column is gone.
+	const cleared =
+		'{"_text":"[Tool details cleared]","_payloadClearedAt":"2026-12-01T00:00:00.000Z"}';
+	sqlite.run("DELETE FROM narrator_tool_outputs WHERE tool_call_id = 'call'");
+	sqlite.run(
+		"UPDATE narrator_tool_calls SET output_json = ?, output_cleared = 0 WHERE id = 'call'",
+		[cleared],
+	);
+	copy("cleared");
+	db.transaction((tx) => copyToolOutputsSync(tx, [{ from: "call", to: "cleared" }]));
+	expect(row("cleared")).toEqual({ legacy: null, side: cleared });
+	expect(
+		sqlite.query("SELECT output_cleared AS c FROM narrator_tool_calls WHERE id = 'cleared'").get(),
+	).toEqual({ c: 1 });
 	// No result anywhere: no side row.
 	sqlite.run("DELETE FROM narrator_tool_outputs WHERE tool_call_id = 'call'");
 	sqlite.run("UPDATE narrator_tool_calls SET output_json = NULL WHERE id = 'call'");
