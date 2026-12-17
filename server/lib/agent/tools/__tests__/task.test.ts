@@ -92,6 +92,8 @@ describe("Agent task tool", () => {
 			locale: "en",
 			currentToolUseId: "agent-tool-use",
 			toolCallBinding: { toolCallId: "agent-row-1", attempt: 1 },
+			turnId: "parent-turn",
+			rootTurnId: "root-turn",
 			updateExecutionLease,
 			requestPermission: async () => ({ behavior: "allow" }),
 		};
@@ -109,6 +111,8 @@ describe("Agent task tool", () => {
 		expect(runCalls).toHaveLength(1);
 		expect(runCalls[0]).toMatchObject({
 			parentNarratorId: "parent-narrator",
+			parentTurnId: "parent-turn",
+			rootTurnId: "root-turn",
 			toolUseId: "agent-tool-use",
 			toolCallBinding: ctx.toolCallBinding,
 			updateExecutionLease,

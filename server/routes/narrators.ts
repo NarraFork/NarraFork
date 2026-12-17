@@ -169,11 +169,13 @@ import {
 import {
 	addTrait,
 	askInPassingPromptCacheKey,
+	codexLineageFromTraits,
 	hasTrait,
 	parseSubstatus,
 	parseTraits,
 	redactInternalTraits,
 	removeTrait,
+	withCodexLineageTrait,
 	withPromptCacheKeyTrait,
 } from "../lib/narrator-utils";
 import { isPermissionMode, PERMISSION_MODES } from "../lib/permission-modes";
@@ -6735,10 +6737,22 @@ narratorRoutes.post("/:id/ask-in-passing", async (c) => {
 	// Lock to readOnly + mark as ask-in-passing (user can "promote" later to unlock).
 	// The aside's request repeats the source's prefix, which is cached under the source's
 	// prompt cache key; sending its own fresh key would route it to a cache that never saw
-	// that prefix. Its wire session stays its own (see the fork's apiConversationId).
-	const aipTraits = withPromptCacheKeyTrait(
-		addTrait(parseTraits(newNarrator.traits), "ask-in-passing"),
-		source ? askInPassingPromptCacheKey(source) : null,
+	// that prefix. Routing headers share the host session, while its thread and body identity
+	// stay independent (see the fork's apiConversationId and the side lineage below).
+	const sourcePromptCacheKey = source ? askInPassingPromptCacheKey(source) : null;
+	const sourceCodexSessionId = source
+		? (codexLineageFromTraits(source.traits)?.sessionId ?? sourcePromptCacheKey)
+		: null;
+	const aipTraits = withCodexLineageTrait(
+		withPromptCacheKeyTrait(
+			addTrait(parseTraits(newNarrator.traits), "ask-in-passing"),
+			sourcePromptCacheKey,
+		),
+		{
+			kind: "side",
+			...(sourceCodexSessionId ? { sessionId: sourceCodexSessionId } : {}),
+			...(source?.apiConversationId ? { forkedFromThreadId: source.apiConversationId } : {}),
+		},
 	);
 	await db
 		.update(narrators)
@@ -7079,7 +7093,10 @@ narratorRoutes.post("/:id/promote", async (c) => {
 
 	await narratorTraitsLock.acquire(id, async () => {
 		const current = await narratorService.getById(id, undefined, { signal: c.req.raw.signal });
-		const unlockedTraits = removeTrait(parseTraits(current.traits), "ask-in-passing");
+		const unlockedTraits = withCodexLineageTrait(
+			withPromptCacheKeyTrait(removeTrait(parseTraits(current.traits), "ask-in-passing"), null),
+			null,
+		);
 		await db
 			.update(narrators)
 			.set({

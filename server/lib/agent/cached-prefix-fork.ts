@@ -354,6 +354,13 @@ export function buildCachedPrefixForkParams(
 			},
 		},
 		transportSessionKey,
+		// Borrow only the parent's cache prefix: the diagnostic's session/thread stay its own.
+		codexSessionId: transportSessionKey,
+		// A cached-prefix diagnostic is a new auxiliary turn, not an in-turn reflection.
+		// Keep its borrowed cache/prefix, but never reuse the parent's turn or lineage.
+		turnId: transportSessionKey,
+		rootTurnId: transportSessionKey,
+		codexLineage: undefined,
 		resetUpstreamSession: true,
 		signal,
 		...(onRequestStart ? { onRequestStart } : {}),

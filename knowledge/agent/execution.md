@@ -27,7 +27,7 @@ keywords:
   - executionTargetsJson
   - SwitchDevice
 status: draft
-verified_at: 6540fc6844ef3e1dfffe6d9d1833382535f33789
+verified_at: 1895cb5abc3f6e3e8688a0d9ef0969054d3264e6
 ---
 # 执行后端
 
@@ -38,6 +38,7 @@ verified_at: 6540fc6844ef3e1dfffe6d9d1833382535f33789
 - 选择顺序：调用显式 `device` > 会话默认设备（SwitchDevice 或全局默认）> local（`registry.ts:resolveBackend`）。**远程目标未知或离线时抛 `ExecutionTargetError`（`REMOTE_DEVICE_UNAVAILABLE`），绝不回退到本机执行**；不在叙述者授权设备列表内抛 `ExecutionTargetAuthorizationError`（`REMOTE_DEVICE_UNAUTHORIZED`）。本地执行器的端点 `local-executor` 不是设备：设备连接层的解析器对它返回 null，工具不能把它当执行目标（见[本地执行器](../executor/local-executor.md)）。
 - 授权与注入是两件事：`assertAuthorizedExecutionDevice` 用 `config.authorizedDevices`（授权全集）判定，缺省回退 `availableDevices`；`availableDevices` 只是注入给模型看的窄集合（默认只有 global 设备，见 `device-injection-trait.ts`）。项目设备可以是一个会话的默认执行目标而不在注入集里，路由检查必须用授权集，否则第一次工具调用就会被拒（`orchestrator.ts` 同时传两者；恢复路径同理）。
 - 工具通过 `tool-backend.ts:getToolBackend(ctx, device)` 拿后端。执行器注入的 `ctx.resolveBackend` 优先；否则若上下文有冻结的执行目标，则调用不得改成别的设备，试图改写直接报错。
+- 执行器还从宿主 `AgentConfig` 把 `turnId` / `rootTurnId` 复制到 `ToolContext`，不读取模型工具入参；`Agent` 将它们作为 `parentTurnId` / `rootTurnId` 交给 `runSubagent`，用于持久化委派血缘，见[子代理](subagents.md)。
 - 执行目标冻结：权限审批前，`tool-executor.ts` 解析并持久化 `ToolExecutionTarget`（设备、后端类型、cwd、路径风格、词法/规范路径、运行时代次等）；重放时若这些字段与已批准的不一致，会给出漂移说明（`describeExecutionTargetDrift`），`selectionSource` 仅用于审计，不算安全属性。
 - 所有文件/命令工具的 schema 经 `withDeviceParam` 增加可选 `device` 字段；可选设备列表与会话默认放在提示词上下文里，不写进 schema（`device-schema.ts`）。
 - 路径语义：`TargetPathSemantics` 按目标的路径风格（`posix` / `windows` / `spec`）做纯词法操作（resolve、dirname、relative、contains、identityKey 等），与 NarraFork 宿主 OS 无关；Windows 风格比较不区分大小写。规范文件系统身份另由后端的 `resolvePathIdentity` 解析；本机实现（含 Bun 在 POSIX 上处理反斜杠文件名的逐段解析）在 `local-path-identity.ts`，不依赖后端与设置模块，git 当前基线 Worker 直接用它。工具应用 `backend.paths` 或 `path-resolve.ts` 的包装，不自行写宿主路径逻辑。

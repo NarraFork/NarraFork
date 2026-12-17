@@ -23,8 +23,20 @@ let emittedTool = DECISION_TOOL_NAME;
 let decisions = 0;
 
 /** Requests the fake provider saw, in order. */
-let captured: Array<{ history: unknown[]; content: string; tools: unknown[]; identity: unknown }> =
-	[];
+let captured: Array<{
+	history: unknown[];
+	content: string;
+	tools: unknown[];
+	identity: {
+		conversationId: string;
+		stickySessionKey?: string;
+		turnId?: string;
+		rootTurnId?: string;
+		codexLineage?: import("../codex-request").CodexRequestLineage;
+		metadata: unknown;
+		model: string;
+	};
+}> = [];
 
 const testProvider: ProviderAdapter = {
 	formatTools: (tools) =>
@@ -50,6 +62,9 @@ const testProvider: ProviderAdapter = {
 			identity: {
 				conversationId: params.conversationId,
 				stickySessionKey: params.stickySessionKey,
+				turnId: params.turnId,
+				rootTurnId: params.rootTurnId,
+				codexLineage: params.codexLineage,
 				metadata: params.metadata,
 				model: params.model,
 			},
@@ -165,6 +180,64 @@ describe("reflection loop cacheable prefix", () => {
 			/* drain */
 		}
 		expect(decisions).toBe(before);
+	});
+
+	test("one agentLoop reuses its generated turn identity across follow-up requests", async () => {
+		captured = [];
+		for await (const _event of agentLoop({ ...parentConfig(), maxTurns: 2 }, "normal", {
+			rows: [],
+		})) {
+			/* drain */
+		}
+
+		expect(captured).toHaveLength(2);
+		const first = captured[0].identity;
+		expect(first.turnId).toBeString();
+		expect(first.rootTurnId).toBe(first.turnId);
+		expect(captured[1].identity.turnId).toBe(first.turnId);
+		expect(captured[1].identity.rootTurnId).toBe(first.rootTurnId);
+
+		for await (const _event of agentLoop({ ...parentConfig(), maxTurns: 1 }, "next", {
+			rows: [],
+		})) {
+			/* drain */
+		}
+		expect(captured[2].identity.turnId).not.toBe(first.turnId);
+	});
+
+	test("reflection inherits the parent turn and lineage without opening a new turn", async () => {
+		captured = [];
+		const lineage = {
+			kind: "subagent" as const,
+			parentThreadId: "parent-thread",
+			parentTurnId: "grandparent-turn",
+			rootTurnId: "root-turn",
+			agentName: "/root/child",
+		};
+		const config = {
+			...parentConfig(),
+			maxTurns: 1,
+			rootTurnId: "root-turn",
+			codexLineage: lineage,
+		};
+		for await (const _event of agentLoop(config, "parent", { rows: [] })) {
+			/* drain */
+		}
+		const parentTurnId = captured[0].identity.turnId;
+		await runReflectionLoop({
+			parentConfig: config,
+			rows: parentRows(),
+			prompt: "reflect",
+			reflectionLoop: {
+				allowedTools: [DECISION_TOOL_NAME],
+				context: { kind: "taskReflection", requestId: "same-turn" },
+			},
+		});
+
+		expect(captured).toHaveLength(2);
+		expect(captured[1].identity.turnId).toBe(parentTurnId);
+		expect(captured[1].identity.rootTurnId).toBe("root-turn");
+		expect(captured[1].identity.codexLineage).toEqual(lineage);
 	});
 
 	test("reflection rejects ordinary tools even with an allowing parent handler", async () => {

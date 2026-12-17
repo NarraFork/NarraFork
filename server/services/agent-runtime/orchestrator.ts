@@ -59,11 +59,12 @@ import {
 	getDisabledToolSet,
 } from "../../lib/narrator-custom-traits";
 import {
-	askInPassingStickySessionSeed,
+	codexLineageFromTraits,
 	isBotNarrator,
 	isPlanModeTrait,
 	isTeamNarrator,
-	promptCacheKeyFromTraits,
+	narratorPromptCacheKey,
+	narratorStickySessionSeed,
 	redactDraftTraits,
 	userSendChannel,
 } from "../../lib/narrator-utils";
@@ -2011,6 +2012,7 @@ export async function runAgentLoopUnlocked(
 			};
 
 			const resolvedReasoningEffort = active.reasoningEffort ?? undefined;
+			const codexLineage = codexLineageFromTraits(freshNarrator.traits);
 
 			// Restrictions come from the same strict per-pass resolution as the ceiling.
 			runState.stopHooks = runtimePolicy.capabilities.stopHooks;
@@ -2045,8 +2047,10 @@ export async function runAgentLoopUnlocked(
 				narratorId,
 				conversationId: active.conversationId,
 				// An ask-in-passing aside replays its host's prefix: route to the host's cache.
-				promptCacheKey: promptCacheKeyFromTraits(freshNarrator.traits),
-				stickySessionSeed: askInPassingStickySessionSeed(freshNarrator),
+				promptCacheKey: narratorPromptCacheKey(freshNarrator),
+				codexLineage,
+				rootTurnId: codexLineage?.rootTurnId,
+				stickySessionSeed: narratorStickySessionSeed(freshNarrator),
 				model: resolved.model,
 				provider: resolved.provider,
 				cwd: active.cwd,

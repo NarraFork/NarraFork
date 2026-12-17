@@ -21,8 +21,18 @@ import type { OpenAIProviderConfig } from "../settings";
 import { getReasoningEffortBlocklist, parseModelId, settings } from "../settings";
 import { readWithTimeout } from "../stream-timeout";
 import { extractOpenAIUsage } from "../usage-tracking";
-import { getHttpCodexUserAgent, getHttpUserAgent, resolveClientFingerprint } from "../user-agent";
-import { applyCodexStableRequestFields, createCodexRequestIdentity } from "./codex-request";
+import {
+	getHttpCodexUserAgent,
+	getHttpUserAgent,
+	originatorForUserAgentMode,
+	resolveClientFingerprint,
+} from "../user-agent";
+import {
+	applyCodexIdentityHeaders,
+	applyCodexStableRequestFields,
+	type CodexRequestIdentity,
+	createCodexRequestIdentity,
+} from "./codex-request";
 import {
 	type CodexResponsesRequestBody,
 	CodexWebSocketFallbackError,
@@ -1054,6 +1064,7 @@ export class OpenAIProvider implements ProviderAdapter {
 		const model = parseModelId(params.model).model;
 		let endpoint: string;
 		let body: Record<string, unknown>;
+		const codexIdentity = this.apiMode === "codex" ? this.codexRequestIdentity(params) : undefined;
 
 		if (usesResponsesEndpoint(this.apiMode)) {
 			// Responses API & Codex: POST /responses
@@ -1094,14 +1105,10 @@ export class OpenAIProvider implements ProviderAdapter {
 				this.apiMode === "codex"
 					? resolveCodexRequestReasoningEffort(params.model, params.reasoningEffort)
 					: params.reasoningEffort;
-			if (this.apiMode === "codex") {
+			if (this.apiMode === "codex" && codexIdentity) {
 				applyCodexStableRequestFields(body, {
-					identity: createCodexRequestIdentity(
-						diagnosticTransportIdentity(params),
-						this.codexInstallationId(),
-					),
+					identity: codexIdentity,
 					reasoningEffort: normalizedCodexReasoningEffort,
-					promptCacheKey: requestPromptCacheKey(params),
 				});
 			} else {
 				// Plain Responses relays (apiMode "responses", e.g. NUG delegates):
@@ -1153,7 +1160,11 @@ export class OpenAIProvider implements ProviderAdapter {
 			body.prompt_cache_key = requestPromptCacheKey(params);
 		}
 		applyOpenAIModelMetadata(body, params.model, this.apiMode, params.maxOutputTokens);
-		const requestHeaders = this.buildHeaders(apiKey, diagnosticTransportIdentity(params));
+		const requestHeaders = this.buildHeaders(
+			apiKey,
+			diagnosticTransportIdentity(params),
+			codexIdentity,
+		);
 
 		// x-codex-turn-state is per-turn: the server hands it back on the first
 		// response of a turn and expects it replayed on every later request of
@@ -1790,6 +1801,20 @@ export class OpenAIProvider implements ProviderAdapter {
 	 * enrollment). Operators who need a different identity use
 	 * userAgentMode/extraHeaders, which still override everything here.
 	 */
+	private codexRequestIdentity(params: ChatParams): CodexRequestIdentity {
+		const conversationId = diagnosticTransportIdentity(params);
+		return createCodexRequestIdentity(conversationId, this.codexInstallationId(), {
+			turnId: params.turnId,
+			rootTurnId: params.rootTurnId,
+			sessionId: params.codexSessionId,
+			lineage: params.codexLineage,
+			promptCacheKey: params.promptCacheKey,
+			originator:
+				this.resolveFingerprint(conversationId).headers.originator ??
+				originatorForUserAgentMode(this.config.userAgentMode),
+		});
+	}
+
 	private resolveFingerprint(conversationId?: string): {
 		userAgent: string;
 		headers: Record<string, string>;
@@ -1807,7 +1832,11 @@ export class OpenAIProvider implements ProviderAdapter {
 	}
 
 	/** Build common request headers, with Codex-specific extras. */
-	private buildHeaders(apiKey: string, conversationId?: string): Record<string, string> {
+	private buildHeaders(
+		apiKey: string,
+		conversationId?: string,
+		codexIdentity?: CodexRequestIdentity,
+	): Record<string, string> {
 		const fingerprint = this.resolveFingerprint(conversationId);
 		const headers: Record<string, string> = {
 			"Content-Type": "application/json",
@@ -1837,9 +1866,12 @@ export class OpenAIProvider implements ProviderAdapter {
 		);
 		// Emulated codex headers + user-configured extra headers (user wins).
 		Object.assign(headers, fingerprint.headers);
-		// Runtime-dynamic headers last (e.g. the NUG client-relay channel id,
+		// Runtime-dynamic headers (e.g. the NUG client-relay channel id,
 		// which rotates on every relay reconnect and must be read per request).
 		Object.assign(headers, this.config.dynamicHeaders?.() ?? {});
+		// Managed Codex identity is authoritative across body and headers. Apply it last so
+		// operator extraHeaders cannot accidentally split session/thread/cache lineage.
+		if (codexIdentity) applyCodexIdentityHeaders(headers, codexIdentity);
 		return headers;
 	}
 
@@ -1874,6 +1906,8 @@ export class OpenAIProvider implements ProviderAdapter {
 			params.transportSessionKey ?? params.stickySessionKey ?? params.conversationId;
 		const conversationId = diagnosticTransportIdentity(params);
 		const fingerprint = this.resolveFingerprint(conversationId);
+		const codexIdentity = this.codexRequestIdentity(params);
+		applyCodexIdentityHeaders(fingerprint.headers, codexIdentity);
 
 		try {
 			await reportInputCharacters(params, request);
@@ -1896,6 +1930,7 @@ export class OpenAIProvider implements ProviderAdapter {
 				validateBeforeDispatch: params.diagnosticFork?.validateCredential,
 				userAgent: fingerprint.userAgent,
 				extraHeaders: fingerprint.headers,
+				turnMetadata: codexIdentity.turnMetadata,
 				requestDump: params.requestDump,
 			})) {
 				yield stampReasoningSource(event, this.getActiveReasoningSource());
@@ -1962,12 +1997,8 @@ export class OpenAIProvider implements ProviderAdapter {
 		request.tools = tools;
 
 		applyCodexStableRequestFields(request, {
-			identity: createCodexRequestIdentity(
-				diagnosticTransportIdentity(params),
-				this.codexInstallationId(),
-			),
+			identity: this.codexRequestIdentity(params),
 			reasoningEffort: resolveCodexRequestReasoningEffort(params.model, params.reasoningEffort),
-			promptCacheKey: requestPromptCacheKey(params),
 		});
 		if (params.serviceTier) {
 			request.service_tier = params.serviceTier;

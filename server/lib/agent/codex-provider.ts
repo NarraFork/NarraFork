@@ -19,9 +19,18 @@ import { isUnauthorizedCodexUsageError } from "../codex-usage";
 import { logger } from "../logger";
 import { isNativeSearchChannelFirstEnabled } from "../search/native";
 import { parseModelId, settings } from "../settings";
-import { getHttpCodexUserAgent, resolveClientFingerprint } from "../user-agent";
+import {
+	getHttpCodexUserAgent,
+	originatorForUserAgentMode,
+	resolveClientFingerprint,
+} from "../user-agent";
 import { CodexRebuildHistoryRetryError } from "./codex-errors";
-import { applyCodexStableRequestFields, createCodexRequestIdentity } from "./codex-request";
+import {
+	applyCodexIdentityHeaders,
+	applyCodexStableRequestFields,
+	type CodexRequestIdentity,
+	createCodexRequestIdentity,
+} from "./codex-request";
 import {
 	type CodexResponsesRequestBody,
 	CodexWebSocketFallbackError,
@@ -120,6 +129,23 @@ function resolveCodexProviderFingerprint(conversationId: string, credential?: Co
 		extraHeaders: config.extraHeaders,
 		installationId: codexInstallationId(credential),
 		conversationId,
+	});
+}
+
+function codexRequestIdentityForProvider(
+	params: ChatParams,
+	credential?: CodexCredential,
+): CodexRequestIdentity {
+	const conversationId = diagnosticTransportIdentity(params);
+	return createCodexRequestIdentity(conversationId, codexInstallationId(credential), {
+		turnId: params.turnId,
+		rootTurnId: params.rootTurnId,
+		sessionId: params.codexSessionId,
+		lineage: params.codexLineage,
+		promptCacheKey: params.promptCacheKey,
+		originator:
+			resolveCodexProviderFingerprint(conversationId, credential).headers.originator ??
+			originatorForUserAgentMode(codexFingerprintConfig(credential).userAgentMode),
 	});
 }
 
@@ -619,6 +645,8 @@ export class CodexProvider implements ProviderAdapter {
 		const request = this.buildResponsesWebSocketRequest(params, ctx.credential);
 		const conversationId = diagnosticTransportIdentity(params);
 		const fingerprint = resolveCodexProviderFingerprint(conversationId, ctx.credential);
+		const codexIdentity = codexRequestIdentityForProvider(params, ctx.credential);
+		applyCodexIdentityHeaders(fingerprint.headers, codexIdentity);
 		const sessionKey = params.transportSessionKey ?? conversationId;
 		await reportInputCharacters(params, request);
 		params.onRequestStart?.({ credentialId: ctx.id });
@@ -640,6 +668,7 @@ export class CodexProvider implements ProviderAdapter {
 			validateBeforeDispatch,
 			userAgent: fingerprint.userAgent,
 			extraHeaders: fingerprint.headers,
+			turnMetadata: codexIdentity.turnMetadata,
 			requestDump: params.requestDump,
 		}))
 			yield { ...stampReasoningSource(event, "codex"), credentialId: ctx.id };
@@ -665,6 +694,8 @@ export class CodexProvider implements ProviderAdapter {
 			try {
 				const request = this.buildResponsesWebSocketRequest(params, ctx.credential);
 				const fingerprint = resolveCodexProviderFingerprint(params.conversationId, ctx.credential);
+				const codexIdentity = codexRequestIdentityForProvider(params, ctx.credential);
+				applyCodexIdentityHeaders(fingerprint.headers, codexIdentity);
 
 				await reportInputCharacters(params, request);
 				params.onRequestStart?.({
@@ -689,6 +720,7 @@ export class CodexProvider implements ProviderAdapter {
 					resetSessionBeforeRequest: params.resetUpstreamSession,
 					userAgent: fingerprint.userAgent,
 					extraHeaders: fingerprint.headers,
+					turnMetadata: codexIdentity.turnMetadata,
 					requestDump: params.requestDump,
 				})) {
 					hasStreamedEvents ||= shouldTreatCodexStreamEventAsYielded(event);
@@ -906,12 +938,8 @@ export class CodexProvider implements ProviderAdapter {
 		request.tools = tools;
 
 		applyCodexStableRequestFields(request, {
-			identity: createCodexRequestIdentity(
-				diagnosticTransportIdentity(params),
-				codexInstallationId(credential),
-			),
+			identity: codexRequestIdentityForProvider(params, credential),
 			reasoningEffort: resolveCodexRequestReasoningEffort(params.model, params.reasoningEffort),
-			promptCacheKey: requestPromptCacheKey(params),
 		});
 		if (params.serviceTier) {
 			request.service_tier = params.serviceTier;

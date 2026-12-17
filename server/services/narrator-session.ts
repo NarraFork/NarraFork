@@ -99,13 +99,14 @@ import { ModelHistoryPreparation } from "../lib/model-history-preparation";
 import { getBlockedSkills, getDisabledToolSet } from "../lib/narrator-custom-traits";
 import {
 	addTrait,
-	askInPassingStickySessionSeed,
+	codexLineageFromTraits,
 	isKnowledgeStewardNarrator,
 	isPlanModeTrait,
 	isSubagentVariant,
+	narratorPromptCacheKey,
+	narratorStickySessionSeed,
 	parseSubstatus,
 	parseTraits,
-	promptCacheKeyFromTraits,
 	redactDraftTraits,
 } from "../lib/narrator-utils";
 import { normalizeLegacyPlanPreviousPermissionMode } from "../lib/permission-modes";
@@ -7148,6 +7149,7 @@ async function reExecuteDeniedToolCallUnlocked(
 					active._currentUserId ?? null,
 				);
 				const taskBackend = await resolveTaskBackend(narratorId).catch(() => "spec" as const);
+				const codexLineage = codexLineageFromTraits(narrator.traits);
 				const config: import("../lib/agent").AgentConfig = {
 					narratorId,
 					runtimePolicy,
@@ -7164,8 +7166,10 @@ async function reExecuteDeniedToolCallUnlocked(
 						narrator.planReflectionAutoApproveOverride,
 					),
 					conversationId: active.conversationId,
-					promptCacheKey: promptCacheKeyFromTraits(narrator.traits),
-					stickySessionSeed: askInPassingStickySessionSeed(narrator),
+					promptCacheKey: narratorPromptCacheKey(narrator),
+					codexLineage,
+					rootTurnId: codexLineage?.rootTurnId,
+					stickySessionSeed: narratorStickySessionSeed(narrator),
 					beforeProviderRequest: async () => {
 						const { ensureConversationIdentityPersisted } = await import(
 							"./narrator-conversation-identity"

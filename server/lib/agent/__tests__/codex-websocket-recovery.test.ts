@@ -527,6 +527,114 @@ function requestTurnState(server: TestServer, requestIndex: number): unknown {
 	return metadata?.["x-codex-turn-state"];
 }
 
+function requestClientMetadata(server: TestServer, requestIndex: number): Record<string, string> {
+	return server.requests[requestIndex]?.body.client_metadata as Record<string, string>;
+}
+
+function requestTurnMetadata(server: TestServer, requestIndex: number): Record<string, string> {
+	return JSON.parse(requestClientMetadata(server, requestIndex)["x-codex-turn-metadata"]);
+}
+
+test("reuses the connection across turns without freezing turn metadata in the handshake", async () => {
+	const server = startServer(({ requestIndex, send }) => {
+		for (const frame of completedFrames(`turn-response-${requestIndex}`)) send(frame);
+	});
+	activeServer = server;
+	const provider = createChatProvider(server);
+
+	const first = await runChat(provider, { content: "first", turnId: "turn-1" });
+	expect(first.error).toBeUndefined();
+	const second = await runChat(provider, {
+		content: "second",
+		history: [userMessage("first")],
+		turnId: "turn-2",
+	});
+	expect(second.error).toBeUndefined();
+
+	expect(server.connectionCount()).toBe(1);
+	expect(server.handshakes).toHaveLength(1);
+	expect(server.handshakes[0]?.get("x-codex-turn-metadata")).toBeNull();
+	expect(server.requests).toHaveLength(2);
+	expect(server.requests[0]?.connectionIndex).toBe(0);
+	expect(server.requests[1]?.connectionIndex).toBe(0);
+	expect(server.requests[1]?.body.previous_response_id).toBe("turn-response-0");
+	expect(requestClientMetadata(server, 0).turn_id).toBe("turn-1");
+	expect(requestClientMetadata(server, 1).turn_id).toBe("turn-2");
+	expect(requestTurnMetadata(server, 0)).toMatchObject({
+		turn_id: "turn-1",
+		root_turn_id: "turn-1",
+	});
+	expect(requestTurnMetadata(server, 1)).toMatchObject({
+		turn_id: "turn-2",
+		root_turn_id: "turn-2",
+	});
+});
+
+test("promoting a side chat reconnects with its own session and discards the old chain", async () => {
+	const server = startServer(({ requestIndex, send }) => {
+		for (const frame of completedFrames(`identity-response-${requestIndex}`)) send(frame);
+	});
+	activeServer = server;
+	const provider = createChatProvider(server);
+
+	const side = await runChat(provider, {
+		content: "side",
+		turnId: "side-turn",
+		promptCacheKey: "host-root",
+		codexLineage: {
+			kind: "side",
+			forkedFromThreadId: "host-thread",
+			agentName: "host/side",
+		},
+	});
+	expect(side.error).toBeUndefined();
+	const promoted = await runChat(provider, {
+		content: "promoted",
+		history: [userMessage("side")],
+		turnId: "promoted-turn",
+	});
+	expect(promoted.error).toBeUndefined();
+
+	expect(server.connectionCount()).toBe(2);
+	expect(server.handshakes).toHaveLength(2);
+	expect(server.handshakes[0]?.get("session-id")).toBe("host-root");
+	expect(server.handshakes[1]?.get("session-id")).toBe("conv-chat-recovery");
+	for (const headers of server.handshakes) {
+		expect(headers.get("thread-id")).toBe("conv-chat-recovery");
+		expect(headers.get("x-codex-turn-metadata")).toBeNull();
+	}
+	expect(server.requests).toHaveLength(2);
+	expect(server.requests[0]?.connectionIndex).toBe(0);
+	expect(server.requests[1]?.connectionIndex).toBe(1);
+	expect(server.requests[0]?.body.prompt_cache_key).toBe("host-root");
+	expect(server.requests[1]?.body.prompt_cache_key).toBe("conv-chat-recovery");
+	expect(server.requests[1]?.body.previous_response_id).toBeUndefined();
+	expect(server.requests[1]?.body.input).toEqual([
+		defaultDeveloperPrefix,
+		userMessage("side"),
+		userMessage("promoted"),
+	]);
+
+	expect(requestClientMetadata(server, 0).session_id).toBe("conv-chat-recovery");
+	expect(requestClientMetadata(server, 1).session_id).toBe("conv-chat-recovery");
+	expect(requestTurnMetadata(server, 0)).toMatchObject({
+		turn_id: "side-turn",
+		thread_source: "tui_side_chat",
+		forked_from_thread_id: "host-thread",
+		agent_name: "host/side",
+	});
+	const promotedTurn = requestTurnMetadata(server, 1);
+	expect(promotedTurn).toMatchObject({
+		turn_id: "promoted-turn",
+		root_turn_id: "promoted-turn",
+		session_id: "conv-chat-recovery",
+		thread_id: "conv-chat-recovery",
+	});
+	expect(promotedTurn).not.toHaveProperty("thread_source");
+	expect(promotedTurn).not.toHaveProperty("forked_from_thread_id");
+	expect(promotedTurn).not.toHaveProperty("agent_name");
+});
+
 test.each([
 	["message", 503, true],
 	["close", 503, true],

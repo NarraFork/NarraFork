@@ -19,7 +19,7 @@ keywords:
   - modelProtocols
   - tutorial
 status: draft
-verified_at: a58f7f0c894d9f5a651529336afeee76f365b82e
+verified_at: 1895cb5abc3f6e3e8688a0d9ef0969054d3264e6
 ---
 # 模型提供商
 
@@ -38,6 +38,7 @@ verified_at: a58f7f0c894d9f5a651529336afeee76f365b82e
 - 多密钥连接包 `PooledProvider`，单密钥直连（判定分支见 [凭证池与存储](../credentials.md)）。
 - 引用模型却解析不出提供商时是不可重试的注册表错误，与瞬时上游失败区分，见适配器节点。
 - 适配器族与委托关系：`AnthropicProvider`、`OpenAIProvider`、`GeminiProvider`/`GeminiInteractionsProvider`、`CodexProvider`、`NugProvider`（委托 Anthropic/OpenAI）、`TokenDanceProvider`（按所选协议委托）、CommandCode（按模型选 Anthropic 或 OpenAI 适配器）。
+- `ChatParams` 携带 `turnId` / `rootTurnId` / `codexLineage` / `codexSessionId`：循环提供 turn 值，orchestrator 从内部 traits 恢复 Codex 血缘与根 turn，子代理根 session/cache 位于 `codexLineage.sessionId`；诊断分叉用 `codexSessionId` 独立于父 session。只有 Codex 模式把这些字段投影到线上身份，普通 Responses 仍独立使用通用 `promptCacheKey`；提供商来源注册与模型解析不变。
 - 就绪状态的共享投影在 `shared/provider-readiness.ts`，设置页据此显示状态。
 
 ## 该读哪个下级

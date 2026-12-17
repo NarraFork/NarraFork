@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import type { ContextCharCache } from "@shared/context-composition";
 import type { ContextInputCharacters, ContextUsageSnapshot } from "@shared/context-usage";
@@ -2742,6 +2743,10 @@ export async function executePersistedToolAfterReflections(
 	storedRows: readonly DbMessage[],
 	options: Parameters<typeof executeTool>[2] & { recoveryGate?: PersistedRecoveryGate } = {},
 ): Promise<ToolExecResult> {
+	// Recovery bypasses agentLoop, so establish the same per-invocation turn identity
+	// before any reflection or Agent delegation can observe the recovered config.
+	const turnId = config.turnId ?? randomUUID();
+	const rootTurnId = config.rootTurnId ?? config.codexLineage?.rootTurnId ?? turnId;
 	// The stored call is still open, and open calls never reach the model: answer it with
 	// the gate's placeholder so a reflection on it sees the call it reviews.
 	const rows = withOpenCallSettled(
@@ -2770,6 +2775,8 @@ export async function executePersistedToolAfterReflections(
 	const originalPermissionHandler = config.permissionHandler;
 	const recoveredConfig: AgentConfig = {
 		...config,
+		turnId,
+		rootTurnId,
 		toolExecutionBindings: new WeakMap(),
 		permissionHandler: async (name, input, toolUseId, permissionOptions) => {
 			if (options.recoveryGate && permissionOptions) {
@@ -3123,6 +3130,13 @@ async function* agentLoopInMetadataSnapshot(
 	images?: Array<{ format: string; base64: string }>,
 	media?: readonly (MediaRef | NativeMediaInput)[],
 ): AsyncGenerator<AgentEvent> {
+	// One identity for the whole loop invocation: retries, tool follow-ups and nested
+	// reflections all reuse it. Mutating the config is deliberate — runReflectionLoop
+	// spreads this same object so an in-turn review cannot accidentally open a new turn.
+	const turnId = config.turnId ?? randomUUID();
+	config.turnId = turnId;
+	const rootTurnId = config.rootTurnId ?? turnId;
+	config.rootTurnId = rootTurnId;
 	const guidanceSignal =
 		config.guidanceSignal && config.urgentGuidanceSignal
 			? AbortSignal.any([config.guidanceSignal, config.urgentGuidanceSignal])
@@ -5563,6 +5577,9 @@ async function* agentLoopInMetadataSnapshot(
 					const requestParams: import("./provider").ChatParams = {
 						conversationId: config.conversationId,
 						...(config.promptCacheKey ? { promptCacheKey: config.promptCacheKey } : {}),
+						turnId,
+						rootTurnId,
+						...(config.codexLineage ? { codexLineage: config.codexLineage } : {}),
 						content: requestContent,
 						model: effectiveModel,
 						cwd: config.cwd,

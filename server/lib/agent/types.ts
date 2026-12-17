@@ -15,6 +15,7 @@ import type {
 import type { StreamingEditOrigin } from "@shared/streaming-edit-origin";
 import type { ToolProgressPayload } from "@shared/tool-progress";
 import type { z } from "zod/v4";
+import type { CodexRequestLineage } from "./codex-request";
 import type { PathFlavor } from "./execution/backend";
 import { OUTLINE_ASK_TOOL, OUTLINE_EDIT_TOOL, OUTLINE_READ_TOOLS } from "./tools/outline-names";
 
@@ -127,6 +128,10 @@ export interface ToolContext {
 	guidanceSignal?: AbortSignal;
 	/** Provider prefix of the session driving this tool call (e.g. "anthropic"). */
 	provider?: string;
+	/** Current agent-loop turn, forwarded to trusted delegation tools. */
+	turnId?: string;
+	/** Root turn of the current delegation lineage, forwarded to trusted delegation tools. */
+	rootTurnId?: string;
 	/** Model ID of the session driving this tool call (may carry a provider prefix). */
 	model?: string;
 	/** Global default for Pipeline capture auto-cleanup; -1 disables it. */
@@ -1048,6 +1053,12 @@ export interface AgentConfig {
 	conversationId: string;
 	/** Sent as the request's prompt cache key in place of `conversationId` (see ChatParams). */
 	promptCacheKey?: string;
+	/** Generated once per agentLoop and reused by every request and nested reflection in that turn. */
+	turnId?: string;
+	/** The root turn of a delegation chain; defaults to this loop's turnId. */
+	rootTurnId?: string;
+	/** Persisted Codex delegation/side-conversation lineage, if this narrator has one. */
+	codexLineage?: CodexRequestLineage;
 	/** See ChatParams.stickySessionSeed. */
 	stickySessionSeed?: string;
 	model: string;

@@ -98,6 +98,45 @@ async function seed() {
 	});
 }
 
+async function runRecoveredAgent(configOverrides: Partial<AgentConfig> = {}) {
+	await seed();
+	let context: { turnId?: string; rootTurnId?: string } | undefined;
+	toolRegistry.register({
+		name: "Agent",
+		description: "recovery lineage probe",
+		parameters: z.object({}).passthrough(),
+		execute: async (_input, ctx) => {
+			context = { turnId: ctx.turnId, rootTurnId: ctx.rootTurnId };
+			return { output: "recovered agent" };
+		},
+	});
+	try {
+		const result = await executePersistedToolAfterReflections(
+			{ name: "Agent", input: {}, toolUseId: USE },
+			{
+				narratorId: OWNER,
+				conversationId: "recovery-conversation",
+				model: "codex:gpt-5.5",
+				provider: "codex",
+				cwd: process.cwd(),
+				signal: controller.signal,
+				permissionHandler: async () => ({ behavior: "allow" as const }),
+				...configOverrides,
+			},
+			[],
+			{
+				toolCallBinding: { toolCallId: ID, attempt: 1 },
+				preGrantedPermission: { behavior: "allow" },
+			},
+		);
+		expect(result.isError).not.toBe(true);
+		return context;
+	} finally {
+		// Agent comes from the core provider; removing the direct probe reveals it again.
+		toolRegistry.unregister("Agent");
+	}
+}
+
 function request(restored: PersistedRecoveryGate) {
 	const ready = Promise.withResolvers<void>();
 	const options: PermissionHandlerOptions = { onAwaitingUserDecision: () => ready.resolve() };
@@ -117,6 +156,26 @@ function request(restored: PersistedRecoveryGate) {
 }
 
 describe("persisted permission gates", () => {
+	test("primary recovery gives a restored Agent a fresh parent and root turn", async () => {
+		const context = await runRecoveredAgent();
+		expect(context?.turnId).toMatch(/^[0-9a-f-]{36}$/);
+		expect(context?.rootTurnId).toBe(context?.turnId);
+	});
+
+	test("nested recovery preserves the delegation root while creating its parent turn", async () => {
+		const context = await runRecoveredAgent({
+			codexLineage: {
+				kind: "subagent",
+				sessionId: "root-session",
+				parentThreadId: "parent-thread",
+				rootTurnId: "root-turn",
+			},
+		});
+		expect(context?.turnId).toMatch(/^[0-9a-f-]{36}$/);
+		expect(context?.turnId).not.toBe("root-turn");
+		expect(context?.rootTurnId).toBe("root-turn");
+	});
+
 	test("recovery wrapper ignores stale pregrant and executes only after the original user wait", async () => {
 		await seed();
 		let executions = 0;

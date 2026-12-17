@@ -58,7 +58,7 @@ keywords:
   - 原生媒体
   - 快速模式
 status: draft
-verified_at: 76114b51c90c7bb12378a51b128d09bf040230bc
+verified_at: 1895cb5abc3f6e3e8688a0d9ef0969054d3264e6
 ---
 # 适配器与历史构造
 
@@ -86,6 +86,7 @@ verified_at: 76114b51c90c7bb12378a51b128d09bf040230bc
 - 响应体：非 JSON 响应（如 2xx 下的 HTML 挑战页）抛 `NonJsonResponseError`，JSON 上限 2MB、预览 4000 字符（`response-body.ts`）；用户内容里图片占位符 `[image #N: name]` 之后紧跟对应图片（`user-content-order.ts`）。
 - Anthropic 请求的 3 字符归因指纹在 `server/lib/fingerprint.ts`，UA 与 originator 在 `user-agent.ts`。
 - Codex 出站 UA 的前后两处版本由 `CODEX_CLI_VERSION` 统一生成；该值只用于请求标识，不会安装或更新本机 CLI。
+- `ChatParams.turnId` / `rootTurnId` / `codexLineage` / `codexSessionId` 由 Codex 模式读取（含 NUG 的 Codex 委托）：`OpenAIProvider` 与 `CodexProvider` 用 `CodexRequestIdentity` 统一构造身份，HTTP 投影到 body 与 headers；生产 WS 的逐轮 turn metadata 只放在 `response.create.client_metadata`，连接级 headers 另用于复用判断。非 Codex Responses、Anthropic 与 Gemini 不投影 Codex lineage/session override；普通 Responses 的通用 `promptCacheKey` 与 Codex identity.sessionId 分开，二级 aside 因而可以分别使用子线程键和 Codex 根键。
 - 快速模式（priority service tier）：`narrators.fastModeOverride` 为准，`inherit` 时请求时刻再取用户默认（`getUserFastModeDefault` 在读 Worker 上读 `user_preferences`，`worker-required`），`on`/`off` 钉死；旧布尔列只是镜像（`server/lib/fast-mode.ts`）。
 - 引用模型却解析不出提供商时（PROVIDER_NOT_FOUND / PROVIDER_UNAVAILABLE / PROVIDER_CONFIG_INVALID）是不可重试的注册表错误，与瞬时上游失败区分（`provider-availability-error.ts`）。
 

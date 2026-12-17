@@ -42,6 +42,7 @@ import { getTokenDanceCatalogModels, getTokenDanceRuntimeConfig } from "../token
 import type { UsageData } from "../usage-tracking";
 import { AnthropicProvider } from "./anthropic-provider";
 import { CodexProvider } from "./codex-provider";
+import type { CodexRequestLineage } from "./codex-request";
 import { buildCommandCodeProvider } from "./commandcode-provider";
 import { reportCredentialId } from "./credential-report";
 import { GeminiInteractionsProvider } from "./gemini-interactions-provider";
@@ -112,6 +113,14 @@ export interface ChatParams extends ProtocolChatParams {
 	 * the host's cache while keeping its own session identity. Defaults to `conversationId`.
 	 */
 	promptCacheKey?: string;
+	/** Codex-only session override; diagnostic forks keep cache and session independent. */
+	codexSessionId?: string;
+	/** Stable identity of this agent-loop turn, shared by retries and in-turn reflections. */
+	turnId?: string;
+	/** Root turn of a delegation chain; independent of the current child turn. */
+	rootTurnId?: string;
+	/** Codex subagent/side-conversation lineage attached to this request. */
+	codexLineage?: CodexRequestLineage;
 	/** Diagnostic calls are never allowed to run upstream-hosted tools. */
 	diagnostic?: boolean;
 	/** Opt-in adapters append this after projecting the unchanged anchor request. */
