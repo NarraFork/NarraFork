@@ -189,6 +189,21 @@ const ARCHIVE_COUNTER_COLUMNS = {
 	message_count: "INTEGER DEFAULT 0",
 } as const;
 
+/**
+ * Give the archive's `narrators` table the counter columns back, whether or not sessions were
+ * selected: an older importer names them in its preview query even when the table is empty.
+ */
+function restoreArchiveCounterColumns(out: Database): void {
+	const present = new Set(
+		(out.query("PRAGMA main.table_info(narrators)").all() as { name: string }[]).map(
+			(row) => row.name,
+		),
+	);
+	for (const [column, definition] of Object.entries(ARCHIVE_COUNTER_COLUMNS))
+		if (!present.has(column))
+			out.run(`ALTER TABLE main.narrators ADD COLUMN ${column} ${definition}`);
+}
+
 function fillLegacyModelHistoryRevision(out: Database): void {
 	const has = (schema: string, table: string, column: string) =>
 		(out.query(`PRAGMA ${schema}.table_info(${table})`).all() as { name: string }[]).some(
@@ -203,10 +218,8 @@ function fillLegacyModelHistoryRevision(out: Database): void {
 			 FROM src.narrator_runtime AS rt
 			 WHERE rt.narrator_id = narrators.id AND rt.model_history_revision > narrators.model_history_revision`,
 		);
-	for (const [column, definition] of Object.entries(ARCHIVE_COUNTER_COLUMNS)) {
-		if (!has("src", "narrator_runtime", column)) continue;
-		if (!has("main", "narrators", column))
-			out.run(`ALTER TABLE main.narrators ADD COLUMN ${column} ${definition}`);
+	for (const column of Object.keys(ARCHIVE_COUNTER_COLUMNS)) {
+		if (!has("src", "narrator_runtime", column) || !has("main", "narrators", column)) continue;
 		out.run(
 			`UPDATE main.narrators SET ${column} = rt.${column}
 			 FROM src.narrator_runtime AS rt
@@ -246,6 +259,7 @@ function build(): SnapshotBuildResult {
 				}
 			})();
 			out.transaction(() => dropDeletedSessions(out as Database))();
+			out.transaction(() => restoreArchiveCounterColumns(out as Database))();
 			if (copied.includes("narrators") && copied.includes("narrator_context_blobs")) {
 				out.transaction(() => fillLegacyContextBlobColumns(out as Database))();
 			}

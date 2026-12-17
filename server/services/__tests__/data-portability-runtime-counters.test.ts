@@ -200,3 +200,36 @@ test("an archive without counter columns imports with counters past its refs", a
 	await applyImport(preview.token, { include, importingUserId: "writer" });
 	expect(counters("x")).toMatchObject({ seq: 3, ver: 0, cnt: 0 });
 });
+
+test("a request-only archive still has the counter columns an older importer names", async () => {
+	narrator("y");
+	const bytes = await readFile(
+		(await exportData({ sessions: false, requests: true, providers: false })).zipPath,
+	);
+	const preview = await previewImport(
+		bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer,
+		"requests.zip",
+	);
+	const snapshot = new Database(preview.snapshotPath, { readonly: true });
+	try {
+		expect(snapshot.query("SELECT count(*) AS n FROM narrators").get()).toEqual({ n: 0 });
+		// The previous release's preview conflict query, verbatim apart from the schema name.
+		expect(() =>
+			snapshot
+				.prepare(
+					`SELECT i.id AS id, i.title AS title, i.message_count AS messageCount
+					   FROM main.narrators i
+					   JOIN main.narrators m ON m.id = i.id`,
+				)
+				.all(),
+		).not.toThrow();
+		const columns = (
+			snapshot.query("PRAGMA table_info(narrators)").all() as { name: string }[]
+		).map((row) => row.name);
+		expect(columns).toEqual(
+			expect.arrayContaining(["next_seq", "message_version", "message_count"]),
+		);
+	} finally {
+		snapshot.close();
+	}
+});
