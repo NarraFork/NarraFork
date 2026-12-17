@@ -208,7 +208,16 @@ const RECONNECT_BASE_DELAY_MS = 1000;
 const RECONNECT_MAX_DELAY_MS = 30_000;
 const DISCONNECTED_THRESHOLD = 3;
 const CLIENT_PING_TIMEOUT_MS = 60_000;
-const CONNECT_TIMEOUT_MS = 10_000;
+/**
+ * How long a handshake may stay pending before we give up on it.
+ *
+ * Chromium counts every socket closed before its handshake finishes as a failure,
+ * per renderer process, and delays later handshakes from that process by up to 5s
+ * more. A reload keeps the process, so the penalty outlives a refresh; only closing
+ * the tab clears it. A short deadline on a slow server therefore feeds itself, so
+ * keep it generous and never abort a pending handshake for anything weaker.
+ */
+export const CONNECT_TIMEOUT_MS = 30_000;
 /** Server close code for "the session token that opened this socket expired". */
 const SESSION_EXPIRED_CLOSE_CODE = 4001;
 /** Server close code for graceful shutdown ("Going Away") — the common case is a restart. */
@@ -375,6 +384,9 @@ export function decideNarratorForegroundRecovery(opts: {
 	socketDiscarded?: boolean;
 }): NarratorForegroundRecoveryAction {
 	if (opts.socketDiscarded) return "reconnect";
+	// A pending handshake is left to its own deadline: closing it would count as a
+	// failed handshake against this tab (see CONNECT_TIMEOUT_MS).
+	if (opts.socketState === "connecting") return "none";
 	if (opts.hiddenElapsedMs >= VISIBILITY_RECONNECT_THRESHOLD_MS) return "reconnect";
 	if (opts.socketState === "missing" || opts.socketState === "closed") {
 		return opts.hasPendingReconnect ? "none" : "reconnect";
@@ -1956,8 +1968,13 @@ export class NarratorWSManager {
 	private _handleNetworkOnline(): void {
 		if (this.cancelled) return;
 		this.networkOffline = false;
-		// Never trust the old readyState after a network transition. A clean socket
-		// guarantees _restoreSubscriptions() runs and catch-up snapshots are requested.
+		// A handshake still in flight already runs on the network that just came back,
+		// and closing it would count as a failed handshake against this tab (see
+		// CONNECT_TIMEOUT_MS). Its own deadline still applies.
+		if (this.ws?.readyState === 0) return;
+		// Never trust the old readyState of an open socket after a network transition.
+		// A clean socket guarantees _restoreSubscriptions() runs and catch-up snapshots
+		// are requested.
 		this.reconnect();
 	}
 
