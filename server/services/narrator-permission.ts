@@ -3525,11 +3525,13 @@ function classifyShellDanger(
 	return null;
 }
 
+const CUSTOM_DANGER_ORIGIN = "这条判定来自设置里的自定义危险反思规则。";
+
 /**
  * 设置里的自定义危险反思规则命中判定。
  *
  * 与内置判定并列、不替代它：命中后由 `moreSevereDanger` 取更严重的一条，所以自定义规则
- * 只能让判定更严。匹配文本对 Bash 是每条子命令，其余工具是工具名。
+ * 只能让判定更严。正则只在本地匹配，反思详情只记录命中的命令或工具名。
  */
 function classifyCustomDanger(
 	toolName: string,
@@ -3546,11 +3548,27 @@ function classifyCustomDanger(
 	if (!hit) return null;
 	return danger(
 		hit.rule.prompt,
-		["这条判定来自设置里的自定义危险反思规则。", "是否暂停仍由整体反思级别决定。"],
+		[CUSTOM_DANGER_ORIGIN, "是否暂停仍由整体反思级别决定。"],
 		[],
-		[`规则: ${hit.rule.pattern}`, `命中: ${hit.text}`],
+		[`命中: ${hit.text}`],
 		hit.rule.severity,
 	);
+}
+
+/** 旧版把正则和命中项放在详情开头，恢复时只移除这对记录里的正则。 */
+function stripLegacyCustomDangerPattern(info: DangerInfo): DangerInfo {
+	const { details } = info;
+	if (info.consequences?.[0] !== CUSTOM_DANGER_ORIGIN || !Array.isArray(details)) return info;
+	const [rule, hit] = details;
+	if (
+		typeof rule === "string" &&
+		rule.startsWith("规则: ") &&
+		typeof hit === "string" &&
+		hit.startsWith("命中: ")
+	) {
+		return { ...info, details: details.slice(1) };
+	}
+	return info;
 }
 
 /**
@@ -6867,10 +6885,14 @@ export async function handlePermission(
 		) {
 			return { behavior: "deny", message: "Invalid persisted danger reflection" };
 		}
-		const pause = await startDangerReflectionPause(restoredDanger, restoredReflection.fingerprint, {
-			skipConfirmationCache: true,
-			planModeSoftDeny: restoredReflection.planModeSoftDeny === true,
-		});
+		const pause = await startDangerReflectionPause(
+			stripLegacyCustomDangerPattern(restoredDanger),
+			restoredReflection.fingerprint,
+			{
+				skipConfirmationCache: true,
+				planModeSoftDeny: restoredReflection.planModeSoftDeny === true,
+			},
+		);
 		if (pause?.behavior === "dangerReflection" && restoredReflection.status === "awaiting_user") {
 			await stopDangerReflectionLoop(pause.requestId, "Restored user-owned danger reflection");
 			options?.onAwaitingUserDecision?.();
@@ -8334,6 +8356,7 @@ async function abortPersistedDangerReflectionWithoutRuntime(
 			toolUseId: toolCall.toolUseId,
 			decision,
 			reason: resolvedReason,
+			...(decision === "deny" && existingReflection.status === "failed" ? { failed: true } : {}),
 		});
 	};
 
@@ -8372,7 +8395,7 @@ async function abortPersistedDangerReflectionWithoutRuntime(
 	// reflection as resolved while an old browser tab still has a running notice.
 	broadcastResolved(
 		dangerReflectionDecisionFromStatus(existingReflection.status),
-		reason?.trim() || existingReflection.reason,
+		existingReflection.reason || reason?.trim(),
 	);
 	return true;
 }
@@ -8548,6 +8571,7 @@ export async function cancelDangerReflection(
 			toolUseId: pause.toolUseId,
 			decision: "deny",
 			reason: reason ?? "Permission rule reflection cancelled",
+			...(options.failed ? { failed: true } : {}),
 		});
 		return true;
 	}

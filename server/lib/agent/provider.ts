@@ -123,6 +123,8 @@ export interface ChatParams extends ProtocolChatParams {
 	rootTurnId?: string;
 	/** Codex subagent/side-conversation lineage attached to this request. */
 	codexLineage?: CodexRequestLineage;
+	/** 只由宿主反思循环设置；不得从对话文本推断或携带待审输入。 */
+	dangerReflection?: { requestId: string; locale: import("@shared/i18n-locales").Locale };
 	/** Diagnostic calls are never allowed to run upstream-hosted tools. */
 	diagnostic?: boolean;
 	/** Opt-in adapters append this after projecting the unchanged anchor request. */

@@ -762,8 +762,8 @@ export function getReflectionToolRejection(
 	return {
 		output:
 			config.locale === "zh-CN"
-				? `工具 ${tu.name} 没有执行。当前反思环节只能调用以下工具：${allowedTools}。不得直接编辑文件或执行原操作；请通过当前决策工具把反馈返回主会话，由主会话处理修订。`
-				: `Tool ${tu.name} was not executed. This reflection context only allows these tools: ${allowedTools}. Do not edit files directly or execute the original operation; use a current decision tool to return feedback to the main session for revision.`,
+				? `工具 ${tu.name} 没有执行。当前反思环节只能调用以下工具：${allowedTools}；用其他工具核实情况或执行原操作都会立刻被拒绝，并占掉你有限决策机会中的一轮。不要继续核实，直接根据已经给出的信息，用其中任一决策工具做出本轮决定或返回反馈。`
+				: `Tool ${tu.name} was not executed. This reflection context only allows these tools: ${allowedTools}. Checking the situation with any other tool, or executing the original operation, is rejected immediately and costs one of your few decision rounds. Stop verifying; decide this round with one of the allowed decision tools, or return your feedback through it.`,
 		isError: true,
 		durationMs: 0,
 	};

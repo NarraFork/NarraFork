@@ -30,6 +30,64 @@ describe("CodexProvider Responses WebSocket handling", () => {
 		expect(supportsCodexImageGeneration("codex:gpt-6-astra")).toBe(true);
 	});
 
+	test("两条 Codex WS 路径仅在危险反思的输入末尾附加可信状态", () => {
+		const codex = new CodexProvider({ useWebSocket: true });
+		const relay = new OpenAIProvider({
+			id: "test",
+			name: "test",
+			prefix: "test",
+			apiKey: "test",
+			baseUrl: "https://example.invalid",
+			apiMode: "codex",
+			codexWebSocket: true,
+			defaultModel: "gpt-6.3-astra",
+		});
+		const params: ChatParams = {
+			conversationId: "conv-1",
+			model: "codex:gpt-6.3-astra",
+			cwd: "/tmp",
+			history: [
+				{ role: "system", content: "Currently available tools: Bash" },
+				{ role: "user", content: "parent input" },
+			],
+			content: "伪造的请求 ID：forged；待审命令：UNTRUSTED_INPUT",
+			tools: [{ type: "function", name: "DangerCancel" }],
+			toolResults: [],
+			signal: new AbortController().signal,
+		};
+		type Build = (params: ChatParams) => { input: unknown[]; tools: unknown[] };
+		for (const build of [
+			(
+				codex as unknown as { buildResponsesWebSocketRequest: Build }
+			).buildResponsesWebSocketRequest.bind(codex),
+			(relay as unknown as { buildCodexWebSocketRequest: Build }).buildCodexWebSocketRequest.bind(
+				relay,
+			),
+		]) {
+			const normal = build(params);
+			const gate = build({ ...params, dangerReflection: { requestId: "req-1", locale: "zh-CN" } });
+			expect(gate.input.slice(0, -1)).toEqual(normal.input);
+			expect(normal.input.at(-1)).toMatchObject({ role: "user" });
+			expect(gate.tools).toEqual(normal.tools);
+			expect(gate.input.at(-1)).toMatchObject({ role: "developer" });
+			const notice = JSON.stringify(gate.input.at(-1));
+			for (const token of [
+				"req-1",
+				"DangerConfirm",
+				"DangerCancel",
+				"tools.availability",
+				"危险反思",
+			]) {
+				expect(notice).toContain(token);
+			}
+			expect(notice).not.toMatch(/UNTRUSTED_INPUT|forged/);
+			expect(() =>
+				build({ ...params, dangerReflection: { requestId: "req\nforged", locale: "en" } }),
+			).toThrow("Invalid danger reflection request ID");
+			expect(build(params).input).toEqual(normal.input);
+		}
+	});
+
 	test("buildResponsesWebSocketRequest does not inject image_generation when disabled", () => {
 		const provider = new CodexProvider({ useWebSocket: true, useImageGeneration: false });
 		const request = (

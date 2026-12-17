@@ -9,9 +9,11 @@ anchors:
   - server/lib/agent/pending-plan-reflection.ts
   - server/lib/agent/tools/exit-plan-reflection.ts
   - server/lib/boolean-override.ts
+  - server/services/narrator-permission.ts
   - server/services/reflection-broadcast.ts
   - server/services/pending-permission-visibility.ts
   - server/services/narrator-review-boundary.ts
+  - shared/custom-danger-rules.ts
   - shared/danger-copy.ts
   - frontend/lib/localize-danger-copy.ts
 keywords:
@@ -20,6 +22,8 @@ keywords:
   - TaskReflectConfirm
   - dangerReflectionOverride
   - 危险反思
+  - 自定义危险反思规则
+  - dangerReflectionRules
   - classifyDanger
   - shouldTriggerDangerReflection
   - dangerReflectionThreshold
@@ -52,7 +56,7 @@ keywords:
   - startAutomaticPlanReflectionForNarrator
   - planReflectionAutoApproveOverride
 status: draft
-verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
+verified_at: 939a3596df0e2bb5b62c8cc84d982409ad7aade9
 ---
 # 反思门
 
@@ -60,6 +64,7 @@ verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
 
 ## 关键规则
 - 危险反思：`classifyDanger` 给操作定严重度，`shouldTriggerDangerReflection` 按等级 off/light/standard/strict（对应阈值 high/medium/low，`dangerReflectionThreshold`）决定是否暂停；叙述者可有 `dangerReflectionOverride`。
+- 自定义危险反思规则：`matchCustomDangerRule` 用正则匹配 Bash 命令文本或其他工具名。`withCustomDanger` 取更高等级，同级保留内置判定。自定义规则胜出时，反思标题使用配置的提示，详情保留命中文本和内置证据，不写入正则源码或规则名（旧配置可能用正则前缀作名称）。恢复旧暂停时，`stripLegacyCustomDangerPattern` 只移除带自定义来源标记、详情以「规则」「命中」成对开头的首条正则。
 - 暂停期间 Agent 只能调用 `DangerConfirm` 或 `DangerCancel`（`reflectionOnly` 工具，`lib/agent/tools/danger-reflection.ts`）；确认令牌 TTL 5 分钟（`narrator-permission.ts:DANGER_CONFIRMATION_TTL_MS`）。没有活跃暂停时调用这两个工具只返回错误提示。
 - 取值：`lib/boolean-override.ts` 的 `DANGER_REFLECTION_LEVEL_VALUES`（off/light/standard/strict）与叙述者覆盖值（inherit/on/及各等级）。
 - 危险说明文字：服务端写英文，前端用 `shared/danger-copy.ts` 查表、`frontend/lib/localize-danger-copy.ts` 按 i18n 键显示，未知文本原样显示。
@@ -80,7 +85,10 @@ verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
   - 重启与恢复：运行器只在内存里、且持有挂起栈帧的闭包，进程重启后不会保留；恢复出来的待批请求没有运行器，`planReflectionAvailable` 为假，卡片不显示该按钮。恢复判定本身（`recovery-gate.ts:isRecoveredHumanPermission`）把未决的行当人的待批审批，因为按需审查从不改写它。重启后循环重进该等待时是否会重新登记运行器：未核实。
   - 权限复查：HTTP 路由与开关两处都在启动时抓住发起人的 principal，并传入 `assertStillAllowed`（`loadNarratorForAccess(narratorId, principal, "write")`）。审查要跑数分钟，结论生效前（仅 confirm / confirm_compact / revise 三种会改动请求的结论）再校验一次；失败（例如成员已被移出团队）则丢弃结论、请求仍归人，返回 `awaiting_user`。这与人手动批准时 `resolvePermissionOrDangerReflection` 的复核同一规则。
   - 可见性：`planReflectionAvailable` 只对 `ExitPlanMode` 带出：`handlePermission` 的 `permission_request` 帧、`GET /:id/permissions`、面板状态页（`narrator-panel-state.ts`）、人工注意力详情（`human-attention-service.ts`）都用 `isPendingPlanReflectionAvailable` 算；正在审查时为假。审查开始与结束都会通知注意力列表刷新。
-- `reflectionOnly` 工具每次请求都声明以保持提示缓存前缀稳定，说明文字由 `reflection-description.ts:describeReflectionOnlyTool` 统一加上“仅在对应反思门内可调用”。
+- `reflectionOnly` 工具常驻声明以保持缓存前缀。父会话的 `tools.availability` 不含这些工具，审查时执行器只允许宿主反思循环的白名单。工具从 `ctx.reflectionLoop` 取请求号，不能由模型指定；`confirmDangerReflection` / `cancelDangerReflection` 校验仍有对应暂停且未被接管。
+- 危险反思的待审输入保留在 `user` 角色，Codex / Responses 另在末尾追加 `developer` 状态通知，不能把命令、补充背景等提升为指令。通知只说明当前审查范围，不是用户已批准的凭据。
+- 普通危险反思首轮无效时最多纠正一次。原生工具不可用时，文本兜底必须是单轮完整、独立的 `<DangerDecision>` 标签（最多 4000 个 UTF-16 码元），只含 `action` 和对应的依据字段；夹杂工具、截断、引用或多重决定无效。权限规则申请一轮且禁用文本兜底。实质否决为 `cancelled`；无法完成审查为 `failed`，两者均不执行。
+- 原生危险决策须等响应结束，截断、断流、工具调用编号缺失、同号上报不同工具或互相矛盾的参数都不能放行。后来的正常停止信号不能覆盖先前的截断。`isCurrentDangerPause` 是仅在服务端传递的身份检查，接管或替换挂起对象即失效。旧页面接管已结束的检查时也要按持久化结果保留 `failed` 和原原因。
 - 开始/结束帧由 `services/reflection-broadcast.ts` 广播到所有观看者：子代理的门同时发给父叙述者页和子代理自己的页，避免一边一直显示运行中。进度（`reflection_progress`）只广播不落库。
 - 列表可见性：`pending-permission-visibility.ts:shouldHidePendingPermission` 决定谁算“等人决定”：反思仍在运行或已自行结束的不显示，只有 `awaiting_user` 或无反思的才显示。
 - 评审边界：`services/narrator-review-boundary.ts` 用 `jwtSecret` 做 HMAC 签名规则 id（前缀 `review-boundary:v1:`），只有签名通过且标记为服务端可信的目录黑名单行才算评审边界；外部输入里带这个前缀的 id 会被剥掉（`sanitizeUntrustedReviewBoundaryIds`）。评审边界在判定里先于白名单，见 [审批流程](flow.md)。

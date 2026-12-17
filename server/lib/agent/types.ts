@@ -59,11 +59,17 @@ export interface ReflectionLoopContext {
 	purpose?: "permissionRuleRequest";
 	/** Optional request/domain ID for the loop. */
 	requestId?: string;
+	/** 仅宿主持有：同一请求号重新挂起后，旧反思不再有决定权。 */
+	isCurrentDangerPause?: () => boolean;
 	/** Optional source toolUseId or target toolUseId that triggered the loop. */
 	toolUseId?: string;
 	/** Extra loop-specific data for reflection tools. */
 	data?: Record<string, unknown>;
 }
+
+export type DangerTextDecision =
+	| { action: "confirm"; reflection: string }
+	| { action: "cancel"; reason: string };
 
 export interface ReflectionLoopConfig {
 	/** Tools available inside this bounded reflection loop. */
@@ -868,7 +874,7 @@ export type AgentEvent =
 			diagnostics?: ApiRequestDiagnostics;
 	  }
 	| { type: "silent_disconnect" }
-	| { type: "done"; reason?: "reasoning_only_idle" };
+	| { type: "done"; reason?: "reasoning_only_idle"; dangerTextDecision?: DangerTextDecision };
 
 /** A fully-streamed content block within an assistant message. */
 export type ContentBlock =

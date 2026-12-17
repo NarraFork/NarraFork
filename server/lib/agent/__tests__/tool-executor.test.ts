@@ -277,14 +277,14 @@ describe("reflection tool early rejection", () => {
 				expect(result.output).not.toContain("durable receipt");
 				if (locale === "zh-CN") {
 					expect(result.output).toContain("没有执行");
-					expect(result.output).toContain("不得直接编辑文件或执行原操作");
-					expect(result.output).toContain("反馈返回主会话");
+					expect(result.output).toContain("执行原操作都会立刻被拒绝");
+					expect(result.output).toContain("用其中任一决策工具做出本轮决定");
 				} else {
 					expect(result.output).toContain("was not executed");
+					expect(result.output).toContain("executing the original operation, is rejected");
 					expect(result.output).toContain(
-						"Do not edit files directly or execute the original operation",
+						"decide this round with one of the allowed decision tools",
 					);
-					expect(result.output).toContain("return feedback to the main session");
 				}
 				expect(permissionHandler).not.toHaveBeenCalled();
 				expect(authorization).not.toHaveBeenCalled();

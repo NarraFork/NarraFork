@@ -1,7 +1,8 @@
 import { afterAll, afterEach, describe, expect, mock, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
-import { cleanDb, getFileTestDb } from "../../../tests/setup";
+import { cleanDb } from "../../../tests/setup";
+import { getWorkerTestDb } from "../../../tests/worker-test-db";
 import {
 	narratorMessageRefs,
 	narratorMessages,
@@ -18,7 +19,7 @@ import {
 import { toolRegistry } from "../../lib/agent/tool-registry";
 import type { AgentConfig, PermissionHandlerOptions } from "../../lib/agent/types";
 
-const { db, sqlite, dispose } = getFileTestDb();
+const { db, sqlite, disposeWorkerDb } = getWorkerTestDb();
 const realDb = { ...(await import("../../db")) };
 const realService = { ...(await import("../narrator-service")) };
 mock.module("../../db", () => ({ ...realDb, db, sqlite }));
@@ -39,7 +40,9 @@ mock.module("../../lib/agent/provider", () => ({
 		throw new Error("simulated recovery provider unavailable");
 	},
 }));
-const { executePersistedToolAfterReflections } = await import("../../lib/agent/loop");
+const { buildDangerReflectionPrompt, executePersistedToolAfterReflections } = await import(
+	"../../lib/agent/loop"
+);
 const {
 	cleanupTaskReflection,
 	createTaskReflectionDecision,
@@ -61,12 +64,12 @@ afterEach(() => {
 	cleanDb(sqlite);
 	controller = new AbortController();
 });
-afterAll(() => {
+afterAll(async () => {
 	mock.module("../../db", () => realDb);
 	mock.module("../narrator-service", () => realService);
 	mock.module("../../lib/agent/provider", () => realProvider);
 	mock.restore();
-	dispose();
+	await disposeWorkerDb();
 });
 
 async function seed() {
@@ -308,6 +311,39 @@ describe("persisted permission gates", () => {
 		expect(pendingDangerReflections.has(ID)).toBe(false);
 	});
 
+	test("恢复旧版自定义危险反思时只移除匹配正则，保留命中项和内置详情", async () => {
+		await seed();
+		const pattern = "^Recovery(Probe|Check)$";
+		const evidence = ["命中: RecoveryProbe", "规则: 保留原始操作说明"];
+		const danger = {
+			severity: "high",
+			summary: "核对操作范围",
+			consequences: ["这条判定来自设置里的自定义危险反思规则。"],
+			saferAlternatives: [],
+			details: [`规则: ${pattern}`, ...evidence],
+		};
+		const pause = await request({
+			...gate,
+			permissionSuggestions: [
+				{
+					type: "danger_reflection",
+					status: "running",
+					requestId: ID,
+					fingerprint: "original-fingerprint",
+					danger,
+				},
+			],
+		}).result;
+		if (pause.behavior !== "dangerReflection") throw new Error("未恢复危险反思");
+		await cancelDangerReflection(ID, "测试结束", "user");
+		expect(pause.danger.details).toEqual(evidence);
+		expect(danger.details[0]).toBe(`规则: ${pattern}`);
+		const prompt = buildDangerReflectionPrompt(pause, "RecoveryProbe", pause.input, "zh-CN");
+		expect(prompt).not.toContain(pattern);
+		expect(prompt).toContain(danger.summary);
+		for (const line of evidence) expect(prompt).toContain(line);
+	});
+
 	test("manual pending cannot become auto-approved after policy changes to bypass", async () => {
 		await seed();
 		const { result, ready } = request(gate);
@@ -322,6 +358,7 @@ describe("persisted permission gates", () => {
 
 	test("awaiting_user danger restores the same registry identity without running AI", async () => {
 		await seed();
+		const details = ["规则: 保留内置检查说明", "命中: RecoveryProbe"];
 		const { result, ready } = request({
 			...gate,
 			permissionSuggestions: [
@@ -335,6 +372,7 @@ describe("persisted permission gates", () => {
 						summary: "Original warning",
 						consequences: [],
 						saferAlternatives: [],
+						details,
 					},
 				},
 			],
@@ -342,6 +380,7 @@ describe("persisted permission gates", () => {
 		await ready;
 		const pause = await result;
 		expect(pause.behavior).toBe("dangerReflection");
+		expect(pause).toMatchObject({ danger: { details } });
 		expect(pendingDangerReflections.get(ID)?.reflectionStoppedByUser).toBe(true);
 		expect(pendingDangerReflections.get(ID)?.fingerprint).toBe("original-fingerprint");
 		await cancelDangerReflection(ID, "human denied", "user");
