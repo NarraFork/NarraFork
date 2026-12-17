@@ -583,7 +583,7 @@ test.each([
 		expect(childRunId).toBeTruthy();
 		const readReceipt = () =>
 			db
-				.select({ status: narratorToolCalls.status, output: narratorToolCalls.outputJson })
+				.select({ status: narratorToolCalls.status, output: narratorToolCalls.legacyOutputJson })
 				.from(narratorToolCalls)
 				.where(
 					and(
@@ -668,7 +668,7 @@ for (const failPersistence of [false, true]) {
 		const parentActive = active(ids[1]);
 		const readTool = (toolUseId: string) =>
 			db
-				.select({ status: narratorToolCalls.status, output: narratorToolCalls.outputJson })
+				.select({ status: narratorToolCalls.status, output: narratorToolCalls.legacyOutputJson })
 				.from(narratorToolCalls)
 				.where(
 					and(eq(narratorToolCalls.narratorId, ids[1]), eq(narratorToolCalls.toolUseId, toolUseId)),

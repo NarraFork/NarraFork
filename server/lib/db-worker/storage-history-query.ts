@@ -7,6 +7,7 @@ import {
 	type StorageHistoryCandidate,
 	type StorageRetentionTarget,
 } from "@shared/storage-retention";
+import { toolOutputSql } from "../tool-output-sql";
 
 export interface StorageHistoryBucket {
 	day: string;
@@ -61,9 +62,9 @@ function selection(target: StorageRetentionTarget) {
 			revision: "t.model_revision",
 			bytes: `CASE WHEN t.tool_name IN (${replayTools}) THEN 0
 				ELSE length(CAST(coalesce(t.input_json, '') AS BLOB)) END +
-				length(CAST(coalesce(t.output_json, '') AS BLOB))`,
+				length(CAST(coalesce(${toolOutputSql("t")}, '') AS BLOB))`,
 			eligible: `t.is_file_history_checkpoint = 0 AND t.status IN ('success', 'fail')
-				AND (t.input_json IS NOT NULL OR t.output_json IS NOT NULL)
+				AND (t.input_json IS NOT NULL OR ${toolOutputSql("t")} IS NOT NULL)
 				AND NOT ${clearedToolOutputSql("t")}`,
 		};
 	}

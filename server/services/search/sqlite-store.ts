@@ -48,6 +48,7 @@ import {
 	segmentCompactSql,
 } from "../../lib/db-worker/recall-sender";
 import { ValidationError } from "../../lib/errors";
+import { toolOutputSql } from "../../lib/tool-output-sql";
 import { narratorReadableSqlFragment } from "../narrator-acl";
 import { messageCountSql } from "../narrator-runtime-counters";
 import { narratorProjectIdText } from "../read/acl-sql";
@@ -992,7 +993,7 @@ export function createSqliteSearchStore(
 				 FROM (
 					SELECT src, instr(lower(src), lower(?)) AS pos, ord FROM (
 						SELECT 1 AS ord, ${cut("bb.model_text")} AS src
-						UNION ALL SELECT 2, ${cut(`(SELECT tc.output_json FROM narrator_tool_calls tc
+						UNION ALL SELECT 2, ${cut(`(SELECT ${toolOutputSql("tc")} FROM narrator_tool_calls tc
 							WHERE tc.block_id = bb.id ORDER BY tc.created_at DESC LIMIT 1)`)}
 						UNION ALL SELECT 3, ${cut("bb.payload")}
 					)

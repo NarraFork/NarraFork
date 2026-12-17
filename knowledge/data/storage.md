@@ -48,7 +48,7 @@ keywords:
   - /admin/storage
   - invalidateStorageCache
 status: draft
-verified_at: 77f53baecba034f8eaf904e904e591ab5332068d
+verified_at: a6fabbdd36d0399050fd37de5db76374987b2ecc
 ---
 # 存储管理与清理
 
@@ -66,6 +66,7 @@ verified_at: 77f53baecba034f8eaf904e904e591ab5332068d
 - 孤儿上传目录清理（`storage-service.ts:cleanupOrphanedUploads`）：会话 ID 与“哪些会话的消息引用了图片”都在读 Worker 上按 ID 分页读取（每页 256，`worker-required`）；引用判断在 SQL 里做（`storage/upload-reference-predicate.ts:uploadReferencePredicate`，SQLite 用 json1、PG 用 jsonb），只有 owner ID 越过 Worker 边界。删目录前再按主键查一次会话是否存在（`narratorExistsNow`），分页读之后新建的会话保留目录。
 - 聊天附件清理（`storage-service.ts:cleanupOrphanedChatAttachments`）：过期草稿的删除语句自带草稿条件（`message_id IS NULL` 且超期），读之后被消息认领的草稿不删，只删实际删掉的行对应的文件；房间目录删除前按主键复查房间（`chatRoomExistsNow`）；没有行的附件文件若仍在发布中（`isChatAttachmentPublishing`）或删除前查到已入库（`chatAttachmentRecordedNow`）则保留。
 - 历史保留策略（`/api/storage/database/history`：`jobs`、`preview`、`cleanup`、`cancel`，请求体上限 8192 字节）有两个目标 `toolCallPayloads` 与 `messageHistory`（`shared/storage-retention.ts`），规则存 `settings.storageRetention.<target>`（`retentionDays` 1..36500 或 null，`autoCleanup` 默认关）；`storage-history-runtime.ts:startStorageHistoryRetention` 启动自动清理并在设置变化时重新对账；实际改写在 `storage-history-mutations.ts`，不删除 refs 和执行回执，`Write/Edit/StructSed/GenUI` 的输入不被清除，因为旧版首次触碰文件的重建还要用（`retainsStorageReplayInput`）。
+- 工具结果可能在旁表 `narrator_tool_outputs`（见[工具调用记录](../narrator/messages/tool-calls.md)）：数据库清理的「清空工具载荷」和单条历史清理都先删旁表行再改账本，大小统计和预览样本按 `toolOutputSql` 读有效结果。
 - 工具调用被清理的状态是显式列 `narrator_tool_calls.output_cleared`：`storage-history-mutations.ts` 在写入 `clearedToolOutput()` 标记的同一条 UPDATE 里置 1，其它写 `output_json` 的路径（结果落库、中断、重启恢复、重跑重置）和 `database-cleanup-service.ts` 的整列置空都把它置回 0，所以它始终等于「`output_json` 是清理标记」。读者一律用 `shared/narrator-blocks/retention.ts:clearedToolOutputSql()`（返回这一列），不再前缀探测 `output_json`；候选扫描（`lib/db-worker/storage-history-query.ts`）用它排除已清理的行。列出现前就清理过的行由后台任务 `tool-output-cleared-backfill.ts` 补标：仅 SQLite，按 rowid 每片 2000 行一条 UPDATE，每次 tick 预算 50ms，游标存在 `maintenance_jobs`（重启续跑，走到启动时的最大 rowid 即标记完成，之后不再扫描）。补完之前，这些旧行读作未清理，内容就是清理标记本身。SQLite 迁移由生成器产生、不能手加数据语句，所以不在迁移里回填；PostgreSQL 从不清理，只有旧版导入带来的行需要用 `TOOL_OUTPUT_CLEARED_BACKFILL_SQL` 做自定义迁移。`ensureColumns` 补列时也直接执行这条语句（见[表结构](schema.md)）。
 - 旧的 `/database/preview`、`/database/cleanup` 在 `target=toolCallPayloads` 时转入同一套历史作业（`routes/storage.ts`），所以旧客户端也不会同步删。
 - 区块回填：`GET /blocks/backfill`、`POST /blocks/backfill/pause`、`POST /blocks/projection`；前端 `BlockBackfillCard` 只在回填进行时显示。

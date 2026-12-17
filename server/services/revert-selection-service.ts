@@ -45,6 +45,7 @@ import {
 	legacyBodyTextMatches,
 } from "../lib/narrator-bodies";
 import { settings } from "../lib/settings";
+import { toolOutputBytesSql } from "../lib/tool-output-sql";
 import type { WorkerHandle } from "../lib/worker-runtime/lifecycle";
 import { type PoolWorker, WorkerPool, type WorkerTaskContext } from "../lib/worker-runtime/pool";
 import {
@@ -1512,7 +1513,7 @@ const TOOL_SELECT = `SELECT id, narrator_id AS narratorId, message_id AS message
  execution_attempt AS executionAttempt, file_change_operation_id AS fileChangeOperationId, execution_device_id AS executionDeviceId,
  execution_path_flavor AS executionPathFlavor, resolved_file_path AS resolvedFilePath, canonical_file_path AS canonicalFilePath,
  runtime_generation AS runtimeGeneration, is_file_history_checkpoint AS isFileHistoryCheckpoint, execution_segment_id AS executionSegmentId,
- coalesce(octet_length(input_json),0) + coalesce(octet_length(output_json),0) + coalesce(octet_length(execution_targets_json),0) AS copyBytes
+ coalesce(octet_length(input_json),0) + coalesce(${toolOutputBytesSql()},0) + coalesce(octet_length(execution_targets_json),0) AS copyBytes
  FROM narrator_tool_calls`;
 const OPERATION_SELECT = `SELECT id, execution_segment_id AS executionSegmentId, evidence_version AS evidenceVersion, source_instance_id AS sourceInstanceId, source_kind AS sourceKind, source_id AS sourceId,
  attempt, journal_seq AS journalSeq, tool_call_id AS toolCallId, narrator_id AS narratorId, project_id AS projectId, request_digest AS requestDigest,

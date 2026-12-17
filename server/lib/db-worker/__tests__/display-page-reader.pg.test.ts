@@ -140,8 +140,14 @@ test("PG display port invalid URL/connection errors never expose credential sent
 						[DISPLAY_TOOL_COLUMNS, narratorToolCalls],
 					] as const) {
 						const columns = getTableColumns(table) as Record<string, { name: string }>;
-						for (const descriptor of descriptors)
-							expect(descriptor.column).toBe(columns[descriptor.field].name);
+						for (const descriptor of descriptors) {
+							// The DTO keeps outputJson; the ledger property is legacyOutputJson (same column).
+							const field =
+								table === narratorToolCalls && descriptor.field === "outputJson"
+									? "legacyOutputJson"
+									: descriptor.field;
+							expect(descriptor.column).toBe(columns[field].name);
+						}
 					}
 					const rows = await read();
 					expect(rows[0].parentToolUseId).toBe("inline-parent");

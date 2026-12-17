@@ -1,6 +1,6 @@
 {
-  "id": "920322a7-9ce8-43db-be48-0f79698dacde",
-  "prevId": "918d2e40-231c-46d9-b751-86f17ccb5b56",
+  "id": "a21f26d3-05a1-4f49-90bb-80e866ea7765",
+  "prevId": "920322a7-9ce8-43db-be48-0f79698dacde",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -14721,6 +14721,45 @@
         "narrator_tool_continuations_tool_call_id_narrator_264899de24_fk": {
           "name": "narrator_tool_continuations_tool_call_id_narrator_264899de24_fk",
           "tableFrom": "narrator_tool_continuations",
+          "tableTo": "narrator_tool_calls",
+          "columnsFrom": [
+            "tool_call_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.narrator_tool_outputs": {
+      "name": "narrator_tool_outputs",
+      "schema": "",
+      "columns": {
+        "tool_call_id": {
+          "name": "tool_call_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "output_json": {
+          "name": "output_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "narrator_tool_outputs_tool_call_id_narrator_tool_calls_id_fk": {
+          "name": "narrator_tool_outputs_tool_call_id_narrator_tool_calls_id_fk",
+          "tableFrom": "narrator_tool_outputs",
           "tableTo": "narrator_tool_calls",
           "columnsFrom": [
             "tool_call_id"

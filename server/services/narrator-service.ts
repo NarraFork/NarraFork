@@ -2036,7 +2036,17 @@ export const narratorService = {
 				}
 				assertOrigin = (tx) => {
 					const current = tx.query.narratorToolCalls
-						.findFirst({ where: eq(narratorToolCalls.id, input.originToolCallId as string) })
+						.findFirst({
+							where: eq(narratorToolCalls.id, input.originToolCallId as string),
+							columns: {
+								narratorId: true,
+								toolUseId: true,
+								toolName: true,
+								status: true,
+								executionAttempt: true,
+								executionStartedAt: true,
+							},
+						})
 						.sync();
 					assertNarratorSurfaceObservation(origin, current, [
 						"narratorId",

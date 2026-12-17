@@ -18,6 +18,7 @@ import {
 	finishRecoveryDiscovery,
 	resetRecoveryHandoffForTests,
 } from "../recovery-handoff";
+import { decodeRelationalToolOutputs, toolCallRowQueryOptions } from "../tool-call-output";
 import { captureWorkerRejection } from "./narrator-worker-fixture";
 
 // Use preload's isolated file DB and real manifests across simulated cold starts.
@@ -167,7 +168,7 @@ async function seedAgent(background = false) {
 	await seedTool("agent-call", "parent", {
 		toolName: "Agent",
 		executionStartedAt: now,
-		...(background ? { status: "success", outputJson: backgroundStartOutput } : {}),
+		...(background ? { status: "success", legacyOutputJson: backgroundStartOutput } : {}),
 	});
 	await seedNarrator("child", {
 		parentNarratorId: "parent",
@@ -196,7 +197,12 @@ async function seedAgent(background = false) {
 }
 
 async function tool(id: string) {
-	return db.query.narratorToolCalls.findFirst({ where: eq(narratorToolCalls.id, id) });
+	return decodeRelationalToolOutputs(
+		await db.query.narratorToolCalls.findFirst({
+			where: eq(narratorToolCalls.id, id),
+			...toolCallRowQueryOptions(),
+		}),
+	);
 }
 
 beforeEach(async () => {
@@ -472,7 +478,7 @@ describe("restart classification Worker observations", () => {
 				db.update(narratorToolCalls)
 					.set(
 						field === "status"
-							? { status: "success", outputJson: "kept" }
+							? { status: "success", legacyOutputJson: "kept" }
 							: field === "attempt"
 								? { executionAttempt: 2 }
 								: { executionStartedAt: "2026-10-08T00:00:00.000Z" },
@@ -940,8 +946,14 @@ describe("ordinary restart with real persisted recovery records", () => {
 
 	test("terminal tool results and completed or severed legacy children are never revived", async () => {
 		await seedNarrator("active-legacy", { logicalRunId: null });
-		await seedTool("legacy-success", "active-legacy", { status: "success", outputJson: "kept" });
-		await seedTool("legacy-fail", "active-legacy", { status: "fail", outputJson: "kept failure" });
+		await seedTool("legacy-success", "active-legacy", {
+			status: "success",
+			legacyOutputJson: "kept",
+		});
+		await seedTool("legacy-fail", "active-legacy", {
+			status: "fail",
+			legacyOutputJson: "kept failure",
+		});
 		await seedNarrator("done", { status: "idle", logicalRunId: null });
 		await seedNarrator("cancelled", {
 			substatus: JSON.stringify(["cancelled"]),
@@ -970,7 +982,7 @@ describe("ordinary restart with real persisted recovery records", () => {
 		await seedAgent();
 		await db
 			.update(narratorToolCalls)
-			.set({ status: "success", outputJson: "Historical result" })
+			.set({ status: "success", legacyOutputJson: "Historical result" })
 			.where(eq(narratorToolCalls.id, "agent-call"));
 		await snapshotRuns("child");
 		let prepared = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
@@ -1262,7 +1274,10 @@ describe("ordinary restart with real persisted recovery records", () => {
 		await seedAgent();
 		await seedPrimary("primary");
 		await seedPrimary("unlisted");
-		await seedTool("primary-saved", "primary", { status: "success", outputJson: "Saved result" });
+		await seedTool("primary-saved", "primary", {
+			status: "success",
+			legacyOutputJson: "Saved result",
+		});
 		await seedTool("primary-started", "primary", { executionStartedAt: now });
 		const replyOptions = { userId: "primary-user", replyInUserLanguage: true };
 		coordinator.registerNarratorLoop("primary", "zh-CN", replyOptions);

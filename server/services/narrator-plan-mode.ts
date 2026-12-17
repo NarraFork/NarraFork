@@ -338,7 +338,7 @@ export async function commitPreparedEnterPlanModeResult(
 					...(inputOverride
 						? { inputJson: inputOverride, inputChars: measureSerializedCharacters(inputOverride) }
 						: {}),
-					outputJson: result.output ?? null,
+					legacyOutputJson: result.output ?? null,
 					outputCleared: false,
 					outputChars: measureSerializedCharacters(result.output ?? null),
 					status: "success",

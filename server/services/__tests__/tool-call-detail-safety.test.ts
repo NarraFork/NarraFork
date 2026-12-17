@@ -80,7 +80,7 @@ function tool(
 			toolUseId,
 			toolName: opts?.toolName ?? "Write",
 			inputJson: opts?.inputJson ?? { content: "allowed input" },
-			outputJson: opts?.outputJson ?? { content: "allowed output" },
+			legacyOutputJson: opts?.outputJson ?? { content: "allowed output" },
 			outputCleared: isClearedToolOutput(opts?.outputJson),
 			executionIdentityVersion: 1,
 			status: "success",
@@ -944,7 +944,7 @@ describe("committed tool detail reads", () => {
 				new AbortController().signal,
 				async () => {
 					db.update(narratorToolCalls)
-						.set({ inputJson: null, outputJson: clearedToolOutput(now), outputCleared: true })
+						.set({ inputJson: null, legacyOutputJson: clearedToolOutput(now), outputCleared: true })
 						.where(eq(narratorToolCalls.id, stored.id))
 						.run();
 				},

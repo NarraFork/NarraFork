@@ -170,7 +170,7 @@ fixture.db
 			toolName: "Bash",
 			status: "fail",
 			inputJson: { command: "bun test server/deploy.test.ts" },
-			outputJson: { stderr: "migration lock timeout" },
+			legacyOutputJson: { stderr: "migration lock timeout" },
 			// Writers store these counters with the JSON; list_tool_calls reads them, not the JSON.
 			inputChars: measureSerializedCharacters({ command: "bun test server/deploy.test.ts" }),
 			outputChars: measureSerializedCharacters({ stderr: "migration lock timeout" }),
@@ -186,7 +186,7 @@ fixture.db
 			status: "success",
 			resolvedFilePath: "/repo/server/config/deploy.ts",
 			inputJson: { file_path: "/repo/server/config/deploy.ts", old_string: "a", new_string: "b" },
-			outputJson: { ok: true },
+			legacyOutputJson: { ok: true },
 			createdAt: T4,
 		},
 		{
@@ -199,7 +199,7 @@ fixture.db
 			inputJson: {
 				questions: [{ header: "Rollout Window", description: "When?", options: [] }],
 			},
-			outputJson: { answers: { "Rollout Window": "Tonight" } },
+			legacyOutputJson: { answers: { "Rollout Window": "Tonight" } },
 			createdAt: T4,
 		},
 	])

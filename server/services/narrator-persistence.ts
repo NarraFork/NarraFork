@@ -151,6 +151,12 @@ import {
 	type RestartNarrator,
 	type RestartRecoveryObservation,
 } from "./recovery-observation";
+import {
+	copyToolOutputsSync,
+	decodeRelationalToolOutputs,
+	ledgerRowWithOutput,
+	toolCallRowQueryOptions,
+} from "./tool-call-output";
 
 // ── Internal helpers ───────────────────────────────────────────────────────
 
@@ -629,19 +635,22 @@ export function cowEnvelopeTx(
 	insertEnvelope(tx, copy, {
 		copyOf: original.id,
 		rows: () => {
-			if (input.toolCalls.length)
+			if (input.toolCalls.length) {
+				const copies = input.toolCalls.map((call) => ({ from: call.id, to: generateId() }));
 				tx.insert(narratorToolCalls)
 					.values(
-						input.toolCalls.map((call) => ({
+						input.toolCalls.map((call, index) => ({
 							...call,
 							executionOriginToolCallId: call.executionOriginToolCallId ?? call.id,
-							id: generateId(),
+							id: copies[index].to,
 							narratorId: ref.narratorId,
 							messageId: id,
 							createdAt: now,
 						})),
 					)
 					.run();
+				copyToolOutputsSync(tx, copies);
+			}
 		},
 	});
 	tx.update(narratorMessageRefs)
@@ -3537,7 +3546,7 @@ const sqliteNarratorPersistence = {
 				await db.query.narratorMessages.findFirst({
 					where: eq(narratorMessages.id, messageId),
 					...bodyColumns(),
-					with: { toolCalls: true },
+					with: { toolCalls: toolCallRowQueryOptions() },
 				}),
 			);
 			if (!published) throw new NotFoundError("Assistant message", messageId);
@@ -4685,9 +4694,12 @@ const sqliteNarratorPersistence = {
 	/** Resume an unstarted attempt, or append a new attempt after isolating shared history. */
 	async prepareToolCallAttempt(narratorId: string, sourceToolCallId: string, resume = false) {
 		return toolAttemptCreationLock.acquire(narratorId, async () => {
-			const source = await db.query.narratorToolCalls.findFirst({
-				where: eq(narratorToolCalls.id, sourceToolCallId),
-			});
+			const source = decodeRelationalToolOutputs(
+				await db.query.narratorToolCalls.findFirst({
+					where: eq(narratorToolCalls.id, sourceToolCallId),
+					...toolCallRowQueryOptions(),
+				}),
+			);
 			if (!source) throw new NotFoundError("Tool call", sourceToolCallId);
 			const ref = await db.query.narratorMessageRefs.findFirst({
 				where: and(
@@ -4787,7 +4799,7 @@ const sqliteNarratorPersistence = {
 						.all();
 					// The new attempt reopens its tool block in the same commit.
 					flushQueuedSince(queueMark);
-					return created;
+					return ledgerRowWithOutput(created);
 				},
 				{ behavior: "immediate" },
 			);
@@ -5046,7 +5058,7 @@ const sqliteNarratorPersistence = {
 						const updated = tx
 							.update(narratorToolCalls)
 							.set({
-								outputJson: result.output ?? null,
+								legacyOutputJson: result.output ?? null,
 								outputCleared: false,
 								outputChars: measureSerializedCharacters(
 									result.output ?? result.errorMessage ?? null,
@@ -5191,7 +5203,7 @@ const sqliteNarratorPersistence = {
 			return tx
 				.update(narratorToolCalls)
 				.set({
-					outputJson: result.output ?? null,
+					legacyOutputJson: result.output ?? null,
 					outputCleared: false,
 					outputChars: measureSerializedCharacters(result.output ?? result.errorMessage ?? null),
 					status: result.status,
@@ -5240,9 +5252,12 @@ const sqliteNarratorPersistence = {
 	},
 
 	async getToolCallByToolUseId(toolUseId: string) {
-		return db.query.narratorToolCalls.findFirst({
-			where: eq(narratorToolCalls.toolUseId, toolUseId),
-		});
+		return decodeRelationalToolOutputs(
+			await db.query.narratorToolCalls.findFirst({
+				where: eq(narratorToolCalls.toolUseId, toolUseId),
+				...toolCallRowQueryOptions(),
+			}),
+		);
 	},
 
 	async copyOnWriteMessage(
@@ -5730,7 +5745,7 @@ const sqliteNarratorPersistence = {
 			await db.query.narratorMessages.findMany({
 				where: inArray(narratorMessages.id, ids),
 				...bodyColumns(),
-				with: { toolCalls: true },
+				with: { toolCalls: toolCallRowQueryOptions() },
 			}),
 		);
 
@@ -5845,7 +5860,7 @@ const sqliteNarratorPersistence = {
 			await db.query.narratorMessages.findMany({
 				where: inArray(narratorMessages.id, ids),
 				...bodyColumns(),
-				with: { toolCalls: true },
+				with: { toolCalls: toolCallRowQueryOptions() },
 			}),
 		);
 

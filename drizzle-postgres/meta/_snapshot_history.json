@@ -800,6 +800,14 @@
 			"prevId": "918d2e40-231c-46d9-b751-86f17ccb5b56",
 			"version": "7",
 			"snapshotDigest": "ee8374fc6c1b7c77462d93257616fe2172f2737697b7db314bacda7384606cf8"
+		},
+		{
+			"idx": 100,
+			"tag": "0100_tool-outputs",
+			"id": "a21f26d3-05a1-4f49-90bb-80e866ea7765",
+			"prevId": "920322a7-9ce8-43db-be48-0f79698dacde",
+			"version": "7",
+			"snapshotDigest": "1fb3e1c7b28b65b8b310c4369c35dcd38191f00a6b725e863c78a77021630d44"
 		}
 	]
 }

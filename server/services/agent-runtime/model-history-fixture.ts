@@ -12,6 +12,7 @@ CREATE INDEX idx_fixture_refs_message ON narrator_message_refs(message_id);
 CREATE INDEX idx_fixture_refs_compact ON narrator_message_refs(narrator_id, is_compact, seq);
 CREATE TABLE narrator_tool_calls (id TEXT PRIMARY KEY, narrator_id TEXT, message_id TEXT, tool_use_id TEXT, tool_name TEXT, input_json TEXT, output_json TEXT, status TEXT, execution_attempt INTEGER DEFAULT 0, created_at TEXT, model_revision INTEGER NOT NULL DEFAULT 0, input_tokens INTEGER DEFAULT 0, block_id TEXT, is_internal BOOLEAN NOT NULL DEFAULT FALSE, output_cleared BOOLEAN NOT NULL DEFAULT FALSE);
 CREATE INDEX idx_fixture_tool_keyset ON narrator_tool_calls(message_id, id);
+CREATE TABLE narrator_tool_outputs (tool_call_id TEXT PRIMARY KEY REFERENCES narrator_tool_calls(id) ON DELETE CASCADE, output_json TEXT);
 CREATE TABLE narrator_block_sync_queue (message_id TEXT PRIMARY KEY);
 CREATE TABLE model_history_revision_contracts (id TEXT PRIMARY KEY, installed_version TEXT NOT NULL);
 `;

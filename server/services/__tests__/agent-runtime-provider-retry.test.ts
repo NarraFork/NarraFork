@@ -1106,7 +1106,7 @@ for (const kind of ["primary", "subagent"] as const)
 			.from(narratorToolCalls)
 			.where(eq(narratorToolCalls.narratorId, id));
 		expect(calls).toHaveLength(1);
-		expect(calls[0].outputJson).toMatchObject({ _media: [block] });
+		expect(calls[0].legacyOutputJson).toMatchObject({ _media: [block] });
 		const message = stored.find((entry) => entry.id === calls[0].messageId);
 		expect(message?.bodyFormat).toBe(2);
 		const ledger = await db

@@ -430,7 +430,7 @@ describe("commitPreparedEnterPlanModeResult", () => {
 		expect(narrator?.traits).not.toContain("plan");
 		expect(narrator?.planReflectionAutoApproveOverride).toBe("on");
 		expect(toolCall?.status).toBe("running");
-		expect(toolCall?.outputJson).toBeNull();
+		expect(toolCall?.legacyOutputJson).toBeNull();
 
 		// The failed transaction must not consume the in-memory prepared identity.
 		sqlite.exec("DROP TRIGGER test_fail_plan_mode_update");
@@ -447,6 +447,6 @@ describe("commitPreparedEnterPlanModeResult", () => {
 		expect(retriedNarrator?.planMode).toBe(true);
 		expect(retriedNarrator?.planFileId).toBe(prepared.planFileId);
 		expect(retriedToolCall?.status).toBe("success");
-		expect(retriedToolCall?.outputJson).toBe("retried successfully");
+		expect(retriedToolCall?.legacyOutputJson).toBe("retried successfully");
 	});
 });

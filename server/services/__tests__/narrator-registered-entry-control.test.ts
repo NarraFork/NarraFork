@@ -113,7 +113,7 @@ async function toolRow(id: string, seq: number) {
 		executionIdentityVersion: 1,
 		executionAttempt: 1,
 		status: "success",
-		outputJson: `unchanged ${id}`,
+		legacyOutputJson: `unchanged ${id}`,
 		createdAt: NOW,
 	});
 }
@@ -256,12 +256,12 @@ test("retired conclusion endpoint cannot rewrite any original or registered call
 	expect(response.status).toBe(404);
 	expect(
 		(await db.query.narratorToolCalls.findFirst({ where: eq(narratorToolCalls.id, "old-origin") }))
-			?.outputJson,
+			?.legacyOutputJson,
 	).toBe("unchanged old-origin");
 	const stored = await db.query.narratorToolCalls.findFirst({
 		where: eq(narratorToolCalls.id, "registered-target"),
 	});
-	expect(stored?.outputJson).toBe("unchanged registered-target");
+	expect(stored?.legacyOutputJson).toBe("unchanged registered-target");
 });
 
 test("spawn admission follows capability traits rather than ordinary/delegated identity", async () => {

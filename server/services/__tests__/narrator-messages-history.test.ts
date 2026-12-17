@@ -181,7 +181,7 @@ describe("narrator model history projection", () => {
 			toolUseId: "tu-1",
 			toolName: "Bash",
 			inputJson: { command: "pwd" },
-			outputJson: { stdout: "/workspace" },
+			legacyOutputJson: { stdout: "/workspace" },
 			status: "success",
 			createdAt: now,
 		});
@@ -235,7 +235,7 @@ describe("narrator model history projection", () => {
 			toolUseId: "tu-continue",
 			toolName: "Read",
 			inputJson: { file_path: "a.ts" },
-			outputJson: { content: "file contents" },
+			legacyOutputJson: { content: "file contents" },
 			status: "success",
 			createdAt: now,
 		});
@@ -295,7 +295,7 @@ describe("narrator model history projection", () => {
 			toolUseId: "tu-preserved",
 			toolName: "Read",
 			inputJson: {},
-			outputJson: {},
+			legacyOutputJson: {},
 			status: "success",
 			createdAt: now,
 		});
@@ -355,7 +355,7 @@ describe("narrator model history projection", () => {
 			toolUseId: "tu-long",
 			toolName: "Bash",
 			inputJson: { command: "x".repeat(2_000) },
-			outputJson: { stdout: "y".repeat(4_000) },
+			legacyOutputJson: { stdout: "y".repeat(4_000) },
 			status: "success",
 			createdAt: now,
 		});

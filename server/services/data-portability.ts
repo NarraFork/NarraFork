@@ -2288,6 +2288,8 @@ export async function clearData(target: ClearTarget): Promise<ClearResult> {
 				);
 				sqlite.run(`DELETE FROM agent_message_tasks`);
 				sqlite.run(`DELETE FROM narrator_message_refs`);
+				// Moved tool results; the ledger delete would cascade to them row by row.
+				sqlite.run(`DELETE FROM narrator_tool_outputs`);
 				sqlite.run(`DELETE FROM narrator_tool_calls`);
 				sqlite.run(`DELETE FROM narrator_messages`);
 				sqlite.run(`DELETE FROM recent_tab_archive_marks`);

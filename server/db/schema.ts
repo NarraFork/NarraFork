@@ -1647,7 +1647,12 @@ export const narratorToolCalls = sqliteTable(
 		/** Incremented transactionally for input/output/status/attempt ordering changes. */
 		modelRevision: integer("model_revision").notNull().default(0),
 		inputJson: text("input_json", { mode: "json" }),
-		outputJson: text("output_json", { mode: "json" }),
+		/**
+		 * LEGACY home of a call's result: results are moving to `narrator_tool_outputs`, so this
+		 * column is NULL once a row's result lives there. Nothing outside `tool-call-output.ts`
+		 * reads it; everyone else reads the effective result through that module.
+		 */
+		legacyOutputJson: text("output_json", { mode: "json" }),
 		inputChars: integer("input_chars").notNull().default(0),
 		outputChars: integer("output_chars").notNull().default(0),
 		/**
@@ -1841,6 +1846,20 @@ export const narratorToolCalls = sqliteTable(
 		index("idx_toolcalls_started_at").on(table.startedAt, table.id),
 	],
 );
+
+/**
+ * A tool call's result, kept off the `narrator_tool_calls` ledger row. Results are most of that
+ * table's bytes (file reads, grep and shell output), and SQLite stores a row's columns in order,
+ * so on the ledger every status, revision or metadata read of a large call walked past the
+ * result first. One row per call that has a result here; a call without one reads its legacy
+ * column (`tool-call-output.ts` is the only module that knows both homes).
+ */
+export const narratorToolOutputs = sqliteTable("narrator_tool_outputs", {
+	toolCallId: text("tool_call_id")
+		.primaryKey()
+		.references(() => narratorToolCalls.id, { onDelete: "cascade" }),
+	outputJson: text("output_json", { mode: "json" }),
+});
 
 // === narrator_blocks (docs/BLOCK_STORAGE-DESIGN.md §4.1) ===
 /**

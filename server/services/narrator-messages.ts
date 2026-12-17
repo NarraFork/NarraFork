@@ -194,6 +194,13 @@ import {
 } from "./subagent-file-changes";
 import { getRecentSubagentModelInheritance } from "./subagent-model";
 import { loadNestedSubagentSummaries } from "./subagent-nested";
+import {
+	copyToolOutputsSync,
+	toolCallRowColumns,
+	toolCallRowQueryOptions,
+	toolOutputJson,
+	toolOutputSideBytes,
+} from "./tool-call-output";
 import { toolEditPreviewColumns } from "./tool-edit-preview";
 
 // ── Internal helpers ───────────────────────────────────────────────────────
@@ -377,6 +384,14 @@ function storedRowBytes(columns: AnyColumn[]): SQL<number> {
 	)}`;
 }
 
+/** A tool call's stored bytes: its ledger columns (bar `exclude`) and its side-table result. */
+function toolCallStoredBytes(exclude: AnyColumn[] = []): SQL<number> {
+	const columns = Object.values(getTableColumns(narratorToolCalls)).filter(
+		(column) => !exclude.includes(column),
+	);
+	return sql<number>`(${storedRowBytes(columns)} + ${toolOutputSideBytes})`;
+}
+
 type HistoryBudget = (rows: number, bytes?: number) => void;
 type HistoryWarning = {
 	code: "DERIVED_HISTORY_RETAINED";
@@ -428,7 +443,7 @@ function loadHistoryToolsTx(tx: MessageTx, messageIds: string[], reserve: Histor
 			...historyToolMetadataColumns,
 			executionDeviceId: narratorToolCalls.executionDeviceId,
 			executionTargetsJson: narratorToolCalls.executionTargetsJson,
-			bytes: storedRowBytes(Object.values(getTableColumns(narratorToolCalls))),
+			bytes: toolCallStoredBytes(),
 		})
 		.from(narratorToolCalls)
 		.where(inArray(narratorToolCalls.messageId, messageIds))
@@ -840,7 +855,7 @@ function planBlockDeletions(
 			})
 			.sync();
 		const toolSizes = tx
-			.select({ bytes: storedRowBytes(Object.values(getTableColumns(narratorToolCalls))) })
+			.select({ bytes: toolCallStoredBytes() })
 			.from(narratorToolCalls)
 			.where(eq(narratorToolCalls.messageId, messageId))
 			.limit(BLOCK_DELETE_ROW_LIMIT + 1)
@@ -1219,7 +1234,7 @@ async function deleteBlockSelection(
 					.findFirst({
 						...bodyColumns(),
 						where: eq(narratorMessages.id, item.id),
-						with: { toolCalls: true },
+						with: { toolCalls: toolCallRowQueryOptions() },
 					})
 					.sync(),
 			);
@@ -1888,11 +1903,12 @@ function insertFileHistoryCheckpoints(
 				segmentCompactId: checkpointId,
 			})
 			.run();
+		const clones = group.toolCalls.map((toolCall) => ({ from: toolCall.id, to: generateId() }));
 		tx.insert(narratorToolCalls)
 			.values(
-				group.toolCalls.map((toolCall) => ({
+				group.toolCalls.map((toolCall, index) => ({
 					...toolCall,
-					id: generateId(),
+					id: clones[index].to,
 					narratorId,
 					messageId: checkpointId,
 					toolUseId: generateId(),
@@ -1901,6 +1917,7 @@ function insertFileHistoryCheckpoints(
 				})),
 			)
 			.run();
+		copyToolOutputsSync(tx, clones);
 	}
 }
 
@@ -3435,11 +3452,8 @@ function getToolCallDetailTx(
 	const selected = selectVisibleToolCallTx(tx, narratorId, toolUseId, reference);
 	// Even a unique authorized row has a response budget. Never truncate it and
 	// claim it is complete, or parse a large payload just to discover its length.
-	const columns = getTableColumns(narratorToolCalls);
-	const allBytes = storedRowBytes(Object.values(columns));
-	const visibleBytes = storedRowBytes(
-		Object.values(columns).filter((column) => column !== narratorToolCalls.inputJson),
-	);
+	const allBytes = toolCallStoredBytes();
+	const visibleBytes = toolCallStoredBytes([narratorToolCalls.inputJson]);
 	const size = tx
 		.select({
 			bytes: sql<number>`CASE WHEN ${sql.raw(CLEARED_TOOL_OUTPUT_SQL)} THEN ${visibleBytes} ELSE ${allBytes} END`,
@@ -3457,7 +3471,7 @@ function getToolCallDetailTx(
 	}
 	const detail = tx
 		.select({
-			...columns,
+			...toolCallRowColumns,
 			inputJson:
 				sql<unknown>`CASE WHEN ${sql.raw(CLEARED_TOOL_OUTPUT_SQL)} THEN NULL ELSE ${narratorToolCalls.inputJson} END`.mapWith(
 					narratorToolCalls.inputJson,
@@ -3579,7 +3593,7 @@ const narratorMessageQueriesUnlocked = {
 			await db.query.narratorMessages.findMany({
 				where: inArray(narratorMessages.id, messageIds),
 				...bodyColumns(),
-				with: { toolCalls: true },
+				with: { toolCalls: toolCallRowQueryOptions() },
 			}),
 		);
 		const seqMap = new Map(refRows.map((row) => [row.messageId, row.seq]));
@@ -3647,7 +3661,7 @@ const narratorMessageQueriesUnlocked = {
 			await db.query.narratorMessages.findMany({
 				where: inArray(narratorMessages.id, messageIds),
 				...bodyColumns(),
-				with: { toolCalls: true },
+				with: { toolCalls: toolCallRowQueryOptions() },
 			}),
 		);
 
@@ -3753,8 +3767,8 @@ const narratorMessageQueriesUnlocked = {
 					ELSE substr(CAST(${narratorToolCalls.inputJson} AS TEXT), 1, ${CONTEXT_ASK_TOOL_INPUT_LIMIT})
 				END`,
 				outputText: sql<string | null>`CASE
-					WHEN ${narratorToolCalls.outputJson} IS NULL THEN NULL
-					ELSE substr(CAST(${narratorToolCalls.outputJson} AS TEXT), 1, ${CONTEXT_ASK_TOOL_OUTPUT_LIMIT})
+					WHEN ${toolOutputJson} IS NULL THEN NULL
+					ELSE substr(CAST(${toolOutputJson} AS TEXT), 1, ${CONTEXT_ASK_TOOL_OUTPUT_LIMIT})
 				END`,
 				inputTruncated: sql<number>`CASE
 					WHEN ${sql.raw(CLEARED_TOOL_OUTPUT_SQL)} THEN 0
@@ -3763,8 +3777,8 @@ const narratorMessageQueriesUnlocked = {
 					THEN 1 ELSE 0
 				END`,
 				outputTruncated: sql<number>`CASE
-					WHEN ${narratorToolCalls.outputJson} IS NOT NULL
-						AND length(CAST(${narratorToolCalls.outputJson} AS TEXT)) > ${CONTEXT_ASK_TOOL_OUTPUT_LIMIT}
+					WHEN ${toolOutputJson} IS NOT NULL
+						AND length(CAST(${toolOutputJson} AS TEXT)) > ${CONTEXT_ASK_TOOL_OUTPUT_LIMIT}
 					THEN 1 ELSE 0
 				END`,
 			})
@@ -3937,7 +3951,7 @@ const narratorMessageQueriesUnlocked = {
 				where: inArray(narratorMessages.id, messageIds),
 				...bodyColumns(),
 				with: {
-					toolCalls: true,
+					toolCalls: toolCallRowQueryOptions(),
 					creator: { columns: { username: true } },
 					narrator: { columns: { title: true } },
 				},

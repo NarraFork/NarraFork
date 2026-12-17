@@ -24,6 +24,7 @@
  */
 
 import type { Database } from "bun:sqlite";
+import { toolOutputSql } from "../lib/tool-output-sql";
 
 // ── Category taxonomy ──────────────────────────────────────────────────────
 
@@ -915,13 +916,13 @@ export function summarizeToolCallPayloads(sqlite: Database, cutoffIso: string): 
 				COUNT(*) AS count,
 				COALESCE(SUM(
 					length(CAST(coalesce(input_json, '') AS BLOB)) +
-					length(CAST(coalesce(output_json, '') AS BLOB))
+					length(CAST(coalesce(${toolOutputSql()}, '') AS BLOB))
 				), 0) AS approxBytes,
 				MIN(created_at) AS oldestAt
 			 FROM narrator_tool_calls
 			 WHERE created_at <= ?
 				 AND is_file_history_checkpoint = 0
-				 AND (input_json IS NOT NULL OR output_json IS NOT NULL)`,
+				 AND (input_json IS NOT NULL OR ${toolOutputSql()} IS NOT NULL)`,
 		)
 		.get(cutoffIso) as {
 		count: number | string | bigint;

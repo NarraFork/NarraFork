@@ -172,6 +172,26 @@ function fillLegacyContextBlobColumns(out: Database): void {
 }
 
 /**
+ * A tool call's result may live in `narrator_tool_outputs` instead of its own `output_json`.
+ * The archive carries no side table: the effective result is written back into the archive's
+ * `narrator_tool_calls.output_json`, so the archive format stays the same and an older importer,
+ * which reads only that column, still gets every result. Runs inside the copy's transaction so
+ * the side rows read are the ones of the copied ledger rows. Only the snapshot changes.
+ */
+function fillLegacyToolOutputs(out: Database): void {
+	const hasSide = out
+		.query(
+			"SELECT 1 FROM src.sqlite_master WHERE type = 'table' AND name = 'narrator_tool_outputs'",
+		)
+		.get();
+	if (!hasSide) return;
+	out.run(
+		`UPDATE main.narrator_tool_calls SET output_json = s.output_json
+		 FROM src.narrator_tool_outputs AS s WHERE s.tool_call_id = narrator_tool_calls.id`,
+	);
+}
+
+/**
  * The per-narrator counters live only in `narrator_runtime`: the model-history revision
  * (contract v7) and the message counters (`next_seq`, `message_version`, `message_count`). Their
  * `narrators` columns were dropped, and an archive does not carry `narrator_runtime`. The
@@ -246,6 +266,7 @@ function build(): SnapshotBuildResult {
 				captureTombstones(out as Database);
 				for (const table of copied) {
 					out?.run(`INSERT INTO main.${table} SELECT * FROM src.${table}`);
+					if (table === "narrator_tool_calls") fillLegacyToolOutputs(out as Database);
 				}
 			})();
 			out.transaction(() => dropDeletedSessions(out as Database))();

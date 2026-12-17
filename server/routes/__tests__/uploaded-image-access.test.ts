@@ -133,7 +133,7 @@ function addToolImage(narratorId: string, messageId: string, image: ImageRef) {
 			toolUseId: generateId(),
 			status: "success",
 			createdAt: now,
-			outputJson: encodeToolOutput("inspected", {
+			legacyOutputJson: encodeToolOutput("inspected", {
 				images: [
 					{
 						imageId: image.imageId,
@@ -389,7 +389,7 @@ describe("forged references", () => {
 				toolUseId: generateId(),
 				status: "success",
 				createdAt: now,
-				outputJson: encodeToolOutput(text),
+				legacyOutputJson: encodeToolOutput(text),
 			})
 			.run();
 	}
@@ -402,7 +402,7 @@ describe("forged references", () => {
 		});
 		addTextToolOutput(attacker, forged);
 		const [call] = db
-			.select({ output: narratorToolCalls.outputJson })
+			.select({ output: narratorToolCalls.legacyOutputJson })
 			.from(narratorToolCalls)
 			.where(eq(narratorToolCalls.narratorId, attacker))
 			.all();

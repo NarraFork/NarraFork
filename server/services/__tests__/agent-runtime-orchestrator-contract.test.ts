@@ -36,6 +36,7 @@ import type { ExecuteLoopOptions, ExecuteLoopResult } from "../narrator-executor
 import { messageVersionOf } from "../narrator-runtime-counters";
 import { narratorService } from "../narrator-service";
 import type { ActiveNarrator } from "../narrator-session-state";
+import { decodeRelationalToolOutputs, toolCallRowQueryOptions } from "../tool-call-output";
 
 /**
  * Exercises the real shared orchestrator and its control/persistence hooks. Only the
@@ -1880,9 +1881,12 @@ describe("real shared orchestrator profile contract", () => {
 				isError: false,
 			});
 			expect(
-				await db.query.narratorToolCalls.findFirst({
-					where: eq(narratorToolCalls.id, "detached-row"),
-				}),
+				decodeRelationalToolOutputs(
+					await db.query.narratorToolCalls.findFirst({
+						where: eq(narratorToolCalls.id, "detached-row"),
+						...toolCallRowQueryOptions(),
+					}),
+				),
 			).toMatchObject({
 				status: "success",
 				errorMessage: null,
@@ -2203,7 +2207,7 @@ describe("real shared orchestrator profile contract", () => {
 							status: "success",
 							executionIdentityVersion: 1,
 							executionAttempt: 2,
-							outputJson: "persisted replay output",
+							legacyOutputJson: "persisted replay output",
 							createdAt: now,
 						})
 						.run();

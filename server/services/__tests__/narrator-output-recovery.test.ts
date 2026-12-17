@@ -399,7 +399,7 @@ describe("cold recovery output boundary", () => {
 			// Agent already acknowledged the independent child; only the owner's approval is pending.
 			await db
 				.update(schema.narratorToolCalls)
-				.set({ status: "success", outputJson: "Independent child started" })
+				.set({ status: "success", legacyOutputJson: "Independent child started" })
 				.where(eq(schema.narratorToolCalls.id, origin.id));
 			await db.insert(schema.narrators).values({
 				id: "running-child",
@@ -499,7 +499,7 @@ describe("cold recovery output boundary", () => {
 					where: eq(schema.narratorToolCalls.id, probe.id),
 				});
 				throw new Error(
-					`Recovery ended before approval: ${JSON.stringify({ outcome, output: persisted?.outputJson })}`,
+					`Recovery ended before approval: ${JSON.stringify({ outcome, output: persisted?.legacyOutputJson })}`,
 				);
 			}
 			expect(pendingPermissions.has(probe.id)).toBe(true);
@@ -511,7 +511,7 @@ describe("cold recovery output boundary", () => {
 				where: eq(schema.narratorToolCalls.id, probe.id),
 			});
 			expect(result?.status).toBe("success");
-			expect(result?.outputJson).toBe("approval survived shared output cleanup");
+			expect(result?.legacyOutputJson).toBe("approval survived shared output cleanup");
 			expect(message(forkRef.messageId)).toEqual(before);
 			const snapshotProbe = historyTools.find((call) => call.toolUseId === probe.toolUseId);
 			if (!snapshotProbe) throw new Error("Sibling snapshot did not preserve the tool history");
@@ -519,7 +519,7 @@ describe("cold recovery output boundary", () => {
 				where: eq(schema.narratorToolCalls.id, snapshotProbe.id),
 			});
 			expect(forkProbe?.status).toBe("pending");
-			expect(forkProbe?.outputJson).toBeNull();
+			expect(forkProbe?.legacyOutputJson).toBeNull();
 			expect(getNarraforkHome()).toBe(directory);
 		} finally {
 			mock.module("../../lib/agent", () => realAgent);

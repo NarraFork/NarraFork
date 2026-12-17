@@ -98,7 +98,7 @@ test.skipIf(process.env.PG_INTEGRATION !== "1")(
 						toolName: "Read",
 						status: "success",
 						createdAt: NOW,
-						outputJson,
+						legacyOutputJson: outputJson,
 					});
 				// Filler before the reference, so the key read and window cut run over real rows.
 				for (const ctx of ["content-ctx", "tool-ctx", "text-ctx", "media-ctx"])

@@ -515,12 +515,15 @@ for (const ancestorDepth of [0, 1, 2]) {
 		const snapshotId = childRefs.find((ref) => ref.seq === refsOf("source")[1].seq)
 			?.messageId as string;
 		expect(snapshotId).toBeString();
-		expect(callsOf(snapshotId)[0].outputJson).toEqual({
+		expect(callsOf(snapshotId)[0].legacyOutputJson).toEqual({
 			taskId: "old-task",
 			output: "before fork",
 		});
 		expect(snapshotId).not.toBe(partial.id);
-		expect(callsOf(partial.id)[0].outputJson).toEqual({ taskId: "old-task", output: "after fork" });
+		expect(callsOf(partial.id)[0].legacyOutputJson).toEqual({
+			taskId: "old-task",
+			output: "after fork",
+		});
 		expect(childRefs.filter((ref) => ref.seq === refsOf("source")[1].seq)).toHaveLength(1);
 		expect(childRefs.map((ref) => ref.seq)).toEqual(refsOf("source").map((ref) => ref.seq));
 		expect(childRefs[0].messageId).toBe(stable.id);
@@ -612,8 +615,8 @@ for (const detached of [false, true]) {
 			callId,
 		);
 		await ensureAllRefsMaterialized(child.id);
-		expect(callsOf(snapshotId)[0].outputJson).toBe("before fork");
-		expect(callsOf(partial.id)[0].outputJson).toBe("after fork");
+		expect(callsOf(snapshotId)[0].legacyOutputJson).toBe("before fork");
+		expect(callsOf(partial.id)[0].legacyOutputJson).toBe("after fork");
 	});
 }
 
@@ -688,8 +691,8 @@ test("exhausted auxiliary provenance discovery still freezes a real producer via
 		callId,
 	);
 	await ensureAllRefsMaterialized(child.id);
-	expect(callsOf(snapshotId)[0].outputJson).toBe("before fork");
-	expect(callsOf(partial.id)[0].outputJson).toBe("after fork");
+	expect(callsOf(snapshotId)[0].legacyOutputJson).toBe("before fork");
+	expect(callsOf(partial.id)[0].legacyOutputJson).toBe("after fork");
 });
 
 test("producer queries seek parent/status despite large unrelated and completed task histories", async () => {

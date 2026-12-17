@@ -458,6 +458,7 @@ import {
 	SnapshotRevertError,
 	unavailableSnapshotRevert,
 } from "./snapshot-revert";
+import { decodeRelationalToolOutputs, toolCallRowQueryOptions } from "./tool-call-output";
 // Tools that may modify files on disk — git status is tracked after these complete.
 // Defined next to the snapshot hooks so both loops agree on the set.
 import { buildTreeSnapshotExecutionHooks } from "./tree-snapshot-loop-hooks";
@@ -1952,7 +1953,7 @@ async function broadcastInterruptedPartialMessage(
 			await db.query.narratorMessages.findFirst({
 				where: eq(narratorMessages.id, partialId),
 				...bodyColumns(),
-				with: { toolCalls: true },
+				with: { toolCalls: toolCallRowQueryOptions() },
 			}),
 		);
 		if (!fullMessage) return;
@@ -6971,6 +6972,9 @@ export async function reExecuteDeniedToolCall(
 	return completeToolCallReexecution(args[0], () => reExecuteDeniedToolCallUnlocked(...args));
 }
 
+/** Relational options for the full tool call rows re-execution reads. */
+const TOOL_CALL_ROW = toolCallRowQueryOptions();
+
 async function reExecuteDeniedToolCallUnlocked(
 	narratorId: string,
 	toolUseId: string,
@@ -7024,29 +7028,35 @@ async function reExecuteDeniedToolCallUnlocked(
 		.orderBy(sql`${narratorMessageRefs.seq} DESC`)
 		.limit(1);
 	const latestAssistantMessageId = lastRef.length ? lastRef[0].messageId : null;
-	let toolCall = await db.query.narratorToolCalls.findFirst({
-		where: options?.persistedToolCallId
-			? and(
-					eq(narratorToolCalls.id, options.persistedToolCallId),
-					eq(narratorToolCalls.narratorId, narratorId),
-					eq(narratorToolCalls.toolUseId, toolUseId),
-				)
-			: and(
-					eq(narratorToolCalls.messageId, latestAssistantMessageId ?? ""),
-					eq(narratorToolCalls.toolUseId, toolUseId),
-				),
-		orderBy: [desc(narratorToolCalls.executionAttempt), desc(narratorToolCalls.createdAt)],
-	});
+	let toolCall = decodeRelationalToolOutputs(
+		await db.query.narratorToolCalls.findFirst({
+			...TOOL_CALL_ROW,
+			where: options?.persistedToolCallId
+				? and(
+						eq(narratorToolCalls.id, options.persistedToolCallId),
+						eq(narratorToolCalls.narratorId, narratorId),
+						eq(narratorToolCalls.toolUseId, toolUseId),
+					)
+				: and(
+						eq(narratorToolCalls.messageId, latestAssistantMessageId ?? ""),
+						eq(narratorToolCalls.toolUseId, toolUseId),
+					),
+			orderBy: [desc(narratorToolCalls.executionAttempt), desc(narratorToolCalls.createdAt)],
+		}),
+	);
 
 	// Distinguish an obsolete call from an unknown ID without preparing either.
 	if (!toolCall && !restoringPersistedCall) {
-		toolCall = await db.query.narratorToolCalls.findFirst({
-			where: and(
-				eq(narratorToolCalls.narratorId, narratorId),
-				eq(narratorToolCalls.toolUseId, toolUseId),
-			),
-			orderBy: [desc(narratorToolCalls.createdAt), desc(narratorToolCalls.executionAttempt)],
-		});
+		toolCall = decodeRelationalToolOutputs(
+			await db.query.narratorToolCalls.findFirst({
+				...TOOL_CALL_ROW,
+				where: and(
+					eq(narratorToolCalls.narratorId, narratorId),
+					eq(narratorToolCalls.toolUseId, toolUseId),
+				),
+				orderBy: [desc(narratorToolCalls.createdAt), desc(narratorToolCalls.executionAttempt)],
+			}),
+		);
 	}
 	const rejectReason = restoringPersistedCall
 		? toolCall
@@ -9243,7 +9253,7 @@ async function markInterruptedToolCallsForMessageUnlocked(
 		.set({
 			status: "fail",
 			errorMessage: "Narrator interrupted by user",
-			outputJson: getToolMessage("interruptedByUser", locale),
+			legacyOutputJson: getToolMessage("interruptedByUser", locale),
 			outputCleared: false,
 			outputChars: measureSerializedCharacters(getToolMessage("interruptedByUser", locale)),
 			completedAt: new Date().toISOString(),
@@ -9276,7 +9286,7 @@ async function cleanupOrphanedToolCallsUnlocked(narratorId: string, locale: Loca
 		.set({
 			status: "fail",
 			errorMessage: "Narrator interrupted by user",
-			outputJson: getToolMessage("interruptedByUser", locale),
+			legacyOutputJson: getToolMessage("interruptedByUser", locale),
 			outputCleared: false,
 			outputChars: measureSerializedCharacters(getToolMessage("interruptedByUser", locale)),
 			completedAt: new Date().toISOString(),

@@ -30,6 +30,7 @@ import {
 import { assembleContent, inAssembledOrder } from "@shared/narrator-blocks/storage";
 import type { EnvelopeRole } from "@shared/narrator-blocks/types";
 import { keepsProjection, rowsOnlyColumn } from "../narrator-bodies";
+import { toolOutputSql } from "../tool-output-sql";
 
 export interface BlockSliceLimits {
 	afterRowid: number;
@@ -252,7 +253,7 @@ function ledgerOf(db: Database, messageId: string): PlanLedgerRow[] {
 	return db
 		.query(
 			`SELECT tool_use_id AS toolUseId, tool_name AS toolName, input_json AS inputJson,
-				output_json AS outputJson, status
+				${toolOutputSql()} AS outputJson, status
 			 FROM narrator_tool_calls WHERE message_id = ? AND is_internal = 0
 			 ORDER BY tool_use_id, execution_attempt, created_at, id`,
 		)
