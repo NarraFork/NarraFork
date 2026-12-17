@@ -46,7 +46,7 @@ verified_at: a6fabbdd36d0399050fd37de5db76374987b2ecc
 
 ## 关键规则
 - 启动最先中和环境代理：`server/index.ts` 在其他逻辑之前调用 `neutralizeAmbientProxyEnv`，把 `HTTP(S)_PROXY`/`ALL_PROXY`/`NO_PROXY`（大小写两套）快照后写成空串；用赋值不用 `delete`，因为只有赋值能到达 Bun 原生环境（`proxy-env.ts`）。幂等，二次调用不覆盖快照。
-- 「系统」模式先读快照而非实时环境（`ambientSystemProxy`：HTTPS → HTTP → ALL）；在 Windows 上环境为空时读取当前用户 WinINET 代理（`HKCU\\...\\Internet Settings` 的 `ProxyEnable` / `ProxyServer`，支持 `host:port` 与 `http=`/`https=` 协议映射），结果缓存 2 秒（`windows-system-proxy.ts`）。用户驱动的子进程（终端、容器、更新）用 `envWithAmbientProxy` 恢复原环境值，NarraFork 自己的出站请求不得用它。
+- 「系统」模式先读快照而非实时环境（`ambientSystemProxy`：HTTPS → HTTP → ALL）；在 Windows 上环境为空时异步读取当前用户 WinINET 代理（`HKCU\\...\\Internet Settings` 的 `ProxyEnable` / `ProxyServer` / `ProxyOverride`，支持 `host:port`、`http=`/`https=` 按目标协议映射以及 `ProxyOverride` 绕过列表），启动时预热并去重缓存 2 秒，不在主线程同步执行子进程（`windows-system-proxy.ts`）。用户驱动的子进程（终端、容器、更新）用 `envWithAmbientProxy` 恢复原环境值，NarraFork 自己的出站请求不得用它。
 - 全局策略 `getOutboundProxy`：`system` 走上一条的系统代理检测；`custom` 取 `settings.proxy.url`；其余（含无配置）直连。逐处覆盖 `resolveOverride`：`default` 回落全局，`direct`/`system`/`custom` 各自处理（`proxy.ts`）。
 - 豁免只会让目标直连，不会强制走代理；`explainProxyBypass` 按顺序判断：回环/本机地址 → 环境 `NO_PROXY` 快照（支持 `*`、后缀、前导点）→ `settings.proxy.noProxyRules`；入口是 `resolveProxyForUrl`/`applyProxyExemptions`，所有渠道经此继承豁免（`proxy.ts`）。
 - 规则匹配（`no-proxy.ts:matchNoProxyRules`）：

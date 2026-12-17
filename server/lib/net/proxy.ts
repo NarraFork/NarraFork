@@ -37,8 +37,8 @@ import { getWindowsSystemProxy } from "./windows-system-proxy";
  * environment, because the ambient variables are deliberately blanked at startup
  * so Bun's fetch cannot proxy a request behind this module's back.
  */
-export function detectSystemProxy(): string | undefined {
-	return ambientSystemProxy() ?? getWindowsSystemProxy();
+export function detectSystemProxy(target?: string | URL): string | undefined {
+	return ambientSystemProxy() ?? getWindowsSystemProxy(target);
 }
 
 /**
@@ -49,13 +49,13 @@ export function detectSystemProxy(): string | undefined {
  *
  * Default behaviour (when no proxy config exists) is "direct".
  */
-export function getOutboundProxy(): string | undefined {
+export function getOutboundProxy(target?: string | URL): string | undefined {
 	const cfg = settings.proxy;
 	const mode = cfg?.mode ?? "direct";
 
 	switch (mode) {
 		case "system":
-			return detectSystemProxy();
+			return detectSystemProxy(target);
 		case "custom":
 			return cfg?.url || undefined;
 		default:
@@ -72,17 +72,20 @@ export function getOutboundProxy(): string | undefined {
  * - "system"  → env proxy, or the Windows system proxy when env is unset
  * - "custom"  → the override's url
  */
-export function resolveOverride(override?: ProxyOverride): string | undefined {
+export function resolveOverride(
+	override?: ProxyOverride,
+	target?: string | URL,
+): string | undefined {
 	const mode = override?.mode ?? "default";
 	switch (mode) {
 		case "direct":
 			return undefined;
 		case "system":
-			return detectSystemProxy();
+			return detectSystemProxy(target);
 		case "custom":
 			return override?.url || undefined;
 		default:
-			return getOutboundProxy();
+			return getOutboundProxy(target);
 	}
 }
 
@@ -202,7 +205,7 @@ export function resolveProxyForUrl(
 	target: string | URL,
 	override?: ProxyOverride,
 ): string | undefined {
-	return applyProxyExemptions(resolveOverride(override), target);
+	return applyProxyExemptions(resolveOverride(override, target), target);
 }
 
 /**
