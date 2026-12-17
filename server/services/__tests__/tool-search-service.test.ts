@@ -13,6 +13,7 @@ import { generateId } from "../../lib/id";
 import { DISABLED_TOOLS_TRAIT_PREFIX, upsertEncodedTrait } from "../../lib/narrator-custom-traits";
 import { KNOWLEDGE_KIND_TRAIT } from "../../lib/narrator-utils";
 import { settings } from "../../lib/settings";
+import { resolvePermissionDecision } from "../narrator-permission";
 import { handleLoadToolCommand, narratorService } from "../narrator-service";
 import { mcpToolMarker, parseMcpToolMarker } from "../tool-load-markers";
 import {
@@ -920,4 +921,17 @@ test("Knowledge Steward narrators cannot discover or load WebFetch", async () =>
 			true,
 		),
 	).toBe("denied");
+});
+
+test("ToolSearch is auto-allowed in readOnly and dontAsk permission modes", () => {
+	for (const permMode of ["readOnly", "dontAsk", "default"] as const) {
+		expect(
+			resolvePermissionDecision({
+				toolName: "ToolSearch",
+				input: { query: "Stop", limit: 1 },
+				permMode,
+				cwd: "/workspace",
+			}),
+		).toBe("allow");
+	}
 });

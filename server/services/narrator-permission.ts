@@ -1497,6 +1497,9 @@ const ALWAYS_ALLOW_TOOLS = [
 	"PackList",
 	"PackActivate",
 	"PackDeactivate",
+	// ToolSearch only discovers and loads schemas of already-authorized optional tools;
+	// invoking any loaded tool still passes through the session's normal permission checks.
+	"ToolSearch",
 ];
 
 const ACCEPT_EDITS_AUTO_ALLOW = [
