@@ -98,11 +98,13 @@ keywords:
   - upgrade_in_place
   - 升级远端执行器
 status: draft
-verified_at: 6540fc6844ef3e1dfffe6d9d1833382535f33789
+verified_at: 03a55e0417483ce9e0030f716115938d007699a4
 ---
 # 设备与远程执行
 
 让叙述者的文件与命令工具在另一台机器上执行：该机器运行 Go 写的执行器（源码在 `executor/`，和本地执行器是同一个程序），与服务端建立 WebSocket，服务端经 RPC 调它。设备记录在 `remote_devices` 表。
+
+设备页底部还有管理员可见的"本机任务在哪里运行"卡片（`ExecutorRoutesSection`）：管理的是本机执行器的按能力路由，不是远程设备，细节见 [[remote.local-executor]]。
 
 ## 关键规则
 - 两种连接方向（`remote_devices.connectionMode`）：`reverse`（默认，执行器拨入服务端 `/ws/device`）和 `direct`（服务端拨向 `directUrl`，断线按 2s 起翻倍、上限 60s 退避重拨，`device-connection-service.ts`）。两种方向共用同一套 RPC 逻辑（`DeviceTransport`）。

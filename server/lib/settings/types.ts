@@ -5,6 +5,7 @@
 
 import type { PathFlavor, RuleTargetSelector } from "@server/services/execution-policy/types";
 import type { CustomDangerRule } from "@shared/custom-danger-rules";
+import type { ExecutorRouteSettings } from "@shared/executor-routes";
 import type { McpLoadingMode } from "@shared/mcp-loading-mode";
 import type { NoProxyRule } from "@shared/proxy-settings";
 import type { RecordingSettings } from "@shared/request-recording";
@@ -1060,6 +1061,13 @@ export interface NarraForkSettings {
 		 * available; otherwise in this process (they don't). Default true.
 		 */
 		localExecutor?: boolean;
+		/**
+		 * Per-capability exceptions to where local work runs: `executor` moves an
+		 * optional (S1) capability to the local executor, `inProcess` keeps one in this
+		 * process while it defaults to the executor. Unset means `auto` (the stage in
+		 * server/lib/local-executor/routes.ts). See shared/executor-routes.ts.
+		 */
+		executorRoutes?: ExecutorRouteSettings;
 	};
 	/** Independent retention policies. A null horizon never expires historical content. */
 	storageRetention: StorageRetentionSettings;

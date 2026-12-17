@@ -8,6 +8,11 @@ import {
 	MAX_CUSTOM_DANGER_RULES,
 } from "@shared/custom-danger-rules";
 import {
+	type ExecutorRoutesResponse,
+	executorRouteSettingsSchema,
+	mergeExecutorRouteSettings,
+} from "@shared/executor-routes";
+import {
 	noProxyRulesSchema,
 	proxyOverrideSchema,
 	proxyUrlSchema as webFetchProxyUrlSchema,
@@ -41,6 +46,7 @@ import {
 import { ValidationError } from "../lib/errors";
 import { generateShortId } from "../lib/id";
 import { purgeKimiUsageCache, refreshAllKimiUsages } from "../lib/kimi-usage-cache";
+import { executorRouteStatuses } from "../lib/local-executor/routes";
 import { logger } from "../lib/logger";
 import { redactDiagnosticText } from "../lib/net/diagnostic-redaction";
 import { getLanAddresses } from "../lib/net/lan-addresses";
@@ -679,7 +685,11 @@ export const updateSettingsSchema = z
 		storageRetention: storageRetentionPatchSchema.optional(),
 		tableRetention: tableRetentionPatchSchema.optional(),
 		workspace: z
-			.object({ treeSnapshotsEnabled: z.boolean(), localExecutor: z.boolean() })
+			.object({
+				treeSnapshotsEnabled: z.boolean(),
+				localExecutor: z.boolean(),
+				executorRoutes: executorRouteSettingsSchema,
+			})
 			.partial()
 			.optional(),
 		outline: z.object({ enabled: z.boolean() }).partial().optional(),
@@ -1361,6 +1371,15 @@ settingsRoutes.get("/runtime", (c) =>
 	c.json(buildRuntimeSettings(settings, c.get("user").role === "admin")),
 );
 
+// Where each local capability runs (workspace.executorRoutes) and how often it fell back.
+settingsRoutes.get("/executor-routes", requireAdmin, (c) => {
+	const response: ExecutorRoutesResponse = {
+		localExecutor: settings.workspace?.localExecutor !== false,
+		routes: executorRouteStatuses(),
+	};
+	return c.json(response);
+});
+
 settingsRoutes.get("/context-thresholds", (c) => {
 	const model = c.req.query("model") ?? "";
 	const provider = c.req.query("provider") ?? "";
@@ -1916,6 +1935,22 @@ settingsRoutes.patch("/", requireAdmin, async (c) => {
 								...oauthPatch.externalWebSocket,
 							}
 						: current.oauth?.externalWebSocket,
+				};
+			} else if (key === "workspace" && val && typeof val === "object") {
+				// Each executor route is its own setting: a patch names the ones it changes,
+				// so two admins editing different routes never undo each other.
+				const patch = val as NonNullable<typeof current.workspace>;
+				merged.workspace = {
+					...current.workspace,
+					...patch,
+					...(patch.executorRoutes
+						? {
+								executorRoutes: mergeExecutorRouteSettings(
+									current.workspace?.executorRoutes,
+									patch.executorRoutes,
+								),
+							}
+						: {}),
 				};
 			} else if (val && typeof val === "object" && !Array.isArray(val)) {
 				// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure

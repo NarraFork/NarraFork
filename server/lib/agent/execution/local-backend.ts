@@ -378,7 +378,9 @@ async function startLocalBackgroundSession(
 	env: Record<string, string | undefined>,
 	argv: string[],
 ): Promise<ExecHandle | null> {
-	const { localExecutorEndpointFor } = await import("../../local-executor/routes");
+	const { executorRouteChoice, localExecutorEndpointFor, recordExecutorFallback } = await import(
+		"../../local-executor/routes"
+	);
 	const endpoint = await localExecutorEndpointFor("exec.background");
 	if (!endpoint) return null;
 	const [{ startBackgroundExecSession }, { isDefiniteRefusal }] = await Promise.all([
@@ -399,7 +401,14 @@ async function startLocalBackgroundSession(
 		// Only a start known not to have happened runs here instead: anything else (a
 		// timeout, a lost answer) may have started the command in the executor already.
 		if (!isDefiniteRefusal(error) || params.signal?.aborted || !background.unbind) throw error;
+		// Set to run only on the executor (workspace.executorRoutes): no quiet second way.
+		if (executorRouteChoice("exec.background") === "executor") throw error;
 		await background.unbind();
+		recordExecutorFallback(
+			"exec.background",
+			"refused",
+			error instanceof Error ? error.message : String(error),
+		);
 		const { logger } = await import("../../logger");
 		logger.warn("The local executor refused a background command; running it directly", {
 			taskId: background.taskId,
