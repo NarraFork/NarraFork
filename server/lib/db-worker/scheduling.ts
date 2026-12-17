@@ -1,7 +1,13 @@
 import { DbReadError } from "./errors";
 import type { DbReadTaskParams } from "./protocol";
 
-export const DB_READ_DEFAULT_MAX_QUEUED = 64;
+/**
+ * A memory safety net, not the admission policy. Waiting reads are bounded by their own
+ * deadlines (`readQuery` 30 s, pooled tasks 120 s) and by the byte budgets below; a count of
+ * 64 turned ordinary bursts (many subagents starting at once) into instant failures even
+ * though the backlog drained in milliseconds.
+ */
+export const DB_READ_DEFAULT_MAX_QUEUED = 1024;
 export const DB_READ_MAX_QUEUED_BYTES = 8 * 1024 * 1024;
 export const DB_READ_NORMAL_MAX_QUEUED_BYTES = 6 * 1024 * 1024;
 export interface DbReadSchedulingConfig {
@@ -23,7 +29,8 @@ export function readSchedulingConfig(
 	if (value && (!/^\d+$/.test(value) || Number(value) > 1024))
 		throw new Error("invalid_max_queued_expected_decimal_0_to_1024");
 	const maxQueued = value ? Number(value) : DB_READ_DEFAULT_MAX_QUEUED;
-	const reservedCapacity = Math.max(1, Math.ceil(concurrency / 4));
+	// One reader is held back for auth/probe reads; ordinary reads may use every other one.
+	const reservedCapacity = 1;
 	const reservedQueued = maxQueued ? Math.max(1, Math.ceil(maxQueued / 4)) : 0;
 	return Object.freeze({
 		concurrency,

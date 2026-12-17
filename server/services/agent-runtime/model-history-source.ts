@@ -44,7 +44,11 @@ import {
 } from "./model-history-revision";
 import { MODEL_HISTORY_REVISION_CONTRACT } from "./model-history-revision-sql";
 
-export const MODEL_HISTORY_MAX_QUEUE = 32;
+/**
+ * Count safety net only: each waiting read already reserves its expected source bytes against
+ * the 64 MiB budget and waits on its caller's signal. 32 refused ordinary bursts of agent steps.
+ */
+export const MODEL_HISTORY_MAX_QUEUE = 256;
 /** A warm thread (and its read-only connection) outlives one step, never an idle minute. */
 export const MODEL_HISTORY_WORKER_IDLE_MS = 60_000;
 const GLOBAL_CACHE_BYTES = 64 * 1024 * 1024;

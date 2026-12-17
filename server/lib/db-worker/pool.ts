@@ -93,6 +93,8 @@ import {
 let sqlDiagnosticWorkerCounter = 0;
 
 const DEFAULT_TASK_TIMEOUT_MS = 120_000;
+/** Default reader threads on hosts with this many CPUs or more. */
+export const DB_READ_DEFAULT_MAX_CONCURRENCY = 8;
 const MAX_SPAWN_FAILURES = 2;
 /** Main-pool defaults; instantiated pools retain their frozen configuration. */
 export const DB_WORKER_MAX_QUEUE = DB_READ_DEFAULT_MAX_QUEUED;
@@ -380,7 +382,9 @@ export function getConfiguredConcurrency(): number {
 		} catch {
 			/* keep default */
 		}
-		defaultConcurrency = Math.max(2, Math.min(4, cpuCount));
+		// One reader stays reserved, so small hosts still get at least one ordinary reader and
+		// larger hosts keep long scans from holding every ordinary reader at once.
+		defaultConcurrency = Math.max(2, Math.min(DB_READ_DEFAULT_MAX_CONCURRENCY, cpuCount));
 	}
 	return defaultConcurrency;
 }
