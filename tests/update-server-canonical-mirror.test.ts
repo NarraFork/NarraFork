@@ -489,6 +489,36 @@ function promote(ctx: Parameters<Parameters<typeof withServer>[0]>[0], body: unk
 }
 
 for (const projection of [1, 2] as const) {
+	test(`relay importing a later beta before promotion retains the verified v${projection} projection`, async () => {
+		await withServer(async (ctx) => {
+			const { snapshot, bytes, request } = promotionFixture();
+			const original = projection === 1 ? snapshot : fullSnapshot(snapshot);
+			await uploadAll(ctx, { snapshot: original, bytes });
+			expect((await commit(ctx, original)).status).toBe(200);
+
+			const later = fixture(false, "0.9.4");
+			later.snapshot.index = mergeUpdateIndex(
+				request.index,
+				{ ...later.release, prerelease: true },
+				repository,
+			);
+			later.snapshot.indexCommit = "d".repeat(40);
+			await uploadAll(ctx, later);
+			await ctx.ingest.commitMain("narrafork", later.snapshot, new AbortController().signal);
+			expect((await promote(ctx, request)).status).toBe(409);
+			const view = await new MirrorIngestService(ctx.storage).readMain("narrafork");
+			expect(view?.index.channels).toEqual({ stable: "0.9.2", beta: "0.9.4" });
+			expect(view?.assets).toEqual([...original.assets, ...later.snapshot.assets]);
+			for (const asset of original.assets) {
+				const response = await ctx.app.request(`${ctx.url}/assets/${asset.sha256}`);
+				expect(response.status).toBe(200);
+				const expected = bytes.get(asset.name);
+				if (!expected) throw new Error(`Missing fixture for ${asset.name}`);
+				expect(Buffer.from(await response.arrayBuffer())).toEqual(expected);
+			}
+		});
+	});
+
 	test(`promotion verifies committed v${projection} only, preserves newer beta, and retries without rewriting`, async () => {
 		await withServer(async (ctx) => {
 			const { snapshot, bytes, request, newer } = promotionFixture();
@@ -526,6 +556,21 @@ for (const projection of [1, 2] as const) {
 		});
 	});
 }
+
+test("a later beta cannot carry a promotion marker across a patch change", async () => {
+	await withServer(async (ctx) => {
+		const { snapshot, bytes, request, newer } = promotionFixture();
+		await uploadAll(ctx, { snapshot, bytes });
+		expect((await commit(ctx, snapshot)).status).toBe(200);
+		await uploadAll(ctx, newer);
+		const promoted = request.index.releases.find(
+			(r) => r.version === snapshot.targetVersion,
+		) as UpdateIndexRelease;
+		promoted.files[0].patches = [];
+		expect((await commit(ctx, { ...newer.snapshot, index: request.index })).status).toBe(200);
+		expect((await ctx.ingest.readMain("narrafork"))?.assets).toEqual(newer.snapshot.assets);
+	});
+});
 
 test("promotion rejects unauthorized, altered, conflicting, stale and corrupt projections atomically", async () => {
 	await withServer(async (ctx) => {

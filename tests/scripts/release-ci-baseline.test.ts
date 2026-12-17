@@ -41,9 +41,10 @@ function fixture(repository = "NarraFork/NarraFork") {
 		version: string,
 		targets: readonly (typeof CI_RELEASE_TARGETS)[number][] = CI_RELEASE_TARGETS,
 		draft = false,
+		prerelease = !version.endsWith(".0"),
 	) {
 		const id = nextId++;
-		releases.push({ id, tag_name: `v${version}`, draft, prerelease: !version.endsWith(".0") });
+		releases.push({ id, tag_name: `v${version}`, draft, prerelease });
 		const files = [];
 		for (const target of targets) {
 			const name = `narrafork-${version}-${target.suffix}`;
@@ -187,6 +188,17 @@ describe("CI GitHub baseline selection", () => {
 				.update(f.contents.get(first?.metadataAsset.id ?? 0) ?? "")
 				.digest("hex"),
 		);
+	});
+	test("a newer beta does not displace a promoted stable patch baseline", async () => {
+		const f = fixture();
+		f.release("0.9.0");
+		f.release("0.9.20", CI_RELEASE_TARGETS, false, false);
+		f.release("0.9.21");
+		const result = await selectGitHubBaselines(plan("0.10.0"), { run: f.run });
+		for (const target of CI_RELEASE_TARGETS)
+			expect(
+				result.filter((base) => base.platform === target.platform).map((base) => base.version),
+			).toEqual(["0.9.21", "0.9.20"]);
 	});
 	test("beta takes one baseline and a stable nearest is deduplicated", async () => {
 		const f = fixture();

@@ -504,9 +504,21 @@ export class MirrorIngestService {
 				if (bytes) validateMirrorMetadata(snapshot, asset, bytes);
 			}
 			const { index, targetVersion } = snapshot;
-			const targets = (previous?.targets ?? []).filter(
-				(t) => t.version !== targetVersion && fingerprint(index, t.version) === t.fingerprint,
-			);
+			const targets: TargetMarker[] = [];
+			for (const marker of previous?.targets ?? []) {
+				if (marker.version === targetVersion) continue;
+				const release = index.releases.find((r) => r.version === marker.version);
+				if (!release) continue;
+				const next = digest(release);
+				if (next === marker.fingerprint) targets.push(marker);
+				// A later relay snapshot can arrive before the promotion. Rebind only when
+				// undoing the prerelease flip reproduces the entire verified record.
+				else if (
+					!release.prerelease &&
+					digest({ ...release, prerelease: true }) === marker.fingerprint
+				)
+					targets.push({ ...marker, fingerprint: next });
+			}
 			const targetFingerprint = fingerprint(index, targetVersion) as string;
 			const priorTarget = previous?.targets.find(
 				(t) => t.version === targetVersion && t.fingerprint === targetFingerprint,
