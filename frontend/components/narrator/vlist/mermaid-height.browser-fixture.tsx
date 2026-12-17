@@ -26,6 +26,10 @@ let root: Root | undefined;
 let measured: MeasuredElement | undefined;
 let reported: number[] = [];
 let release: (() => void) | undefined;
+let mounts = 0;
+/** Every data-nf-mermaid-state the block has painted since the last mount, in order. */
+let states: string[] = [];
+let stateObserver: MutationObserver | undefined;
 
 const stub: MermaidStubControl = { gate: Promise.resolve(), svg: "", renders: 0 };
 (globalThis as { __nfMermaidStub?: MermaidStubControl }).__nfMermaidStub = stub;
@@ -46,15 +50,80 @@ export function render(options: FixtureOptions) {
 	stub.gate = new Promise<void>((resolve) => {
 		release = resolve;
 	});
-	const text = `Before the diagram.\n\n\`\`\`mermaid\n${options.source}\n\`\`\`\n\nAfter the diagram.`;
-	measured = measureMarkdown(text, options.width);
+	// A mermaid comment makes every mount's source unique: the diagram keeps
+	// finished renders by source, and each test must watch its own render happen.
+	mounts++;
+	const source = `${options.source}\n  %% mount ${mounts}`;
+	const text = `Before the diagram.\n\n\`\`\`mermaid\n${source}\n\`\`\`\n\nAfter the diagram.`;
+	mountText(text, options.width);
+	// Read synchronously: the lazy diagram chunk cannot have resolved yet.
+	return snapshot();
+}
+
+/**
+ * Mount a reply that is still streaming its diagram: the fence has no closing
+ * line. Renders are not held back here; the stub fails any chunk that ends on a
+ * bare arrow, the way a real incomplete statement fails to parse.
+ */
+export function renderStreaming(options: FixtureOptions) {
+	root?.unmount();
+	reported = [];
+	stub.renders = 0;
+	stub.svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${options.diagram.width} ${options.diagram.height}" width="100%" style="max-width:${options.diagram.width}px"><rect width="${options.diagram.width}" height="${options.diagram.height}" fill="#5278c4"/></svg>`;
+	stub.gate = Promise.resolve();
+	mounts++;
+	streamWidth = options.width;
+	streamTag = `%% stream ${mounts}`;
+	mountText(streamingText(options.source, false), options.width);
+	return snapshot();
+}
+
+let streamWidth = 0;
+let streamTag = "";
+
+function streamingText(source: string, closed: boolean): string {
+	const fence = `Before the diagram.\n\n\`\`\`mermaid\n  ${streamTag}\n${source}`;
+	return closed ? `${fence}\n\`\`\`\n\nAfter the diagram.` : fence;
+}
+
+/** Feed the next chunk into the same mounted row, as the live reply does. */
+export function streamTo(source: string, closed: boolean) {
+	mountText(streamingText(source, closed), streamWidth, true);
+	return snapshot();
+}
+
+/** States the block painted since the last mount (consecutive repeats collapsed). */
+export function paintedStates() {
+	return [...states];
+}
+
+function recordState() {
+	const value = document
+		.querySelector('[data-vlist-unknown="mermaid"] [data-nf-mermaid-state]')
+		?.getAttribute("data-nf-mermaid-state");
+	if (value && states[states.length - 1] !== value) states.push(value);
+}
+
+function mountText(text: string, width: number, update = false) {
+	measured = measureMarkdown(text, width);
 	const element = measured;
-	root = createRoot(document.getElementById("root") as HTMLElement);
+	if (!update) {
+		states = [];
+		stateObserver?.disconnect();
+		root = createRoot(document.getElementById("root") as HTMLElement);
+		stateObserver = new MutationObserver(recordState);
+		stateObserver.observe(document.getElementById("root") as HTMLElement, {
+			subtree: true,
+			childList: true,
+			attributes: true,
+			attributeFilter: ["data-nf-mermaid-state"],
+		});
+	}
 	flushSync(() => {
 		root?.render(
 			<I18nextProvider i18n={i18n}>
 				<MantineProvider forceColorScheme="dark">
-					<div id="row" style={{ position: "relative", width: options.width }}>
+					<div id="row" style={{ position: "relative", width }}>
 						<RenderMarkdown
 							measured={element}
 							onUnknownHeight={(height: number) => reported.push(height)}
@@ -67,8 +136,7 @@ export function render(options: FixtureOptions) {
 			</I18nextProvider>,
 		);
 	});
-	// Read synchronously: the lazy diagram chunk cannot have resolved yet.
-	return snapshot();
+	recordState();
 }
 
 /** Let the held mermaid render finish (or fail, for a FAIL source). */
