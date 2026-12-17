@@ -175,8 +175,15 @@ export class WorkerPool<Request, Result> {
 	}
 
 	get stats() {
-		const { active, queued, queuedBytes, activeByClass, queuedByClass, queuedBytesByClass } =
-			this.queue.stats;
+		const {
+			active,
+			queued,
+			queuedBytes,
+			activeByClass,
+			queuedByClass,
+			queuedBytesByClass,
+			activeByLane,
+		} = this.queue.stats;
 		return {
 			active,
 			queued,
@@ -189,6 +196,7 @@ export class WorkerPool<Request, Result> {
 			activeByClass: activeByClass ?? { normal: active, short: 0 },
 			queuedByClass: queuedByClass ?? { normal: queued, short: 0 },
 			queuedBytesByClass: queuedBytesByClass ?? { normal: queuedBytes, short: 0 },
+			...(activeByLane ? { activeByLane } : {}),
 			reservation: this.cells
 				? { shared: this.cellStats(false), reserved: this.cellStats(true) }
 				: undefined,

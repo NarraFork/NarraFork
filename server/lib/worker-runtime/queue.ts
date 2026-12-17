@@ -44,6 +44,11 @@ export interface TaskQueueOptions {
 	maxQueuedPerKey?: number;
 	/** Enable two-class scheduling and limit normal waiters within the global waiting budget. */
 	normalQueue?: { maxQueued: number; maxQueuedBytes: number };
+	/**
+	 * Active limits for named lanes inside this queue's slots. A full lane makes its jobs wait
+	 * while other work goes ahead; every waiting and per-key limit still counts lane jobs.
+	 */
+	laneCapacity?: Readonly<Record<string, number>>;
 }
 
 export interface TaskAdmissionEvent {
@@ -64,6 +69,8 @@ export interface TaskQueueAdmission {
 	/** An opaque domain identity. Keyed jobs rotate fairly; unkeyed jobs remain FIFO. */
 	key?: string;
 	taskClass?: TaskClass;
+	/** A lane named in the queue's laneCapacity; omitted work is limited only by concurrency. */
+	lane?: string;
 	/** Observes committed admission state. Throwing observers cannot affect scheduling. */
 	onAdmission?: (event: Readonly<TaskAdmissionEvent>) => void;
 }
@@ -91,6 +98,7 @@ export interface TaskQueuePermit {
 interface Waiting {
 	key?: string;
 	taskClass: TaskClass;
+	lane?: string;
 	onAdmission?: TaskQueueAdmission["onAdmission"];
 	bytes: number;
 	deadlineAt: number;
@@ -109,9 +117,15 @@ function integer(value: number, minimum: number, name: string): number {
 	return value;
 }
 
+/** Unkeyed work rotates as one group beside the keyed groups. */
+const UNKEYED = Symbol("unkeyed");
+type Group = string | typeof UNKEYED;
+
 export class TaskQueue {
-	private readonly options: Required<Omit<TaskQueueOptions, "normalQueue">> &
+	private readonly options: Required<Omit<TaskQueueOptions, "normalQueue" | "laneCapacity">> &
 		Pick<TaskQueueOptions, "normalQueue">;
+	private readonly laneCapacity = new Map<string, number>();
+	private readonly activeByLane = new Map<string, number>();
 	private readonly classified: boolean;
 	private readonly waiting: Waiting[] = [];
 	private readonly activeKeys = new Map<string, number>();
@@ -122,10 +136,13 @@ export class TaskQueue {
 	private readonly queuedKeys = new Map<string, number>();
 	/**
 	 * When each key (and unkeyed work as one group) was last granted. The least recently
-	 * served waiting group goes next, so one busy key cannot crowd out a third one.
+	 * served waiting group goes next, so one busy key cannot crowd out a third one. A group
+	 * with nothing active or waiting is forgotten; when it comes back it ranks just ahead of
+	 * the group served last, behind every group that has waited longer.
 	 */
-	private readonly servedKeys = new Map<string, number>();
-	private unkeyedServedAt = -1;
+	private readonly servedGroups = new Map<Group, number>();
+	/** Unkeyed jobs waiting or active, so the unkeyed group is forgotten like an idle key. */
+	private unkeyedLoad = 0;
 	private grants = 0;
 	private active = 0;
 	private activeBytes = 0;
@@ -172,6 +189,8 @@ export class TaskQueue {
 					}
 				: undefined,
 		};
+		for (const [lane, capacity] of Object.entries(options.laneCapacity ?? {}))
+			this.laneCapacity.set(lane, integer(capacity, 1, `laneCapacity.${lane}`));
 		this.classified = this.options.normalQueue !== undefined || gate !== undefined;
 	}
 
@@ -182,6 +201,7 @@ export class TaskQueue {
 			queued: this.waiting.length,
 			queuedBytes: this.queuedBytes,
 			closed: this.closed,
+			...(this.laneCapacity.size ? { activeByLane: Object.fromEntries(this.lanes()) } : {}),
 			...(this.classified
 				? {
 						activeByClass: { ...this.activeByClass },
@@ -199,6 +219,9 @@ export class TaskQueue {
 		const taskClass = options.taskClass ?? "normal";
 		if (taskClass !== "normal" && taskClass !== "short")
 			throw new RangeError("taskClass must be normal or short");
+		const { lane } = options;
+		if (lane !== undefined && !this.laneCapacity.has(lane))
+			throw new RangeError(`lane ${lane} has no laneCapacity`);
 		const bytes = integer(options.bytes ?? 0, 0, "bytes");
 		if (bytes > this.options.maxActiveBytes)
 			throw new TaskQueueError("TASK_QUEUE_FULL", "active-bytes");
@@ -215,7 +238,7 @@ export class TaskQueue {
 		if (this.closed) throw this.closeReason;
 		signal?.throwIfAborted();
 		const waitReason =
-			this.waitReason(taskClass, options.key, bytes) ??
+			this.waitReason(taskClass, options.key, bytes, lane) ??
 			(this.pumping && this.next() ? "capacity" : undefined);
 		const canStart = waitReason === undefined;
 		if (!canStart) {
@@ -237,6 +260,7 @@ export class TaskQueue {
 			const entry: Waiting = {
 				key: options.key,
 				taskClass,
+				lane,
 				onAdmission: options.onAdmission,
 				bytes,
 				deadlineAt,
@@ -287,6 +311,9 @@ export class TaskQueue {
 				this.queuedBytesByClass[taskClass] += bytes;
 				if (entry.key !== undefined)
 					this.queuedKeys.set(entry.key, (this.queuedKeys.get(entry.key) ?? 0) + 1);
+				else this.unkeyedLoad++;
+				const group = entry.key ?? UNKEYED;
+				if (!this.servedGroups.has(group)) this.servedGroups.set(group, this.grants - 0.5);
 				this.notify(entry, "queued", waitReason);
 			}
 		});
@@ -328,12 +355,22 @@ export class TaskQueue {
 		return key === undefined || (this.activeKeys.get(key) ?? 0) < this.options.maxActivePerKey;
 	}
 
+	private *lanes(): Iterable<[string, number]> {
+		for (const lane of this.laneCapacity.keys()) yield [lane, this.activeByLane.get(lane) ?? 0];
+	}
+
 	private waitReason(
 		taskClass: TaskClass,
 		key: string | undefined,
 		bytes: number,
+		lane?: string,
 	): TaskQueueWaitReason | undefined {
 		if (this.active >= this.options.concurrency || (this.gate && !this.gate.canGrant(taskClass)))
+			return "capacity";
+		if (
+			lane !== undefined &&
+			(this.activeByLane.get(lane) ?? 0) >= (this.laneCapacity.get(lane) ?? Infinity)
+		)
 			return "capacity";
 		if (!this.keyAvailable(key)) return "key";
 		if (bytes > this.options.maxActiveBytes - this.activeBytes) return "active-bytes";
@@ -358,7 +395,7 @@ export class TaskQueue {
 	}
 
 	private servedAt(key: string | undefined): number {
-		return key === undefined ? this.unkeyedServedAt : (this.servedKeys.get(key) ?? -1);
+		return this.servedGroups.get(key ?? UNKEYED) ?? this.grants;
 	}
 
 	private nextInClass(taskClass?: TaskClass): Waiting | undefined {
@@ -367,7 +404,7 @@ export class TaskQueue {
 		for (const entry of this.waiting) {
 			if (
 				(taskClass !== undefined && entry.taskClass !== taskClass) ||
-				this.waitReason(entry.taskClass, entry.key, entry.bytes) !== undefined
+				this.waitReason(entry.taskClass, entry.key, entry.bytes, entry.lane) !== undefined
 			)
 				continue;
 			// An unkeyed head keeps plain FIFO, as before keys existed.
@@ -382,9 +419,11 @@ export class TaskQueue {
 		return best;
 	}
 
-	private forgetIdleKey(key: string | undefined): void {
-		if (key !== undefined && !this.activeKeys.has(key) && !this.queuedKeys.has(key))
-			this.servedKeys.delete(key);
+	private forgetIdleGroup(key: string | undefined): void {
+		if (key === undefined) {
+			if (this.unkeyedLoad === 0) this.servedGroups.delete(UNKEYED);
+		} else if (!this.activeKeys.has(key) && !this.queuedKeys.has(key))
+			this.servedGroups.delete(key);
 	}
 
 	private next(): Waiting | undefined {
@@ -409,8 +448,8 @@ export class TaskQueue {
 			const count = (this.queuedKeys.get(entry.key) ?? 1) - 1;
 			if (count) this.queuedKeys.set(entry.key, count);
 			else this.queuedKeys.delete(entry.key);
-			this.forgetIdleKey(entry.key);
-		}
+		} else this.unkeyedLoad--;
+		this.forgetIdleGroup(entry.key);
 		return true;
 	}
 
@@ -462,11 +501,11 @@ export class TaskQueue {
 		this.activeByClass[entry.taskClass]++;
 		this.lastClass = entry.taskClass;
 		this.grants++;
-		if (entry.key === undefined) this.unkeyedServedAt = this.grants;
-		else {
-			this.servedKeys.set(entry.key, this.grants);
-			this.activeKeys.set(entry.key, (this.activeKeys.get(entry.key) ?? 0) + 1);
-		}
+		this.servedGroups.set(entry.key ?? UNKEYED, this.grants);
+		if (entry.key === undefined) this.unkeyedLoad++;
+		else this.activeKeys.set(entry.key, (this.activeKeys.get(entry.key) ?? 0) + 1);
+		if (entry.lane !== undefined)
+			this.activeByLane.set(entry.lane, (this.activeByLane.get(entry.lane) ?? 0) + 1);
 		let released = false;
 		entry.resolve({
 			signal: entry.controller.signal,
@@ -483,8 +522,10 @@ export class TaskQueue {
 					const count = (this.activeKeys.get(entry.key) ?? 1) - 1;
 					if (count) this.activeKeys.set(entry.key, count);
 					else this.activeKeys.delete(entry.key);
-					this.forgetIdleKey(entry.key);
-				}
+				} else this.unkeyedLoad--;
+				this.forgetIdleGroup(entry.key);
+				if (entry.lane !== undefined)
+					this.activeByLane.set(entry.lane, (this.activeByLane.get(entry.lane) ?? 1) - 1);
 				claim?.release();
 				this.pump();
 				if (this.closed && this.active === 0) this.drained?.();

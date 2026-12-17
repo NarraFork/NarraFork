@@ -321,11 +321,9 @@ test("display settlement maps the pool watchdog winning before the outer timer t
 		const failure = failureOf(read(["message-1"], 8192, { timeoutMs: 50 }));
 		const worker = await clock.task;
 		const deadlines = clock.activeTimers().filter((timer) => timer.delay === 50);
-		// Public timer first, then the long-read lane (a display page is a long read), then the
-		// pool watchdog.
-		expect(deadlines).toHaveLength(3);
+		expect(deadlines).toHaveLength(2); // public timer registered first, pool watchdog second.
 		clock.advance(50);
-		clock.fire(deadlines[2]);
+		clock.fire(deadlines[1]);
 		expect(await failure).toMatchObject({ statusCode: 504, code: "DISPLAY_PAGE_DEADLINE" });
 		expect(worker.terminated).toBe(true);
 		expect(getDbWorkerPoolStats().busy).toBe(0);

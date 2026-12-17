@@ -28,7 +28,7 @@ import {
 	WorkerPoolError,
 	type WorkerTaskContext,
 } from "../worker-runtime/pool";
-import { type TaskAdmissionEvent, TaskQueue, TaskQueueError } from "../worker-runtime/queue";
+import { type TaskAdmissionEvent, TaskQueueError } from "../worker-runtime/queue";
 import {
 	assertReadDatabaseOpen,
 	closeReadDatabaseAdmission,
@@ -199,12 +199,11 @@ interface OwnedRead {
 	settled: Promise<unknown>;
 }
 interface PoolState {
-	runtimeVersion: 3;
+	runtimeVersion: 4;
 	config?: DbReadSchedulingConfig;
 	pool?: WorkerPool<ReadRequest, unknown>;
 	ephemeral?: WorkerPool<ReadRequest, unknown>;
 	shortReads?: WorkerPool<ReadRequest, unknown>;
-	longReads?: TaskQueue;
 	inFlight: Map<string, SharedRead>;
 	requests: Map<string, OwnedRead>;
 	owners: Set<ReaderOwner>;
@@ -223,9 +222,9 @@ interface PoolState {
 /** Retire legacy owners without exposing replacement state to their surviving closures. */
 function upgradeLegacy(s: PoolState): PoolState {
 	if (s.replacement) return upgradeLegacy(s.replacement);
-	if (s.runtimeVersion === 3) return s;
+	if (s.runtimeVersion === 4) return s;
 	const next: PoolState = {
-		runtimeVersion: 3,
+		runtimeVersion: 4,
 		inFlight: new Map(),
 		requests: new Map(),
 		owners: new Set(),
@@ -265,6 +264,8 @@ function upgradeLegacy(s: PoolState): PoolState {
 		pool?: WorkerPool<ReadRequest, unknown>;
 		ephemeral?: WorkerPool<ReadRequest, unknown>;
 		shortReads?: WorkerPool<ReadRequest, unknown>;
+		/** Only the unreleased version 3 lane; its reads also hold a main-pool slot. */
+		longReads?: { close(reason: unknown): Promise<void> };
 		upgrade?: Promise<void>;
 		workers?: Array<{
 			worker: globalThis.Worker;
@@ -290,8 +291,10 @@ function upgradeLegacy(s: PoolState): PoolState {
 		previousClosing ?? Promise.resolve(),
 	];
 	try {
-		if (old.runtimeVersion === 1 || old.runtimeVersion === 2) {
+		// Version 3 kept a frozen scheduling config without this version's lane and scope limits.
+		if (old.runtimeVersion === 1 || old.runtimeVersion === 2 || old.runtimeVersion === 3) {
 			exits.push(
+				old.longReads?.close(error) ?? Promise.resolve(),
 				old.pool?.close(error) ?? Promise.resolve(),
 				old.ephemeral?.close(error) ?? Promise.resolve(),
 				old.shortReads?.close(error) ?? Promise.resolve(),
@@ -355,7 +358,7 @@ function upgradeLegacy(s: PoolState): PoolState {
 }
 function state(): PoolState {
 	const s = hotSafe<PoolState>("narrafork.dbWorkerPool", () => ({
-		runtimeVersion: 3,
+		runtimeVersion: 4,
 		inFlight: new Map(),
 		requests: new Map(),
 		owners: new Set(),
@@ -849,6 +852,9 @@ function runtime(profile: ReadPoolProfile): WorkerPool<ReadRequest, unknown> {
 		...(config
 			? {
 					maxQueuedPerKey: config.maxQueuedPerScope,
+					// Long reads wait for a lane slot inside the same queue, so every waiting
+					// count, byte and team limit applies to them once.
+					laneCapacity: { long: config.longCapacity },
 					reservedCapacity: config.reservedCapacity,
 					normalQueue: {
 						maxQueued: config.normalMaxQueued,
@@ -868,19 +874,6 @@ function runtime(profile: ReadPoolProfile): WorkerPool<ReadRequest, unknown> {
 		},
 	});
 	return s[profile];
-}
-/** Gate for long reads in front of the main pool; it owns no reader, only a count. */
-function longReadLane(): TaskQueue {
-	const s = state();
-	s.config ??= readSchedulingConfig(getConfiguredConcurrency());
-	s.longReads ??= new TaskQueue({
-		concurrency: s.config.longCapacity,
-		// Long reads are ordinary reads: they wait within the ordinary waiting budget.
-		maxQueued: s.config.normalMaxQueued,
-		maxQueuedPerKey: s.config.maxQueuedPerScope,
-		timeoutMs: DEFAULT_TASK_TIMEOUT_MS,
-	});
-	return s.longReads;
 }
 function logQueueRejection(
 	request: ReadRequest,
@@ -1007,8 +1000,9 @@ function execute(
 			request.poolDiagnostic.queueReason = event.reason;
 		}
 	};
-	const runOnReader = () =>
-		pool.run(request, {
+	let admitted: Promise<unknown>;
+	try {
+		admitted = pool.run(request, {
 			requestId: requestId,
 			signal: controller.signal,
 			deadlineAt,
@@ -1016,19 +1010,14 @@ function execute(
 			fresh: request.fresh,
 			taskClass: request.taskClass,
 			key: request.scope,
+			lane: request.long ? "long" : undefined,
 			onAdmission,
 		});
-	// A long read first takes a lane slot, which it keeps until its reader is done.
-	owned.settled = (
-		request.long && profile === "pool"
-			? longReadLane().run(runOnReader, {
-					signal: controller.signal,
-					deadlineAt,
-					key: request.scope,
-					onAdmission,
-				})
-			: runOnReader()
-	)
+	} catch (error) {
+		// A synchronous admission failure still settles below, so the request record is released.
+		admitted = Promise.reject(error);
+	}
+	owned.settled = admitted
 		.catch((error) => {
 			if (
 				error instanceof TaskQueueError &&
@@ -1538,10 +1527,8 @@ export function shutdownDbWorkerPool(
 	const pool = s.pool;
 	const ephemeral = s.ephemeral;
 	const shortReads = s.shortReads;
-	const longReads = s.longReads;
 	const closing = Promise.all([
 		s.upgrade,
-		longReads?.close(reason),
 		pool?.close(reason),
 		ephemeral?.close(reason),
 		shortReads?.close(reason),
@@ -1553,7 +1540,6 @@ export function shutdownDbWorkerPool(
 		}
 		if (s.ephemeral === ephemeral) s.ephemeral = undefined;
 		if (s.shortReads === shortReads) s.shortReads = undefined;
-		if (s.longReads === longReads) s.longReads = undefined;
 		s.inFlight.clear();
 		s.closing = undefined;
 	});
@@ -1651,7 +1637,7 @@ export function getDbReadSchedulingPressure(): {
 	const reason = workersDisabled();
 	const stats = s.pool?.stats;
 	const shared = stats?.reservation?.shared;
-	const queued = (stats?.queued ?? 0) + (s.longReads?.stats.queued ?? 0);
+	const queued = stats?.queued ?? 0;
 	const normalHeld = shared?.claimed ?? 0;
 	let normalCapacity = s.config?.normalCapacity ?? 0;
 	if (!reason && !s.config)
@@ -1684,7 +1670,7 @@ export function getDbWorkerPoolStats() {
 				request.profile !== "shortReads" &&
 				(request.phase.phase === "running" || request.phase.phase === "dispatching"),
 		).length,
-		queued: (stats?.queued ?? 0) + (ephemeral?.queued ?? 0) + (s.longReads?.stats.queued ?? 0),
+		queued: (stats?.queued ?? 0) + (ephemeral?.queued ?? 0),
 		queuedBytes: (stats?.queuedBytes ?? 0) + (ephemeral?.queuedBytes ?? 0),
 		retiring: [...s.owners].filter((owner) => owner.closed).length,
 		tracked: s.owners.size,
@@ -1695,7 +1681,6 @@ export function getDbWorkerPoolStats() {
 		main: stats ?? null,
 		ephemeral: ephemeral ?? null,
 		shortReads: s.shortReads?.stats ?? null,
-		longReads: s.longReads?.stats ?? null,
 		activeByClass: stats?.activeByClass ?? { normal: 0, short: 0 },
 		queuedByClass: stats?.queuedByClass ?? { normal: 0, short: 0 },
 		queuedBytesByClass: stats?.queuedBytesByClass ?? { normal: 0, short: 0 },

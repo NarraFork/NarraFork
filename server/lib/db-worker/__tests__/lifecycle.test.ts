@@ -283,7 +283,7 @@ test("long reads leave an ordinary reader free for point reads", async () => {
 		expect(await waitForPostedTasks(2)).toEqual(["blockVerifySlice", "storageScanContext"]);
 		expect(getDbWorkerPoolStats()).toMatchObject({
 			queued: 1,
-			longReads: { active: 1, queued: 1 },
+			main: { active: 2, queued: 1, activeByLane: { long: 1 } },
 		});
 	} finally {
 		controller.abort();
@@ -308,6 +308,30 @@ test("one team's burst past its waiting cap fails only for that team", async () 
 		reads.push(read("narrator:b"), read());
 		await Promise.resolve();
 		expect(getDbWorkerPoolStats()).toMatchObject({ queued: 258 });
+	} finally {
+		controller.abort();
+		await Promise.all(reads);
+	}
+});
+
+test("waiting long reads count toward their team's waiting cap", async () => {
+	// Two readers: one reserved, one ordinary, which the first read holds.
+	process.env.NARRAFORK_DB_WORKER_CONCURRENCY = "2";
+	delete process.env.NARRAFORK_DB_WORKER_MAX_QUEUED;
+	fixture(hanging);
+	const controller = new AbortController();
+	const read = (scope: string, params: DbReadTaskParams = task) =>
+		failureOf(
+			withDbReadScope(scope, () => runReadTask(unusedDb, params, { signal: controller.signal })),
+		);
+	const reads = [read("narrator:a")];
+	try {
+		await nextTaskPost.promise;
+		reads.push(...Array.from({ length: 256 }, () => read("narrator:a", longTask)));
+		expect(await read("narrator:a")).toMatchObject({ code: "DB_READ_TASK_OVERLOADED" });
+		reads.push(read("narrator:b"));
+		await Promise.resolve();
+		expect(getDbWorkerPoolStats()).toMatchObject({ queued: 257, main: { queued: 257 } });
 	} finally {
 		controller.abort();
 		await Promise.all(reads);

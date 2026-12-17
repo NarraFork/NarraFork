@@ -220,6 +220,55 @@ describe("TaskQueue admission", () => {
 		expect(order).toHaveLength(10);
 	});
 
+	test("a group that goes idle and comes back cannot overtake one already waiting", async () => {
+		const q = queue({ maxQueued: 64 });
+		const order: string[] = [];
+		const pending: Promise<void>[] = [];
+		let rounds = 0;
+		// Each a or b job queues the other letter while it runs, so that letter is always a
+		// group returning from idle, and the two would trade turns forever ahead of c.
+		const enqueue = (label: string, key: string) =>
+			pending.push(
+				acquire(q, { key }).then((permit) => {
+					order.push(label);
+					if (key !== "c" && ++rounds < 8)
+						enqueue(key === "a" ? "b" : "a", key === "a" ? "b" : "a");
+					queueMicrotask(() => permit.release());
+				}),
+			);
+		const hold = await acquire(q, { key: "c" });
+		enqueue("c2", "c");
+		enqueue("a", "a");
+		hold.release();
+		while (pending.length > order.length) await Promise.all(pending);
+		expect(order.indexOf("c2")).toBeLessThanOrEqual(2);
+	});
+
+	test("a full lane waits while other work takes the free slots", async () => {
+		const q = queue({
+			concurrency: 3,
+			maxQueued: 8,
+			maxQueuedPerKey: 2,
+			laneCapacity: { long: 2 },
+		});
+		const long = [acquire(q, { lane: "long" }), acquire(q, { lane: "long" })];
+		const longs = await Promise.all(long);
+		const waitingLong = acquire(q, { lane: "long", key: "t" });
+		const point = await acquire(q, {});
+		expect(q.stats).toMatchObject({ active: 3, queued: 1, activeByLane: { long: 2 } });
+		// The lane job still counts against its key's waiting cap.
+		void acquire(q, { lane: "long", key: "t" });
+		await expect(q.acquire({ key: "t" })).rejects.toMatchObject({
+			code: "TASK_QUEUE_FULL",
+			reason: "key-count",
+		});
+		point.release();
+		expect(q.stats).toMatchObject({ active: 2, queued: 2 });
+		longs[0].release();
+		(await waitingLong).release();
+		await expect(q.acquire({ lane: "other" })).rejects.toThrow(RangeError);
+	});
+
 	test("the per-key waiting cap counts only that key", async () => {
 		const q = queue({ maxQueued: 8, maxQueuedPerKey: 2 });
 		const hold = await acquire(q, { key: "a" });

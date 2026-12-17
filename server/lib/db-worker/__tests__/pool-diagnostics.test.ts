@@ -521,7 +521,7 @@ describe("main read reservations and deadlines", () => {
 			await flushUntil(() => legacy.owners.size === 1);
 			expect(legacy.runtimeVersion).toBe(2);
 			expect(legacy.requests).toBe(oldRequests);
-			expect(replacement.runtimeVersion).toBe(3);
+			expect(replacement.runtimeVersion).toBe(4);
 			expect(replacement.owners.size).toBe(0);
 			expect(replacement.pool).toBeUndefined();
 			expect(spawn).not.toHaveBeenCalled();
@@ -542,7 +542,7 @@ describe("main read reservations and deadlines", () => {
 		}
 	});
 	test.each([
-		1, 2,
+		1, 2, 3,
 	])("runtimeVersion %i upgrade waits for the previous owner's real exit", async (version) => {
 		const first = start();
 		await flushUntil(() => Boolean(workers[0]?.current));
@@ -561,7 +561,7 @@ describe("main read reservations and deadlines", () => {
 			await flushUntil(() => previousOwner.terminated);
 			expect(spawn).toHaveBeenCalledTimes(1);
 			expect(state.runtimeVersion).toBe(version);
-			expect(state.replacement.runtimeVersion).toBe(3);
+			expect(state.replacement.runtimeVersion).toBe(4);
 			expect(state.replacement.pool).toBeUndefined();
 			const retiredBarrier = state.upgrade;
 			state.upgrade = undefined;
