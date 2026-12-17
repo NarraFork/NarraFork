@@ -465,6 +465,96 @@ function fullSnapshot(snapshot: MirrorSnapshotV1): MirrorSnapshotV2 {
 	};
 }
 
+function promotionFixture() {
+	const { release, snapshot, bytes } = fixture();
+	const candidate = mergeUpdateIndex(null, { ...release, prerelease: true }, repository);
+	const newer = fixture(false, "0.9.3");
+	snapshot.index = mergeUpdateIndex(candidate, { ...newer.release, prerelease: true }, repository);
+	const request = {
+		schemaVersion: 1,
+		repository,
+		indexCommit: "c".repeat(40),
+		targetVersion: release.version,
+		index: mergeUpdateIndex(snapshot.index, release, repository),
+	};
+	return { snapshot, bytes, request, newer };
+}
+
+function promote(ctx: Parameters<Parameters<typeof withServer>[0]>[0], body: unknown) {
+	return ctx.app.request(`${ctx.url}/promote`, {
+		method: "POST",
+		headers: { Authorization: `Bearer ${ctx.token}`, "Content-Type": "application/json" },
+		body: JSON.stringify(body),
+	});
+}
+
+for (const projection of [1, 2] as const) {
+	test(`promotion verifies committed v${projection} only, preserves newer beta, and retries without rewriting`, async () => {
+		await withServer(async (ctx) => {
+			const { snapshot, bytes, request, newer } = promotionFixture();
+			const original = projection === 1 ? snapshot : fullSnapshot(snapshot);
+			await uploadAll(ctx, { snapshot: original, bytes });
+			await uploadAll(ctx, newer);
+			expect((await commit(ctx, { ...newer.snapshot, index: snapshot.index })).status).toBe(200);
+			// Uploaded objects and a historical index entry are not a committed marker.
+			expect((await promote(ctx, request)).status).toBe(409);
+			expect((await commit(ctx, original)).status).toBe(200);
+			const save = spyOn(ctx.storage, "saveAtomicFile");
+			try {
+				for (let attempt = 0; attempt < 2; attempt++) {
+					const result = await promote(ctx, request);
+					expect(result.status).toBe(200);
+					expect(await result.json()).toEqual({
+						schemaVersion: 1,
+						verification: "server-sha256",
+						repository,
+						indexCommit: request.indexCommit,
+						generation: request.index.generation,
+						targetVersion: request.targetVersion,
+						verified: original.assets.map(({ name, size, sha256 }) => ({ name, size, sha256 })),
+					});
+				}
+				const view = await new MirrorIngestService(ctx.storage).readMain("narrafork");
+				expect(view?.index.channels).toEqual({ stable: "0.9.2", beta: "0.9.3" });
+				expect(view?.assets).toEqual([...newer.snapshot.assets, ...original.assets]);
+				await ctx.storage.deleteFile(`mirror-objects/${original.assets[0].sha256}`);
+				expect((await promote(ctx, request)).status).toBe(400);
+				expect(save).toHaveBeenCalledTimes(1);
+			} finally {
+				save.mockRestore();
+			}
+		});
+	});
+}
+
+test("promotion rejects unauthorized, altered, conflicting, stale and corrupt projections atomically", async () => {
+	await withServer(async (ctx) => {
+		const { snapshot, bytes, request } = promotionFixture();
+		const full = fullSnapshot(snapshot);
+		await uploadAll(ctx, { snapshot: full, bytes });
+		expect((await commit(ctx, full)).status).toBe(200);
+		const before = await ctx.storage.getFile("mirror-snapshots/narrafork.json");
+		expect((await ctx.app.request(`${ctx.url}/promote`, { method: "POST" })).status).toBe(401);
+		expect((await promote(ctx, { ...request, assets: [] })).status).toBe(400);
+		expect((await promote(ctx, { ...request, repository: "other/project" })).status).toBe(400);
+		for (const generation of [snapshot.index.generation - 1, snapshot.index.generation]) {
+			const response = await promote(ctx, { ...request, index: { ...request.index, generation } });
+			expect(response.status).toBe(409);
+		}
+		const changed = structuredClone(request);
+		changed.index.releases[1].commit = "d".repeat(40);
+		expect((await promote(ctx, changed)).status).toBe(409);
+		const demotion = structuredClone(request);
+		demotion.index.releases[1].prerelease = true;
+		demotion.index.channels.stable = null;
+		expect((await promote(ctx, demotion)).status).toBe(409);
+		const binary = full.assets[0];
+		await ctx.storage.saveFile(`mirror-objects/${binary.sha256}`, Buffer.alloc(binary.size, 7));
+		expect((await promote(ctx, request)).status).toBe(400);
+		expect(await ctx.storage.getFile("mirror-snapshots/narrafork.json")).toEqual(before);
+	});
+});
+
 for (const legacyFormat of ["snapshot-v1", "catalog-v2"] as const) {
 	test(`${legacyFormat} restart cannot expose cross-product binary objects; validated upgrade is monotonic`, async () => {
 		await withServer(

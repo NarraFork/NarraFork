@@ -47,6 +47,51 @@ async function simpleStage(f: ReturnType<typeof fixture>) {
 	return stage.publish(async () => {});
 }
 describe("WebDAV relay producer", () => {
+	test("promotion stage rejects asset APIs before DAV access", async () => {
+		const { dav, relay } = fixture();
+		const stage = new MirrorRelayStage(
+			{ ...identity, promote: true },
+			relay,
+			AbortSignal.timeout(1000),
+		);
+		await expect(stage.preparePayload({ assets: [] }, 1024)).rejects.toThrow("assets");
+		await expect(
+			stage.uploadObject({ name: "binary", size: 1, sha256: sha("a") }, Buffer.from("a")),
+		).rejects.toThrow("assets");
+		expect(dav.requests).toHaveLength(0);
+	});
+	test("promotion signs only the canonical control payload, never staging any release asset", async () => {
+		const { dav, relay } = fixture();
+		const f = mirrorFixture();
+		const receipt = await mirrorPublishedGitHubRelease({
+			...identity,
+			promote: true,
+			transport: "webdav",
+			relay,
+			run: f.run,
+			downloadAsset: f.downloadAsset,
+			http: f.http,
+		});
+		expect(receipt).toMatchObject({
+			promote: true,
+			uploaded: [],
+			verified: [],
+			status: "STAGED_FOR_PULL",
+			snapshotCommitted: false,
+		});
+		expect(ready(dav)).toMatchObject({ promote: true });
+		expect(dav.objects.size).toBe(2);
+		const payload = [...dav.objects].find(([path]) => path.includes("/objects/"))?.[1];
+		expect(JSON.parse(new TextDecoder().decode(payload))).toEqual({
+			schemaVersion: 1,
+			repository,
+			indexCommit: f.indexCommit,
+			index: f.index,
+			targetVersion: f.release.version,
+		});
+		expect(f.httpCalls).toHaveLength(0);
+		expect(f.downloaded).toHaveLength(0);
+	});
 	test("concurrent same-hash objects share one conditional PUT and publication waits for settlement", async () => {
 		const f = fixture();
 		const stage = new MirrorRelayStage(identity, f.relay, AbortSignal.timeout(1000));
