@@ -158,7 +158,7 @@ import { categoryIcon } from "./category-icons";
 import { DiffStatsText, type DiffStatsValue } from "./diff-stats-text";
 import { activateOnKey, swallowSelectionClick } from "./key-activate";
 import { FragmentGap, LineFragments } from "./line-fragments";
-import { MermaidBodyPart } from "./MermaidBodyPart";
+import { MermaidBodyPart, toolSectionMermaidPart } from "./MermaidBodyPart";
 import { PlanTreeBody, type PlanTreeLabels } from "./PlanTreeBody";
 import { RenderMarkdown } from "./RenderMarkdown";
 import { type InlinePermissionLabels, RenderInlinePermission } from "./RenderPermission";
@@ -2088,7 +2088,7 @@ function DetailRegion({
 								height: section.bodyHeight,
 							}}
 						>
-							<MermaidBodyPart part={JSON.stringify(["tool", toolUseId ?? null, section.key])}>
+							<MermaidBodyPart part={toolSectionMermaidPart(toolUseId, section.key)}>
 								<RenderToolBody
 									measured={section.measuredBody}
 									labels={labels}

@@ -13,6 +13,19 @@ import {
 	MermaidViewBodyKeyContext,
 } from "../../markdown/mermaid-view-state";
 
+/**
+ * The part name of one tool detail section. A pending Send renders its message as the
+ * `input.message` section of an approval card; once the call is decided the same row
+ * becomes a communication bubble that names its body with this same part, so a
+ * diagram the reader enlarged on the card stays enlarged in the bubble.
+ */
+export function toolSectionMermaidPart(
+	toolUseId: string | null | undefined,
+	sectionKey: string,
+): string {
+	return JSON.stringify(["tool", toolUseId ?? null, sectionKey]);
+}
+
 export function MermaidBodyPart({ part, children }: { part: string; children: ReactNode }) {
 	const outer = useContext(MermaidViewBodyKeyContext);
 	return (

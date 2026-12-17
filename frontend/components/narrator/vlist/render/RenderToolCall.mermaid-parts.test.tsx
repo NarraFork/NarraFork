@@ -28,11 +28,16 @@ import { installCanvasStub } from "../measure/test-canvas-stub";
 
 let measureMod: typeof import("../measure/measure-tool-call");
 let RenderToolCall: typeof import("./RenderToolCall").RenderToolCall;
+let bubbleMod: typeof import("./RenderCommunicationBubble");
+let measureBubble: typeof import("../measure/measure-communication-bubble").measureCommunicationBubble;
 
 beforeAll(async () => {
 	installCanvasStub();
 	measureMod = await import("../measure/measure-tool-call");
 	RenderToolCall = (await import("./RenderToolCall")).RenderToolCall;
+	bubbleMod = await import("./RenderCommunicationBubble");
+	measureBubble = (await import("../measure/measure-communication-bubble"))
+		.measureCommunicationBubble;
 });
 
 type ToolDetailSection = import("../measure/measure-tool-call").ToolDetailSection;
@@ -145,5 +150,36 @@ describe("tool card markdown sections keep their own Mermaid size choice", () =>
 		});
 		const heights = placeholderHeights(renderCards(memory, ["toolu_a"]).root);
 		expect(heights).toEqual([333, collapsed[1] as number]);
+	});
+
+	it("an approved Send's bubble finds the size chosen on its approval card", () => {
+		// A pending Send is an approval card whose message is the `input.message`
+		// section; once decided, the same row becomes a communication bubble.
+		const memory = new MermaidViewMemory();
+		const card = renderCards(memory, ["toolu_send"]);
+		const messageKey = card.asked[0];
+		memory.update(mermaidViewId(mermaidBodyScope("row-1", messageKey), 0), {
+			mode: "actual",
+			height: 333,
+		});
+
+		const data = {
+			toolUseId: "toolu_send",
+			message: `Diagram in input.message:\n\n${FENCE}\n`,
+			recipients: [{ label: "Reviewer", id: "r1" }],
+			status: "success" as const,
+			awaitReply: false,
+		};
+		// The bubble's preview is clipped until the reader opens it; a clipped preview
+		// keeps every diagram at the collapsed box, so the choice applies once opened.
+		const measured = measureBubble(data, 600, undefined, { textExpanded: true });
+		const asked: Array<string | undefined> = [];
+		const root = render(
+			<MermaidViewRowScopeContext.Provider value={recordingScope(memory, asked)}>
+				<bubbleMod.RenderCommunicationBubble measured={measured} data={data} />
+			</MermaidViewRowScopeContext.Provider>,
+		);
+		expect(asked).toEqual([messageKey]);
+		expect(placeholderHeights(root)).toEqual([333]);
 	});
 });
