@@ -46,6 +46,7 @@ keywords:
   - NARRAFORK_ALLOW_MULTIPLE
   - NARRAFORK_FORCE_UNLOCK
   - NARRAFORK_DB_INTEGRITY_CHECK
+  - NARRAFORK_DB_REPAIR
   - restart-recovery.json
   - db-integrity-state.json
   - fts-repair.json
@@ -59,7 +60,7 @@ keywords:
   - 更新交接
   - 异常关闭
 status: draft
-verified_at: bf66df2e4d42b6b057f6fff9a7f808ea47782eae
+verified_at: d206ac78e22b2d6a69dd75ec58fe3499b62e87d8
 ---
 # 实例锁、完整性与重启恢复
 
@@ -71,9 +72,9 @@ verified_at: bf66df2e4d42b6b057f6fff9a7f808ea47782eae
 - 身份依据是 `(bootId, pid, 内核进程启动时刻)`，不是裸 pid；非 Linux 的 bootId 由 `Date.now()-uptime()` 推出，比较带 600s 容差（`bootSessionsDiffer`）。同 pid 同 boot 视为自己（热重载复用）。
 - 环境变量 `NARRAFORK_ALLOW_MULTIPLE=1` 跳过加锁，`NARRAFORK_FORCE_UNLOCK=1` 强制接管存活持有者；冲突时抛 `InstanceLockedError`。释放只删 token 与 pid 都匹配的锁文件，进程 `exit` 时也会释放。
 - 「维护权」比启动更严：`getInstanceMaintenanceAuthority` 只在锁是全新获得（或已验证接管）且 token 仍属本进程时允许，覆盖变量、未验证复用、清锁后获得一律拒绝；冷启动接管续接记录前由 `tool-continuation-service.ts:assertColdInstanceAuthority` 检查。
-- 正常关闭标记：`finishCleanly` 把 SQLite `application_id` 写成 `NFRC` 标记（`fts.ts:markCleanShutdown`），下次启动 `consumeCleanShutdownState` 读出后立即清零，所以启动途中崩溃下次仍算非正常。非正常关闭会让 `ensureFts` 重建全文索引（热重载除外）。`abandonWithoutCleanMarker` 只释放锁。
-- 启动不扫描库：`sqlite-lifecycle.ts:start` 只读修复标记文件。完整性检查在端口绑定后由 `scheduleBackgroundIntegrityCheck` 延迟 30s 起只读子进程（上次干净关闭、热重载、已有待修复标记时跳过；`NARRAFORK_DB_INTEGRITY_CHECK=off|full|always`），默认 quick，超时 10 分钟，输出上限 256KB，超限视为 `unavailable` 而非 ok（`integrity-check.ts`，仅 SQLite 后端）。
-- 检查结果落盘而非当场修：仅 FTS 索引损坏写 `fts-repair.json`，下次启动重建；库损坏写 `db-integrity-state.json`（`pending`），重复发现不重置次数。下次启动 `runPendingRepair` 先记一次尝试再执行：WAL checkpoint，不行则 `sqlite3 .recover`；上限 `MAX_AUTOMATIC_REPAIR_ATTEMPTS = 2`，用尽转 `manual` 并照常启动；后续通过的检查会清除旧标记（`integrity-state.ts`）。
+- 正常关闭标记：`finishCleanly` 把 SQLite `application_id` 写成 `NFRC` 标记，下次启动 `consumeCleanShutdownState` 读出后立即清零。`abandonWithoutCleanMarker` 只释放锁。非正常关闭本身不再触发完整性扫描或全文索引重建。
+- SQLite 完整性检查只由管理员在[存储设置](../data/storage.md)手动发起。旧 `NARRAFORK_DB_INTEGRITY_CHECK` 和 `NARRAFORK_DB_FULL_INTEGRITY_CHECK` 不再触发扫描。`startDatabaseIntegrityCheck` 在只读子进程执行 quick/full，不设扫描时限；并发请求复用当前任务。按任务 ID 取消，停服时关闭准入并等子进程真实退出。输出每路限 256 KiB；超限、运行失败或取消不作健康判定，也不写损坏标记。`withDbRetry` 遇 `SQLITE_CORRUPT` / `SQLITE_NOTADB` 记错误日志提示备份与手动检查，不调度扫描。
+- 仅 FTS 损坏写 `fts-repair.json`，下次启动定向重建；库损坏写 `db-integrity-state.json`，普通启动保留标记并告警。备份后仅显式以 `NARRAFORK_DB_REPAIR=1` 冷启动且标记为 `pending` 才运行 `runPendingRepair`：先记一次尝试，WAL checkpoint 加完整校验，不行则 `sqlite3 .recover`。最多两次，耗尽转 `manual`；快速检查通过不清除完整检查发现的损坏。
 - 普通重启：收到信号时 `prepareSignalRestartRecovery` 把仍在 `working/waiting` 的叙述者写入 `restart-recovery.json`（≤1000 目标、≤256KB，原子换名）；下次启动 `prepareOrdinaryRestartRecovery` 读它并按工具状态落成续接记录：已开始执行或有文件变更操作的工具直接标失败并说明结果未知、不重试（`restartToolDisposition`），待审批的保留为待审批。带 `--no-auto-resume` 时只保护事实，用户点“继续”才恢复（`manuallyResumeRestartRecovery`）。
 - 更新后恢复：`update-recovery-service.ts` 读取 `updates/planned-update-recovery.json`；`classifyRecoveryManifestOwnership` 判定清单仅为证据、本进程不是接班进程或交接标记不匹配时就丢弃清单，避免每次启动重放。恢复项带 5 分钟租约、30 秒续租；非幂等的延迟工具/待审批工具租约过期后标为「执行结果未知」，不重跑。
 - 系统准备关机/维护（`lib/system-lifecycle.ts`，由 `services/system-lifecycle-service.ts` 接上更新协调器）：阶段 `idle → preparing → prepared → shutting_down`，失败为 `failed`。`prepare` 先经更新协调器排一个 `system_shutdown` 更新并关闭工具准入，等后台 bash 与普通工具排空，再把恢复快照写成 `resumeOnNextStartup: true`；`shutdown` = 准备完成后以原因 `system_prepared_shutdown` 请求管理员关闭（该原因与 `replacement_started` 一样保留有检查点的进程和浏览器会话，`preservesRecoveryOnShutdown`）。取消或失败会走清理回滚；清理自己失败则停在 `failed` 并保留 epoch，等取消重试，不会回到 `idle`。
@@ -85,7 +86,7 @@ verified_at: bf66df2e4d42b6b057f6fff9a7f808ea47782eae
 
 ## 从哪读起
 - `server/lib/instance-lock.ts:acquireInstanceLock`；`server/db/backend/sqlite-lifecycle.ts:start`。
-- `server/db/integrity-check.ts:scheduleBackgroundIntegrityCheck`。
+- `server/db/integrity-check.ts:startDatabaseIntegrityCheck`、`server/db/backend/sqlite-lifecycle.ts:runPendingRepair`。
 - `server/services/restart-recovery-service.ts`、`update-recovery-service.ts:restoreNarratorsAfterPlannedUpdate`。
 
 ## 改它时

@@ -3,6 +3,7 @@ import type {
 	CredentialUsageTotalsDetail,
 } from "@frontend/types/usage-history";
 import type { ResolvedBranding } from "@shared/branding";
+import type { DatabaseIntegrityMode, DatabaseIntegrityState } from "@shared/database-integrity";
 import type { McpLoadingMode } from "@shared/mcp-loading-mode";
 import { isNugPaymentContext, type NugPaymentIntent } from "@shared/nug-payment";
 import type { ProviderBalanceSnapshot } from "@shared/provider-balance";
@@ -1662,6 +1663,18 @@ export const miscApi = {
 	getLicenseText: (id: string) => request<{ id: string; text: string }>(`/licenses/text/${id}`),
 
 	// Storage
+	getDatabaseIntegrityStatus: (signal?: AbortSignal) =>
+		request<{ state: DatabaseIntegrityState }>("/storage/database/integrity/status", { signal }),
+	startDatabaseIntegrityCheck: (mode: DatabaseIntegrityMode) =>
+		request<{ state: DatabaseIntegrityState }>("/storage/database/integrity/start", {
+			method: "POST",
+			body: JSON.stringify({ mode }),
+		}),
+	cancelDatabaseIntegrityCheck: (id: string) =>
+		request<{ state: DatabaseIntegrityState }>("/storage/database/integrity/cancel", {
+			method: "POST",
+			body: JSON.stringify({ id }),
+		}),
 	getStorageHistoryJobs: (signal?: AbortSignal) =>
 		request<{ jobs: StorageHistoryJobs }>("/storage/database/history/jobs", { signal }),
 	previewStorageHistory: (

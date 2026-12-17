@@ -41,7 +41,7 @@ keywords:
   - inlineFallback
   - Worker 隔离不可降级
 status: draft
-verified_at: d44b3e166c586b2a32257ffe95ae247cdb4bb889
+verified_at: d206ac78e22b2d6a69dd75ec58fe3499b62e87d8
 ---
 # Worker 隔离
 
@@ -61,6 +61,7 @@ verified_at: d44b3e166c586b2a32257ffe95ae247cdb4bb889
 - Worker 入口不得加载设置单例 `server/lib/settings/index.ts`（静态或动态 import 都不行）：它在所在线程里建数据目录、读 settings.json 并可能回写迁移、建提供商密钥库，曾让引入它的一次性 Worker 启动要 120–145 ms、约 22 MB，且每个 Worker 各持一份服务端不会更新的设置副本。Worker 需要的值由父线程放进任务或 `workerData` 传入（如磁盘安全阈值 `diskSafety`）；共享模块里只有纯计算的部分要拆出来给 Worker 用（`local-path-identity.ts`、`revert-selection-completeness.ts`）。守卫 `server/lib/worker-entry-settings.guard.test.ts` 对 `COMPILED_WORKER_ENTRIES` 逐个 `Bun.build` 求依赖图（含动态 import，包外置），碰到设置模块就报出整条 import 链。
 - 模型选项专用 Worker 也登记在编译入口，owner 为 `lib/model-options.ts`：只在菜单实际需求时构建紧凑代际索引，批传输/ACK 背压与队列/时间/字节预算见[来源组与模型列表](../agent/model-catalog/sourcing.md)，创建/运行/预算失败不得回主线程重新计算。
 - WAL 检查点线程（`db/wal-checkpointer-worker.ts`）是常驻单 Worker，不走 `TaskQueue`/`WorkerPool`（编译入口守卫里有豁免）。它挂掉时也不回主线程：WAL ≥ 128 MiB 时由一个短命子进程跑一次 PASSIVE 兜底（有超时、同一时刻一个），详见[主线程性能规则](main-thread.md)。
+- SQLite 手动完整性检查使用单独的只读子进程。扫描本身不设截止时间，按任务 ID 取消或关服时才要求提前退出，必须确认退出后才能接新任务；输出超限则中止并报告无法判断。见[实例锁、完整性与重启恢复](instance-recovery.md)。
 - 守卫测试 `tests/worker-main-thread-fallback.guard.test.ts` 用 AST 扫描 `server/frontend/shared/scripts` 等目录（跳过测试文件）：已退役的 `inlineFallback` 等标识不得回到生产代码；Worker 客户端不得 import 或调用重活实现；ORM Worker 错误路径不得执行原查询；大纲 Worker 的 catch 里不得调用 `inlineValues`；脑图冷缓存只用占位而不在 UI 线程测量；Monaco 在暴露编辑器服务前装上严格失败边界；并检查 CLAUDE.md 里该规则的措辞仍在。
 - Recall 的 PG 原始 TEXT 正文/工具 JSON 使用 `db-worker/recall-pg-projection-client.ts` 隔离投影，不在服务线程解析大 JSON，也不通过 jsonb 转换丢失 codec 可保存的转义字符。准入限制并发 2、排队 0，先准入再读有界源；取消/超时若 SQL 尚未结束，配额持续保留到 SQL settle 与 Worker exit 都确认，故障不在主线程重算。该读路径不改变现有 PG 写入/生成列表达式的字符约束。 SQLite 侧 Recall 的会话、原文、工具页、`recallToolCallList` 与 `recallOverview` 都是 `domain-protocol.ts` 登记的 worker-required 领域读（入参在协议里逐字段校验）；PG 侧凡是带 `recall_summary_input` 的查询（会话工具摘要、`list_tool_calls`、overview 的提问/提交锚点）都经该投影 Worker 解析工具输入。
 - 其他使用 `WorkerPool` 的地方：gen-ui 编译、git 行统计、大纲文本编辑、编辑器文档任务、前缀快照、历史重写、token 重算等（`grep WorkerPool server`）。

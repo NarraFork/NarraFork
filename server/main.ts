@@ -45,12 +45,10 @@ import {
 	markDatabaseCleanShutdown,
 	postgresRuntime,
 	releaseDatabaseInstanceLockOnly,
-	startupShutdownState,
 } from "./db";
 import {
 	cancelBackgroundIntegrityCheck,
 	getIntegrityCheckShutdownSnapshot,
-	scheduleBackgroundIntegrityCheck,
 } from "./db/integrity-check";
 import { stopWalCheckpointer } from "./db/wal-checkpointer";
 import { registerExternalProviderResolver } from "./lib/agent/provider";
@@ -775,8 +773,7 @@ const fetchRequest = createServerRequestDispatcher({
  * token, connection limits) and again in `closeAllConnections()` at shutdown, so by the time we
  * stop, that counter is essentially always stuck above zero. Awaiting the promise therefore always
  * burned the full step timeout and, because a timed-out step marks the shutdown degraded, EVERY
- * shutdown skipped the clean-shutdown marker — forcing an unnecessary integrity check plus FTS
- * probe on every single startup.
+ * shutdown skipped the clean-shutdown marker.
  *
  * Proof that no work is missed by not awaiting it: `stop(true)` is synchronous with respect to
  * accepting work, and the two steps after this one (`httpHandlers.drain` / `websocketHandlers.drain`)
@@ -1174,19 +1171,7 @@ function cancelDatabaseStartup(): void {
 
 async function initializeDatabaseStartup(): Promise<void> {
 	if (!httpLifecycle.accepting) return cancelDatabaseStartup();
-	// Verify database integrity in the background, now that the port is bound and requests are being
-	// served. This used to run synchronously in server/db/index.ts BEFORE Bun.serve(), where a
-	// whole-database PRAGMA scan on the single JS thread made startup take minutes on a large DB. The
-	// probe now runs in a read-only subprocess and only records a repair marker; the repair itself
-	// happens on the next startup, before any request is accepted.
-	//
-	// SQLite-only: the probe spawns a `bun:sqlite` read-only subprocess against the local database
-	// file, which does not exist on the PostgreSQL backend (and `startupShutdownState.wasClean`
-	// there is the "cannot skip verification" answer). A server-managed engine verifies itself.
-	if (activeDatabaseBackend === "sqlite") {
-		scheduleBackgroundIntegrityCheck(startupShutdownState);
-	}
-
+	// Whole-database verification is exclusively an admin request, even after an unclean exit.
 	// Start WebSocket heartbeat (ping/pong) to detect stale connections
 	startHeartbeat();
 
@@ -2021,8 +2006,7 @@ async function performGracefulShutdown(
 		// Track every teardown step's outcome. The clean-shutdown marker is a promise that the DB
 		// reached a quiescent, consistent state — so it is written ONLY at the very end, and only
 		// when requests drained AND every teardown step succeeded. If any step times out or throws,
-		// we skip the marker and just release the lock (below), so the next startup runs its
-		// integrity check instead of trusting a shutdown we could not prove was consistent.
+		// we skip the marker rather than certifying a shutdown we could not prove was consistent.
 		const tracker = new ShutdownActivityTracker();
 		const step = (label: string, fn: () => unknown, limit = 4_000, ownsDeadline = false) =>
 			shutdownStep(
@@ -2073,6 +2057,8 @@ async function performGracefulShutdown(
 		const ownerDeadlineAt = Date.now() + budget.businessRemaining();
 		// Freeze synchronous admission and initiate asynchronous teardown before any await below.
 		const maintenanceStop = stopResourceProtectionIndex({ deadlineAt: ownerDeadlineAt });
+		// Manual scans have no time limit. Stop the read-only subprocess before a replacement
+		// server can open or repair the same database.
 		const integrityStop = cancelBackgroundIntegrityCheck({
 			permanent: true,
 			deadlineAt: ownerDeadlineAt,
@@ -2360,10 +2346,6 @@ async function performGracefulShutdown(
 		await step("fsScanWorkers.close", () =>
 			import("./lib/fs-scan-worker/client").then((owner) => owner.closeFsScanWorkers()),
 		);
-		// The background integrity probe is a separate PROCESS holding a read-only handle on the
-		// database for up to 10 minutes. Left running it becomes an orphan: it keeps scanning while a
-		// replacement process may swap the database file (startup recovery) or rewrite it (admin
-		// VACUUM), and its verdict has no parent to report to.
 		await step(
 			"maintenanceWorkers.close",
 			async () => {
@@ -2596,8 +2578,7 @@ const safeShutdown = () => {
 	// fully completed and requests drained, so performGracefulShutdown persists it only at the very
 	// end of a clean run. Writing it here (before teardown) would risk certifying a shutdown that a
 	// later hang or forced TerminateProcess never actually completed — the exact false-positive this
-	// workflow removes. The next-startup integrity check + conditional FTS rebuild remains the safety
-	// net for shutdowns that never reach the clean marker.
+	// workflow removes.
 	performGracefulShutdown({ reason: "signal" })
 		.then(() => process.exit(0))
 		.catch(() => process.exit(1));
@@ -2606,7 +2587,7 @@ const safeShutdown = () => {
 // may also surface Windows CTRL_CLOSE / CTRL_SHUTDOWN / CTRL_LOGOFF events as SIGHUP. Whether
 // Bun actually delivers these console-control events to JS is runtime-dependent and unverified.
 // When delivered, the normal bounded teardown runs; if Windows terminates the process before it
-// completes, no clean marker is written and the next startup correctly runs its integrity checks.
+// completes, no clean marker is written.
 //
 // KNOWN LIMITATION: task-manager "End task" / taskkill /F / power loss call TerminateProcess
 // directly and deliver NO signal, so none of these handlers run. A Windows-native

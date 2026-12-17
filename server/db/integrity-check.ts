@@ -1,29 +1,17 @@
 /**
- * Background database integrity verification.
- *
- * Why this is not done at startup anymore: `PRAGMA quick_check` / `integrity_check` scan the whole
- * database and bun:sqlite is synchronous, so running either on the main thread blocks the event
- * loop — no HTTP, no WebSocket, no agent activity. On a multi-GB database that is minutes of hard
- * downtime on every unclean shutdown, and it happened BEFORE `Bun.serve()` bound the port, so the
- * server looked dead rather than slow.
- *
- * The design instead:
- *   1. Startup never scans. It only checks the cheap pending-repair marker (see integrity-state)
- *      left by an EARLIER probe that actually found corruption, and repairs then — before the
- *      server starts serving, and only while the attempt budget allows.
- *   2. After the server is listening, {@link scheduleBackgroundIntegrityCheck} spawns a read-only
- *      probe SUBPROCESS. It never touches this process' event loop or its write lock.
- *   3. If the probe reports corruption, we persist the pending-repair marker and warn. The repair
- *      itself is deferred to the next startup because `recoverWithCli` swaps the database file,
- *      which is not safe under live sessions.
- *   4. Everything the probe owns (pending timer, subprocess) lives in hot-reload-safe module state
- *      and is torn down by {@link cancelBackgroundIntegrityCheck} on shutdown. An orphaned probe
- *      would keep scanning a database that the replacement process may be replacing on disk.
+ * Only an explicit admin request starts a whole-database scan. It runs in a read-only
+ * subprocess, independent of the HTTP request and without a time limit. Keep admission
+ * closed until a cancelled subprocess actually exits. Shutdown has its own drain budget.
  */
 
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import {
+	type DatabaseIntegrityState,
+	unsupportedDatabaseIntegrityState,
+} from "@shared/database-integrity";
 import { hotSafe } from "../lib/hot-safe";
+import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
 import { envWithAmbientProxy } from "../lib/net/proxy-env";
 import { WorkerHandle } from "../lib/worker-runtime/lifecycle";
@@ -43,15 +31,12 @@ import {
 import {
 	clearPendingDatabaseRepair,
 	readPendingDatabaseRepair,
+	readPendingFtsRepair,
 	recordCorruptionFinding,
 	recordFtsRepair,
-	shouldSkipBackgroundProbe,
+	shouldAttemptAutomaticRepair,
 } from "./integrity-state";
 
-/** Delay before the probe starts, so startup recovery and the first requests get a clear runway. */
-const DEFAULT_PROBE_DELAY_MS = 30_000;
-/** Hard cap on probe runtime. A scan slower than this is not worth keeping a subprocess alive for. */
-const PROBE_TIMEOUT_MS = 10 * 60_000;
 /** Bound the captured output; a wrecked DB can emit a very large integrity_check report. */
 export const MAX_PROBE_OUTPUT_BYTES = 256 * 1024;
 
@@ -120,8 +105,10 @@ interface BackgroundProbeState {
 	/** Only a cold-created owner has complete launch/exit provenance. Never stamp legacy state. */
 	ownerVersion?: 1;
 	restartRequired?: boolean;
-	scheduled: boolean;
-	timer: ReturnType<typeof setTimeout> | undefined;
+	state?: DatabaseIntegrityState;
+	controller?: AbortController;
+	/** Only a pre-upgrade --hot module may still own a delayed automatic check. */
+	timer?: ReturnType<typeof setTimeout>;
 	/** Owners remain registered until real subprocess exit has been confirmed. */
 	running: Set<WorkerHandle<Bun.Subprocess<"ignore", "pipe", "pipe">> | { kill: () => void }>;
 	queue: TaskQueue;
@@ -132,21 +119,19 @@ interface BackgroundProbeState {
 	cancelled: boolean;
 }
 
-/**
- * Pinned to globalThis: Bun `--hot` re-evaluates modules independently, so a plain module-level
- * flag would reset here while main.ts kept its cached `isHotReload=false` and schedule a second
- * probe subprocess against the same database.
- */
+/** A hot reload must not give a second request a fresh admission slot. */
 const probeState = hotSafe<BackgroundProbeState>("narrafork.dbIntegrityProbe", () => ({
 	ownerVersion: 1,
 	restartRequired: false,
-	scheduled: false,
-	timer: undefined,
 	running: new Set(),
 	queue: new TaskQueue({ concurrency: 1, maxQueued: 8, maxQueuedBytes: 0 }),
 	tasks: new Set(),
 	cancelled: false,
 }));
+if (probeState.timer !== undefined) {
+	clearTimeout(probeState.timer);
+	probeState.timer = undefined;
+}
 // Inspect provenance before adding compatibility fields: an empty legacy registry does not prove exit.
 probeState.restartRequired ||= probeState.ownerVersion !== 1 || !probeState.queue;
 probeState.queue ??= new TaskQueue({ concurrency: 1, maxQueued: 8, maxQueuedBytes: 0 });
@@ -217,8 +202,7 @@ async function stopIntegrityProbe(
 async function executeIntegrityProbe(
 	mode: IntegrityProbeMode,
 	options: {
-		timeoutMs?: number;
-		/** test-only: override the spawned command (timeout / oversized-output coverage). */
+		/** test-only: override the spawned command for subprocess failure coverage. */
 		command?: string[];
 		signal?: AbortSignal;
 	} = {},
@@ -237,7 +221,6 @@ async function executeIntegrityProbe(
 		return { status: "unavailable", mode, details: "database file not found", durationMs: 0 };
 	}
 
-	let timer: ReturnType<typeof setTimeout> | undefined;
 	let handle: WorkerHandle<Bun.Subprocess<"ignore", "pipe", "pipe">> | undefined;
 	let permit: Awaited<ReturnType<TaskQueue["acquire"]>> | undefined;
 	let abort: (() => void) | undefined;
@@ -283,12 +266,7 @@ async function executeIntegrityProbe(
 		abort = stop;
 		options.signal?.addEventListener("abort", abort, { once: true });
 		if (options.signal?.aborted) abort();
-		let timedOut = false;
 		let overflow = false;
-		timer = setTimeout(() => {
-			timedOut = true;
-			stop();
-		}, options.timeoutMs ?? PROBE_TIMEOUT_MS);
 		const onOverflow = () => {
 			overflow = true;
 			stop();
@@ -304,14 +282,6 @@ async function executeIntegrityProbe(
 				status: "unavailable",
 				mode,
 				details: overflow ? "probe output limit exceeded" : "probe cancelled",
-				durationMs: Date.now() - startedAt,
-			};
-		}
-		if (timedOut) {
-			return {
-				status: "unavailable",
-				mode,
-				details: `probe timed out after ${options.timeoutMs ?? PROBE_TIMEOUT_MS}ms`,
 				durationMs: Date.now() - startedAt,
 			};
 		}
@@ -334,7 +304,6 @@ async function executeIntegrityProbe(
 			durationMs: Date.now() - startedAt,
 		};
 	} finally {
-		if (timer) clearTimeout(timer);
 		if (abort) options.signal?.removeEventListener("abort", abort);
 		outputController.abort();
 		if (handle) {
@@ -347,7 +316,7 @@ async function executeIntegrityProbe(
 }
 export function runIntegrityProbe(
 	mode: IntegrityProbeMode,
-	options: { timeoutMs?: number; command?: string[]; signal?: AbortSignal } = {},
+	options: { command?: string[]; signal?: AbortSignal } = {},
 ): Promise<IntegrityProbeReport> {
 	if (probeState.cancelled && !probeState.restartRequired)
 		return Promise.resolve({
@@ -359,154 +328,127 @@ export function runIntegrityProbe(
 	return trackProbeTask(executeIntegrityProbe(mode, options));
 }
 
-export interface BackgroundIntegrityCheckOptions {
-	/** Skip the probe when the previous shutdown was clean (WAL + NORMAL makes the file trustworthy). */
-	wasClean: boolean;
-	/** Skip on Bun --hot reloads: the same process already verified (or skipped) this database. */
-	isHotReload: boolean;
-	delayMs?: number;
-	/**
-	 * Which backend's verification capability to consult. Defaults to SQLite, the only wired backend.
-	 *
-	 * Injectable so the "this engine cannot be probed out of band" branch is testable without a
-	 * second backend existing — an untested branch is a branch nobody can trust when it first fires.
-	 */
+interface ManualCheckOptions {
 	verification?: DatabaseVerificationPort;
-	/** test-only: replace the subprocess probe so the decision/bookkeeping paths need no spawn. */
-	probe?: (mode: IntegrityProbeMode) => Promise<IntegrityProbeReport>;
-	/** test-only: called once the probe result has been fully handled. */
-	onSettled?: (report: IntegrityProbeReport) => void;
+	/** Tests can provide a controlled process result without touching a database. */
+	probe?: (
+		mode: IntegrityProbeMode,
+		options: { signal: AbortSignal },
+	) => Promise<IntegrityProbeReport>;
 }
 
-/** Why the probe was (or was not) scheduled. Returned so the decision is observable in tests. */
-export type BackgroundIntegrityDecision =
-	| "scheduled"
-	| "already_scheduled"
-	| "disabled_by_env"
-	| "hot_reload"
-	| "restart_required"
-	| "repair_pending"
-	| "clean_shutdown"
-	/** The backend has no out-of-band verification concept — not a failure, and not a silent "ok". */
-	| "unsupported_by_backend";
-
-/**
- * Verify the database in the background, after the server is already serving.
- *
- * Returns immediately. The probe itself runs in a subprocess, so nothing here occupies the main
- * thread beyond spawning and reading a short report.
- */
-export function scheduleBackgroundIntegrityCheck(
-	options: BackgroundIntegrityCheckOptions,
-): BackgroundIntegrityDecision {
-	if (probeState.scheduled || probeState.closing || probeState.permanent)
-		return "already_scheduled";
-	if (probeState.restartRequired) return "restart_required";
-	if (probeState.cancelled) return "already_scheduled";
-
-	// Gate on the backend's capability BEFORE reading env or markers: a backend with no out-of-band
-	// verification has nothing for any of those knobs to configure. Note what this must never become:
-	// a probe that returns "ok" for an engine it cannot inspect. That would retire the whole
-	// corruption-detection path while every log line kept saying the database is healthy.
-	const verification = options.verification ?? sqliteVerificationPort;
-	const probeCapability = verification.outOfBandProbe();
-	if (!probeCapability.supported) {
-		logger.info("Background database verification not applicable for this backend", {
-			backendId: verification.backendId,
-			code: probeCapability.code,
-			reason: probeCapability.reason,
-		});
-		return "unsupported_by_backend";
-	}
-	if (!probeCapability.value.readOnly) {
-		// A verification pass that can write would contend with live sessions for the write lock and
-		// could mutate the very state it is judging. Refuse rather than schedule it.
-		logger.error("Refusing to schedule a verification probe that is not read-only", {
-			backendId: verification.backendId,
-			description: probeCapability.value.description,
-		});
-		return "unsupported_by_backend";
-	}
-
-	const explicitMode = process.env.NARRAFORK_DB_INTEGRITY_CHECK?.trim();
-	// NARRAFORK_DB_INTEGRITY_CHECK:
-	//   off     never verify;
-	//   full    verify with the authoritative (slower) `integrity_check`;
-	//   always  verify on every startup, including after a clean shutdown (still `quick_check`
-	//           unless `full` / NARRAFORK_DB_FULL_INTEGRITY_CHECK=1 asks for more).
-	if (explicitMode === "off") {
-		logger.info("Background database integrity check disabled", { via: "env" });
-		return "disabled_by_env";
-	}
-	const forceFull =
-		explicitMode === "full" || process.env.NARRAFORK_DB_FULL_INTEGRITY_CHECK === "1";
-
-	if (options.isHotReload) return "hot_reload";
-	// Only a repair that startup still owes suppresses the probe — another verdict would not change
-	// what happens next. A marker in `manual` (automatic repair given up) or `unknown` state MUST
-	// keep probing: that is the only way a hand-repaired database ever gets un-flagged, and the only
-	// way we learn the corruption is still there.
-	if (shouldSkipBackgroundProbe(readPendingDatabaseRepair())) return "repair_pending";
-	if (options.wasClean && !forceFull && explicitMode !== "always") {
-		logger.info("Background database integrity check skipped", { reason: "clean_shutdown" });
-		return "clean_shutdown";
-	}
-
-	probeState.scheduled = true;
-	const mode: IntegrityProbeMode = forceFull ? "full" : "quick";
-	const delayMs = options.delayMs ?? DEFAULT_PROBE_DELAY_MS;
-
-	const timer = setTimeout(() => {
-		probeState.timer = undefined;
-		if (probeState.cancelled) return;
-		void trackProbeTask(
-			(async () => {
-				logger.info("Background database integrity check started", {
-					mode,
-					reason: options.wasClean ? "forced" : "unclean_shutdown",
-					backendId: verification.backendId,
-					probe: probeCapability.value.description,
-				});
-				const report = await (options.probe ?? runIntegrityProbe)(mode);
-				if (probeState.cancelled) return;
-				handleProbeReport(report);
-				options.onSettled?.(report);
-			})(),
-		).catch((error) => {
-			if (!probeState.cancelled)
-				logger.error("Background database integrity check failed", {
-					error: error instanceof Error ? error.message : String(error),
-				});
-		});
-	}, delayMs);
-	probeState.timer = timer;
-	// Never hold the event loop open just for the probe.
-	timer.unref?.();
-	return "scheduled";
+function pendingRepair(): DatabaseIntegrityState["repair"] {
+	const marker = readPendingDatabaseRepair();
+	if (marker) return shouldAttemptAutomaticRepair(marker) ? "database" : "manual";
+	return readPendingFtsRepair() ? "fts" : null;
 }
 
-/** Log + persist a probe verdict. Extracted so the bookkeeping is testable without a subprocess. */
-function handleProbeReport(report: IntegrityProbeReport): void {
+export function getDatabaseIntegrityState(): DatabaseIntegrityState {
+	return (
+		probeState.state ?? {
+			...unsupportedDatabaseIntegrityState,
+			status: "idle",
+			repair: pendingRepair(),
+		}
+	);
+}
+
+/** Return a snapshot immediately; a duplicate request never queues another scan. */
+export function startDatabaseIntegrityCheck(
+	mode: IntegrityProbeMode,
+	options: ManualCheckOptions = {},
+): DatabaseIntegrityState {
+	const capability = (options.verification ?? sqliteVerificationPort).outOfBandProbe();
+	if (!capability.supported || !capability.value.readOnly) return unsupportedDatabaseIntegrityState;
+	if (
+		probeState.restartRequired ||
+		probeState.cancelled ||
+		probeState.closing ||
+		probeState.permanent
+	) {
+		return {
+			...unsupportedDatabaseIntegrityState,
+			status: "unavailable",
+			details: "Server shutting down or restart required",
+		};
+	}
+	if (probeState.controller) return getDatabaseIntegrityState();
+	const controller = new AbortController();
+	const initial: DatabaseIntegrityState = {
+		status: "running",
+		id: generateId(),
+		mode,
+		startedAt: Date.now(),
+		finishedAt: null,
+		details: null,
+		repair: pendingRepair(),
+	};
+	probeState.controller = controller;
+	probeState.state = initial;
+	logger.info("Manual database integrity check started", { mode, id: initial.id });
+	trackProbeTask(
+		(async () => {
+			let result = initial;
+			try {
+				const report = await (options.probe ?? runIntegrityProbe)(mode, {
+					signal: controller.signal,
+				});
+				if (!controller.signal.aborted && !probeState.cancelled) {
+					const repair = handleProbeReport(report);
+					result = {
+						...initial,
+						status: report.status,
+						details: report.status === "ok" ? null : report.details,
+						repair,
+					};
+				}
+			} catch (err) {
+				logger.error("Manual database integrity check failed", { error: String(err) });
+				result = { ...initial, status: "unavailable", details: String(err).slice(0, 500) };
+			} finally {
+				if (controller.signal.aborted || probeState.cancelled)
+					result = { ...initial, status: "cancelled" };
+				probeState.state = { ...result, finishedAt: Date.now() };
+				probeState.controller = undefined;
+			}
+		})(),
+	);
+	return initial;
+}
+
+/** Cancel only the displayed job. A stale tab must not stop another admin's later check. */
+export function cancelDatabaseIntegrityCheck(id: string): DatabaseIntegrityState {
+	const state = getDatabaseIntegrityState();
+	if (state.id === id && state.status === "running" && probeState.controller) {
+		probeState.state = { ...state, status: "cancelling" };
+		probeState.controller.abort();
+	}
+	return getDatabaseIntegrityState();
+}
+
+function handleProbeReport(report: IntegrityProbeReport): DatabaseIntegrityState["repair"] {
 	if (report.status === "ok") {
-		logger.info("Background database integrity check passed", {
+		logger.info("Manual database integrity check passed", {
 			mode: report.mode,
 			durationMs: report.durationMs,
 		});
-		// A healthy database clears a stale flag. This is how a marker left in `manual` state
-		// (automatic repair abandoned, repaired by hand since) stops haunting every startup.
-		if (readPendingDatabaseRepair()) {
+		// A quick pass cannot disprove an index mismatch found by a full check.
+		const previous = readPendingDatabaseRepair();
+		if (
+			previous &&
+			(report.mode === "full" || (previous.mode === "quick" && previous.state !== "unknown"))
+		) {
 			clearPendingDatabaseRepair();
-			logger.info("Cleared stale database repair flag after a passing integrity check");
 		}
-		return;
+		return pendingRepair();
 	}
 	if (report.status === "unavailable") {
 		// Inconclusive, not a corruption signal — do not flag the database for repair.
-		logger.warn("Background database integrity check could not run", {
+		logger.warn("Manual database integrity check could not run", {
 			mode: report.mode,
 			details: report.details,
 		});
-		return;
+		return pendingRepair();
 	}
 	// Only search indexes are broken: rebuild those on the next startup instead of recovering the
 	// whole database. This check is the only one an index gets; startup reads none (fts.ts).
@@ -528,17 +470,17 @@ function handleProbeReport(report: IntegrityProbeReport): void {
 				tables: ftsTables,
 			});
 		}
-		return;
+		return write.ok ? pendingRepair() : "manual";
 	}
-	// Corruption. Log FIRST and unconditionally: persisting the marker can fail (disk full,
-	// permissions) and a confirmed corruption finding must never be lost just because the
-	// bookkeeping was. The repair itself waits for the next startup, because recoverWithCli
-	// replaces the database file underneath live sessions.
-	logger.error("Database corruption detected — repair scheduled for next startup", {
-		mode: report.mode,
-		details: report.details,
-		durationMs: report.durationMs,
-	});
+	// Record the finding but never authorize a whole-database recovery on a normal restart.
+	logger.error(
+		"Database corruption detected — back up the database before requesting offline repair",
+		{
+			mode: report.mode,
+			details: report.details,
+			durationMs: report.durationMs,
+		},
+	);
 	const outcome = recordCorruptionFinding({
 		mode: report.mode,
 		details: report.details,
@@ -547,21 +489,17 @@ function handleProbeReport(report: IntegrityProbeReport): void {
 	if (outcome.action === "failed") {
 		logger.error("Failed to persist the database repair flag — repair will NOT be retried", {
 			error: outcome.error,
-			hint: "free disk space in the NarraFork home directory and restart",
+			hint: "free disk space and run a manual integrity check again",
 		});
 	} else if (outcome.action === "kept" && outcome.state === "manual") {
 		logger.error("Corruption persists after automatic repair was abandoned", {
 			hint: `sqlite3 "${getDbPath()}" ".recover" | sqlite3 "${getDbPath()}.manual"`,
 		});
 	}
+	return outcome.action === "failed" ? "manual" : pendingRepair();
 }
 
-/**
- * Tear down the background probe: cancel a pending schedule and kill any scan in flight.
- *
- * Called from the graceful-shutdown sequence. Without it the probe subprocess is orphaned for up to
- * {@link PROBE_TIMEOUT_MS} and keeps scanning a database the next process may be replacing.
- */
+/** Server shutdown only. Unlike cancelling one job, this closes admission. */
 export function cancelBackgroundIntegrityCheck(
 	options: { permanent?: boolean; deadlineAt?: number } = {},
 ): Promise<{ timerCleared: boolean; killed: number }> {
@@ -569,6 +507,7 @@ export function cancelBackgroundIntegrityCheck(
 	const deadlineAt = options.deadlineAt ?? Date.now() + DEFAULT_SHUTDOWN_TIMEOUT_MS;
 	if (probeState.closing) return awaitProbeDeadline(probeState.closing, deadlineAt);
 	probeState.cancelled = true;
+	probeState.controller?.abort();
 	const timerCleared = probeState.timer !== undefined;
 	clearTimeout(probeState.timer);
 	probeState.timer = undefined;
@@ -590,7 +529,6 @@ export function cancelBackgroundIntegrityCheck(
 				"Legacy integrity probe ownership cannot be confirmed; cold restart required",
 			);
 		while (probeState.tasks.size) await Promise.allSettled([...probeState.tasks]);
-		probeState.scheduled = false;
 		return { timerCleared, killed: handles.length };
 	})();
 	void probeState.closing.catch(() => {});
@@ -613,5 +551,6 @@ export async function resetBackgroundIntegrityCheckForTests(): Promise<void> {
 	probeState.closing = undefined;
 	probeState.permanent = false;
 	probeState.cancelled = false;
-	probeState.scheduled = false;
+	probeState.state = undefined;
+	probeState.controller = undefined;
 }

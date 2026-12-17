@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { consumeCleanShutdownState, ensureFts, ftsIndexFindings, markCleanShutdown } from "../fts";
@@ -9,25 +9,10 @@ import {
 	decodeIntegrityReport,
 	encodeIntegrityReport,
 	type IntegrityProbeReport,
+	isIntegrityCorruption,
 	MAX_REPORT_DETAIL_CHARS,
 	MAX_REPORT_FINDINGS,
 } from "../integrity-protocol";
-
-/**
- * These tests cover the pieces of the background-integrity design that must hold for startup to
- * stay non-blocking AND for a corruption finding to never be lost or retried forever:
- *   - the probe report survives the subprocess stdout round-trip (including noisy output),
- *   - the probe actually runs out-of-process against a real database file, is bounded by its
- *     timeout, and never turns truncated output into a healthy verdict,
- *   - the scheduling decision matrix (clean shutdown / hot reload / marker state / env mode),
- *   - the repair-attempt budget: after it is spent the marker flips to `manual`, automatic repair
- *     stops, and the background probe keeps running so a hand-repaired DB gets un-flagged,
- *   - a marker write failure still logs the corruption,
- *   - cancellation actually tears down the pending timer and the running subprocess,
- *   - ensureFts trusts the caller-supplied clean flag instead of the already-cleared pragma, and
- *     an unclean shutdown costs startup no index scan: a finding that blames only FTS indexes
- *     queues those indexes for the next startup instead of a whole-database recovery.
- */
 
 const MARKER_FILE = "db-integrity-state.json";
 
@@ -36,6 +21,14 @@ function report(overrides: Partial<IntegrityProbeReport> = {}): IntegrityProbeRe
 }
 
 describe("integrity report protocol", () => {
+	test("transient read failures do not authorize a corruption marker", () => {
+		for (const code of ["SQLITE_IOERR", "SQLITE_BUSY", "SQLITE_INTERRUPT", undefined]) {
+			expect(isIntegrityCorruption({ code })).toBe(false);
+		}
+		for (const code of ["SQLITE_CORRUPT", "SQLITE_CORRUPT_INDEX", "SQLITE_NOTADB"]) {
+			expect(isIntegrityCorruption({ code })).toBe(true);
+		}
+	});
 	test("round-trips a report through stdout", () => {
 		const encoded = encodeIntegrityReport({
 			status: "corrupt",
@@ -118,15 +111,12 @@ describe("integrity probe subprocess", () => {
 		rmSync(home, { recursive: true, force: true });
 	});
 
-	async function probeIn(
-		narraforkHome: string,
-		options: { timeoutMs?: number; command?: string[] } = {},
-	) {
+	async function probeIn(narraforkHome: string, options: { command?: string[] } = {}) {
 		const { runIntegrityProbe } = await import("../integrity-check");
 		const previous = process.env.NARRAFORK_HOME;
 		process.env.NARRAFORK_HOME = narraforkHome;
 		try {
-			return await runIntegrityProbe("quick", { timeoutMs: 60_000, ...options });
+			return await runIntegrityProbe("quick", options);
 		} finally {
 			if (previous === undefined) delete process.env.NARRAFORK_HOME;
 			else process.env.NARRAFORK_HOME = previous;
@@ -176,15 +166,23 @@ describe("integrity probe subprocess", () => {
 		}
 	}, 90_000);
 
-	test("kills and reports unavailable when the probe outlives its timeout", async () => {
+	test("does not arm a scan deadline, even for a long-running subprocess", async () => {
 		createHealthyDb();
-		// A probe that never reports: stands in for a multi-GB scan that exceeds PROBE_TIMEOUT_MS.
-		const report = await probeIn(home, {
-			timeoutMs: 400,
-			command: [process.execPath, "-e", "await Bun.sleep(60_000)"],
-		});
-		expect(report.status).toBe("unavailable");
-		expect(report.details).toContain("timed out");
+		const timer = spyOn(globalThis, "setTimeout");
+		try {
+			const result = await probeIn(home, {
+				command: [
+					process.execPath,
+					"-e",
+					`await Bun.sleep(30); console.log(${JSON.stringify(encodeIntegrityReport(report({ durationMs: 3_600_000 })))});`,
+				],
+			});
+			expect(result.status).toBe("ok");
+			expect(result.durationMs).toBe(3_600_000);
+			expect(timer.mock.calls.filter(([, ms]) => Number(ms) > 250)).toEqual([]);
+		} finally {
+			timer.mockRestore();
+		}
 	}, 30_000);
 
 	test("does not report ok when output exceeds the capture cap and the report is cut off", async () => {
@@ -201,7 +199,6 @@ describe("integrity probe subprocess", () => {
 			`console.log(${JSON.stringify(encodeIntegrityReport(report({ durationMs: 5 })))});`,
 		].join("\n");
 		const result = await probeIn(home, {
-			timeoutMs: 30_000,
 			command: [process.execPath, "-e", script],
 		});
 		expect(result.status).toBe("unavailable");
@@ -272,13 +269,14 @@ describe("pending repair marker", () => {
 		expect(marker.attempts).toBe(0);
 		expect(marker.lastAttemptAt).toBeNull();
 		expect(marker.mode).toBe("full");
-		// Legacy markers must keep their original meaning: repair on the next startup.
+		// A legacy finding remains pending but no longer authorizes an automatic repair.
 		expect(shouldAttemptAutomaticRepair(marker)).toBe(true);
 	});
 
 	test("treats an unreadable marker as unknown: still flagged, but never auto-repaired", async () => {
-		const { readPendingDatabaseRepair, shouldAttemptAutomaticRepair, shouldSkipBackgroundProbe } =
-			await import("../integrity-state");
+		const { readPendingDatabaseRepair, shouldAttemptAutomaticRepair } = await import(
+			"../integrity-state"
+		);
 		writeFileSync(join(home, MARKER_FILE), "{ truncated");
 		const marker = readPendingDatabaseRepair();
 		expect(marker).not.toBeNull();
@@ -287,7 +285,6 @@ describe("pending repair marker", () => {
 		// A corrupt marker file is not evidence of a corrupt database: do not spend minutes of
 		// blocking recovery on it, but do let the probe establish the real state.
 		expect(shouldAttemptAutomaticRepair(marker)).toBe(false);
-		expect(shouldSkipBackgroundProbe(marker)).toBe(false);
 	});
 
 	test("spends the attempt budget, then abandons automatic repair", async () => {
@@ -297,7 +294,6 @@ describe("pending repair marker", () => {
 			readPendingDatabaseRepair,
 			recordAutomaticRepairAttempt,
 			shouldAttemptAutomaticRepair,
-			shouldSkipBackgroundProbe,
 			writePendingDatabaseRepair,
 		} = await import("../integrity-state");
 
@@ -330,10 +326,8 @@ describe("pending repair marker", () => {
 		if (!abandoned) return;
 		expect(abandoned.state).toBe("manual");
 		expect(abandoned.attempts).toBe(MAX_AUTOMATIC_REPAIR_ATTEMPTS);
-		// Abandoned means "a human owns this now": no more blocking startup repair, but the
-		// background probe must keep verifying so a manual fix can un-flag the database.
+		// A later manual verification can clear the flag after the database is repaired.
 		expect(shouldAttemptAutomaticRepair(abandoned)).toBe(false);
-		expect(shouldSkipBackgroundProbe(abandoned)).toBe(false);
 	});
 
 	test("re-detecting corruption never resets the budget or revives abandoned repair", async () => {
@@ -390,139 +384,115 @@ describe("pending repair marker", () => {
 	});
 });
 
-describe("scheduleBackgroundIntegrityCheck decisions", () => {
+describe("manual integrity checks", () => {
 	let home = "";
 	let previousHome: string | undefined;
-	let previousMode: string | undefined;
-	let previousFull: string | undefined;
-
 	beforeEach(async () => {
 		const { resetBackgroundIntegrityCheckForTests } = await import("../integrity-check");
 		await resetBackgroundIntegrityCheckForTests();
-		home = mkdtempSync(join(tmpdir(), "narrafork-integrity-decide-"));
+		home = mkdtempSync(join(tmpdir(), "nf-manual-check-"));
 		previousHome = process.env.NARRAFORK_HOME;
-		previousMode = process.env.NARRAFORK_DB_INTEGRITY_CHECK;
-		previousFull = process.env.NARRAFORK_DB_FULL_INTEGRITY_CHECK;
 		process.env.NARRAFORK_HOME = home;
-		delete process.env.NARRAFORK_DB_INTEGRITY_CHECK;
-		delete process.env.NARRAFORK_DB_FULL_INTEGRITY_CHECK;
 	});
-
 	afterEach(async () => {
 		const { resetBackgroundIntegrityCheckForTests } = await import("../integrity-check");
 		await resetBackgroundIntegrityCheckForTests();
-		for (const [key, value] of [
-			["NARRAFORK_HOME", previousHome],
-			["NARRAFORK_DB_INTEGRITY_CHECK", previousMode],
-			["NARRAFORK_DB_FULL_INTEGRITY_CHECK", previousFull],
-		] as const) {
-			if (value === undefined) delete process.env[key];
-			else process.env[key] = value;
-		}
+		if (previousHome === undefined) delete process.env.NARRAFORK_HOME;
+		else process.env.NARRAFORK_HOME = previousHome;
 		rmSync(home, { recursive: true, force: true });
 	});
 
-	/** Schedule with a probe that never runs (long delay) and report only the decision. */
-	async function decide(options: { wasClean: boolean; isHotReload?: boolean }) {
-		const { resetBackgroundIntegrityCheckForTests, scheduleBackgroundIntegrityCheck } =
+	test("a manual full scan uses a real read-only subprocess and publishes its verdict", async () => {
+		const { startDatabaseIntegrityCheck, getDatabaseIntegrityState, runIntegrityProbe } =
 			await import("../integrity-check");
-		const decision = scheduleBackgroundIntegrityCheck({
-			wasClean: options.wasClean,
-			isHotReload: options.isHotReload ?? false,
-			delayMs: 600_000,
-			probe: async () => report(),
+		const db = new Database(join(home, "narrafork.db"));
+		db.run("CREATE TABLE t (value text unique)");
+		db.close();
+		const finished = Promise.withResolvers<IntegrityProbeReport>();
+		const initial = startDatabaseIntegrityCheck("full", {
+			probe: (mode, options) => {
+				const work = runIntegrityProbe(mode, options);
+				finished.resolve(work);
+				return work;
+			},
 		});
-		await resetBackgroundIntegrityCheckForTests();
-		return decision;
-	}
+		expect(initial.status).toBe("running");
+		expect(await finished.promise).toMatchObject({ status: "ok", mode: "full" });
+		expect(getDatabaseIntegrityState()).toMatchObject({
+			id: initial.id,
+			status: "ok",
+			mode: "full",
+			repair: null,
+		});
+	}, 30_000);
+	test("coalesces starts, waits for actual cancellation and ignores stale ids", async () => {
+		const {
+			startDatabaseIntegrityCheck: start,
+			getDatabaseIntegrityState: state,
+			cancelDatabaseIntegrityCheck: cancel,
+		} = await import("../integrity-check");
+		const { readPendingDatabaseRepair } = await import("../integrity-state");
+		const release = Promise.withResolvers<IntegrityProbeReport>();
+		let calls = 0;
+		let signal: AbortSignal | undefined;
+		const options = {
+			probe: (_mode: string, opts: { signal: AbortSignal }) => {
+				calls++;
+				signal = opts.signal;
+				return release.promise;
+			},
+		};
+		expect(state().status).toBe("idle");
+		const first = start("full", options);
+		expect(first).toMatchObject({ status: "running", mode: "full" });
+		expect(start("quick", options)).toEqual(first);
+		expect(cancel("stale")).toEqual(first);
+		expect(signal?.aborted).toBe(false);
+		expect(cancel(first.id ?? "").status).toBe("cancelling");
+		expect(signal?.aborted).toBe(true);
+		expect(start("full", options).status).toBe("cancelling");
+		expect(calls).toBe(1);
+		release.resolve(report({ status: "corrupt", mode: "full" }));
+		await release.promise;
+		expect(state().status).toBe("cancelled");
+		expect(readPendingDatabaseRepair()).toBeNull();
+		const next = start("quick", { probe: async () => report() });
+		expect(next.id).not.toBe(first.id);
+		expect(cancel(first.id ?? "")).toEqual(next);
+		await Promise.resolve();
+		expect(state().status).toBe("ok");
+		expect(state().finishedAt).not.toBeNull();
+	});
 
-	function writeMarker(state: "pending" | "manual", attempts = 0): void {
-		mkdirSync(home, { recursive: true });
-		writeFileSync(
-			join(home, MARKER_FILE),
-			JSON.stringify({
-				mode: "quick",
-				details: "malformed database disk image",
-				detectedAt: "2026-07-27T00:00:00.000Z",
-				state,
-				attempts,
-				lastAttemptAt: null,
-			}),
+	test("a quick pass does not clear a previous full-check failure", async () => {
+		const { startDatabaseIntegrityCheck: start, getDatabaseIntegrityState: state } = await import(
+			"../integrity-check"
 		);
-	}
-
-	test("unclean shutdown schedules a probe, clean shutdown does not", async () => {
-		expect(await decide({ wasClean: false })).toBe("scheduled");
-		expect(await decide({ wasClean: true })).toBe("clean_shutdown");
-	});
-
-	test("hot reload never schedules, whatever the shutdown state was", async () => {
-		expect(await decide({ wasClean: false, isHotReload: true })).toBe("hot_reload");
-		expect(await decide({ wasClean: true, isHotReload: true })).toBe("hot_reload");
-	});
-
-	test("`off` disables verification even after an unclean shutdown", async () => {
-		process.env.NARRAFORK_DB_INTEGRITY_CHECK = "off";
-		expect(await decide({ wasClean: false })).toBe("disabled_by_env");
-		expect(await decide({ wasClean: true })).toBe("disabled_by_env");
-	});
-
-	test("`full` and `always` force verification after a clean shutdown", async () => {
-		process.env.NARRAFORK_DB_INTEGRITY_CHECK = "full";
-		expect(await decide({ wasClean: true })).toBe("scheduled");
-		process.env.NARRAFORK_DB_INTEGRITY_CHECK = "always";
-		expect(await decide({ wasClean: true })).toBe("scheduled");
-		delete process.env.NARRAFORK_DB_INTEGRITY_CHECK;
-		process.env.NARRAFORK_DB_FULL_INTEGRITY_CHECK = "1";
-		expect(await decide({ wasClean: true })).toBe("scheduled");
-	});
-
-	test("`off` still wins over a forced full check", async () => {
-		process.env.NARRAFORK_DB_INTEGRITY_CHECK = "off";
-		process.env.NARRAFORK_DB_FULL_INTEGRITY_CHECK = "1";
-		expect(await decide({ wasClean: false })).toBe("disabled_by_env");
-	});
-
-	test("a queued repair suppresses the probe; an abandoned one does not", async () => {
-		writeMarker("pending");
-		expect(await decide({ wasClean: false })).toBe("repair_pending");
-		// This is the regression that made verification permanently dead: the marker survived a
-		// failed repair, so the probe was skipped forever.
-		writeMarker("manual", 2);
-		expect(await decide({ wasClean: false })).toBe("scheduled");
-		// Even after a clean shutdown, `always` must still get through an abandoned marker.
-		process.env.NARRAFORK_DB_INTEGRITY_CHECK = "always";
-		expect(await decide({ wasClean: true })).toBe("scheduled");
-	});
-
-	test("an unreadable marker does not suppress the probe", async () => {
-		mkdirSync(home, { recursive: true });
-		writeFileSync(join(home, MARKER_FILE), "{ truncated");
-		expect(await decide({ wasClean: false })).toBe("scheduled");
-	});
-
-	test("a second call while a probe is already scheduled is a no-op", async () => {
-		const { scheduleBackgroundIntegrityCheck } = await import("../integrity-check");
-		expect(
-			scheduleBackgroundIntegrityCheck({
-				wasClean: false,
-				isHotReload: false,
-				delayMs: 600_000,
-				probe: async () => report(),
-			}),
-		).toBe("scheduled");
-		expect(
-			scheduleBackgroundIntegrityCheck({
-				wasClean: false,
-				isHotReload: false,
-				delayMs: 600_000,
-				probe: async () => report(),
-			}),
-		).toBe("already_scheduled");
+		const { writePendingDatabaseRepair, readPendingDatabaseRepair } = await import(
+			"../integrity-state"
+		);
+		writePendingDatabaseRepair({
+			mode: "quick",
+			details: "bad page",
+			attempts: 1,
+			detectedAt: new Date().toISOString(),
+		});
+		expect(state()).toMatchObject({ status: "idle", repair: "database" });
+		start("full", {
+			probe: async () =>
+				report({ status: "corrupt", mode: "full", details: "missing index entry" }),
+		});
+		await Promise.resolve();
+		expect(readPendingDatabaseRepair()).toMatchObject({ mode: "full", attempts: 1 });
+		start("quick", { probe: async () => report() });
+		await Promise.resolve();
+		expect(state().repair).toBe("database");
+		start("full", { probe: async () => report({ mode: "full" }) });
+		await Promise.resolve();
+		expect(state().repair).toBeNull();
 	});
 });
-
-describe("background probe bookkeeping", () => {
+describe("manual probe bookkeeping", () => {
 	let home = "";
 	let previousHome: string | undefined;
 
@@ -542,25 +512,18 @@ describe("background probe bookkeeping", () => {
 		rmSync(home, { recursive: true, force: true });
 	});
 
-	/** Schedule with an injected verdict and resolve once the result has been fully handled. */
-	async function runWithVerdict(
-		verdict: IntegrityProbeReport,
-		options: { wasClean?: boolean } = {},
-	): Promise<void> {
-		const { scheduleBackgroundIntegrityCheck } = await import("../integrity-check");
-		await new Promise<void>((resolve, reject) => {
-			const decision = scheduleBackgroundIntegrityCheck({
-				wasClean: options.wasClean ?? false,
-				isHotReload: false,
-				delayMs: 1,
-				probe: async () => verdict,
-				onSettled: () => resolve(),
-			});
-			if (decision !== "scheduled") reject(new Error(`probe not scheduled: ${decision}`));
-		});
+	async function runWithVerdict(verdict: IntegrityProbeReport): Promise<void> {
+		const { startDatabaseIntegrityCheck, getDatabaseIntegrityState } = await import(
+			"../integrity-check"
+		);
+		expect(startDatabaseIntegrityCheck(verdict.mode, { probe: async () => verdict }).status).toBe(
+			"running",
+		);
+		await Promise.resolve();
+		expect(getDatabaseIntegrityState().status).toBe(verdict.status);
 	}
 
-	test("a corruption verdict flags the database for the next startup", async () => {
+	test("a corruption verdict flags the database for offline repair", async () => {
 		const { readPendingDatabaseRepair } = await import("../integrity-state");
 		await runWithVerdict(report({ status: "corrupt", details: "page 42 is never used" }));
 		const marker = readPendingDatabaseRepair();
@@ -576,9 +539,7 @@ describe("background probe bookkeeping", () => {
 		await runWithVerdict(report({ status: "corrupt", details }));
 		expect(readPendingDatabaseRepair()).toBeNull();
 		expect(readPendingFtsRepair()).toMatchObject({ tables: ["narrator_blocks_fts"], details });
-		// A second finding (next startup's probe) adds to the queue rather than replacing it.
-		const { resetBackgroundIntegrityCheckForTests } = await import("../integrity-check");
-		await resetBackgroundIntegrityCheckForTests();
+		// A second manual finding adds to the queue rather than replacing it.
 		await runWithVerdict(
 			report({ status: "corrupt", details: 'fts5: checksum mismatch for table "narrators_fts"' }),
 		);
@@ -587,7 +548,7 @@ describe("background probe bookkeeping", () => {
 
 	test("an inconclusive verdict never flags the database", async () => {
 		const { readPendingDatabaseRepair } = await import("../integrity-state");
-		await runWithVerdict(report({ status: "unavailable", details: "probe timed out" }));
+		await runWithVerdict(report({ status: "unavailable", details: "database busy" }));
 		expect(readPendingDatabaseRepair()).toBeNull();
 	});
 
@@ -654,30 +615,12 @@ describe("cancelBackgroundIntegrityCheck", () => {
 		rmSync(home, { recursive: true, force: true });
 	});
 
-	test("clears a pending schedule so the probe never starts", async () => {
-		const { cancelBackgroundIntegrityCheck, scheduleBackgroundIntegrityCheck } = await import(
+	test("shutdown closes manual admission even before the first scan", async () => {
+		const { cancelBackgroundIntegrityCheck, startDatabaseIntegrityCheck } = await import(
 			"../integrity-check"
 		);
-		let probeStarted = false;
-		expect(
-			scheduleBackgroundIntegrityCheck({
-				wasClean: false,
-				isHotReload: false,
-				delayMs: 20,
-				probe: async () => {
-					probeStarted = true;
-					return report();
-				},
-			}),
-		).toBe("scheduled");
-
-		expect(await cancelBackgroundIntegrityCheck()).toEqual({ timerCleared: true, killed: 0 });
 		await cancelBackgroundIntegrityCheck();
-		expect(scheduleBackgroundIntegrityCheck({ wasClean: false, isHotReload: false })).toBe(
-			"already_scheduled",
-		);
-		await Bun.sleep(120);
-		expect(probeStarted).toBe(false);
+		expect(startDatabaseIntegrityCheck("quick").status).toBe("unavailable");
 	});
 
 	function fakeProbe() {
@@ -868,23 +811,17 @@ describe("cancelBackgroundIntegrityCheck", () => {
 	});
 	test("drains an already-started scheduled task and suppresses its cancelled bookkeeping", async () => {
 		const {
-			scheduleBackgroundIntegrityCheck,
+			startDatabaseIntegrityCheck,
+			getDatabaseIntegrityState,
 			cancelBackgroundIntegrityCheck,
 			getIntegrityCheckShutdownSnapshot,
 		} = await import("../integrity-check");
 		const started = Promise.withResolvers<void>();
 		const release = Promise.withResolvers<IntegrityProbeReport>();
-		let handled = false;
-		scheduleBackgroundIntegrityCheck({
-			wasClean: false,
-			isHotReload: false,
-			delayMs: 0,
+		startDatabaseIntegrityCheck("quick", {
 			probe: () => {
 				started.resolve();
 				return release.promise;
-			},
-			onSettled: () => {
-				handled = true;
 			},
 		});
 		await started.promise;
@@ -892,9 +829,10 @@ describe("cancelBackgroundIntegrityCheck", () => {
 			"shutdown deadline",
 		);
 		expect(getIntegrityCheckShutdownSnapshot().pendingTasks).toBe(1);
-		release.resolve(report());
+		release.resolve(report({ status: "corrupt" }));
 		await cancelBackgroundIntegrityCheck();
-		expect(handled).toBe(false);
+		expect(getDatabaseIntegrityState().status).toBe("cancelled");
+		expect((await import("../integrity-state")).readPendingDatabaseRepair()).toBeNull();
 		expect(getIntegrityCheckShutdownSnapshot().pendingTasks).toBe(0);
 	});
 	test("is safe to call repeatedly when nothing is scheduled", async () => {
@@ -930,7 +868,7 @@ describe("ensureFts clean-shutdown detection", () => {
 		}
 	});
 
-	test("leaves an unclean shutdown's index verification to the background probe", () => {
+	test("does not verify indexes following an unclean shutdown", () => {
 		const db = createBaseTables();
 		try {
 			const { wasClean } = consumeCleanShutdownState(db);

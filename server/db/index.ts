@@ -157,16 +157,7 @@ if (databaseConfig.backend === "postgres") {
 
 	const startupReport = await lifecycle.start();
 
-	/**
-	 * How the PREVIOUS process exited, plus whether this module evaluation is a Bun --hot reload.
-	 *
-	 * Consumed by the background integrity probe (main.ts) to decide whether verification is
-	 * needed: a clean shutdown means the on-disk state is trustworthy and no scan is warranted.
-	 *
-	 * An unsupported answer degrades to "cannot skip verification" — never to `wasClean: true`. A
-	 * backend that cannot report how it was last closed must not be treated as having closed
-	 * cleanly, because that silently retires the whole corruption-detection path.
-	 */
+	/** Previous exit state for diagnostics only. Never schedule a scan based on this marker. */
 	startupShutdownState = startupReport.startup.supported
 		? ({
 				wasClean: startupReport.startup.value.wasClean,

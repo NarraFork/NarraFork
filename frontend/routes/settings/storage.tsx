@@ -4,6 +4,7 @@ import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { BlockBackfillCard } from "../../components/settings/BlockBackfillCard";
 import { CredentialTransferCard } from "../../components/settings/CredentialTransferCard";
+import { DatabaseIntegrityCard } from "../../components/settings/DatabaseIntegrityCard";
 import { DataPortabilityCard } from "../../components/settings/DataPortabilityCard";
 import { StorageRetentionSection } from "../../components/settings/StorageRetentionSection";
 import { StorageSection } from "../../components/settings/StorageSection";
@@ -23,6 +24,7 @@ function SettingsStoragePage() {
 			<Title order={3}>{t("storageSection")}</Title>
 			<StorageRetentionSection onSettled={refreshStorage} />
 			<TableRetentionSection />
+			<DatabaseIntegrityCard />
 			<BlockBackfillCard />
 			<StorageSection refreshToken={refreshToken} />
 			<DataPortabilityCard />

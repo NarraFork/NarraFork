@@ -12,6 +12,8 @@ anchors:
   - server/services/storage-history-service.ts
   - server/db/backend/sqlite-maintenance.ts
   - frontend/components/settings/BlockBackfillCard.tsx
+  - frontend/components/settings/DatabaseIntegrityCard.tsx
+  - shared/database-integrity.ts
   - frontend/components/settings/StorageRetentionSection.tsx
   - frontend/components/settings/StorageSection.tsx
   - frontend/routes/admin/storage.tsx
@@ -48,13 +50,14 @@ keywords:
   - /admin/storage
   - invalidateStorageCache
 status: draft
-verified_at: 77f53baecba034f8eaf904e904e591ab5332068d
+verified_at: d206ac78e22b2d6a69dd75ec58fe3499b62e87d8
 ---
 # 存储管理与清理
 
 管理员在设置页查看各类数据占用、预览并清理历史会话和工具调用载荷、手动回收数据库空间。全部是 admin 路由（`requireAdmin`），挂在 `/api/storage`。
 
 ## 关键规则
+- `DatabaseIntegrityCard` 是独立于占用统计的 SQLite 完整性检查。仅管理员手动 `POST /database/integrity/start`（`mode: quick|full`），`GET /database/integrity/status` 查看当前或本进程最近的结果，`POST /database/integrity/cancel` 按 `id` 取消。打开页面只读状态，运行期间每 2 秒刷新，离开页面不停止检查。两种模式都读全库且不限时；PG 状态为 `unsupported`、写请求 501。损坏标记与离线修复见[实例锁、完整性与重启恢复](../platform/instance-recovery.md)。
 - 扫描按类别独立作业：`database`、`uploads`、`chatAttachments`、`shares`、`worktrees`、`treeSnapshots`、`requestRecordings`、`savedRequestRecordings`、`dormantIgnored`、`containers`（`shared/storage-categories.ts`）。每类有自己的槽和 abort；同类已在跑时返回当前状态而不叠加（`storage-scan-job.ts`）。路由 `/scan/start`、`/scan/status`、`/scan/cancel`。start/cancel 的 `categories` 收名字（`routes/storage.ts:parseStorageScanSelection`）：本服务器没有的类别（旧页面发来的已删类别，如 P5 删掉的 `coordinatorOutputs`）被丢掉，只剩这类名字时什么都不启动也不取消（不会变成「全部」）；格式不对仍 400。
 - 数据库体积测量走 `DatabaseStoragePort`：SQLite 由 worker 执行分片扫描；后端不能测量就拒绝（`DatabaseStorageUnsupportedError`），不返回零值（`storage/database-storage-port.ts`、`storage/store.ts`）。
 - SQLite 的 `database` 类别总量是整组文件：主库及其 `-wal`/`-shm`，加上主库旁前缀快照库 `narrafork-prefix-snapshots.db` 的三个文件（`storage/sqlite-database-storage.ts`）。快照库只用异步 `stat` 量大小，放在明细的 `prefixSnapshotStore` 里，不做 dbstat，也不计入 `categories`/`objectBytes`/`freelistBytes`（那些只描述主库）（`database-cleanup-service.ts:scanDatabaseBreakdown`）。前端在类别卡片的文件行后加「前缀快照 …」，并在内容分布里单列一行（`StorageSection.tsx`）。清理前后的体积对比仍只算主库。
