@@ -118,11 +118,18 @@ export class TaskQueue {
 	private readonly activeByClass = { normal: 0, short: 0 };
 	private readonly queuedByClass = { normal: 0, short: 0 };
 	private readonly queuedBytesByClass = { normal: 0, short: 0 };
-	private readonly lastKeys: Partial<Record<TaskClass, string>> = {};
+	/** Waiting jobs per key, so per-key limits and rotation never rescan the queue. */
+	private readonly queuedKeys = new Map<string, number>();
+	/**
+	 * When each key (and unkeyed work as one group) was last granted. The least recently
+	 * served waiting group goes next, so one busy key cannot crowd out a third one.
+	 */
+	private readonly servedKeys = new Map<string, number>();
+	private unkeyedServedAt = -1;
+	private grants = 0;
 	private active = 0;
 	private activeBytes = 0;
 	private queuedBytes = 0;
-	private lastKey: string | undefined;
 	private lastClass: TaskClass | undefined;
 	private pumping = false;
 	private pumpAgain = false;
@@ -278,6 +285,8 @@ export class TaskQueue {
 				this.queuedBytes += bytes;
 				this.queuedByClass[taskClass]++;
 				this.queuedBytesByClass[taskClass] += bytes;
+				if (entry.key !== undefined)
+					this.queuedKeys.set(entry.key, (this.queuedKeys.get(entry.key) ?? 0) + 1);
 				this.notify(entry, "queued", waitReason);
 			}
 		});
@@ -343,28 +352,39 @@ export class TaskQueue {
 			if (bytes > this.options.normalQueue.maxQueuedBytes - this.queuedBytesByClass.normal)
 				return "normal-bytes";
 		}
-		if (
-			key !== undefined &&
-			this.waiting.filter((entry) => entry.key === key).length >= this.options.maxQueuedPerKey
-		)
+		if (key !== undefined && (this.queuedKeys.get(key) ?? 0) >= this.options.maxQueuedPerKey)
 			return "key-count";
 		return undefined;
 	}
 
+	private servedAt(key: string | undefined): number {
+		return key === undefined ? this.unkeyedServedAt : (this.servedKeys.get(key) ?? -1);
+	}
+
 	private nextInClass(taskClass?: TaskClass): Waiting | undefined {
-		let first: Waiting | undefined;
-		const lastKey = taskClass === undefined ? this.lastKey : this.lastKeys[taskClass];
+		let best: Waiting | undefined;
+		let bestServedAt = Number.POSITIVE_INFINITY;
 		for (const entry of this.waiting) {
 			if (
 				(taskClass !== undefined && entry.taskClass !== taskClass) ||
 				this.waitReason(entry.taskClass, entry.key, entry.bytes) !== undefined
 			)
 				continue;
-			first ??= entry;
-			if (first.key === undefined) return first;
-			if (entry.key !== undefined && entry.key !== lastKey) return entry;
+			// An unkeyed head keeps plain FIFO, as before keys existed.
+			if (best === undefined && entry.key === undefined) return entry;
+			// Ties go to queue order: the first waiting job of the least recently served group.
+			const servedAt = this.servedAt(entry.key);
+			if (servedAt < bestServedAt) {
+				best = entry;
+				bestServedAt = servedAt;
+			}
 		}
-		return first;
+		return best;
+	}
+
+	private forgetIdleKey(key: string | undefined): void {
+		if (key !== undefined && !this.activeKeys.has(key) && !this.queuedKeys.has(key))
+			this.servedKeys.delete(key);
 	}
 
 	private next(): Waiting | undefined {
@@ -385,6 +405,12 @@ export class TaskQueue {
 		this.queuedBytes -= entry.bytes;
 		this.queuedByClass[entry.taskClass]--;
 		this.queuedBytesByClass[entry.taskClass] -= entry.bytes;
+		if (entry.key !== undefined) {
+			const count = (this.queuedKeys.get(entry.key) ?? 1) - 1;
+			if (count) this.queuedKeys.set(entry.key, count);
+			else this.queuedKeys.delete(entry.key);
+			this.forgetIdleKey(entry.key);
+		}
 		return true;
 	}
 
@@ -434,11 +460,13 @@ export class TaskQueue {
 		this.active++;
 		this.activeBytes += entry.bytes;
 		this.activeByClass[entry.taskClass]++;
-		this.lastKey = entry.key;
-		this.lastKeys[entry.taskClass] = entry.key;
 		this.lastClass = entry.taskClass;
-		if (entry.key !== undefined)
+		this.grants++;
+		if (entry.key === undefined) this.unkeyedServedAt = this.grants;
+		else {
+			this.servedKeys.set(entry.key, this.grants);
 			this.activeKeys.set(entry.key, (this.activeKeys.get(entry.key) ?? 0) + 1);
+		}
 		let released = false;
 		entry.resolve({
 			signal: entry.controller.signal,
@@ -455,6 +483,7 @@ export class TaskQueue {
 					const count = (this.activeKeys.get(entry.key) ?? 1) - 1;
 					if (count) this.activeKeys.set(entry.key, count);
 					else this.activeKeys.delete(entry.key);
+					this.forgetIdleKey(entry.key);
 				}
 				claim?.release();
 				this.pump();

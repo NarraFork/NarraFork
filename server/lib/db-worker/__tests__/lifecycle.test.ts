@@ -22,7 +22,12 @@ import {
 	setDbWorkerSpecifiersForTest,
 	shutdownDbWorkerPool,
 } from "../pool";
-import { DB_WORKER_READY_TIMEOUT_MS, type SelectRowsParams } from "../protocol";
+import {
+	DB_WORKER_READY_TIMEOUT_MS,
+	type DbReadTaskParams,
+	type SelectRowsParams,
+} from "../protocol";
+import { withDbReadScope } from "../read-scope";
 
 const task = { kind: "storageScanContext" } as const;
 const shortTask: SelectRowsParams = {
@@ -251,6 +256,62 @@ test("a burst far past the old 64-read cap waits for readers instead of failing"
 	);
 	expect(results.filter((result) => result.status === "rejected")).toEqual([]);
 	expect(getDbWorkerPoolStats()).toMatchObject({ queued: 0 });
+});
+
+/** A history scan: one of the reads that share the narrower long-read lane. */
+const longTask = { kind: "blockVerifySlice" } as unknown as DbReadTaskParams;
+const postedTaskKinds = () =>
+	posted
+		.filter((message) => message.type === "task")
+		.map((message) => (message as { params?: { kind?: string } }).params?.kind);
+async function waitForPostedTasks(count: number) {
+	for (let tries = 0; postedTaskKinds().length < count && tries < 400; tries++) await Bun.sleep(5);
+	return postedTaskKinds();
+}
+
+test("long reads leave an ordinary reader free for point reads", async () => {
+	// Three readers: one reserved, two ordinary, so long reads may hold one at a time.
+	process.env.NARRAFORK_DB_WORKER_CONCURRENCY = "3";
+	fixture(hanging);
+	const controller = new AbortController();
+	const read = (params: DbReadTaskParams) =>
+		failureOf(runReadTask(unusedDb, params, { signal: controller.signal }));
+	const reads = [read(longTask), read(longTask)];
+	try {
+		expect(await waitForPostedTasks(1)).toEqual(["blockVerifySlice"]);
+		reads.push(read(task));
+		expect(await waitForPostedTasks(2)).toEqual(["blockVerifySlice", "storageScanContext"]);
+		expect(getDbWorkerPoolStats()).toMatchObject({
+			queued: 1,
+			longReads: { active: 1, queued: 1 },
+		});
+	} finally {
+		controller.abort();
+		await Promise.all(reads);
+	}
+});
+
+test("one team's burst past its waiting cap fails only for that team", async () => {
+	// Production default: 1024 waiting reads in all, 256 for any one scope.
+	delete process.env.NARRAFORK_DB_WORKER_MAX_QUEUED;
+	fixture(hanging);
+	const controller = new AbortController();
+	const read = (scope?: string) => {
+		const run = () => runReadTask(unusedDb, task, { signal: controller.signal });
+		return failureOf(scope ? withDbReadScope(scope, run) : run());
+	};
+	const reads = [read("narrator:a")];
+	try {
+		await nextTaskPost.promise;
+		reads.push(...Array.from({ length: 256 }, () => read("narrator:a")));
+		expect(await read("narrator:a")).toMatchObject({ code: "DB_READ_TASK_OVERLOADED" });
+		reads.push(read("narrator:b"), read());
+		await Promise.resolve();
+		expect(getDbWorkerPoolStats()).toMatchObject({ queued: 258 });
+	} finally {
+		controller.abort();
+		await Promise.all(reads);
+	}
 });
 
 test("short reads execute and reuse a worker while the ordinary pool is full", async () => {

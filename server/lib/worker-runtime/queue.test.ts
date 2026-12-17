@@ -195,6 +195,44 @@ describe("TaskQueue admission", () => {
 		(await a2).release();
 		(await a3).release();
 	});
+
+	test("a third key and unkeyed work get turns while two keys stay busy", async () => {
+		const q = queue({ maxQueued: 64 });
+		const order: string[] = [];
+		const hold = await acquire(q, { key: "a" });
+		const pending: Promise<void>[] = [];
+		const enqueue = (label: string, key?: string) =>
+			pending.push(
+				acquire(q, key === undefined ? {} : { key }).then((permit) => {
+					order.push(label);
+					// Release on the next tick so every grant goes through the queue's choice.
+					queueMicrotask(() => permit.release());
+				}),
+			);
+		for (let i = 1; i <= 4; i++) enqueue(`a${i}`, "a");
+		for (let i = 1; i <= 4; i++) enqueue(`b${i}`, "b");
+		enqueue("c1", "c");
+		enqueue("u1");
+		hold.release();
+		await Promise.all(pending);
+		// b, c and unkeyed were never served, so each goes before a's second job.
+		expect(order.slice(0, 4)).toEqual(["b1", "c1", "u1", "a1"]);
+		expect(order).toHaveLength(10);
+	});
+
+	test("the per-key waiting cap counts only that key", async () => {
+		const q = queue({ maxQueued: 8, maxQueuedPerKey: 2 });
+		const hold = await acquire(q, { key: "a" });
+		const a = [acquire(q, { key: "a" }), acquire(q, { key: "a" })];
+		await expect(q.acquire({ key: "a" })).rejects.toMatchObject({
+			code: "TASK_QUEUE_FULL",
+			reason: "key-count",
+		});
+		const b = acquire(q, { key: "b" });
+		hold.release();
+		for (const next of [...a, b]) void next.then((permit) => permit.release());
+		await Promise.all([...a, b]);
+	});
 });
 
 describe("TaskQueue existing active byte budgets", () => {
