@@ -20,6 +20,12 @@
  * (`com.example.duo`). Both flow straight into the registry, so normalization
  * has to happen where the name is minted — see `mcp/tool-bridge.ts` and
  * `services/plugin-agent-tool-bridge.ts`.
+ *
+ * Minting is not the only way an unsafe name reaches a request: stored history also
+ * carries names no current declaration produced (an agent integration's own tools,
+ * a provider the session has since switched away from), and those are replayed
+ * verbatim. The projection stage rewrites them for the wire — see
+ * `projection/turns.ts`.
  */
 
 /** The intersection of the name alphabets accepted by OpenAI/Anthropic/Gemini. */

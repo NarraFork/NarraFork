@@ -67,7 +67,7 @@ verified_at: 1895cb5abc3f6e3e8688a0d9ef0969054d3264e6
 ## 关键规则
 - 适配器族：`AnthropicProvider`；`OpenAIProvider`（`apiMode` 为 responses / completions / codex，缺省 responses，旧的 `responsesApi:false` 映射为 completions）；`GeminiProvider` 与 `GeminiInteractionsProvider`（`createGeminiProvider` 按 `geminiTransport === "interactions"` 选择）。
 - 逐模型协议覆盖：`resolveModelProtocol` 与连接本身协议不符时换一族适配器并沿用代理等连接字段；构造失败则记录警告并回退到提供商默认适配器。
-- 历史构造差异：共享的模型侧投影在 `projection/`（存储行解码、图片字节预取、可见块与顺序，另见 `history-build.ts`）；各适配器的 `buildHistory` 再做自己的线格式。
+- 历史构造差异：共享的模型侧投影在 `projection/`（存储行解码、图片字节预取、可见块与顺序，另见 `history-build.ts`）；各适配器的 `buildHistory` 再做自己的线格式。历史里的工具名在投影阶段按提供商共享字母表规范化：存储行可能持有当前声明之外的名称（集成自带的 `agy:update_steps`、旧提供商遗留的名称），原样重放会让提供商拒绝整个请求且无法靠重试恢复，重写只作用于模型侧，调用与结果按 id 配对不受影响（`projection/turns.ts`）。
 - 工具结果里的图片：OpenAI Chat Completions 按 `toolResultImages` 配置 `off`（默认）/ `inline` / `separate` 三种形状（`shared/tool-result-images.ts`，`openai-provider.ts` 的 `expandChatToolResults`）。
 - Responses 工具结果统一经 `expandResponsesToolResults` 展开：先连续输出本批全部 `function_call_output`，再追加图片和原生媒体 user 项；并行图片附带来源 `call_id`，避免兼容上游把被 user 图片消息打断的调用判为缺失输出（`openai-provider.ts`）。
 - 原生媒体（音视频等）：适配器不支持时，`projectUnsupportedNativeMediaForModel` 在历史里降级并产生警告；`rejectNativeMedia` 对不支持的协议直接抛错，提示选择 Gemini 等（`native-media.ts`）。
@@ -94,7 +94,7 @@ verified_at: 1895cb5abc3f6e3e8688a0d9ef0969054d3264e6
 - `server/lib/agent/provider.ts`：接口与适配器工厂（来源注册与解析见 [模型提供商](index.md)）。
 - `server/lib/agent/projection/`：所有适配器共用的历史第一段投影，各适配器的 `buildHistory` 只做线格式。
 - `shared/agent-protocol/`：协议层与宿主共享的类型与诊断（插件也可复用，不得依赖 `server/`）。
-- 测试：`agent/__tests__/` 下 `anthropic-*`、`openai-*`、`gemini-provider`、`protocol-override`、`*-fallback`、`provider-images`、`native-media-provider`。
+- 测试：`agent/__tests__/` 下 `anthropic-*`、`openai-*`、`gemini-provider`、`protocol-override`、`*-fallback`、`provider-images`、`native-media-provider`、`tool-name-replay`。
 
 ## 改它时
 - 改某个适配器的 `buildHistory` 或线格式：先对照 `projection/` 的共享投影，按提供商对应的 `*-provider-history.test.ts`、`provider-images.test.ts`、`provider-content-boundaries.test.ts` 回归。

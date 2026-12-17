@@ -31,7 +31,7 @@ keywords:
   - 工具名规则
   - tool-load-markers
 status: draft
-verified_at: 3682bce78f1b2b7edd83f785e1b609942587910b
+verified_at: 8ac05c84f6e6bff1f80f2f7ce5c5f611d9c00f45
 ---
 # 工具体系
 
@@ -39,7 +39,7 @@ verified_at: 3682bce78f1b2b7edd83f785e1b609942587910b
 
 ## 关键规则
 - 注册：`tools/index.ts` 在模块末尾调用 `registerCoreTools`，注册 `core` 与 `optional` 两个 provider。provider 的工具是惰性实体化的（首次 `get/all` 才调用 `tools()`），避免循环导入时读到未初始化的绑定；显式 `register` 的工具优先于 provider 里的同名工具；每次变更递增 `revision`（`tool-registry.ts`）。
-- 名称必须符合 `^[a-zA-Z0-9_-]+$`（OpenAI/Anthropic/Gemini 交集）；shell 工具在所有平台都叫 `Bash`，旧别名 `Shell` 在 `get` 中回退到 `Bash`，精确匹配优先（`tool-name.ts`、`ToolRegistry.get`）。MCP 与插件工具的名称在生成处规范化。
+- 名称必须符合 `^[a-zA-Z0-9_-]+$`（OpenAI/Anthropic/Gemini 交集）；shell 工具在所有平台都叫 `Bash`，旧别名 `Shell` 在 `get` 中回退到 `Bash`，精确匹配优先（`tool-name.ts`、`ToolRegistry.get`）。MCP 与插件工具的名称在生成处规范化；声明阶段不合法的工具会被丢弃，历史里已有的非法名称在投影时按同一规则重写（调用与结果两侧），存储行保持原值（`projection/turns.ts`）。
 - core 包括 ToolSearch、Bash、Read/Write/Edit/Glob/Grep、StructView/StructSed、WebSearch/WebFetch、计划模式、子代理（`agentTool`，线上名 `Agent`）、Stop/Watch/Send、Team、Skill、知识库与大纲读取、设备/目录/worktree 切换，以及各类反思确认工具（danger/exit-plan/task）。
 - `OPTIONAL_TOOLS` 是默认不加载的集合：Eval、Terminal、ShareFile、GenUI、ImageGen、Notification、Recall、Browser、ForkNarrator、ScheduledTask、各种 *Admin 工具、知识库编辑、Pack、PluginInstall、OutlineEdit、Pipeline 工具等（`tools/index.ts:OPTIONAL_TOOLS`）。
 - 三种加载模式 `manual` / `auto` / `resident`（`shared/routine-modes.ts`）：manual 只有 `/load` 才进会话；resident 新会话预加载；auto 不预加载，但能被 ToolSearch 发现并按组加载。ToolSearch 只检索已授权的 auto 工具；MCP 命中只加载该工具，内置命中加载其 routine 组；`limit` 1–5，默认 3，query 1–512 字符，整体 10s 超时；排序用有界 BM25（`tool-search-index.ts`）。
