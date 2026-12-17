@@ -10,6 +10,11 @@ import type { DbReadTaskParams } from "./protocol";
 export const DB_READ_DEFAULT_MAX_QUEUED = 1024;
 export const DB_READ_MAX_QUEUED_BYTES = 8 * 1024 * 1024;
 export const DB_READ_NORMAL_MAX_QUEUED_BYTES = 6 * 1024 * 1024;
+/**
+ * Waiting reads per scope (one narrator team). A team past this waits on its own reads failing,
+ * not everyone's; other scopes and unscoped reads keep the rest of the queue.
+ */
+export const DB_READ_MAX_QUEUED_PER_SCOPE = 256;
 export interface DbReadSchedulingConfig {
 	readonly concurrency: number;
 	readonly reservedCapacity: number;
@@ -19,6 +24,9 @@ export interface DbReadSchedulingConfig {
 	readonly normalMaxQueued: number;
 	readonly maxQueuedBytes: number;
 	readonly normalMaxQueuedBytes: number;
+	readonly maxQueuedPerScope: number;
+	/** Long reads (scans, recall, history pages) may hold at most this many readers at once. */
+	readonly longCapacity: number;
 }
 export function readSchedulingConfig(
 	concurrency: number,
@@ -41,6 +49,9 @@ export function readSchedulingConfig(
 		normalMaxQueued: maxQueued - reservedQueued,
 		maxQueuedBytes: DB_READ_MAX_QUEUED_BYTES,
 		normalMaxQueuedBytes: DB_READ_NORMAL_MAX_QUEUED_BYTES,
+		maxQueuedPerScope: Math.min(maxQueued, DB_READ_MAX_QUEUED_PER_SCOPE),
+		// Keep one ordinary reader for point reads whenever there are two or more to share.
+		longCapacity: Math.max(1, concurrency - reservedCapacity - 1),
 	});
 }
 export function classifyReadTask(
@@ -56,4 +67,42 @@ export function classifyReadTask(
 	if (params.kind === "domainRead" && params.task === "readerProbe")
 		return { taskClass: "short", shortSource: "readerProbe" };
 	return { taskClass: "normal" };
+}
+
+const LONG_READ_KINDS: ReadonlySet<DbReadTaskParams["kind"]> = new Set([
+	"recallToolCall",
+	"recallConversation",
+	"storageHistoryRead",
+	"storageHistoryBody",
+	"revertSelectionBody",
+	"blockBackfillSlice",
+	"blockVerifySlice",
+	"blockReindexSlice",
+	"blockIndexQueueSlice",
+	"blockProjectionSlice",
+	"displayPageMessages",
+	"selectChunks",
+]);
+const LONG_DOMAIN_READS: ReadonlySet<string> = new Set([
+	"recallConversation",
+	"recallToolCallDetail",
+	"recallMessage",
+	"recallToolCallPage",
+	"recallToolCallList",
+	"recallOverview",
+	"editorOperationEvidence",
+	"revertPlanSnapshot",
+	"composerDocument",
+	"toolDetailSnapshot",
+]);
+
+/**
+ * Reads known to scan or page through history. Storage scans are left out on purpose: they are a
+ * rare admin action that sizes its shards to every ordinary reader (`storage-scan-runner.ts`).
+ * The rest share a lane narrower than the ordinary readers, so a few of them can never hold
+ * every reader while point lookups wait.
+ */
+export function isLongReadTask(params: DbReadTaskParams): boolean {
+	if (params.kind === "domainRead") return LONG_DOMAIN_READS.has(params.task);
+	return LONG_READ_KINDS.has(params.kind);
 }

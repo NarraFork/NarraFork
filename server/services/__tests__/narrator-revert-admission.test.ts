@@ -256,6 +256,17 @@ test("admission root traversal and acquisition read only bounded identity metada
 	}
 });
 
+test("a subagent's work reads in its team's database read scope", async () => {
+	const { currentDbReadScope } = await import("../../lib/db-worker/read-scope");
+	expect(currentDbReadScope()).toBeUndefined();
+	const scopes = await state.withNarratorWorkAdmission(CHILD, async () => [
+		currentDbReadScope(),
+		await state.withNarratorWorkAdmission(OTHER, async () => currentDbReadScope()),
+	]);
+	expect(scopes).toEqual([`narrator:${ROOT}`, `narrator:${OTHER}`]);
+	expect(currentDbReadScope()).toBeUndefined();
+});
+
 test("minimal admission reads preserve missing narrator errors", async () => {
 	for (const request of [
 		() => state.resolveNarratorAdmissionRoot("missing-admission-narrator"),
