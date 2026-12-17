@@ -417,7 +417,14 @@ export const MermaidDiagram = memo(function MermaidDiagram({
 						{t("mermaidRenderFailed")}
 					</Text>
 				)}
-				<Code block fz="xs" style={boxed ? boxedFallbackCodeStyle : fallbackCodeStyle}>
+				{/* Boxed, the source is a scroll area: give it a focus stop so keyboard
+				    users can scroll it (Safari does not make scrollers focusable). */}
+				<Code
+					block
+					fz="xs"
+					style={boxed ? boxedFallbackCodeStyle : fallbackCodeStyle}
+					tabIndex={boxed ? 0 : undefined}
+				>
 					{code}
 				</Code>
 			</div>
