@@ -79,7 +79,7 @@ import {
 	codexCredentialEditForm,
 	saveCodexCredentialEdit,
 } from "../../lib/codex-use-credit-quota";
-import type { ProxyOverride } from "../../lib/proxy";
+import { buildCodexProxyPatch, type ProxyOverride } from "../../lib/proxy";
 import { relativeTime } from "../../lib/relative-time";
 import { useConfirmDialog } from "../common/confirm-dialog-context";
 import { ProxyOverrideField } from "../common/ProxyOverrideField";
@@ -420,7 +420,8 @@ export const CodexSection = React.memo(function CodexSection({
 	// biome-ignore lint/suspicious/noExplicitAny: dynamic settings JSON
 	const codexProxy = (codexSettingsData as any)?.codex?.proxy as ProxyOverride | undefined;
 	const codexProxyMut = useMutation({
-		mutationFn: (proxy: ProxyOverride | undefined) => api.updateSettings({ codex: { proxy } }),
+		mutationFn: (proxy: ProxyOverride | undefined) =>
+			api.updateSettings(buildCodexProxyPatch(proxy)),
 		onSuccess: () => {
 			qc.invalidateQueries({ queryKey: ["admin", "settings"] });
 			notifications.show({ message: t("proxySaved"), color: "green" });

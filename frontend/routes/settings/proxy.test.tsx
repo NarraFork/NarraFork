@@ -13,6 +13,7 @@ let settingsData = makeSettings();
 function makeSettings() {
 	return {
 		proxy: { mode: "direct" },
+		codex: { proxy: { mode: "direct" } as ProxyOverride },
 		update: {
 			source: "github",
 			githubRepository: "fork/project",
@@ -71,8 +72,14 @@ mock.module("../../lib/api", () => ({
 		updateSettings: async (patch: Record<string, unknown>) => {
 			patches.push(JSON.parse(JSON.stringify(patch)));
 			if (failSave) throw new Error("mock save rejected");
-			const update = patch.update as { proxy: ProxyOverride };
-			settingsData = { ...settingsData, update: { ...settingsData.update, proxy: update.proxy } };
+			if (patch.update) {
+				const update = patch.update as { proxy: ProxyOverride };
+				settingsData = { ...settingsData, update: { ...settingsData.update, proxy: update.proxy } };
+			}
+			if (patch.codex) {
+				const codex = patch.codex as { proxy: ProxyOverride };
+				settingsData = { ...settingsData, codex: { ...settingsData.codex, proxy: codex.proxy } };
+			}
 			return structuredClone(settingsData);
 		},
 	},
@@ -170,6 +177,37 @@ async function clickUpdate(action: string) {
 		await new Promise((resolve) => setTimeout(resolve, 10));
 	});
 }
+
+async function clickCodex(action: string) {
+	const field = container.querySelector("[data-proxy-mode]");
+	const target = Array.from(field?.querySelectorAll("button") ?? []).find(
+		(button) => button.textContent === action,
+	);
+	if (!target) throw new Error("Codex override action not rendered");
+	await act(async () => {
+		target.dispatchEvent(new Event("click", { bubbles: true }));
+		await new Promise((resolve) => setTimeout(resolve, 10));
+	});
+}
+
+describe("codex proxy override wiring", () => {
+	test("inheriting the global policy persists explicit default instead of dropping the field", async () => {
+		const original = structuredClone(settingsData);
+		await renderPage();
+		await clickCodex("inherit");
+		expect(patches).toEqual([{ codex: { proxy: { mode: "default" } } }]);
+		expect(settingsData.codex.proxy).toEqual({ mode: "default" });
+		expect(settingsData.proxy).toEqual(original.proxy);
+	});
+
+	test("custom proxy updates only the codex override", async () => {
+		await renderPage();
+		await clickCodex("custom");
+		expect(patches).toEqual([
+			{ codex: { proxy: { mode: "custom", url: "https://new.example:8443" } } },
+		]);
+	});
+});
 
 describe("update proxy management wiring", () => {
 	test("renders the shared update override and persists explicit inheritance only", async () => {

@@ -28,6 +28,7 @@ import { useUserPreferencesDetail } from "../../hooks/useUserPreferences";
 import { api } from "../../lib/api";
 import { miscApi } from "../../lib/api/misc";
 import {
+	buildCodexProxyPatch,
 	buildOutboundProxyPatch,
 	buildUpdateProxyPatch,
 	buildWebToolProxyPatch,
@@ -551,7 +552,7 @@ function AiProviderOverrides() {
 					name="Codex"
 					value={codexProxy}
 					disabled={saveMut.isPending}
-					onChange={(next) => saveMut.mutate({ codex: { proxy: next } })}
+					onChange={(next) => saveMut.mutate(buildCodexProxyPatch(next))}
 				/>
 				{(customApiProviders.length > 0 || nugProviders.length > 0) && <Divider />}
 				{customApiProviders.map((p) => (
