@@ -110,6 +110,7 @@ import {
 } from "../../db/postgres-schema";
 import { generateId } from "../../lib/id";
 import { logger } from "../../lib/logger";
+import { narratorActivityStaleSql, narratorActivityStamp } from "../narrator-activity-stamp";
 import { lockPgNarratorRefs, restrictPgNarratorLocks } from "../narrator-refs/postgres-store";
 import { bumpMessageVersionsPg } from "../narrator-runtime-counters";
 import { MAILBOX_LIMITS as L } from "./limits";
@@ -1070,7 +1071,16 @@ export function createPostgresRuntimeQueue(
 			const ids = [senderId];
 			if (sender?.type === "subagent" && sender.parentNarratorId) ids.push(sender.parentNarratorId);
 			await bumpMessageVersionsPg(tx, ids);
-			await tx.update(narrators).set({ updatedAt: now() }).where(inArray(narrators.id, ids));
+			const stamp = narratorActivityStamp();
+			await tx
+				.update(narrators)
+				.set({ updatedAt: stamp.at })
+				.where(
+					and(
+						inArray(narrators.id, ids),
+						narratorActivityStaleSql(narrators.updatedAt, stamp.staleBefore),
+					),
+				);
 			const toolCallId = input.senderToolCallId ?? row.sourceToolCallId ?? undefined;
 			const attempt = input.sourceAttempt ?? row.sourceAttempt ?? undefined;
 			if (toolCallId && attempt != null) {
