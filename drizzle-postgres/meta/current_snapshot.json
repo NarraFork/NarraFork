@@ -1,6 +1,6 @@
 {
-  "id": "a58fbd98-f94e-46fe-8841-f092c7656a52",
-  "prevId": "a95da1bb-46af-4a34-acec-53f5c6743f00",
+  "id": "918d2e40-231c-46d9-b751-86f17ccb5b56",
+  "prevId": "a58fbd98-f94e-46fe-8841-f092c7656a52",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -15429,13 +15429,6 @@
           "notNull": true,
           "default": 0
         },
-        "next_seq": {
-          "name": "next_seq",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
         "fork_message_id": {
           "name": "fork_message_id",
           "type": "text",
@@ -15695,13 +15688,6 @@
           "notNull": true,
           "default": "'spec'"
         },
-        "message_count": {
-          "name": "message_count",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "default": 0
-        },
         "total_cost_usd": {
           "name": "total_cost_usd",
           "type": "double precision",
@@ -15861,13 +15847,6 @@
           "type": "text",
           "primaryKey": false,
           "notNull": false
-        },
-        "message_version": {
-          "name": "message_version",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
         },
         "model_history_revision": {
           "name": "model_history_revision",

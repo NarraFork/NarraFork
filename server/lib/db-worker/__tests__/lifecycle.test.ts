@@ -11,7 +11,6 @@ import * as sqlTrace from "../../sql-trace";
 import { WorkerHandle } from "../../worker-runtime/lifecycle";
 import * as failures from "../failure";
 import {
-	DB_WORKER_MAX_QUEUE,
 	DbReadTaskOverloadedError,
 	drainDbWorkerPool,
 	getDbWorkerPoolStats,
@@ -42,6 +41,8 @@ function deferred<T = void>() {
 	});
 	return { promise, resolve };
 }
+/** Overflow tests pin a small count cap; production defaults to a much larger safety net. */
+const TEST_MAX_QUEUED = 64;
 let dir: string;
 let previousSqlDiagnostics: string | undefined;
 let handles: WorkerHandle<Worker>[];
@@ -94,6 +95,7 @@ beforeEach(async () => {
 	nextSpawn = deferred();
 	nextTaskPost = deferred();
 	process.env.NARRAFORK_DB_WORKER_CONCURRENCY = "2";
+	process.env.NARRAFORK_DB_WORKER_MAX_QUEUED = String(TEST_MAX_QUEUED);
 	const create = WorkerHandle.thread;
 	const spawns = spyOn(WorkerHandle, "thread").mockImplementation((entry, options) => {
 		const handle = create(entry, options);
@@ -117,6 +119,7 @@ afterEach(async () => {
 	await shutdownDbWorkerPool();
 	for (const restore of restores.reverse()) restore();
 	delete process.env.NARRAFORK_DB_WORKER_CONCURRENCY;
+	delete process.env.NARRAFORK_DB_WORKER_MAX_QUEUED;
 	delete process.env.NARRAFORK_DB_WORKER;
 	if (previousSqlDiagnostics === undefined) delete process.env.NF_DB_WORKER_SQL_DIAGNOSTICS;
 	else process.env.NF_DB_WORKER_SQL_DIAGNOSTICS = previousSqlDiagnostics;
@@ -219,13 +222,13 @@ test("concurrent cold starts reserve shared permits before awaiting readiness", 
 test("queue bounds overload and cancellation removes every waiter", async () => {
 	fixture(hanging, false);
 	const controller = new AbortController();
-	const jobs = Array.from({ length: (DB_WORKER_MAX_QUEUE * 3) / 4 + 1 }, () =>
+	const jobs = Array.from({ length: (TEST_MAX_QUEUED * 3) / 4 + 1 }, () =>
 		failureOf(runReadTask(unusedDb, task, { signal: controller.signal })),
 	);
 	const error = await failureOf(runReadTask(unusedDb, task));
 	expect(error).toBeInstanceOf(DbReadTaskOverloadedError);
 	expect(error).toMatchObject({ code: "DB_READ_TASK_OVERLOADED" });
-	expect(getDbWorkerPoolStats().queued).toBe((DB_WORKER_MAX_QUEUE * 3) / 4);
+	expect(getDbWorkerPoolStats().queued).toBe((TEST_MAX_QUEUED * 3) / 4);
 	const repeated = await failureOf(runReadTask(unusedDb, task));
 	expect(repeated).toMatchObject({ code: "DB_READ_TASK_OVERLOADED" });
 	controller.abort();
@@ -239,13 +242,24 @@ test("queue bounds overload and cancellation removes every waiter", async () => 
 	});
 });
 
+test("a burst far past the old 64-read cap waits for readers instead of failing", async () => {
+	// Production default: the count cap is a memory safety net, deadlines bound the wait.
+	delete process.env.NARRAFORK_DB_WORKER_MAX_QUEUED;
+	fixture(`${success}\nawait Bun.sleep(5);`);
+	const results = await Promise.allSettled(
+		Array.from({ length: 400 }, () => runReadTask(unusedDb, task)),
+	);
+	expect(results.filter((result) => result.status === "rejected")).toEqual([]);
+	expect(getDbWorkerPoolStats()).toMatchObject({ queued: 0 });
+});
+
 test("short reads execute and reuse a worker while the ordinary pool is full", async () => {
 	const dbPath = shortReadDb();
 	fixture(hanging);
 	const controller = new AbortController();
 	const ordinary = () => failureOf(runReadTask(dbPath, task, { signal: controller.signal }));
 	const active = ordinary();
-	const normalMaxQueued = (DB_WORKER_MAX_QUEUE * 3) / 4;
+	const normalMaxQueued = (TEST_MAX_QUEUED * 3) / 4;
 	const queued = Array.from({ length: normalMaxQueued }, ordinary);
 	try {
 		await nextTaskPost.promise;

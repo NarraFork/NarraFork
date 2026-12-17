@@ -10,6 +10,10 @@ import {
 } from "../../db/schema";
 import { getNarratorWorkerTestDb } from "./narrator-worker-fixture";
 
+// A completed block / tool result advances the sync token without inserting a ref.
+const BUMP_MESSAGE_VERSION =
+	"INSERT INTO narrator_runtime (narrator_id, message_version) VALUES (?, 1) ON CONFLICT(narrator_id) DO UPDATE SET message_version = COALESCE(message_version, 0) + 1";
+
 const fixture = getNarratorWorkerTestDb();
 await fixture.ready;
 const { db, sqlite } = fixture;
@@ -1053,9 +1057,7 @@ describe("pretext exact document transport", () => {
 		const original = narratorMessageQueries.getMessageVersion;
 		narratorMessageQueries.getMessageVersion = async (narratorId: string) => {
 			// A completed block / tool result advances the counter without inserting a ref.
-			sqlite
-				.prepare("UPDATE narrators SET message_version = message_version + 1 WHERE id = ?")
-				.run(narratorId);
+			sqlite.prepare(BUMP_MESSAGE_VERSION).run(narratorId);
 			return original(narratorId);
 		};
 		try {
@@ -1089,9 +1091,7 @@ describe("pretext exact document transport", () => {
 					role: "assistant",
 					contentText: "message 2",
 				});
-				sqlite
-					.prepare("UPDATE narrators SET message_version = message_version + 1 WHERE id = ?")
-					.run(narratorId);
+				sqlite.prepare(BUMP_MESSAGE_VERSION).run(narratorId);
 			}
 			return original(narratorId);
 		};
@@ -1147,9 +1147,7 @@ describe("pretext exact document transport", () => {
 				role: "assistant",
 				contentText: `message ${seq}`,
 			});
-			sqlite
-				.prepare("UPDATE narrators SET message_version = message_version + 1 WHERE id = ?")
-				.run(narratorId);
+			sqlite.prepare(BUMP_MESSAGE_VERSION).run(narratorId);
 			return original(narratorId);
 		};
 		try {

@@ -67,11 +67,11 @@ beforeEach(async () => {
 			id: "narrator",
 			ownerUserId: principal.userId,
 			cwd: workspace,
-			legacyMessageVersion: 7,
 			createdAt: now(),
 			updatedAt: now(),
 		})
 		.run();
+	db.insert(schema.narratorRuntime).values({ narratorId: "narrator", messageVersion: 7 }).run();
 	runtime = new LocalFileChangeRuntime({
 		db,
 		privateRoot: join(root, "private"),

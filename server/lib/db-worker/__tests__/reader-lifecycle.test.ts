@@ -15,7 +15,6 @@ import { getReadDatabaseIdentity, resumeReadDatabase } from "../database-identit
 import {
 	assertDbReadersReady,
 	closeReadDatabase,
-	DB_READ_QUEUE_MAX_TASKS,
 	drainDbWorkerPool,
 	getDbWorkerAvailability,
 	getDbWorkerPoolStats,
@@ -28,6 +27,8 @@ import {
 } from "../pool";
 import type { DbWorkerInbound } from "../protocol";
 
+/** Overflow tests pin a small count cap; production defaults to a much larger safety net. */
+const TEST_MAX_QUEUED = 64;
 let home: string;
 let path: string;
 let db: Database;
@@ -51,6 +52,7 @@ beforeEach(() => {
 	db.run("INSERT INTO marker VALUES ('original')");
 	oldConcurrency = process.env.NARRAFORK_DB_WORKER_CONCURRENCY;
 	process.env.NARRAFORK_DB_WORKER_CONCURRENCY = "2";
+	process.env.NARRAFORK_DB_WORKER_MAX_QUEUED = String(TEST_MAX_QUEUED);
 	resetDbWorkerPoolForTest();
 });
 afterEach(async () => {
@@ -59,6 +61,7 @@ afterEach(async () => {
 	rmSync(home, { recursive: true, force: true });
 	if (oldConcurrency === undefined) delete process.env.NARRAFORK_DB_WORKER_CONCURRENCY;
 	else process.env.NARRAFORK_DB_WORKER_CONCURRENCY = oldConcurrency;
+	delete process.env.NARRAFORK_DB_WORKER_MAX_QUEUED;
 });
 
 describe("owned ephemeral readers", () => {
@@ -578,7 +581,7 @@ describe("admission and identity", () => {
 		);
 		await entered.promise;
 		const controller = new AbortController();
-		const pending = Array.from({ length: (DB_READ_QUEUE_MAX_TASKS * 3) / 4 }, () =>
+		const pending = Array.from({ length: (TEST_MAX_QUEUED * 3) / 4 }, () =>
 			runReadTask(
 				path,
 				{ kind: "selectRows", sql: "SELECT 1", params: [], maxRows: 1 },
@@ -586,11 +589,11 @@ describe("admission and identity", () => {
 			).catch((error) => error),
 		);
 		await new Promise((resolve) => setTimeout(resolve, 0));
-		expect(getDbWorkerPoolStats().queued).toBe((DB_READ_QUEUE_MAX_TASKS * 3) / 4);
+		expect(getDbWorkerPoolStats().queued).toBe((TEST_MAX_QUEUED * 3) / 4);
 		await expect(
 			runEphemeralReadTask(path, { kind: "selectRows", sql: "SELECT 1", params: [], maxRows: 1 }),
 		).resolves.toEqual({ columns: ["1"], rows: [[1]] });
-		expect(getDbWorkerPoolStats().main?.queued).toBe((DB_READ_QUEUE_MAX_TASKS * 3) / 4);
+		expect(getDbWorkerPoolStats().main?.queued).toBe((TEST_MAX_QUEUED * 3) / 4);
 		controller.abort();
 		await Promise.all(pending);
 		expect(getDbWorkerPoolStats().queued).toBe(0);
@@ -612,7 +615,7 @@ describe("admission and identity", () => {
 		);
 		await entered.promise;
 		const controller = new AbortController();
-		const pending = Array.from({ length: (DB_READ_QUEUE_MAX_TASKS * 3) / 4 }, () =>
+		const pending = Array.from({ length: (TEST_MAX_QUEUED * 3) / 4 }, () =>
 			runReadTask(
 				path,
 				{ kind: "selectRows", sql: "SELECT ?", params: ["x".repeat(300000)], maxRows: 1 },
@@ -620,7 +623,7 @@ describe("admission and identity", () => {
 			).catch((error) => error),
 		);
 		await new Promise((resolve) => setTimeout(resolve, 0));
-		expect(getDbWorkerPoolStats().queued).toBeLessThan(DB_READ_QUEUE_MAX_TASKS);
+		expect(getDbWorkerPoolStats().queued).toBeLessThan(TEST_MAX_QUEUED);
 		controller.abort();
 		const results = await Promise.all(pending);
 		expect(

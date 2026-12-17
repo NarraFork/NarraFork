@@ -83,10 +83,9 @@ describe("resolveRetryTarget", () => {
 		it(`contentJson 非数组（${contentJson === null ? "null" : contentJson === undefined ? "未初始化" : "未知结构"}）不得被当作空占位行删除`, () => {
 			const now = "2026-01-01T00:00:00.000Z";
 			sqlite
-				.prepare(
-					"INSERT INTO narrators (id, message_version, created_at, updated_at) VALUES ('n1', 7, ?, ?)",
-				)
+				.prepare("INSERT INTO narrators (id, created_at, updated_at) VALUES ('n1', ?, ?)")
 				.run(now, now);
+			sqlite.run("INSERT INTO narrator_runtime (narrator_id, message_version) VALUES ('n1', 7)");
 			sqlite
 				.prepare(
 					"INSERT INTO narrator_messages (id, narrator_id, role, content_json, content_text, created_at) VALUES ('u1', 'n1', 'user', ?, 'hi', ?)",
@@ -112,7 +111,9 @@ describe("resolveRetryTarget", () => {
 				refs: sqlite
 					.query("SELECT id, message_id, seq FROM narrator_message_refs ORDER BY seq")
 					.all(),
-				version: sqlite.query("SELECT message_version FROM narrators WHERE id = 'n1'").get(),
+				version: sqlite
+					.query("SELECT message_version FROM narrator_runtime WHERE narrator_id = 'n1'")
+					.get(),
 				tools: sqlite
 					.query("SELECT id, status, output_json FROM narrator_tool_calls ORDER BY id")
 					.all(),

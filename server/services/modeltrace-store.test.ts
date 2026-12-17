@@ -5,6 +5,7 @@ import {
 	aclGrants,
 	narratorMessageRefs,
 	narratorMessages,
+	narratorRuntime,
 	narrators,
 	narratorToolCalls,
 	userRecentTabs,
@@ -157,7 +158,6 @@ describe("modeltrace cabin", () => {
 			id: "cabin",
 			ownerUserId: "alice",
 			status: "working",
-			legacyNextSeq: 4,
 			errorMessage: "stale",
 			apiConversationId: "conv",
 			substatus: '["error"]',
@@ -172,6 +172,7 @@ describe("modeltrace cabin", () => {
 				composition: null,
 			},
 		});
+		db.insert(narratorRuntime).values({ narratorId: "cabin", nextSeq: 4 }).run();
 		narrator({ id: "sibling", ownerUserId: "alice" });
 		db.insert(narratorMessages)
 			.values([

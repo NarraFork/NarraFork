@@ -171,11 +171,11 @@ async function seedFixture(owner: HttpFixtureLifetime) {
 				cwd: workspace,
 				ownerUserId: userId,
 				contextProjectId: projectId,
-				legacyMessageVersion: 7,
 				createdAt: now(),
 				updatedAt: now(),
 			})
 			.run();
+		db.insert(schema.narratorRuntime).values({ narratorId: narratorId, messageVersion: 7 }).run();
 	});
 	token = await createToken(userId);
 	otherToken = await createToken(otherId);
@@ -1079,11 +1079,11 @@ describe("action-bound HTTP preview and real local execution", () => {
 				cwd: workspace,
 				ownerUserId: userId,
 				contextProjectId: projectId,
-				legacyMessageVersion: 3,
 				createdAt: now(),
 				updatedAt: now(),
 			})
 			.run();
+		db.insert(schema.narratorRuntime).values({ narratorId: parentId, messageVersion: 3 }).run();
 		db.insert(schema.narratorMessages)
 			.values({
 				id: parentMessage,

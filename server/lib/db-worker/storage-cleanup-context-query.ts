@@ -13,8 +13,8 @@ export const NARRATOR_CLEANUP_COLUMNS = `
 	traits,
 	title,
 	status,
-	-- The count lives on narrator_runtime; NULL there means the legacy column is current.
-	COALESCE((SELECT nrt.message_count FROM narrator_runtime nrt WHERE nrt.narrator_id = narrators.id), message_count, 0) AS messageCount,
+	-- The count lives on narrator_runtime only; no row (or NULL) reads as 0.
+	COALESCE((SELECT nrt.message_count FROM narrator_runtime nrt WHERE nrt.narrator_id = narrators.id), 0) AS messageCount,
 	created_at AS createdAt,
 	updated_at AS updatedAt,
 	last_message_at AS lastMessageAt,

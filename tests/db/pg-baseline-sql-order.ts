@@ -366,7 +366,8 @@ function dataOnly(tokens: readonly Token[]): void {
  * sync), the v3 reinstall of migration 0032 (v2's bodies, skipping state-only writes), the v4
  * reinstall of migration 0092 (v3's bodies, skipping tombstoned sessions), the v5 reinstall of
  * migration 0095 (v4's bodies, with the context summary read from narrator_context_blobs), and
- * the v6 reinstall of migration 0096 (v5's bodies, bumping the revision on narrator_runtime).
+ * the v6 reinstall of migration 0096 (v5's bodies, bumping the revision on narrator_runtime),
+ * and the counter backfill of migration 0098 (it upserts narrator_runtime from narrators).
  * None of them alter, create or drop a relation or column. Each entry is the
  * SHA-256 of the statement as written in the SQL file (trimmed, without its terminating
  * semicolon); a single changed character falls back to the generic rejection and requires a
@@ -1197,6 +1198,10 @@ const REVIEWED_PROCEDURAL_STATEMENTS = new Map<string, string>([
 		"541e10eca6c1051ce210aa8355573f49bafc51cba66378e714751c3b7a75739f",
 		"seed model_history_revision_contracts",
 	],
+	// 0098_narrator-counter-columns.sql — before the narrators counter columns are dropped, copy
+	// them into narrator_runtime (INSERT … SELECT … FROM narrators … ON CONFLICT DO UPDATE, only
+	// filling NULL side values). Data only; the DROP COLUMNs after it are replayed as usual.
+	["15b1629977d5fe59f0059606e74ce8288aa641b3ecd313ee4a7e72fc47701a64", "seed narrator_runtime"],
 ]);
 
 /** The exact source text of one statement, as the allow-list digests were computed. */

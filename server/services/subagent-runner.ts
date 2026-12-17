@@ -28,6 +28,7 @@ import { activeNarrators, withNarratorWorkAdmission } from "./narrator-session-s
 import { registerAndPersistSubagentAlias } from "./subagent-alias";
 import { establishSubagentExecutionSegment } from "./subagent-execution-boundary";
 import { agentMarkdownReference } from "./subagent-label";
+import { withSubagentLaunchSlot } from "./subagent-launch-admission";
 import {
 	assertSubagentModelAvailable,
 	resolveSubagentModelForRun,
@@ -131,18 +132,22 @@ export interface RunSubagentInput {
 }
 
 export function runSubagent(input: RunSubagentInput): Promise<string> {
-	return withNarratorWorkAdmission(input.parentNarratorId, async () => {
-		// The tool executor owns its ordinary lease until the launch receipt is persisted.
-		// A direct caller only needs its own lease through durable child admission.
-		if (input.updateExecutionLease) return launch(input);
-		const lease = tryAcquireFinalUpdateExecution("ordinary", input.parentNarratorId);
-		if (!lease) throw new ValidationError("Agent creation deferred for a NarraFork update.");
-		try {
-			return await launch(input);
-		} finally {
-			lease.release();
-		}
-	});
+	return withNarratorWorkAdmission(input.parentNarratorId, () =>
+		// A burst of starts is admitted a few at a time so its reads do not flood the shared
+		// read queue; the wait comes before a direct caller takes its update lease.
+		withSubagentLaunchSlot(input.signal, async () => {
+			// The tool executor owns its ordinary lease until the launch receipt is persisted.
+			// A direct caller only needs its own lease through durable child admission.
+			if (input.updateExecutionLease) return launch(input);
+			const lease = tryAcquireFinalUpdateExecution("ordinary", input.parentNarratorId);
+			if (!lease) throw new ValidationError("Agent creation deferred for a NarraFork update.");
+			try {
+				return await launch(input);
+			} finally {
+				lease.release();
+			}
+		}),
+	);
 }
 
 async function launch(input: RunSubagentInput): Promise<string> {

@@ -175,27 +175,51 @@ function fillLegacyContextBlobColumns(out: Database): void {
  * Carry each narrator's current model-history revision in the archive's `narrators` column. It
  * lives in `narrator_runtime` (model-history contract v6), which an archive does not carry: the
  * counter only invalidates this instance's caches. The archive keeps the value a reader saw, so
- * an importer seeds from it and never sees an older revision for the same session. The message
- * counters (`next_seq`, `message_version`, `message_count`) are carried back the same way.
+ * an importer seeds from it and never sees an older revision for the same session.
+ *
+ * The message counters (`next_seq`, `message_version`, `message_count`) live only in
+ * `narrator_runtime` now; their `narrators` columns were dropped. The archive keeps them as
+ * `narrators` columns, added back here with their old definitions, so the archive format stays
+ * the same: an older importer reads them where it always did, and the current one moves them
+ * to its own side rows. No side row (or NULL) is 0.
  */
+const ARCHIVE_COUNTER_COLUMNS = {
+	next_seq: "INTEGER NOT NULL DEFAULT 0",
+	message_version: "INTEGER NOT NULL DEFAULT 0",
+	message_count: "INTEGER DEFAULT 0",
+} as const;
+
+/**
+ * Give the archive's `narrators` table the counter columns back, whether or not sessions were
+ * selected: an older importer names them in its preview query even when the table is empty.
+ */
+function restoreArchiveCounterColumns(out: Database): void {
+	const present = new Set(
+		(out.query("PRAGMA main.table_info(narrators)").all() as { name: string }[]).map(
+			(row) => row.name,
+		),
+	);
+	for (const [column, definition] of Object.entries(ARCHIVE_COUNTER_COLUMNS))
+		if (!present.has(column))
+			out.run(`ALTER TABLE main.narrators ADD COLUMN ${column} ${definition}`);
+}
+
 function fillLegacyModelHistoryRevision(out: Database): void {
 	const has = (schema: string, table: string, column: string) =>
 		(out.query(`PRAGMA ${schema}.table_info(${table})`).all() as { name: string }[]).some(
 			(row) => row.name === column,
 		);
 	if (
-		!has("main", "narrators", "model_history_revision") ||
-		!has("src", "narrator_runtime", "model_history_revision")
+		has("main", "narrators", "model_history_revision") &&
+		has("src", "narrator_runtime", "model_history_revision")
 	)
-		return;
-	out.run(
-		`UPDATE main.narrators SET model_history_revision = rt.model_history_revision
-		 FROM src.narrator_runtime AS rt
-		 WHERE rt.narrator_id = narrators.id AND rt.model_history_revision > narrators.model_history_revision`,
-	);
-	// The message counters moved there too (NULL on the side row: the legacy column is current).
-	for (const column of ["next_seq", "message_version", "message_count"]) {
-		if (!has("main", "narrators", column) || !has("src", "narrator_runtime", column)) continue;
+		out.run(
+			`UPDATE main.narrators SET model_history_revision = rt.model_history_revision
+			 FROM src.narrator_runtime AS rt
+			 WHERE rt.narrator_id = narrators.id AND rt.model_history_revision > narrators.model_history_revision`,
+		);
+	for (const column of Object.keys(ARCHIVE_COUNTER_COLUMNS)) {
+		if (!has("src", "narrator_runtime", column) || !has("main", "narrators", column)) continue;
 		out.run(
 			`UPDATE main.narrators SET ${column} = rt.${column}
 			 FROM src.narrator_runtime AS rt
@@ -235,6 +259,7 @@ function build(): SnapshotBuildResult {
 				}
 			})();
 			out.transaction(() => dropDeletedSessions(out as Database))();
+			out.transaction(() => restoreArchiveCounterColumns(out as Database))();
 			if (copied.includes("narrators") && copied.includes("narrator_context_blobs")) {
 				out.transaction(() => fillLegacyContextBlobColumns(out as Database))();
 			}

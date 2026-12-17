@@ -27,7 +27,7 @@ keywords:
   - 只读 worker
   - 增量历史
 status: draft
-verified_at: eff14b3294dcfd1b8fab3ad818e1a50412a191f0
+verified_at: 38874cfcf98e1d7c8c2e5a185ef16cdb6490bd62
 ---
 # 模型历史
 
@@ -42,7 +42,7 @@ verified_at: eff14b3294dcfd1b8fab3ad818e1a50412a191f0
 - worker 失败路径，均不回退主线程：
   - `NARRAFORK_DB_WORKER=off` 或并发配置为 0 → `MODEL_HISTORY_WORKER_DISABLED`（503）。
   - 数据库维护暂停 → `MODEL_HISTORY_WORKER_PAUSED`；进程关闭 → `MODEL_HISTORY_WORKER_CLOSED`。
-  - 队列满（上限 32）→ 503；排队超时 → `ModelHistoryTimeoutError`；取消 → 抛取消错误。
+  - 队列满（个数上限 256，另有 64 MiB 排队字节预算）→ 503；排队超时 → `ModelHistoryTimeoutError`；取消 → 抛取消错误。
   - 旧版热重载遗留 worker 所有权无法证实 → `MODEL_HISTORY_WORKER_RESTART_REQUIRED`。
   - worker 就绪帧报出它信任的合同（`model-history-worker.ts` 的 `ready.contract`），与本进程最新一次求值的合同不同 → `MODEL_HISTORY_WORKER_CODE_CHANGED`（503，提示重启）。源码运行没有构建号，新线程从磁盘加载当时的代码：进程运行中 `git pull` 后，新线程的合同会比本进程迁移到、信任的合同新，签名永远对不上。
   - worker 报错只转发固定预算错误文案与标量诊断，PG 驱动错误不带连接信息。

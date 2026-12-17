@@ -3,10 +3,10 @@ import type { DbReadTaskParams } from "../protocol";
 import { classifyReadTask, readSchedulingConfig } from "../scheduling";
 
 describe("frozen main read scheduling configuration", () => {
-	test("reserves a rounded quarter for every supported concurrency", () => {
+	test("reserves one reader and gives every other reader to ordinary reads", () => {
 		for (let concurrency = 2; concurrency <= 16; concurrency++) {
 			const config = readSchedulingConfig(concurrency, undefined);
-			expect(config.reservedCapacity).toBe(Math.max(1, Math.ceil(concurrency / 4)));
+			expect(config.reservedCapacity).toBe(1);
 			expect(config.normalCapacity).toBe(concurrency - config.reservedCapacity);
 			expect(Object.isFrozen(config)).toBe(true);
 		}
@@ -22,7 +22,7 @@ describe("frozen main read scheduling configuration", () => {
 			expect(config.normalMaxQueuedBytes).toBe(6 * 1024 * 1024);
 		}
 		for (const raw of [undefined, "", "  "])
-			expect(readSchedulingConfig(2, raw).maxQueued).toBe(64);
+			expect(readSchedulingConfig(2, raw).maxQueued).toBe(1024);
 	});
 	test("invalid queue configuration is rejected rather than coerced", () => {
 		for (const raw of [
