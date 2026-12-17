@@ -15,7 +15,6 @@ import { logger } from "../../logger";
 import { DbReadError } from "../errors";
 import {
 	DB_READ_QUEUE_MAX_BYTES,
-	DB_READ_QUEUE_MAX_TASKS,
 	DbReadTaskOverloadedError,
 	drainDbWorkerPool,
 	getConfiguredConcurrency,
@@ -91,6 +90,8 @@ function writeWorkerFixture(dir: string, name: string, body: string): string {
 }
 
 /** Reports ready, then never answers a task: lets a task sit in flight for as long as the test needs. */
+/** Overflow tests pin a small count cap; production defaults to a much larger safety net. */
+const TEST_MAX_QUEUED = 64;
 const HANGING_WORKER_BODY = `self.onmessage = () => {};`;
 
 /** Reports ready, then kills its own thread on the first task, simulating a worker crash. */
@@ -1369,6 +1370,7 @@ describe("queue admission diagnostics", () => {
 		dbPath = join(home, "fake.db");
 		// The stand-in workers never open it: only the source-identity filesystem check runs.
 		writeFileSync(dbPath, "fake database source");
+		process.env.NARRAFORK_DB_WORKER_MAX_QUEUED = String(TEST_MAX_QUEUED);
 		await resetDbWorkerPoolForTest();
 	});
 
@@ -1377,6 +1379,7 @@ describe("queue admission diagnostics", () => {
 		setDbWorkerSpecifiersForTest(null);
 		delete process.env.NARRAFORK_DB_WORKER;
 		delete process.env.NARRAFORK_DB_WORKER_CONCURRENCY;
+		delete process.env.NARRAFORK_DB_WORKER_MAX_QUEUED;
 		rmSync(home, { recursive: true, force: true });
 	});
 
@@ -1405,7 +1408,7 @@ describe("queue admission diagnostics", () => {
 			const readyBy = performance.now() + 2_000;
 			while (!getDbWorkerPoolStats().busy && performance.now() < readyBy) await Bun.sleep(1);
 			expect(getDbWorkerPoolStats().busy).toBe(1);
-			for (let index = 0; index < (DB_READ_QUEUE_MAX_TASKS * 3) / 4; index++) {
+			for (let index = 0; index < (TEST_MAX_QUEUED * 3) / 4; index++) {
 				const controller = new AbortController();
 				controllers.push(controller);
 				waiters.push(
@@ -1420,7 +1423,7 @@ describe("queue admission diagnostics", () => {
 				);
 			}
 			await Bun.sleep(0);
-			expect(getDbWorkerPoolStats().queued).toBe((DB_READ_QUEUE_MAX_TASKS * 3) / 4);
+			expect(getDbWorkerPoolStats().queued).toBe((TEST_MAX_QUEUED * 3) / 4);
 			const queuedBytes = getDbWorkerPoolStats().queuedBytes;
 			let now = Date.now() + 20_000;
 			wallClock = spyOn(Date, "now").mockImplementation(() => now);
@@ -1449,9 +1452,9 @@ describe("queue admission diagnostics", () => {
 			expect(records[0]).toMatchObject({
 				reason: "normal-count",
 				taskKind: "selectRows",
-				queued: (DB_READ_QUEUE_MAX_TASKS * 3) / 4,
+				queued: (TEST_MAX_QUEUED * 3) / 4,
 				queuedBytes,
-				maxQueued: DB_READ_QUEUE_MAX_TASKS,
+				maxQueued: TEST_MAX_QUEUED,
 				maxQueuedBytes: DB_READ_QUEUE_MAX_BYTES,
 				workers: 1,
 				busy: 1,
@@ -1476,7 +1479,7 @@ describe("queue admission diagnostics", () => {
 			])
 				expect(text).not.toContain(privateText);
 			expect(getDbWorkerPoolStats()).toMatchObject({
-				queued: (DB_READ_QUEUE_MAX_TASKS * 3) / 4,
+				queued: (TEST_MAX_QUEUED * 3) / 4,
 				queuedBytes,
 			});
 		} finally {

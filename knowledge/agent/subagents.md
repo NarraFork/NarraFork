@@ -8,6 +8,7 @@ anchors:
   - server/services/agent-message-task-view.ts
   - shared/agent-message-tasks.ts
   - server/services/subagent-runner.ts
+  - server/services/subagent-launch-admission.ts
   - server/services/subagent-resources.ts
   - server/services/subagent-lifecycle.ts
   - server/services/custom-subagent-service.ts
@@ -76,7 +77,7 @@ keywords:
   - subagent_nested_changed
   - FORK_NARRATOR_MAX_DEPTH
 status: draft
-verified_at: 1895cb5abc3f6e3e8688a0d9ef0969054d3264e6
+verified_at: 38874cfcf98e1d7c8c2e5a185ef16cdb6490bd62
 ---
 # 子代理
 
@@ -107,6 +108,7 @@ verified_at: 1895cb5abc3f6e3e8688a0d9ef0969054d3264e6
 ## 从哪读起
 - `server/lib/agent/tools/task.ts`：工具入口与参数。
 - `server/services/subagent-runner.ts`：从模板创建叙述者、登记与调用方的关系，并交给统一的 run 服务启动（执行本身在 `agent-runtime/run.ts`）。
+- `server/services/subagent-launch-admission.ts`：全进程同时最多 8 个子代理处在启动阶段（`SUBAGENT_LAUNCH_CONCURRENCY`），其余排队等到调用方取消为止；已启动的子代理运行不受限。
 - `server/services/agent-runtime/policy.ts`：模板与能力上限。
 - 测试：`server/services/__tests__/subagent-*.test.ts`、`tools/__tests__/agent-team-worktree.test.ts`
 - 模型来源与池：`subagent-model.ts` 与 `server/lib/runtime-source.ts` 决定子代理的模型和能力来自谁（显式存储的 `policy_source_narrator_id` 列与运行时登记，不靠父子关系推断），「跟随父级模型」用 `__parent__` 标记（`shared/model-inheritance.ts`），模型池与固定推理档位的形状在 `shared/subagent-model-policy.ts`、校验在 `lib/validators/subagent-models.ts`，运行中改模型走 `subagent-model-switch.ts`。登记的读写在 `narrator-runtime-registration.ts`（内部服务，没有路由，模型输入碰不到），旧委派在启动后补登记（`legacy-delegation-materializer.ts`）。
