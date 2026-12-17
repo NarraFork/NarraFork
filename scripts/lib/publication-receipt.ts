@@ -1,5 +1,17 @@
+import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import {
+	computeRemoteFrontendBuildId,
+	parseRemoteFrontendManifest,
+	REMOTE_FRONTEND_MANIFEST_MAX_BYTES,
+	remoteFrontendArtifactNames,
+} from "../../shared/remote-access/frontend-manifest";
+import {
+	parseUpdateIndexRelease,
+	type UpdateIndexAsset,
+	type UpdateIndexRelease,
+} from "../../shared/update-index";
 import { type GhRunner, validateGitHubRepository } from "./github-release";
 
 export const PUBLICATION_RECEIPT_PATH = "artifacts/publication/publication-receipt.json";
@@ -25,6 +37,7 @@ export interface PublicationReceipt {
 	assets: PublicationAssetIdentity[];
 	indexCommit?: string;
 	generation?: number;
+	promote?: true;
 	/** Current publisher run that owns this attempt-scoped publication artifact. */
 	source: {
 		runId: number;
@@ -43,6 +56,167 @@ export interface PublicationBuildSource {
 	nativeProof: "verified-original-bundle";
 }
 
+interface PublicationReadOptions {
+	repository: string;
+	tag: string;
+	run: GhRunner;
+	signal?: AbortSignal;
+}
+
+function positive(n: unknown): n is number {
+	return typeof n === "number" && Number.isSafeInteger(n) && n > 0;
+}
+
+async function readPublicRelease(options: PublicationReadOptions) {
+	options.signal?.throwIfAborted();
+	validateGitHubRepository(options.repository);
+	const raw = await options.run([
+		"api",
+		`repos/${options.repository}/releases/tags/${options.tag}`,
+	]);
+	options.signal?.throwIfAborted();
+	if (Buffer.byteLength(raw) > 1024 * 1024) throw new Error("Publication readback exceeds limit");
+	const release = JSON.parse(raw) as {
+		id: number;
+		tag_name: string;
+		draft: boolean;
+		assets: (PublicationAssetIdentity & { state: string })[];
+	};
+	if (
+		!positive(release.id) ||
+		release.tag_name !== options.tag ||
+		release.draft !== false ||
+		!Array.isArray(release.assets) ||
+		release.assets.length === 0 ||
+		release.assets.length > 256
+	)
+		throw new Error("Publication receipt requires the exact public Release");
+	const assets = new Map<string, PublicationAssetIdentity>();
+	const ids = new Set<number>();
+	for (const { id, name, size, digest, state } of release.assets) {
+		if (
+			!positive(id) ||
+			typeof name !== "string" ||
+			!positive(size) ||
+			typeof digest !== "string" ||
+			!/^sha256:[a-f0-9]{64}$/.test(digest) ||
+			state !== "uploaded"
+		)
+			throw new Error("Publication receipt asset identity mismatch");
+		if (ids.has(id) || assets.has(name)) throw new Error("Duplicate publication asset identity");
+		ids.add(id);
+		assets.set(name, { id, name, size, digest });
+	}
+	return { id: release.id, assets };
+}
+
+function checksumReports(
+	assets: Map<string, PublicationAssetIdentity>,
+	version: string,
+	names?: string[],
+) {
+	const allowed = [`narrafork-${version}-SHA256SUMS`, `narrafork-${version}-checksums.txt`];
+	const reports: UpdateIndexAsset[] = [];
+	for (const name of names ?? allowed) {
+		if (!allowed.includes(name)) throw new Error("Invalid supplemental publication asset");
+		const asset = assets.get(name);
+		if (!asset) continue;
+		if (asset.size > 64 * 1024) throw new Error("Invalid supplemental publication asset identity");
+		reports.push({ name, size: asset.size, sha256: asset.digest.slice(7) });
+	}
+	return reports;
+}
+
+function verifyAssets(
+	assets: Map<string, PublicationAssetIdentity>,
+	expected: (UpdateIndexAsset & { id?: number })[],
+) {
+	if (
+		assets.size !== expected.length ||
+		new Set(expected.map((asset) => asset.name)).size !== expected.length
+	)
+		throw new Error("Publication receipt requires the exact public Release");
+	return expected.map(({ name, size, sha256, id }) => {
+		const asset = assets.get(name);
+		if (
+			!asset ||
+			(id !== undefined && asset.id !== id) ||
+			asset.size !== size ||
+			asset.digest !== `sha256:${sha256}`
+		)
+			throw new Error("Publication receipt asset identity mismatch");
+		return asset;
+	});
+}
+
+/** Pin the complete public Release before changing the index. Only fetch the small manifest, not the archive. */
+export async function prepareIndexRepairReceiptAssets(
+	options: PublicationReadOptions & {
+		version: string;
+		commit: string;
+		release: UpdateIndexRelease;
+	},
+) {
+	const release = parseUpdateIndexRelease(options.release);
+	if (
+		release.tag !== options.tag ||
+		release.version !== options.version ||
+		release.commit !== options.commit
+	)
+		throw new Error("Index repair release identity mismatch");
+	const { id, assets } = await readPublicRelease(options);
+	const expected: UpdateIndexAsset[] = release.files.flatMap((binary) => [
+		binary,
+		binary.metadata,
+		...binary.patches.flatMap((patch) => [patch, patch.metadata]),
+	]);
+	expected.push(...checksumReports(assets, release.version));
+	const names = remoteFrontendArtifactNames(release.version);
+	const manifest = assets.get(names.manifest);
+	const archive = assets.get(names.archive);
+	if (manifest || archive) {
+		if (!manifest || !archive || manifest.size > REMOTE_FRONTEND_MANIFEST_MAX_BYTES)
+			throw new Error("Invalid remote frontend asset pair");
+		const raw = await options.run(
+			[
+				"api",
+				`repos/${options.repository}/releases/assets/${manifest.id}`,
+				"-H",
+				"Accept: application/octet-stream",
+			],
+			{ signal: options.signal, maxOutputBytes: manifest.size },
+		);
+		options.signal?.throwIfAborted();
+		if (Buffer.byteLength(raw) !== manifest.size)
+			throw new Error("Remote frontend manifest size mismatch");
+		const identity = {
+			size: manifest.size,
+			sha256: createHash("sha256").update(raw).digest("hex"),
+		};
+		if (`sha256:${identity.sha256}` !== manifest.digest)
+			throw new Error("Remote frontend manifest digest mismatch");
+		const parsed = parseRemoteFrontendManifest(JSON.parse(raw));
+		if (
+			parsed.repository.toLowerCase() !== options.repository.toLowerCase() ||
+			parsed.nfVersion !== release.version ||
+			parsed.sourceCommit !== release.commit ||
+			parsed.buildId !== (await computeRemoteFrontendBuildId(parsed))
+		)
+			throw new Error("Remote frontend manifest identity mismatch");
+		expected.push(parsed.archive, { name: manifest.name, ...identity });
+	}
+	const verified = verifyAssets(assets, expected);
+	return {
+		expectedReleaseId: id,
+		expectedAssets: verified.map(({ id, name, size, digest }) => ({
+			id,
+			name,
+			size,
+			sha256: digest.slice(7),
+		})),
+	};
+}
+
 /** Only verified current public identities enter this small CI artifact; it is never a public asset. */
 export async function writePublicationReceipt(options: {
 	kind: PublicationReceipt["kind"];
@@ -50,9 +224,11 @@ export async function writePublicationReceipt(options: {
 	tag: string;
 	version: string;
 	commit: string;
-	expectedAssets: { name: string; size: number; sha256: string }[];
-	/** Index-only repairs may preserve the two historical checksum reports outside the index. */
+	expectedAssets: (UpdateIndexAsset & { id?: number })[];
+	expectedReleaseId?: number;
+	/** Legacy callers can opt into the two historical checksum reports. */
 	additionalAssetNames?: string[];
+	promote?: true;
 	source: PublicationReceipt["source"];
 	buildSource?: PublicationBuildSource;
 	indexCommit?: string;
@@ -63,9 +239,13 @@ export async function writePublicationReceipt(options: {
 }): Promise<PublicationReceipt> {
 	options.signal?.throwIfAborted();
 	validateGitHubRepository(options.repository);
-	const positive = (n: unknown): n is number =>
-		typeof n === "number" && Number.isSafeInteger(n) && n > 0;
 	if (
+		(options.promote !== undefined &&
+			(options.promote !== true ||
+				options.kind !== "main" ||
+				options.source.nativeProof !== "verified-public-index-repair" ||
+				options.source.workflowPath !== ".github/workflows/release.yml" ||
+				options.tag !== `v${options.version}`)) ||
 		(options.kind === "remote-peer" &&
 			(![".github/workflows/remote-peer-release.yml", ".github/workflows/release.yml"].includes(
 				options.source.workflowPath,
@@ -90,72 +270,13 @@ export async function writePublicationReceipt(options: {
 			(!/^[a-f0-9]{40}$/.test(options.indexCommit ?? "") || !positive(options.generation)))
 	)
 		throw new Error("Invalid publication receipt provenance");
-	const raw = await options.run([
-		"api",
-		`repos/${options.repository}/releases/tags/${options.tag}`,
+	const release = await readPublicRelease(options);
+	if (options.expectedReleaseId !== undefined && options.expectedReleaseId !== release.id)
+		throw new Error("Publication receipt Release ID mismatch");
+	const assets = verifyAssets(release.assets, [
+		...options.expectedAssets,
+		...checksumReports(release.assets, options.version, options.additionalAssetNames ?? []),
 	]);
-	if (Buffer.byteLength(raw) > 1024 * 1024) throw new Error("Publication readback exceeds limit");
-	const release = JSON.parse(raw) as {
-		id: number;
-		tag_name: string;
-		draft: boolean;
-		assets: (PublicationAssetIdentity & { state: string })[];
-	};
-	if (
-		!positive(release.id) ||
-		release.tag_name !== options.tag ||
-		release.draft !== false ||
-		!Array.isArray(release.assets) ||
-		release.assets.length < options.expectedAssets.length ||
-		release.assets.length >
-			options.expectedAssets.length + (options.additionalAssetNames?.length ?? 0) ||
-		release.assets.length === 0 ||
-		release.assets.length > 256
-	)
-		throw new Error("Publication receipt requires the exact public Release");
-	const assets = options.expectedAssets.map((expected) => {
-		const matches = release.assets.filter(({ name }) => name === expected.name);
-		const asset = matches[0];
-		if (
-			matches.length !== 1 ||
-			!asset ||
-			!positive(asset.id) ||
-			asset.state !== "uploaded" ||
-			asset.size !== expected.size ||
-			asset.digest !== `sha256:${expected.sha256}`
-		)
-			throw new Error("Publication receipt asset identity mismatch");
-		return { id: asset.id, name: asset.name, size: asset.size, digest: asset.digest };
-	});
-	for (const name of options.additionalAssetNames ?? []) {
-		if (
-			![
-				`narrafork-${options.version}-SHA256SUMS`,
-				`narrafork-${options.version}-checksums.txt`,
-			].includes(name)
-		)
-			throw new Error("Invalid supplemental publication asset");
-		const matches = release.assets.filter((asset) => asset.name === name);
-		if (matches.length === 0) continue;
-		const asset = matches[0];
-		if (
-			matches.length !== 1 ||
-			!asset ||
-			!positive(asset.id) ||
-			!positive(asset.size) ||
-			asset.size > 64 * 1024 ||
-			asset.state !== "uploaded" ||
-			!/^sha256:[a-f0-9]{64}$/.test(asset.digest)
-		)
-			throw new Error("Invalid supplemental publication asset identity");
-		assets.push({ id: asset.id, name: asset.name, size: asset.size, digest: asset.digest });
-	}
-	if (
-		assets.length !== release.assets.length ||
-		new Set(assets.map(({ id }) => id)).size !== assets.length ||
-		new Set(assets.map(({ name }) => name)).size !== assets.length
-	)
-		throw new Error("Duplicate publication asset identity");
 	const receipt: PublicationReceipt = {
 		schemaVersion: 1,
 		kind: options.kind,
@@ -165,6 +286,7 @@ export async function writePublicationReceipt(options: {
 		commit: options.commit,
 		releaseId: release.id,
 		assets,
+		...(options.promote ? { promote: true as const } : {}),
 		source: options.source,
 		...(options.buildSource ? { buildSource: options.buildSource } : {}),
 		...(options.kind === "main"

@@ -88,6 +88,26 @@ describe("bounded mirror timeout configuration", () => {
 	});
 });
 describe("relay signed control envelope", () => {
+	test("only main accepts a signed promote:true control flag; legacy manifests remain unchanged", () => {
+		const m = { ...ready(), promote: true as const };
+		const result = createRelayReady(m, key);
+		expect(parseRelayReady(result.bytes, key, expected(m))).toEqual(m);
+		expect(result.manifestHash).not.toBe(createRelayReady(ready(), key).manifestHash);
+		for (const invalid of [
+			{ ...m, promote: false },
+			{ ...m, promote: "true" },
+			{ ...m, assets: [] },
+			{ ...m, kind: "executor" as const, tag: "executor-v0.9.2" },
+		]) {
+			const signed = signedUnknown(invalid);
+			expect(() =>
+				parseRelayReady(signed.bytes, key, {
+					...expected(m, signed.manifestHash),
+					kind: invalid.kind,
+				}),
+			).toThrow();
+		}
+	});
 	test("remote-peer signed relay binds its own kind and tag without weakening payload limits", () => {
 		const m: RelayReadyManifest = {
 			...ready(),

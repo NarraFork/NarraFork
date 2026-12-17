@@ -37,7 +37,14 @@ export async function mirrorPublishedGitHubRelease(
 	options: MirrorPublishedOptions,
 ): Promise<IndependentMirrorReceipt> {
 	try {
-		if (options.kind === "main") resolveMirrorPatchProxyOrigin(options.patchProxyOrigin);
+		if (options.promote || options.publication?.promote) {
+			if (
+				options.kind !== "main" ||
+				options.patchOnly !== undefined ||
+				(options.transport !== "webdav" && !options.config && !options.dryRun)
+			)
+				throw new Error("Promotion requires main mirror configuration");
+		} else if (options.kind === "main") resolveMirrorPatchProxyOrigin(options.patchProxyOrigin);
 		if (options.patchOnly && options.kind !== "main")
 			throw new Error("Patch-only mirror is only supported for main releases");
 		validateMirrorJobTimeoutMs(options.totalTimeoutMs ?? mirrorJobTimeoutMs(options.kind));
@@ -98,6 +105,7 @@ export async function mirrorPublishedGitHubReleaseSet(
 	if (
 		!targets.length ||
 		targets.length > 2 ||
+		(targets.length > 1 && targets.some((t) => t.promote || t.publication?.promote)) ||
 		new Set(targets.map((target) => target.kind)).size !== targets.length
 	)
 		throw new Error("Invalid mirror publication target set");
@@ -183,6 +191,7 @@ async function main() {
 			tag: { type: "string" },
 			repository: { type: "string" },
 			"dry-run": { type: "boolean" },
+			promote: { type: "boolean" },
 			"patch-only": { type: "boolean" },
 			"include-full": { type: "boolean" },
 			"resolve-trigger": { type: "boolean" },
@@ -241,9 +250,11 @@ async function main() {
 		: [];
 	if (values["verify-trigger-receipt"]) {
 		if (!publications.length) throw new Error("Successful source publication receipt required");
-		await output({ eligible: "true" });
+		await output({ eligible: "true", promote: String(!!publications[0].promote) });
 		return;
 	}
+	if (publications.length && !!values.promote !== !!publications[0].promote)
+		throw new Error("Mirror action differs from verified publication");
 	if (publications.length) {
 		kind = publications[0].kind;
 		tag = publications[0].tag;
@@ -266,6 +277,7 @@ async function main() {
 		repository,
 		tag,
 		dryRun: values["dry-run"],
+		promote: values.promote,
 		patchOnly: values["include-full"] ? false : values["patch-only"],
 		signal: controller.signal,
 	};
@@ -333,7 +345,13 @@ async function main() {
 			console.error(
 				"Upgrade update server for server-sha256 verification/commit receipts; asset GET fallback is disabled",
 			);
-		if (receipt.status === "FAILED") process.exitCode = 1;
+		if (receipt.status === "FAILED") {
+			if (receipt.promote)
+				console.error(
+					"Promotion failed without asset upload. Check transport credentials and server support; separately sync missing or damaged assets before retrying --promote.",
+				);
+			process.exitCode = 1;
+		}
 	}
 }
 if (import.meta.main)

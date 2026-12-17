@@ -61,6 +61,8 @@ export type RelayReadyManifest = {
 	product: string;
 	repository: string;
 	kind: RelayKind;
+	/** Signed main-only operation. Absence retains the original snapshot/tools protocol. */
+	promote?: true;
 	tag: string;
 	jobId: string;
 	createdAt: string;
@@ -103,8 +105,10 @@ function manifest(value: unknown): RelayReadyManifest {
 		"createdAt",
 		"expiresAt",
 		"payload",
+		...(value && typeof value === "object" && Object.hasOwn(value, "promote") ? ["promote"] : []),
 	]);
 	check(m.schemaVersion === 1);
+	if (Object.hasOwn(m, "promote")) check(m.kind === "main" && m.promote === true);
 	segment(m.feed);
 	segment(m.product);
 	segment(m.jobId);

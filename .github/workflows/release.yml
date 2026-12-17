@@ -13,6 +13,11 @@ on:
         required: true
         type: boolean
         default: false
+      promote:
+        description: Promote an existing Beta to Latest and stable, reusing mirrored assets (no builds or uploads)
+        required: false
+        type: boolean
+        default: false
       index_only:
         description: Repair the index of an already-public release without building or publishing assets
         required: true
@@ -106,12 +111,14 @@ jobs:
           PUBLISH_REQUESTED: ${{ inputs.publish }}
           SOURCE_RUN_ID: ${{ inputs.source_run_id }}
           INDEX_ONLY: ${{ inputs.index_only }}
+          PROMOTE: ${{ inputs.promote }}
           BUILD_RUN_ID: ${{ inputs.build_run_id }}
           BUILD_RUN_ATTEMPT: ${{ inputs.build_run_attempt }}
           SMOKE_TARGET: ${{ inputs.smoke_target }}
         run: >-
           bun scripts/ci-release.ts preflight --tag="$RELEASE_TAG"
           --publish="$PUBLISH_REQUESTED" --source-run-id="$SOURCE_RUN_ID" --index-only="$INDEX_ONLY"
+          --promote="$PROMOTE"
           --build-run-id="$BUILD_RUN_ID" --build-run-attempt="$BUILD_RUN_ATTEMPT" --smoke-target="$SMOKE_TARGET"
           --plan=.ci-release/control/plan.json
       - name: Bundle trusted control code for jobs without dependency installation
@@ -520,6 +527,8 @@ jobs:
     if: ${{ needs.preflight.outputs.restore-mode == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    outputs:
+      promotion-proof: ${{ steps.preview.outputs.promotion-proof }}
     permissions:
       contents: read
       actions: read
@@ -537,19 +546,21 @@ jobs:
           name: release-control-${{ github.run_id }}-${{ github.run_attempt }}
           path: .ci-release/control/
       - name: Verify original bundle or prepare read-only index repair
+        id: preview
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_RUN_ID: ${{ needs.preflight.outputs.source-run-id }}
           RELEASE_TAG: ${{ inputs.tag }}
-          INDEX_ONLY: ${{ inputs.index_only }}
+          INDEX_ONLY: ${{ needs.preflight.outputs.index-only }}
+          PROMOTE: ${{ inputs.promote }}
         run: |
           if [[ "$INDEX_ONLY" == true ]]; then
-            bun .ci-release/control/control.js index --plan=.ci-release/control/plan.json --source-run-id="$SOURCE_RUN_ID" --bundle-dir=.ci-release/restored --publish=false
+            bun .ci-release/control/control.js index --plan=.ci-release/control/plan.json --source-run-id="$SOURCE_RUN_ID" --bundle-dir=.ci-release/restored --publish=false --promote="$PROMOTE"
           else
             bun .ci-release/control/control.js restore --source-run-id="$SOURCE_RUN_ID" --tag="$RELEASE_TAG" --bundle-dir=.ci-release/restored
           fi
       - name: Upload repair preview
-        if: ${{ inputs.index_only }}
+        if: ${{ needs.preflight.outputs.index-only == 'true' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: release-index-preview-${{ github.run_id }}-${{ github.run_attempt }}
@@ -602,10 +613,12 @@ jobs:
           PUBLISH_REQUESTED: ${{ inputs.publish }}
           SOURCE_RUN_ID: ${{ needs.preflight.outputs.source-run-id }}
           RELEASE_TAG: ${{ inputs.tag }}
-          INDEX_ONLY: ${{ inputs.index_only }}
+          INDEX_ONLY: ${{ needs.preflight.outputs.index-only }}
+          PROMOTE: ${{ inputs.promote }}
+          PROMOTION_PROOF: ${{ needs.restore.outputs.promotion-proof }}
         run: |
           if [[ "$INDEX_ONLY" == true ]]; then
-            bun .ci-release/control/control.js index --plan=.ci-release/control/plan.json --source-run-id="$SOURCE_RUN_ID" --bundle-dir=.ci-release/publish-bundle --publish=true
+            bun .ci-release/control/control.js index --plan=.ci-release/control/plan.json --source-run-id="$SOURCE_RUN_ID" --bundle-dir=.ci-release/publish-bundle --publish=true --promote="$PROMOTE"
           else
             bun .ci-release/control/control.js publish --source-run-id="$SOURCE_RUN_ID" --tag="$RELEASE_TAG" --bundle-dir=.ci-release/publish-bundle
           fi
@@ -659,7 +672,7 @@ jobs:
           ASSEMBLE_RESULT: ${{ needs.assemble.result }}
           RESTORE_RESULT: ${{ needs.restore.result }}
           PUBLISH_RESULT: ${{ needs.publish.result }}
-          INDEX_ONLY: ${{ inputs.index_only }}
+          INDEX_ONLY: ${{ needs.preflight.outputs.index-only }}
           PEER_ACTION: ${{ needs.preflight.outputs.peer-action }}
           PEER_BUILD_RESULT: ${{ needs.peer-build.result }}
           PEER_SMOKE_RESULT: ${{ needs.peer-smoke.result }}

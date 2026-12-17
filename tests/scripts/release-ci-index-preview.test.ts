@@ -124,7 +124,18 @@ mock.module("../../scripts/lib/github-release-baseline", () => ({
 	selectGitHubBaselines: unrelated,
 }));
 mock.module("../../scripts/lib/update-index", () => ({ prepareUpdateIndexRelease: localPrepare }));
+const originalReceipt = { ...(await import("../../scripts/lib/publication-receipt")) };
+mock.module("../../scripts/lib/publication-receipt", () => ({
+	...originalReceipt,
+	prepareIndexRepairReceiptAssets: async () => {
+		trace.push("verify-receipt-assets");
+		return {};
+	},
+	writePublicationReceipt: unrelated,
+}));
 mock.module("../../scripts/lib/update-index-github", () => ({
+	prepareGitHubPromotion: unrelated,
+	executeGitHubPromotion: unrelated,
 	preparePublishedUpdateIndexRelease: readPublished,
 	publishUpdateIndex: indexWriter,
 }));
@@ -213,12 +224,13 @@ describe("CI read-only index repair uses the public announcement", () => {
 					"verify-bundle",
 					"verify-published-assets",
 					"read-public-announcement",
+					"verify-receipt-assets",
 				]);
 			} else {
 				expect(restore).not.toHaveBeenCalled();
 				expect(verify).not.toHaveBeenCalled();
 				expect(verifyPublished).not.toHaveBeenCalled();
-				expect(trace).toEqual(["revalidate", "read-public-announcement"]);
+				expect(trace).toEqual(["revalidate", "read-public-announcement", "verify-receipt-assets"]);
 			}
 			expect(localPrepare).not.toHaveBeenCalled();
 			expect(indexWriter).not.toHaveBeenCalled();

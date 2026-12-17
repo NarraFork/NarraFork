@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -277,6 +278,7 @@ describe("published recovery component mode forwarding", () => {
 			verifyReleaseBundle: async () => ({ plan: original }),
 			hashReleaseFile: async () => ({ sha256: "a".repeat(64) }),
 			preparePublishedUpdateIndexRelease: async () => ({}),
+			prepareIndexRepairReceiptAssets: async () => ({}),
 			revalidateCiReleasePlan: async (
 				value: unknown,
 				options: { requireAlreadyPublished?: boolean; publish: boolean },
@@ -292,6 +294,74 @@ describe("published recovery component mode forwarding", () => {
 			expect(options.publish).toBe(true);
 			expect(options.requireAlreadyPublished).toBe(command !== "publish");
 		}
+	});
+	test("promotion verifies assets before mutation and binds writes to preview identity", async () => {
+		const events: string[] = [];
+		const env: Record<string, string> = {
+			PUBLISH_REQUESTED: "true",
+			PROMOTE: "true",
+			GITHUB_RUN_ID: "23",
+			GITHUB_RUN_ATTEMPT: "1",
+		};
+		let head = "a".repeat(40);
+		const execute = (publish: boolean) =>
+			runInNewContext(`(${runCiRelease.toString()})(argv)`, {
+				argv: ["index", "--plan=p", "--promote=true", `--publish=${publish}`],
+				parseCiReleaseArgs,
+				AbortController,
+				createHash,
+				resolve,
+				positiveId: Number,
+				process: { cwd: () => root, env, once() {}, removeListener() {} },
+				required: (values: Record<string, string>, key: string) => values[key],
+				timeReleasePhase: (_: string, _details: unknown, op: () => unknown) => op(),
+				ciPublicationDeadlineSignal: (_: unknown, signal: AbortSignal) => signal,
+				createPublicationGhRunner: () => () => {},
+				createCiReleaseGhRunner: () => () => {},
+				runGh: () => {},
+				assertPrimaryReleaseCheckout: () => {},
+				readPlan: async () => ({
+					repository: "owner/repo",
+					tag: "v0.9.20",
+					version: "0.9.20",
+					commit: "c".repeat(40),
+				}),
+				revalidateCiReleasePlan: async (p: unknown) => p,
+				preparePublishedUpdateIndexRelease: async () => ({ release: { prerelease: true } }),
+				prepareIndexRepairReceiptAssets: async () => {
+					events.push("assets");
+					return { expectedReleaseId: 42 };
+				},
+				prepareGitHubPromotion: async () => ({
+					releaseId: 42,
+					head,
+					release: { prerelease: false },
+					index: { channels: { stable: "0.9.20" } },
+				}),
+				writeIndexPreview: async (_: string, p: { release: { prerelease: boolean } }) => {
+					expect(p.release.prerelease).toBe(false);
+					events.push("preview");
+				},
+				output: async (o: Record<string, string>) => {
+					if (o["promotion-proof"]) env.PROMOTION_PROOF = o["promotion-proof"];
+				},
+				summary: async () => {},
+				executeGitHubPromotion: async () => {
+					events.push("write");
+					return { commit: "d".repeat(40), generation: 21 };
+				},
+				writePublicationReceipt: async (r: Record<string, unknown>) => {
+					expect(r).toMatchObject({ promote: true, expectedReleaseId: 42, generation: 21 });
+					events.push("receipt");
+				},
+			});
+		await execute(false);
+		expect(events).toEqual(["assets", "preview"]);
+		await execute(true);
+		expect(events).toEqual(["assets", "preview", "assets", "write", "receipt"]);
+		head = "b".repeat(40);
+		await expect(execute(true)).rejects.toThrow("preview changed");
+		expect(events.at(-1)).toBe("assets");
 	});
 	test.each([
 		"index",
@@ -358,6 +428,7 @@ describe("release workflow safety", () => {
 			"build_run_attempt",
 			"build_run_id",
 			"index_only",
+			"promote",
 			"publish",
 			"smoke_target",
 			"source_run_id",
@@ -542,6 +613,33 @@ describe("release mode gate behavior", () => {
 			for (const value of [undefined, "", "invalid", "0"]) {
 				expect(() => assertReleaseGate({ ...env, [key]: value })).toThrow();
 			}
+	});
+	test("promotion selects the index-only path and cannot mix with recovery", () => {
+		expect(release.on.workflow_dispatch?.inputs?.promote).toMatchObject({
+			type: "boolean",
+			default: false,
+		});
+		const args = ["preflight", "--promote=true", "--publish=false"];
+		expect(parseCiReleaseArgs(args).values["index-only"]).toBe("true");
+		for (const conflicting of [
+			"index-only=true",
+			"source-run-id=2",
+			"build-run-id=3",
+			"build-run-attempt=1",
+			"smoke-target=linux-x64",
+		])
+			expect(() => parseCiReleaseArgs([...args, `--${conflicting}`])).toThrow();
+		expect(() => parseCiReleaseArgs(["index", "--promote=yes"])).toThrow();
+		for (const job of ["preflight", "restore", "publish"]) {
+			const step = release.jobs[job]?.steps?.find((s) => s.run?.includes('--promote="$PROMOTE"'));
+			expect(step?.env?.PROMOTE).toBe(expression("inputs.promote"));
+			if (job !== "preflight")
+				expect(step?.env?.INDEX_ONLY).toBe(expression("needs.preflight.outputs.index-only"));
+			if (job === "publish")
+				expect(step?.env?.PROMOTION_PROOF).toBe(
+					expression("needs.restore.outputs.promotion-proof"),
+				);
+		}
 	});
 	test("index-only recovery has no build and still requires protected publication evidence", () => {
 		expect(() => assertReleaseGate({ ...gateEnv(true, false), INDEX_ONLY: "true" })).not.toThrow();
