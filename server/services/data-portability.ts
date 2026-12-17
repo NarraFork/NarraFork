@@ -712,9 +712,13 @@ async function buildImportPreview(zipPath: string, dir: string): Promise<ImportP
 				throw catalogError("IMPORT_TABLE_MISSING", { table });
 			}
 		}
+		// The archive carries the count as a `narrators` column, except one with no sessions.
+		const archiveCount = tableColumns(attachName, "narrators").includes("message_count")
+			? "i.message_count"
+			: "NULL";
 		const conflicts = sqlite
 			.prepare(
-				`SELECT i.id AS id, i.title AS title, i.message_count AS messageCount
+				`SELECT i.id AS id, i.title AS title, ${archiveCount} AS messageCount
 				   FROM ${attachName}.narrators i
 				   JOIN main.narrators m ON m.id = i.id`,
 			)
@@ -1403,7 +1407,7 @@ function planIncomingSessions(
  * 跳过的会话连同它的消息、引用、工具调用、消息块，以及指向它的请求，一起不导入。
  * 整个数据合并在一个事务里完成。
  */
-/** A session's counters as readers saw them before an overwrite replaced its legacy columns. */
+/** A session's counters as readers saw them before an overwrite merged the archive's copy in. */
 interface LocalRuntimeCounters {
 	rev: number;
 	seq: number;
@@ -1412,33 +1416,55 @@ interface LocalRuntimeCounters {
 }
 
 /**
- * Overwrite merges the archive's refs into a session and writes the archive's counters to the
- * legacy `narrators` columns, which a local `narrator_runtime` row would keep shadowing. Write
- * the side row from both sides instead: the next seq clears every merged ref and both high-water
- * marks, and the message version and model-history revision move past both, so sync tokens,
- * cached counts and model sources see the merged history as new.
+ * Write the counters of the imported sessions to `narrator_runtime`, where they live: the
+ * `narrators` columns they started in are gone here, though an archive still carries them
+ * (`snapshot-builder-worker.ts` writes them back for older importers). A column the archive
+ * lacks reads as 0.
+ *
+ * A new session takes the archive's values. An overwritten one merges the archive's refs into
+ * its own history, so its counters come from both sides: the next seq clears every merged ref
+ * and both high-water marks, and the message version and model-history revision move past
+ * both, so sync tokens, cached counts and model sources see the merged history as new.
  */
-function reconcileOverwrittenRuntimeCounters(
+function writeImportedRuntimeCounters(
+	attachName: string,
+	inserted: readonly string[],
 	local: ReadonlyMap<string, LocalRuntimeCounters>,
 ): void {
-	if (local.size === 0) return;
-	const write = sqlite.prepare(
-		`INSERT INTO main.narrator_runtime
-			(narrator_id, model_history_revision, next_seq, message_version, message_count)
-		SELECT n.id, max(?, n.model_history_revision) + 1,
-			max(?, n.next_seq, COALESCE((SELECT MAX(r.seq) + 1 FROM main.narrator_message_refs r
-				WHERE r.narrator_id = n.id), 0)),
-			max(?, n.message_version) + 1, max(?, COALESCE(n.message_count, 0))
-		FROM main.narrators n WHERE n.id = ?
-		ON CONFLICT (narrator_id) DO UPDATE SET
+	if (inserted.length === 0 && local.size === 0) return;
+	const archive = new Set(tableColumns(attachName, "narrators"));
+	const incoming = (column: "next_seq" | "message_version" | "message_count") =>
+		archive.has(column) ? `COALESCE(a.${column}, 0)` : "0";
+	const from = `FROM main.narrators n LEFT JOIN ${attachName}.narrators a ON a.id = n.id WHERE n.id = ?`;
+	// An archive's counter can trail its refs (one from before the counter existed reads 0).
+	const refsHigh = `COALESCE((SELECT MAX(r.seq) + 1
+				FROM main.narrator_message_refs r WHERE r.narrator_id = n.id), 0)`;
+	const conflict = `ON CONFLICT (narrator_id) DO UPDATE SET
 			model_history_revision = max(narrator_runtime.model_history_revision,
 				excluded.model_history_revision),
 			next_seq = excluded.next_seq,
 			message_version = excluded.message_version,
-			message_count = excluded.message_count`,
+			message_count = excluded.message_count`;
+	const insert = sqlite.prepare(
+		`INSERT INTO main.narrator_runtime
+			(narrator_id, model_history_revision, next_seq, message_version, message_count)
+		SELECT n.id, n.model_history_revision, max(${incoming("next_seq")}, ${refsHigh}),
+			${incoming("message_version")}, ${incoming("message_count")}
+		${from}
+		${conflict}`,
+	);
+	for (const id of inserted) insert.run(id);
+	const merge = sqlite.prepare(
+		`INSERT INTO main.narrator_runtime
+			(narrator_id, model_history_revision, next_seq, message_version, message_count)
+		SELECT n.id, max(?, n.model_history_revision) + 1,
+			max(?, ${incoming("next_seq")}, ${refsHigh}),
+			max(?, ${incoming("message_version")}) + 1, max(?, ${incoming("message_count")})
+		${from}
+		${conflict}`,
 	);
 	for (const [id, counters] of local) {
-		write.run(
+		merge.run(
 			Number(counters.rev),
 			Number(counters.seq),
 			Number(counters.ver),
@@ -1631,8 +1657,7 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 							| { task_backend: string | null }
 							| undefined
 					)?.task_backend;
-					// The counters a reader sees now (side row, else legacy), before the archive's
-					// legacy values land: the side row would otherwise keep shadowing them.
+					// The counters a reader sees now, before the archive's values are merged in.
 					localCounters.set(
 						id,
 						sqlite
@@ -1707,7 +1732,11 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 					excludeNarrators: excludedNarrators,
 				});
 				copyTable(attachName, "narrator_message_refs", { excludeNarrators: excludedNarrators });
-				reconcileOverwrittenRuntimeCounters(localCounters);
+				writeImportedRuntimeCounters(
+					attachName,
+					touchedNarratorIds.filter((id) => !localCounters.has(id)),
+					localCounters,
+				);
 				copyTable(attachName, "narrator_tool_calls", {
 					nullAbsentFks: true,
 					excludeNarrators: excludedNarrators,

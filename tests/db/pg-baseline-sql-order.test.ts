@@ -507,7 +507,9 @@ describe("bounds, real committed assets, and source AST guard", () => {
 			"ask_in_passing_group_id",
 			"archived_with_narrator_id",
 		]);
-		expect(narrators?.indexOf("next_seq")).toBeLessThan(narrators?.indexOf("insert_seq") ?? -1);
+		// 0098 dropped the counters that moved to narrator_runtime.
+		for (const retired of ["next_seq", "message_version", "message_count"])
+			expect(narrators).not.toContain(retired);
 		// The main-branch 0010 migration appends background_kind after insert_seq;
 		// 0079 later appends the watch registrant and 0085 the executor session binding.
 		expect(result.order.get("background_tasks")?.slice(-4)).toEqual([

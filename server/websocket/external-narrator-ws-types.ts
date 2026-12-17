@@ -55,7 +55,7 @@ export type ExternalNarratorServerMessage =
 	 * Something about the narrator changed; the client re-reads over REST.
 	 *
 	 * `documentRevision` is present ONLY on a `sync_check` reply, never on a pushed
-	 * frame. It mirrors `narrators.message_version`, the same value the REST message
+	 * frame. It mirrors the message sync token (`narrator_runtime.message_version`), the same value the REST message
 	 * page returns, so a client can compare it against the revision it already holds
 	 * and skip re-reading a page that cannot have changed — a meaningful saving at
 	 * the `full` detail tier, where a page build joins tool rows and projects

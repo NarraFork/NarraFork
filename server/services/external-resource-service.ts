@@ -76,7 +76,7 @@ import {
 	toIntegrationDeviceSummary,
 } from "./integration-resource-service";
 import { blockReadsEnabled } from "./narrator-block-scans";
-import type { LegacyNarratorBlobKey, LegacyNarratorCounterKey } from "./narrator-context-blobs";
+import type { LegacyNarratorBlobKey } from "./narrator-context-blobs";
 import { messageVersionOf } from "./narrator-runtime-counters";
 import {
 	createPreparedNarratorInTransaction,
@@ -571,7 +571,7 @@ function externalMessageUsage(row: {
 }
 
 function toExternalNarratorDto(
-	row: Omit<typeof narrators.$inferSelect, LegacyNarratorBlobKey | LegacyNarratorCounterKey>,
+	row: Omit<typeof narrators.$inferSelect, LegacyNarratorBlobKey>,
 ): ExternalNarratorDto {
 	return {
 		id: row.id,
@@ -1525,7 +1525,7 @@ export interface ExternalMessagePage {
 	items: ExternalNarratorMessageDto[] | ExternalMessageNode[];
 	/** Cursor for the next page in the requested direction. */
 	nextCursor: string | null;
-	/** `narrators.message_version`; lets a client skip an unchanged re-read. */
+	/** The message sync token (`narrator_runtime.message_version`); lets a client skip an unchanged re-read. */
 	documentRevision: number;
 	/** Tier actually served. */
 	detail: ExternalMessageDetail;

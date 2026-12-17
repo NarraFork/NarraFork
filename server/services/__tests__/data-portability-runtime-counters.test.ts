@@ -1,8 +1,10 @@
 /**
- * An overwrite import merges the archive's refs into a session and writes the archive's counters
- * to the legacy `narrators` columns. A local `narrator_runtime` row must not keep shadowing them:
- * the next claim clears every merged ref, and the sync token and model-history revision move on.
+ * Archives still carry the counters as `narrators` columns (older importers read them there), but
+ * the live database keeps them only in `narrator_runtime`. An import writes them there: a new
+ * session takes the archive's values, and an overwrite moves past both sides, so the next claim
+ * clears every merged ref and the sync token and model-history revision move on.
  */
+import { Database } from "bun:sqlite";
 import { afterAll, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -27,9 +29,9 @@ const include = { sessions: true, requests: false, providers: false };
 
 function narrator(id: string) {
 	sqlite.run(
-		`INSERT INTO narrators (id, type, owner_user_id, visibility, write_audience, next_seq,
-		 message_version, message_count, created_at, updated_at)
-		 VALUES (?, 'primary', 'writer', 'private', 'owner', 0, 0, 0, ?, ?)`,
+		`INSERT INTO narrators (id, type, owner_user_id, visibility, write_audience, created_at,
+		 updated_at)
+		 VALUES (?, 'primary', 'writer', 'private', 'owner', ?, ?)`,
 		[id, NOW, NOW],
 	);
 }
@@ -132,4 +134,69 @@ test("an overwrite keeps local refs past the archive's high-water mark", async (
 	expect(after.seq).toBe(5);
 	expect(after.ver).toBe(6);
 	expect(after.cnt).toBe(5);
+});
+
+test("a session new to this database takes the archive's counters", async () => {
+	narrator("u");
+	for (const seq of [0, 1, 2]) message("u", seq);
+	runtime("u", { seq: 3, ver: 8, cnt: 3, rev: 2 });
+	const preview = await archive();
+	sqlite.run("DELETE FROM narrator_message_refs WHERE narrator_id = 'u'");
+	sqlite.run("DELETE FROM narrator_messages WHERE narrator_id = 'u'");
+	sqlite.run("DELETE FROM narrator_runtime WHERE narrator_id = 'u'");
+	sqlite.run("DELETE FROM narrators WHERE id = 'u'");
+
+	const result = await applyImport(preview.token, {
+		include,
+		importingUserId: "writer",
+		conflictDefault: "overwrite",
+	});
+	expect(result.sessionsOverwritten).toBe(0);
+	const after = counters("u");
+	expect(after.seq).toBe(3);
+	expect(after.ver).toBe(8);
+	expect(after.cnt).toBe(3);
+});
+
+test("the archive keeps the counter columns on narrators for older importers", async () => {
+	narrator("v");
+	message("v", 0);
+	runtime("v", { seq: 1, ver: 4, cnt: 1, rev: 6 });
+	narrator("w");
+	const preview = await archive();
+	const snapshot = new Database(preview.snapshotPath, { readonly: true });
+	try {
+		const row = (id: string) =>
+			snapshot
+				.query(
+					`SELECT next_seq AS seq, message_version AS ver, message_count AS cnt,
+					model_history_revision AS rev FROM narrators WHERE id = ?`,
+				)
+				.get(id);
+		expect(row("v")).toEqual({ seq: 1, ver: 4, cnt: 1, rev: 6 });
+		// No side row: the column defaults, which is what a new session reads.
+		expect(row("w")).toEqual({ seq: 0, ver: 0, cnt: 0, rev: 0 });
+	} finally {
+		snapshot.close();
+	}
+});
+
+test("an archive without counter columns imports with counters past its refs", async () => {
+	narrator("x");
+	for (const seq of [0, 1, 2]) message("x", seq);
+	runtime("x", { seq: 3, ver: 5, cnt: 3, rev: 1 });
+	const preview = await archive();
+	const snapshot = new Database(preview.snapshotPath);
+	try {
+		for (const column of ["next_seq", "message_version", "message_count"])
+			snapshot.run(`ALTER TABLE narrators DROP COLUMN ${column}`);
+	} finally {
+		snapshot.close();
+	}
+	sqlite.run("DELETE FROM narrator_message_refs");
+	sqlite.run("DELETE FROM narrator_messages");
+	sqlite.run("DELETE FROM narrator_runtime");
+	sqlite.run("DELETE FROM narrators");
+	await applyImport(preview.token, { include, importingUserId: "writer" });
+	expect(counters("x")).toMatchObject({ seq: 3, ver: 0, cnt: 0 });
 });

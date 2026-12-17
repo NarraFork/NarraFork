@@ -1573,9 +1573,6 @@ const {
 	legacyContextUsageSnapshotJson: _legacyUsageSnapshot,
 	legacyContextCharCacheJson: _legacyCharCache,
 	legacyContextSummary: _legacySummary,
-	legacyNextSeq: _legacyNextSeq,
-	legacyMessageVersion: _legacyMessageVersion,
-	legacyMessageCount: _legacyMessageCount,
 	...narratorRowListColumns
 } = getTableColumns(narrators);
 const narratorListColumns = { ...narratorRowListColumns, ...narratorContextBlobExtras() };
@@ -6633,9 +6630,8 @@ narratorRoutes.post("/:id/ask-in-passing/start", async (c) => {
 		});
 
 		// Single seq authority (narrator-refs/seq-store.ts): the shift consumes one
-		// top-of-history slot; the primitive owns both the shift and, once
-		// `narrators.next_seq` exists, the counter claim that serializes it against
-		// concurrent appends on the narrators row.
+		// top-of-history slot; the primitive owns both the shift and the
+		// `narrator_runtime.next_seq` claim that serializes it against concurrent appends.
 		// The async membership check above can predate another insertion. Resolve
 		// the source again inside the same transaction as the shift/version claim.
 		const currentRef = tx.query.narratorMessageRefs

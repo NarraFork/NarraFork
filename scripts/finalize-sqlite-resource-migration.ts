@@ -16,6 +16,7 @@ import {
 	renderModelHistoryContractSql,
 	splitGeneratedModelHistoryTriggers,
 } from "./lib/generated-model-history-triggers";
+import { narratorCounterRetirementPrefix } from "./lib/narrator-counter-retirement";
 
 interface SnapshotTable {
 	columns: Record<
@@ -599,11 +600,33 @@ export function appendModelHistoryReinstall(
 	after: ResourceMigrationSnapshot,
 ): string {
 	const reinstall = modelHistoryReinstall(before, after, "sqlite");
-	if (!reinstall || modelHistoryParts(sql, before, after).reinstall) return sql;
+	// The counter backfill stays first, outside the wrapper.
+	const retirement = narratorCounterRetirementPrefix(before, after, "sqlite");
+	const head = retirement && sql.startsWith(retirement) ? retirement : "";
+	const body = sql.slice(head.length);
+	if (!reinstall || modelHistoryParts(body, before, after).reinstall) return sql;
 	const guarded = modelHistoryGuardedTables(before);
-	return statementsOf(sql).some(({ tokens }) => dropsGuardedTable(tokens, guarded))
-		? `${reinstall.prefix}${sql.trim()}${reinstall.suffix}`
+	return statementsOf(body).some(({ tokens }) => dropsGuardedTable(tokens, guarded))
+		? `${head}${reinstall.prefix}${body.trim()}${reinstall.suffix}`
 		: sql;
+}
+/**
+ * Split off the backfill a transition that drops the `narrators` counter columns must start
+ * with (`lib/narrator-counter-retirement.ts`). Byte-exact: such a migration without it, or with
+ * any other text there, is refused, so the drop never runs before the copy.
+ */
+function counterRetirementParts(
+	sql: string,
+	before: ResourceMigrationSnapshot,
+	after: ResourceMigrationSnapshot,
+): { retirement: string; rest: string } {
+	const retirement = narratorCounterRetirementPrefix(before, after, "sqlite");
+	if (!retirement) return { retirement, rest: sql };
+	if (!sql.startsWith(retirement))
+		throw new Error(
+			"Dropping the narrators counter columns requires the narrator_runtime backfill first",
+		);
+	return { retirement, rest: sql.slice(retirement.length) };
 }
 /** Execute only already-classified schema DDL in two private memory databases. Never run
  * INSERT, arbitrary SQL, ATTACH, user paths, or any user database. SQLite resolves column,
@@ -613,6 +636,7 @@ function validateTargetDDL(
 	before: ResourceMigrationSnapshot,
 	after: ResourceMigrationSnapshot,
 	modelHistory: ModelHistoryParts,
+	retirement = "",
 ): void {
 	const actual = new Database(":memory:");
 	let expected: Database | undefined;
@@ -622,6 +646,12 @@ function validateTargetDDL(
 			for (const ddl of snapshotDDL(name, table, before)) actual.exec(ddl);
 		for (const [name, table] of Object.entries(after.tables))
 			for (const ddl of snapshotDDL(name, table, after)) expected.exec(ddl);
+		// Compile, never run, the counter backfill against the previous schema: every column it
+		// copies or writes must exist there.
+		if (retirement)
+			actual
+				.query(`EXPLAIN ${retirement.slice(0, retirement.indexOf(";\n--> statement-breakpoint"))}`)
+				.all();
 		if (modelHistory.reinstall) {
 			// Replay where the contract is installed: SQLite refuses a rebuild's RENAME while a
 			// trigger still names the dropped table, so this proves the prefix clears them all.
@@ -722,7 +752,8 @@ export function finalizeResourceMigration(
 	after: ResourceMigrationSnapshot,
 ): string {
 	if (Buffer.byteLength(sql) > 1024 * 1024) throw new Error("Migration exceeds generator budget");
-	const modelHistory = modelHistoryParts(sql, before, after);
+	const { retirement, rest } = counterRetirementParts(sql, before, after);
+	const modelHistory = modelHistoryParts(rest, before, after);
 	// Token offsets below are positions in the schema SQL, never in the wrapped input.
 	const { schemaSql } = modelHistory;
 	const statements = statementsOf(schemaSql);
@@ -959,12 +990,12 @@ export function finalizeResourceMigration(
 	if (modelHistory.reinstall && !rebuildsTriggerTable)
 		throw new Error("Model-history reinstall without a trigger table rebuild");
 	const finalizedSchema = `${["PRAGMA foreign_keys=OFF;", ...output, "PRAGMA foreign_keys=ON;"].join("\n--> statement-breakpoint\n")}\n`;
-	const finalized = `${modelHistory.prefix}${
+	const finalized = `${retirement}${modelHistory.prefix}${
 		modelHistory.suffix ? `${finalizedSchema.trimEnd()}${modelHistory.suffix}` : finalizedSchema
 	}`;
 	if (Buffer.byteLength(finalized) > 1024 * 1024)
 		throw new Error("Finalized migration exceeds byte budget");
-	validateTargetDDL(statementsOf(finalizedSchema), before, after, modelHistory);
+	validateTargetDDL(statementsOf(finalizedSchema), before, after, modelHistory, retirement);
 	return finalized;
 }
 /** Existing history is never repaired implicitly. A missing generation receipt may be
@@ -977,7 +1008,10 @@ export function assertResourceMigrationValidated(
 	const finalized = finalizeResourceMigration(sql, before, after);
 	const signature = (source: string) =>
 		JSON.stringify(
-			statementsOf(modelHistoryParts(source, before, after).schemaSql).map(({ tokens }) =>
+			statementsOf(
+				modelHistoryParts(counterRetirementParts(source, before, after).rest, before, after)
+					.schemaSql,
+			).map(({ tokens }) =>
 				tokens.map((token) => [
 					token.kind,
 					token.kind === "word" ? token.value.toUpperCase() : token.value,

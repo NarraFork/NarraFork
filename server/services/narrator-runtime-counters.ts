@@ -6,11 +6,11 @@
  * created on the first bump and seeded from the legacy `narrators.model_history_revision`.
  * Until a narrator's first bump the legacy value is the current one.
  *
- * The hot message counters followed (`next_seq`, `message_version`, `message_count`). Their side
- * columns are nullable: NULL means the counter has not moved yet and the legacy `narrators`
- * column is still current. Every write here is one upsert that creates the side row when it is
- * missing (seeding the revision too) and seeds a NULL counter from its legacy value, so no
- * backfill is needed and the legacy columns are never written again.
+ * The hot message counters (`next_seq`, `message_version`, `message_count`) live only here: the
+ * `narrators` columns they started in were dropped after a migration copied them over (SQLite
+ * 0281, PostgreSQL 0098). A missing row or a NULL column reads as 0, the value a new narrator
+ * starts with; a row a model-history bump created leaves them NULL until the first counter write.
+ * Every write is one upsert that creates the side row when it is missing.
  *
  * Locking (PostgreSQL): every write takes the narrators row `FOR NO KEY UPDATE` before it
  * touches the side row, the order the v6 trigger bumps use. So a side row is only ever locked
@@ -21,13 +21,6 @@ import { type SQL, sql } from "drizzle-orm";
 
 export type RuntimeCounterDialect = "sqlite" | "postgres";
 export type RuntimeCounterColumn = "next_seq" | "message_version" | "message_count";
-
-/** The legacy seed of each counter, as an expression over the `narrators` row. */
-const LEGACY: Record<RuntimeCounterColumn, string> = {
-	next_seq: "next_seq",
-	message_version: "message_version",
-	message_count: "COALESCE(message_count, 0)",
-};
 
 /** The revision a reader sees for `narrators` row `alias` (side row, else the legacy seed). */
 export function modelHistoryRevisionSql(alias: string): string {
@@ -41,42 +34,37 @@ export const BUMP_MODEL_HISTORY_REVISION_SQL = `INSERT INTO narrator_runtime (na
 
 /** A counter as a reader sees it for `narrators` row `alias` (raw SQL). */
 export function runtimeCounterSql(alias: string, column: RuntimeCounterColumn): string {
-	const legacy =
-		column === "message_count" ? `COALESCE(${alias}.message_count, 0)` : `${alias}.${column}`;
-	return `COALESCE((SELECT nrt.${column} FROM narrator_runtime nrt WHERE nrt.narrator_id = ${alias}.id), ${legacy})`;
+	return `COALESCE((SELECT nrt.${column} FROM narrator_runtime nrt WHERE nrt.narrator_id = ${alias}.id), 0)`;
 }
 
 export const messageVersionSql = (alias: string) => runtimeCounterSql(alias, "message_version");
 export const messageCountSql = (alias: string) => runtimeCounterSql(alias, "message_count");
 export const nextSeqSql = (alias: string) => runtimeCounterSql(alias, "next_seq");
 
-/** The narrators columns a Drizzle reader needs (either dialect's table, or an alias of it). */
-interface NarratorCounterColumns {
+/** The narrators column a Drizzle reader needs (either dialect's table, or an alias of it). */
+interface NarratorIdColumn {
 	id: unknown;
-	legacyNextSeq: unknown;
-	legacyMessageVersion: unknown;
-	legacyMessageCount: unknown;
 }
 
-function counterOf(id: unknown, column: RuntimeCounterColumn, legacy: SQL): SQL<number> {
-	return sql<number>`COALESCE((SELECT nrt.${sql.raw(column)} FROM narrator_runtime nrt WHERE nrt.narrator_id = ${id}), ${legacy})`.mapWith(
+function counterOf(id: unknown, column: RuntimeCounterColumn): SQL<number> {
+	return sql<number>`COALESCE((SELECT nrt.${sql.raw(column)} FROM narrator_runtime nrt WHERE nrt.narrator_id = ${id}), 0)`.mapWith(
 		Number,
 	);
 }
 
 /** The message sync token of `table`'s row, for a Drizzle select, where or order by. */
-export function messageVersionOf(table: NarratorCounterColumns): SQL<number> {
-	return counterOf(table.id, "message_version", sql`${table.legacyMessageVersion}`);
+export function messageVersionOf(table: NarratorIdColumn): SQL<number> {
+	return counterOf(table.id, "message_version");
 }
 
 /** The stored message count (an insert-count upper bound) of `table`'s row. */
-export function messageCountOf(table: NarratorCounterColumns): SQL<number> {
-	return counterOf(table.id, "message_count", sql`COALESCE(${table.legacyMessageCount}, 0)`);
+export function messageCountOf(table: NarratorIdColumn): SQL<number> {
+	return counterOf(table.id, "message_count");
 }
 
 /** The next claimable ref seq of `table`'s row. */
-export function nextSeqOf(table: NarratorCounterColumns): SQL<number> {
-	return counterOf(table.id, "next_seq", sql`${table.legacyNextSeq}`);
+export function nextSeqOf(table: NarratorIdColumn): SQL<number> {
+	return counterOf(table.id, "next_seq");
 }
 
 /** One counter change: `next` is the new value over the current side value `cur`. */
@@ -111,6 +99,12 @@ function render(dialect: RuntimeCounterDialect, next: string, cur: string): stri
 	return dialect === "postgres" ? out.replaceAll("max(", "greatest(") : out;
 }
 
+/** The ON CONFLICT assignment of one write (a NULL side value reads as 0). */
+function updateOf(dialect: RuntimeCounterDialect) {
+	return (write: RuntimeCounterWrite) =>
+		`${write.column} = ${render(dialect, write.next, `COALESCE(narrator_runtime.${write.column}, 0)`)}`;
+}
+
 /**
  * The upsert that applies `writes` to the narrators matched by `where` (an SQL fragment over
  * the `narrators` row, unaliased). Narrators that do not exist are skipped, as the UPDATE it
@@ -125,11 +119,8 @@ export function runtimeCounterUpsert(
 	if (writes.length === 0) throw new Error("runtimeCounterUpsert needs a write");
 	const columns = writes.map((write) => write.column);
 	if (new Set(columns).size !== columns.length) throw new Error("duplicate runtime counter write");
-	const seeds = writes.map((write) => render(dialect, write.next, LEGACY[write.column]));
-	const updates = writes.map(
-		(write) =>
-			`${write.column} = CASE WHEN narrator_runtime.${write.column} IS NULL THEN excluded.${write.column} ELSE ${render(dialect, write.next, `narrator_runtime.${write.column}`)} END`,
-	);
+	const seeds = writes.map((write) => render(dialect, write.next, "0"));
+	const updates = writes.map(updateOf(dialect));
 	const lock = dialect === "postgres" ? " FOR NO KEY UPDATE" : "";
 	const tail = returning.length ? ` RETURNING narrator_id, ${returning.join(", ")}` : "";
 	return sql`INSERT INTO narrator_runtime (narrator_id, model_history_revision, ${sql.raw(columns.join(", "))}) SELECT id, model_history_revision, ${sql.raw(seeds.join(", "))} FROM narrators WHERE ${where}${sql.raw(lock)} ON CONFLICT (narrator_id) DO UPDATE SET ${sql.raw(updates.join(", "))}${sql.raw(tail)}`;
@@ -164,11 +155,8 @@ export function runtimeCounterUpsertByIds(
 /** Raw text of the single-narrator upsert with one `?` for the id (native SQLite callers). */
 export function runtimeCounterUpsertText(writes: readonly RuntimeCounterWrite[]): string {
 	const columns = writes.map((write) => write.column);
-	const seeds = writes.map((write) => render("sqlite", write.next, LEGACY[write.column]));
-	const updates = writes.map(
-		(write) =>
-			`${write.column} = CASE WHEN narrator_runtime.${write.column} IS NULL THEN excluded.${write.column} ELSE ${render("sqlite", write.next, `narrator_runtime.${write.column}`)} END`,
-	);
+	const seeds = writes.map((write) => render("sqlite", write.next, "0"));
+	const updates = writes.map(updateOf("sqlite"));
 	return `INSERT INTO narrator_runtime (narrator_id, model_history_revision, ${columns.join(", ")}) SELECT id, model_history_revision, ${seeds.join(", ")} FROM narrators WHERE id = ? ON CONFLICT (narrator_id) DO UPDATE SET ${updates.join(", ")}`;
 }
 

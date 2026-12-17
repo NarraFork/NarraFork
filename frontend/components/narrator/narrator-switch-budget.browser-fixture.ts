@@ -137,13 +137,15 @@ export async function createSwitchBudgetFixture() {
 				writeAudience: "owner",
 				model,
 				cwd: repo,
-				legacyMessageCount: switchBudgetMessageCount,
 				lastMessageAt: now,
 				status: "idle",
 				permissionMode: "bypassPermissions",
 				createdAt: now,
 				updatedAt: now,
 			} satisfies typeof schema.narrators.$inferInsert)
+			.run();
+		db.insert(schema.narratorRuntime)
+			.values({ narratorId: id, messageCount: switchBudgetMessageCount })
 			.run();
 		// Direct fixture inserts bypass narrator creation; materialize its normal root node.
 		ensureCommunicationNodeTx(db, id, null);

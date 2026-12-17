@@ -784,6 +784,14 @@
 			"prevId": "a95da1bb-46af-4a34-acec-53f5c6743f00",
 			"version": "7",
 			"snapshotDigest": "c337de65497d2d5a9c8f2f40b6b64a4661facdd78eeeddcb241cd4ef8a860e0e"
+		},
+		{
+			"idx": 98,
+			"tag": "0098_narrator-counter-columns",
+			"id": "918d2e40-231c-46d9-b751-86f17ccb5b56",
+			"prevId": "a58fbd98-f94e-46fe-8841-f092c7656a52",
+			"version": "7",
+			"snapshotDigest": "3f4c47524dea506c0f8d336c3b6c6cac8ef93460995e647197b6d10697322699"
 		}
 	]
 }
