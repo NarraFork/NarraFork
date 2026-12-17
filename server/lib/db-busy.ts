@@ -144,7 +144,7 @@ const recorded = new WeakSet<object>();
 /** Frames that are database plumbing rather than the code that asked for the write. */
 const PLUMBING_FRAME =
 	/node_modules|drizzle-orm|server[\\/]lib[\\/]db-busy\.ts|server[\\/]lib[\\/]db-resilience\.ts|server[\\/]db[\\/]immediate-transactions\.ts|server[\\/]lib[\\/]sql-trace\.ts/;
-const REPO_FRAME = /(?:^|[\\/(\s])((?:server|shared)[\\/][\w./-]{1,160}\.tsx?):(\d{1,6})/;
+const REPO_FRAME = /(?:^|[\\/(\s])((?:server|shared)[\\/][\w./\\-]{1,160}\.tsx?):(\d{1,6})/;
 
 /**
  * The first repository frame in a stack that is not database plumbing, as
