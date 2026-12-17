@@ -500,6 +500,17 @@ describe("model-history v2 triggers", () => {
 			bumps(() => sqlite.run("UPDATE narrator_tool_calls SET status = 'fail' WHERE id = 'a1'")),
 		).toBe(true);
 		expect(queued()).toBe(1);
+		// A writer's upsert enqueues a message already queued without a conflict: an outer
+		// upsert overrides a trigger's OR IGNORE.
+		expect(queued()).toBe(1);
+		expect(
+			bumps(() =>
+				sqlite.run(
+					`INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES ('a1', '"upserted"') ON CONFLICT (tool_call_id) DO UPDATE SET output_json = excluded.output_json`,
+				),
+			),
+		).toBe(true);
+		expect(queued()).toBe(1);
 		// Deleting the call cascades to its side row without failing.
 		sqlite.run("DELETE FROM narrator_tool_calls WHERE id = 'a1'");
 		expect(

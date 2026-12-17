@@ -604,7 +604,8 @@ function renderBlockContract(
 						`UPDATE narrator_tool_calls SET model_revision = model_revision + 1 WHERE id = ${id};`,
 						holders([call("message_id")], [call("narrator_id")]),
 						`UPDATE narrator_blocks SET phase = ${phase} WHERE id = (${newest}) AND phase <> ${phase};`,
-						`INSERT OR IGNORE INTO narrator_block_sync_queue (message_id) SELECT message_id FROM narrator_tool_calls WHERE id = ${id} AND (SELECT body_format FROM narrator_messages WHERE id = message_id) = 2;`,
+						// No OR IGNORE: an outer upsert's conflict policy overrides a trigger's own.
+						`INSERT INTO narrator_block_sync_queue (message_id) SELECT t.message_id FROM narrator_tool_calls t WHERE t.id = ${id} AND (SELECT body_format FROM narrator_messages WHERE id = t.message_id) = 2 AND NOT EXISTS (SELECT 1 FROM narrator_block_sync_queue q WHERE q.message_id = t.message_id);`,
 					].join("\n"),
 					event === "UPDATE"
 						? `${visibleSideOutput("OLD.output_json", "OLD.tool_call_id")} IS NOT ${visibleSideOutput("NEW.output_json", "NEW.tool_call_id")}`
