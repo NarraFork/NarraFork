@@ -21,7 +21,7 @@ import {
 	narratorTurns as pgTurns,
 } from "../db/postgres-schema";
 import { narratorMessages, narratorTurns } from "../db/schema";
-import { readQueryFirst } from "../db/worker-read";
+import { type ReadQueryOptions, readQueryFirst } from "../db/worker-read";
 import { DbReadError } from "../lib/db-worker/errors";
 import { hotSafe } from "../lib/hot-safe";
 import { generateId } from "../lib/id";
@@ -486,4 +486,57 @@ export function recoverInterruptedTurns(): number {
 		}
 	})();
 	return running.length;
+}
+
+/**
+ * Whether the narrator's latest run never finished, i.e. whether a continuation still has
+ * something to take up. A session whose last run completed has nothing left, no matter what
+ * `status`/`substatus` it carries afterwards — resuming it can only produce an empty turn.
+ * No recorded run at all stays "unfinished": absence of evidence is not permission to drop a
+ * real recovery.
+ */
+export function lastTurnUnfinished(narratorId: string): boolean {
+	if (!hasTurnSchema()) return true;
+	const row = database.sqlite
+		.prepare(
+			"SELECT status FROM narrator_turns WHERE narrator_id = ? ORDER BY started_at DESC, id DESC LIMIT 1",
+		)
+		.get(narratorId) as { status: string } | null;
+	return !row || row.status !== "completed";
+}
+
+/** Backend-aware, worker-isolated version of `lastTurnUnfinished` for runtime recovery paths. */
+export async function lastTurnUnfinishedForRuntime(
+	narratorId: string,
+	options: Pick<ReadQueryOptions, "signal" | "deadlineAt" | "timeoutMs"> = {},
+): Promise<boolean> {
+	const readOptions = {
+		...options,
+		executionPolicy: "worker-required" as const,
+		maxRows: 1,
+		diagnosticSource: "narrator.turn-unfinished",
+	};
+	if (database.activeDatabaseBackend === "postgres") {
+		const row = await readQueryFirst(
+			postgresTurnDb()
+				.select({ status: pgTurns.status })
+				.from(pgTurns)
+				.where(eq(pgTurns.narratorId, narratorId))
+				.orderBy(desc(pgTurns.startedAt), desc(pgTurns.id))
+				.limit(1),
+			readOptions,
+		);
+		return !row || row.status !== "completed";
+	}
+	if (!hasTurnSchema()) return true;
+	const row = await readQueryFirst(
+		database.db
+			.select({ status: narratorTurns.status })
+			.from(narratorTurns)
+			.where(eq(narratorTurns.narratorId, narratorId))
+			.orderBy(desc(narratorTurns.startedAt), desc(narratorTurns.id))
+			.limit(1),
+		readOptions,
+	);
+	return !row || row.status !== "completed";
 }

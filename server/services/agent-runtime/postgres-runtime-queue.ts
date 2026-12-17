@@ -93,7 +93,20 @@ import {
 	bufferedModePatch,
 	ordinaryBufferReorder,
 } from "@shared/buffer-queue-mode";
-import { and, asc, desc, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import {
+	and,
+	asc,
+	desc,
+	eq,
+	exists,
+	gt,
+	inArray,
+	isNotNull,
+	isNull,
+	lt,
+	or,
+	sql,
+} from "drizzle-orm";
 import type { BunSQLDatabase } from "drizzle-orm/bun-sql";
 import { WriteConflictError } from "../../db/backend/write-port";
 import { withPgRetry } from "../../db/pg-retry";
@@ -103,6 +116,7 @@ import {
 	runtimeAwaitedTerminalConsumptions as consumptions,
 	narratorBufferedMessages as mailbox,
 	narratorMessageRefs,
+	narratorQuestions,
 	narrators,
 	narratorToolCalls,
 	narratorToolContinuations,
@@ -1880,6 +1894,18 @@ export function createPostgresRuntimeQueue(
 					questionAnswerJson: sql<
 						string | null
 					>`CASE WHEN ${mailbox.kind} = 'task_notice' THEN (${mailbox.metadataJson}::jsonb -> 'questionAnswer')::text ELSE NULL END`,
+					questionResolved: exists(
+						db
+							.select({ id: narratorQuestions.id })
+							.from(narratorQuestions)
+							.where(
+								and(
+									eq(narratorQuestions.narratorId, mailbox.narratorId),
+									eq(narratorQuestions.answerMessageId, mailbox.recipientMessageId),
+									isNotNull(narratorQuestions.resolutionJson),
+								),
+							),
+					).mapWith(Boolean),
 					passive:
 						sql<boolean>`((${mailbox.kind} = 'agent_message' AND COALESCE(${mailbox.metadataJson}::jsonb -> 'isBroadcast', 'false'::jsonb) IN ('true'::jsonb, '1'::jsonb)) OR (${mailbox.kind} = 'task_notice' AND ((${mailbox.metadataJson}::jsonb ->> 'eventKind') IN ('started', 'cancelled') OR COALESCE(${mailbox.metadataJson}::jsonb -> 'passive', 'false'::jsonb) = 'true'::jsonb)))`.mapWith(
 							Boolean,

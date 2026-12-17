@@ -9,6 +9,7 @@ import {
 	narratorMessages,
 	narrators,
 	narratorToolCalls,
+	narratorTurns,
 } from "../../db/schema";
 import * as reads from "../../db/worker-read";
 import * as pool from "../../lib/db-worker/pool";
@@ -1337,6 +1338,99 @@ describe("ordinary restart with real persisted recovery records", () => {
 		expect((await tool("primary-saved"))?.outputJson).toBe("Saved result");
 		expect((await tool("agent-call"))?.outputJson).toBe(recovery.RESTART_EXECUTION_UNKNOWN);
 		expect(executedTools).toBe(0);
+	});
+
+	test("a latest run that already completed is settled, not resumed into an empty turn", async () => {
+		await seedPrimary("idle");
+		await db.insert(narratorTurns).values({
+			id: "turn-idle",
+			narratorId: "idle",
+			status: "completed",
+			startedAt: now,
+			endedAt: now,
+			stopReason: "end_turn",
+		});
+		coordinator.registerNarratorLoop("idle", "en");
+		await recovery.prepareSignalRestartRecovery();
+
+		coldReset();
+		const prepared = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
+		expect(prepared.manifest?.targets).toEqual([{ narratorId: "idle", logicalRunId: "run-idle" }]);
+		Reflect.deleteProperty(globalThis, Symbol.for("narrafork.narrator.initialized"));
+		try {
+			await session.recoverOnStartup(prepared.protection);
+		} finally {
+			Reflect.deleteProperty(globalThis, Symbol.for("narrafork.narrator.initialized"));
+		}
+		await (await recovery.restoreOrdinaryRestartRecovery(prepared))?.completion;
+
+		// Nothing to continue: no model run, and the row is parked instead of left "working"
+		// for the next restart to pick up again.
+		expect(started()).toEqual([]);
+		const row = await db.query.narrators.findFirst({ where: eq(narrators.id, "idle") });
+		expect(row).toMatchObject({ status: "idle", substatus: "[]" });
+	});
+
+	test("a stale recovery target does not settle a replacement run", async () => {
+		await seedPrimary("replaced");
+		await db.insert(narratorTurns).values({
+			id: "turn-replaced",
+			narratorId: "replaced",
+			status: "completed",
+			startedAt: now,
+			endedAt: now,
+			stopReason: "end_turn",
+		});
+		coordinator.registerNarratorLoop("replaced", "en");
+		await recovery.prepareSignalRestartRecovery();
+
+		coldReset();
+		const prepared = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
+		expect(prepared.manifest?.targets).toEqual([
+			{ narratorId: "replaced", logicalRunId: "run-replaced" },
+		]);
+		// Another run took over the narrator and was interrupted before the stale target ran.
+		await db
+			.update(narrators)
+			.set({
+				logicalRunId: "run-replacement",
+				status: "idle",
+				substatus: '["interrupted"]',
+			})
+			.where(eq(narrators.id, "replaced"));
+
+		await (await recovery.restoreOrdinaryRestartRecovery(prepared))?.completion;
+
+		expect(started()).toEqual([]);
+		const row = await db.query.narrators.findFirst({ where: eq(narrators.id, "replaced") });
+		expect(row).toMatchObject({
+			logicalRunId: "run-replacement",
+			status: "idle",
+			substatus: '["interrupted"]',
+		});
+	});
+
+	test("lastTurnUnfinished reads the latest run, not the narrator status row", async () => {
+		const { lastTurnUnfinished } = await import("../narrator-turns");
+		await seedPrimary("turns");
+		// No recorded run: keep the recovery rather than dropping it on missing evidence.
+		expect(lastTurnUnfinished("turns")).toBe(true);
+		await db.insert(narratorTurns).values({
+			id: "turn-done",
+			narratorId: "turns",
+			status: "completed",
+			startedAt: now,
+			endedAt: now,
+			stopReason: "end_turn",
+		});
+		expect(lastTurnUnfinished("turns")).toBe(false);
+		await db.insert(narratorTurns).values({
+			id: "turn-cut",
+			narratorId: "turns",
+			status: "interrupted",
+			startedAt: "2026-10-08T00:00:00.000Z",
+		});
+		expect(lastTurnUnfinished("turns")).toBe(true);
 	});
 
 	for (const invalidateBeforeClassification of [true, false]) {

@@ -8,6 +8,7 @@ import {
 	narratorMessages,
 	narrators,
 	narratorToolCalls,
+	narratorTurns,
 	userPreferences,
 	users,
 } from "../../db/schema";
@@ -518,6 +519,14 @@ test("refused outline goal leaves the adopted language and mailbox unchanged", a
 
 function markRecipientWorking() {
 	db.update(narrators).set({ status: "working" }).where(eq(narrators.id, recipient)).run();
+	db.insert(narratorTurns)
+		.values({
+			id: `turn-working-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+			narratorId: recipient,
+			status: "running",
+			startedAt: new Date(Date.now() + 1000).toISOString(),
+		})
+		.run();
 	db.update(narrators).set({ status: "archived" }).where(eq(narrators.id, sender)).run();
 }
 async function waitForRestartManifestCleanup() {
@@ -646,6 +655,7 @@ test.each([
 		} else {
 			expect(recipientRow().replyContext).toEqual(zh);
 			expect(requests).toHaveLength(1);
+			if (state === "stale") expect(recipientRow().status).toBe("working");
 		}
 		expect(db.select().from(narrators).where(eq(narrators.id, sender)).get()?.replyContext).toEqual(
 			zh,
