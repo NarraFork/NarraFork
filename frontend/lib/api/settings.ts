@@ -1,5 +1,6 @@
 import type { AppearanceValues } from "@shared/appearance-preferences";
 import type { DataDirectorySecurityStatus } from "@shared/data-directory-security";
+import type { ExecutorRoutesResponse } from "@shared/executor-routes";
 import type { Locale } from "@shared/i18n-locales";
 import type { ProviderReadiness } from "@shared/provider-readiness";
 import type {
@@ -251,6 +252,8 @@ export const settingsApi = {
 			"/settings",
 			pickRequestOptions(options),
 		),
+	getExecutorRoutes: (options?: object) =>
+		request<ExecutorRoutesResponse>("/settings/executor-routes", pickRequestOptions(options)),
 	getContextThresholds: (model: string, provider: string) =>
 		request<{ compactStart: number }>(
 			`/settings/context-thresholds?model=${encodeURIComponent(model)}&provider=${encodeURIComponent(provider)}`,

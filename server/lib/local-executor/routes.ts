@@ -11,7 +11,8 @@
  *   S4  executor only: an unavailable executor is an error
  *
  * Callers ask {@link localExecutorEndpointFor} before taking their in-process
- * path, so this file is the one place that decides it.
+ * path, so this file is the one place that decides it. The per-capability setting
+ * `workspace.executorRoutes` makes exceptions to the stage (shared/executor-routes.ts).
  */
 import {
 	FEATURE_FS_CONDITIONAL_WRITE_V1,
@@ -25,9 +26,20 @@ import {
 	SESSION_EXEC_EXACT_FEATURE,
 	SESSION_EXEC_FEATURE,
 } from "../../../shared/executor-protocol";
-import { localExecutorEndpointWithin } from "./availability";
+import {
+	EXECUTOR_FALLBACK_REASONS,
+	type ExecutorCapabilityStage,
+	type ExecutorFallbackReason,
+	type ExecutorRouteCapability,
+	type ExecutorRouteChoice,
+	type ExecutorRouteStatus,
+} from "../../../shared/executor-routes";
+import { AppError } from "../errors";
+import { logger } from "../logger";
+import { settings } from "../settings";
+import { localExecutorAvailability } from "./availability";
 
-export type CapabilityStage = "S0" | "S1" | "S2" | "S3" | "S4";
+export type CapabilityStage = ExecutorCapabilityStage;
 
 /**
  * What may run in-process after the executor path failed (design §4.3):
@@ -83,24 +95,115 @@ export const EXECUTOR_ROUTES = {
 	},
 	/** Local terminals: sessions that outlive this process. */
 	terminal: { stage: "S2", features: [SESSION_DURABLE_FEATURE], fallback: "sessions" },
-} as const satisfies Record<string, ExecutorRoute>;
+} as const satisfies Record<ExecutorRouteCapability, ExecutorRoute>;
 
-export type ExecutorCapability = keyof typeof EXECUTOR_ROUTES;
+export type ExecutorCapability = ExecutorRouteCapability;
+
+/** The setting `workspace.executorRoutes.<capability>`, `auto` when unset. */
+export function executorRouteChoice(capability: ExecutorCapability): ExecutorRouteChoice {
+	return settings.workspace?.executorRoutes?.[capability] ?? "auto";
+}
 
 /**
  * The local executor's endpoint when `capability` should go to it now, or null to
- * take the in-process path. Waits as {@link localExecutorEndpointWithin} does.
- * An S4 capability has no in-process path, so an unavailable executor throws.
+ * take the in-process path (design §4.1):
+ *
+ * 1. S4 has no in-process path: the executor, or an error.
+ * 2. `inProcess` chosen, or the capability is still S0: in-process.
+ * 3. `workspace.localExecutor` off: in-process (the master switch wins below S4).
+ * 4. `executor` chosen: the executor, or an error. A capability the user moved to
+ *    the executor never falls back to this process unnoticed.
+ * 5. `auto`: S1 in-process; S2 and S3 the executor when it can take the work,
+ *    otherwise in-process, counted as a fallback.
+ *
+ * Waits as {@link localExecutorAvailability} does.
  */
 export async function localExecutorEndpointFor(
 	capability: ExecutorCapability,
 	waitMs?: number,
 ): Promise<string | null> {
 	const route: ExecutorRoute = EXECUTOR_ROUTES[capability];
-	// S1 runs on the executor only when chosen; that choice (the per-capability
-	// setting workspace.executorRoutes) arrives with the first S1 capability.
-	if (route.stage === "S0" || route.stage === "S1") return null;
-	const endpoint = await localExecutorEndpointWithin(route.features, waitMs);
-	if (endpoint || route.stage !== "S4") return endpoint;
-	throw new Error(`The local executor is unavailable; ${capability} has no other path`);
+	const choice = executorRouteChoice(capability);
+	if (route.stage === "S4" || (choice === "executor" && route.stage !== "S0")) {
+		if (route.stage !== "S4" && settings.workspace?.localExecutor === false) return null;
+		const availability = await localExecutorAvailability(route.features, waitMs);
+		if (availability.endpoint !== null) return availability.endpoint;
+		throw new LocalExecutorRouteUnavailableError(capability, availability.reason);
+	}
+	if (choice === "inProcess" || route.stage === "S0" || route.stage === "S1") return null;
+	const availability = await localExecutorAvailability(route.features, waitMs);
+	if (availability.endpoint !== null) return availability.endpoint;
+	if (availability.reason !== "disabled") recordExecutorFallback(capability, availability.reason);
+	return null;
+}
+
+/** The executor was required for a capability (S4, or chosen) and cannot take it. */
+export class LocalExecutorRouteUnavailableError extends AppError {
+	constructor(
+		readonly capability: ExecutorCapability,
+		readonly reason: "disabled" | "unavailable" | "missingFeature",
+	) {
+		super(
+			reason === "missingFeature"
+				? `The local executor does not support ${capability} yet; update it, or set workspace.executorRoutes.${capability} to auto`
+				: `The local executor is unavailable, and ${capability} is set to run only there`,
+			503,
+			"LOCAL_EXECUTOR_UNAVAILABLE",
+		);
+		this.name = "LocalExecutorRouteUnavailableError";
+	}
+}
+
+const FALLBACK_LOG_INTERVAL_MS = 10 * 60_000;
+const fallbackCounts = new Map<string, number>();
+const fallbackLog = new Map<string, { at: number; unlogged: number }>();
+
+/**
+ * Count a call that could have gone to the executor and ran in-process instead
+ * (design §4.3): the counts decide when a capability may move on a stage. Logged
+ * on the first fallback of a kind, then at most every ten minutes with the count.
+ */
+export function recordExecutorFallback(
+	capability: ExecutorCapability,
+	reason: ExecutorFallbackReason,
+	detail?: string,
+): void {
+	const key = `${capability}\u0000${reason}`;
+	fallbackCounts.set(key, (fallbackCounts.get(key) ?? 0) + 1);
+	const now = Date.now();
+	const last = fallbackLog.get(key);
+	if (last && now - last.at < FALLBACK_LOG_INTERVAL_MS) {
+		last.unlogged++;
+		return;
+	}
+	fallbackLog.set(key, { at: now, unlogged: 0 });
+	logger.info("Local work ran in-process instead of on the local executor", {
+		capability,
+		reason,
+		...(last?.unlogged ? { sinceLastLog: last.unlogged + 1 } : {}),
+		...(detail ? { detail } : {}),
+	});
+}
+
+/** The route of every capability, for the settings page. */
+export function executorRouteStatuses(): ExecutorRouteStatus[] {
+	return (Object.keys(EXECUTOR_ROUTES) as ExecutorCapability[]).map((capability) => {
+		const fallbacks: ExecutorRouteStatus["fallbacks"] = {};
+		for (const reason of EXECUTOR_FALLBACK_REASONS) {
+			const count = fallbackCounts.get(`${capability}\u0000${reason}`);
+			if (count) fallbacks[reason] = count;
+		}
+		return {
+			capability,
+			stage: EXECUTOR_ROUTES[capability].stage,
+			choice: executorRouteChoice(capability),
+			fallbacks,
+		};
+	});
+}
+
+/** Tests only. */
+export function resetExecutorFallbacks(): void {
+	fallbackCounts.clear();
+	fallbackLog.clear();
 }

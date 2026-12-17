@@ -7,6 +7,7 @@ import {
 	MAX_CUSTOM_DANGER_PROMPT_CHARS,
 	MAX_CUSTOM_DANGER_RULES,
 } from "@shared/custom-danger-rules";
+import { type ExecutorRoutesResponse, executorRouteSettingsSchema } from "@shared/executor-routes";
 import {
 	noProxyRulesSchema,
 	proxyOverrideSchema,
@@ -41,6 +42,7 @@ import {
 import { ValidationError } from "../lib/errors";
 import { generateShortId } from "../lib/id";
 import { purgeKimiUsageCache, refreshAllKimiUsages } from "../lib/kimi-usage-cache";
+import { executorRouteStatuses } from "../lib/local-executor/routes";
 import { logger } from "../lib/logger";
 import { redactDiagnosticText } from "../lib/net/diagnostic-redaction";
 import { getLanAddresses } from "../lib/net/lan-addresses";
@@ -679,7 +681,11 @@ export const updateSettingsSchema = z
 		storageRetention: storageRetentionPatchSchema.optional(),
 		tableRetention: tableRetentionPatchSchema.optional(),
 		workspace: z
-			.object({ treeSnapshotsEnabled: z.boolean(), localExecutor: z.boolean() })
+			.object({
+				treeSnapshotsEnabled: z.boolean(),
+				localExecutor: z.boolean(),
+				executorRoutes: executorRouteSettingsSchema,
+			})
 			.partial()
 			.optional(),
 		outline: z.object({ enabled: z.boolean() }).partial().optional(),
@@ -1360,6 +1366,15 @@ settingsRoutes.get("/", async (c) => {
 settingsRoutes.get("/runtime", (c) =>
 	c.json(buildRuntimeSettings(settings, c.get("user").role === "admin")),
 );
+
+// Where each local capability runs (workspace.executorRoutes) and how often it fell back.
+settingsRoutes.get("/executor-routes", requireAdmin, (c) => {
+	const response: ExecutorRoutesResponse = {
+		localExecutor: settings.workspace?.localExecutor !== false,
+		routes: executorRouteStatuses(),
+	};
+	return c.json(response);
+});
 
 settingsRoutes.get("/context-thresholds", (c) => {
 	const model = c.req.query("model") ?? "";
