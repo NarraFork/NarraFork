@@ -33,6 +33,7 @@ import {
 	createCodexRequestIdentity,
 } from "./codex-request";
 import {
+	buildCodexResponsesWebSocketUrl,
 	type CodexResponsesRequestBody,
 	CodexWebSocketFallbackError,
 	CodexWebSocketRetryableError,
@@ -672,7 +673,7 @@ export class CodexProvider implements ProviderAdapter {
 			apiKey: ctx.token,
 			authorization: ctx.authorization,
 			accountId: ctx.credential.accountId,
-			proxy: codexProxy(ctx.credential, CODEX_BASE_URL),
+			proxy: codexProxy(ctx.credential, buildCodexResponsesWebSocketUrl(CODEX_BASE_URL)),
 			sessionKey,
 			conversationId,
 			narratorId: sessionKey,
@@ -725,7 +726,7 @@ export class CodexProvider implements ProviderAdapter {
 					apiKey: ctx.token,
 					authorization: ctx.authorization,
 					accountId: ctx.credential.accountId,
-					proxy: codexProxy(ctx.credential, CODEX_BASE_URL),
+					proxy: codexProxy(ctx.credential, buildCodexResponsesWebSocketUrl(CODEX_BASE_URL)),
 					sessionKey:
 						params.transportSessionKey ?? params.stickySessionKey ?? params.conversationId,
 					conversationId: params.conversationId,
