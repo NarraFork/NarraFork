@@ -2649,7 +2649,7 @@
 	"proxyOutboundTitle": "Outbound proxy",
 	"proxyOutboundDesc": "Sets the default for AI providers, web tools, IM, hooks, and update/helper downloads. Defaults to a direct connection (no proxy).",
 	"proxyModeLabel": "Proxy mode",
-	"proxyModeSystem": "Follow system (HTTPS_PROXY / HTTP_PROXY / ALL_PROXY; Windows also reads the system proxy)",
+	"proxyModeSystem": "Follow system (read HTTPS_PROXY / HTTP_PROXY / ALL_PROXY)",
 	"proxyModeDirect": "Direct connection (no proxy)",
 	"proxyModeCustom": "Custom proxy address",
 	"proxyOverrideLabel": "Proxy",

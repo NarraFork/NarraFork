@@ -2649,7 +2649,7 @@
 	"proxyOutboundTitle": "出站代理",
 	"proxyOutboundDesc": "设置 AI 供应商、网页工具、IM、Hook 及更新/辅助工具下载的默认代理。默认直连（不使用代理）。",
 	"proxyModeLabel": "代理模式",
-	"proxyModeSystem": "跟随系统（环境变量 HTTPS_PROXY 等；Windows 同时读取系统代理）",
+	"proxyModeSystem": "跟随系统（读取 HTTPS_PROXY / HTTP_PROXY / ALL_PROXY）",
 	"proxyModeDirect": "直连（不使用代理）",
 	"proxyModeCustom": "自定义代理地址",
 	"proxyOverrideLabel": "代理",
