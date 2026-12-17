@@ -17,6 +17,7 @@ import {
 } from "../lib/agent/execution/git-workspace-rpc";
 import { AppError, GitError, ValidationError } from "../lib/errors";
 import { eventBus } from "../lib/event-bus";
+import type { GitIdentityEnv } from "../lib/git-identity";
 import { parseGitBranches } from "./git-branch-listing";
 import {
 	assertSingleFilePatch,
@@ -181,6 +182,11 @@ export interface RemoteGitServiceOptions {
 		statusKey(cwd: string): string;
 		serializeWrite<T>(cwd: string, write: () => Promise<T>): Promise<T>;
 		afterWrite(cwd: string): void;
+		/**
+		 * The identity a commit or stash takes when the caller has none: what Git on
+		 * this host would use in-process. The executor refuses an identity-less write.
+		 */
+		hostIdentity(cwd: string): Promise<GitIdentityEnv | null>;
 	};
 }
 
@@ -313,7 +319,10 @@ export function createRemoteGitService(
 		unstageFiles: (cwd: string, files: string[]) => mutate(cwd, "unstage", { files }),
 		unstageAll: (cwd: string) => mutate(cwd, "unstage", { all: true }),
 		async commit(cwd: string, message: string, identity?: GitCommitIdentity) {
-			const result = await request(cwd, "commit", { message, identity: identity ?? undefined });
+			const result = await request(cwd, "commit", {
+				message,
+				identity: (identity ?? (await local?.hostIdentity(cwd))) || undefined,
+			});
 			return (result.stdout ?? "").trim();
 		},
 		discardFiles: (cwd: string, files: string[]) => mutate(cwd, "discard", { files }),
@@ -340,8 +349,11 @@ export function createRemoteGitService(
 					};
 				});
 		},
-		stash: (cwd: string, message?: string, identity?: GitCommitIdentity) =>
-			mutate(cwd, "stashPush", { message, identity: identity ?? undefined }),
+		stash: async (cwd: string, message?: string, identity?: GitCommitIdentity) =>
+			mutate(cwd, "stashPush", {
+				message,
+				identity: (identity ?? (await local?.hostIdentity(cwd))) || undefined,
+			}),
 		async stashList(cwd: string) {
 			const result = await request(cwd, "stashList");
 			if (result.truncated) throw new GitError("Remote stash list exceeds output limit");

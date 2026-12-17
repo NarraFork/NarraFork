@@ -1,4 +1,7 @@
 import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ExecutionBackend } from "../lib/agent/execution/backend";
 import type {
 	GitWorkspaceRequest,
@@ -102,5 +105,48 @@ test("executor writes wait for the in-process worktree lock and invalidate local
 		expect(events).toContain(localExecutorGitStatusQueryKey(root));
 	} finally {
 		eventBus.off("git:workspace_invalidated", listener);
+	}
+});
+
+test("an identity-less commit or stash on the executor takes the identity Git would use here", async () => {
+	const repo = realpathSync(mkdtempSync(join(tmpdir(), "nf-host-identity-")));
+	try {
+		Bun.spawnSync(["git", "init", "-q", repo]);
+		Bun.spawnSync(["git", "config", "user.name", "Host Person"], { cwd: repo });
+		Bun.spawnSync(["git", "config", "user.email", "host@example.invalid"], { cwd: repo });
+		const host = {
+			GIT_AUTHOR_NAME: "Host Person",
+			GIT_AUTHOR_EMAIL: "host@example.invalid",
+			GIT_COMMITTER_NAME: "Host Person",
+			GIT_COMMITTER_EMAIL: "host@example.invalid",
+		};
+		expect(await gitService.hostIdentity(repo)).toEqual(host);
+		const git = await gitManagementService({
+			...target,
+			workspace: { deviceId: "local", cwd: repo, rootPath: repo },
+		} as typeof target);
+		await git.commit(repo, "no identity", null);
+		await git.stash(repo, "wip");
+		const user = { ...host, GIT_AUTHOR_NAME: "User", GIT_COMMITTER_NAME: "User" };
+		await git.commit(repo, "user identity", user);
+		expect(calls.map((call) => [call.operation, call.identity])).toEqual([
+			["commit", host],
+			["stashPush", host],
+			["commit", user],
+		]);
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
+	}
+});
+
+test("a tree whose Git identity has no email gets no host identity", async () => {
+	const repo = realpathSync(mkdtempSync(join(tmpdir(), "nf-host-identity-")));
+	try {
+		Bun.spawnSync(["git", "init", "-q", repo]);
+		Bun.spawnSync(["git", "config", "user.email", ""], { cwd: repo });
+		// The executor refuses an identity without an email, so none is sent.
+		expect(await gitService.hostIdentity(repo)).toBeNull();
+	} finally {
+		rmSync(repo, { recursive: true, force: true });
 	}
 });

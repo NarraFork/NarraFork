@@ -71,6 +71,7 @@ export async function gitManagementService(target: GitWorkspaceTarget, signal?: 
 				statusKey: localExecutorGitStatusQueryKey,
 				serializeWrite: withWorktreeLock,
 				afterWrite: invalidateStatus,
+				hostIdentity: (cwd) => gitService.hostIdentity(cwd),
 			},
 		},
 		target.beforeWrite,

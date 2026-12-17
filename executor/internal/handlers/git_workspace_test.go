@@ -844,3 +844,50 @@ func TestGitWorkspaceDisableShellRefusesNetworkWrites(t *testing.T) {
 		}
 	}
 }
+
+func TestGitWorkspaceDiscardAllDoesNotListEveryTrackedPath(t *testing.T) {
+	root, _ := newGitFixture(t)
+	// A budget far below the tracked-path listing: enumerating them would be refused.
+	h := NewWithOptions(NewPathGuard([]string{root}), 4096, true)
+	write := func(name, content string) {
+		t.Helper()
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 400; i++ {
+		write(fmt.Sprintf("a-fairly-long-directory-name/%03d-a-fairly-long-file-name.txt", i), "same\n")
+	}
+	write("edited.txt", "one\n")
+	write("deleted.txt", "gone\n")
+	gitTestRun(t, root, "add", ".")
+	gitTestRun(t, root, "-c", "user.name=T", "-c", "user.email=t@example.test", "commit", "-q", "-m", "tree")
+
+	write("edited.txt", "two\n")
+	if err := os.Remove(filepath.Join(root, "deleted.txt")); err != nil {
+		t.Fatal(err)
+	}
+	write("staged-new.txt", "staged\n")
+	gitTestRun(t, root, "add", "staged-new.txt")
+	write("new-dir/untracked.txt", "untracked\n")
+
+	gitCall(t, h, root, "discard", map[string]any{"all": true})
+	if got := gitTestRun(t, root, "status", "--porcelain", "--untracked-files=all"); got != "" {
+		t.Fatalf("discard all left changes: %q", got)
+	}
+	if got, err := os.ReadFile(filepath.Join(root, "edited.txt")); err != nil || string(got) != "one\n" {
+		t.Fatalf("edited file not restored: %q %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "deleted.txt")); err != nil {
+		t.Fatalf("deleted file not restored: %v", err)
+	}
+	for _, gone := range []string{"staged-new.txt", "new-dir"} {
+		if _, err := os.Stat(filepath.Join(root, gone)); !os.IsNotExist(err) {
+			t.Fatalf("%s survived discard all", gone)
+		}
+	}
+}
