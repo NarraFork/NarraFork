@@ -777,6 +777,9 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	// One-time sharded rowid walk that moves legacy narrator blobs to their side table
 	// (SQLite-only; PostgreSQL moves them in its migration).
 	"server/services/narrator-context-blobs-backfill.ts": ["driver", "handle", "rowid"],
+	// One-time sharded rowid walk that moves legacy tool results to their side table
+	// (SQLite-only; PostgreSQL copies them in the migration that drops the column).
+	"server/services/tool-outputs-backfill.ts": ["driver", "handle", "rowid"],
 	// Side-table helpers: the `*Sync`/`*Native` executors are SQLite; `*Query` is portable.
 	"server/services/narrator-context-blobs.ts": ["driver", "drizzleDialect"],
 	"server/services/token-recalculation-sqlite.ts": ["driver"],

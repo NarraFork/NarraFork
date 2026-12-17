@@ -1,14 +1,16 @@
 /**
  * tool-output-writers.test.ts — a written result lands in `narrator_tool_outputs` and the ledger's
  * legacy column is cleared in the same transaction, so readers never see two copies; a NULL result
- * leaves no side row.
+ * leaves no side row. A copied call gets its result in a side row too, also when the source's
+ * result had not moved yet, so no copy is left with a legacy result, and a copied cleared-output
+ * marker keeps the copy flagged as cleared.
  */
 import { afterAll, beforeEach, expect, mock, test } from "bun:test";
 import { sql } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
 import { narratorMessages, narratorToolCalls } from "../../db/schema";
 import { toolOutputSql } from "../../lib/tool-output-sql";
-import { writeToolOutputSync } from "../tool-call-output";
+import { copyToolOutputsSync, writeToolOutputSync } from "../tool-call-output";
 import { getNarratorWorkerTestDb } from "./narrator-worker-fixture";
 
 const fixture = getNarratorWorkerTestDb();
@@ -126,4 +128,54 @@ test("an active-only result write moves the result the same way", async () => {
 		),
 	).toBe(false);
 	expect(stored().side).toBe('"done"');
+});
+
+test("copyToolOutputsSync gives a copy a side row, from the source's side row or its own legacy result", () => {
+	const copy = (id: string) =>
+		sqlite.run(
+			`INSERT INTO narrator_tool_calls
+				(id, narrator_id, message_id, tool_use_id, tool_name, input_json, output_json, status, created_at)
+			SELECT ?, narrator_id, message_id, ?, tool_name, input_json, output_json, status, created_at
+			FROM narrator_tool_calls WHERE id = 'call'`,
+			[id, `use-${id}`],
+		);
+	const row = (id: string) =>
+		sqlite
+			.query(
+				`SELECT t.output_json AS legacy,
+					(SELECT o.output_json FROM narrator_tool_outputs o WHERE o.tool_call_id = t.id) AS side
+				FROM narrator_tool_calls t WHERE t.id = ?`,
+			)
+			.get(id) as { legacy: string | null; side: string | null };
+	// The source's result has not moved: the copy spreads the legacy value.
+	copy("unmoved");
+	db.transaction((tx) => copyToolOutputsSync(tx, [{ from: "call", to: "unmoved" }]));
+	expect(row("unmoved")).toEqual({ legacy: null, side: '"old legacy result"' });
+	// The source holds a stale legacy value beside its side row: the side row wins.
+	sqlite.run(
+		`INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES ('call', '"side"')`,
+	);
+	copy("moved");
+	db.transaction((tx) => copyToolOutputsSync(tx, [{ from: "call", to: "moved" }]));
+	expect(row("moved")).toEqual({ legacy: null, side: '"side"' });
+	// A cleared-output marker the copy carried over keeps it cleared once the legacy column is gone.
+	const cleared =
+		'{"_text":"[Tool details cleared]","_payloadClearedAt":"2026-12-01T00:00:00.000Z"}';
+	sqlite.run("DELETE FROM narrator_tool_outputs WHERE tool_call_id = 'call'");
+	sqlite.run(
+		"UPDATE narrator_tool_calls SET output_json = ?, output_cleared = 0 WHERE id = 'call'",
+		[cleared],
+	);
+	copy("cleared");
+	db.transaction((tx) => copyToolOutputsSync(tx, [{ from: "call", to: "cleared" }]));
+	expect(row("cleared")).toEqual({ legacy: null, side: cleared });
+	expect(
+		sqlite.query("SELECT output_cleared AS c FROM narrator_tool_calls WHERE id = 'cleared'").get(),
+	).toEqual({ c: 1 });
+	// No result anywhere: no side row.
+	sqlite.run("DELETE FROM narrator_tool_outputs WHERE tool_call_id = 'call'");
+	sqlite.run("UPDATE narrator_tool_calls SET output_json = NULL WHERE id = 'call'");
+	copy("empty");
+	db.transaction((tx) => copyToolOutputsSync(tx, [{ from: "call", to: "empty" }]));
+	expect(row("empty")).toEqual({ legacy: null, side: null });
 });

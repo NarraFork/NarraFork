@@ -224,6 +224,10 @@ import {
 	startToolOutputClearedBackfill,
 	stopToolOutputClearedBackfill,
 } from "./services/tool-output-cleared-backfill";
+import {
+	startToolOutputsBackfill,
+	stopToolOutputsBackfill,
+} from "./services/tool-outputs-backfill";
 import { UNATTENDED_SHUTDOWN_REASON, unattendedMode } from "./services/unattended-mode";
 import { markUpdateRestarting } from "./services/update-coordinator";
 import {
@@ -1665,6 +1669,10 @@ async function initializeDatabaseStartup(): Promise<void> {
 		// One-time background walk that moves narrator prompts/context snapshots from the legacy
 		// `narrators` columns into `narrator_context_blobs`; sharded, resumable, SQLite only.
 		if (httpLifecycle.accepting) startNarratorContextBlobsBackfill();
+		// One-time background walk that moves tool results from the legacy
+		// `narrator_tool_calls.output_json` into `narrator_tool_outputs`; sharded by rows and
+		// bytes, resumable, SQLite only.
+		if (httpLifecycle.accepting) startToolOutputsBackfill();
 		// Re-derive which project every session belongs to, in bounded background pages.
 		void scheduleProjectIndexRebuild();
 		// Model aggregations become auto:/provider values; batched, logs and retries on failure.
@@ -2109,6 +2117,7 @@ async function performGracefulShutdown(
 		const tableRetentionStop = stopTableRetentionMaintenance();
 		const toolOutputClearedStop = stopToolOutputClearedBackfill();
 		const narratorContextBlobsStop = stopNarratorContextBlobsBackfill();
+		const toolOutputsStop = stopToolOutputsBackfill();
 		const notificationBackgroundStop = stopNotificationBackgroundWork({
 			deadlineAt: ownerDeadlineAt,
 		});
@@ -2129,6 +2138,7 @@ async function performGracefulShutdown(
 			tableRetentionStop,
 			toolOutputClearedStop,
 			narratorContextBlobsStop,
+			toolOutputsStop,
 			notificationBackgroundStop,
 		])
 			void Promise.resolve(stopping).catch(() => {});
