@@ -27,23 +27,24 @@ import type { ProxyOverride } from "../settings/types";
 import { matchNoProxyRules, type NoProxyRuleMatch } from "./no-proxy";
 import { createOutboundProxyDispatcher, OutboundProxyConfigurationError } from "./outbound-fetch";
 import { ambientNoProxy, ambientSystemProxy } from "./proxy-env";
+import { getWindowsSystemProxy } from "./windows-system-proxy";
 
 /**
- * Detect the proxy URL the process was started with (case-insensitive).
- * Order: HTTPS_PROXY → HTTP_PROXY → ALL_PROXY.
+ * Detect the startup environment proxy (HTTPS_PROXY → HTTP_PROXY → ALL_PROXY);
+ * on Windows without one, fall back to the WinINET system proxy.
  *
  * Reads the startup snapshot from `proxy-env.ts` rather than the live
  * environment, because the ambient variables are deliberately blanked at startup
  * so Bun's fetch cannot proxy a request behind this module's back.
  */
 export function detectSystemProxy(): string | undefined {
-	return ambientSystemProxy();
+	return ambientSystemProxy() ?? getWindowsSystemProxy();
 }
 
 /**
  * Resolve the global outbound proxy URL (ignoring per-target exemptions).
  * - "direct" → undefined (no proxy)
- * - "system" → read HTTPS_PROXY / HTTP_PROXY / ALL_PROXY env vars
+ * - "system" → env proxy, or the Windows system proxy when env is unset
  * - "custom" → the user-specified URL
  *
  * Default behaviour (when no proxy config exists) is "direct".
@@ -68,7 +69,7 @@ export function getOutboundProxy(): string | undefined {
  * to the global outbound proxy policy.
  * - "default" → global policy (getOutboundProxy)
  * - "direct"  → undefined (no proxy)
- * - "system"  → read HTTPS_PROXY / HTTP_PROXY / ALL_PROXY env vars
+ * - "system"  → env proxy, or the Windows system proxy when env is unset
  * - "custom"  → the override's url
  */
 export function resolveOverride(override?: ProxyOverride): string | undefined {
