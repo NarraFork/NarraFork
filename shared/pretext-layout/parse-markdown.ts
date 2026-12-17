@@ -631,6 +631,10 @@ function parseBlockTokens(tokens: readonly Token[], ctx: ParseContext): Prepared
 							buildUnknownBlock("mermaid", MERMAID_PLACEHOLDER_HEIGHT, ctx, {
 								source: token.text,
 								lang: "mermaid",
+								// A fence still being streamed has no closing line yet. Its
+								// source is a prefix of the final diagram, so a parse error
+								// in it is provisional, not a verdict (see MermaidDiagram).
+								closed: isFencedCodeClosed(token.raw),
 							}),
 						],
 						typographyMetrics().margin.code,
@@ -1535,6 +1539,25 @@ function boldenPiece(piece: InlinePiece): InlinePiece {
 	const bold = piece.font === font.bodyItalic ? font.bodyBoldItalic : font.bodyBold;
 	if (piece.font === bold) return piece;
 	return { ...piece, font: bold };
+}
+
+/**
+ * Whether a fenced code token's raw source ends with its closing fence.
+ *
+ * marked lexes an unterminated fence as a code block running to the end of the
+ * input, which is exactly what a streaming reply looks like mid-fence. The closing
+ * line must repeat the opening character at least as many times (CommonMark).
+ */
+export function isFencedCodeClosed(raw: string): boolean {
+	const lines = raw.replace(/\s+$/, "").split("\n");
+	if (lines.length < 2) return false;
+	const opening = /^\s*(`{3,}|~{3,})/.exec(lines[0] ?? "");
+	if (!opening) return false;
+	const fence = opening[1] as string;
+	const closing = /^\s*(`{3,}|~{3,})\s*$/.exec(lines[lines.length - 1] ?? "");
+	if (!closing) return false;
+	const close = closing[1] as string;
+	return close[0] === fence[0] && close.length >= fence.length;
 }
 
 /** Build an unknown-height placeholder block (mermaid / katex). */

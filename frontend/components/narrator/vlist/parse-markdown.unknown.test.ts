@@ -37,3 +37,60 @@ describe("parseMarkdownToPreparedBlocks — unpredictable fences", () => {
 		expect(blocks[0].lang).toBe("ts");
 	});
 });
+
+describe("mermaid fence closure (streaming)", () => {
+	type MermaidData = { source?: string; closed?: boolean };
+	const mermaidData = (blocks: readonly { kind: string; data?: unknown }[]): MermaidData => {
+		const block = blocks.find((candidate) => candidate.kind === "unknown");
+		if (!block) throw new Error("expected a mermaid block");
+		return block.data as MermaidData;
+	};
+
+	it("marks a fence with its closing line as closed", async () => {
+		const { parseMarkdownToPreparedBlocks } = await import("./parse-markdown");
+		const data = mermaidData(
+			parseMarkdownToPreparedBlocks("Intro\n\n```mermaid\nflowchart TD\n  A-->B\n```\n\nAfter"),
+		);
+		expect(data.closed).toBe(true);
+		expect(data.source).toBe("flowchart TD\n  A-->B");
+	});
+
+	it("marks every streamed prefix of a fence as open until the closing line arrives", async () => {
+		const { parseMarkdownToPreparedBlocks } = await import("./parse-markdown");
+		const full = "Intro\n\n```mermaid\nflowchart TD\n  A-->B\n```";
+		const start = full.indexOf("```mermaid") + "```mermaid".length;
+		for (let end = start; end < full.length; end++) {
+			const blocks = parseMarkdownToPreparedBlocks(full.slice(0, end));
+			const block = blocks.find((candidate) => candidate.kind === "unknown");
+			// An empty fence has no source yet; once it has one it must read as open.
+			if (block) expect((block.data as MermaidData).closed).toBe(false);
+		}
+		expect(mermaidData(parseMarkdownToPreparedBlocks(full)).closed).toBe(true);
+	});
+
+	it("tracks closure through the incremental streaming cache", async () => {
+		const { StreamingBlockCache } = await import("./streaming-block-cache");
+		const cache = new StreamingBlockCache();
+		const open = "Intro\n\n```mermaid\nflowchart TD\n  A-->";
+		expect(mermaidData(cache.get("row", open)).closed).toBe(false);
+		expect(mermaidData(cache.get("row", `${open}B\n`)).closed).toBe(false);
+		expect(mermaidData(cache.get("row", `${open}B\n\`\``)).closed).toBe(false);
+		const closed = mermaidData(cache.get("row", `${open}B\n\`\`\`\n\nAfter`));
+		expect(closed.closed).toBe(true);
+		expect(closed.source).toBe("flowchart TD\n  A-->B");
+	});
+
+	it("needs the same fence character, at least as long", async () => {
+		const { isFencedCodeClosed } = await import("./parse-markdown");
+		expect(isFencedCodeClosed("```mermaid\nA\n```")).toBe(true);
+		expect(isFencedCodeClosed("```mermaid\nA\n```\n\n")).toBe(true);
+		expect(isFencedCodeClosed("````mermaid\nA\n````")).toBe(true);
+		expect(isFencedCodeClosed("~~~mermaid\nA\n~~~")).toBe(true);
+		expect(isFencedCodeClosed("```mermaid\nA\n```")).toBe(true);
+		expect(isFencedCodeClosed("````mermaid\nA\n```")).toBe(false);
+		expect(isFencedCodeClosed("```mermaid\nA\n~~~")).toBe(false);
+		expect(isFencedCodeClosed("```mermaid\nA\n``")).toBe(false);
+		expect(isFencedCodeClosed("```mermaid\nA")).toBe(false);
+		expect(isFencedCodeClosed("```mermaid")).toBe(false);
+	});
+});

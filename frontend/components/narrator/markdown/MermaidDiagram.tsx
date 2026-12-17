@@ -92,6 +92,79 @@ function getMermaidSandbox(): HTMLDivElement {
 /** Diagrams larger than this are not rendered (rendering would be slow/janky). */
 const MERMAID_MAX_CHARS = 20_000;
 
+/**
+ * Timing of a still-streaming (provisional) diagram. Mutable only so tests can
+ * shorten it; production never writes it.
+ */
+export const mermaidStreamingTimings = {
+	/**
+	 * Minimum gap between two renders of a streaming source. Every chunk changes
+	 * the source, and each mermaid.render blocks the UI thread; with no gap a fast
+	 * stream queued a render per token and painted them long after they were stale.
+	 * Renders are also coalesced (one in flight, then the newest source).
+	 */
+	renderIntervalMs: 200,
+	/**
+	 * A provisional source that fails and then stops changing for this long is
+	 * treated as final after all: a reply cut off mid-fence never gets its closing
+	 * line, and must not say "generating" forever.
+	 */
+	stalledSourceMs: 4_000,
+};
+
+class MermaidUnavailableError extends Error {}
+
+/**
+ * Finished renders by source. A diagram row remounts whenever it scrolls back into
+ * the list window, and the live reply's rows are replaced by the committed
+ * message's when the stream ends; without this, each remount painted "rendering"
+ * for a diagram that had just been on screen. Parse failures are kept too, so a
+ * remounted broken diagram goes straight to its fallback.
+ */
+type CachedRender = { kind: "svg"; svg: string; renderId: string } | { kind: "error" };
+
+const RENDER_CACHE_LIMIT = 48;
+/** An entry larger than this is not kept (a few such SVGs would dominate memory). */
+const RENDER_CACHE_MAX_SVG_CHARS = 1_000_000;
+const renderCache = new Map<string, CachedRender>();
+
+function readRenderCache(code: string): CachedRender | undefined {
+	const entry = renderCache.get(code);
+	if (entry) {
+		// Refresh recency (Map iteration order is insertion order).
+		renderCache.delete(code);
+		renderCache.set(code, entry);
+	}
+	return entry;
+}
+
+function writeRenderCache(code: string, entry: CachedRender): void {
+	if (entry.kind === "svg" && entry.svg.length > RENDER_CACHE_MAX_SVG_CHARS) return;
+	renderCache.delete(code);
+	renderCache.set(code, entry);
+	while (renderCache.size > RENDER_CACHE_LIMIT) {
+		const oldest = renderCache.keys().next().value;
+		if (oldest === undefined) break;
+		renderCache.delete(oldest);
+	}
+}
+
+/** Test hook: forget every cached render. */
+export function resetMermaidRenderCache(): void {
+	renderCache.clear();
+}
+
+/**
+ * A cached SVG carries the DOM ids of the instance that rendered it (the root
+ * <svg id>, its scoped <style>, marker references). Two diagrams on screen must
+ * not share ids, so a reused SVG is rewritten to this instance's id.
+ */
+function adoptCachedSvg(entry: { svg: string; renderId: string }, renderId: string): string {
+	if (entry.renderId === renderId) return entry.svg;
+	const escaped = entry.renderId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	return entry.svg.replace(new RegExp(`${escaped}(?![A-Za-z0-9])`, "g"), renderId);
+}
+
 /** PNG export renders at this pixel scale for crisp output on hi-dpi screens. */
 const PNG_EXPORT_SCALE = 2;
 
@@ -168,6 +241,20 @@ const fallbackBoxStyle: CSSProperties = {
 	alignItems: "stretch",
 	justifyContent: "flex-start",
 	gap: 4,
+};
+
+/**
+ * The source area of the neutral still-streaming state. It sits in the same fixed
+ * box as the fallback, but clips from the TOP so the lines being written stay in
+ * view under the label.
+ */
+const streamingSourceTailStyle: CSSProperties = {
+	flex: "1 1 auto",
+	minHeight: 0,
+	overflow: "hidden",
+	display: "flex",
+	flexDirection: "column",
+	justifyContent: "flex-end",
 };
 
 const fallbackCodeStyle: CSSProperties = {
@@ -253,28 +340,55 @@ interface MermaidDiagramProps {
 	code: string;
 	/** Initial size mode. Live-streamed diagrams pass "actual"; history passes "fit". */
 	defaultSizeMode?: SizeMode;
+	/**
+	 * The source is still being streamed (its fence has no closing line yet), so it
+	 * is usually a syntactically incomplete prefix of the final diagram. A failed
+	 * render is then not shown: the last good diagram stays up, or — before any
+	 * render succeeded — the source is shown in a neutral "generating" state. The
+	 * failure only surfaces once the source is final (or stops changing).
+	 */
+	provisional?: boolean;
 }
+
+type Shown = { code: string; svg: string };
 
 export const MermaidDiagram = memo(function MermaidDiagram({
 	code,
 	defaultSizeMode = "fit",
+	provisional = false,
 }: MermaidDiagramProps) {
 	const { t } = useTranslation("common");
 	// useId yields a stable, unique id per instance; mermaid needs a DOM-id-safe value.
 	const rawId = useId();
 	const renderId = `mermaid-${rawId.replace(/[^a-zA-Z0-9-]/g, "")}`;
-	const [svg, setSvg] = useState<string | null>(null);
-	const [failed, setFailed] = useState(false);
-	const [pending, setPending] = useState(true);
+	const source = code.trim();
+	const tooLarge = code.length > MERMAID_MAX_CHARS;
+	// A remount of a diagram rendered moments ago (scrolled back into the window,
+	// or the live row swapped for the committed one) paints its result at once.
+	const [initial] = useState(() => {
+		const cached = !tooLarge && source ? readRenderCache(source) : undefined;
+		return {
+			shown:
+				cached?.kind === "svg" ? { code: source, svg: adoptCachedSvg(cached, renderId) } : null,
+			failedCode: cached?.kind === "error" ? source : null,
+			settledCode: cached ? source : null,
+		};
+	});
+	/** The newest successful render. Kept up while a newer source renders or fails provisionally. */
+	const [shown, setShown] = useState<Shown | null>(initial.shown);
+	/** Source of the newest failed render. */
+	const [failedCode, setFailedCode] = useState<string | null>(initial.failedCode);
+	/** Source of the newest render that finished, either way. */
+	const [settledCode, setSettledCode] = useState<string | null>(initial.settledCode);
+	/** A provisional source that failed and then stopped changing (see mermaidStreamingTimings). */
+	const [stalledCode, setStalledCode] = useState<string | null>(null);
+	const svg = shown?.svg ?? null;
 	const [sizeMode, setSizeMode] = useState<SizeMode>(defaultSizeMode);
 	const [exportError, setExportError] = useState(false);
 	const [fullscreen, { open: openFullscreen, close: closeFullscreen }] = useDisclosure(false);
-	const lastCodeRef = useRef<string>("");
 	const svgHostRef = useRef<HTMLDivElement>(null);
 	const fullscreenHostRef = useRef<HTMLDivElement>(null);
 	const exportErrorTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-	const tooLarge = code.length > MERMAID_MAX_CHARS;
 
 	/**
 	 * Stable `dangerouslySetInnerHTML` payload.
@@ -289,40 +403,110 @@ export const MermaidDiagram = memo(function MermaidDiagram({
 	 */
 	const svgHtml = useMemo(() => (svg ? { __html: svg } : null), [svg]);
 
-	useEffect(() => {
-		if (tooLarge) return;
-		const trimmed = code.trim();
-		if (!trimmed) {
-			setPending(false);
+	// Render scheduling. At most one render is in flight; when it finishes, the
+	// NEWEST source renders next and every intermediate one is skipped. Results land
+	// even if the source has moved on since: a stale success is still the latest good
+	// diagram, which is what a streaming diagram keeps showing.
+	const wantedRef = useRef(initial.settledCode ?? "");
+	const attemptedRef = useRef(initial.settledCode ?? "");
+	const inFlightRef = useRef(false);
+	const lastStartRef = useRef(0);
+	const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const aliveRef = useRef(true);
+	const provisionalRef = useRef(provisional);
+	provisionalRef.current = provisional;
+
+	const settle = useCallback((target: string, result: CachedRender | null) => {
+		if (result?.kind === "svg") {
+			setShown({ code: target, svg: result.svg });
+		} else {
+			setFailedCode(target);
+		}
+		setSettledCode(target);
+	}, []);
+
+	const pump = useCallback(() => {
+		if (!aliveRef.current || inFlightRef.current || retryTimerRef.current) return;
+		const target = wantedRef.current;
+		if (!target || target === attemptedRef.current) return;
+		const cached = readRenderCache(target);
+		if (cached) {
+			attemptedRef.current = target;
+			settle(
+				target,
+				cached.kind === "svg"
+					? { kind: "svg", svg: adoptCachedSvg(cached, renderId), renderId }
+					: cached,
+			);
 			return;
 		}
-		// Skip re-render when the source is unchanged across re-mounts.
-		lastCodeRef.current = trimmed;
-		let cancelled = false;
-		setPending(true);
-		setFailed(false);
-
+		if (provisionalRef.current) {
+			const wait = lastStartRef.current + mermaidStreamingTimings.renderIntervalMs - Date.now();
+			if (wait > 0) {
+				retryTimerRef.current = setTimeout(() => {
+					retryTimerRef.current = null;
+					pump();
+				}, wait);
+				return;
+			}
+		}
+		attemptedRef.current = target;
+		inFlightRef.current = true;
+		lastStartRef.current = Date.now();
 		loadMermaid()
-			.then(async (mermaid) => {
-				if (!mermaid) throw new Error("mermaid unavailable");
+			.then((mermaid) => {
+				if (!mermaid) throw new MermaidUnavailableError("mermaid unavailable");
 				// Pass an off-screen sandbox so mermaid's temporary measuring
 				// elements never touch the document flow (avoids scrollbar flash).
-				const { svg: rendered } = await mermaid.render(renderId, trimmed, getMermaidSandbox());
-				if (cancelled || lastCodeRef.current !== trimmed) return;
-				setSvg(rendered);
-				setPending(false);
+				return mermaid.render(renderId, target, getMermaidSandbox());
 			})
-			.catch(() => {
-				if (cancelled) return;
-				setSvg(null);
-				setFailed(true);
-				setPending(false);
+			.then(
+				({ svg: rendered }): CachedRender => {
+					const entry: CachedRender = { kind: "svg", svg: rendered, renderId };
+					writeRenderCache(target, entry);
+					return entry;
+				},
+				(error: unknown): null => {
+					// A failed chunk load is transient; only a real parse/render error is
+					// a property of the source worth remembering.
+					if (!(error instanceof MermaidUnavailableError))
+						writeRenderCache(target, { kind: "error" });
+					return null;
+				},
+			)
+			.then((result) => {
+				inFlightRef.current = false;
+				if (!aliveRef.current) return;
+				settle(target, result);
+				pump();
 			});
+	}, [renderId, settle]);
 
+	useEffect(() => {
+		aliveRef.current = true;
 		return () => {
-			cancelled = true;
+			aliveRef.current = false;
+			if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+			retryTimerRef.current = null;
 		};
-	}, [code, tooLarge, renderId]);
+	}, []);
+
+	useEffect(() => {
+		if (tooLarge || !source) return;
+		wantedRef.current = source;
+		pump();
+	}, [source, tooLarge, pump]);
+
+	// A provisional source that failed and then stopped growing is final after all.
+	useEffect(() => {
+		if (!provisional || failedCode !== source || stalledCode === source) return;
+		const timer = setTimeout(() => setStalledCode(source), mermaidStreamingTimings.stalledSourceMs);
+		return () => clearTimeout(timer);
+	}, [provisional, failedCode, source, stalledCode]);
+
+	const failed = !tooLarge && failedCode === source && (!provisional || stalledCode === source);
+	/** The diagram on screen was rendered from an older source than the current one. */
+	const stale = shown !== null && (shown.code !== source || settledCode !== source);
 
 	// After the SVG is injected (or the mode toggles), rewrite its inline size so
 	// mermaid's own `max-width` doesn't pin narrow diagrams tiny or break "actual".
@@ -424,7 +608,25 @@ export const MermaidDiagram = memo(function MermaidDiagram({
 		);
 	}
 
-	if (pending || !svg || !svgHtml) {
+	// Nothing rendered yet. A provisional source shows itself, dimmed, under a
+	// neutral "generating" label: it is still being written, so it is neither a
+	// failure nor a render that is about to finish. The newest lines stay in view.
+	if (!svg || !svgHtml) {
+		if (provisional) {
+			const boxed = sizeMode === "fit";
+			return (
+				<div data-nf-mermaid-state="streaming" style={boxed ? fallbackBoxStyle : undefined}>
+					<Text size="xs" c="dimmed" fs="italic" mb={boxed ? 0 : 4} style={{ flex: "none" }}>
+						{t("mermaidStreaming")}
+					</Text>
+					<div style={boxed ? streamingSourceTailStyle : undefined}>
+						<Code block fz="xs" c="dimmed" style={fallbackCodeStyle}>
+							{code}
+						</Code>
+					</div>
+				</div>
+			);
+		}
 		return (
 			<div data-nf-mermaid-state="rendering" style={collapsedBoxStyle}>
 				<Text size="xs" c="dimmed" fs="italic">
@@ -443,6 +645,7 @@ export const MermaidDiagram = memo(function MermaidDiagram({
 			<div
 				className={classes.mermaidContainer}
 				data-nf-mermaid-state={sizeMode}
+				data-nf-mermaid-stale={stale ? "" : undefined}
 				style={sizeMode === "fit" ? collapsedBoxStyle : containerStyle}
 			>
 				<Group gap={4} className={classes.mermaidToolbar} style={toolbarStyle}>

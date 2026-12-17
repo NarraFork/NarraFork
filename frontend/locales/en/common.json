@@ -225,6 +225,7 @@
 	"fullscreen": "Fullscreen",
 	"contentViewerTruncated": "[Preview truncated to keep the UI responsive. Use copy for the full content.]",
 	"mermaidRendering": "Rendering diagram…",
+	"mermaidStreaming": "Generating diagram…",
 	"mermaidRenderFailed": "Failed to render diagram. Showing source:",
 	"mermaidFitSize": "Fit size",
 	"mermaidActualSize": "Actual size",
