@@ -6023,11 +6023,11 @@ export const PretextExactMessageList = memo(
 									);
 								})}
 								<ReasoningTranslationVisibilityContext.Provider value={translationVisibility}>
-									<VListInteractionAdmissionContext.Provider value={interactionAdmission}>
-										<MermaidViewMemoryContext.Provider value={mermaidViewMemory}>
+									<MermaidViewMemoryContext.Provider value={mermaidViewMemory}>
+										<VListInteractionAdmissionContext.Provider value={interactionAdmission}>
 											{windowRowElements}
-										</MermaidViewMemoryContext.Provider>
-									</VListInteractionAdmissionContext.Provider>
+										</VListInteractionAdmissionContext.Provider>
+									</MermaidViewMemoryContext.Provider>
 								</ReasoningTranslationVisibilityContext.Provider>
 							</div>
 						) : (
