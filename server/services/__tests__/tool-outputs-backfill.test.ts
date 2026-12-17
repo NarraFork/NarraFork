@@ -2,7 +2,7 @@
  * The background move of legacy tool results into `narrator_tool_outputs`: it moves exactly the
  * calls that still hold a legacy result (an existing side row wins), leaves what readers see and
  * every revision untouched and queues no block sync, flags moved cleared-output markers, bounds a
- * shard by rows and bytes, resumes from its saved cursor, and a reset walks the table again.
+ * shard by rows looked at, rows moved and bytes, resumes from its saved cursor, and a reset walks the table again.
  */
 import { afterAll, beforeEach, expect, test } from "bun:test";
 import { cleanDb } from "../../../tests/setup";
@@ -13,6 +13,7 @@ import {
 	resetToolOutputsBackfillState,
 	runToolOutputsShard,
 	runToolOutputsTick,
+	SCAN_ROWS,
 	SHARD_BYTES,
 	SHARD_ROWS,
 	stopToolOutputsBackfill,
@@ -184,6 +185,24 @@ test("a shard is bounded by rows and by bytes, and one large result moves alone"
 		bytes: SHARD_ROWS * 3,
 	});
 	expect(stored(`r${SHARD_ROWS}`)).toMatchObject({ legacy: '"r"', side: null });
+});
+
+test("a shard looks at no more than SCAN_ROWS ledger rows when nothing is left to move", () => {
+	const rowids: number[] = [];
+	for (let index = 0; index <= SCAN_ROWS; index++) rowids.push(call(`m${index}`, null));
+	const start = (rowids[0] as number) - 1;
+	const top = rowids.at(-1) as number;
+	// Calls that already moved (as after an import reset the cursor) are walked a page at a time.
+	expect(runToolOutputsShard(start, top)).toEqual({
+		cursor: rowids[SCAN_ROWS - 1],
+		moved: 0,
+		bytes: 0,
+	});
+	expect(runToolOutputsShard(rowids[SCAN_ROWS - 1] as number, top)).toEqual({
+		cursor: top,
+		moved: 0,
+		bytes: 0,
+	});
 });
 
 test("walks in shards and resumes from the saved cursor", async () => {

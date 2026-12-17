@@ -40,6 +40,11 @@ import { logger } from "../lib/logger";
 export const TOOL_OUTPUTS_JOB = "narrator_tool_outputs";
 /** Calls with a legacy result moved per shard at most. */
 export const SHARD_ROWS = 256;
+/**
+ * Ledger rows a shard looks at, with a legacy result or not, so a walk over calls that already
+ * moved (after an import reset the cursor) stays bounded too.
+ */
+export const SCAN_ROWS = 4096;
 /** Legacy result bytes moved per shard at most (a single larger result still moves alone). */
 export const SHARD_BYTES = 2 * 1024 * 1024;
 const TICK_BUDGET_MS = 50;
@@ -81,9 +86,10 @@ function saveJob(database: Database, cursor: number, complete: boolean): void {
 }
 
 /**
- * Moves the next legacy results after rowid `after`, up to `highWater`: at most `SHARD_ROWS`
- * calls and `SHARD_BYTES` bytes (the first call always, however large), in one transaction.
- * Returns the new cursor, which is `highWater` once no legacy result is left below it.
+ * Moves the next legacy results after rowid `after`, up to `highWater`: it looks at most
+ * `SCAN_ROWS` ledger rows and moves at most `SHARD_ROWS` calls and `SHARD_BYTES` bytes of them
+ * (the first always, however large), in one transaction. Returns the new cursor, which is
+ * `highWater` once no ledger row is left below it.
  */
 export function runToolOutputsShard(
 	after: number,
@@ -92,23 +98,27 @@ export function runToolOutputsShard(
 ): { cursor: number; moved: number; bytes: number } {
 	// `octet_length` of a SQLite text value is answered from the record header, so this reads
 	// neither the results nor the rows with no legacy result beyond their header.
-	const candidates = database
-		.query<{ r: number; b: number }, [number, number, number]>(
+	const page = database
+		.query<{ r: number; b: number | null }, [number, number, number]>(
 			`SELECT rowid AS r, octet_length(output_json) AS b FROM narrator_tool_calls
-			WHERE rowid > ? AND rowid <= ? AND output_json IS NOT NULL ORDER BY rowid LIMIT ?`,
+			WHERE rowid > ? AND rowid <= ? ORDER BY rowid LIMIT ?`,
 		)
-		.all(after, highWater, SHARD_ROWS);
-	if (candidates.length === 0) return { cursor: highWater, moved: 0, bytes: 0 };
+		.all(after, highWater, SCAN_ROWS);
+	if (page.length === 0) return { cursor: highWater, moved: 0, bytes: 0 };
+	// The shard ends at the last row looked at, or before the first legacy result over a limit.
+	let until = page.length < SCAN_ROWS ? highWater : (page.at(-1) as { r: number }).r;
 	let bytes = 0;
 	let taken = 0;
-	for (const candidate of candidates) {
-		if (taken > 0 && bytes + candidate.b > SHARD_BYTES) break;
-		bytes += candidate.b;
+	for (const row of page) {
+		if (row.b === null) continue;
+		if (taken === SHARD_ROWS || (taken > 0 && bytes + row.b > SHARD_BYTES)) {
+			until = row.r - 1;
+			break;
+		}
+		bytes += row.b;
 		taken++;
 	}
-	const last = candidates[taken - 1] as { r: number };
-	// Every remaining legacy result fitted: nothing is left up to the high water.
-	const until = taken === candidates.length && candidates.length < SHARD_ROWS ? highWater : last.r;
+	if (taken === 0) return { cursor: until, moved: 0, bytes: 0 };
 	const moved = database.transaction(() => {
 		database
 			.query(
