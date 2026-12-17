@@ -40,21 +40,29 @@ const SQLITE_REVISION_BACKFILL = `INSERT INTO \`narrator_runtime\` (\`narrator_i
 
 const POSTGRES_REVISION_BACKFILL = `INSERT INTO "narrator_runtime" ("narrator_id", "model_history_revision") SELECT "id", "model_history_revision" FROM "narrators" WHERE "model_history_revision" <> 0 ON CONFLICT ("narrator_id") DO NOTHING;`;
 
+function retiresRevision(before: Snapshot, after: Snapshot, dialect: MigrationDialect) {
+	return (
+		hasColumn(before, dialect, "narrators", "model_history_revision") &&
+		!hasColumn(after, dialect, "narrators", "model_history_revision")
+	);
+}
+
 /**
  * The statements that retire `narrators.model_history_revision`, or undefined when the
  * transition keeps it. Only a transition that keeps `narrator_runtime.model_history_revision`
- * (where the v6 triggers already write) is accepted.
+ * (where the v6 triggers already write) is accepted, and only once the counter columns are gone
+ * from `narrators`: their backfill seeds new side rows from the legacy revision.
  */
 export function narratorRevisionRetirementStatements(
 	before: Snapshot,
 	after: Snapshot,
 	dialect: MigrationDialect,
 ): string[] | undefined {
-	if (
-		!hasColumn(before, dialect, "narrators", "model_history_revision") ||
-		hasColumn(after, dialect, "narrators", "model_history_revision")
-	)
-		return undefined;
+	if (!retiresRevision(before, after, dialect)) return undefined;
+	if (RETIRED_NARRATOR_COUNTERS.some((column) => hasColumn(before, dialect, "narrators", column)))
+		throw new Error(
+			"narrators.model_history_revision is dropped only after the narrators counter columns",
+		);
 	if (
 		!hasColumn(before, dialect, "narrator_runtime", "model_history_revision") ||
 		!hasColumn(after, dialect, "narrator_runtime", "model_history_revision")
@@ -107,12 +115,13 @@ export function narratorRetirementStatements(
 	dialect: MigrationDialect,
 ): string[] {
 	const counters = narratorCounterRetirementSql(before, after, dialect);
-	const revision = narratorRevisionRetirementStatements(before, after, dialect);
-	if (counters && revision)
+	if (counters && retiresRevision(before, after, dialect))
 		throw new Error(
 			"Drop the narrators counter columns and model_history_revision in separate migrations",
 		);
-	return counters ? [counters] : (revision ?? []);
+	return counters
+		? [counters]
+		: (narratorRevisionRetirementStatements(before, after, dialect) ?? []);
 }
 
 /** The statements plus their breakpoints, as they stand at the start of a migration file. */

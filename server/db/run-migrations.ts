@@ -758,33 +758,55 @@ const MOVED_NARRATOR_COLUMNS = [
 	"model_history_revision",
 ] as const;
 
+const NARRATOR_BACKFILL_HEAD = /^INSERT INTO `narrator_runtime` \(([^)]*)\) SELECT `id`, /;
+const REVISION_SEED_SELECT = "SELECT `id`, `model_history_revision`, ";
+
 /**
- * Whether a failed statement is a narrator retirement backfill (the `INSERT INTO narrator_runtime
- * … SELECT … FROM narrators` the generators put in front of SQLite 0281 and 0282) replayed after
- * its column was already dropped. That happens in a hash hole: a source-built database already ran
- * an equivalent local migration, so the values already moved and the column is gone. Skipping it
- * leaves the runtime rows as they are, which is what the backfill would have kept anyway.
+ * What to do with a narrator retirement backfill (the `INSERT INTO narrator_runtime … SELECT …
+ * FROM narrators` the generators put in front of SQLite 0281 and 0282) that failed on a missing
+ * `narrators` column. That happens in a hash hole: a source-built database already ran an
+ * equivalent local migration, so some or all of the columns it copies are gone.
  *
- * Guards: the statement must be such a backfill, the column SQLite reported missing must be one of
- * the moved columns, absent from `narrators` right now, and present on `narrator_runtime`.
+ * - Every column it copies is gone from `narrators` (and on `narrator_runtime`): the values
+ *   already moved, so skip it ("skip").
+ * - Only the revision seed is gone and the counters are still on `narrators` (a local migration
+ *   retired the revision before the counters): copy the counters with 0 as the seed of a new side
+ *   row, which is what a missing side row reads under contract v7, and keep every existing side
+ *   value ("copied").
+ * - Any other shape: undefined, so the error stands and nothing is dropped.
  */
-function isMovedNarratorBackfillError(sqlite: Database, err: unknown, stmt: string): boolean {
+function settleMovedNarratorBackfill(
+	sqlite: Database,
+	err: unknown,
+	stmt: string,
+): "skip" | "copied" | undefined {
+	if (missingColumnFromError(err) === null) return undefined;
 	const normalized = normalizeMigrationSql(stmt);
+	const head = NARRATOR_BACKFILL_HEAD.exec(normalized);
+	if (!head || !normalized.includes(" FROM `narrators` ")) return undefined;
+	if (!tableExists(sqlite, "narrators") || !tableExists(sqlite, "narrator_runtime"))
+		return undefined;
+	const copied = (head[1] ?? "")
+		.split(",")
+		.map((name) => name.trim().replace(/^`|`$/g, ""))
+		.filter((name) => name !== "narrator_id");
 	if (
-		!normalized.startsWith("INSERT INTO `narrator_runtime` (") ||
-		!normalized.includes(" FROM `narrators` ")
+		copied.length === 0 ||
+		!copied.every((name) => (MOVED_NARRATOR_COLUMNS as readonly string[]).includes(name)) ||
+		!copied.every((name) => columnExists(sqlite, "narrator_runtime", name))
 	)
-		return false;
-	const missing = missingColumnFromError(err);
-	const column = MOVED_NARRATOR_COLUMNS.find(
-		(name) => missing !== null && sameObjectName(name, missing),
-	);
-	if (!column) return false;
-	return (
-		tableExists(sqlite, "narrators") &&
-		!columnExists(sqlite, "narrators", column) &&
-		columnExists(sqlite, "narrator_runtime", column)
-	);
+		return undefined;
+	const gone = copied.filter((name) => !columnExists(sqlite, "narrators", name));
+	if (gone.length === copied.length) return "skip";
+	if (
+		gone.length === 1 &&
+		gone[0] === "model_history_revision" &&
+		normalized.includes(REVISION_SEED_SELECT)
+	) {
+		sqlite.run(normalized.replace(REVISION_SEED_SELECT, "SELECT `id`, 0, "));
+		return "copied";
+	}
+	return undefined;
 }
 
 /**
@@ -1303,10 +1325,14 @@ export function applyPendingMigrationsByHash(sqlite: Database, migrationsFolder:
 								// own goal is satisfied, verified against the live catalog.
 								if (isAlreadySatisfiedDropError(sqlite, err, stmt)) continue;
 								// A retirement backfill whose source column is already gone.
-								if (isMovedNarratorBackfillError(sqlite, err, stmt)) {
-									logger.info("Skipped narrator backfill whose values already moved", {
-										folderMillis: migration.folderMillis,
-									});
+								const backfill = settleMovedNarratorBackfill(sqlite, err, stmt);
+								if (backfill) {
+									logger.info(
+										backfill === "skip"
+											? "Skipped narrator backfill whose values already moved"
+											: "Copied narrator counters without the retired revision seed",
+										{ folderMillis: migration.folderMillis },
+									);
 									continue;
 								}
 								if (isRetiredIndexCreateError(sqlite, err, stmt, migrations.slice(index + 1))) {

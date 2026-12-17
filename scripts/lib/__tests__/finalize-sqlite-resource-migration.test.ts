@@ -1117,6 +1117,21 @@ test("dropping narrators.model_history_revision needs the backfill and the v6 tr
 		"narrator_runtime carries it",
 	);
 	expect(narratorRevisionRetirementStatements(after, after, "sqlite")).toBeUndefined();
+
+	// The counter backfill seeds new side rows from the legacy revision, so the revision goes
+	// only after the counters.
+	const withCounters = structuredClone(before);
+	const narrators = (withCounters.tables as Record<string, { columns: Record<string, unknown> }>)
+		.narrators;
+	narrators.columns.next_seq = {};
+	narrators.columns.message_version = {};
+	narrators.columns.message_count = {};
+	const withCountersAfter = structuredClone(withCounters);
+	delete (withCountersAfter.tables as Record<string, { columns: Record<string, unknown> }>)
+		.narrators.columns.model_history_revision;
+	expect(() =>
+		narratorRevisionRetirementStatements(withCounters, withCountersAfter, "sqlite"),
+	).toThrow("only after the narrators counter columns");
 });
 
 test("the PostgreSQL revision retirement opens with the backfill alone", () => {
