@@ -26,7 +26,7 @@ import {
 	hasRowsOnlyBodies,
 } from "../lib/narrator-bodies";
 import { settings } from "../lib/settings";
-import { toolOutputSql } from "../lib/tool-output-sql";
+import { toolOutputBytesSql } from "../lib/tool-output-sql";
 import type { WorkerHandle } from "../lib/worker-runtime/lifecycle";
 import { type PoolWorker, WorkerPool, type WorkerTaskContext } from "../lib/worker-runtime/pool";
 import {
@@ -1100,7 +1100,7 @@ export class RevertHistoryCommitService {
 			...rowChecks("narrator_message_refs", "id", refRows.values()),
 			...rowChecks("narrator_tool_calls", "id", toolRows.values(), {
 				inputBytes: "octet_length(a.input_json)",
-				outputBytes: `octet_length(${toolOutputSql("a")})`,
+				outputBytes: toolOutputBytesSql("a"),
 				sideBytes: sideOutputBytes("a"),
 				rowBytes: rowLength(stored.tool, "a."),
 			}),
@@ -1509,7 +1509,7 @@ function quote(name: string) {
 	return `"${name.replaceAll('"', '""')}"`;
 }
 /** Bytes of the effective tool result: the narrator_tool_outputs row, else the ledger column. */
-const OUTPUT_BYTES = `octet_length(${toolOutputSql()})`;
+const OUTPUT_BYTES = toolOutputBytesSql();
 /** NULL without a narrator_tool_outputs row, -1 for a row holding NULL, else its byte length. */
 function sideOutputBytes(ledger: string) {
 	return `(SELECT coalesce(octet_length(s.output_json),-1) FROM narrator_tool_outputs s WHERE s.tool_call_id=${ledger}.id)`;

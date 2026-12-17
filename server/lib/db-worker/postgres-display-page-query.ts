@@ -1,5 +1,5 @@
 import { SQL } from "bun";
-import { toolOutputSql } from "../tool-output-sql";
+import { toolOutputBytesSql, toolOutputSql } from "../tool-output-sql";
 import {
 	DisplayJsonAllocationBudget,
 	storedDisplayAllocationBudget,
@@ -41,7 +41,7 @@ function storedBytes(alias: string, columns: readonly string[]): string {
 			column === "composer_document"
 				? "1"
 				: column === "output_json"
-					? `coalesce(octet_length((${toolOutputSql(alias)})::text),0)`
+					? `coalesce(${toolOutputBytesSql(alias, (c) => `octet_length(${c}::text)`)},0)`
 					: `coalesce(octet_length(${alias}."${column}"::text),0)`,
 		)
 		.join(" + ");

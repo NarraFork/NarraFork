@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { clearedToolOutputSql } from "@shared/narrator-blocks/retention";
 import { assembleContent } from "@shared/narrator-blocks/storage";
 import { bodyBytesSql, bodySql } from "../../lib/narrator-bodies";
-import { toolOutputSql } from "../../lib/tool-output-sql";
+import { blobLength, toolOutputBytesSql, toolOutputSql } from "../../lib/tool-output-sql";
 import { ModelHistoryBudget } from "./model-history-json";
 
 /** Retention flags cleared rows in `output_cleared`; the payload is never opened to decide. */
@@ -262,7 +262,7 @@ export async function queryModelHistory(
 				check();
 				const toolMeta = await query<{ id: string; messageId: string; bytes: number }>(
 					`SELECT id, message_id AS "messageId",
-					 CASE WHEN ${MODEL_HISTORY_TOOL_CLEARED_SQL} THEN 0 ELSE coalesce(length(CAST(input_json AS BLOB)), 0) END + coalesce(length(CAST(${toolOutputSql()} AS BLOB)), 0) AS bytes
+					 CASE WHEN ${MODEL_HISTORY_TOOL_CLEARED_SQL} THEN 0 ELSE coalesce(length(CAST(input_json AS BLOB)), 0) END + coalesce(${toolOutputBytesSql(undefined, blobLength)}, 0) AS bytes
 					 FROM narrator_tool_calls WHERE message_id IN (${placeholders})
 					 AND (message_id > ? OR (message_id = ? AND id > ?))
 					 ORDER BY message_id, id LIMIT ${MODEL_HISTORY_REF_BATCH}`,

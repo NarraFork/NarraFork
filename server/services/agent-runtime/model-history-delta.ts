@@ -1,5 +1,5 @@
 import { bodyBytesSql, bodySql } from "../../lib/narrator-bodies";
-import { toolOutputSql } from "../../lib/tool-output-sql";
+import { blobLength, toolOutputBytesSql, toolOutputSql } from "../../lib/tool-output-sql";
 import { ModelHistoryBudget } from "./model-history-json";
 import {
 	assembleBlockBodies,
@@ -270,7 +270,7 @@ export async function queryModelHistoryDelta(
 			if (changedTools.length) {
 				budget.check();
 				const sizes = await query<{ id: string; bytes: number }>(
-					`SELECT id, CASE WHEN ${MODEL_HISTORY_TOOL_CLEARED_SQL} THEN 0 ELSE coalesce(length(CAST(input_json AS BLOB)),0) END+coalesce(length(CAST(${toolOutputSql()} AS BLOB)),0) AS bytes
+					`SELECT id, CASE WHEN ${MODEL_HISTORY_TOOL_CLEARED_SQL} THEN 0 ELSE coalesce(length(CAST(input_json AS BLOB)),0) END+coalesce(${toolOutputBytesSql(undefined, blobLength)},0) AS bytes
 					 FROM narrator_tool_calls WHERE id IN (${changedTools.map(() => "?").join(",")})`,
 					changedTools.map((tool) => tool.id),
 				);

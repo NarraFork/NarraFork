@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { getToolCallSummary } from "../agent/recall-tool-summary";
 import type { ToolResult } from "../agent/types";
-import { toolOutputSql } from "../tool-output-sql";
+import { toolOutputBytesSql, toolOutputSql } from "../tool-output-sql";
 import { SELECT_ROWS_MAX_PARAMS_BYTES } from "./protocol";
 
 export interface RecallToolCallParams {
@@ -45,7 +45,7 @@ export function readRecallToolCall(
 					octet_length(tc.tool_name) + octet_length(tc.status) + octet_length(tc.created_at) +
 					octet_length(tc.narrator_id) + coalesce(octet_length(n.title), 0) +
 					coalesce(octet_length(tc.error_message), 0) + coalesce(octet_length(tc.input_json), 0) +
-					coalesce(octet_length(${toolOutputSql("tc")}), 0) AS bytes
+					coalesce(${toolOutputBytesSql("tc")}, 0) AS bytes
 				FROM narrator_tool_calls tc JOIN narrators n ON n.id = tc.narrator_id
 				WHERE tc.tool_use_id = ? ${narratorId === null ? "" : "AND tc.narrator_id = ?"} LIMIT 1`,
 			)

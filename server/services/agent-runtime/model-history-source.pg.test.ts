@@ -227,20 +227,35 @@ test("PG signature pre-cancellation skips SQL and driver failures stay sanitized
 				await client.sql.unsafe(
 					`INSERT INTO narrator_tool_calls (id,narrator_id,message_id,tool_use_id,tool_name,input_json,output_json,status,execution_attempt,created_at) VALUES ('tool','owner','shared','use','Read','{}','null','pending',1,'now')`,
 				);
+				// A result already moved to narrator_tool_outputs: the size and row queries must both
+				// read it on PostgreSQL, on the full load and on the incremental one below.
+				await client.sql.unsafe(
+					`INSERT INTO narrator_tool_calls (id,narrator_id,message_id,tool_use_id,tool_name,input_json,output_json,status,execution_attempt,created_at) VALUES ('moved','owner','shared','moved-use','Grep','{}',NULL,'pending',1,'now')`,
+				);
+				await client.sql.unsafe(
+					`INSERT INTO narrator_tool_outputs (tool_call_id,output_json) VALUES ('moved','"side result"')`,
+				);
 				expect((await readPostgresModelHistorySignature(client.sql, "fork")).trusted).toBe(true);
 				const backend = { backend: "postgres" as const, sql: client.sql, url };
 				const original = await loadModelHistorySource(backend, "fork");
 				expect(await loadModelHistorySource(backend, "fork")).toBe(original);
+				const movedResult = (source: typeof original) =>
+					source.messages[0].toolCalls.find((call) => call.toolUseId === "moved-use")?.outputJson;
+				expect(movedResult(original)).toBe("side result");
 				await second.unsafe(
 					`UPDATE narrator_messages SET sdk_message_uuid='final',content_json='[{"type":"text","text":"edited"}]' WHERE id='shared'`,
 				);
 				await second.unsafe(
 					`UPDATE narrator_tool_calls SET execution_attempt=2,status='success',output_json='"result"' WHERE id='tool'`,
 				);
+				await second.unsafe("UPDATE narrator_tool_calls SET status='success' WHERE id='moved'");
 				const edited = await loadModelHistorySource(backend, "fork");
 				expect(edited).not.toBe(original);
 				expect(edited.messages[0].messageUuid).toBe("final");
-				expect(edited.messages[0].toolCalls[0].outputJson).toBe("result");
+				expect(
+					edited.messages[0].toolCalls.find((call) => call.toolUseId === "use")?.outputJson,
+				).toBe("result");
+				expect(movedResult(edited)).toBe("side result");
 				expect(
 					(
 						await client.sql.unsafe("SELECT body_revision FROM narrator_messages WHERE id='shared'")

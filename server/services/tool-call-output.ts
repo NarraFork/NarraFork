@@ -20,17 +20,22 @@
 import { type AnyColumn, getTableColumns, type SQL, sql } from "drizzle-orm";
 import * as pg from "../db/postgres-schema";
 import { narratorToolCalls, narratorToolOutputs } from "../db/schema";
-import { TOOL_OUTPUT_SIDE_ALIAS, toolOutputSql } from "../lib/tool-output-sql";
+import { TOOL_OUTPUT_SIDE_ALIAS, toolOutputBytesSql, toolOutputSql } from "../lib/tool-output-sql";
 
 const SIDE = TOOL_OUTPUT_SIDE_ALIAS;
 
-export { toolOutputSql };
+export { toolOutputBytesSql, toolOutputSql };
 
 /** The effective result of a `narrator_tool_calls` row, decoded like the JSON column it was. */
 export const toolOutputJson: SQL<unknown> =
 	sql<unknown>`COALESCE((SELECT ${narratorToolOutputs.outputJson} FROM ${narratorToolOutputs} WHERE ${narratorToolOutputs.toolCallId} = ${narratorToolCalls.id}), ${narratorToolCalls.legacyOutputJson})`.mapWith(
 		narratorToolCalls.legacyOutputJson,
 	);
+
+/** Stored bytes of the effective result, read without loading it (see `toolOutputBytesSql`). */
+export const toolOutputBytes: SQL<number | null> = sql<
+	number | null
+>`COALESCE((SELECT octet_length(${narratorToolOutputs.outputJson}) FROM ${narratorToolOutputs} WHERE ${narratorToolOutputs.toolCallId} = ${narratorToolCalls.id}), octet_length(${narratorToolCalls.legacyOutputJson}))`;
 
 /** `toolOutputJson` for queries built on the PostgreSQL schema objects. */
 export const pgToolOutputJson: SQL<unknown> =

@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { blockBodies, bodyBytesSql, bodySql } from "../narrator-bodies";
-import { toolOutputSql } from "../tool-output-sql";
+import { blobLength, toolOutputBytesSql, toolOutputSql } from "../tool-output-sql";
 import {
 	DisplayJsonAllocationBudget,
 	storedDisplayAllocationBudget,
@@ -97,8 +97,7 @@ function storedBytes(
 		.map(({ column, field }) => {
 			if (field === "hasComposerDocument") return "1";
 			if (field === "contentJson" && fromBlocks) return `coalesce(${bodyBytesSql(alias, true)}, 0)`;
-			if (field === "outputJson")
-				return `coalesce(length(CAST(${toolOutputSql(alias)} AS BLOB)), 0)`;
+			if (field === "outputJson") return `coalesce(${toolOutputBytesSql(alias, blobLength)}, 0)`;
 			return `coalesce(length(CAST(${alias}."${column}" AS BLOB)), 0)`;
 		})
 		.join(" + ");

@@ -28,7 +28,12 @@ import * as pg from "../db/postgres-schema";
 import { narratorMessageRefs, narratorMessages, narratorToolCalls } from "../db/schema";
 import { logger } from "../lib/logger";
 import { contentJsonSql, fillBodies } from "./narrator-body-reads";
-import { pgToolOutputJson, toolOutputJson, toolOutputSql } from "./tool-call-output";
+import {
+	pgToolOutputJson,
+	toolOutputBytesSql,
+	toolOutputJson,
+	toolOutputSql,
+} from "./tool-call-output";
 
 /** Ref keys read ahead per statement; the byte budget then cuts the scanned window. */
 const WINDOW = 256;
@@ -371,6 +376,7 @@ async function narratorReferencesUpload(
 
 /** The effective result of a ledger row aliased `t` (side table, else the legacy column). */
 const LEDGER_T_OUTPUT = sql.raw(toolOutputSql("t"));
+const LEDGER_T_OUTPUT_BYTES = sql.raw(toolOutputBytesSql("t"));
 
 async function lookupReference(
 	referencingNarratorId: string,
@@ -394,7 +400,7 @@ async function lookupReference(
 					seq: pg.narratorMessageRefs.seq,
 					messageId: pg.narratorMessageRefs.messageId,
 					bytes: sql<number>`(coalesce(octet_length(${contentJsonSql(pg.narratorMessages)}), 0)
-						+ coalesce((SELECT sum(octet_length(${LEDGER_T_OUTPUT})) FROM narrator_tool_calls t
+						+ coalesce((SELECT sum(${LEDGER_T_OUTPUT_BYTES}) FROM narrator_tool_calls t
 							WHERE t.message_id = ${pg.narratorMessages.id}), 0))`.mapWith(Number),
 				})
 				.from(pg.narratorMessageRefs)
@@ -428,7 +434,7 @@ async function lookupReference(
 				bytes: sql<number>`(coalesce(octet_length(${contentJsonSql()}), 0)
 					+ coalesce((SELECT sum(octet_length(b.payload)) FROM narrator_blocks b
 						WHERE b.message_id = ${narratorMessages.id}), 0)
-					+ coalesce((SELECT sum(octet_length(${LEDGER_T_OUTPUT})) FROM narrator_tool_calls t
+					+ coalesce((SELECT sum(${LEDGER_T_OUTPUT_BYTES}) FROM narrator_tool_calls t
 						WHERE t.message_id = ${narratorMessages.id}), 0))`.mapWith(Number),
 			})
 			.from(narratorMessageRefs)
