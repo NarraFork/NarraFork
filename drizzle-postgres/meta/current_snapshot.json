@@ -1,6 +1,6 @@
 {
-  "id": "918d2e40-231c-46d9-b751-86f17ccb5b56",
-  "prevId": "a58fbd98-f94e-46fe-8841-f092c7656a52",
+  "id": "920322a7-9ce8-43db-be48-0f79698dacde",
+  "prevId": "918d2e40-231c-46d9-b751-86f17ccb5b56",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -15847,13 +15847,6 @@
           "type": "text",
           "primaryKey": false,
           "notNull": false
-        },
-        "model_history_revision": {
-          "name": "model_history_revision",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
         },
         "message_structure_version": {
           "name": "message_structure_version",

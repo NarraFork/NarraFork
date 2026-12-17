@@ -23,10 +23,13 @@ import {
 import {
 	narratorCounterRetirementPrefix,
 	narratorCounterRetirementSql,
+	narratorRetirementStatements,
+	narratorRevisionRetirementStatements,
 	prependNarratorCounterRetirement,
 } from "../narrator-counter-retirement";
 import {
 	modelHistoryBlockSnapshot,
+	modelHistoryRuntimeOnlySnapshot,
 	modelHistoryRuntimeSnapshot,
 	modelHistorySnapshots,
 	modelHistoryStateSnapshot,
@@ -110,10 +113,10 @@ function fixtureDDL(snapshot: ResourceMigrationSnapshot): string {
 		})
 		.join("\n");
 }
-/** A current-contract (v6) database whose narrators still carry a chapter FK, and Drizzle's
+/** A current-contract (v7) database whose narrators still carry a chapter FK, and Drizzle's
  * raw rebuild batch. */
 function narratorRebuildFixture() {
-	const after = modelHistoryRuntimeSnapshot();
+	const after = modelHistoryRuntimeOnlySnapshot();
 	const before = structuredClone(after);
 	before.tables.chapters = {
 		columns: { id: { name: "id", type: "text", primaryKey: true } },
@@ -135,7 +138,7 @@ function narratorRebuildFixture() {
 	const raw = [
 		"DROP TABLE `chapters`;",
 		"PRAGMA foreign_keys=OFF;",
-		"CREATE TABLE `__new_narrators` (\n\t`id` text PRIMARY KEY,\n\t`title` text,\n\t`context_summary` text,\n\t`model_history_revision` integer DEFAULT 0 NOT NULL,\n\t`deleted_at` text\n);",
+		"CREATE TABLE `__new_narrators` (\n\t`id` text PRIMARY KEY,\n\t`title` text,\n\t`context_summary` text,\n\t`deleted_at` text\n);",
 		`INSERT INTO \`__new_narrators\`(${list}) SELECT ${list} FROM \`narrators\`;`,
 		"DROP TABLE `narrators`;",
 		"ALTER TABLE `__new_narrators` RENAME TO `narrators`;",
@@ -161,7 +164,11 @@ const triggerCatalog = (db: Database) =>
 		.query("SELECT name, tbl_name, sql FROM sqlite_master WHERE type = 'trigger' ORDER BY name")
 		.all();
 const historyRows = (db: Database) => ({
-	narrators: db.query("SELECT id, title, model_history_revision FROM narrators ORDER BY id").all(),
+	narrators: db
+		.query(
+			`SELECT id, title, ${modelHistoryRevisionSql("n")} AS model_history_revision FROM narrators n ORDER BY id`,
+		)
+		.all(),
 	messages: db.query("SELECT id, narrator_id, body_revision FROM narrator_messages").all(),
 	refs: db.query("SELECT id, narrator_id, message_id FROM narrator_message_refs ORDER BY id").all(),
 	tools: db.query("SELECT id, model_revision FROM narrator_tool_calls").all(),
@@ -170,7 +177,7 @@ const historyRows = (db: Database) => ({
 test("a rebuild of a current-contract trigger table is a canonical versioned reinstall", () => {
 	const { before, after, raw } = narratorRebuildFixture();
 	const reinstall = modelHistoryReinstall(before, after, "sqlite");
-	if (!reinstall) throw new Error("v6 fixture must offer a reinstall");
+	if (!reinstall) throw new Error("v7 fixture must offer a reinstall");
 	expect(() => finalizeResourceMigration(raw, before, after)).toThrow("versioned reinstall");
 	const wrapped = appendModelHistoryReinstall(raw, before, after);
 	expect(wrapped.startsWith(reinstall.prefix)).toBe(true);
@@ -229,7 +236,7 @@ test("a rebuild of a current-contract trigger table is a canonical versioned rei
 test("a reinstall suffix alone cannot rebuild: SQLite refuses the RENAME while triggers name the table", () => {
 	const { before, after, raw } = narratorRebuildFixture();
 	const reinstall = modelHistoryReinstall(before, after, "sqlite");
-	if (!reinstall) throw new Error("v6 fixture must offer a reinstall");
+	if (!reinstall) throw new Error("v7 fixture must offer a reinstall");
 	const finalized = finalizeResourceMigration(
 		appendModelHistoryReinstall(raw, before, after),
 		before,
@@ -248,7 +255,7 @@ test("a reinstall suffix alone cannot rebuild: SQLite refuses the RENAME while t
 test("model-history reinstall wrappers fail closed unless byte-exact and needed", () => {
 	const { before, after, raw } = narratorRebuildFixture();
 	const reinstall = modelHistoryReinstall(before, after, "sqlite");
-	if (!reinstall) throw new Error("v6 fixture must offer a reinstall");
+	if (!reinstall) throw new Error("v7 fixture must offer a reinstall");
 	const finalized = finalizeResourceMigration(
 		appendModelHistoryReinstall(raw, before, after),
 		before,
@@ -287,17 +294,19 @@ test("model-history reinstall wrappers fail closed unless byte-exact and needed"
 			after,
 		),
 	).toThrow("versioned reinstall");
-	// Only the current (v6) contract, and v5, v4 and v3 until a database moves on, is reinstalled:
+	// Only the current (v7) contract, and v6, v5, v4 and v3 until a database moves on, is reinstalled:
 	// v1 and v2 databases keep refusing rebuilds.
 	const { after: v1 } = modelHistorySnapshots();
 	const v2 = modelHistoryBlockSnapshot();
 	const v3 = modelHistoryStateSnapshot();
 	const v4 = modelHistoryTombstoneSnapshot();
 	const v5 = modelHistorySummarySnapshot();
+	const v6 = modelHistoryRuntimeSnapshot();
 	expect(modelHistoryReinstall(v3, v3, "sqlite")?.contract).toBe("model-history-v3");
 	expect(modelHistoryReinstall(v4, v4, "sqlite")?.contract).toBe("model-history-v4");
 	expect(modelHistoryReinstall(v5, v5, "sqlite")?.contract).toBe("model-history-v5");
-	expect(reinstall.contract).toBe("model-history-v6");
+	expect(modelHistoryReinstall(v6, v6, "sqlite")?.contract).toBe("model-history-v6");
+	expect(reinstall.contract).toBe("model-history-v7");
 	expect(modelHistoryReinstall(after, after, "postgres")).toBeUndefined();
 	for (const older of [v1, v2]) {
 		expect(modelHistoryReinstall(older, older, "sqlite")).toBeUndefined();
@@ -313,6 +322,7 @@ test("model-history reinstall wrappers fail closed unless byte-exact and needed"
 	expect(modelHistoryReinstall(v3, after, "sqlite")).toBeUndefined();
 	expect(modelHistoryReinstall(v4, after, "sqlite")).toBeUndefined();
 	expect(modelHistoryReinstall(v5, after, "sqlite")).toBeUndefined();
+	expect(modelHistoryReinstall(v6, after, "sqlite")).toBeUndefined();
 });
 
 const before: ResourceMigrationSnapshot = {
@@ -1057,4 +1067,96 @@ test("the PostgreSQL counter retirement opens with the backfill", () => {
 		},
 	};
 	expect(sql.startsWith(narratorCounterRetirementPrefix(before, after, "postgres"))).toBe(true);
+});
+
+test("dropping narrators.model_history_revision needs the backfill and the v6 trigger drops in front", () => {
+	const read = (path: string) => readFileSync(resolve(import.meta.dir, "../../..", path), "utf8");
+	const journal = JSON.parse(read("drizzle/meta/_journal.json")) as {
+		entries: { idx: number; tag: string }[];
+	};
+	const snapshot = (idx: number) =>
+		JSON.parse(
+			read(`drizzle/meta/${String(idx).padStart(4, "0")}_snapshot.json`),
+		) as ResourceMigrationSnapshot;
+	const target = journal.entries.find((entry) =>
+		/ALTER TABLE `narrators` DROP COLUMN `model_history_revision`/.test(
+			read(`drizzle/${entry.tag}.sql`),
+		),
+	);
+	if (!target) throw new Error("No revision retirement migration in the journal");
+	const before = snapshot(target.idx - 1);
+	const after = snapshot(target.idx);
+	const sql = read(`drizzle/${target.tag}.sql`);
+	const prefix = narratorCounterRetirementPrefix(before, after, "sqlite");
+	expect(prefix.startsWith("INSERT INTO `narrator_runtime`")).toBe(true);
+	expect(prefix).toContain("DROP TRIGGER IF EXISTS model_history_v6_narrator;");
+	expect(sql.startsWith(prefix)).toBe(true);
+	expect(() => assertResourceMigrationValidated(sql, before, after)).not.toThrow();
+	expect(finalizeResourceMigration(sql, before, after)).toBe(sql);
+	expect(prependNarratorCounterRetirement(sql, before, after, "sqlite")).toBe(sql);
+
+	// The bare drop is refused, then repaired by the generator.
+	const bare = sql.slice(prefix.length);
+	expect(() => finalizeResourceMigration(bare, before, after)).toThrow(
+		"requires the narrator_runtime backfill first",
+	);
+	expect(prependNarratorCounterRetirement(bare, before, after, "sqlite")).toBe(sql);
+	// A backfill that would overwrite the current side row is not the canonical one.
+	const overwrite = sql.replace(
+		"ON CONFLICT (`narrator_id`) DO NOTHING;",
+		"ON CONFLICT (`narrator_id`) DO UPDATE SET `model_history_revision` = excluded.`model_history_revision`;",
+	);
+	expect(() => finalizeResourceMigration(overwrite, before, after)).toThrow();
+
+	// The revision moves only where narrator_runtime already carries it.
+	const noRuntime = structuredClone(after);
+	const runtime = (noRuntime.tables as Record<string, { columns: Record<string, unknown> }>)
+		.narrator_runtime;
+	delete runtime.columns.model_history_revision;
+	expect(() => narratorRevisionRetirementStatements(before, noRuntime, "sqlite")).toThrow(
+		"narrator_runtime carries it",
+	);
+	expect(narratorRevisionRetirementStatements(after, after, "sqlite")).toBeUndefined();
+});
+
+test("the PostgreSQL revision retirement opens with the backfill alone", () => {
+	const read = (path: string) => readFileSync(resolve(import.meta.dir, "../../..", path), "utf8");
+	const journal = JSON.parse(read("drizzle-postgres/meta/_journal.json")) as {
+		entries: { tag: string }[];
+	};
+	const target = journal.entries.find((entry) =>
+		/ALTER TABLE "narrators" DROP COLUMN "model_history_revision"/.test(
+			read(`drizzle-postgres/${entry.tag}.sql`),
+		),
+	);
+	if (!target) throw new Error("No PostgreSQL revision retirement migration in the journal");
+	const sql = read(`drizzle-postgres/${target.tag}.sql`);
+	const runtime = { "public.narrator_runtime": { columns: { model_history_revision: {} } } };
+	const before = {
+		tables: { "public.narrators": { columns: { model_history_revision: {} } }, ...runtime },
+	};
+	const after = { tables: { "public.narrators": { columns: {} }, ...runtime } };
+	const statements = narratorRetirementStatements(before, after, "postgres");
+	expect(statements).toHaveLength(1);
+	expect(statements[0]?.startsWith('INSERT INTO "narrator_runtime"')).toBe(true);
+	expect(sql.startsWith(narratorCounterRetirementPrefix(before, after, "postgres"))).toBe(true);
+	// Retiring the counters and the revision in one migration is refused.
+	const counters = { next_seq: {}, message_version: {}, message_count: {} };
+	expect(() =>
+		narratorRetirementStatements(
+			{
+				tables: {
+					"public.narrators": { columns: { ...counters, model_history_revision: {} } },
+					"public.narrator_runtime": { columns: { ...counters, model_history_revision: {} } },
+				},
+			},
+			{
+				tables: {
+					"public.narrators": { columns: {} },
+					"public.narrator_runtime": { columns: { ...counters, model_history_revision: {} } },
+				},
+			},
+			"postgres",
+		),
+	).toThrow("separate migrations");
 });

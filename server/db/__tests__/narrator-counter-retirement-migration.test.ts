@@ -1,7 +1,9 @@
 /**
  * The migration that drops `narrators.next_seq`, `message_version` and `message_count` first
  * copies them into `narrator_runtime`: a side value that is already set wins (it is newer), a NULL
- * or missing side value takes the legacy one. Replays the real journal up to that migration.
+ * or missing side value takes the legacy one. The later migration that drops
+ * `narrators.model_history_revision` (contract v7) does the same for the revision. Each test
+ * replays the real journal up to its migration.
  */
 import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
@@ -20,6 +22,18 @@ afterEach(() => {
 	for (const folder of tempFolders.splice(0)) rmSync(folder, { recursive: true, force: true });
 });
 
+function readJournal() {
+	return JSON.parse(readFileSync(new URL("meta/_journal.json", MIGRATIONS_SOURCE), "utf8")) as {
+		entries: JournalEntry[];
+	};
+}
+
+function migrationIndex(entries: JournalEntry[], pattern: RegExp): number {
+	return entries.findIndex((entry) =>
+		pattern.test(readFileSync(new URL(`${entry.tag}.sql`, MIGRATIONS_SOURCE), "utf8")),
+	);
+}
+
 function migrationsFolder(entries: JournalEntry[], journal: object): string {
 	const folder = mkdtempSync(join(tmpdir(), "narrafork-counter-retirement-"));
 	tempFolders.push(folder);
@@ -35,14 +49,8 @@ function migrationsFolder(entries: JournalEntry[], journal: object): string {
 }
 
 test("legacy counters move into narrator_runtime before the columns are dropped", () => {
-	const journal = JSON.parse(
-		readFileSync(new URL("meta/_journal.json", MIGRATIONS_SOURCE), "utf8"),
-	) as { entries: JournalEntry[] };
-	const target = journal.entries.findIndex((entry) =>
-		/ALTER TABLE `narrators` DROP COLUMN `next_seq`/.test(
-			readFileSync(new URL(`${entry.tag}.sql`, MIGRATIONS_SOURCE), "utf8"),
-		),
-	);
+	const journal = readJournal();
+	const target = migrationIndex(journal.entries, /ALTER TABLE `narrators` DROP COLUMN `next_seq`/);
 	expect(target).toBeGreaterThan(0);
 	const database = new Database(":memory:");
 	databases.push(database);
@@ -77,7 +85,10 @@ test("legacy counters move into narrator_runtime before the columns are dropped"
 	// A NULL legacy count reads as 0, like it always did.
 	narrator("null-count", 0, 0, null);
 
-	applyPendingMigrationsByHash(database, migrationsFolder(journal.entries, journal));
+	applyPendingMigrationsByHash(
+		database,
+		migrationsFolder(journal.entries.slice(0, target + 1), journal),
+	);
 
 	const columns = database
 		.query<{ name: string }, []>("PRAGMA table_info(narrators)")
@@ -101,4 +112,67 @@ test("legacy counters move into narrator_runtime before the columns are dropped"
 		{ id: "revision-only", rev: 11, seq: 9, ver: 7, cnt: 6 },
 		{ id: "side-current", rev: 4, seq: 20, ver: 30, cnt: 40 },
 	]);
+});
+
+test("the legacy model-history revision moves into narrator_runtime before its column is dropped", () => {
+	const journal = readJournal();
+	const target = migrationIndex(
+		journal.entries,
+		/ALTER TABLE `narrators` DROP COLUMN `model_history_revision`/,
+	);
+	expect(target).toBeGreaterThan(0);
+	const database = new Database(":memory:");
+	databases.push(database);
+	applyPendingMigrationsByHash(
+		database,
+		migrationsFolder(journal.entries.slice(0, target), journal),
+	);
+
+	const narrator = (id: string, rev: number): void => {
+		database.run(
+			`INSERT INTO narrators (id, model_history_revision, created_at, updated_at)
+			 VALUES (?, ?, 'now', 'now')`,
+			[id, rev],
+		);
+	};
+	// Only the legacy value: the backfill creates the row with it.
+	narrator("legacy-only", 5);
+	// A side row the v6 triggers already wrote is the current value and stays.
+	narrator("side-current", 3);
+	database.run(
+		"INSERT INTO narrator_runtime (narrator_id, model_history_revision) VALUES ('side-current', 7)",
+	);
+	// A zero legacy value needs no row: a missing row reads 0.
+	narrator("zero", 0);
+
+	applyPendingMigrationsByHash(database, migrationsFolder(journal.entries, journal));
+
+	expect(
+		database
+			.query<{ name: string }, []>("PRAGMA table_info(narrators)")
+			.all()
+			.map((row) => row.name),
+	).not.toContain("model_history_revision");
+	expect(
+		database
+			.query(
+				"SELECT narrator_id AS id, model_history_revision AS rev FROM narrator_runtime ORDER BY narrator_id",
+			)
+			.all(),
+	).toEqual([
+		{ id: "legacy-only", rev: 5 },
+		{ id: "side-current", rev: 7 },
+	]);
+	// The v7 triggers are live: a rename creates the missing row, starting from 0.
+	database.run("UPDATE narrators SET title = 'renamed' WHERE id = 'zero'");
+	expect(
+		database
+			.query(
+				"SELECT model_history_revision AS rev FROM narrator_runtime WHERE narrator_id = 'zero'",
+			)
+			.get(),
+	).toEqual({ rev: 1 });
+	expect(
+		database.query("SELECT installed_version AS v FROM model_history_revision_contracts").all(),
+	).toEqual([{ v: "model-history-v7" }]);
 });

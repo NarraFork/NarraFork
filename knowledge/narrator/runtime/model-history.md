@@ -27,7 +27,7 @@ keywords:
   - 只读 worker
   - 增量历史
 status: draft
-verified_at: eff14b3294dcfd1b8fab3ad818e1a50412a191f0
+verified_at: 03a55e0417483ce9e0030f716115938d007699a4
 ---
 # 模型历史
 
@@ -36,8 +36,8 @@ verified_at: eff14b3294dcfd1b8fab3ad818e1a50412a191f0
 ## 关键规则
 - 范围：取最近 `is_compact = 1` 的 ref 的 seq 作边界，其后 `segment_compact_id IS NULL` 且角色不是 `disp` 的 ref，按 seq 分批（每批 200 个 ref）读正文与工具行（`model-history-query.ts`）。
 - 预算：整次预准备估算上限 128MB，每批 4MB；每个 JSON 值解析前先按容器与槽位预占，超出抛 `ModelJsonBudgetError`；大 JSON 需要 worker，生产路径不在主线程内联解析（`model-history-json.ts`）。
-- 缓存键为"数据库标识 + 叙述者"；命中必须同时满足修订号（`COALESCE(narrator_runtime.model_history_revision, narrators.model_history_revision)`，`narrator-runtime-counters.ts:modelHistoryRevisionSql`）与触发器目录标识一致，且合同可信。以下情况不缓存：合同不可信、内存数据库、带 `limit` 的读取；全局缓存 64MB，超出按最旧淘汰（`model-history-source.ts:ModelHistorySourceCache`）。
-- 可信合同（`model-history-v5` 或 `model-history-v6`）：SQLite 需合同表版本匹配且触发器数量齐全，PG 还要触发器处于启用状态；旧库缺列则返回 `unversioned`，永不缓存（`model-history-revision.ts`）。
+- 缓存键为"数据库标识 + 叙述者"；命中必须同时满足修订号（`COALESCE(narrator_runtime.model_history_revision, 0)`，`narrator-runtime-counters.ts:modelHistoryRevisionSql`）与触发器目录标识一致，且合同可信。以下情况不缓存：合同不可信、内存数据库、带 `limit` 的读取；全局缓存 64MB，超出按最旧淘汰（`model-history-source.ts:ModelHistorySourceCache`）。
+- 可信合同（只认当前的 `model-history-v7`）：SQLite 需合同表版本匹配且触发器数量齐全，PG 还要触发器处于启用状态；旧库缺列则返回 `unversioned`，永不缓存（`model-history-revision.ts`）。
 - 增量：有旧缓存且目录标识相同时只传变化的正文与工具行，其余复用；ref 被删、重排、compact 或段变化抛 `Model history delta structure changed`，由调用方整体重读一次，不做部分增量（`model-history-delta.ts`、`loadModelHistorySource`）。
 - worker 失败路径，均不回退主线程：
   - `NARRAFORK_DB_WORKER=off` 或并发配置为 0 → `MODEL_HISTORY_WORKER_DISABLED`（503）。
@@ -50,7 +50,7 @@ verified_at: eff14b3294dcfd1b8fab3ad818e1a50412a191f0
 - 一致性：worker 在事务快照内先读签名，再读行；读前读后合同可信性不一致则抛错、不发请求。
 - SQLite 分支在快照内只发页、不等父线程 ACK（`model-history-worker.ts:postPage`），否则父线程忙时读事务会一直钉住 WAL，检查点追不上；字节预算仍限制总量。PG 分支照旧按 ACK 背压。
 - 异步问答从可信历史行生成回执候选，按带作者或原始正文的实际 provider 投影确认 ID；单有持久消息、入箱或物化都不等于模型采用。
-- 修订触发器：由 `model-history-revision-sql.ts` 渲染，改消息、工具调用、ref、块或作者名都会递增 `narrators.model_history_revision`；仅 `state_revision` 变化的写入不递增（v3）；已删除（`deleted_at` 非空）的持有者永不递增（v4），所以清理墓碑历史不写墓碑自己的行。v5 把上下文摘要搬到侧表 `narrator_context_blobs`：读者看到的摘要是 `COALESCE(侧行, 旧列)`，`narrators` 的触发器只在侧行摘要为 NULL 时为旧列摘要的变化递增，侧表上另有插入/更新/删除触发器（PG 一个函数），只在可见值变化时递增摘要所有者与引用它的持有者，所以把摘要从旧列搬到侧行不递增。v6 不再改宽表 `narrators`：每次递增都是 `INSERT INTO narrator_runtime … SELECT id, model_history_revision + 1 FROM narrators WHERE … ON CONFLICT DO UPDATE SET model_history_revision = narrator_runtime.model_history_revision + 1`，窄行第一次递增时按旧列值建行，所以值单调、无需回填；PG 的 narrators BEFORE UPDATE 函数不再改 `NEW.model_history_revision`。PG 的每次递增先对相关 narrators 行加 `FOR NO KEY UPDATE` 锁（不写新行版本），所以窄行只在持有 narrators 行锁时被锁，不会和改 narrators 的事务互相死锁；会话身份认领在 PG 上用一个短事务，先锁 narrators 行、再用新语句比对修订号，因为 READ COMMITTED 下等锁后的 UPDATE 只重读被更新的那一行，子查询仍是旧快照。流式写一个块从重写 2–3 次 narrators 行降到 1 次，追加消息从 4 次降到 2 次，工具结果从 3 次降到 1 次。`storage-history-mutations.ts` 的手动失效也走同一个 upsert（`BUMP_MODEL_HISTORY_REVISION_SQL`）。会话身份 CAS（`narrator-conversation-identity.ts`）按 `CAST(… AS TEXT)` 比较修订号，因为 COALESCE 表达式在 SQLite 里没有整数亲和性。v1–v5 文本已冻结，不可改；生成器在引入 `narrators.deleted_at` 的迁移上追加 v4，在引入 `narrator_context_blobs.context_summary` 的迁移上追加 v5，在引入 `narrator_runtime.model_history_revision` 的迁移上追加 v6（SQLite 0279，PG 0096），之前的重建用当时的合同重装包裹，同一迁移既引入新合同又重建触发器表会被拒。
+- 修订触发器：由 `model-history-revision-sql.ts` 渲染，改消息、工具调用、ref、块或作者名都会递增持有者的修订号（v1–v5 在 `narrators.model_history_revision`，v6 起在 `narrator_runtime`）；仅 `state_revision` 变化的写入不递增（v3）；已删除（`deleted_at` 非空）的持有者永不递增（v4），所以清理墓碑历史不写墓碑自己的行。v5 把上下文摘要搬到侧表 `narrator_context_blobs`：读者看到的摘要是 `COALESCE(侧行, 旧列)`，`narrators` 的触发器只在侧行摘要为 NULL 时为旧列摘要的变化递增，侧表上另有插入/更新/删除触发器（PG 一个函数），只在可见值变化时递增摘要所有者与引用它的持有者，所以把摘要从旧列搬到侧行不递增。v6 不再改宽表 `narrators`：每次递增都是 `INSERT INTO narrator_runtime … SELECT id, model_history_revision + 1 FROM narrators WHERE … ON CONFLICT DO UPDATE SET model_history_revision = narrator_runtime.model_history_revision + 1`，窄行第一次递增时按旧列值建行，所以值单调、无需回填；PG 的 narrators BEFORE UPDATE 函数不再改 `NEW.model_history_revision`。PG 的每次递增先对相关 narrators 行加 `FOR NO KEY UPDATE` 锁（不写新行版本），所以窄行只在持有 narrators 行锁时被锁，不会和改 narrators 的事务互相死锁；会话身份认领在 PG 上用一个短事务，先锁 narrators 行、再用新语句比对修订号，因为 READ COMMITTED 下等锁后的 UPDATE 只重读被更新的那一行，子查询仍是旧快照。流式写一个块从重写 2–3 次 narrators 行降到 1 次，追加消息从 4 次降到 2 次，工具结果从 3 次降到 1 次。`storage-history-mutations.ts` 的手动失效也走同一个 upsert（`BUMP_MODEL_HISTORY_REVISION_SQL`）。会话身份 CAS（`narrator-conversation-identity.ts`）按 `CAST(… AS TEXT)` 比较修订号，因为 COALESCE 表达式在 SQLite 里没有整数亲和性。v7 删掉宽表旧列：窄行缺失时按 1 建行（`SELECT id, 1 FROM narrators …`），缺行读 0，所以删列前迁移只把非 0 旧值补进缺的窄行。v1–v6 文本已冻结，不可改；生成器在引入 `narrators.deleted_at` 的迁移上追加 v4，在引入 `narrator_context_blobs.context_summary` 的迁移上追加 v5，在引入 `narrator_runtime.model_history_revision` 的迁移上追加 v6（SQLite 0279，PG 0096），在删掉 `narrators.model_history_revision` 的迁移上追加 v7（SQLite 0282，PG 0099），之前的重建用当时的合同重装包裹，同一迁移既引入新合同又重建触发器表会被拒。
 
 ## 从哪读起
 - `model-history-source.ts:loadModelHistorySource`；`model-history-worker.ts`（worker 侧）；`history.ts:buildRuntimeHistory`。

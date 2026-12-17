@@ -186,3 +186,10 @@ export function modelHistoryRuntimeSnapshot(): ResourceMigrationSnapshot {
 	};
 	return snapshot;
 }
+
+/** The v7 contract's schema: the revision lives only on the narrow runtime row. */
+export function modelHistoryRuntimeOnlySnapshot(): ResourceMigrationSnapshot {
+	const snapshot = modelHistoryRuntimeSnapshot();
+	delete snapshot.tables.narrators.columns.model_history_revision;
+	return snapshot;
+}

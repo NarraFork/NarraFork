@@ -172,18 +172,17 @@ function fillLegacyContextBlobColumns(out: Database): void {
 }
 
 /**
- * Carry each narrator's current model-history revision in the archive's `narrators` column. It
- * lives in `narrator_runtime` (model-history contract v6), which an archive does not carry: the
- * counter only invalidates this instance's caches. The archive keeps the value a reader saw, so
- * an importer seeds from it and never sees an older revision for the same session.
- *
- * The message counters (`next_seq`, `message_version`, `message_count`) live only in
- * `narrator_runtime` now; their `narrators` columns were dropped. The archive keeps them as
- * `narrators` columns, added back here with their old definitions, so the archive format stays
- * the same: an older importer reads them where it always did, and the current one moves them
- * to its own side rows. No side row (or NULL) is 0.
+ * The per-narrator counters live only in `narrator_runtime`: the model-history revision
+ * (contract v7) and the message counters (`next_seq`, `message_version`, `message_count`). Their
+ * `narrators` columns were dropped, and an archive does not carry `narrator_runtime`. The
+ * archive keeps them as `narrators` columns, added back here with their old definitions, so the
+ * archive format stays the same: an older importer reads them where it always did, and the
+ * current one moves them to its own side rows. No side row (or NULL) is 0. The revision is the
+ * value a reader saw, so an importer seeds from it and never sees an older revision for the
+ * same session.
  */
 const ARCHIVE_COUNTER_COLUMNS = {
+	model_history_revision: "INTEGER NOT NULL DEFAULT 0",
 	next_seq: "INTEGER NOT NULL DEFAULT 0",
 	message_version: "INTEGER NOT NULL DEFAULT 0",
 	message_count: "INTEGER DEFAULT 0",
@@ -204,19 +203,10 @@ function restoreArchiveCounterColumns(out: Database): void {
 			out.run(`ALTER TABLE main.narrators ADD COLUMN ${column} ${definition}`);
 }
 
-function fillLegacyModelHistoryRevision(out: Database): void {
+function fillArchiveCounters(out: Database): void {
 	const has = (schema: string, table: string, column: string) =>
 		(out.query(`PRAGMA ${schema}.table_info(${table})`).all() as { name: string }[]).some(
 			(row) => row.name === column,
-		);
-	if (
-		has("main", "narrators", "model_history_revision") &&
-		has("src", "narrator_runtime", "model_history_revision")
-	)
-		out.run(
-			`UPDATE main.narrators SET model_history_revision = rt.model_history_revision
-			 FROM src.narrator_runtime AS rt
-			 WHERE rt.narrator_id = narrators.id AND rt.model_history_revision > narrators.model_history_revision`,
 		);
 	for (const column of Object.keys(ARCHIVE_COUNTER_COLUMNS)) {
 		if (!has("src", "narrator_runtime", column) || !has("main", "narrators", column)) continue;
@@ -264,7 +254,7 @@ function build(): SnapshotBuildResult {
 				out.transaction(() => fillLegacyContextBlobColumns(out as Database))();
 			}
 			if (copied.includes("narrators")) {
-				out.transaction(() => fillLegacyModelHistoryRevision(out as Database))();
+				out.transaction(() => fillArchiveCounters(out as Database))();
 			}
 			// Prefix snapshots now live in their own file next to the main database. The archive
 			// format is unchanged: they join the main database's (old, draining) rows in the same

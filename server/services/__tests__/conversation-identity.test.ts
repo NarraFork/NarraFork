@@ -319,7 +319,7 @@ test("PostgreSQL: first-send identity and revision CAS survive independent conne
 				await tx.unsafe("UPDATE narrators SET updated_at = 'publishing' WHERE id = 'race'");
 				await tx.unsafe(
 					`INSERT INTO narrator_runtime (narrator_id, model_history_revision)
-					 SELECT id, model_history_revision + 1 FROM narrators WHERE id = 'race' FOR NO KEY UPDATE
+					 SELECT id, 1 FROM narrators WHERE id = 'race' FOR NO KEY UPDATE
 					 ON CONFLICT (narrator_id) DO UPDATE SET model_history_revision = narrator_runtime.model_history_revision + 1`,
 				);
 				claim = raceStore.claim("race", "raced-request", expected);

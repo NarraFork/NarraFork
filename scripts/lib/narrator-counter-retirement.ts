@@ -1,5 +1,5 @@
 /**
- * The backfill that has to run before the `narrators` counter columns are dropped.
+ * The backfills that have to run before the `narrators` counter columns are dropped.
  *
  * `next_seq`, `message_version` and `message_count` moved to nullable `narrator_runtime`
  * columns (NULL: the `narrators` column is still current). Before the `narrators` columns go,
@@ -7,10 +7,18 @@
  * value that already moved is kept. A narrator with no side row gets one, seeded with its legacy
  * model-history revision as the v6 triggers would seed it.
  *
- * Drizzle emits schema DDL only, so the generators put this statement in front of the generated
- * migration (SQLite and PostgreSQL) and the SQLite finalizer accepts it there, byte for byte,
- * and nowhere else. A transition that drops the columns without it is refused.
+ * `model_history_revision` followed with model-history contract v7: the v6 triggers already
+ * write it to `narrator_runtime`, so before the legacy column goes every narrator whose side row
+ * is still missing gets one with the legacy value (a side row that exists is the current value,
+ * and a missing one reads 0 from v7 on). SQLite also drops the v6 triggers first: they name the
+ * column, and SQLite refuses to drop a column a trigger names. The generated v7 install, at the
+ * end of the same migration, puts the triggers back.
+ *
+ * Drizzle emits schema DDL only, so the generators put these statements in front of the
+ * generated migration (SQLite and PostgreSQL) and the SQLite finalizer accepts them there, byte
+ * for byte, and nowhere else. A transition that drops the columns without them is refused.
  */
+import { renderModelHistoryReinstallSqlV6 } from "../../server/services/agent-runtime/model-history-revision-sql";
 import type { MigrationDialect } from "./generated-model-history-triggers";
 
 type Snapshot = { tables?: unknown };
@@ -27,6 +35,39 @@ function hasColumn(snapshot: Snapshot, dialect: MigrationDialect, table: string,
 const SQLITE_BACKFILL = `INSERT INTO \`narrator_runtime\` (\`narrator_id\`, \`model_history_revision\`, \`next_seq\`, \`message_version\`, \`message_count\`) SELECT \`id\`, \`model_history_revision\`, \`next_seq\`, \`message_version\`, COALESCE(\`message_count\`, 0) FROM \`narrators\` WHERE true ON CONFLICT (\`narrator_id\`) DO UPDATE SET \`next_seq\` = COALESCE(\`narrator_runtime\`.\`next_seq\`, excluded.\`next_seq\`), \`message_version\` = COALESCE(\`narrator_runtime\`.\`message_version\`, excluded.\`message_version\`), \`message_count\` = COALESCE(\`narrator_runtime\`.\`message_count\`, excluded.\`message_count\`);`;
 
 const POSTGRES_BACKFILL = `INSERT INTO "narrator_runtime" ("narrator_id", "model_history_revision", "next_seq", "message_version", "message_count") SELECT "id", "model_history_revision", "next_seq", "message_version", COALESCE("message_count", 0) FROM "narrators" ON CONFLICT ("narrator_id") DO UPDATE SET "next_seq" = COALESCE("narrator_runtime"."next_seq", EXCLUDED."next_seq"), "message_version" = COALESCE("narrator_runtime"."message_version", EXCLUDED."message_version"), "message_count" = COALESCE("narrator_runtime"."message_count", EXCLUDED."message_count");`;
+
+const SQLITE_REVISION_BACKFILL = `INSERT INTO \`narrator_runtime\` (\`narrator_id\`, \`model_history_revision\`) SELECT \`id\`, \`model_history_revision\` FROM \`narrators\` WHERE \`model_history_revision\` <> 0 ON CONFLICT (\`narrator_id\`) DO NOTHING;`;
+
+const POSTGRES_REVISION_BACKFILL = `INSERT INTO "narrator_runtime" ("narrator_id", "model_history_revision") SELECT "id", "model_history_revision" FROM "narrators" WHERE "model_history_revision" <> 0 ON CONFLICT ("narrator_id") DO NOTHING;`;
+
+/**
+ * The statements that retire `narrators.model_history_revision`, or undefined when the
+ * transition keeps it. Only a transition that keeps `narrator_runtime.model_history_revision`
+ * (where the v6 triggers already write) is accepted.
+ */
+export function narratorRevisionRetirementStatements(
+	before: Snapshot,
+	after: Snapshot,
+	dialect: MigrationDialect,
+): string[] | undefined {
+	if (
+		!hasColumn(before, dialect, "narrators", "model_history_revision") ||
+		hasColumn(after, dialect, "narrators", "model_history_revision")
+	)
+		return undefined;
+	if (
+		!hasColumn(before, dialect, "narrator_runtime", "model_history_revision") ||
+		!hasColumn(after, dialect, "narrator_runtime", "model_history_revision")
+	)
+		throw new Error(
+			"narrators.model_history_revision is dropped only once narrator_runtime carries it",
+		);
+	if (dialect === "postgres") return [POSTGRES_REVISION_BACKFILL];
+	return [
+		SQLITE_REVISION_BACKFILL,
+		...renderModelHistoryReinstallSqlV6("sqlite").before.split("\n--> statement-breakpoint\n"),
+	];
+}
 
 /**
  * The backfill statement a transition needs, or undefined when it drops none of the counters.
@@ -59,14 +100,30 @@ export function narratorCounterRetirementSql(
 	return dialect === "postgres" ? POSTGRES_BACKFILL : SQLITE_BACKFILL;
 }
 
-/** The statement plus its breakpoint, as it stands at the start of a migration file. */
+/** Every retirement statement a transition needs, in order (none: an empty list). */
+export function narratorRetirementStatements(
+	before: Snapshot,
+	after: Snapshot,
+	dialect: MigrationDialect,
+): string[] {
+	const counters = narratorCounterRetirementSql(before, after, dialect);
+	const revision = narratorRevisionRetirementStatements(before, after, dialect);
+	if (counters && revision)
+		throw new Error(
+			"Drop the narrators counter columns and model_history_revision in separate migrations",
+		);
+	return counters ? [counters] : (revision ?? []);
+}
+
+/** The statements plus their breakpoints, as they stand at the start of a migration file. */
 export function narratorCounterRetirementPrefix(
 	before: Snapshot,
 	after: Snapshot,
 	dialect: MigrationDialect,
 ): string {
-	const statement = narratorCounterRetirementSql(before, after, dialect);
-	return statement ? `${statement}\n--> statement-breakpoint\n` : "";
+	return narratorRetirementStatements(before, after, dialect)
+		.map((statement) => `${statement}\n--> statement-breakpoint\n`)
+		.join("");
 }
 
 /** Put the backfill in front of a freshly generated migration (idempotent). */

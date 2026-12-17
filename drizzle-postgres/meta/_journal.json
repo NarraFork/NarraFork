@@ -694,6 +694,13 @@
 			"when": 1797484338396,
 			"tag": "0098_narrator-counter-columns",
 			"breakpoints": true
+		},
+		{
+			"idx": 99,
+			"version": "7",
+			"when": 1797488768059,
+			"tag": "0099_narrator-model-history-revision",
+			"breakpoints": true
 		}
   ]
 }

@@ -611,9 +611,10 @@ export function appendModelHistoryReinstall(
 		: sql;
 }
 /**
- * Split off the backfill a transition that drops the `narrators` counter columns must start
- * with (`lib/narrator-counter-retirement.ts`). Byte-exact: such a migration without it, or with
- * any other text there, is refused, so the drop never runs before the copy.
+ * Split off the statements a transition that drops the `narrators` counter columns, or its
+ * legacy model-history revision, must start with (`lib/narrator-counter-retirement.ts`).
+ * Byte-exact: such a migration without them, or with any other text there, is refused, so the
+ * drop never runs before the copy.
  */
 function counterRetirementParts(
 	sql: string,
@@ -624,7 +625,7 @@ function counterRetirementParts(
 	if (!retirement) return { retirement, rest: sql };
 	if (!sql.startsWith(retirement))
 		throw new Error(
-			"Dropping the narrators counter columns requires the narrator_runtime backfill first",
+			"Dropping the narrators counter or revision columns requires the narrator_runtime backfill first",
 		);
 	return { retirement, rest: sql.slice(retirement.length) };
 }
@@ -646,12 +647,10 @@ function validateTargetDDL(
 			for (const ddl of snapshotDDL(name, table, before)) actual.exec(ddl);
 		for (const [name, table] of Object.entries(after.tables))
 			for (const ddl of snapshotDDL(name, table, after)) expected.exec(ddl);
-		// Compile, never run, the counter backfill against the previous schema: every column it
-		// copies or writes must exist there.
-		if (retirement)
-			actual
-				.query(`EXPLAIN ${retirement.slice(0, retirement.indexOf(";\n--> statement-breakpoint"))}`)
-				.all();
+		// Compile, never run, the retirement statements against the previous schema: every
+		// column they copy or write must exist there.
+		for (const statement of retirement.split("\n--> statement-breakpoint\n"))
+			if (statement.trim()) actual.query(`EXPLAIN ${statement.replace(/;$/, "")}`).all();
 		if (modelHistory.reinstall) {
 			// Replay where the contract is installed: SQLite refuses a rebuild's RENAME while a
 			// trigger still names the dropped table, so this proves the prefix clears them all.

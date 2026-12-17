@@ -47,7 +47,7 @@ keywords:
   - __agg__
   - auto: 前缀
 status: draft
-verified_at: 0f6104089da8ecb103703e1313d1b96b46c0c998
+verified_at: 03a55e0417483ce9e0030f716115938d007699a4
 ---
 # 迁移（SQLite 与 PostgreSQL）
 
@@ -82,6 +82,7 @@ verified_at: 0f6104089da8ecb103703e1313d1b96b46c0c998
 - 启动期数据回填写在 `data-backfills.ts`，必须幂等、每次启动都会跑、位置在迁移与 `ensureColumns` 之后、FTS 初始化之前（文件头注释的约束；挪动顺序会让索引建在错误内容上且不报错）；回填默认非致命，只有草稿迁移失败按 ERROR 记录。
 - `narrator_runtime.next_seq` 不在启动时修复（写路径首次占用时抬升下限），不要把全表扫描加回启动。
 - 删 `narrators` 的 `next_seq`、`message_version`、`message_count` 的迁移（SQLite 0281、PG 0098）开头是生成器加的回填语句（`scripts/lib/narrator-counter-retirement.ts`：窄行已有值的保留，NULL 或缺行的取旧列），SQLite 收尾脚本只接受逐字节一致的这一条，缺了就拒绝生成；三列必须一起删。
+- 删 `narrators.model_history_revision` 的迁移（SQLite 0282、PG 0099，同时把模型历史合同升到 v7）开头同样由生成器加：先把非 0 旧值补进缺的窄行（`ON CONFLICT DO NOTHING`，已有窄行是 v6 触发器写的当前值），SQLite 再删全部 v6 触发器（SQLite 拒绝删除被触发器点名的列），然后才是 Drizzle 的 `DROP COLUMN`，末尾的 v7 安装把触发器装回。收尾脚本同样只接受逐字节一致的前缀；计数列和修订号不能在同一迁移里删。
 
 ## 相关
 - [表结构与 Drizzle](schema.md)

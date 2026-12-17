@@ -178,10 +178,9 @@ test("the summary travels like the other blobs, and an older side row keeps its 
 	expect(readNarratorContextBlobSync(db, "older")?.systemPrompt).toBe("side prompt");
 });
 
-test("the archive carries the runtime revision in the legacy column, and clearing drops runtime rows", async () => {
+test("the archive carries the runtime revision in a narrators column for older importers, and clearing drops runtime rows", async () => {
 	narrator("bumped");
-	narrator("seed");
-	sqlite.run("UPDATE narrators SET model_history_revision = 5 WHERE id IN ('bumped', 'seed')");
+	narrator("never");
 	sqlite.run(
 		"INSERT OR REPLACE INTO narrator_runtime (narrator_id, model_history_revision) VALUES ('bumped', 77)",
 	);
@@ -191,14 +190,19 @@ test("the archive carries the runtime revision in the legacy column, and clearin
 		const revision = (id: string) =>
 			snapshot.query("SELECT model_history_revision AS r FROM narrators WHERE id = ?").get(id);
 		expect(revision("bumped")).toEqual({ r: 77 });
-		expect(revision("seed")).toEqual({ r: 5 });
+		// No runtime row: never bumped, so 0.
+		expect(revision("never")).toEqual({ r: 0 });
 	} finally {
 		snapshot.close();
 	}
-	// The counter is a local cache key: it stays out of the archive's tables.
+	// The live narrators table has no such column (contract v7).
 	expect(
-		sqlite.query("SELECT model_history_revision AS r FROM narrators WHERE id = 'bumped'").get(),
-	).toEqual({ r: 5 });
+		sqlite
+			.query(
+				"SELECT name FROM pragma_table_info('narrators') WHERE name = 'model_history_revision'",
+			)
+			.all(),
+	).toEqual([]);
 	await clearData("sessions");
 	expect(sqlite.query("SELECT COUNT(*) AS n FROM narrator_runtime").get()).toEqual({ n: 0 });
 });
