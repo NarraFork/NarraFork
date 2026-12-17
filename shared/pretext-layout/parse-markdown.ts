@@ -41,6 +41,7 @@ import type { GlyphVerticalResolver, GlyphWidthResolver, KatexRuntime } from "./
 import { measureKatex } from "./katex-geometry";
 import { inlineTokensToPlainText, slugifyHeading } from "./markdown-anchor";
 import { normalizeMathDelimiters, splitMathOutsideCode } from "./math-delimiters";
+import { MERMAID_COLLAPSED_HEIGHT } from "./mermaid-geometry";
 import type {
 	InlineMathFragment,
 	PreparedBlock,
@@ -95,11 +96,15 @@ const IMAGE_PREVIEW_HEIGHT = 200;
 const TABLE_NATURAL_WIDTH_BOUND = 1e7;
 
 /**
- * Conservative placeholder heights for intrinsically unpredictable blocks.
- * Render/shell may refine once via a one-shot local measurement (the only
- * controlled DOM exception in the vlist path).
+ * Placeholder heights for intrinsically unpredictable blocks. Render/shell may
+ * refine once via a one-shot local measurement (the only controlled DOM exception
+ * in the vlist path).
+ *
+ * Mermaid's is not a guess: it is the exact height every collapsed state of the
+ * diagram paints (see mermaid-geometry), so a diagram that finishes loading leaves
+ * its row where the arithmetic put it. Only "actual size" makes it report more.
  */
-export const MERMAID_PLACEHOLDER_HEIGHT = 240;
+export const MERMAID_PLACEHOLDER_HEIGHT = MERMAID_COLLAPSED_HEIGHT;
 export const KATEX_PLACEHOLDER_HEIGHT = 64;
 
 const MARKER_GAP = 6;
