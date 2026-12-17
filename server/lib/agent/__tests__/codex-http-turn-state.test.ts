@@ -6,6 +6,7 @@
  * it must never leak into the next independent request.
  */
 import { afterEach, describe, expect, test } from "bun:test";
+import { CodexProvider } from "../codex-provider";
 import { OpenAIProvider } from "../openai-provider";
 import { resetUnsupportedParameterMemory } from "../unsupported-parameter-fallback";
 
@@ -67,6 +68,79 @@ afterEach(() => {
 });
 
 describe("codex HTTP turn-state", () => {
+	test("pool assertion refresh keeps routing only for the same agent identity and task", async () => {
+		const provider = new CodexProvider({ useWebSocket: false });
+		const credential = {
+			id: "account",
+			authMode: "agent_identity",
+			agentRuntimeId: "runtime",
+			taskId: "task",
+			agentPrivateKey: "fixture-key",
+		};
+		let sequence = 0;
+		Object.assign(provider, {
+			manager: {
+				acquireContext: async () => ({
+					credential,
+					id: credential.id,
+					token: "",
+					authorization: `AgentAssertion signed-${++sequence}`,
+				}),
+				snapshot: () => ({ available: 1 }),
+				refreshUsageOnUseIfNeeded: async () => {},
+				reportSuccess: () => {},
+			},
+		});
+		const codexHttpTurn = {};
+		const requests: Captured["headers"][] = [];
+		const realFetch = globalThis.fetch;
+		globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+			requests.push(headersOf(init));
+			return sseResponse({ "x-codex-turn-state": `route-${requests.length}` });
+		}) as typeof fetch;
+		const chat = async () => {
+			for await (const _ of provider.chat({
+				codexHttpTurn,
+				turnId: "turn",
+				conversationId: "thread",
+				model: "codex:gpt-5.5",
+				cwd: ".",
+				content: "continue",
+				history: [],
+				tools: [],
+				toolResults: [],
+				signal: new AbortController().signal,
+			})) {
+				/* consume */
+			}
+		};
+		try {
+			await chat();
+			await chat();
+			credential.taskId = "task-2";
+			await chat();
+			credential.agentRuntimeId = "runtime-2";
+			await chat();
+			credential.agentPrivateKey = "fixture-key-2";
+			await chat();
+			credential.id = "other-account";
+			await chat();
+			expect(requests.map((r) => r.authorization)).toEqual(
+				Array.from({ length: 6 }, (_, i) => `AgentAssertion signed-${i + 1}`),
+			);
+			expect(requests.map((r) => r["x-codex-turn-state"])).toEqual([
+				undefined,
+				"route-1",
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+			]);
+		} finally {
+			globalThis.fetch = realFetch;
+		}
+	});
+
 	test("replays the first route across HTTP tool calls only for the same upstream turn", async () => {
 		const requests: Captured[] = [];
 		const realFetch = globalThis.fetch;
@@ -135,6 +209,9 @@ describe("codex HTTP turn-state", () => {
 			await isolated({ codexSessionId: "other" });
 			await isolated({ conversationId: "other", codexSessionId: "thread" });
 			await isolated({}, makeProvider({ apiKey: "other" }));
+			// A user-configured assertion is not a trusted pool identity.
+			await chat({}, makeProvider({ authorizationHeader: "AgentAssertion custom-1" }));
+			await isolated({}, makeProvider({ authorizationHeader: "AgentAssertion custom-2" }));
 			await isolated({}, makeProvider({ codexCredentialId: "other" }));
 			await isolated({}, makeProvider({ baseUrl: "https://other.invalid" }));
 			const relay = makeProvider();

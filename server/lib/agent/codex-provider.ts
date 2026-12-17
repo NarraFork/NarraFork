@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { NativeMediaInput } from "@shared/media-attachments";
 import { reportInputCharacters } from "./input-characters";
 import { rejectNativeMedia, storedMessageMedia } from "./native-media";
@@ -217,6 +218,19 @@ export class CodexProvider implements ProviderAdapter {
 		// (via pfetch precedence) and the WebSocket path, never falling back to
 		// the global policy and losing either override.
 		const proxy = codexProxy(ctx.credential);
+		// A fresh timestamp/signature is not a new upstream task. Bind routing to
+		// the pool's identity, including key rotation, without forwarding private key material.
+		const { authMode, agentRuntimeId, taskId, agentPrivateKey } = ctx.credential;
+		const agentIdentityScope =
+			authMode === "agent_identity" &&
+			agentRuntimeId &&
+			taskId &&
+			agentPrivateKey &&
+			ctx.authorization.startsWith("AgentAssertion ")
+				? createHash("sha256")
+						.update(JSON.stringify([ctx.id, agentRuntimeId, taskId, agentPrivateKey]))
+						.digest("hex")
+				: undefined;
 
 		return new OpenAIProvider(
 			{
@@ -237,6 +251,8 @@ export class CodexProvider implements ProviderAdapter {
 				codexInstallationId: codexInstallationId(ctx.credential),
 			},
 			proxy,
+			undefined,
+			agentIdentityScope,
 		);
 	}
 

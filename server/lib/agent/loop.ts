@@ -1459,6 +1459,11 @@ export async function runReflectionLoop(
 	try {
 		const reflectionConfig: AgentConfig = {
 			...parentConfig,
+			// An active parent already consumed its first-request reset. A standalone
+			// recovery reflection without a shared turn keeps its own initial reset.
+			resetUpstreamSessionOnFirstRequest: parentConfig.codexHttpTurn
+				? false
+				: parentConfig.resetUpstreamSessionOnFirstRequest,
 			signal: loopAbort.signal,
 			maxTurns: Number.isFinite(maxTurns) ? Math.max(1, Math.min(2, Math.floor(maxTurns))) : 2,
 			reflectionLoop,

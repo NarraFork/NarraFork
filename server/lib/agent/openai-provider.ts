@@ -754,6 +754,8 @@ export class OpenAIProvider implements ProviderAdapter {
 		config: OpenAIProviderConfig & { codexCredentialId?: string },
 		proxy?: string,
 		private transport?: ProviderTransport,
+		// Only the pool adapter supplies this, never a user-configured header.
+		private readonly agentIdentityScope?: string,
 	) {
 		this.config = config;
 		this.apiMode = resolveApiMode(config);
@@ -1196,9 +1198,17 @@ export class OpenAIProvider implements ProviderAdapter {
 					this.config.codexAccountId,
 					codexIdentity.sessionId,
 					codexIdentity.clientMetadata,
-					Object.entries(requestHeaders).filter(([name]) =>
-						/^(authorization|chatgpt-account-id|x-nug-relay-channel|x-api-key)$/i.test(name),
-					),
+					this.agentIdentityScope,
+					Object.entries(requestHeaders).filter(([name, value]) => {
+						// Exclude only the exact signed assertion supplied by the pool.
+						if (
+							this.agentIdentityScope &&
+							name === "Authorization" &&
+							value === this.config.authorizationHeader
+						)
+							return false;
+						return /^(authorization|chatgpt-account-id|x-nug-relay-channel|x-api-key)$/i.test(name);
+					}),
 				])
 			: undefined;
 
