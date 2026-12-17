@@ -21,6 +21,7 @@ import {
 	buildModelTraceChallenges,
 	MODELTRACE_MAX_TEXT_LENGTH,
 } from "@server/lib/modeltrace";
+import { createNumberCounter, MODELTRACE_MAX_NUMBERS } from "@server/lib/modeltrace/protocol";
 import { parseTraits } from "@server/lib/narrator-utils";
 import { buildUsageDataFromSnapshot } from "@server/lib/usage-tracking";
 import { normalizeLocale } from "@shared/i18n-locales";
@@ -94,9 +95,18 @@ const MAX_PROGRESS_TEXT = 120;
 const PROGRESS_TEXT_STEP = 24;
 const PROGRESS_INTERVAL_MS = 150;
 
+/** Substatus of a diagnostic child the user stopped; it stays retryable like a failure. */
+export const MODELTRACE_STOPPED_SUBSTATUS = "modeltrace_stopped";
+
 class TransientSampleError extends Error {}
 class PermanentSampleError extends Error {}
 class RoundTimeoutError extends Error {}
+/** The user stopped the diagnostic (Stop button, session interrupt or close). */
+class ModelTraceStoppedError extends Error {
+	constructor() {
+		super("ModelTrace canceled");
+	}
+}
 
 async function retryDelay(ms: number, signal: AbortSignal) {
 	signal.throwIfAborted();
@@ -131,7 +141,7 @@ async function withAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
 export function cancelModelTrace(id: string): boolean {
 	const controller = controllers.get(id);
 	if (!controller) return false;
-	controller.abort(new Error("ModelTrace canceled"));
+	controller.abort(new ModelTraceStoppedError());
 	return true;
 }
 
@@ -320,6 +330,7 @@ async function runSample(
 	const startedAt = request.startTime;
 	let text = "";
 	let previewLength = 0;
+	const countNumbers = createNumberCounter();
 	let usage: ParsedStreamEvent["usage"];
 	let cacheReadTokens: number | null = null;
 	let upstreamMessageId: string | undefined;
@@ -425,6 +436,11 @@ async function runSample(
 				if (event.text) {
 					if (text.length + event.text.length > MODELTRACE_MAX_TEXT_LENGTH) {
 						throw new PermanentSampleError("ModelTrace failed: answer exceeds 10,000 characters");
+					}
+					// A rerouted model may list numbers without end; stop well before the
+					// character cap once the answer cannot be a ~300-number sample.
+					if (countNumbers(event.text) > MODELTRACE_MAX_NUMBERS) {
+						throw new PermanentSampleError("ModelTrace failed: answer has more than 1,000 numbers");
 					}
 					text += event.text;
 					if (handler) pendingText += event.text;
@@ -719,6 +735,9 @@ async function runRound(round: Round) {
 		} catch (error) {
 			result = failureReport(error);
 		}
+		// Read synchronously: the controller is only aborted for teardown in `finally`.
+		const stopped = result.error !== undefined && signal.reason instanceof ModelTraceStoppedError;
+		if (stopped) result = { ...result, stopped: true };
 		// A result grants a one-use token only when a supplemental round can reuse
 		// at least one answer and still has slots to fill. No text is stored in the token.
 		const reusableSlots =
@@ -748,7 +767,7 @@ async function runRound(round: Round) {
 				record.expiresAt = Date.now() + RECORD_TTL_MS;
 			}
 		} catch (error) {
-			result = failureReport(error);
+			result = { ...failureReport(error), ...(stopped ? { stopped: true } : {}) };
 			if (!progress) {
 				const { processEvent, clearStreamingSnapshot } = await import("./narrator-event-handler");
 				const ctx = createRuntimeEventContext({
@@ -776,9 +795,12 @@ async function runRound(round: Round) {
 		controller.abort();
 		try {
 			const { narratorPersistence } = await import("./narrator-persistence");
+			// A manual stop is neither "error" (that raises failure toasts and attention
+			// hooks) nor "interrupted" (leaving the page clears it, dropping Retry).
+			const stopped = result?.stopped === true;
 			await narratorPersistence.updateStatus(id, "idle", {
-				substatus: result?.error ? ["error"] : [],
-				errorMessage: result?.error,
+				substatus: stopped ? [MODELTRACE_STOPPED_SUBSTATUS] : result?.error ? ["error"] : [],
+				errorMessage: stopped ? undefined : result?.error,
 				skipErrorMessage: true,
 			});
 		} finally {
