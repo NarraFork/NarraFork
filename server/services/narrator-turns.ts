@@ -10,7 +10,7 @@
  * run without a lookup.
  */
 
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, isNull } from "drizzle-orm";
 import type { BunSQLDatabase } from "drizzle-orm/bun-sql";
 // Read through the namespace: the handle is a live binding, and importers that mock
 // `server/db` without it can still load this module.
@@ -499,7 +499,7 @@ export function lastTurnUnfinished(narratorId: string): boolean {
 	if (!hasTurnSchema()) return true;
 	const row = database.sqlite
 		.prepare(
-			"SELECT status FROM narrator_turns WHERE narrator_id = ? ORDER BY started_at DESC, rowid DESC LIMIT 1",
+			"SELECT status FROM narrator_turns WHERE narrator_id = ? ORDER BY started_at DESC, id DESC LIMIT 1",
 		)
 		.get(narratorId) as { status: string } | null;
 	return !row || row.status !== "completed";
@@ -534,7 +534,7 @@ export async function lastTurnUnfinishedForRuntime(
 			.select({ status: narratorTurns.status })
 			.from(narratorTurns)
 			.where(eq(narratorTurns.narratorId, narratorId))
-			.orderBy(desc(narratorTurns.startedAt), sql`rowid DESC`)
+			.orderBy(desc(narratorTurns.startedAt), desc(narratorTurns.id))
 			.limit(1),
 		readOptions,
 	);
