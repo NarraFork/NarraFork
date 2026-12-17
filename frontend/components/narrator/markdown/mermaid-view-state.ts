@@ -95,6 +95,17 @@ export const MermaidViewRowScopeContext = createContext<MermaidViewRowScope | nu
 /** The body key of the markdown body below, when a row hosts several. */
 export const MermaidViewBodyKeyContext = createContext<string | undefined>(undefined);
 
+/**
+ * The body key of one part inside an enclosing body (a tool card's input and result
+ * sections, a subagent's prompt and result). Each part numbers its diagrams from
+ * zero, so without its own key the first diagram of every part would share one
+ * record. The enclosing key stays in front, so the same part in another card or
+ * drill-down stays separate too.
+ */
+export function composeMermaidBodyKey(outer: string | undefined, part: string): string {
+	return JSON.stringify([outer ?? null, part]);
+}
+
 /** A diagram's identity: its body scope plus its place among that body's diagrams. */
 export function mermaidViewId(bodyScope: string, ordinal: number): string {
 	return JSON.stringify([bodyScope, ordinal]);
