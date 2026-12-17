@@ -65,7 +65,7 @@ function seedToolCall(params: {
 			toolName: params.toolName ?? "Read",
 			status: params.status,
 			inputJson: params.inputJson ?? { file_path: "a.ts" },
-			outputJson: params.outputJson ?? null,
+			legacyOutputJson: params.outputJson ?? null,
 			createdAt: now,
 		})
 		.run();
@@ -116,7 +116,7 @@ describe("interrupted narrator partial message finalization", () => {
 			where: eq(narratorToolCalls.messageId, "m-tools-then-text"),
 			orderBy: (tc, { asc }) => [asc(tc.id)],
 		});
-		expect(rows.map((row) => [row.toolUseId, row.status, row.outputJson])).toEqual([
+		expect(rows.map((row) => [row.toolUseId, row.status, row.legacyOutputJson])).toEqual([
 			["tu-glob", "success", "glob ok"],
 			["tu-read", "success", "read ok"],
 		]);
@@ -173,9 +173,9 @@ describe("interrupted narrator partial message finalization", () => {
 		});
 
 		expect(done?.status).toBe("success");
-		expect(done?.outputJson).toBe("done output");
+		expect(done?.legacyOutputJson).toBe("done output");
 		expect(interrupted?.status).toBe("fail");
-		expect(interrupted?.outputJson).toContain("interrupted");
+		expect(interrupted?.legacyOutputJson).toContain("interrupted");
 		expect(interrupted?.completedAt).toBeTruthy();
 
 		const message = await db.query.narratorMessages.findFirst({

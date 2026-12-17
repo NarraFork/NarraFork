@@ -477,7 +477,7 @@ describe("buffered knowledge hint reaches the resumed executor input", () => {
 			executionAttempt: 1,
 			executionIdentityVersion: 1,
 			status: "success",
-			outputJson: "Previous run result",
+			legacyOutputJson: "Previous run result",
 			createdAt: nowIso(),
 		});
 		await db.insert(narrators).values({

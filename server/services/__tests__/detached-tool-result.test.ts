@@ -12,6 +12,7 @@ import { DbBusyError } from "../../lib/db-busy";
 import { DEFAULT_DB_RETRY_POLICY, setDbRetryDefaultsForTests } from "../../lib/db-resilience";
 import { eventBus } from "../../lib/event-bus";
 import { messageVersionOf } from "../narrator-runtime-counters";
+import { decodeRelationalToolOutputs, toolCallRowQueryOptions } from "../tool-call-output";
 
 const { db, sqlite } = getTestDb();
 const realDb = { ...(await import("../../db")) };
@@ -88,7 +89,9 @@ function result(narratorId = "owner", override: Partial<ResultEvent> = {}): Resu
 	};
 }
 function row(id = "row-owner") {
-	return db.query.narratorToolCalls.findFirst({ where: eq(narratorToolCalls.id, id) });
+	return db.query.narratorToolCalls
+		.findFirst({ where: eq(narratorToolCalls.id, id), ...toolCallRowQueryOptions() })
+		.then(decodeRelationalToolOutputs);
 }
 function owner(id = "owner") {
 	return db.query.narrators.findFirst({
@@ -383,7 +386,7 @@ describe("detached tool result durable settlement", () => {
 			...old,
 			id: "new-attempt",
 			executionAttempt: 2,
-			outputJson: "new output",
+			legacyOutputJson: "new output",
 			status: "success",
 		});
 		await persistDetachedToolResult("owner", result());

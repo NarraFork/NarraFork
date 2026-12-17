@@ -1,6 +1,7 @@
 import { type AnyColumn, sql } from "drizzle-orm";
 import { FILE_CHANGE_LIMITS } from "../../shared/file-change-protocol";
 import { narratorToolCalls } from "../db/schema";
+import { toolOutputJson } from "./tool-call-output";
 
 function boundedText(column: AnyColumn) {
 	return sql<
@@ -25,10 +26,8 @@ export const toolEditPreviewColumns = {
 	runtimeGeneration: narratorToolCalls.runtimeGeneration,
 	treeHashBefore: boundedText(narratorToolCalls.treeHashBefore),
 	treeHashAfter: boundedText(narratorToolCalls.treeHashAfter),
-	locationJson: sql<
-		string | null
-	>`CASE WHEN octet_length(${narratorToolCalls.outputJson}) <= ${64 * 1024}
-		THEN CASE WHEN json_valid(${narratorToolCalls.outputJson}) THEN json_extract(${narratorToolCalls.outputJson}, '$._metadata') END END`,
+	locationJson: sql<string | null>`CASE WHEN octet_length(${toolOutputJson}) <= ${64 * 1024}
+		THEN CASE WHEN json_valid(${toolOutputJson}) THEN json_extract(${toolOutputJson}, '$._metadata') END END`,
 };
 type Row = typeof narratorToolCalls.$inferSelect;
 export interface ToolPreviewReadSnapshot {

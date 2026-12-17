@@ -1552,7 +1552,7 @@ export function createPostgresRuntimePublication(
 					const updated = await tx
 						.update(narratorToolCalls)
 						.set({
-							outputJson: conclusion.output,
+							legacyOutputJson: conclusion.output,
 							outputCleared: false,
 							outputChars: conclusion.output.length,
 							status: conclusion.status,

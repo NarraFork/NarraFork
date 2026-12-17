@@ -168,6 +168,29 @@ describe("toolCallPayloads execute", () => {
 		expect(rowCount()).toBe(1);
 	});
 
+	test("counts and clears a result moved to narrator_tool_outputs", async () => {
+		seedToolCall({ id: "moved", createdAt: daysAgo(400), inputJson: null, outputJson: null });
+		sqlite
+			.prepare("INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES (?, ?)")
+			.run("moved", '{"stdout":"moved"}');
+		seedToolCall({ id: "recent", createdAt: daysAgo(5), inputJson: null, outputJson: null });
+		sqlite
+			.prepare("INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES (?, ?)")
+			.run("recent", '{"stdout":"recent"}');
+
+		const preview = await databaseCleanupService.previewCleanup("toolCallPayloads", {
+			olderThanDays: 180,
+		});
+		expect(preview.samples.map((sample) => sample.id)).toEqual(["moved"]);
+		await databaseCleanupService.executeCleanup("toolCallPayloads", { olderThanDays: 180 });
+
+		const left = sqlite
+			.prepare("SELECT tool_call_id AS id FROM narrator_tool_outputs ORDER BY tool_call_id")
+			.all();
+		expect(left).toEqual([{ id: "recent" }]);
+		expect(rowCount()).toBe(2);
+	});
+
 	test("leaves rows inside the retention window untouched", async () => {
 		seedToolCall({ id: "recent", createdAt: daysAgo(5) });
 

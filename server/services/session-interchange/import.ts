@@ -176,7 +176,7 @@ function rowBytes(row: Insertable): number {
 	let bytes = JSON.stringify(row.message.contentJson ?? null).length;
 	for (const call of row.toolCalls) {
 		bytes += JSON.stringify(call.inputJson ?? null).length;
-		bytes += typeof call.outputJson === "string" ? call.outputJson.length : 0;
+		bytes += typeof call.legacyOutputJson === "string" ? call.legacyOutputJson.length : 0;
 	}
 	return bytes;
 }
@@ -345,7 +345,7 @@ function assistantRow(
 				toolUseId: block.id,
 				toolName: block.name,
 				inputJson: input,
-				outputJson: output,
+				legacyOutputJson: output,
 				status: result && !result.isError ? "success" : "fail",
 				errorMessage: result ? (result.isError ? output : null) : "Imported without a result",
 				executionAttempt: ownsSubagent ? 1 : 0,

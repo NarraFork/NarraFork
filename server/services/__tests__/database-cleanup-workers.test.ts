@@ -83,6 +83,7 @@ beforeEach(async () => {
 			id TEXT PRIMARY KEY, narrator_id TEXT, input_json TEXT, output_json TEXT,
 			created_at TEXT, is_file_history_checkpoint INTEGER DEFAULT 0
 		);
+		CREATE TABLE narrator_tool_outputs (tool_call_id TEXT PRIMARY KEY, output_json TEXT);
 		CREATE TABLE api_requests (id TEXT PRIMARY KEY, narrator_id TEXT, raw_dump_json TEXT);
 	`);
 	spyOn(connection, "getDbPath").mockReturnValue(dbPath);

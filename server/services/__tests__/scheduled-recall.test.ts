@@ -83,7 +83,7 @@ async function setup() {
 		toolUseId: "scheduled-saved-tool",
 		toolName: "Read",
 		status: "success",
-		outputJson: { output: "evidence contents" },
+		legacyOutputJson: { output: "evidence contents" },
 		createdAt: stamp,
 	});
 }
@@ -162,7 +162,7 @@ test("scheduled Recall discovers and reads only authorized evidence, including a
 		});
 		if (!row || row.status !== "success")
 			throw new Error(`Unexpected ${toolUseId} tool result: ${JSON.stringify(row)}`);
-		return historyStrings(row.outputJson);
+		return historyStrings(row.legacyOutputJson);
 	}
 	let pass = 0;
 	let childPass = 0;
@@ -292,7 +292,7 @@ test("scheduled Recall discovers and reads only authorized evidence, including a
 			where: eq(narratorToolCalls.toolUseId, "child-forbidden"),
 		});
 		expect(forbidden?.status).toBe("fail");
-		expect(historyStrings(forbidden?.outputJson)).toContain("not readable");
+		expect(historyStrings(forbidden?.legacyOutputJson)).toContain("not readable");
 		const audited = await db
 			.select()
 			.from(narratorToolCalls)

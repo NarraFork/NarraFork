@@ -149,7 +149,7 @@ function seed(shape: (typeof shapes)[number] = shapes[0]) {
 			toolUseId: ORIGIN,
 			toolName: "Agent",
 			inputJson: {},
-			outputJson: "FIRST RESULT",
+			legacyOutputJson: "FIRST RESULT",
 			status: "success",
 			executionIdentityVersion: 1,
 			executionAttempt: 1,
@@ -222,7 +222,8 @@ function scriptPasses() {
 }
 
 const toolOutput = () =>
-	db.select().from(narratorToolCalls).where(eq(narratorToolCalls.id, ORIGIN_ROW)).get()?.outputJson;
+	db.select().from(narratorToolCalls).where(eq(narratorToolCalls.id, ORIGIN_ROW)).get()
+		?.legacyOutputJson;
 
 /** The parent's Send: a receipted tool call of the parent session. */
 function sendCall() {

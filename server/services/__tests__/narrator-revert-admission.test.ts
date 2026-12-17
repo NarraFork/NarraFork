@@ -615,7 +615,7 @@ for (const recovery of [false, true])
 				const persisted = await db.query.narratorToolCalls.findFirst({
 					where: eq(narratorToolCalls.id, row.toolCallId),
 				});
-				for (const ref of toolMediaBlocks(persisted?.outputJson)) {
+				for (const ref of toolMediaBlocks(persisted?.legacyOutputJson)) {
 					if (
 						ref &&
 						typeof ref === "object" &&

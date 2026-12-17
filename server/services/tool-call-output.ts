@@ -1,0 +1,138 @@
+/**
+ * tool-call-output.ts — the only module that knows where a tool call's result is stored.
+ *
+ * Results are most of `narrator_tool_calls`' bytes (file reads, grep and shell output) and sat
+ * early in the row, so every status, revision or metadata read of a large call walked past the
+ * result to reach its later columns, and SQLite rewrote it with the rest of the row. They are
+ * moving to `narrator_tool_outputs`, one row per call, keyed by the ledger id:
+ *
+ * - A call's result is the side row's `output_json` when one exists, otherwise the legacy
+ *   ledger column (`narrator_tool_calls.output_json`, `legacyOutputJson` in TypeScript).
+ * - Whoever writes a side row nulls the legacy column in the same transaction, so at most one
+ *   home holds a value and COALESCE(side, legacy) is that value. A call with no result has
+ *   NULL in both.
+ *
+ * Readers take the result through `toolOutputJson` (Drizzle) or `toolOutputSql()` (raw SQL,
+ * SQLite and PostgreSQL alike, in server/lib/tool-output-sql.ts for worker readers); the lookup
+ * is a primary-key probe of the side table.
+ */
+
+import { type AnyColumn, getTableColumns, type SQL, sql } from "drizzle-orm";
+import * as pg from "../db/postgres-schema";
+import { narratorToolCalls, narratorToolOutputs } from "../db/schema";
+import { TOOL_OUTPUT_SIDE_ALIAS, toolOutputSql } from "../lib/tool-output-sql";
+
+const SIDE = TOOL_OUTPUT_SIDE_ALIAS;
+
+export { toolOutputSql };
+
+/** The effective result of a `narrator_tool_calls` row, decoded like the JSON column it was. */
+export const toolOutputJson: SQL<unknown> =
+	sql<unknown>`COALESCE((SELECT ${narratorToolOutputs.outputJson} FROM ${narratorToolOutputs} WHERE ${narratorToolOutputs.toolCallId} = ${narratorToolCalls.id}), ${narratorToolCalls.legacyOutputJson})`.mapWith(
+		narratorToolCalls.legacyOutputJson,
+	);
+
+/** `toolOutputJson` for queries built on the PostgreSQL schema objects. */
+export const pgToolOutputJson: SQL<unknown> =
+	sql<unknown>`COALESCE((SELECT ${pg.narratorToolOutputs.outputJson} FROM ${pg.narratorToolOutputs} WHERE ${pg.narratorToolOutputs.toolCallId} = ${pg.narratorToolCalls.id}), ${pg.narratorToolCalls.legacyOutputJson})`.mapWith(
+		pg.narratorToolCalls.legacyOutputJson,
+	);
+
+/**
+ * Bytes a call's side-table result occupies (0 without a side row), for byte budgets that sum a
+ * ledger row's columns: the legacy column is NULL wherever this is not.
+ */
+export const toolOutputSideBytes: SQL<number> = sql<number>`coalesce((SELECT octet_length(${narratorToolOutputs.outputJson}) FROM ${narratorToolOutputs} WHERE ${narratorToolOutputs.toolCallId} = ${narratorToolCalls.id}), 0)`;
+
+const { legacyOutputJson: _legacy, ...ledgerColumns } = getTableColumns(narratorToolCalls);
+
+/**
+ * Every ledger column plus the effective result under its historical name: what a whole-row
+ * `select()` used to return. Prefer naming the columns a read needs.
+ */
+export const toolCallRowColumns = { ...ledgerColumns, outputJson: toolOutputJson };
+
+type LedgerRow = typeof narratorToolCalls.$inferSelect;
+
+/** A tool call as readers see it: the ledger row with its effective result. */
+export type NarratorToolCallRow = Omit<LedgerRow, "legacyOutputJson"> & { outputJson: unknown };
+
+/** The columns a relational `extras` callback sees for a `narrator_tool_calls` row. */
+type ToolCallIdColumns = { id: AnyColumn; legacyOutputJson: AnyColumn };
+
+/** Marks a row read with {@link toolCallRowQueryOptions} whose result is still stored text. */
+const UNDECODED = "ntoUndecoded";
+
+/**
+ * Relational-query options for a full tool call row (`db.query.narratorToolCalls…`, or a
+ * `with: { toolCalls: … }` under a message): every ledger column but the legacy result, plus
+ * the effective result as `outputJson`. Drizzle drops an extra's `mapWith` decoder in a
+ * relational query, so the result comes back as its stored JSON text, flagged by a marker
+ * extra: pass the rows through {@link decodeRelationalToolOutputs} (`fillBodies` does it for a
+ * message's `toolCalls`).
+ */
+export function toolCallRowQueryOptions() {
+	return {
+		columns: { legacyOutputJson: false },
+		extras: (t: ToolCallIdColumns) => ({
+			outputJson:
+				sql<unknown>`COALESCE((SELECT ${sql.raw(SIDE)}.output_json FROM narrator_tool_outputs ${sql.raw(SIDE)} WHERE ${sql.raw(SIDE)}.tool_call_id = ${t.id}), ${t.legacyOutputJson})`.as(
+					"nto_output_json",
+				),
+			[UNDECODED]: sql<number>`1`.as("nto_undecoded"),
+		}),
+	} as const;
+}
+
+/**
+ * Decodes the `outputJson` of tool call rows read with {@link toolCallRowQueryOptions} (a row,
+ * an array of rows, or nullish), once: only a row still carrying the marker is parsed, and the
+ * marker is removed. Mutates and returns what it is given.
+ */
+export function decodeRelationalToolOutputs<T>(rows: T): DecodedToolOutputs<T> {
+	if (Array.isArray(rows)) {
+		for (const row of rows) decodeRelationalToolOutputs(row);
+		return rows as DecodedToolOutputs<T>;
+	}
+	if (rows && typeof rows === "object" && Object.hasOwn(rows, UNDECODED)) {
+		const row = rows as Record<string, unknown>;
+		delete row[UNDECODED];
+		if (typeof row.outputJson === "string") row.outputJson = JSON.parse(row.outputJson);
+	}
+	return rows as DecodedToolOutputs<T>;
+}
+
+/** Rows after {@link decodeRelationalToolOutputs}: the marker extra is gone. */
+export type DecodedToolOutputs<T> = T extends readonly (infer R)[]
+	? DecodedToolOutputs<R>[]
+	: T extends object
+		? Omit<T, typeof UNDECODED>
+		: T;
+
+/** A ledger row as a {@link NarratorToolCallRow}: its legacy column is its result. */
+export function ledgerRowWithOutput<R extends { legacyOutputJson: unknown }>(
+	row: R,
+): Omit<R, "legacyOutputJson"> & { outputJson: unknown } {
+	const { legacyOutputJson, ...rest } = row;
+	return { ...rest, outputJson: legacyOutputJson };
+}
+
+/** Anything that runs a Drizzle SQL statement synchronously (a SQLite handle or transaction). */
+type SyncRunner = { run(query: SQL): unknown };
+
+/**
+ * Gives each copied tool call (`to`) the side-table result of the call it was copied from
+ * (`from`), in the caller's transaction. A copy spreads the source's ledger columns, which
+ * carries a legacy result; this carries one that already moved. Sources without a side row are
+ * skipped.
+ */
+export function copyToolOutputsSync(
+	runner: SyncRunner,
+	pairs: Iterable<{ from: string; to: string }>,
+): void {
+	for (const { from, to } of pairs) {
+		runner.run(
+			sql`INSERT INTO narrator_tool_outputs (tool_call_id, output_json) SELECT ${to}, output_json FROM narrator_tool_outputs WHERE tool_call_id = ${from}`,
+		);
+	}
+}

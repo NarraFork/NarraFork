@@ -79,7 +79,7 @@ fixture.db
 			questions: [{ header: "Boundary", description: "Which boundary?", options: [] }],
 			answers: { Boundary: "Only communication" },
 		},
-		outputJson: { _text: "Recorded answer" },
+		legacyOutputJson: { _text: "Recorded answer" },
 		permissionDecidedBy: "reflection",
 		permissionDecidedAt: createdAt,
 		createdAt,

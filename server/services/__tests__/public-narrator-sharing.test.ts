@@ -142,7 +142,7 @@ function tool(
 			toolName: name,
 			status: "success",
 			inputJson: { command: "pwd", device: "PRIVATE-DEVICE", credentialId: "PRIVATE-CREDENTIAL" },
-			outputJson: output,
+			legacyOutputJson: output,
 			createdAt: now,
 		})
 		.run();

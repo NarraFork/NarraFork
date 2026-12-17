@@ -22,6 +22,7 @@ import {
 	type RecallToolCallListItem,
 	type RecallToolCallListResult,
 } from "../recall-contract";
+import { toolOutputSql } from "../tool-output-sql";
 import { DbReadError } from "./errors";
 import {
 	forkAncestryQuery,
@@ -146,8 +147,9 @@ function textColumn(
 	deadlineAt?: number,
 ): string | null {
 	check(signal, deadlineAt);
+	const value = column === "output_json" ? toolOutputSql() : column;
 	const sizes = database.prepare(
-		`SELECT octet_length(${column}) AS bytes FROM narrator_tool_calls WHERE id = ? LIMIT 1`,
+		`SELECT octet_length(${value}) AS bytes FROM narrator_tool_calls WHERE id = ? LIMIT 1`,
 	);
 	let size: number | null;
 	try {
@@ -158,7 +160,7 @@ function textColumn(
 	if (size === null) return null;
 	budget(size, remainingBytes);
 	const chunks = database.prepare(
-		`SELECT substr(CAST(${column} AS BLOB), ?, ?) AS chunk FROM narrator_tool_calls WHERE id = ? LIMIT 1`,
+		`SELECT substr(CAST(${value} AS BLOB), ?, ?) AS chunk FROM narrator_tool_calls WHERE id = ? LIMIT 1`,
 	);
 	const decoder = new TextDecoder();
 	const parts: string[] = [];
@@ -183,7 +185,7 @@ export function readRecallToolCallDetail(
 	check(signal, deadlineAt);
 	return database.transaction(() => {
 		const sizes = database.prepare(
-			`SELECT tc.id, coalesce(octet_length(tc.tool_use_id),0) + coalesce(octet_length(tc.tool_name),0) + coalesce(octet_length(tc.status),0) + coalesce(octet_length(tc.error_message),0) + coalesce(octet_length(tc.created_at),0) + coalesce(octet_length(tc.narrator_id),0) + coalesce(octet_length(n.title),0) + coalesce(octet_length(tc.input_json),0) + coalesce(octet_length(tc.output_json),0) + 1024 AS bytes FROM narrator_tool_calls tc JOIN narrators n ON n.id = tc.narrator_id WHERE tc.tool_use_id = ? ${input.narratorId === null ? "" : "AND tc.narrator_id = ?"} LIMIT 1`,
+			`SELECT tc.id, coalesce(octet_length(tc.tool_use_id),0) + coalesce(octet_length(tc.tool_name),0) + coalesce(octet_length(tc.status),0) + coalesce(octet_length(tc.error_message),0) + coalesce(octet_length(tc.created_at),0) + coalesce(octet_length(tc.narrator_id),0) + coalesce(octet_length(n.title),0) + coalesce(octet_length(tc.input_json),0) + coalesce(octet_length(${toolOutputSql("tc")}),0) + 1024 AS bytes FROM narrator_tool_calls tc JOIN narrators n ON n.id = tc.narrator_id WHERE tc.tool_use_id = ? ${input.narratorId === null ? "" : "AND tc.narrator_id = ?"} LIMIT 1`,
 		);
 		let source: { id: string; bytes: number } | null;
 		try {

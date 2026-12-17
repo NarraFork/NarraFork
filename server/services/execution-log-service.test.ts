@@ -96,7 +96,7 @@ function seedToolCalls(seeds: ToolCallSeed[]) {
 				permissionStartedAt: seed.permissionStartedAt ?? null,
 				executionStartedAt: seed.executionStartedAt ?? null,
 				inputJson: seed.inputJson ?? null,
-				outputJson: seed.outputJson ?? null,
+				legacyOutputJson: seed.outputJson ?? null,
 				outputCleared: isClearedToolOutput(seed.outputJson),
 				errorMessage: seed.errorMessage ?? null,
 				executionDeviceId: seed.executionDeviceId ?? null,

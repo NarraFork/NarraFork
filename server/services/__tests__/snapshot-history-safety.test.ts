@@ -585,7 +585,7 @@ describe("origin-bound derived history cleanup", () => {
 		]);
 		const call = addTool(narratorId, selected, "large-write", join(cwd, "large.txt"));
 		db.update(narratorToolCalls)
-			.set({ outputJson: "x".repeat(4 * 1024 * 1024) })
+			.set({ legacyOutputJson: "x".repeat(4 * 1024 * 1024) })
 			.where(eq(narratorToolCalls.id, call))
 			.run();
 		await expect(
@@ -1329,7 +1329,7 @@ describe("keep-files range snapshot diagnostics", () => {
 							: {
 									toolName: "Bash",
 									inputJson: { command: "fixture" },
-									outputJson: "x".repeat(payloadBytes),
+									legacyOutputJson: "x".repeat(payloadBytes),
 									treeHashBefore: "a".repeat(40),
 									treeHashAfter: "b".repeat(40),
 								},

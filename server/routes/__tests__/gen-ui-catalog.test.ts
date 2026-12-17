@@ -211,7 +211,7 @@ describe("GenUI file preview route", () => {
 			toolName: "GenUI",
 			status: "success",
 			createdAt: now,
-			outputJson: { _metadata: { genUi: original } },
+			legacyOutputJson: { _metadata: { genUi: original } },
 		});
 		const fork = await narratorService.forkNarrator(parent, null, { inheritMode: "full" });
 		const copiedMessage = await narratorPersistence.copyOnWriteMessage(fork.id, messageId, {
@@ -224,7 +224,7 @@ describe("GenUI file preview route", () => {
 		if (!copy) throw new Error("COW did not preserve the UI tool row");
 		expect(copy.executionOriginToolCallId).toBe(original.toolCallId);
 		// No UI-specific COW rewriting: the original output remains unchanged.
-		expect(copy.outputJson).toEqual({ _metadata: { genUi: original } });
+		expect(copy.legacyOutputJson).toEqual({ _metadata: { genUi: original } });
 		const seen: GenUiFileReference[] = [];
 		const app = createGenUiRoutes({
 			authorize: async () => "ui-cow-owner",

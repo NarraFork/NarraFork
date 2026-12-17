@@ -149,7 +149,7 @@ test("内部Read持久行关联真实父attempt，不修改模型消息", async 
 		__internalRead: { parentToolCallId: "parent-row", parentAttempt: 1, sequence: 1 },
 	});
 	expect(child?.status).toBe("success");
-	expect(child?.outputJson).toMatchObject({
+	expect(child?.legacyOutputJson).toMatchObject({
 		output: "complete text",
 		metadata: { complete: true },
 	});

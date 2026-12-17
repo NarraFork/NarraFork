@@ -6,6 +6,7 @@ import {
 	type RecallTextPage,
 	type RecallToolCallPageInput,
 } from "../recall-contract";
+import { toolOutputSql } from "../tool-output-sql";
 import { DbReadError } from "./errors";
 import {
 	forkAncestryQuery,
@@ -23,6 +24,8 @@ tc.error_message, tc.created_at, tc.narrator_id, n.title AS narrator_title,
 tc.permission_decided_by, tc.permission_decided_at,
 q.id AS question_id, q.status AS question_status, q.origin AS question_origin,
 q.answer_message_id, q.decided_by AS question_decided_by, q.decided_at AS question_decided_at`;
+/** The call's effective result (side table or legacy column), parenthesized for `::text`. */
+const TC_OUTPUT = `(${toolOutputSql("tc")})`;
 const SOURCE_COLUMNS = [
 	"tc.id",
 	"tc.tool_use_id",
@@ -35,7 +38,7 @@ const SOURCE_COLUMNS = [
 	"tc.permission_decided_by",
 	"tc.permission_decided_at",
 	"tc.input_json",
-	"tc.output_json",
+	TC_OUTPUT,
 	"q.id",
 	"q.status",
 	"q.origin",
@@ -224,7 +227,7 @@ export function readRecallToolCallPage(
 			budget(size.bytes, SOURCE_BYTES, "source");
 			verify();
 			const query = database.prepare(
-				`SELECT ${COLUMNS}, tc.input_json, tc.output_json, q.questions_json, q.answers_json ${FROM} ${whereClause}`,
+				`SELECT ${COLUMNS}, tc.input_json, ${TC_OUTPUT} AS output_json, q.questions_json, q.answers_json ${FROM} ${whereClause}`,
 			);
 			let row: RecallToolPageSource | null;
 			try {
@@ -361,7 +364,9 @@ export async function readRecallToolCallPagePg(
 	const sizeExpression = SOURCE_COLUMNS.map(
 		(column) => `coalesce(octet_length(${column}::text),0)::bigint`,
 	).join(" + ");
-	const metadataBytes = SOURCE_COLUMNS.filter((column) => !column.endsWith("_json"))
+	const metadataBytes = SOURCE_COLUMNS.filter(
+		(column) => !column.endsWith("_json") && column !== TC_OUTPUT,
+	)
 		.map((column) => `coalesce(octet_length(${column}::text),0)::bigint`)
 		.join(" + ");
 	const { runRecallPgProjection } = await import("./recall-pg-projection-client");
@@ -369,7 +374,7 @@ export async function readRecallToolCallPagePg(
 		async (taskSignal, taskDeadline) => {
 			const taskCheck = () => check(taskSignal, taskDeadline);
 			taskCheck();
-			const source = `SELECT ${COLUMNS}, tc.input_json::text AS input_json, tc.output_json::text AS output_json,
+			const source = `SELECT ${COLUMNS}, tc.input_json::text AS input_json, ${TC_OUTPUT}::text AS output_json,
 		q.questions_json::text AS questions_json, q.answers_json::text AS answers_json,
 		${sizeExpression} + 1024 AS source_bytes, ${metadataBytes} AS metadata_bytes ${FROM} ${where}`;
 			// Materialized admission keeps even concurrent source changes bounded before transfer.
@@ -416,7 +421,7 @@ export async function readRecallToolCallPagePg(
 							SELECT tc.id FROM narrator_tool_calls tc JOIN ${refSource} r ON r.message_id = tc.message_id
 							WHERE tc.tool_use_id = ? AND tc.narrator_id IN (${placeholders})${refs.ownOnly ? " AND r.narrator_id = ? AND (SELECT valid FROM recall_lineage_guard)" : ""} LIMIT 1
 						), source AS MATERIALIZED (
-							SELECT ${COLUMNS}, tc.input_json::text AS input_json, tc.output_json::text AS output_json,
+							SELECT ${COLUMNS}, tc.input_json::text AS input_json, ${TC_OUTPUT}::text AS output_json,
 							q.questions_json::text AS questions_json, q.answers_json::text AS answers_json,
 							${sizeExpression} + 1024 AS source_bytes, ${metadataBytes} AS metadata_bytes ${FROM}
 							JOIN matched ON matched.id = tc.id

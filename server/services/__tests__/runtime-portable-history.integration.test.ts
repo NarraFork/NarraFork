@@ -18,6 +18,7 @@ import {
 } from "../../db/schema";
 import { AnthropicProvider } from "../../lib/agent/anthropic-provider";
 import type { ChatParams, ParsedStreamEvent, ProviderAdapter } from "../../lib/agent/provider";
+import { toolCallRowColumns } from "../tool-call-output";
 
 // The snapshot worker shares the preload-isolated file-backed database.
 const { db, sqlite } = await import("../../db");
@@ -188,7 +189,7 @@ function history(id: string, placement: string) {
 					toolUseId: `${id}-tool-use`,
 					toolName: "Read",
 					inputJson: { file_path: "old.txt" },
-					outputJson: "prior tool output",
+					legacyOutputJson: "prior tool output",
 					status: "success",
 					createdAt: NOW,
 				})
@@ -382,7 +383,11 @@ test("imported mounted history remains visible in its document page and first re
 	).not.toBe("new-use");
 	expect(await readSessionOwnTurnPlacement(child)).toEqual(oldMount);
 	expect(
-		db.select().from(narratorToolCalls).where(eq(narratorToolCalls.id, "new-agent-call")).get(),
+		db
+			.select(toolCallRowColumns)
+			.from(narratorToolCalls)
+			.where(eq(narratorToolCalls.id, "new-agent-call"))
+			.get(),
 	).toMatchObject({ status: "running", outputJson: null });
 });
 test("ordinary session export uses its historical mount, not its variant, including the visible compact probe", async () => {

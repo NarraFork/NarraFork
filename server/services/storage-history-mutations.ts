@@ -322,6 +322,10 @@ export async function clearStorageHistoryCandidate(input: {
 					if (input.canClear?.() === false) return RETAINED;
 					clearedAttempt = call.attempt;
 					const output = clearedToolOutput(clearedAt);
+					// The cleared marker lives in the ledger column; a moved result would shadow it.
+					database.sqlite
+						.query("DELETE FROM narrator_tool_outputs WHERE tool_call_id = ?")
+						.run(candidate.id);
 					database.sqlite
 						.query(`UPDATE narrator_tool_calls SET input_json = CASE WHEN ? THEN input_json ELSE NULL END, output_json = ?,
 					output_cleared = TRUE, input_chars = 0, output_chars = ?, error_message = NULL WHERE id = ?`)

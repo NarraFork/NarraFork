@@ -281,11 +281,11 @@ test("scheduled provenance survives an exact tool retry and a queued recovery, b
 		expect(await finishExpected()).toMatchObject({ hasError: false, finalText: "finished replay" });
 		expect(await registration()).toMatchObject({ scheduledTaskId: task.id });
 		const replayed = await db.query.narratorToolCalls.findMany({ where: ref });
-		expect(replayed.find((row) => row.executionAttempt > 1)?.outputJson).toBeDefined();
+		expect(replayed.find((row) => row.executionAttempt > 1)?.legacyOutputJson).toBeDefined();
 		const resumedCall = await db.query.narratorToolCalls.findFirst({
 			where: eq(narratorToolCalls.toolUseId, "scheduled-resumed-use"),
 		});
-		expect(historyStrings(resumedCall?.outputJson)).toContain(
+		expect(historyStrings(resumedCall?.legacyOutputJson)).toContain(
 			"Scheduled Recall requires a narrator_id",
 		);
 
@@ -558,7 +558,7 @@ test("scheduled provenance survives an exact tool retry and a queued recovery, b
 		const mixedRecall = await db.query.narratorToolCalls.findFirst({
 			where: eq(narratorToolCalls.toolUseId, "mixed-answer-recall"),
 		});
-		expect(historyStrings(mixedRecall?.outputJson)).toContain(
+		expect(historyStrings(mixedRecall?.legacyOutputJson)).toContain(
 			"Cross-conversation Recall is unavailable for mixed or unverified question answers",
 		);
 		expect(await pendingAnswers()).toEqual([]);
@@ -583,7 +583,7 @@ test("scheduled provenance survives an exact tool retry and a queued recovery, b
 		});
 		await db
 			.update(narratorToolCalls)
-			.set({ status: "pending", executionStartedAt: null, outputJson: null })
+			.set({ status: "pending", executionStartedAt: null, legacyOutputJson: null })
 			.where(eq(narratorToolCalls.id, mixedRecall.id));
 		expect(
 			await session.reExecuteDeniedToolCall(
@@ -601,7 +601,7 @@ test("scheduled provenance survives an exact tool retry and a queued recovery, b
 		const replayedMixed = await db.query.narratorToolCalls.findFirst({
 			where: eq(narratorToolCalls.id, mixedRecall.id),
 		});
-		expect(historyStrings(replayedMixed?.outputJson)).toContain(
+		expect(historyStrings(replayedMixed?.legacyOutputJson)).toContain(
 			"Cross-conversation Recall is unavailable for mixed or unverified question answers",
 		);
 
@@ -623,7 +623,7 @@ test("scheduled provenance survives an exact tool retry and a queued recovery, b
 		const mixedResumed = await db.query.narratorToolCalls.findFirst({
 			where: eq(narratorToolCalls.toolUseId, "mixed-resumed-recall"),
 		});
-		expect(historyStrings(mixedResumed?.outputJson)).toContain(
+		expect(historyStrings(mixedResumed?.legacyOutputJson)).toContain(
 			"Cross-conversation Recall is unavailable for mixed or unverified question answers",
 		);
 
@@ -779,7 +779,7 @@ test("scheduled provenance survives an exact tool retry and a queued recovery, b
 				const call = await db.query.narratorToolCalls.findFirst({
 					where: eq(narratorToolCalls.toolUseId, "history-only-recall"),
 				});
-				expect(historyStrings(call?.outputJson)).toContain(
+				expect(historyStrings(call?.legacyOutputJson)).toContain(
 					"Cross-conversation Recall is unavailable for mixed or unverified question answers",
 				);
 				expect(await questions.retryQuestionAnswerDelivery(existing.id, question.id)).toEqual({
@@ -871,7 +871,7 @@ test("scheduled provenance survives an exact tool retry and a queued recovery, b
 					const call = await db.query.narratorToolCalls.findFirst({
 						where: eq(narratorToolCalls.toolUseId, "supplied-answer-recall"),
 					});
-					expect(historyStrings(call?.outputJson)).toContain(
+					expect(historyStrings(call?.legacyOutputJson)).toContain(
 						"Cross-conversation Recall is unavailable for mixed or unverified question answers",
 					);
 					expect((await answerRef())?.injectionConsumedAt).toBeInstanceOf(Date);
@@ -922,7 +922,9 @@ test("scheduled provenance survives an exact tool retry and a queued recovery, b
 			const call = await db.query.narratorToolCalls.findFirst({
 				where: eq(narratorToolCalls.toolUseId, `scheduled-answer-${questionNumber}`),
 			});
-			expect(historyStrings(call?.outputJson)).toContain("Scheduled Recall requires a narrator_id");
+			expect(historyStrings(call?.legacyOutputJson)).toContain(
+				"Scheduled Recall requires a narrator_id",
+			);
 		}
 	} finally {
 		capture.mockRestore();
@@ -1138,7 +1140,7 @@ test("guidance retry keeps scheduled scope, co-writer guidance questions wake cl
 		const retryRecall = await db.query.narratorToolCalls.findFirst({
 			where: eq(narratorToolCalls.toolUseId, "guidance-retry-recall"),
 		});
-		expect(historyStrings(retryRecall?.outputJson)).toContain(
+		expect(historyStrings(retryRecall?.legacyOutputJson)).toContain(
 			"Scheduled Recall requires a narrator_id",
 		);
 
@@ -1187,7 +1189,7 @@ test("guidance retry keeps scheduled scope, co-writer guidance questions wake cl
 		const answerRecall = await db.query.narratorToolCalls.findFirst({
 			where: eq(narratorToolCalls.toolUseId, "cowriter-answer-recall"),
 		});
-		expect(historyStrings(answerRecall?.outputJson)).toContain(
+		expect(historyStrings(answerRecall?.legacyOutputJson)).toContain(
 			"Scheduled Recall requires a narrator_id",
 		);
 		await drainCommunicationWork({ deadlineAt: Date.now() + 5_000 });
@@ -1231,7 +1233,7 @@ test("guidance retry keeps scheduled scope, co-writer guidance questions wake cl
 		const forkRecall1 = await db.query.narratorToolCalls.findFirst({
 			where: eq(narratorToolCalls.toolUseId, "fork-turn-1-recall"),
 		});
-		expect(historyStrings(forkRecall1?.outputJson)).toContain(
+		expect(historyStrings(forkRecall1?.legacyOutputJson)).toContain(
 			"Cross-conversation Recall is unavailable for mixed or unverified question answers",
 		);
 		expect((await forkRef())?.injectionConsumedAt).toBeInstanceOf(Date);
@@ -1259,7 +1261,7 @@ test("guidance retry keeps scheduled scope, co-writer guidance questions wake cl
 		const forkRecall2 = await db.query.narratorToolCalls.findFirst({
 			where: eq(narratorToolCalls.toolUseId, "fork-turn-2-recall"),
 		});
-		expect(historyStrings(forkRecall2?.outputJson)).not.toContain(
+		expect(historyStrings(forkRecall2?.legacyOutputJson)).not.toContain(
 			"Cross-conversation Recall is unavailable for mixed or unverified question answers",
 		);
 		await drainCommunicationWork({ deadlineAt: Date.now() + 5_000 });

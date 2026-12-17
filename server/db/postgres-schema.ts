@@ -866,7 +866,7 @@ export const narratorToolCalls = pgTable(
 		toolName: text("tool_name").notNull(),
 		modelRevision: integer("model_revision").notNull().default(0),
 		inputJson: jsonText("input_json"),
-		outputJson: jsonText("output_json"),
+		legacyOutputJson: jsonText("output_json"),
 		inputChars: integer("input_chars").notNull().default(0),
 		outputChars: integer("output_chars").notNull().default(0),
 		outputCleared: boolean("output_cleared").notNull().default(false),
@@ -972,6 +972,14 @@ export const narratorToolCalls = pgTable(
 		}).onDelete("set null"),
 	],
 );
+
+export const narratorToolOutputs = pgTable("narrator_tool_outputs", {
+	toolCallId: text("tool_call_id")
+		.primaryKey()
+		.notNull()
+		.references((): PgColumn => narratorToolCalls.id, { onDelete: "cascade" }),
+	outputJson: jsonText("output_json"),
+});
 
 export const narratorBlocks = pgTable(
 	"narrator_blocks",
@@ -4799,8 +4807,8 @@ export const teamWorkEvents = pgTable(
 );
 // biome-ignore format: coverage is parsed as strict JSON by parity tooling.
 export const POSTGRES_SCHEMA_COVERAGE = {
-  "tableCount": 156,
-  "columnCount": 2012,
+  "tableCount": 157,
+  "columnCount": 2014,
   "tables": [
     {
       "exportName": "permissionRuleRequests",
@@ -9673,7 +9681,7 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false
         },
         {
-          "property": "outputJson",
+          "property": "legacyOutputJson",
           "name": "output_json",
           "kind": "text",
           "mode": "json",
@@ -10350,6 +10358,44 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false
         }
       ],
+      "checks": [],
+      "checkDefinitions": [],
+      "foreignKeys": [],
+      "uniqueConstraints": [],
+      "primaryKeys": []
+    },
+    {
+      "exportName": "narratorToolOutputs",
+      "name": "narrator_tool_outputs",
+      "columns": [
+        {
+          "property": "toolCallId",
+          "name": "tool_call_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": true,
+          "unique": false,
+          "references": {
+            "table": "narratorToolCalls",
+            "column": "id",
+            "onDelete": "cascade",
+            "constraintName": "narrator_tool_outputs_tool_call_id_narrator_tool_calls_id_fk"
+          },
+          "emitAsTableConstraint": false
+        },
+        {
+          "property": "outputJson",
+          "name": "output_json",
+          "kind": "text",
+          "mode": "json",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        }
+      ],
+      "indexes": [],
       "checks": [],
       "checkDefinitions": [],
       "foreignKeys": [],

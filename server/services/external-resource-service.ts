@@ -101,6 +101,7 @@ import {
 	requireOwnedExternalDevice,
 	requireOwnedExternalNarrator,
 } from "./oauth-resource-access";
+import { toolOutputJson } from "./tool-call-output";
 
 export const EXTERNAL_MESSAGE_MAX_PAGE_LIMIT = 50;
 export const EXTERNAL_MESSAGE_TEXT_MAX_BYTES = 64 * 1024;
@@ -1400,9 +1401,7 @@ async function loadExternalToolRows(
 			>`CASE WHEN ${CLEARED_EXTERNAL_TOOL_SQL} THEN NULL ELSE octet_length(${narratorToolCalls.inputJson}) END`.as(
 				"input_bytes",
 			),
-			outputBytes: sql<number | null>`octet_length(${narratorToolCalls.outputJson})`.as(
-				"output_bytes",
-			),
+			outputBytes: sql<number | null>`octet_length(${toolOutputJson})`.as("output_bytes"),
 			inputSummaryJson: externalToolTargetSql().as("input_summary"),
 			// A bounded payload read, gated by the same octet_length guard the
 			// projection budget assumes. NULL here means "too large to inline",
@@ -1417,7 +1416,7 @@ async function loadExternalToolRows(
 			outputJson: wantPayloads
 				? sql<
 						string | null
-					>`CASE WHEN octet_length(${narratorToolCalls.outputJson}) <= ${EXTERNAL_TOOL_PAYLOAD_SELECT_MAX_BYTES} THEN ${narratorToolCalls.outputJson} END`.as(
+					>`CASE WHEN octet_length(${toolOutputJson}) <= ${EXTERNAL_TOOL_PAYLOAD_SELECT_MAX_BYTES} THEN ${toolOutputJson} END`.as(
 						"output_payload",
 					)
 				: sql<string | null>`NULL`.as("output_payload"),

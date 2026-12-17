@@ -54,6 +54,7 @@ CREATE TABLE narrator_tool_calls (
  input_json TEXT, output_json TEXT, execution_targets_json TEXT
 );
 CREATE INDEX idx_toolcalls_message ON narrator_tool_calls(message_id);
+CREATE TABLE narrator_tool_outputs (tool_call_id TEXT PRIMARY KEY, output_json TEXT);
 CREATE TABLE background_tasks (
  id TEXT PRIMARY KEY, status TEXT NOT NULL, type TEXT NOT NULL, parent_narrator_id TEXT NOT NULL,
  subagent_narrator_id TEXT, tool_call_id TEXT, execution_attempt INTEGER

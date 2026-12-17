@@ -26,6 +26,7 @@ import {
 	hasRowsOnlyBodies,
 } from "../lib/narrator-bodies";
 import { settings } from "../lib/settings";
+import { toolOutputSql } from "../lib/tool-output-sql";
 import type { WorkerHandle } from "../lib/worker-runtime/lifecycle";
 import { type PoolWorker, WorkerPool, type WorkerTaskContext } from "../lib/worker-runtime/pool";
 import {
@@ -678,7 +679,7 @@ export class RevertHistoryCommitService {
 			});
 			const inventory = await this.page<Tool & { cursor: number }>(
 				work,
-				"SELECT id,message_id,narrator_id,tool_use_id,is_file_history_checkpoint,status,execution_attempt,file_change_operation_id,tool_name,octet_length(input_json) AS inputBytes,octet_length(output_json) AS outputBytes,rowid AS cursor FROM narrator_tool_calls",
+				`SELECT id,message_id,narrator_id,tool_use_id,is_file_history_checkpoint,status,execution_attempt,file_change_operation_id,tool_name,octet_length(input_json) AS inputBytes,${OUTPUT_BYTES} AS outputBytes,rowid AS cursor FROM narrator_tool_calls`,
 				"idx_toolcalls_message",
 				"message_id",
 				message.id,
@@ -876,7 +877,7 @@ export class RevertHistoryCommitService {
 		for (const [id, bytes] of toolSizes) {
 			const copy = this.one<Row>(
 				work,
-				`SELECT ${stored.tool.map(quote).join(",")},octet_length(input_json) AS inputBytes,octet_length(output_json) AS outputBytes,${rowLength(stored.tool)} AS rowBytes FROM narrator_tool_calls WHERE id=? AND ${rowLength(stored.tool)}=? LIMIT 1`,
+				`SELECT ${stored.tool.map(quote).join(",")},octet_length(input_json) AS inputBytes,${OUTPUT_BYTES} AS outputBytes,${sideOutputBytes("narrator_tool_calls")} AS sideBytes,${rowLength(stored.tool)} AS rowBytes FROM narrator_tool_calls WHERE id=? AND ${rowLength(stored.tool)}=? LIMIT 1`,
 				[id, bytes],
 			);
 			capture(toolRows, id, copy);
@@ -944,18 +945,26 @@ export class RevertHistoryCommitService {
 				}
 				for (const [toolId, copy] of copies)
 					if (copy.message_id === message.id) {
+						const copyId = generateId();
 						messageProgram.push(
 							insert(
 								"narrator_tool_calls",
 								{
 									...copy,
-									id: generateId(),
+									id: copyId,
 									message_id: id,
 									execution_origin_tool_call_id: copy.execution_origin_tool_call_id ?? toolId,
 								},
 								stored.tool,
 							),
 						);
+						// A result that moved to narrator_tool_outputs travels with the copy. The
+						// row check on sideBytes pins its presence, so this matches exactly one row.
+						if (copy.sideBytes !== null && copy.sideBytes !== undefined)
+							messageProgram.push({
+								text: "INSERT INTO narrator_tool_outputs (tool_call_id, output_json) SELECT ?, output_json FROM narrator_tool_outputs WHERE tool_call_id=?",
+								values: [copyId, toolId],
+							});
 					}
 				work.result.replacements.push({
 					refId: message.refId,
@@ -1091,7 +1100,8 @@ export class RevertHistoryCommitService {
 			...rowChecks("narrator_message_refs", "id", refRows.values()),
 			...rowChecks("narrator_tool_calls", "id", toolRows.values(), {
 				inputBytes: "octet_length(a.input_json)",
-				outputBytes: "octet_length(a.output_json)",
+				outputBytes: `octet_length(${toolOutputSql("a")})`,
+				sideBytes: sideOutputBytes("a"),
 				rowBytes: rowLength(stored.tool, "a."),
 			}),
 			...rowChecks("narrators", "id", authorizationRows.values()),
@@ -1497,6 +1507,12 @@ function clientOf(session: object) {
 }
 function quote(name: string) {
 	return `"${name.replaceAll('"', '""')}"`;
+}
+/** Bytes of the effective tool result: the narrator_tool_outputs row, else the ledger column. */
+const OUTPUT_BYTES = `octet_length(${toolOutputSql()})`;
+/** NULL without a narrator_tool_outputs row, -1 for a row holding NULL, else its byte length. */
+function sideOutputBytes(ledger: string) {
+	return `(SELECT coalesce(octet_length(s.output_json),-1) FROM narrator_tool_outputs s WHERE s.tool_call_id=${ledger}.id)`;
 }
 function rowLength(columns: string[], prefix = "") {
 	// octet_length(column) can use SQLite record metadata for TEXT/BLOB without loading

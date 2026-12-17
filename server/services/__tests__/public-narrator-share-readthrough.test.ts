@@ -98,7 +98,7 @@ function tool(narratorId: string, messageId: string): string {
 			toolName: "Bash",
 			status: "success",
 			inputJson: { command: "ls -la" },
-			outputJson: { text: "total 0" },
+			legacyOutputJson: { text: "total 0" },
 			createdAt: now,
 		})
 		.run();

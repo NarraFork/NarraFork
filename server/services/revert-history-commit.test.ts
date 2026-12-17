@@ -218,7 +218,7 @@ function tool(
 			executionPathFlavor: "posix",
 			runtimeGeneration: 1,
 			inputJson: { file_path: "/repo/x" },
-			outputJson: { ok: true },
+			legacyOutputJson: { ok: true },
 			createdAt: time,
 			...extra,
 		})
@@ -1026,6 +1026,48 @@ describe("fixed selector history application", () => {
 		const next = await select({ kind: "tool_calls", toolCallIds: [calls[0].id] }, "fork");
 		expect(next.operations.map((row) => row.id)).toEqual([op]);
 		expect(next.evidenceComplete).toBe(true);
+	});
+
+	test("a COW copy carries a result moved to narrator_tool_outputs; a side row added after preparation is stale", async () => {
+		const target = withTools(1, ["a", "keep"]);
+		ref(target.messageId, "fork", 1, { isCompact: 1 });
+		ref(target.messageId, "other", 1);
+		const [removed, kept] = target.tools;
+		sqlite.query("UPDATE narrator_tool_calls SET output_json=NULL WHERE id=?").run(kept);
+		sqlite
+			.query("INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES (?, ?)")
+			.run(kept, '{"moved":true}');
+		const token = await prepare({ kind: "tool_calls", toolCallIds: [removed] }, "fork");
+		const result = apply(token);
+		const clonedId = result.replacements[0].messageId;
+		const copies = query<{ id: string; output: string | null }>(
+			"SELECT tc.id, o.output_json AS output FROM narrator_tool_calls tc LEFT JOIN narrator_tool_outputs o ON o.tool_call_id=tc.id WHERE tc.message_id=?",
+			clonedId,
+		);
+		expect(copies).toHaveLength(1);
+		expect(copies[0].id).not.toBe(kept);
+		expect(copies[0].output).toBe('{"moved":true}');
+		expect(
+			query<{ output_json: string }>(
+				"SELECT output_json FROM narrator_tool_outputs WHERE tool_call_id=?",
+				kept,
+			),
+		).toEqual([{ output_json: '{"moved":true}' }]);
+
+		const next = withTools(2, ["a", "keep"]);
+		ref(next.messageId, "fork", 2, { isCompact: 1 });
+		ref(next.messageId, "other", 2);
+		const stale = await prepare({ kind: "tool_calls", toolCallIds: [next.tools[0]] }, "fork");
+		sqlite
+			.query("INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES (?, ?)")
+			.run(next.tools[1], '{"late":true}');
+		let error: unknown;
+		try {
+			apply(stale);
+		} catch (caught) {
+			error = caught;
+		}
+		expect(error).toMatchObject({ code: "REVERT_HISTORY_STALE" });
 	});
 	test("retained block byte spelling and JSON numeric semantics survive worker rewrite", async () => {
 		const retained =

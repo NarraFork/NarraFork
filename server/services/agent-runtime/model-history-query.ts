@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import { clearedToolOutputSql } from "@shared/narrator-blocks/retention";
 import { assembleContent } from "@shared/narrator-blocks/storage";
 import { bodyBytesSql, bodySql } from "../../lib/narrator-bodies";
+import { toolOutputSql } from "../../lib/tool-output-sql";
 import { ModelHistoryBudget } from "./model-history-json";
 
 /** Retention flags cleared rows in `output_cleared`; the payload is never opened to decide. */
@@ -261,7 +262,7 @@ export async function queryModelHistory(
 				check();
 				const toolMeta = await query<{ id: string; messageId: string; bytes: number }>(
 					`SELECT id, message_id AS "messageId",
-					 CASE WHEN ${MODEL_HISTORY_TOOL_CLEARED_SQL} THEN 0 ELSE coalesce(length(CAST(input_json AS BLOB)), 0) END + coalesce(length(CAST(output_json AS BLOB)), 0) AS bytes
+					 CASE WHEN ${MODEL_HISTORY_TOOL_CLEARED_SQL} THEN 0 ELSE coalesce(length(CAST(input_json AS BLOB)), 0) END + coalesce(length(CAST(${toolOutputSql()} AS BLOB)), 0) AS bytes
 					 FROM narrator_tool_calls WHERE message_id IN (${placeholders})
 					 AND (message_id > ? OR (message_id = ? AND id > ?))
 					 ORDER BY message_id, id LIMIT ${MODEL_HISTORY_REF_BATCH}`,
@@ -295,7 +296,7 @@ export async function queryModelHistory(
 					const rawBytesById = new Map(selectedMeta.map((row) => [row.id, Number(row.bytes)]));
 					const tools = await query<ModelToolSourceRow & { messageId: string }>(
 						`SELECT id, ${options.versioned ? "model_revision" : "0"} AS "modelRevision", message_id AS "messageId", execution_attempt AS "executionAttempt", created_at AS "createdAt",
-						 tool_use_id AS "toolUseId", tool_name AS "toolName", ${MODEL_HISTORY_TOOL_INPUT_SQL} AS "inputJson", output_json AS "outputJson", status
+						 tool_use_id AS "toolUseId", tool_name AS "toolName", ${MODEL_HISTORY_TOOL_INPUT_SQL} AS "inputJson", ${toolOutputSql()} AS "outputJson", status
 						 FROM narrator_tool_calls WHERE id IN (${selectedIds.map(() => "?").join(",")})`,
 						selectedIds,
 					);

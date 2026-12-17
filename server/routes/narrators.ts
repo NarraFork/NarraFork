@@ -581,6 +581,7 @@ import {
 } from "../services/teams/coordinator-drive-access";
 import { readDecisionTarget, recordTeamPersonDecision } from "../services/teams/team-decisions";
 import { personActor, runAsTeamStatusActor } from "../services/teams/team-records";
+import { toolCallRowQueryOptions } from "../services/tool-call-output";
 import { getToolEditPreview } from "../services/tool-edit-preview";
 import {
 	parseHistoricalWriteDocumentReference,
@@ -6030,7 +6031,7 @@ narratorRoutes.post("/:id/plan-mode/enter", async (c) => {
 		await db.query.narratorMessages.findFirst({
 			where: eq(narratorMessages.id, msg.id),
 			...bodyColumns(),
-			with: { toolCalls: true },
+			with: { toolCalls: toolCallRowQueryOptions() },
 		}),
 	);
 	if (fullMsg) {

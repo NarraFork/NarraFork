@@ -16,6 +16,7 @@ import type {
 	RecallToolCallListResult,
 	RecallToolCallPageInput,
 } from "../../lib/recall-contract";
+import { toolOutputSql } from "../../lib/tool-output-sql";
 import {
 	RECALL_DETAIL_BYTES,
 	type RecallConversationInput,
@@ -62,7 +63,7 @@ export async function recallToolCallDetail(
 	const params = [input.toolCallId, input.narratorId];
 	const scope = "tc.tool_use_id = $1 AND ($2::text IS NULL OR tc.narrator_id = $2)";
 	const sizes = await pg.unsafe(
-		`SELECT coalesce(octet_length(tc.input_json::text),0) + coalesce(octet_length(tc.output_json::text),0) + coalesce(octet_length(tc.error_message),0) + 4096 AS bytes FROM narrator_tool_calls tc JOIN narrators n ON n.id = tc.narrator_id WHERE ${scope} LIMIT 1`,
+		`SELECT coalesce(octet_length(tc.input_json::text),0) + coalesce(octet_length((${toolOutputSql("tc")})::text),0) + coalesce(octet_length(tc.error_message),0) + 4096 AS bytes FROM narrator_tool_calls tc JOIN narrators n ON n.id = tc.narrator_id WHERE ${scope} LIMIT 1`,
 		params,
 	);
 	check(signal, options);
@@ -70,7 +71,7 @@ export async function recallToolCallDetail(
 	if (Number(sizes[0].bytes) > RECALL_DETAIL_BYTES)
 		throw new DbReadError("DB_READ_BUDGET", "Recall detail exceeds its source budget");
 	const rows = await pg.unsafe(
-		`SELECT tc.tool_use_id, tc.tool_name, tc.status, tc.input_json, tc.output_json, tc.duration_ms, tc.error_message, tc.created_at, tc.narrator_id, n.title AS narrator_title FROM narrator_tool_calls tc JOIN narrators n ON n.id = tc.narrator_id WHERE ${scope} AND coalesce(octet_length(tc.input_json::text),0) + coalesce(octet_length(tc.output_json::text),0) + coalesce(octet_length(tc.error_message),0) + 4096 <= $3 LIMIT 1`,
+		`SELECT tc.tool_use_id, tc.tool_name, tc.status, tc.input_json, ${toolOutputSql("tc")} AS output_json, tc.duration_ms, tc.error_message, tc.created_at, tc.narrator_id, n.title AS narrator_title FROM narrator_tool_calls tc JOIN narrators n ON n.id = tc.narrator_id WHERE ${scope} AND coalesce(octet_length(tc.input_json::text),0) + coalesce(octet_length((${toolOutputSql("tc")})::text),0) + coalesce(octet_length(tc.error_message),0) + 4096 <= $3 LIMIT 1`,
 		[...params, RECALL_DETAIL_BYTES],
 	);
 	check(signal, options);

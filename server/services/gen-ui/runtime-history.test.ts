@@ -181,7 +181,7 @@ async function call(input: Extract<GenUiInput, { action: "create" | "show" }>) {
 				executeGenUiTool(input, ctx, { ...deps, ...overrides }),
 			);
 			db.update(schema.narratorToolCalls)
-				.set({ status: "success", outputJson: result })
+				.set({ status: "success", legacyOutputJson: result })
 				.where(eq(schema.narratorToolCalls.id, toolCallId))
 				.run();
 			return result;

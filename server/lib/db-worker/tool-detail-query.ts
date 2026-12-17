@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { clearedToolOutputSql } from "@shared/narrator-blocks/retention";
 import { toolCallWithExecutionTargets } from "../tool-execution-target-projection";
+import { toolOutputSql } from "../tool-output-sql";
 import { DOMAIN_STREAM_BYTE_LIMITS } from "./domain-protocol";
 import {
 	selectVisibleToolDetail,
@@ -150,7 +151,8 @@ function readToolDetailSnapshotTx(
 	const storedBytes = columns
 		.filter((column) => !column.virtual)
 		.map(({ name }) => {
-			const bytes = `coalesce(octet_length(${identifier(name)}), 0)`;
+			const stored = name === "output_json" ? `(${toolOutputSql()})` : identifier(name);
+			const bytes = `coalesce(octet_length(${stored}), 0)`;
 			return name === "input_json" ? `CASE WHEN ${cleared} THEN 0 ELSE ${bytes} END` : bytes;
 		});
 	const size = sqlite
@@ -162,7 +164,7 @@ function readToolDetailSnapshotTx(
 	if (size.bytes > TOOL_DETAIL_PAYLOAD_BYTE_LIMIT) return { kind: "tooLarge" };
 
 	const projection = columns.map(({ key, name }) => {
-		const field = identifier(name);
+		const field = name === "output_json" ? `(${toolOutputSql()})` : identifier(name);
 		const value =
 			name === "input_json" ? `CASE WHEN ${cleared} THEN NULL ELSE ${field} END` : field;
 		return `${value} AS ${identifier(key)}`;

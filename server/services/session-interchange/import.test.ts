@@ -227,7 +227,7 @@ describe("importInterchangeSession", () => {
 		const byName = new Map(calls.map((c) => [c.toolName, c]));
 		expect(byName.get("Bash")).toMatchObject({
 			status: "success",
-			outputJson: "a.txt",
+			legacyOutputJson: "a.txt",
 			executionAttempt: 0,
 			executionIdentityVersion: 0,
 		});

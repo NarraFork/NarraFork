@@ -276,7 +276,7 @@ describe("exportNarratorSession", () => {
 						file_path: "/private/retained-session-secret",
 						content: "retained-session-secret",
 					},
-					outputJson: clearedToolOutput("2026-07-17T12:00:00.000Z"),
+					legacyOutputJson: clearedToolOutput("2026-07-17T12:00:00.000Z"),
 					outputCleared: true,
 				})
 				.where(eq(narratorToolCalls.id, tool.id));

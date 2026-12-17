@@ -30,7 +30,7 @@ function toolCall(narratorId: string, outputJson: Record<string, string>) {
 			status: "success",
 			durationMs: 123,
 			inputJson: { path: "/some/path/example.txt" },
-			outputJson,
+			legacyOutputJson: outputJson,
 			createdAt,
 		})
 		.run();

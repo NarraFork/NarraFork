@@ -179,7 +179,7 @@ function insertToolCall(params: {
 			executionIdentityVersion: 1,
 			status: params.status ?? "success",
 			inputJson: params.inputJson,
-			outputJson: params.outputJson,
+			legacyOutputJson: params.outputJson,
 			createdAt: ts(),
 		})
 		.run();

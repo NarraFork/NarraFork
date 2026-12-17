@@ -701,6 +701,13 @@
 			"when": 1797488768059,
 			"tag": "0099_narrator-model-history-revision",
 			"breakpoints": true
+		},
+		{
+			"idx": 100,
+			"version": "7",
+			"when": 1797498930021,
+			"tag": "0100_tool-outputs",
+			"breakpoints": true
 		}
   ]
 }

@@ -23,10 +23,12 @@ keywords:
   - startedAt
   - isInternal
   - output_cleared
+  - narrator_tool_outputs
+  - toolOutputSql
   - readCommittedToolDetail
   - 工具调用详情
 status: draft
-verified_at: bf66df2e4d42b6b057f6fff9a7f808ea47782eae
+verified_at: a6fabbdd36d0399050fd37de5db76374987b2ecc
 ---
 # 工具调用记录
 
@@ -34,6 +36,7 @@ verified_at: bf66df2e4d42b6b057f6fff9a7f808ea47782eae
 
 ## 关键规则
 - 身份与载荷：`toolUseId`、`toolName`、`inputJson` / `outputJson` 及字符数 `inputChars` / `outputChars`；`modelRevision` 在输入/输出/状态/尝试顺序变化时事务内递增（`schema.ts:narratorToolCalls`）。
+- 结果的存放：结果正在从宽表搬到旁表 `narrator_tool_outputs`（主键 `tool_call_id`，外键级联删除）。迁移期间有效结果是「旁表行优先，否则 `narrator_tool_calls.output_json`」：Drizzle 里账本列改名为 `legacyOutputJson`（列名不变），读结果一律用 `tool-call-output.ts` 的 `toolCallRowColumns` / `toolCallRowQueryOptions()` + `decodeRelationalToolOutputs()`，原始 SQL 和 worker 用 `lib/tool-output-sql.ts:toolOutputSql(别名)`。现在写入仍只写旧列；写旁表的路径必须同时把旧列置空。COW、文件历史克隆用 `copyToolOutputsSync` 连旁表行一起复制，回退提交对旁表行做同样的复制并在准备阶段核对旁表行的字节数。
 - 清理标志：`outputCleared`（`output_cleared`，NOT NULL 默认 0）在历史保留把 `outputJson` 换成 `clearedToolOutput()` 标记的同一条语句里置 1，其它写 `outputJson` 的路径置回 0；判断「是否已清理」的 SQL 只读这一列（`shared/narrator-blocks/retention.ts:clearedToolOutputSql`），不打开 `outputJson`。已清理行的 `inputJson` 在详情、导出与模型历史里一律按 null 返回（文件回放工具的输入仍保留在库里）。见[存储管理与清理](../../data/storage.md)。
 - 执行目标：`executionDeviceId`（`local` 或 remote_devices.id，旧行为 null）、`executionCwd`、`executionPathFlavor`（posix/windows/spec）在权限与执行前冻结；`executionTargetsJson` 存完整执行计划，`deviceSelectionSource` 为 explicit / session_default / local_default；`resolvedFilePath` 是兼容投影，`canonicalFilePath` 才是规范身份。
 - 状态：`status` 为 initializing（默认）/ pending / running / success / fail。审批字段：`permissionDecidedBy`、`permissionDecidedAt`、`permissionDenyMessage`、`permissionDecisionReason`、`permissionSuggestions`。
@@ -53,6 +56,7 @@ verified_at: bf66df2e4d42b6b057f6fff9a7f808ea47782eae
 - 新增列：改 `schema.ts` 后生成迁移，并同步 `data-portability.ts`（`narrator_tool_calls` 在导入拷贝范围内，NOT NULL 无默认值的列会让旧快照导入失败）。
 - 改详情读取：保持 ID 长度、选择歧义、载荷上限与读后重新鉴权；`tool-call-detail-safety.test.ts` 会拦。
 - 改块绑定（`blockId`）：`tool-call-binding.test.ts`；COW/分叉克隆时要重映射到克隆出的块。
+- 改结果读取：不要直接读 `legacyOutputJson` / `output_json` 当作结果，否则搬到旁表的结果会读成 null；`tool-call-output.test.ts` 覆盖两处都能读。
 - 改载荷保留：`tool-call-payload-retention.test.ts`。新增写 `outputJson` 的路径必须同时写 `outputCleared`（清理标记为 true，其它为 false），否则判断已清理的读者会和实际载荷不一致。
 - 写工具调用行：只能经 `narratorStore.settleTool` 等写入口，见 [消息与引用](refs-paging.md)。
 

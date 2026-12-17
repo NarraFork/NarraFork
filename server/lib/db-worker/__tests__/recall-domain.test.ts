@@ -22,6 +22,9 @@ beforeEach(() => {
 		"CREATE TABLE narrator_tool_calls(id TEXT PRIMARY KEY,tool_use_id TEXT,tool_name TEXT,status TEXT,input_json TEXT,output_json TEXT,duration_ms INTEGER,error_message TEXT,created_at TEXT,narrator_id TEXT,message_id TEXT)",
 	);
 	database.run("INSERT INTO narrators VALUES ('n1','First','model'),('n2','Second','model')");
+	database.run(
+		"CREATE TABLE narrator_tool_outputs(tool_call_id TEXT PRIMARY KEY,output_json TEXT)",
+	);
 	database.run("INSERT INTO narrator_messages VALUES ('shared','assistant',?,'2026-01-01',NULL)", [
 		"preview".repeat(200),
 	]);
