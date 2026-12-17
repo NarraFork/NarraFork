@@ -8044,7 +8044,8 @@ async function* agentLoopInMetadataSnapshot(
 				imageGenAccum.size === 0 &&
 				(!stopReason ||
 					QUIET_STOP_REASONS.has(stopReason) ||
-					(toolUses.length === 1 && /^(tool_use|tool_calls|function_call)$/.test(stopReason)));
+					(toolUses.length === 1 &&
+						/^(tool_use|tool_calls|function_call|requires_action)$/.test(stopReason)));
 			// Yield the complete assistant message on every successful turn. Event consumers
 			// rely on this to finalize persistence, broadcast the message, run hooks, and update titles.
 			yield {

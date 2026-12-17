@@ -366,6 +366,19 @@ describe("danger reflection text fallback uses an individual valid turn", () => 
 			}
 		});
 	}
+	test("原生确认伴随 Gemini Interactions requires_action 停止原因可正常放行", async () => {
+		replies = [[{ toolUses: [allowCall] }, { stopReason: "requires_action" }]];
+		toolRegistry.register(dangerConfirmTool);
+		try {
+			const result = await resolveGate();
+			expect(result.behavior).toBe("allow");
+			expect(confirmations).toEqual([{ requestId: REQUEST_ID, reflection: "Checked" }]);
+			expect(cancellations).toEqual([]);
+			expect(requests).toBe(1);
+		} finally {
+			toolRegistry.unregister(dangerConfirmTool.name);
+		}
+	});
 	const unsafeReplies: Array<[string, string | ParsedStreamEvent[]]> = [
 		["引用示例", `I would not use ${confirm}`],
 		["夹带否定", `${confirm} do not approve`],
