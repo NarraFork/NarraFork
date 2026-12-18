@@ -50,6 +50,24 @@ function migrationsFolder(entries: JournalEntry[], journal: object): string {
 	return folder;
 }
 
+/** A narrator, a message and one tool call per `[id, legacy result]` on the v8 schema. */
+function seedToolCalls(database: Database, calls: ReadonlyArray<readonly [string, string | null]>) {
+	database.run(
+		"INSERT OR IGNORE INTO narrators (id, title, created_at, updated_at) VALUES ('n', 'a', 'now', 'now')",
+	);
+	database.run(
+		`INSERT OR IGNORE INTO narrator_messages (id, narrator_id, role, content_json, created_at)
+		 VALUES ('m', 'n', 'assistant', '[]', 'now')`,
+	);
+	for (const [id, output] of calls) {
+		database.run(
+			`INSERT INTO narrator_tool_calls (id, narrator_id, message_id, tool_use_id, tool_name, output_json, created_at)
+			 VALUES (?, 'n', 'm', ?, 'Bash', ?, 'now')`,
+			[id, `use-${id}`, output],
+		);
+	}
+}
+
 test("legacy counters move into narrator_runtime before the columns are dropped", () => {
 	const journal = readJournal();
 	const target = migrationIndex(journal.entries, /ALTER TABLE `narrators` DROP COLUMN `next_seq`/);
@@ -270,8 +288,14 @@ for (const holes of [["0282"], ["0279"], ["0279", "0281", "0282"]] as const) {
 			if (!entry) throw new Error(`No migration ${prefix}`);
 			database.run("DELETE FROM __drizzle_migrations WHERE created_at = ?", [entry.when]);
 		}
+		seedToolCalls(database, [["legacy", '"old result"']]);
 
 		applyPendingMigrationsByHash(database, migrationsFolder(journal.entries, journal));
+
+		// The replayed older triggers name columns the batched move changes: v8 comes back first.
+		expect(database.query("SELECT output_json AS o FROM narrator_tool_outputs").all()).toEqual([
+			{ o: '"old result"' },
+		]);
 
 		expect(
 			database
@@ -449,4 +473,124 @@ test("legacy tool results move into narrator_tool_outputs before the column is d
 		"UPDATE narrator_tool_outputs SET output_json = '\"new\"' WHERE tool_call_id = 'legacy'",
 	);
 	expect(revision()).toBe(before + 1);
+});
+
+/** A JSON string result of about `megabytes` MB, distinct per `seed`. */
+function bigResult(seed: string, megabytes: number): string {
+	return JSON.stringify(`${seed}:${"x".repeat(megabytes * 1024 * 1024)}`);
+}
+
+function pageCount(database: Database): number {
+	return (database.query("PRAGMA page_count").get() as { page_count: number }).page_count;
+}
+
+/**
+ * A database whose results never moved off the legacy column needs free space for all of them
+ * if the drop migration copies them in one transaction. The runner moves them in committed
+ * batches first, so about one batch of headroom is enough.
+ */
+test("leftover legacy results move in committed batches with headroom for one batch", () => {
+	const journal = readJournal();
+	const drop = migrationIndex(
+		journal.entries,
+		/ALTER TABLE `narrator_tool_calls` DROP COLUMN `output_json`/,
+	);
+	const database = new Database(":memory:");
+	databases.push(database);
+	applyPendingMigrationsByHash(database, migrationsFolder(journal.entries.slice(0, drop), journal));
+	const calls = Array.from({ length: 24 }, (_, i) => [`call-${i}`, bigResult(`r${i}`, 1)] as const);
+	seedToolCalls(database, calls);
+	const pageSize = (database.query("PRAGMA page_size").get() as { page_size: number }).page_size;
+	// About 12 MB of room: more than one batch (8 MB), far less than the 24 MB of results.
+	database.run(`PRAGMA max_page_count = ${pageCount(database) + (12 * 1024 * 1024) / pageSize}`);
+	// The one-transaction copy of the drop migration would not fit.
+	database.run("BEGIN");
+	expect(() =>
+		database.run(
+			"INSERT INTO narrator_tool_outputs (tool_call_id, output_json) SELECT id, output_json FROM narrator_tool_calls WHERE output_json IS NOT NULL",
+		),
+	).toThrow(/full/);
+	database.run("ROLLBACK");
+
+	applyPendingMigrationsByHash(database, migrationsFolder(journal.entries, journal));
+
+	expect(
+		database
+			.query<{ name: string }, []>("PRAGMA table_info(narrator_tool_calls)")
+			.all()
+			.map((row) => row.name),
+	).not.toContain("output_json");
+	const outputs = database
+		.query<{ id: string; o: string }, []>(
+			"SELECT tool_call_id AS id, output_json AS o FROM narrator_tool_outputs",
+		)
+		.all();
+	expect(outputs.length).toBe(calls.length);
+	for (const [id, output] of calls) {
+		expect(outputs.find((row) => row.id === id)?.o === output).toBe(true);
+	}
+	expect(
+		database.query("SELECT installed_version AS v FROM model_history_revision_contracts").all(),
+	).toEqual([{ v: MODEL_HISTORY_REVISION_CONTRACT }]);
+});
+
+/**
+ * Every batch commits on its own, and so do the migrations before the drop: a move that stops
+ * part-way keeps what it moved, and the next start finishes it.
+ */
+test("an interrupted move keeps its committed batches and finishes on the next start", () => {
+	const journal = readJournal();
+	const drop = migrationIndex(
+		journal.entries,
+		/ALTER TABLE `narrator_tool_calls` DROP COLUMN `output_json`/,
+	);
+	const database = new Database(":memory:");
+	databases.push(database);
+	// Stop one migration earlier, so the first run also has a migration to commit before the move.
+	applyPendingMigrationsByHash(
+		database,
+		migrationsFolder(journal.entries.slice(0, drop - 1), journal),
+	);
+	const small = Array.from(
+		{ length: 12 },
+		(_, i) => [`small-${i}`, bigResult(`s${i}`, 1)] as const,
+	);
+	const huge = ["huge", bigResult("h", 20)] as const;
+	seedToolCalls(database, [...small, huge]);
+	const pageSize = (database.query("PRAGMA page_size").get() as { page_size: number }).page_size;
+	const limit = pageCount(database) + (12 * 1024 * 1024) / pageSize;
+	// The 20 MB result alone does not fit, but every batch before it does.
+	database.run(`PRAGMA max_page_count = ${limit}`);
+	const all = migrationsFolder(journal.entries, journal);
+	expect(() => applyPendingMigrationsByHash(database, all)).toThrow(/full/);
+
+	const recorded = () =>
+		(database.query("SELECT count(*) AS c FROM __drizzle_migrations").get() as { c: number }).c;
+	expect(recorded()).toBe(drop);
+	expect(
+		database.query("SELECT id FROM narrator_tool_calls WHERE output_json IS NOT NULL").all(),
+	).toEqual([{ id: "huge" }]);
+	expect(
+		(database.query("SELECT count(*) AS c FROM narrator_tool_outputs").get() as { c: number }).c,
+	).toBe(small.length);
+
+	database.run(`PRAGMA max_page_count = ${limit + (24 * 1024 * 1024) / pageSize}`);
+	applyPendingMigrationsByHash(database, all);
+
+	expect(recorded()).toBe(journal.entries.length);
+	expect(
+		database
+			.query<{ name: string }, []>("PRAGMA table_info(narrator_tool_calls)")
+			.all()
+			.map((row) => row.name),
+	).not.toContain("output_json");
+	const outputs = database
+		.query<{ id: string; o: string }, []>(
+			"SELECT tool_call_id AS id, output_json AS o FROM narrator_tool_outputs",
+		)
+		.all();
+	expect(outputs.length).toBe(small.length + 1);
+	for (const [id, output] of [...small, huge]) {
+		expect(outputs.find((row) => row.id === id)?.o === output).toBe(true);
+	}
 });

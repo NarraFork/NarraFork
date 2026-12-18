@@ -517,6 +517,8 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 		// way `narrator-service.ts` does for forked transcripts, rather than round-tripping
 		// every user row through JS during startup.
 		"blobFn",
+		// The batched move of legacy tool results before the column drop pages the ledger by rowid.
+		"rowid",
 	],
 	"server/db/schema.ts": ["drizzleDialect", "json1"],
 	// Recall dispatches through the search/read ports; dialect-specific access stays there.

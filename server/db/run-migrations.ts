@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { legacyClearedToolOutputSql } from "@shared/narrator-blocks/retention";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 import { logger } from "../lib/logger";
 import { isCompiledRuntime } from "../lib/runtime-target";
@@ -26,6 +27,7 @@ import {
 	MODEL_HISTORY_REVISION_CONTRACT_V7,
 	MODEL_HISTORY_REVISION_CONTRACT_V8,
 	renderModelHistoryReinstallSql,
+	renderModelHistoryReinstallSqlV8,
 	renderModelHistoryRevisionSql,
 	renderModelHistoryRevisionSqlV1,
 	renderModelHistoryRevisionSqlV2,
@@ -1220,6 +1222,192 @@ function legacyRequestRetirementReceipt(statements: readonly string[]): string |
  * built migration folders instead of only the committed journal.
  */
 export function applyPendingMigrationsByHash(sqlite: Database, migrationsFolder: string): void {
+	const drainBefore = legacyToolOutputDrainPoint(sqlite, migrationsFolder);
+	if (drainBefore === null) {
+		applyMigrationBatch(sqlite, migrationsFolder);
+		return;
+	}
+	// The migration that drops `narrator_tool_calls.output_json` copies every result still on it
+	// into a side row in one transaction, which on a database whose results never moved needs
+	// free disk space as large as all of them. Commit everything before it first, move the
+	// leftovers in small committed batches (each frees its pages for the next), then apply the
+	// rest: its copy finds nothing left. A restart part-way resumes the move.
+	applyMigrationBatch(sqlite, migrationsFolder, drainBefore);
+	drainLegacyToolOutputs(sqlite);
+	applyMigrationBatch(sqlite, migrationsFolder);
+}
+
+/**
+ * The journal index of the pending migration that copies the legacy tool results into
+ * `narrator_tool_outputs` ahead of dropping their column, when this database still has that
+ * column; otherwise null (a fresh database creates the table without it later in the batch).
+ */
+function legacyToolOutputDrainPoint(sqlite: Database, migrationsFolder: string): number | null {
+	if (
+		!tableExists(sqlite, "narrator_tool_calls") ||
+		!columnExists(sqlite, "narrator_tool_calls", "output_json") ||
+		!existsSync(join(migrationsFolder, "meta", "_journal.json"))
+	)
+		return null;
+	const appliedHashes = new Set(
+		tableExists(sqlite, "__drizzle_migrations")
+			? (
+					sqlite.prepare("SELECT hash FROM __drizzle_migrations").all() as Array<{ hash: string }>
+				).map((row) => row.hash)
+			: [],
+	);
+	const migrations = readMigrationFiles({ migrationsFolder });
+	const index = migrations.findIndex(
+		(migration) =>
+			!isRecordedMigration(appliedHashes, migration) &&
+			migration.sql.some((stmt) => normalizeMigrationSql(stmt) === TOOL_OUTPUT_RETIREMENT_HEADS[0]),
+	);
+	return index === -1 ? null : index;
+}
+
+/** Ledger rows the move looks at per batch, with a legacy result or not. */
+const DRAIN_SCAN_ROWS = 4096;
+/** Calls whose legacy result moves per committed batch at most. */
+const DRAIN_SHARD_ROWS = 512;
+/** Legacy result bytes per committed batch at most (a single larger result still moves alone). */
+const DRAIN_SHARD_BYTES = 8 * 1024 * 1024;
+const DRAIN_PROGRESS_LOG_MS = 5_000;
+
+/**
+ * Moves every result left on `narrator_tool_calls.output_json` into `narrator_tool_outputs`, in
+ * batches bounded by rows and bytes, each committed on its own: the side row first (an existing
+ * one wins, as it does for readers), then the legacy value is nulled and a cleared marker sets
+ * `output_cleared`. Each commit frees the moved values' pages, which the next batch reuses, so
+ * the database grows by about one batch instead of by every result at once. The contract v8
+ * triggers see no visible change (the side row holds what readers already saw), so nothing is
+ * bumped or queued; a hash-hole replay that left an older contract gets v8 back first, since
+ * those triggers name columns this move changes. Interrupted, it starts over on the next run
+ * and finds the moved calls already null. Skipped, with the bulk copy of the drop migration as
+ * the fallback, when the schema is not the one v8 runs on.
+ */
+export function drainLegacyToolOutputs(sqlite: Database): { moved: number; bytes: number } | null {
+	if (
+		!tableExists(sqlite, "narrator_tool_outputs") ||
+		!columnExists(sqlite, "narrator_tool_calls", "output_json") ||
+		!columnExists(sqlite, "narrator_tool_calls", "output_cleared") ||
+		!tableExists(sqlite, "narrator_runtime") ||
+		!columnExists(sqlite, "narrator_runtime", "model_history_revision") ||
+		columnExists(sqlite, "narrators", "model_history_revision")
+	) {
+		logger.warn("Legacy tool results left for the drop migration to copy: unexpected schema");
+		return null;
+	}
+	if (
+		!isModelHistoryContractInstalled(
+			sqlite,
+			MODEL_HISTORY_REVISION_CONTRACT_V8,
+			MODEL_HISTORY_V8_TRIGGERS,
+		)
+	) {
+		sqlite.transaction(() => {
+			for (const statement of renderModelHistoryReinstallSqlV8("sqlite").after.split(
+				"--> statement-breakpoint",
+			)) {
+				const trimmed = statement.trim();
+				if (trimmed) sqlite.run(trimmed);
+			}
+			if (
+				!isModelHistoryContractInstalled(
+					sqlite,
+					MODEL_HISTORY_REVISION_CONTRACT_V8,
+					MODEL_HISTORY_V8_TRIGGERS,
+				)
+			)
+				throw new Error("Restoring the v8 model-history contract did not install it");
+		})();
+		logger.warn("Restored the v8 model-history contract before moving legacy tool results");
+	}
+	const highWater =
+		(
+			sqlite.prepare("SELECT max(rowid) AS max FROM narrator_tool_calls").get() as {
+				max: number | null;
+			} | null
+		)?.max ?? 0;
+	// `octet_length` of a SQLite text value is answered from the record header, so the scan reads
+	// neither the results nor the rows with no legacy result beyond their header.
+	const scan = sqlite.prepare(
+		`SELECT rowid AS r, octet_length(output_json) AS b FROM narrator_tool_calls
+		 WHERE rowid > ? AND rowid <= ? ORDER BY rowid LIMIT ?`,
+	);
+	const copy = sqlite.prepare(
+		`INSERT INTO narrator_tool_outputs (tool_call_id, output_json)
+		 SELECT id, output_json FROM narrator_tool_calls
+		 WHERE rowid > ? AND rowid <= ? AND output_json IS NOT NULL
+		 ON CONFLICT (tool_call_id) DO NOTHING`,
+	);
+	const clear = sqlite.prepare(
+		`UPDATE narrator_tool_calls
+		 SET output_cleared = (output_cleared OR ${legacyClearedToolOutputSql()}), output_json = NULL
+		 WHERE rowid > ? AND rowid <= ? AND output_json IS NOT NULL`,
+	);
+	const moveShard = sqlite.transaction((after: number, until: number) => {
+		copy.run(after, until);
+		return clear.run(after, until).changes;
+	});
+	const started = performance.now();
+	let lastLog = started;
+	let cursor = 0;
+	let moved = 0;
+	let bytes = 0;
+	while (cursor < highWater) {
+		const page = scan.all(cursor, highWater, DRAIN_SCAN_ROWS) as Array<{
+			r: number;
+			b: number | null;
+		}>;
+		if (page.length === 0) break;
+		// The batch ends at the last row looked at, or before the first result over a limit.
+		let until = page.length < DRAIN_SCAN_ROWS ? highWater : (page.at(-1) as { r: number }).r;
+		let shardBytes = 0;
+		let taken = 0;
+		for (const row of page) {
+			if (row.b === null) continue;
+			if (taken === DRAIN_SHARD_ROWS || (taken > 0 && shardBytes + row.b > DRAIN_SHARD_BYTES)) {
+				until = row.r - 1;
+				break;
+			}
+			shardBytes += row.b;
+			taken++;
+		}
+		if (taken > 0) {
+			moved += moveShard(cursor, until);
+			bytes += shardBytes;
+		}
+		cursor = until;
+		const now = performance.now();
+		if (now - lastLog >= DRAIN_PROGRESS_LOG_MS) {
+			lastLog = now;
+			logger.info("Moving legacy tool results into narrator_tool_outputs", {
+				moved,
+				megabytes: Math.round(bytes / 1024 / 1024),
+				cursor,
+				highWater,
+			});
+		}
+	}
+	if (moved > 0) {
+		logger.info("Moved legacy tool results into narrator_tool_outputs", {
+			moved,
+			megabytes: Math.round(bytes / 1024 / 1024),
+			durationMs: Math.round(performance.now() - started),
+		});
+	}
+	return { moved, bytes };
+}
+
+/**
+ * Applies the pending migrations in journal order in one transaction: all of them, or only
+ * those before journal index `before`.
+ */
+function applyMigrationBatch(
+	sqlite: Database,
+	migrationsFolder: string,
+	before = Number.POSITIVE_INFINITY,
+): void {
 	const journalPath = join(migrationsFolder, "meta", "_journal.json");
 	if (!existsSync(journalPath)) {
 		throw new Error(`Can't find meta/_journal.json in ${migrationsFolder}`);
@@ -1256,7 +1444,7 @@ export function applyPendingMigrationsByHash(sqlite: Database, migrationsFolder:
 
 	const pending = migrations
 		.map((migration, index) => ({ migration, index }))
-		.filter(({ index }) => !applied[index]);
+		.filter(({ index }) => !applied[index] && index < before);
 	// Recorded hashes do not prove that the corresponding live schema is still intact.
 	const recordedNativeKinds = new Set(
 		migrations.flatMap((migration, index) => {
