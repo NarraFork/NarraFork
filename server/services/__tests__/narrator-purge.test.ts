@@ -338,3 +338,34 @@ test("deleting a policy source skips tombstoned dependents and pages live ones",
 		expect(rows.find((row) => row.id === id)?.policySource).toBe(source);
 	}
 });
+
+test("a source with more than 1000 lazy forks pages inherited readers and purges", async () => {
+	const source = addNarrator();
+	const [messageId] = addHistory(source, 1);
+	const childIds = Array.from({ length: 1001 }, () => generateId());
+	const insertChild = sqlite.query(
+		"INSERT INTO narrators (id, owner_user_id, cwd, parent_narrator_id, refs_inherited_from, refs_backfill_cursor, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+	);
+	sqlite.transaction(() => {
+		for (const id of childIds) insertChild.run(id, owner, home, source, source, 1, now, now);
+	})();
+
+	await narratorService.remove(source);
+	expect(await drainNarratorPurge()).toEqual([source]);
+	expect(db.select().from(narrators).where(eq(narrators.id, source)).get()).toBeUndefined();
+	expect(rowCount("narrator_message_refs", "message_id", messageId)).toBe(1001);
+	expect(
+		db
+			.select({ id: narratorMessages.id })
+			.from(narratorMessages)
+			.where(eq(narratorMessages.id, messageId))
+			.get(),
+	).toBeDefined();
+	expect(
+		db
+			.select({ id: narrators.id })
+			.from(narrators)
+			.where(eq(narrators.refsInheritedFrom, source))
+			.all(),
+	).toHaveLength(0);
+});

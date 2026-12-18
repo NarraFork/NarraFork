@@ -25,6 +25,7 @@ import {
 	inArray,
 	isNotNull,
 	isNull,
+	like,
 	notInArray,
 	or,
 	sql,
@@ -2929,7 +2930,7 @@ export const narratorService = {
 					and(
 						eq(narrators.parentNarratorId, narratorId),
 						isNull(narrators.deletedAt),
-						or(eq(narrators.type, "subagent"), sql`${narrators.variant} GLOB 'subagent:*'`),
+						or(eq(narrators.type, "subagent"), like(narrators.variant, "subagent:%")),
 					),
 				)
 				.limit(1)
