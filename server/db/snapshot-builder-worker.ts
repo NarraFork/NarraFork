@@ -193,6 +193,13 @@ function restoreArchiveToolOutputColumn(out: Database): void {
  */
 function fillArchiveToolOutputs(out: Database): void {
 	restoreArchiveToolOutputColumn(out);
+	// A source without the side table (a minimal or pre-0283 copy) has no results to fill.
+	const hasSide = out
+		.query(
+			"SELECT 1 FROM src.sqlite_master WHERE type = 'table' AND name = 'narrator_tool_outputs'",
+		)
+		.get();
+	if (!hasSide) return;
 	out.run(
 		`UPDATE main.narrator_tool_calls SET output_json = s.output_json
 		 FROM src.narrator_tool_outputs AS s WHERE s.tool_call_id = narrator_tool_calls.id`,
