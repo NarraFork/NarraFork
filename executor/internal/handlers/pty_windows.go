@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"fmt"
 
+	"github.com/narrafork/executor/internal/protocol"
 	"github.com/narrafork/executor/internal/winproc"
 )
 
@@ -22,25 +23,28 @@ func (h *Handlers) PtyOpen(ctx context.Context, params map[string]any, onStream 
 	if h.disableShell {
 		return nil, fmt.Errorf("shell/PTY execution is disabled on this executor (--disable-shell)")
 	}
-	ptyID := stringParam(params, "ptyId")
+	var p protocol.PTYOpenParams
+	assigned := decodeParams(params, &p)
+	ptyID := p.PTYID
 	if ptyID == "" {
 		return nil, fmt.Errorf("missing ptyId")
 	}
-	cwd, err := h.guardedExistingPath(params, "cwd")
+	cwd, err := h.existingPath("cwd", p.Cwd)
 	if err != nil {
 		return nil, err
 	}
-	cmdArgs := stringSliceParam(params, "cmd")
+	cmdArgs := p.Cmd
 	if len(cmdArgs) == 0 {
 		cmdArgs = interactiveShell()
 	}
+	cols, rows := ptySize(p.Cols, p.Rows, assigned)
 	proc, err := winproc.Start(winproc.Options{
 		Args:    cmdArgs,
 		Dir:     cwd,
-		Env:     commandEnv(false, params),
+		Env:     commandEnv(false, p.Env),
 		Console: true,
-		Cols:    uint16(intParam(params, "cols", 80)),
-		Rows:    uint16(intParam(params, "rows", 24)),
+		Cols:    cols,
+		Rows:    rows,
 	})
 	if err != nil {
 		return nil, err
@@ -57,7 +61,7 @@ func (h *Handlers) PtyOpen(ctx context.Context, params map[string]any, onStream 
 	}
 	h.ptySessions[ptyID] = session
 	h.ptyMu.Unlock()
-	onStream("pty_ready", nil)
+	onStream(protocol.ChannelPtyReady, nil)
 
 	sessionDone := make(chan struct{})
 	defer func() {
@@ -88,7 +92,7 @@ func (h *Handlers) PtyOpen(ctx context.Context, params map[string]any, onStream 
 		if n > 0 {
 			chunk := make([]byte, n)
 			copy(chunk, buf[:n])
-			onStream("pty", chunk)
+			onStream(protocol.ChannelPty, chunk)
 		}
 		if readErr != nil {
 			break
@@ -99,8 +103,10 @@ func (h *Handlers) PtyOpen(ctx context.Context, params map[string]any, onStream 
 
 // PtyWrite writes bytes to a live terminal's input.
 func (h *Handlers) PtyWrite(params map[string]any) (any, error) {
-	ptyID := stringParam(params, "ptyId")
-	data, err := base64.StdEncoding.DecodeString(stringParam(params, "dataB64"))
+	var p protocol.PTYWriteParams
+	decodeParams(params, &p)
+	ptyID := p.PTYID
+	data, err := base64.StdEncoding.DecodeString(p.DataB64)
 	if err != nil {
 		return nil, fmt.Errorf("invalid base64: %w", err)
 	}
@@ -116,13 +122,14 @@ func (h *Handlers) PtyWrite(params map[string]any) (any, error) {
 
 // PtyResize changes a live terminal's size.
 func (h *Handlers) PtyResize(params map[string]any) (any, error) {
-	ptyID := stringParam(params, "ptyId")
+	var p protocol.PTYResizeParams
+	assigned := decodeParams(params, &p)
+	ptyID := p.PTYID
 	session := h.ptySession(ptyID)
 	if session == nil {
 		return nil, fmt.Errorf("unknown ptyId %q", ptyID)
 	}
-	cols := uint16(intParam(params, "cols", 80))
-	rows := uint16(intParam(params, "rows", 24))
+	cols, rows := ptySize(p.Cols, p.Rows, assigned)
 	if err := session.proc.Resize(cols, rows); err != nil {
 		return nil, err
 	}
@@ -131,7 +138,9 @@ func (h *Handlers) PtyResize(params map[string]any) (any, error) {
 
 // PtyKill terminates a live terminal and everything it started.
 func (h *Handlers) PtyKill(params map[string]any) (any, error) {
-	if session := h.ptySession(stringParam(params, "ptyId")); session != nil {
+	var p protocol.PTYKillParams
+	decodeParams(params, &p)
+	if session := h.ptySession(p.PTYID); session != nil {
 		_ = session.proc.Kill()
 	}
 	return map[string]any{}, nil

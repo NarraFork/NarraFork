@@ -69,9 +69,11 @@ keywords:
   - installationId
   - UPDATE_SOURCE_CHANGED
 status: draft
-verified_at: f3169cf3f8206da669ae60391dee88b4b48f18f1
+verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
 ---
 # 设置与数据目录
+
+- 自定义重试规则：单条新增与批量更新都限制为最多 100 条，关键词和域名各不超过 2048 字符；`match: "output"` 要求非空关键词，省略 `match` 仍按错误规则处理。
 
 所有后端代码通过 `settings` 单例读取配置；配置持久化在数据目录下的 `settings.json`，数据目录由 `NARRAFORK_HOME` 决定。
 

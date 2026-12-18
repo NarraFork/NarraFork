@@ -74,7 +74,7 @@ import {
 	storeNarratorContextUsage,
 } from "./narrator-context-composition";
 import { completeAssistantOutput } from "./narrator-output-recovery";
-import { bumpNarratorMessageVersion, narratorPersistence } from "./narrator-persistence";
+import { narratorPersistence } from "./narrator-persistence";
 import type { EnterPlanModeToolResultCommit } from "./narrator-plan-mode";
 import {
 	enrichToolUseBlocks,
@@ -86,6 +86,7 @@ import { narratorStore } from "./narrator-store";
 import { recordTurnStep, recordTurnToolCall } from "./narrator-turns";
 import { recordOutputChunk } from "./output-stats";
 import { reasoningTranslationActivity } from "./reasoning-translation-activity";
+import { toolCallRowQueryOptions } from "./tool-call-output";
 import { toolInputStreamSource } from "./tool-input-stream-source";
 
 /** Maps are scoped to this consumer/session, not globally to provider tool ids. */
@@ -287,7 +288,7 @@ export async function persistDetachedToolResult(
 		await db.query.narratorMessages.findFirst({
 			where: eq(narratorMessages.id, affected.messageId),
 			...bodyColumns(),
-			with: { toolCalls: true },
+			with: { toolCalls: toolCallRowQueryOptions() },
 		}),
 	);
 	const ref = await db.query.narratorMessageRefs.findFirst({
@@ -1243,7 +1244,22 @@ async function discardAttemptPersistedBlocks(
 				retainedExecutedToolCalls: discarded.retainedExecutedCalls,
 			});
 		}
-		if (retireEmptyStep && (await narratorStore.retireDiscardedStep(narratorId, partialId))) {
+		// Truncation already committed. Even when retirement fails, publish that row
+		// before stopping the replay, otherwise attached clients keep rejected text.
+		let retirementError: CriticalEventPersistenceError | undefined;
+		let retired = false;
+		if (retireEmptyStep) {
+			try {
+				retired = await narratorStore.retireDiscardedStep(narratorId, partialId);
+			} catch (cause) {
+				retirementError = new CriticalEventPersistenceError(
+					"Failed to retire rejected assistant step",
+					{ cause },
+				);
+				if (!discarded) throw retirementError;
+			}
+		}
+		if (retired) {
 			// The rejected step holds nothing worth keeping. Retire it completely so the
 			// side-car notice written next gets its own seq BEFORE the regenerated reply,
 			// and the next block_complete opens a fresh assistant step after that notice.
@@ -1271,15 +1287,14 @@ async function discardAttemptPersistedBlocks(
 		// completed were served to clients from this partial row, so they sit in the
 		// message cache and nothing else would retire them until the turn's
 		// `assistant_message` arrives — which is many seconds and several retries away.
-		// Publish the truncated row (and bump the sync version, mirroring every other
-		// message mutation) so an attached client and a reconnecting one agree.
-		await bumpNarratorMessageVersion(narratorId);
+		// COW bumped the sync version in the truncation transaction. Publish the
+		// same row without a second write that might fail before notification.
 		queueContextCharacterRefresh(narratorId, partialId);
 		const updated = fillBody(
 			await db.query.narratorMessages.findFirst({
 				where: eq(narratorMessages.id, partialId),
 				...bodyColumns(),
-				with: { toolCalls: true },
+				with: { toolCalls: toolCallRowQueryOptions() },
 			}),
 		);
 		if (updated) {
@@ -1298,8 +1313,17 @@ async function discardAttemptPersistedBlocks(
 			});
 			ctx.sseEmitter?.emit("event", { type: "message_updated", data: processed });
 		}
+		if (retirementError) throw retirementError;
 	} catch (err) {
-		// Cleanup is best-effort: failing it must not abort the replay. The remnants are
+		// Output-rule retries rebuild history immediately after this event: never
+		// let the rejected text or a stale partial seq leak into the next attempt.
+		if (retireEmptyStep) {
+			if (err instanceof CriticalEventPersistenceError) throw err;
+			throw new CriticalEventPersistenceError("Failed to discard rejected assistant output", {
+				cause: err,
+			});
+		}
+		// Other cleanup is best-effort: failing it must not abort the replay. The remnants are
 		// invisible to the model (an unexecuted tool call is never replayed into history),
 		// so the cost of a miss is a longer transcript, not a corrupted one.
 		logger.warn("Failed to discard persisted blocks of a replayed attempt", {
@@ -1576,7 +1600,7 @@ function translateReasoningBlock(
 				await db.query.narratorMessages.findFirst({
 					...bodyColumns(),
 					where: eq(narratorMessages.id, messageId),
-					with: { toolCalls: true },
+					with: { toolCalls: toolCallRowQueryOptions() },
 				}),
 			);
 			if (fullMessage) {
@@ -2485,7 +2509,7 @@ export async function processEvent(
 				await db.query.narratorMessages.findFirst({
 					where: eq(narratorMessages.id, savedId),
 					...bodyColumns(),
-					with: { toolCalls: true },
+					with: { toolCalls: toolCallRowQueryOptions() },
 				}),
 			);
 

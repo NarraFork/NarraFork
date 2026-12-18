@@ -11,6 +11,7 @@ import * as schema from "../../db/schema";
 import { buildAppErrorResponse } from "../../lib/app-error-response";
 import * as pool from "../../lib/db-worker/pool";
 import { parseSubstatus, redactInternalTraits } from "../../lib/narrator-utils";
+import { messageCountOf } from "../../services/narrator-runtime-counters";
 
 const home = mkdtempSync(join(tmpdir(), "narrator-list-workers-"));
 const file = join(home, "fixture.db");
@@ -79,7 +80,6 @@ function seed() {
 				title: i < 2 ? null : `title-${Math.floor(i / 2)}`,
 				status: i === 5 ? "archived" : i % 2 ? "waiting" : "working",
 				hiddenFromLists: i === 7,
-				messageCount: Math.floor(i / 2) * 10,
 				traits: ["standalone"],
 				substatus: '["thinking"]',
 				enabledTools: ["Read"],
@@ -87,6 +87,9 @@ function seed() {
 				createdAt: new Date(Date.parse(now) + Math.floor(i / 2) * 1000).toISOString(),
 				updatedAt: new Date(Date.parse(now) + Math.floor(i / 3) * 1000).toISOString(),
 			})
+			.run();
+		db.insert(schema.narratorRuntime)
+			.values({ narratorId: id, messageCount: Math.floor(i / 2) * 10 })
 			.run();
 		db.insert(terminals)
 			.values({
@@ -144,7 +147,7 @@ function seed() {
 type Sort = "updatedAt" | "createdAt" | "title" | "messageCount";
 async function inlineBaseline(params: URLSearchParams) {
 	const sortBy = (params.get("sortBy") ?? "updatedAt") as Sort;
-	const column = narrators[sortBy];
+	const column = sql`${sortBy === "messageCount" ? messageCountOf(narrators) : narrators[sortBy]}`;
 	const order = params.get("sortOrder") === "asc" ? asc : desc;
 	const cmp = params.get("sortOrder") === "asc" ? gt : lt;
 	const limit = Number(params.get("limit") ?? 2);

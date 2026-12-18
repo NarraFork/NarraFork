@@ -13,7 +13,7 @@
  *   - THE CLEAN MARKER. It is consumed BEFORE any startup mutation, so a crash during migrations
  *     cannot leave a stale "was clean" claim. Test: a database marked clean reports `wasClean: true`
  *     exactly once, and the very next start reports false. Getting this wrong makes an unclean
- *     shutdown look clean and retires the corruption probe.
+ *     shutdown look clean and skips startup work for unclean shutdowns.
  *   - IDEMPOTENCE. Bun `--hot` re-evaluates modules in a live process, so `start()` runs again. The
  *     second run must report `isHotReload: true` and must not duplicate side effects (a second
  *     checkpoint timer, a second exit handler). Duplicates are invisible until a `--hot` session has
@@ -34,12 +34,12 @@
  */
 
 import { Database } from "bun:sqlite";
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const ENV_KEYS = ["NARRAFORK_HOME", "NARRAFORK_ALLOW_MULTIPLE"] as const;
+const ENV_KEYS = ["NARRAFORK_HOME", "NARRAFORK_ALLOW_MULTIPLE", "NARRAFORK_DB_REPAIR"] as const;
 
 let home = "";
 let saved: Record<string, string | undefined> = {};
@@ -50,6 +50,7 @@ beforeEach(() => {
 	saved = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]));
 	home = mkdtempSync(join(tmpdir(), "nf-sqlite-lifecycle-"));
 	process.env.NARRAFORK_HOME = home;
+	delete process.env.NARRAFORK_DB_REPAIR;
 	// The instance lock is per data directory AND per process; these tests intentionally start
 	// several lifecycles in one process against different directories.
 	process.env.NARRAFORK_ALLOW_MULTIPLE = "1";
@@ -354,9 +355,11 @@ describe("repeated initialisation (Bun --hot)", () => {
 		expect(secondTimer).not.toBe(firstTimer);
 	}, 120_000);
 
-	test("a pending repair is skipped on a hot reload rather than run again", async () => {
+	test("a repair request needs a finding at cold startup, never one added before hot reload", async () => {
+		process.env.NARRAFORK_DB_REPAIR = "1";
 		const lifecycle = await newSeededLifecycle();
-		await lifecycle.start();
+		const first = await lifecycle.start();
+		expect(first.repair).toEqual({ supported: true, value: { kind: "not_flagged" } });
 
 		const { writePendingDatabaseRepair } = await import("../../integrity-state");
 		expect(
@@ -374,7 +377,7 @@ describe("repeated initialisation (Bun --hot)", () => {
 		if (!report.repair.supported) return;
 		expect(report.repair.value).toEqual({ kind: "skipped", reason: "hot_reload" });
 
-		// The marker is still there, so the NEXT real startup can act on it.
+		// The marker is still there for a future explicitly requested repair startup.
 		const { readPendingDatabaseRepair } = await import("../../integrity-state");
 		expect(readPendingDatabaseRepair()?.state).toBe("pending");
 	}, 120_000);
@@ -401,8 +404,104 @@ describe("repeated initialisation (Bun --hot)", () => {
 		expect(readPendingFtsRepair()).toBeNull();
 		expect(tableNames(next.connection)).toContain("narrators_fts");
 	}, 120_000);
+});
+
+describe("offline database repair", () => {
+	beforeEach(() => {
+		resetHotState();
+	});
+
+	const finding = {
+		mode: "full",
+		details: "synthetic corruption finding",
+		detectedAt: "2026-01-01T00:00:00.000Z",
+	} as const;
+
+	for (const flag of [undefined, "0", "true"]) {
+		test(`NARRAFORK_DB_REPAIR=${flag} preserves the finding without scanning or recovering`, async () => {
+			const lifecycle = await newSeededLifecycle();
+			const path = join(home, "db-integrity-state.json");
+			if (flag === undefined) {
+				// Before the state machine, a finding alone triggered repair on the next boot.
+				writeFileSync(path, JSON.stringify(finding));
+			} else {
+				process.env.NARRAFORK_DB_REPAIR = flag;
+				const { recordCorruptionFinding } = await import("../../integrity-state");
+				expect(recordCorruptionFinding(finding).action).toBe("recorded");
+			}
+			const before = readFileSync(path, "utf8");
+			const resilience = await import("../../../lib/db-resilience");
+			const { logger } = await import("../../../lib/logger");
+			const warning = spyOn(logger, "error").mockImplementation(() => {});
+			const quick = spyOn(resilience, "quickCheck");
+			const full = spyOn(resilience, "checkIntegrity");
+			const wal = spyOn(resilience, "tryWalRecovery");
+			const cli = spyOn(resilience, "recoverWithCli").mockReturnValue(false);
+			try {
+				const report = await lifecycle.start();
+				expect(report.repair).toEqual({
+					supported: true,
+					value: { kind: "skipped", reason: "not_requested" },
+				});
+				expect(warning).toHaveBeenCalledWith(
+					expect.stringContaining("flagged as corrupt"),
+					expect.objectContaining({
+						details: finding.details,
+						hint: expect.stringContaining("NARRAFORK_DB_REPAIR=1"),
+					}),
+				);
+				expect(readFileSync(path, "utf8")).toBe(before);
+				for (const operation of [quick, full, wal, cli]) expect(operation).not.toHaveBeenCalled();
+			} finally {
+				for (const operation of [warning, quick, full, wal, cli]) operation.mockRestore();
+			}
+		}, 120_000);
+	}
+
+	test("an explicit repair startup verifies the WAL recovery before clearing the finding", async () => {
+		process.env.NARRAFORK_DB_REPAIR = "1";
+		const lifecycle = await newSeededLifecycle();
+		const { recordCorruptionFinding, readPendingDatabaseRepair } = await import(
+			"../../integrity-state"
+		);
+		expect(recordCorruptionFinding(finding).action).toBe("recorded");
+		const resilience = await import("../../../lib/db-resilience");
+		const full = spyOn(resilience, "checkIntegrity");
+		const cli = spyOn(resilience, "recoverWithCli").mockReturnValue(false);
+		try {
+			const report = await lifecycle.start();
+			expect(report.repair).toEqual({
+				supported: true,
+				value: { kind: "repaired", via: "wal_checkpoint" },
+			});
+			expect(full).toHaveBeenCalledTimes(1);
+			expect(cli).not.toHaveBeenCalled();
+			expect(readPendingDatabaseRepair()).toBeNull();
+		} finally {
+			full.mockRestore();
+			cli.mockRestore();
+		}
+	}, 120_000);
+
+	for (const marker of [
+		{},
+		{ ...finding, state: "invalid" },
+		{ ...finding, state: "pending", attempts: -1 },
+		{ ...finding, state: "manual", attempts: 0 },
+	]) {
+		test(`an explicit request cannot repair an ineligible marker: ${JSON.stringify(marker)}`, async () => {
+			process.env.NARRAFORK_DB_REPAIR = "1";
+			const lifecycle = await newSeededLifecycle();
+			const path = join(home, "db-integrity-state.json");
+			writeFileSync(path, JSON.stringify(marker));
+			const report = await lifecycle.start();
+			expect(report.repair).toMatchObject({ supported: true, value: { kind: "skipped" } });
+			expect(readFileSync(path, "utf8")).toBe(JSON.stringify(marker));
+		}, 120_000);
+	}
 
 	test("a marker whose repair budget is spent does not block startup", async () => {
+		process.env.NARRAFORK_DB_REPAIR = "1";
 		// The failure this pins: retrying an unrepairable database forever turned one bad file into a
 		// permanently unbootable server, because each attempt costs minutes and a full-size copy.
 		const { MAX_AUTOMATIC_REPAIR_ATTEMPTS, writePendingDatabaseRepair } = await import(

@@ -13,6 +13,7 @@ anchors:
   - frontend/components/narrator/vlist/vlist-{exact,virtualization,height,visible,unpredictable,jump,visual,window,row,trace,token,typography,highlight,selection,block,copy}*
   - frontend/components/narrator/vlist/{pretext,prepared,measure-cache,usePretext,segment,source-slice,parse-markdown,katex,message-math,guard-source,registry,render-registry,ExactRow,PretextExact,VListHarness}*
   - frontend/components/narrator/vlist/{vlist-live,vlist-message,vlist-data,vlist-reload,vlist-pipeline,vlist-persisted,vlist-head,vlist-tail,vlist-tool,streaming,exact-streaming,useVList,useReasoning,reasoning-translation,compact-progress,communication-navigation}*
+  - frontend/components/narrator/vlist/mermaid-height*
   - frontend/components/narrator/vlist/{VList,Question,Reminder,auxiliary,markdown-images,outline,permission-textarea,remote-outline,spec-carryover,task-notice,team-status-notice}*
   - frontend/components/narrator/vlist/{team-conversation.,team-conversation-}*
   - frontend/components/narrator/team-conversation-mode.ts
@@ -79,8 +80,9 @@ keywords:
   - TeamConversationModeContext
   - team-chip
   - team-event
+  - Mermaid
 status: draft
-verified_at: f3169cf3f8206da669ae60391dee88b4b48f18f1
+verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
 ---
 # 消息列表
 
@@ -114,6 +116,7 @@ verified_at: f3169cf3f8206da669ae60391dee88b4b48f18f1
   - 读者在底部：重载；合并窗口 `EXACT_RELOAD_COALESCE_MS`=120ms，从第一个待处理修订起最迟 `EXACT_RELOAD_MAX_DELAY_MS`=1000ms 必须提交。
   - 读者已上滚：推迟（`deferred`），驱动“有新消息”提示，回到底部再评估。
   - 工具完成、反思裁决、权限决策等生命周期事件不重载，走 `vlist-live-patch.ts` 原地补丁；补丁层拒绝终态回退成非终态（`vlist-live-events.ts` 头注释，防重连重放把完成卡片翻回转圈）。
+  - 反思卡片的 `failed`（未完成检查）和 `cancelled`（明确拒绝）由 `reflectionResolvedStatus` 分开；`useVListLabels.ts:reflectionTitleLabels` 须同时提供 `Failed` 和 `Cancelled` 标题给测量与渲染。
 - canonical 窗口重验与纯几何重排分离（`pretext-layout-coordinator.ts`）：宽度/字体/头部等 rebuild 通过保留窗口读取来 retarget commit generation，不中止并重发相同 locate/page 链；完成时取最新 buildOptions、viewport 与 anchor。loadOlder/真实结构变更、强制 reload、会话/来源/授权变化仍取消旧数据读取；401/403 清无权缓存。`setSuspended` 取消 transport/older/refresh，但保留 loaded input 与滚动锚点。
 - `VListDataSource` 可由宿主提供 `refreshWindow/finalizeRefreshWindow/refreshFailurePolicy:retain/onWindowChange`：聊天用自己的 ACK+固定 seq 恢复，临时错误保留旧历史并报错，不能静默退化成新 tail；narrator 默认 locate+canonical 分页路径仍保留原 32 MiB/100 页/10 秒预算。
 - 宿主 finalizer 在最后一次异步 `prepareKatex` 与 current 检查后同步执行，再复查 current 并捕获最新锚点提交，finalizer 与 commit 之间无 await；用于聊天叠加读中到达的删除屏障，不能改成早于异步准备的旧投影（`pretext-layout-coordinator.ts:refreshCurrentWindow`）。
@@ -123,6 +126,8 @@ verified_at: f3169cf3f8206da669ae60391dee88b4b48f18f1
   - 其余：加载并清空记录。
   - 偏好查询未完成时视为不启用，查询结束但无数据则回落为启用。
 - 流式：`streaming/streaming-delta-fold.ts` 按元素 id + 修订号 + 原始字符偏移折叠增量；`streaming-block-supersede.ts` 判断持久化块是否取代流式块；`vlist/streaming-handoff.ts` 与 `trace/render-units.ts` 保证流式行与落库行同 key（`tool-<toolUseId>`），交接时不换元素；`streaming-markdown-split.ts` 把增长文本切成“稳定前缀 + 活动尾部”，切点只落在空行处且不在围栏代码内，前缀含引用式链接/脚注定义则整条禁用切分。
+- 流式 Mermaid：`parse-markdown.ts` 给 mermaid 块带 `closed`（`isFencedCodeClosed`，照 marked 的收尾围栏规则：最多三格缩进、只允许尾随空格），`RenderMarkdown.tsx` 把未收尾的块以 `provisional` 交给 `markdown/MermaidDiagram.tsx`。它同时只渲染一次、完成后取最新源码（流式时两次至少隔 `mermaidStreamingTimings.renderIntervalMs`）；成功过就一直显示上一张好图（源码已变时标 `data-nf-mermaid-stale`），从没成功过时显示暗色源码和「正在生成图表…」（`data-nf-mermaid-state="streaming"`）；解析失败只在围栏收尾后、或源码停在失败状态超过 `stalledSourceMs` 才显示。每次渲染和每次复用缓存 SVG 都换新的 DOM id（`nextRenderId`）：mermaid 在整个文档里按 id 找目标 `<svg>`，沿用屏上那张的 id 会画进它并返回空图。按源码的 LRU 渲染缓存让行重挂载（滚回窗口、流式行换成落库行）不再闪「渲染中」。所有状态都是 `MERMAID_COLLAPSED_HEIGHT`，高度只随用户切换实际尺寸改变（`vlist/mermaid-height.browser.test.ts`）。
+- Mermaid 的尺寸选择（「实际大小」）记在组件外：`markdown/mermaid-view-state.ts` 的 `MermaidViewMemory`（LRU，按图的身份存模式、上次绘制的实际高度、上次显示的源码），由 `PretextExactMessageList` 持有、经 `MermaidViewMemoryContext` 提供，换叙述者时和高度覆盖一起清掉。`ExactRow` 用 `vlist-row-mermaid-view.ts:createMermaidViewRowScope` 提供行作用域：身份是 `resolveTextExpansionPreference` 的规范键（有 lifecycleId 时是 `text-lifecycle:<id>`，所以流式行交接成落库行后不丢）加体键（`RenderTextPreview` 的 `bodyKey`、钻入卡片是 `card:<行键>`，经 `MermaidViewBodyKeyContext`），再加图在该体里的序号（`RenderMarkdown` 按块顺序数，被截断的预览体不参与）。一行里有多个 Markdown 体时各包一层 `render/MermaidBodyPart.tsx`，在外层体键后面接上自己的部分名（`composeMermaidBodyKey`）：工具卡片每个分区是 `toolSectionMermaidPart` 的 `["tool", toolUseId, 分区键]`（同组多张卡也分开；待批准的 Send 批准后同一行变成通信气泡，气泡用同一个 `input.message` 部分名，所以卡片上选的尺寸在气泡展开后仍在），子代理卡片是 `subagent:description/prompt/result`。行滚出窗口再滚回：图从第一帧就是实际大小（`applySvgSize` 在 layout effect 里，行的高度上报前已是全高）；渲染缓存没了时「渲染中」占位用记下的高度，流式中最新源码还没渲染时先显示记下的那张旧图。回到适应大小即删记录。测试：`mermaid-height.browser.test.ts` 的滚出再滚回用例（单图、同行多图、流式→落库交接、缓存被清、流式中、换会话清空）、`mermaid-view-state.test.ts`、`vlist-row-mermaid-view.test.ts`、`render/RenderToolCall.mermaid-parts.test.tsx`。
 - 团队状态行（`team_status` 注入）画成一行可折叠的类工具行，默认折叠：`shared/pretext-layout/team-status-notice.ts:teamStatusNoticeFromInjection` 在 `segment-adapter.ts` 的 `system_injection` 分支把它变成 `team_status` 系统文本（标题、摘要芯片、全文），和 `tasks_notice` 一样走 `taskNoticeSpec`（`expanded` 取行键的折叠状态）。摘要芯片来自 `teamStatus` 侧车体（各状态工作项数、待批、重叠、已结束、人数、基线，待批只在文档里最新的一行团队状态上用橙色强调（`findLatestTeamStatusKey`，`PretextExactMessageList` 算出后经 `ExactRow` 的 `teamStatusLatest` 传给渲染，不进测量数据，高度不变），折叠按钮的无障碍名称是「展开/收起团队状态」，文案 `narrator.json` 的 `sidecar.teamStatusNotice.*`）；旧行没有体，只显示标题，展开仍是全文。高度：折叠为 `CARD_PADDING*2 + taskNoticeLineHeight()`，展开再加标题间距与按 pre-wrap 排的全文（`measure-system-text.ts:measureTeamStatus`）；绘制在 `RenderSystemText.tsx:TeamStatusCard`（窄于 420 时隐藏时间）。测试：`team-status-notice.test.tsx`、`team-status-notice.browser.test.ts`（Chromium，`NF_TEST_CHROMIUM_PATH`，中英文、两种宽度、折叠/展开、放大字号下绘制高度等于测量高度）。
 - 团队模式（协调者的对话：`team-conversation-mode.ts` 的 `TeamConversationModeContext` 只由协调者自己会话页上的 `TeamSessionProvider` 提供；其他会话页、工作区和窗口不提供，构建选项 `teamConversation` 缺省，变换根本不调用）：`buildPretextDocumentLayout` 在分组后对渲染单元跑 `vlist/team-conversation-transform.ts:applyTeamConversationMode`，产出 `element` 单元：
   - 芯片（L3 及以上；L1/L2 的活动轨迹已是一行一调用，重切会破坏交接稳定的键）：相邻 tool-run 里连续、同一动作（`@shared/team-tool-actions:teamToolActionKey`：`input.action`，被截断的输入从 `preview` 读，`brief` 分读/写）的已结束 `Team` 调用合成一个 `team-chip`（「建立工作项 ×7」）。“已结束”是紧凑行的终态集合（`@shared/tool-row-status` 的 `TERMINAL_TOOL_ROW_STATUSES`，标记取 `resolveToolRowStatusMark`：failed/timeout 红色、cancelled/denied/aborted 灰色，取消不画绿勾）；运行中、流式（`__streaming__`）、等权限（`resolveHasPendingPermission`）或状态未知的调用永不进芯片，保持卡片并把组切开。芯片键 `team-chip-<成员身份>`（成员身份是 `toolUseId`，同一 id 在文档里第 n 次重复时加 `#n`）；展开状态在每个成员的键上查，芯片取持有显式状态的（最后一个）成员的键、以它的值为准，都没有时取最后一个成员的键——所以加载更早一页、实时追加或 `trimHead` 砍掉头部都不会把已展开的芯片合上，在新键上折叠也确实合上。芯片在 `TOGGLEABLE_CARD_KINDS` 里，走外壳普通的 `expanded[key]` 折叠；展开时芯片后面紧跟它折叠的原 tool-run，即普通工具卡片。

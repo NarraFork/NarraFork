@@ -32,7 +32,7 @@ keywords:
   - DatabaseStorageUnsupportedError
   - bun-sql
 status: draft
-verified_at: 3efbfaad56b2205b75d1f9dc72002948d0960805
+verified_at: d206ac78e22b2d6a69dd75ec58fe3499b62e87d8
 ---
 # PostgreSQL 后端
 
@@ -44,6 +44,7 @@ verified_at: 3efbfaad56b2205b75d1f9dc72002948d0960805
 - PG 模式下 `server/db/index.ts` 不打开任何 SQLite 连接，`db` / `sqlite` 变成访问即抛错的代理；仍读 SQLite 句柄的代码路径会明确失败，而不是悄悄写第二个库。实例锁照常获取。
 - 已有 PG 实现的存储由 `postgres-composition.ts:composePostgresStores` 一次性注入：注册账号、认证会话与 MFA、知识库读写、大纲存储与访问读、项目读适配器、运行时队列、叙述者消息引用端口、搜索。其余服务不在此列，PG 下是否可用要看各自是否经这些端口。
 - SQLite 专属机制在 PG 下不存在：WAL、干净关闭标记、完整性探针、VACUUM 窗口。维护端口对 checkpoint / 统计 / 可回收空间 / 回收空间全部返回 `notApplicable`（`createPostgresMaintenanceRefusals`）；VACUUM 路由因此得到 501。
+- 管理员手动完整性检查仅支持 SQLite。PG 下 `/api/storage/database/integrity/status` 返回 `unsupported`，启动和取消均返回 501，不访问本地 SQLite。
 - 存储统计：PG 的 `databaseStoragePort` 声明所有能力为 false，`scanBreakdown` 抛 `DatabaseStorageUnsupportedError`，不返回 0（`storage/postgres-database-storage.ts`）。
 - 全文搜索：用 pg_trgm GIN 影子表 + 触发器代替 FTS5（`pg-fts.ts`），见 [全文搜索](search.md)。
 - 数据导入导出直接使用 `sqlite` 句柄，PG 下不可用，见 [数据导入导出](portability.md)。PG 迁移包含通讯节点和精确联系人表；联系人端点的规范排序检查使用 `COLLATE "C"`，不随数据库默认排序规则变化。

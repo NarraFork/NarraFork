@@ -9,6 +9,28 @@ anchors:
   - scripts/lib/stable-baseline-patch.ts
   - scripts/mirror-update-server.ts
   - .github/workflows/release.yml
+  - .github/workflows/update-server-mirror.yml
+  - scripts/ci-release.ts
+  - scripts/lib/github-release.ts
+  - scripts/lib/github-release-baseline.ts
+  - tests/scripts/release-ci-baseline.test.ts
+  - tests/scripts/release-ci-index-preview.test.ts
+  - scripts/lib/update-index-github.ts
+  - scripts/lib/publication-receipt.ts
+  - scripts/lib/mirror-workflow.ts
+  - scripts/lib/mirror-relay-stage.ts
+  - scripts/lib/update-server-main-mirror.ts
+  - tests/scripts/publication-receipt.test.ts
+  - tests/scripts/release-ci-workflow.test.ts
+  - tests/scripts/update-index.test.ts
+  - tests/scripts/github-release.test.ts
+  - tests/scripts/update-server-ci-controller.test.ts
+  - tests/scripts/update-server-main-mirror.test.ts
+  - tests/scripts/mirror-workflow.test.ts
+  - tests/scripts/mirror-relay-stage.test.ts
+  - tests/update-server-canonical-mirror.test.ts
+  - tests/update-server-relay-pull.test.ts
+  - shared/mirror-relay.test.ts
   - update-server/
   - server/services/update-service.ts
   - server/services/github-release-update.ts
@@ -66,6 +88,8 @@ keywords:
   - workflow_dispatch
   - Release Gate
   - stable
+  - promote
+  - 转正
   - update-index-v1.json
   - narrafork-updates
   - zstd
@@ -81,7 +105,7 @@ keywords:
   - /changelog
   - embedded-changelog.ts
 status: draft
-verified_at: d5149778b81995ac802b8e62a8a1660120713de6
+verified_at: 897f240453f706ce8ecce344d64c8f605d111221
 ---
 # 发布与更新
 
@@ -92,7 +116,11 @@ GitHub Release 是发布的权威来源；更新服务器（`update-server/`）�
 - `--target=github` 才发布：先读 `changelogs/v<version>.json`（字段 `version`、`date`、`en`、`zh-CN`），升 `package.json` 版本，提交 `release: v<version>`（提交只允许含 `package.json` 和该 changelog，工作区有别的改动直接拒绝），再 tag `v<version>`。已声明 remote-peer 的版本（`releaseSourceDeclaresRemotePeer`）不在本机构建：要求 HEAD 干净、打 tag 后用 `scripts/lib/main-release-dispatch.ts:dispatchMainRelease` 触发并等待 `.github/workflows/release.yml`；其它情形走本机 `build-cross-platform.ts` 构建后上传（本机没有 Go 时只打警告，产物不含本地执行器）。已发布的 Release 身份不可变，`--overwrite-release` 已被拒绝，只能发新版本。
 - `release.yml` 只能 `workflow_dispatch`（输入 `tag`、`publish`、`index_only` 等），`publish` 默认 false；作业链为 preflight → 各平台 peer 构建/冒烟/组装 → verify（调用 ci.yml 全量检查）→ 各目标 Build（装 Go 1.26.12，构建 Linux/macOS 目标内嵌的本地执行器，见[构建与打包](build.md)）与原生 Smoke → assemble → publish verified release → Release Gate；并发组 `main-program-release` 串行，不取消进行中的发布。另有一组 `restore-*` 作业用于不重建地恢复原始产物。
 - Bun 版本绑定（`scripts/lib/ci-release-plan.ts`）：新建发布要求目标 tag 的 `packageManager` 等于 `CI_RELEASE_BUN`，计划里记下这个版本；`source_run_id`/`build_run_id` 恢复按封存计划记录的 `bunVersion` 核对 tag 的钉版；`index_only` 不编译，接受已发布 tag 自己钉的 Bun 并记入计划。所以升级 Bun 后，旧版本发布仍能恢复和修索引。
+- `promote=true` 与恢复参数互斥，预检走 index-only。只读作业输出绑定索引 head、tag、提交和完整资产身份的证明；受保护的发布作业复核后才可将已有 Release 设为正式版和 Latest，复用原 notes、文件和补丁，保留较新的 beta。重复晋升不额外增加索引代次。普通发布的防降级检查也按公开的 prerelease 标记识别已转正版本。
+- `prepareIndexRepairReceiptAssets` 在变更索引前检查公开资产，有远程前端时必须同时有可验证的 manifest 和归档。回执再次核对 Release 和资产 ID；仅主程序已公开索引修复可标记 `promote: true`。
+- 镜像工作流根据晋升回执或手动 main 晋升参数分流。直连 POST `mirror/promote` 后读回公开索引；WebDAV 只传控制数据和带签名的 ready，暂存不等于提交。两种方式都由 `promoteMain` 按已提交目标的覆盖范围在服务器本地重新校验，缺件或内容冲突拒绝切换，不自动上传。
 - changelog 在构建时被嵌入（`scripts/lib/build-materials.ts:renderChangelogs` 生成 `server/generated/embedded-changelog.ts`，缺 `version`/`date`/`en` 或解析失败的文件被静默跳过，按版本倒序）；`/changelog` 页展示它。
+- 新 stable 按平台选最近公开版本与最近正式版作为补丁基线。历史候选以 GitHub `prerelease=false` 为准，包括由 beta 转正的非 `.0` 版本；新发布的初始通道仍按版本号判断。
 - 补丁：更新用 zstd 差分补丁（`server/lib/zstd-patch.ts`，`vendor/zstd`）。`scripts/lib/stable-baseline-patch.ts` 为某版本成为稳定版时，额外生成以“上一个稳定版”为基线的补丁，免得稳定通道用户重放整条 beta 链。`release.ts` 明确声明补丁只由 GitHub Release CI 生成，镜像不生成。
 - 客户端更新源：`settings.update.source` 为 `github`（默认）或 `update-server`，`channel` 默认 `stable`；`update-service.ts:getCurrentUpdateSourceIdentity` 把当前来源固化成身份，下载/应用前用 `isUpdateSourceCurrent` 核对，来源中途变了就报 `UPDATE_SOURCE_CHANGED`。
 - 客户端 API `/api/update/*`（`server/routes/update.ts`）：`check`、`download`、`apply` 需管理员或本机 manager 令牌（`localPeerUpdateRoutes`）；`notes`、`version`、`cleanup`、`directory`、`status`、`cancel`、`shutdown` 需登录并管理员（`version` 仅需登录）。`apply` 会先排空运行中的 Bash/子代理再重启；`shutdown` 是不等排空的对应入口。

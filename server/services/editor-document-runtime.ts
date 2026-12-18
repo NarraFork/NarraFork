@@ -15,7 +15,6 @@ import { hotSafe } from "../lib/hot-safe";
 import { logger } from "../lib/logger";
 import { getNarraforkHome } from "../lib/narrafork-home";
 import { hasDeviceProtocolFeature } from "./device-connection-service";
-import { RemoteBackend } from "./device-remote-backend";
 import {
 	type EditorDocumentDependencies,
 	EditorDocumentError,
@@ -27,6 +26,7 @@ import {
 	editorOperationNamespace,
 	editorWriterResourceKey,
 } from "./editor-file-atomic-io";
+import { ExecutorBackend } from "./executor-backend";
 import type { FileChangeEffectRecord, FileChangeOperationRecord } from "./file-change-evidence";
 import { createFileChangeLocalIo } from "./file-change-local-io";
 import {
@@ -83,7 +83,7 @@ function remoteEditorIntent(operation: FileChangeOperationRecord) {
 }
 function remoteRpc(deviceId: string) {
 	const backend = resolveBackend({ requested: deviceId });
-	if (!(backend instanceof RemoteBackend)) throw new Error("Original editor device unavailable");
+	if (!(backend instanceof ExecutorBackend)) throw new Error("Original editor device unavailable");
 	return backend.editorWriteRpc();
 }
 /** ACK lets the executor retire terminal proof it no longer needs to hold. Idempotent;
@@ -119,7 +119,7 @@ export const executeEditorDocumentFileChange: EditorDocumentDependencies["execut
 	request,
 ) => {
 	const { remote, resourceKey } = request;
-	if (remote && !(remote.backend instanceof RemoteBackend))
+	if (remote && !(remote.backend instanceof ExecutorBackend))
 		throw new AppError("Unsupported editor backend", 503, "EDITOR_PROVIDER_UNSUPPORTED");
 	if (remote && !hasDeviceProtocolFeature(remote.backend.deviceId, EDITOR_TARGET_QUEUE_FEATURE))
 		throw new AppError(
@@ -132,7 +132,7 @@ export const executeEditorDocumentFileChange: EditorDocumentDependencies["execut
 	const backend = remote?.backend;
 	let terminal: { query: EditorReceiptQuery; receipt: EditorApplyResult } | undefined;
 	const io =
-		remote && backend instanceof RemoteBackend
+		remote && backend instanceof ExecutorBackend
 			? createEditorFileAtomicIo({
 					deviceId: backend.deviceId,
 					rpc: backend.editorWriteRpc(),
@@ -234,14 +234,14 @@ export function getEditorDocumentService(): EditorDocumentService {
 				writerUnavailableReason: () => "durable_executor_unavailable",
 				writerAvailable: (binding) =>
 					binding.writeTarget
-						? binding.writeTarget.backend instanceof RemoteBackend &&
+						? binding.writeTarget.backend instanceof ExecutorBackend &&
 							binding.writeTarget.backend.supportsEditorDurableWrite &&
 							hasDeviceProtocolFeature(
 								binding.writeTarget.backend.deviceId,
 								EDITOR_TARGET_QUEUE_FEATURE,
 							)
 						: !binding.rawSource && (!binding.deviceId || binding.deviceId === "local"),
-				atomicWriter: (binding) => binding.writeTarget?.backend instanceof RemoteBackend,
+				atomicWriter: (binding) => binding.writeTarget?.backend instanceof ExecutorBackend,
 				rawWriter: {
 					execute: executeEditorDocumentFileChange,
 					queryOperation: queryEditorOperation,

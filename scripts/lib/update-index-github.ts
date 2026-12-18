@@ -325,7 +325,7 @@ export async function preparePublishedUpdateIndexRelease(options: {
 	changelog?: string | Record<string, string>;
 	run?: GhRunner;
 	signal?: AbortSignal;
-}): Promise<{ release: UpdateIndexRelease; notes?: PreparedUpdateNotes }> {
+}): Promise<{ release: UpdateIndexRelease; releaseId: number; notes?: PreparedUpdateNotes }> {
 	if (
 		!isValidGitHubRepository(options.repository) ||
 		!isValidReleaseVersion(options.version) ||
@@ -424,7 +424,11 @@ export async function preparePublishedUpdateIndexRelease(options: {
 			throw new Error("Public Release repair changelog does not match published body");
 		release.notes = { path: notes.path, size: notes.size, sha256: notes.sha256 };
 	}
-	return { release: parseUpdateIndexRelease(release), ...(notes ? { notes } : {}) };
+	return {
+		release: parseUpdateIndexRelease(release),
+		releaseId: remote.id,
+		...(notes ? { notes } : {}),
+	};
 }
 
 /** The only remote write target is the fixed generated-data ref, never source refs/tags. */
@@ -454,6 +458,18 @@ export async function publishUpdateIndex(options: {
 			throw new Error("Update notes identity mismatch");
 		parseUpdateNotes(JSON.parse(notes.content), repository, release.version);
 	}
+	return publishIndex(indexClient(options), release, notes);
+}
+
+interface IndexClientOptions {
+	repository: string;
+	run?: GhRunner;
+	signal?: AbortSignal;
+}
+
+function indexClient(options: IndexClientOptions) {
+	if (!isValidGitHubRepository(options.repository)) throw new Error("Invalid GitHub repository");
+	const repository = options.repository.toLowerCase();
 	const signal = AbortSignal.any([
 		AbortSignal.timeout(5 * 60_000),
 		...(options.signal ? [options.signal] : []),
@@ -510,7 +526,15 @@ export async function publishUpdateIndex(options: {
 			const input = join(directory, "request.json");
 			await writeFile(input, content, { flag: "wx", mode: 0o600 });
 			return JSON.parse(
-				await run(["api", `${prefix}/${path}`, "--method", method, "--input", input]),
+				await run([
+					"api",
+					`${prefix}/${path}`,
+					"--method",
+					method,
+					"--input",
+					input,
+					...(path.startsWith("releases/") ? ["--jq", "{id,tag_name,draft,prerelease}"] : []),
+				]),
 			);
 		} finally {
 			await rm(directory, { recursive: true, force: true });
@@ -569,8 +593,29 @@ export async function publishUpdateIndex(options: {
 			throw error;
 		}
 	}
+	async function snapshot() {
+		await verifyRepositoryTarget();
+		const head = await ref();
+		if (!head) return null;
+		const commit = (await api(`git/commits/${head}`)) as { sha: string; tree: { sha: string } };
+		if (commit.sha !== head) throw new Error("Metadata branch commit mismatch");
+		assertSha(commit.tree.sha);
+		const raw = await readFile(UPDATE_INDEX_FILE, head, MAX_UPDATE_INDEX_BYTES);
+		if (!raw) throw new Error("Existing metadata branch has no index; refusing overwrite");
+		return { head, tree: commit.tree.sha, index: parseUpdateIndex(JSON.parse(raw), repository) };
+	}
+	return { repository, run, api, write, ref, readFile, snapshot };
+}
+
+async function publishIndex(
+	client: ReturnType<typeof indexClient>,
+	release: UpdateIndexRelease,
+	notes?: PreparedUpdateNotes,
+	promotion?: PreparedGitHubPromotion,
+) {
+	const { repository, run, api, write, ref, readFile, snapshot } = client;
 	const { verify, historical } = publicReleaseReader(repository, run);
-	const current = await verify(release);
+	const current = promotion ? promotion.release : await verify(release);
 	let bootstrap: UpdateIndexRelease[] | undefined;
 	async function initial(): Promise<UpdateIndexV1> {
 		if (!bootstrap) {
@@ -602,22 +647,17 @@ export async function publishUpdateIndex(options: {
 		return result.sha;
 	}
 	for (let attempt = 0; attempt < 3; attempt++) {
-		await verifyRepositoryTarget();
-		const head = await ref();
-		let tree: string | undefined;
-		let before: UpdateIndexV1 | null = null;
-		if (head) {
-			const commit = (await api(`git/commits/${head}`)) as { sha: string; tree: { sha: string } };
-			if (commit.sha !== head) throw new Error("Metadata branch commit mismatch");
-			assertSha(commit.tree.sha);
-			tree = commit.tree.sha;
-			const raw = await readFile(UPDATE_INDEX_FILE, head, MAX_UPDATE_INDEX_BYTES);
-			if (!raw) throw new Error("Existing metadata branch has no index; refusing overwrite");
-			before = parseUpdateIndex(JSON.parse(raw), repository);
-		}
+		const base = await snapshot();
+		const head = base?.head;
+		const tree = base?.tree;
+		const before = base?.index;
+		if (promotion && promotion.head !== head)
+			throw new Error("Promotion index changed; retry promotion");
 		const priorNotes = before?.releases.find((entry) => entry.version === current.version)?.notes;
 		const incoming = !current.notes && priorNotes ? { ...current, notes: priorNotes } : current;
-		const index = before ? mergeUpdateIndex(before, incoming, repository) : await initial();
+		const index =
+			promotion?.index ??
+			(before ? mergeUpdateIndex(before, incoming, repository) : await initial());
 		const oldNotes =
 			head && notes ? await readFile(notes.path, head, MAX_UPDATE_NOTES_BYTES) : null;
 		if (notes && oldNotes !== null && oldNotes !== notes.content)
@@ -653,6 +693,7 @@ export async function publishUpdateIndex(options: {
 			parents: head ? [head] : [],
 		});
 		assertSha(createdCommit.sha);
+		if (promotion) await checkPromotionRemote(client, promotion, true);
 		try {
 			if (head)
 				await write(`git/refs/heads/${UPDATE_INDEX_BRANCH}`, "PATCH", {
@@ -693,4 +734,158 @@ export async function publishUpdateIndex(options: {
 		return { commit: createdCommit.sha, generation: index.generation, unchanged: false };
 	}
 	throw new Error("Update index ref conflict retry budget exceeded");
+}
+
+interface PromotionOptions extends IndexClientOptions {
+	version: string;
+	commit: string;
+}
+
+type Published = Awaited<ReturnType<typeof preparePublishedUpdateIndexRelease>>;
+interface PreparedGitHubPromotion {
+	head: string;
+	index: UpdateIndexV1;
+	release: UpdateIndexRelease;
+	releaseId: number;
+	published: Published;
+}
+
+type IndexClient = ReturnType<typeof indexClient>;
+
+/** Check every public stable tag (including previously promoted x.y.z) and Latest independently. */
+async function checkPromotionRemote(
+	client: IndexClient,
+	plan: PreparedGitHubPromotion,
+	requireLatest: boolean,
+) {
+	const { repository, run, api } = client;
+	const { release, releaseId } = plan;
+	const reader = publicReleaseReader(repository, run);
+	const assets = await reader.assets(releaseId);
+	for (const file of release.files) {
+		for (const item of [file, file.metadata, ...file.patches.flatMap((p) => [p, p.metadata])])
+			assertAsset(item, assets.get(item.name));
+	}
+	function guard(tag: string) {
+		const version = tag.startsWith("v") ? tag.slice(1) : "";
+		if (
+			tag !== release.tag &&
+			isValidReleaseVersion(version) &&
+			compareReleaseVersions(version, release.version) >= 0
+		)
+			throw new Error(`Refusing stable latest rollback from ${tag} to ${release.tag}`);
+	}
+	const summaries = await listGitHubReleaseSummaries(run, repository);
+	for (const entry of summaries) if (!entry.draft && !entry.prerelease) guard(entry.tagName);
+	const remote = await reader.publicRelease(release.tag);
+	if (
+		remote.id !== releaseId ||
+		remote.published_at !== release.publishedAt ||
+		(remote.prerelease && (requireLatest || !plan.published.release.prerelease)) ||
+		(await reader.tagCommit(release.tag)) !== release.commit
+	)
+		throw new Error("Promotion public Release or tag identity changed");
+	let latest: PublicRelease | undefined;
+	try {
+		latest = (await api(
+			"releases/latest",
+			"{id,tag_name,draft,prerelease,published_at}",
+		)) as PublicRelease;
+	} catch (error) {
+		if (!status(error, [404]) || requireLatest) throw error;
+	}
+	if (latest !== undefined) {
+		validId(latest.id);
+		if (
+			latest.draft !== false ||
+			latest.prerelease !== false ||
+			typeof latest.tag_name !== "string" ||
+			(latest.id === releaseId) !== (latest.tag_name === release.tag)
+		)
+			throw new Error("Invalid GitHub Latest identity");
+		guard(latest.tag_name);
+	}
+	const done = !remote.prerelease && latest?.id === releaseId;
+	if (requireLatest && !done) throw new Error("GitHub promotion Latest readback mismatch");
+	return done;
+}
+
+async function promotionSnapshot(
+	client: IndexClient,
+	options: PromotionOptions,
+	published: Published,
+): Promise<PreparedGitHubPromotion> {
+	const { repository } = client;
+	const incoming = parseUpdateIndexRelease(published.release);
+	validId(published.releaseId);
+	if (incoming.version !== options.version || incoming.commit !== options.commit)
+		throw new Error("Promotion source identity mismatch");
+	const base = await client.snapshot();
+	const existing = base?.index.releases.find((r) => r.version === options.version);
+	if (!base || !existing) throw new Error("Promotion requires an existing indexed Release");
+	const release = { ...existing, prerelease: false };
+	// Only the channel may change. Never augment a full-only entry or regenerate notes.
+	if (
+		JSON.stringify({ ...incoming, prerelease: false, notes: undefined }) !==
+			JSON.stringify({ ...release, notes: undefined }) ||
+		(!existing.prerelease && incoming.prerelease)
+	)
+		throw new Error("Promotion indexed Release identity mismatch");
+	if (existing.notes) {
+		const content = await client.readFile(existing.notes.path, base.head, MAX_UPDATE_NOTES_BYTES);
+		if (
+			!content ||
+			textIdentity(content).sha256 !== existing.notes.sha256 ||
+			Buffer.byteLength(content) !== existing.notes.size
+		)
+			throw new Error("Promotion indexed notes missing or changed");
+		parseUpdateNotes(JSON.parse(content), repository, release.version);
+	}
+	const index = mergeUpdateIndex(base.index, release, repository);
+	if (
+		index.channels.stable !== release.version ||
+		index.channels.beta !== base.index.channels.beta ||
+		index.releases.length !== base.index.releases.length
+	)
+		throw new Error("Promotion would roll back stable or change indexed coverage");
+	return { head: base.head, release, releaseId: published.releaseId, index, published };
+}
+
+export async function prepareGitHubPromotion(options: PromotionOptions & { published: Published }) {
+	const client = indexClient(options);
+	const plan = await promotionSnapshot(client, options, options.published);
+	await checkPromotionRemote(client, plan, false);
+	return plan;
+}
+
+export async function executeGitHubPromotion(
+	options: PromotionOptions & { prepared: PreparedGitHubPromotion },
+) {
+	const client = indexClient(options);
+	const { prepared } = options;
+	const plan = await promotionSnapshot(client, options, prepared.published);
+	if (
+		plan.head !== prepared.head ||
+		plan.releaseId !== prepared.releaseId ||
+		plan.index.repository !== prepared.index.repository
+	)
+		throw new Error("Promotion preflight changed; retry promotion");
+	const done = await checkPromotionRemote(client, plan, false);
+	if ((await client.ref()) !== plan.head)
+		throw new Error("Promotion index changed before GitHub edit");
+	if (!done) {
+		const result = await client.write(`releases/${plan.releaseId}`, "PATCH", {
+			prerelease: false,
+			make_latest: "true",
+		});
+		if (
+			result.id !== plan.releaseId ||
+			result.tag_name !== plan.release.tag ||
+			result.prerelease !== false ||
+			result.draft !== false
+		)
+			throw new Error("GitHub promotion response mismatch");
+		await checkPromotionRemote(client, plan, true);
+	}
+	return publishIndex(client, plan.release, undefined, plan);
 }

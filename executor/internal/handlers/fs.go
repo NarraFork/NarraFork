@@ -11,11 +11,15 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"github.com/narrafork/executor/internal/protocol"
 )
 
 // FsStat returns existence + type + size for a path.
 func (h *Handlers) FsStat(params map[string]any) (any, error) {
-	path, err := h.guardedCreatePath(params, "path")
+	var p protocol.FsStatParams
+	decodeParams(params, &p)
+	path, err := h.createPath("path", p.Path)
 	if err != nil {
 		return nil, err
 	}
@@ -27,8 +31,8 @@ func (h *Handlers) FsStat(params map[string]any) (any, error) {
 	if err == nil {
 		result["exists"], result["isDirectory"], result["isFile"], result["size"] = true, info.IsDir(), info.Mode().IsRegular(), info.Size()
 	}
-	if boolParam(params, "editorIdentity") {
-		rootPath := stringParam(params, "editorRoot")
+	if p.EditorIdentity {
+		rootPath := p.EditorRoot
 		if rootPath == "" {
 			rootPath = path
 			if info == nil || !info.IsDir() {
@@ -49,7 +53,9 @@ func (h *Handlers) FsStat(params map[string]any) (any, error) {
 }
 
 func (h *Handlers) FsExists(params map[string]any) (any, error) {
-	path, err := h.guardedCreatePath(params, "path")
+	var p protocol.FsPathParams
+	decodeParams(params, &p)
+	path, err := h.createPath("path", p.Path)
 	if err != nil {
 		return nil, err
 	}
@@ -61,8 +67,8 @@ func (h *Handlers) FsExists(params map[string]any) (any, error) {
 // proves that the opened object still corresponds to that previously authorized
 // canonical identity. The second resolution plus os.SameFile closes races where a
 // symlink or parent directory changes after the first resolution but before open.
-func (h *Handlers) openReadFile(params map[string]any) (*os.File, string, error) {
-	rawPath, err := requiredPathParam(params, "path")
+func (h *Handlers) openReadFile(rawPath, expectedPath string) (*os.File, string, error) {
+	rawPath, err := requiredPath("path", rawPath)
 	if err != nil {
 		return nil, "", err
 	}
@@ -71,7 +77,6 @@ func (h *Handlers) openReadFile(params map[string]any) (*os.File, string, error)
 		return nil, "", err
 	}
 
-	expectedPath := stringParam(params, "expectedResolvedPath")
 	if expectedPath != "" {
 		expectedPath, err = absolutePath(expectedPath)
 		if err != nil {
@@ -144,7 +149,9 @@ func (h *Handlers) FsReadContext(parent context.Context, params map[string]any) 
 	if err := parent.Err(); err != nil {
 		return nil, err
 	}
-	timeoutMs := intParam(params, "timeoutMs", 120000)
+	var p protocol.FsReadParams
+	decodeParams(params, &p)
+	timeoutMs := intOr(p.TimeoutMs, 120000)
 	if timeoutMs <= 0 || timeoutMs > 120000 {
 		return nil, fmt.Errorf("invalid read timeout")
 	}
@@ -152,7 +159,7 @@ func (h *Handlers) FsReadContext(parent context.Context, params map[string]any) 
 	defer cancel()
 	// A pending writer may still be creating the file. Resolve its queue identity
 	// without opening a data handle that could become stale while we wait.
-	path, err := h.guardedCreatePath(params, "path")
+	path, err := h.createPath("path", p.Path)
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +168,7 @@ func (h *Handlers) FsReadContext(parent context.Context, params map[string]any) 
 		return nil, err
 	}
 	defer release()
-	f, resolvedPath, err := h.openReadFile(params)
+	f, resolvedPath, err := h.openReadFile(p.Path, p.ExpectedResolvedPath)
 	if err != nil {
 		return nil, err
 	}
@@ -179,7 +186,7 @@ func (h *Handlers) FsReadContext(parent context.Context, params map[string]any) 
 		case <-done:
 		}
 	}()
-	maxBytes := intParam(params, "maxBytes", h.maxRpcBytes)
+	maxBytes := intOr(p.MaxBytes, h.maxRpcBytes)
 	if maxBytes <= 0 || maxBytes > h.maxRpcBytes {
 		maxBytes = h.maxRpcBytes
 	}
@@ -196,7 +203,9 @@ func (h *Handlers) FsReadContext(parent context.Context, params map[string]any) 
 		}
 		return ctx.Err()
 	}
-	offset := intParam(params, "offset", 0)
+	// The raw check stays strict: a fractional, negative or non-number offset is an
+	// error here, where the lenient decode would quietly read from another place.
+	offset := intOr(p.Offset, 0)
 	if raw, exists := params["offset"]; exists {
 		n, ok := raw.(float64)
 		if !ok || n < 0 || n > 9007199254740991 || float64(offset) != n {
@@ -214,8 +223,8 @@ func (h *Handlers) FsReadContext(parent context.Context, params map[string]any) 
 	if err != nil {
 		return nil, err
 	}
-	if stringParam(params, "expectedResolvedPath") != "" {
-		currentPath, err := h.guard.CheckExisting(stringParam(params, "path"))
+	if p.ExpectedResolvedPath != "" {
+		currentPath, err := h.guard.CheckExisting(p.Path)
 		if err != nil {
 			return nil, err
 		}
@@ -304,7 +313,9 @@ func (h *Handlers) FsWriteContext(ctx context.Context, params map[string]any) (a
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	rawPath, err := requiredPathParam(params, "path")
+	var p protocol.FsWriteParams
+	decodeParams(params, &p)
+	rawPath, err := requiredPath("path", p.Path)
 	if err != nil {
 		return nil, err
 	}
@@ -312,7 +323,7 @@ func (h *Handlers) FsWriteContext(ctx context.Context, params map[string]any) (a
 	if err != nil {
 		return nil, err
 	}
-	expectedPath := stringParam(params, "expectedResolvedPath")
+	expectedPath := p.ExpectedResolvedPath
 	if expectedPath != "" {
 		expectedPath, err = absolutePath(expectedPath)
 		if err != nil {
@@ -345,8 +356,7 @@ func (h *Handlers) FsWriteContext(ctx context.Context, params map[string]any) (a
 	if !samePath(resolved, path) {
 		return nil, fmt.Errorf("resolved path identity changed while waiting for write")
 	}
-	dataB64, _ := params["dataB64"].(string)
-	data, err := base64.StdEncoding.DecodeString(dataB64)
+	data, err := base64.StdEncoding.DecodeString(p.DataB64)
 	if err != nil {
 		return nil, fmt.Errorf("invalid base64 content: %w", err)
 	}
@@ -376,7 +386,9 @@ func (h *Handlers) FsWriteContext(ctx context.Context, params map[string]any) (a
 // may lose the reply; callers must not retry automatically.
 func (h *Handlers) FsWriteConditional(ctx context.Context, params map[string]any) (any, error) {
 	const limit = 2000000
-	timeoutMs := intParam(params, "timeoutMs", 30000)
+	var p protocol.FsConditionalWriteParams
+	assigned := decodeParams(params, &p)
+	timeoutMs := intOr(p.TimeoutMs, 30000)
 	if timeoutMs <= 0 || timeoutMs > 30000 {
 		return nil, fmt.Errorf("invalid conditional write timeout")
 	}
@@ -385,11 +397,11 @@ func (h *Handlers) FsWriteConditional(ctx context.Context, params map[string]any
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	raw, err := requiredPathParam(params, "path")
+	raw, err := requiredPath("path", p.Path)
 	if err != nil {
 		return nil, err
 	}
-	expectedPath, err := requiredPathParam(params, "expectedResolvedPath")
+	expectedPath, err := requiredPath("expectedResolvedPath", p.ExpectedResolvedPath)
 	if err != nil {
 		return nil, err
 	}
@@ -409,8 +421,8 @@ func (h *Handlers) FsWriteConditional(ctx context.Context, params map[string]any
 		return nil, err
 	}
 	defer release()
-	decode := func(key string) ([]byte, error) {
-		raw, ok := params[key].(string)
+	// ok is false when the field was missing or not a string; both stay errors.
+	decode := func(key, raw string, ok bool) ([]byte, error) {
 		if !ok || len(raw) > base64.StdEncoding.EncodedLen(limit) {
 			return nil, fmt.Errorf("invalid or oversized %s", key)
 		}
@@ -420,17 +432,23 @@ func (h *Handlers) FsWriteConditional(ctx context.Context, params map[string]any
 		}
 		return data, nil
 	}
-	data, err := decode("dataB64")
+	data, err := decode("dataB64", p.DataB64, assigned["dataB64"])
 	if err != nil {
 		return nil, err
 	}
 	var expected []byte
-	expectedMissing := params["expectedDataB64"] == nil
+	// Absent is an error, null means the file must not exist, and a value that is
+	// not a string fails the decode below, exactly as before.
 	if _, present := params["expectedDataB64"]; !present {
 		return nil, fmt.Errorf("expectedDataB64 required")
 	}
+	expectedMissing := p.ExpectedDataB64.IsNull()
 	if !expectedMissing {
-		expected, err = decode("expectedDataB64")
+		value, ok := "", p.ExpectedDataB64.Value != nil
+		if ok {
+			value = *p.ExpectedDataB64.Value
+		}
+		expected, err = decode("expectedDataB64", value, ok)
 		if err != nil {
 			return nil, err
 		}
@@ -448,7 +466,7 @@ func (h *Handlers) FsWriteConditional(ctx context.Context, params map[string]any
 		if !samePath(resolved, expectedPath) {
 			return true, 0, nil
 		}
-		f, _, err := h.openReadFile(params)
+		f, _, err := h.openReadFile(p.Path, p.ExpectedResolvedPath)
 		if errors.Is(err, os.ErrNotExist) {
 			return !expectedMissing || originalInfo != nil, 0o644, nil
 		}
@@ -597,7 +615,9 @@ func (h *Handlers) FsRemoveContext(ctx context.Context, params map[string]any) (
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	rawPath, err := requiredPathParam(params, "path")
+	var p protocol.FsPathParams
+	decodeParams(params, &p)
+	rawPath, err := requiredPath("path", p.Path)
 	if err != nil {
 		return nil, err
 	}
@@ -680,7 +700,9 @@ func (h *Handlers) fsMkdirExclusiveWithParent(parent context.Context, params map
 }
 
 func (h *Handlers) FsMkdirp(params map[string]any) (any, error) {
-	path, err := h.guardedCreatePath(params, "path")
+	var p protocol.FsPathParams
+	decodeParams(params, &p)
+	path, err := h.createPath("path", p.Path)
 	if err != nil {
 		return nil, err
 	}
@@ -709,7 +731,9 @@ const maxSymlinkProbes = 1000
 // that cannot be opened. Links that dangle, cycle, or resolve outside the guard are
 // skipped without failing the listing.
 func (h *Handlers) FsList(params map[string]any) (any, error) {
-	path, err := h.guardedExistingPath(params, "path")
+	var p protocol.FsPathParams
+	decodeParams(params, &p)
+	path, err := h.existingPath("path", p.Path)
 	if err != nil {
 		return nil, err
 	}

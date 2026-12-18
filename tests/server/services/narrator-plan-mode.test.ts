@@ -11,6 +11,11 @@ import {
 } from "../../../server/services/__tests__/agent-runtime-test-database";
 // Rejections settle natively before matching: Bun's `.rejects` stalls on a reused read Worker.
 import { captureWorkerRejectionThrower } from "../../../server/services/__tests__/narrator-worker-fixture";
+import { messageVersionOf } from "../../../server/services/narrator-runtime-counters";
+import {
+	decodeRelationalToolOutputs,
+	toolCallRowQueryOptions,
+} from "../../../server/services/tool-call-output";
 import { cleanDb } from "../../setup";
 
 // Reads run on the database Worker, which needs a file-backed WAL database.
@@ -103,7 +108,10 @@ describe("enterNarratorPlanMode", () => {
 		expect(result.relaxedPlan).toBe(false);
 		expect(result.relaxedPlanChanged).toBe(false);
 
-		const row = await db.query.narrators.findFirst({ where: eq(narrators.id, "n1") });
+		const row = await db.query.narrators.findFirst({
+			where: eq(narrators.id, "n1"),
+			extras: (n) => ({ messageVersion: messageVersionOf(n).as("nrt_message_version") }),
+		});
 		expect(row?.planMode).toBe(true);
 		expect(row?.relaxedPlan).toBe(false);
 		expect(row?.traits).toContain("plan");
@@ -117,7 +125,10 @@ describe("enterNarratorPlanMode", () => {
 		expect(result.relaxedPlan).toBe(true);
 		expect(result.relaxedPlanChanged).toBe(false);
 
-		const row = await db.query.narrators.findFirst({ where: eq(narrators.id, "n1") });
+		const row = await db.query.narrators.findFirst({
+			where: eq(narrators.id, "n1"),
+			extras: (n) => ({ messageVersion: messageVersionOf(n).as("nrt_message_version") }),
+		});
 		expect(row?.planMode).toBe(true);
 		expect(row?.relaxedPlan).toBe(true);
 	});
@@ -130,7 +141,10 @@ describe("enterNarratorPlanMode", () => {
 		expect(result.relaxedPlan).toBe(true);
 		expect(result.relaxedPlanChanged).toBe(true);
 
-		const row = await db.query.narrators.findFirst({ where: eq(narrators.id, "n1") });
+		const row = await db.query.narrators.findFirst({
+			where: eq(narrators.id, "n1"),
+			extras: (n) => ({ messageVersion: messageVersionOf(n).as("nrt_message_version") }),
+		});
 		expect(row?.planMode).toBe(true);
 		expect(row?.relaxedPlan).toBe(true);
 	});
@@ -284,25 +298,41 @@ describe("disableReflectionReview", () => {
 				const prepared = await prepareNarratorPlanMode("n1", "reflection-call", "reflection-use");
 				// Preparing/permission approval must not change durable settings.
 				expect(
-					(await db.query.narrators.findFirst({ where: eq(narrators.id, "n1") }))
-						?.planReflectionAutoApproveOverride,
+					(
+						await db.query.narrators.findFirst({
+							where: eq(narrators.id, "n1"),
+							extras: (n) => ({ messageVersion: messageVersionOf(n).as("nrt_message_version") }),
+						})
+					)?.planReflectionAutoApproveOverride,
 				).toBe(override);
 				const result = await commitPreparedEnterPlanModeResult("n1", prepared, {
 					output: "entered",
 				});
 				expect(result.planReflectionDisabled).toBe(true);
 				expect(
-					(await db.query.narrators.findFirst({ where: eq(narrators.id, "n1") }))
-						?.planReflectionAutoApproveOverride,
+					(
+						await db.query.narrators.findFirst({
+							where: eq(narrators.id, "n1"),
+							extras: (n) => ({ messageVersion: messageVersionOf(n).as("nrt_message_version") }),
+						})
+					)?.planReflectionAutoApproveOverride,
 				).toBe("off");
 				expect(
-					(await db.query.narrators.findFirst({ where: eq(narrators.id, "n2") }))
-						?.planReflectionAutoApproveOverride,
+					(
+						await db.query.narrators.findFirst({
+							where: eq(narrators.id, "n2"),
+							extras: (n) => ({ messageVersion: messageVersionOf(n).as("nrt_message_version") }),
+						})
+					)?.planReflectionAutoApproveOverride,
 				).toBe(override);
 				await exitNarratorPlanMode("n1");
 				expect(
-					(await db.query.narrators.findFirst({ where: eq(narrators.id, "n1") }))
-						?.planReflectionAutoApproveOverride,
+					(
+						await db.query.narrators.findFirst({
+							where: eq(narrators.id, "n1"),
+							extras: (n) => ({ messageVersion: messageVersionOf(n).as("nrt_message_version") }),
+						})
+					)?.planReflectionAutoApproveOverride,
 				).toBe("off");
 			});
 		}
@@ -321,8 +351,12 @@ describe("disableReflectionReview", () => {
 			const result = await commitPreparedEnterPlanModeResult("n1", prepared, { output: "entered" });
 			expect(result.planReflectionDisabled).toBe(false);
 			expect(
-				(await db.query.narrators.findFirst({ where: eq(narrators.id, "n1") }))
-					?.planReflectionAutoApproveOverride,
+				(
+					await db.query.narrators.findFirst({
+						where: eq(narrators.id, "n1"),
+						extras: (n) => ({ messageVersion: messageVersionOf(n).as("nrt_message_version") }),
+					})
+				)?.planReflectionAutoApproveOverride,
 			).toBe("on");
 		});
 	}
@@ -346,7 +380,10 @@ describe("commitPreparedEnterPlanModeResult", () => {
 
 		expect(firstState.planFileId).toBe(first.planFileId);
 		expect(secondState.planFileId).toBe(first.planFileId);
-		const narrator = await db.query.narrators.findFirst({ where: eq(narrators.id, "n1") });
+		const narrator = await db.query.narrators.findFirst({
+			where: eq(narrators.id, "n1"),
+			extras: (n) => ({ messageVersion: messageVersionOf(n).as("nrt_message_version") }),
+		});
 		expect(narrator?.planFileId).toBe(first.planFileId);
 		expect(narrator?.planMode).toBe(true);
 		expect(narrator?.messageVersion).toBe(2);
@@ -385,10 +422,16 @@ describe("commitPreparedEnterPlanModeResult", () => {
 			),
 		).toThrow("forced plan update failure");
 
-		const narrator = await db.query.narrators.findFirst({ where: eq(narrators.id, "n1") });
-		const toolCall = await db.query.narratorToolCalls.findFirst({
-			where: eq(narratorToolCalls.id, "tool-call-1"),
+		const narrator = await db.query.narrators.findFirst({
+			where: eq(narrators.id, "n1"),
+			extras: (n) => ({ messageVersion: messageVersionOf(n).as("nrt_message_version") }),
 		});
+		const toolCall = decodeRelationalToolOutputs(
+			await db.query.narratorToolCalls.findFirst({
+				...toolCallRowQueryOptions(),
+				where: eq(narratorToolCalls.id, "tool-call-1"),
+			}),
+		);
 		expect(narrator?.planMode).toBe(false);
 		expect(narrator?.planFileId).toBeNull();
 		expect(narrator?.traits).not.toContain("plan");
@@ -405,9 +448,12 @@ describe("commitPreparedEnterPlanModeResult", () => {
 		const retriedNarrator = await db.query.narrators.findFirst({
 			where: eq(narrators.id, "n1"),
 		});
-		const retriedToolCall = await db.query.narratorToolCalls.findFirst({
-			where: eq(narratorToolCalls.id, "tool-call-1"),
-		});
+		const retriedToolCall = decodeRelationalToolOutputs(
+			await db.query.narratorToolCalls.findFirst({
+				...toolCallRowQueryOptions(),
+				where: eq(narratorToolCalls.id, "tool-call-1"),
+			}),
+		);
 		expect(retriedNarrator?.planMode).toBe(true);
 		expect(retriedNarrator?.planFileId).toBe(prepared.planFileId);
 		expect(retriedToolCall?.status).toBe("success");

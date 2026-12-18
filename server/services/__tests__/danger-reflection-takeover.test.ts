@@ -15,14 +15,14 @@
 
 import { afterAll, afterEach, describe, expect, mock, test } from "bun:test";
 import { eq } from "drizzle-orm";
-import { getFileTestDb } from "../../../tests/setup";
+import { getWorkerTestDb } from "../../../tests/worker-test-db";
 import { narratorMessages, narrators, narratorToolCalls } from "../../db/schema";
 import type { DangerInfo } from "../../lib/agent";
 import { localPathSemantics } from "../../lib/agent/execution/path-semantics";
 import { localBackend } from "../../lib/agent/execution/registry";
 import type { PendingDangerReflection } from "../narrator-session-state";
 
-const { db, sqlite, dispose } = getFileTestDb();
+const { db, sqlite, disposeWorkerDb } = getWorkerTestDb();
 const realDbModule = { ...(await import("../../db")) };
 const realNarratorWsModule = { ...(await import("../../websocket/narrator-ws")) };
 const realNarratorServiceModule = { ...(await import("../narrator-service")) };
@@ -149,12 +149,12 @@ afterEach(() => {
 	sqlite.run("DELETE FROM narrators");
 });
 
-afterAll(() => {
+afterAll(async () => {
 	mock.module("../../db", () => realDbModule);
 	mock.module("../../websocket/narrator-ws", () => realNarratorWsModule);
 	mock.module("../narrator-service", () => realNarratorServiceModule);
 	mock.restore();
-	dispose();
+	await disposeWorkerDb();
 });
 
 describe("stopDangerReflectionLoop (live runtime pause)", () => {
@@ -444,6 +444,29 @@ describe("stopDangerReflectionLoop (no runtime pause)", () => {
 		}
 	});
 
+	for (const failed of [true, false]) {
+		test(`旧页面接管时保留${failed ? "检查失败" : "明确拒绝"}的结果与原始原因`, async () => {
+			await seedSubagentReflection();
+			registerRuntimePause({ cleanup: () => pendingDangerReflections.delete(TOOL_CALL_ID) });
+			await cancelDangerReflection(TOOL_CALL_ID, "Original reason", "reflection", { failed });
+			expect(pendingDangerReflections.has(TOOL_CALL_ID)).toBe(false);
+			for (const replay of [false, true]) {
+				if (replay) {
+					broadcasts.length = 0;
+					expect(await stopDangerReflectionLoop(TOOL_CALL_ID, "stale tab takeover")).toBe(true);
+				}
+				const frames = broadcasts.filter(
+					({ message }) => message.type === "danger_reflection_resolved",
+				);
+				expect(frames.map(({ target }) => target).sort()).toEqual([PARENT_ID, SUBAGENT_ID].sort());
+				for (const { message } of frames) {
+					expect(message.decision).toBe("deny");
+					expect(message.failed).toBe(failed || undefined);
+					expect(message.reason).toBe("Original reason");
+				}
+			}
+		});
+	}
 	test("returns false for an unknown request id", async () => {
 		expect(await stopDangerReflectionLoop("no-such-request")).toBe(false);
 		expect(broadcasts).toHaveLength(0);

@@ -1,6 +1,7 @@
 import { and, eq, gte, sql } from "drizzle-orm";
 import type { db } from "../../db";
-import { narratorMessageRefs, narrators } from "../../db/schema";
+import { narratorMessageRefs } from "../../db/schema";
+import { atLeast, plus, writeRuntimeCountersSync } from "../narrator-runtime-counters";
 
 /** SQLite transactions must remain synchronous. PG uses its own Promise primitives. */
 export type NarratorRefsTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -147,14 +148,10 @@ export function readTopRefSeq(tx: NarratorRefsTx, narratorId: string): number | 
  * already-open section (e.g. `runAtomicWrite`). Commit-then-mark only.
  */
 export function claimNextRefSeq(tx: NarratorRefsTx, narratorId: string): number {
-	const row = tx
-		.update(narrators)
-		.set({ nextSeq: sql`${narrators.nextSeq} + 1` })
-		.where(eq(narrators.id, narratorId))
-		.returning({ nextSeq: narrators.nextSeq })
-		.get();
+	// The counter lives on the narrow `narrator_runtime` row (seeded from the legacy column).
+	const row = writeRuntimeCountersSync(tx, narratorId, [plus("next_seq")], ["next_seq"]);
 	if (!row) throw new Error(`Narrator not found: ${narratorId}`);
-	return row.nextSeq - 1;
+	return row.next_seq - 1;
 }
 
 /** Reserve before shifting, including sparse histories and a removed former tail. */
@@ -167,10 +164,7 @@ export function claimShiftInsertSlot(
 	// Floor first: shift+claim alone does not guarantee next_seq > historical max.
 	raiseSeqFloorForClaim(tx, narratorId);
 	// A caller may insert above the current high watermark; never leave its slot unreserved.
-	tx.update(narrators)
-		.set({ nextSeq: sql`max(${narrators.nextSeq}, ${fromSeq})` })
-		.where(eq(narrators.id, narratorId))
-		.run();
+	writeRuntimeCountersSync(tx, narratorId, [atLeast("next_seq", fromSeq)]);
 	claimNextRefSeq(tx, narratorId);
 	tx.update(narratorMessageRefs)
 		.set({ seq: sql`${narratorMessageRefs.seq} + 1` })
@@ -183,16 +177,11 @@ export function claimShiftInsertSlot(
 /** Called in the same transaction as every inherited/fork ref copy. Never lowers the counter. */
 export function initializeRefSeqFloor(tx: NarratorRefsTx, narratorId: string): number {
 	const floor = (readTopRefSeq(tx, narratorId) ?? NARRATOR_REF_SEQ_EMPTY_TOP) + 1;
-	const row = tx
-		.update(narrators)
-		.set({ nextSeq: sql`max(${narrators.nextSeq}, ${floor})` })
-		.where(eq(narrators.id, narratorId))
-		.returning({ nextSeq: narrators.nextSeq })
-		.get();
+	const row = writeRuntimeCountersSync(tx, narratorId, [atLeast("next_seq", floor)], ["next_seq"]);
 	if (!row) throw new Error(`Narrator not found: ${narratorId}`);
 	// If this runs inside withSeqFloorRaiseScope / dbTransactionWithSeqFloor, remember the
 	// raise so the outer wrapper can mark healed after commit (fork inserts the row first,
 	// then initializes — pre-raising a missing id would throw).
 	currentRaiseScope()?.add(narratorId);
-	return row.nextSeq;
+	return row.next_seq;
 }

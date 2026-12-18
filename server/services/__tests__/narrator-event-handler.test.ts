@@ -9,6 +9,7 @@ import {
 	apiRequests,
 	narratorMessageRefs,
 	narratorMessages,
+	narratorRuntime,
 	narrators,
 	narratorToolCalls,
 } from "../../db/schema";
@@ -2875,6 +2876,95 @@ describe("quota and payment frames stay with their own session", () => {
 });
 
 describe("output-rule retry step retirement", () => {
+	function versions(id: string) {
+		return db
+			.select({
+				version: narratorRuntime.messageVersion,
+				structure: narrators.messageStructureVersion,
+			})
+			.from(narrators)
+			.innerJoin(narratorRuntime, eq(narrators.id, narratorRuntime.narratorId))
+			.where(eq(narrators.id, id))
+			.get();
+	}
+
+	for (const operation of ["discardAttempt", "retireDiscardedStep"] as const) {
+		test(`stops replay on ${operation} failure and only publishes committed changes`, async () => {
+			const id = `failed-${operation}`;
+			const createdAt = new Date().toISOString();
+			const { narratorStore } = await import("../narrator-store");
+			const emitter = new EventEmitter();
+			const events: unknown[] = [];
+			emitter.on("event", (event) => events.push(event));
+			let partialId: string | undefined;
+			const ctx: EventHandlerContext = {
+				...makeMainContext(emitter),
+				narratorId: id,
+				broadcastTargetId: id,
+				getPartialMessageId: () => partialId,
+				setPartialMessageId: (value) => {
+					partialId = value;
+				},
+			};
+			await db
+				.insert(narrators)
+				.values({ id, type: "primary", inheritMode: "fresh", createdAt, updatedAt: createdAt });
+			const failure = spyOn(narratorStore, operation).mockRejectedValue(
+				new Error("injected failure"),
+			);
+			try {
+				await narratorStore.appendInput(id, "question");
+				await processEvent(
+					{
+						type: "api_request_start",
+						requestId: id,
+						model: "test-model",
+						provider: "test-provider",
+					},
+					ctx,
+				);
+				await processEvent(
+					{ type: "block_complete", block: { type: "text", text: "rejected" } },
+					ctx,
+				);
+				const original = partialId as string;
+				const start = broadcastMessages.length;
+				events.length = 0;
+				const before = versions(id);
+				const error = await processEvent(
+					{ type: "attempt_discarded", requestId: id, retireEmptyStep: true },
+					ctx,
+				).catch((err: unknown) => err);
+				expect(error).toBeInstanceOf(CriticalEventPersistenceError);
+				expect(partialId).toBe(original);
+				const truncated = operation === "retireDiscardedStep";
+				const expectedTypes = truncated
+					? ["streaming_reset", "message_updated"]
+					: ["streaming_reset"];
+				const ws = broadcastMessages.slice(start);
+				for (const notifications of [ws, events])
+					expect(notifications.map((event) => (event as { type: string }).type)).toEqual(
+						expectedTypes,
+					);
+				expect(versions(id)?.structure).toBe(before?.structure);
+				if (truncated) {
+					expect(versions(id)?.version).toBe((before?.version ?? 0) + 1);
+					expect(readTestMessageContent(sqlite, original)).toEqual([]);
+					expect(ws[1]).toMatchObject({ message: { id: original, contentJson: [] } });
+					expect(events[1]).toMatchObject({ data: { id: original, contentJson: [] } });
+				} else {
+					expect(readTestMessageContent(sqlite, original)[0]).toMatchObject({ text: "rejected" });
+					expect(versions(id)).toEqual(before);
+				}
+			} finally {
+				failure.mockRestore();
+				await db.delete(apiRequests).where(eq(apiRequests.narratorId, id));
+				clearStreamingSnapshot(id);
+				await cleanupFileContextNarrator(id);
+			}
+		});
+	}
+
 	test("retires the rejected partial step before the retry notice, keeping history ordered", async () => {
 		const id = "output-rule-retire-step";
 		const createdAt = new Date().toISOString();
@@ -2914,10 +3004,16 @@ describe("output-rule retry step retirement", () => {
 			);
 			const rejectedId = partialId as string;
 			expect(rejectedId).toBeDefined();
+			const before = versions(id);
 			await processEvent(
 				{ type: "attempt_discarded", requestId: "attempt-1", retireEmptyStep: true },
 				ctx,
 			);
+			// One content rewrite, then one structural deletion.
+			expect(versions(id)).toEqual({
+				version: (before?.version ?? 0) + 2,
+				structure: (before?.structure ?? 0) + 1,
+			});
 			expect(partialId).toBeUndefined();
 			const rejected = db
 				.select({ id: narratorMessages.id })

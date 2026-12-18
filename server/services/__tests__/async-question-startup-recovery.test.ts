@@ -1,4 +1,5 @@
-import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
 import {
 	narratorBufferedMessages,
@@ -16,10 +17,11 @@ await fixture.ready;
 const { db, sqlite } = fixture;
 const realDb = { ...(await import("../../db")) };
 mock.module("../../db", () => ({ ...realDb, db, sqlite }));
-const { consumeQuestionAnswerModelReceipts, recoverPendingQuestionAnswerDeliveries } = await import(
-	"../narrator-session"
-);
+const session = await import("../narrator-session");
+const { consumeQuestionAnswerModelReceipts, recoverPendingQuestionAnswerDeliveries } = session;
+const { wakeQueuedTaskNoticeRecipientsOnStartup } = await import("../agent-runtime/inbox");
 const { activeNarrators } = await import("../narrator-session-state");
+const { narratorService } = await import("../narrator-service");
 const time = "2026-10-05T00:00:00.000Z";
 const activeIds = new Set<string>();
 let nextSeq = 0;
@@ -45,7 +47,12 @@ function seedRecipient(id: string, reason: "normal" | "user_interrupt" | "error"
 		.run();
 	// A live turn can coexist with the persisted idle snapshot at the safe drain
 	// boundary. Keeping that turn active prevents real model dispatch in this test.
-	activeNarrators.set(id, { narratorId: id, alive: true, _loopRunning: true } as ActiveNarrator);
+	activeNarrators.set(id, {
+		narratorId: id,
+		alive: true,
+		_loopRunning: true,
+		abortController: new AbortController(),
+	} as ActiveNarrator);
 	activeIds.add(id);
 }
 
@@ -71,7 +78,7 @@ function seedAssistant(
 	return messageId;
 }
 
-function seedReply(narratorId: string, id: string) {
+function seedReply(narratorId: string, id: string, status: "answered" | "dismissed" = "answered") {
 	const messageId = `answer-${id}`;
 	const text = `Complete user receipt ${id}: original context and selected option.`;
 	db.insert(narratorMessages)
@@ -109,11 +116,25 @@ function seedReply(narratorId: string, id: string) {
 			questionsJson: [{ id: "choice", header: "Choose", options: [{ header: "A" }] }],
 			context: "Investigating while waiting for the sampling choice.",
 			executionPrincipalJson: { version: 1, userId: null },
-			status: "answered",
-			answersJson: { choice: "A" },
+			status,
+			answersJson: status === "answered" ? { choice: "A" } : null,
 			answerMessageId: messageId,
 			createdAt: time,
 		})
+		.run();
+}
+
+function resolveReply(narratorId: string, id: string) {
+	db.update(narratorQuestions)
+		.set({
+			resolutionJson: {
+				answerMessageId: `answer-${id}`,
+				note: "Applied the decision.",
+				actor: narratorId,
+				resolvedAt: time,
+			},
+		})
+		.where(eq(narratorQuestions.id, id))
 		.run();
 }
 
@@ -193,6 +214,119 @@ describe("pending question startup recovery", () => {
 		]);
 		expect(await recoverPendingQuestionAnswerDeliveries()).toBe(0);
 		expect(db.select().from(narratorBufferedMessages).all()).toEqual(rows);
+	});
+
+	test.each([
+		"missing",
+		"materialized",
+	] as const)("skips a resolved answer with a %s notice but recovers an unresolved answer", async (state) => {
+		seedRecipient("resolved");
+		seedReply("resolved", "old-reply");
+		seedAssistant("resolved", "old-reply", { text: "The decision was recorded." });
+		if (state === "materialized") {
+			expect(await recoverPendingQuestionAnswerDeliveries()).toBe(1);
+			db.update(narratorBufferedMessages)
+				.set({ state, recipientRefId: "ref-old-reply", currentMessageId: "answer-old-reply" })
+				.run();
+		}
+		resolveReply("resolved", "old-reply");
+		const before = db.select().from(narratorBufferedMessages).all();
+
+		seedRecipient("pending");
+		seedReply("pending", "new-reply");
+		expect(await recoverPendingQuestionAnswerDeliveries()).toBe(1);
+		expect(
+			db
+				.select()
+				.from(narratorBufferedMessages)
+				.where(eq(narratorBufferedMessages.narratorId, "resolved"))
+				.all(),
+		).toEqual(before);
+		expect(
+			db
+				.select()
+				.from(narratorBufferedMessages)
+				.where(eq(narratorBufferedMessages.narratorId, "pending"))
+				.get(),
+		).toMatchObject({ recipientMessageId: "answer-new-reply", state: "queued" });
+	});
+
+	test("an already queued notice stops authorizing a wake when its answer is resolved", async () => {
+		seedRecipient("resolved");
+		seedReply("resolved", "old-reply");
+		expect(await recoverPendingQuestionAnswerDeliveries()).toBe(1);
+		resolveReply("resolved", "old-reply");
+		const active = activeNarrators.get("resolved");
+		if (!active) throw new Error("Test narrator was not installed");
+		active._loopRunning = false;
+		const updateStatus = spyOn(narratorService, "updateStatus").mockRejectedValue(
+			new Error("Unexpected question answer wake"),
+		);
+		try {
+			expect(
+				await session.startInjectionContinuationIfPossible(
+					"resolved",
+					"en",
+					false,
+					{ version: 1, userId: null },
+					"answer-old-reply",
+				),
+			).toEqual({ started: false });
+			expect(updateStatus).not.toHaveBeenCalled();
+		} finally {
+			updateStatus.mockRestore();
+		}
+	});
+
+	test("startup ignores a resolved notice without hiding a later unresolved answer", async () => {
+		seedRecipient("resolved-only");
+		seedReply("resolved-only", "old-only");
+		seedRecipient("mixed");
+		seedReply("mixed", "old-mixed");
+		seedReply("mixed", "new-mixed");
+		expect(await recoverPendingQuestionAnswerDeliveries()).toBe(3);
+		resolveReply("resolved-only", "old-only");
+		resolveReply("mixed", "old-mixed");
+		for (const id of activeIds) activeNarrators.delete(id);
+
+		const start = spyOn(session, "startInjectionContinuationIfPossible").mockResolvedValue({
+			started: true,
+		});
+		try {
+			expect(await wakeQueuedTaskNoticeRecipientsOnStartup()).toBe(1);
+			expect(start.mock.calls.map(([id, , , , messageId]) => [id, messageId])).toEqual([
+				["mixed", "answer-new-mixed"],
+			]);
+		} finally {
+			start.mockRestore();
+		}
+	});
+
+	test("a fresh dismissal still reaches the normal wake path", async () => {
+		seedRecipient("dismissed");
+		seedReply("dismissed", "dismissed-reply", "dismissed");
+		const active = activeNarrators.get("dismissed");
+		if (!active) throw new Error("Test narrator was not installed");
+		active._loopRunning = false;
+		const updateStatus = spyOn(narratorService, "updateStatus").mockRejectedValue(
+			new Error("Test stopped before provider dispatch"),
+		);
+		try {
+			expect(
+				await session.scheduleQuestionAnswerDelivery(
+					"dismissed",
+					"answer-dismissed-reply",
+					"Dismissed.",
+					{
+						version: 1,
+						userId: null,
+					},
+				),
+			).toEqual({ ready: true, started: false });
+			expect(updateStatus).toHaveBeenCalledWith("dismissed", "working", { setTurnStart: true });
+		} finally {
+			updateStatus.mockRestore();
+		}
 	});
 
 	test("still redelivers when the only later assistant row is an empty shell or reasoning", async () => {

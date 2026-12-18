@@ -240,7 +240,9 @@ describe("exclusive revert blocks every service entry before writes", () => {
 
 test("admission root traversal and acquisition read only bounded identity metadata", async () => {
 	const largeText = "large narrator payload ".repeat(16_384);
-	db.update(narrators).set({ legacySystemPrompt: largeText, contextSummary: largeText }).run();
+	db.update(narrators)
+		.set({ legacySystemPrompt: largeText, legacyContextSummary: largeText })
+		.run();
 	const fullRow = spyOn(narratorService, "getById").mockImplementation(async () => {
 		throw new Error("Admission must not load a full narrator row");
 	});
@@ -252,6 +254,17 @@ test("admission root traversal and acquisition read only bounded identity metada
 	for (const [options] of lookup.mock.calls) {
 		expect(options?.columns).toEqual({ id: true, variant: true, parentNarratorId: true });
 	}
+});
+
+test("a subagent's work reads in its team's database read scope", async () => {
+	const { currentDbReadScope } = await import("../../lib/db-worker/read-scope");
+	expect(currentDbReadScope()).toBeUndefined();
+	const scopes = await state.withNarratorWorkAdmission(CHILD, async () => [
+		currentDbReadScope(),
+		await state.withNarratorWorkAdmission(OTHER, async () => currentDbReadScope()),
+	]);
+	expect(scopes).toEqual([`narrator:${ROOT}`, `narrator:${OTHER}`]);
+	expect(currentDbReadScope()).toBeUndefined();
 });
 
 test("minimal admission reads preserve missing narrator errors", async () => {
@@ -602,7 +615,7 @@ for (const recovery of [false, true])
 				const persisted = await db.query.narratorToolCalls.findFirst({
 					where: eq(narratorToolCalls.id, row.toolCallId),
 				});
-				for (const ref of toolMediaBlocks(persisted?.outputJson)) {
+				for (const ref of toolMediaBlocks(persisted?.legacyOutputJson)) {
 					if (
 						ref &&
 						typeof ref === "object" &&

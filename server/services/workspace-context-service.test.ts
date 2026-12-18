@@ -58,7 +58,9 @@ mock.module("../lib/i18n", () => ({
 	getUserLanguage: async () => "en",
 }));
 const { executionPolicyEngine } = await import("./execution-policy/engine");
-const { localBackend, setRemoteBackendResolver } = await import("../lib/agent/execution/registry");
+const { localBackend, setExecutorBackendResolver } = await import(
+	"../lib/agent/execution/registry"
+);
 const { windowsPathSemantics } = await import("../lib/agent/execution/path-semantics");
 const {
 	activeNarrators,
@@ -732,9 +734,9 @@ describe("per-device workspace directories", () => {
 			},
 		});
 	beforeEach(() => {
-		setRemoteBackendResolver((deviceId) => (deviceId === remote ? remoteBackend() : null));
+		setExecutorBackendResolver((deviceId) => (deviceId === remote ? remoteBackend() : null));
 	});
-	afterEach(() => setRemoteBackendResolver(null));
+	afterEach(() => setExecutorBackendResolver(null));
 
 	test("a device switch uses the device's recorded directory, not its default", async () => {
 		row.workspaceDirectories = { [remote]: { cwd: "C:\\work", pathFlavor: "windows" } };

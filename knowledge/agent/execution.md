@@ -27,27 +27,28 @@ keywords:
   - executionTargetsJson
   - SwitchDevice
 status: draft
-verified_at: 93eddc434510bc53949af186902fc50247fde57f
+verified_at: 03a55e0417483ce9e0030f716115938d007699a4
 ---
 # 执行后端
 
 文件与命令类工具（Read/Write/Edit/Glob/Grep/Bash/StructView 等）不直接调用 `fs`，而是经 `ExecutionBackend` 接口：一组原子原语（文件字节读写、stat、mkdirp、listDir、glob、grep、`execCommand`、git status/diff）。复杂逻辑（Edit 的替换器链、Read 的分页和上限、Bash 的看门狗）留在 TypeScript 工具层，后端只做 IO 与执行（`backend.ts` 头注释与接口）。
 
 ## 关键规则
-- 两种后端：`localBackend`（服务器本机，id 为 `"local"`）和远程设备后端（`kind: "remote"`，带 `deviceId`、`defaultCwd`、平台信息）。远程后端由 `device-connection-service.ts` 通过 `setRemoteBackendResolver` 注入。
+- 两种后端：`localBackend`（服务器本机，id 为 `"local"`）和远程设备后端（`kind: "remote"`，带 `deviceId`、`defaultCwd`、平台信息）。远程后端由 `device-connection-service.ts` 通过 `setExecutorBackendResolver` 注入。
 - 选择顺序：调用显式 `device` > 会话默认设备（SwitchDevice 或全局默认）> local（`registry.ts:resolveBackend`）。**远程目标未知或离线时抛 `ExecutionTargetError`（`REMOTE_DEVICE_UNAVAILABLE`），绝不回退到本机执行**；不在叙述者授权设备列表内抛 `ExecutionTargetAuthorizationError`（`REMOTE_DEVICE_UNAUTHORIZED`）。本地执行器的端点 `local-executor` 不是设备：设备连接层的解析器对它返回 null，工具不能把它当执行目标（见[本地执行器](../executor/local-executor.md)）。
 - 授权与注入是两件事：`assertAuthorizedExecutionDevice` 用 `config.authorizedDevices`（授权全集）判定，缺省回退 `availableDevices`；`availableDevices` 只是注入给模型看的窄集合（默认只有 global 设备，见 `device-injection-trait.ts`）。项目设备可以是一个会话的默认执行目标而不在注入集里，路由检查必须用授权集，否则第一次工具调用就会被拒（`orchestrator.ts` 同时传两者；恢复路径同理）。
 - 工具通过 `tool-backend.ts:getToolBackend(ctx, device)` 拿后端。执行器注入的 `ctx.resolveBackend` 优先；否则若上下文有冻结的执行目标，则调用不得改成别的设备，试图改写直接报错。
+- 执行器还从宿主 `AgentConfig` 把 `turnId` / `rootTurnId` 复制到 `ToolContext`，不读取模型工具入参；`Agent` 将它们作为 `parentTurnId` / `rootTurnId` 交给 `runSubagent`，用于持久化委派血缘，见[子代理](subagents.md)。
 - 执行目标冻结：权限审批前，`tool-executor.ts` 解析并持久化 `ToolExecutionTarget`（设备、后端类型、cwd、路径风格、词法/规范路径、运行时代次等）；重放时若这些字段与已批准的不一致，会给出漂移说明（`describeExecutionTargetDrift`），`selectionSource` 仅用于审计，不算安全属性。
 - 所有文件/命令工具的 schema 经 `withDeviceParam` 增加可选 `device` 字段；可选设备列表与会话默认放在提示词上下文里，不写进 schema（`device-schema.ts`）。
 - 路径语义：`TargetPathSemantics` 按目标的路径风格（`posix` / `windows` / `spec`）做纯词法操作（resolve、dirname、relative、contains、identityKey 等），与 NarraFork 宿主 OS 无关；Windows 风格比较不区分大小写。规范文件系统身份另由后端的 `resolvePathIdentity` 解析；本机实现（含 Bun 在 POSIX 上处理反斜杠文件名的逐段解析）在 `local-path-identity.ts`，不依赖后端与设置模块，git 当前基线 Worker 直接用它。工具应用 `backend.paths` 或 `path-resolve.ts` 的包装，不自行写宿主路径逻辑。
 - 远程后端的默认工作目录：`toolBaseCwd` 取设备默认目录；`bindSessionWorkspaceCwd` 只在上下文属于同一设备且路径对该设备是绝对路径时，才把会话自己的目录绑到后端上，避免 Windows 上下文的路径变成 POSIX 设备的基准目录。
 - 设备认证：服务器与执行器用基于设备令牌 SHA-256 的 HMAC 互证，转写串含版本、deviceRef、双方 nonce 与角色，nonce 为 32 字节 base64url，比较用 `timingSafeEqual`（`device-auth.ts`）。
 - 独占创建（`exclusive-create.ts`）：路径 ≤32768 字节、目录深度 ≤128、内容 ≤2,000,000 字节、总期限 30s，校验先于任何文件系统访问。
-- 本地后台命令（`local-backend.ts:execCommand` 收到 `backgroundSession`；cmd.exe 除外，Node 把它的命令行原样传入，执行器会逐个参数加引号，不是同一条命令）：先问 `local-executor/availability.ts:localExecutorEndpointWithin`（最多等 3 秒），本机执行器就绪且声明 `session.exec.exact.v1` 就经 `remote-session-exec.ts:startBackgroundExecSession` 在它的 exec 会话里跑——argv 由这里算好，与本进程直接启动时相同（`executorShellArgv`：`shell -c`，`freshShellEnv` 时 `shell -l -c`；Windows 上 Git Bash 为 `--login -c`，PowerShell 为 `-NonInteractive -Command`，非 fresh 时加 `-NoProfile`），环境整份传过去（Windows 上名字不分大小写，先按 Node spawn 的规则每个名字只留一份——键排序后取第一个，`win-env.ts:windowsSpawnEnvironment`——否则执行器会随机留一个；`exactEnv`：只用这一份，执行器不补自己的变量，也不补 `LANG`/`TERM` 等默认值，与本进程直接启动时一样）。还没声明这个特性的执行器（更早的 NarraFork 拉起、尚未原地升级）会忽略这两个字段，所以不用它，`openSession` 也把这个特性列为必需。只有确定没启动（`remote-session.ts:isDefiniteRefusal`：执行器回了错误 `DeviceRpcError`，或连接缺必需特性、根本没发出 `DeviceCapabilityError`）才调 `unbind` 撤销绑定、往下走原路径；其他失败（超时、断线后对账不上的 `RemoteSessionOpenUnknownError` 等）或已中止都原样抛出，保留绑定和停止意图，不换路径再跑一遍。
+- 本地后台命令（`local-backend.ts:execCommand` 收到 `backgroundSession`；cmd.exe 除外，Node 把它的命令行原样传入，执行器会逐个参数加引号，不是同一条命令）：先问路由表 `local-executor/routes.ts:localExecutorEndpointFor("exec.background")`（最多等 3 秒），本机执行器就绪且声明 `session.exec.exact.v1` 就经 `remote-session-exec.ts:startBackgroundExecSession` 在它的 exec 会话里跑——argv 由这里算好，与本进程直接启动时相同（`executorShellArgv`：`shell -c`，`freshShellEnv` 时 `shell -l -c`；Windows 上 Git Bash 为 `--login -c`，PowerShell 为 `-NonInteractive -Command`，非 fresh 时加 `-NoProfile`），环境整份传过去（Windows 上名字不分大小写，先按 Node spawn 的规则每个名字只留一份——键排序后取第一个，`win-env.ts:windowsSpawnEnvironment`——否则执行器会随机留一个；`exactEnv`：只用这一份，执行器不补自己的变量，也不补 `LANG`/`TERM` 等默认值，与本进程直接启动时一样）。还没声明这个特性的执行器（更早的 NarraFork 拉起、尚未原地升级）会忽略这两个字段，所以不用它，`openSession` 也把这个特性列为必需。只有确定没启动（`remote-session.ts:isDefiniteRefusal`：执行器回了错误 `DeviceRpcError`，或连接缺必需特性、根本没发出 `DeviceCapabilityError`）才调 `unbind` 撤销绑定、往下走原路径；其他失败（超时、断线后对账不上的 `RemoteSessionOpenUnknownError` 等）或已中止都原样抛出，保留绑定和停止意图，不换路径再跑一遍。
 - 本机 `glob` 在有界 Worker 池里扫描（`local-backend.ts:glob`），线程复用、空闲 30 秒；扫描失败、取消或超时的线程退役，不回主线程重扫。
 - 持久后台服务（`durable-service.ts`）：Unix 本机的 `background_kind: "service"` 把输出写到追加日志，包装 shell 记录退出码，清单记录 pid 与进程启动令牌，使计划内重启后新进程可核实并接管同一进程；落在 `<NARRAFORK_HOME>/background-services/<taskId>/`，终态后清理；Windows 不支持，回退普通管道执行；本机执行器接下后台命令时不走这条。
-- Git 工作区的远程调用类型在 `git-workspace-rpc.ts`，设备 RPC 的消息类型在 `rpc-types.ts`（`session.*` 的类型从 `shared/executor-protocol/` 再导出，Go 侧由它生成，见 [设备与远程执行](../remote/devices.md)）。
+- 设备 RPC 的连接帧、各方法的参数、结果和特性名都定义在 `shared/executor-protocol/`，`rpc-types.ts` 与 `git-workspace-rpc.ts`（另有 Git 工作区调用的超时和字节上限）只是再导出，Go 侧由它生成，见 [设备与远程执行](../remote/devices.md)。
 
 ## 从哪读起
 - `server/lib/agent/execution/backend.ts`：接口。
@@ -55,6 +56,7 @@ verified_at: 93eddc434510bc53949af186902fc50247fde57f
 - `local-backend.ts`：本机实现。
 - `subagent-directory.ts`：远程会话里 Agent 子代理在设备上的目录（设备语法，不用宿主 `node:path`），以及审批比较用的同一对目录（`subagentDecisionDirectory`）。
 - 测试：`execution/__tests__/registry.test.ts`、`path-semantics.test.ts`、`device-auth.test.ts`、`durable-service.test.ts`、`subagent-directory.test.ts`
+- 一致性用例（设计 §7.1）：`execution/__tests__/backend-consistency.cases.ts` 里的 fs、搜索、命令用例不认实现，`backend-consistency.local.test.ts` 在主 CI 里对 `LocalBackend` 跑，`backend-consistency.executor.integration.ts` 在 executor 工作流里对源码构建的本机执行器（经 `executorBackendFor(LOCAL_EXECUTOR_ENDPOINT_ID)` 拿到的 `ExecutorBackend`）跑。已知差异写在用例里：杀掉命令后 `ExecutorBackend` 的 `exited` 以 RPC aborted 拒绝、`LocalBackend` 正常返回；`conditionalWriteFileBytes` 只有 `ExecutorBackend` 有，暂无用例。Windows 上执行器的前台命令一律用 PowerShell，`LocalBackend` 会自己挑 shell（找得到 Git Bash 就用它），所以用例按 `shell` 选 POSIX 或 PowerShell 写法。新增能力或改动后端行为时，先往这里加用例。
 - `server/lib/tool-execution-target-projection.ts`：工具调用记录的执行目标有两份（结构化的 `executionTargetsJson` 计划，和更早的平铺列 `executionDeviceId`/`executionCwd`…），`toolCallWithExecutionTargets` 是把它们还原成 API 形状（`ApiExecutionTarget`）的唯一入口，按叙述者的消息视图与全局执行日志都走它，`selectionSource` 取 `explicit` / `session_default` / `local_default`。
 - 设备侧：`server/services/device-connection-service.ts` 把远程设备注册成后端并注入解析器；设备令牌互证见 `device-auth.ts`。
 

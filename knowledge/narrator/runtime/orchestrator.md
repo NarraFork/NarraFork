@@ -38,7 +38,7 @@ keywords:
   - 跟随父会话模型
   - RuntimePolicy
 status: draft
-verified_at: a58f7f0c894d9f5a651529336afeee76f365b82e
+verified_at: 1895cb5abc3f6e3e8688a0d9ef0969054d3264e6
 ---
 # 调度与执行
 
@@ -47,6 +47,8 @@ verified_at: a58f7f0c894d9f5a651529336afeee76f365b82e
 ## 关键规则
 - 所有权：`tryClaimExecution` 是同步 CAS，已有 owner 返回 null；owner 的 `release()` 只在自己仍是当前 owner 时生效，晚到的收尾不能释放新执行（`ownership.ts`）。种类只有 `run` 与 `tool-replay`。
 - 启动结果：`startNarratorRun` 在 `acceptingRuns` 为 false 时返回 `notStartedReason: "admission_closed"`；owner 已被占返回 `"owned"`。`stopNarratorRunAdmission` 同时冻结检查点停止准入（`run.ts`）。
+- 起跑日志：每次真正起跑写一行 info「Run started」，`entry` 是请求里的 `RunEntry`（`message`、`queued_message`、`continue`、`recovery`、`restart_recovery`、`update_recovery`、`tool_reexecution`、`retry`、`edit`、`spec_continuation`、`injection`、`question_answer`、`inbox_wake`、`subagent_start`；没给是 `unspecified`），另带 `inboxWake`、`recovered`、空文本标记；没起跑写 debug「Run not started」。`entry` 只用于日志，没有代码按它分支。`narrator-session.ts` 的每个 `runAgentLoop` 入口、`subagent-runner.ts` 和重启/更新恢复都填它，一轮没有可见输入时靠这行查是谁起的。
+- 收件箱门槛：`run.inboxWake` 为真时，第一次排空收件箱（`drainAndPersistPendingInjections`）没交出任何输入就不发模型请求，写 info「Run stopped before its model request: no unread input」后结束（`orchestrator.ts:runAgentLoopUnlocked`）。
 - 执行主体：优先 `req.principal`，其次 `binding.principal`，再次会话的当前用户或注册的主体；仍为 undefined 则不启动并记警告（`executeRun`）。定时派发通过[收件箱](mailbox.md)另起运行，在 `binding.scheduledTaskId` 记录服务端任务来源；宿主自动续跑、恢复及定时委派保留绑定，主会话中独立的新交互不会继承此前的定时来源。模型不能从输入字段伪造任务来源；精确回放按[恢复规则](../recovery.md)判断。
 - 定时回合在请求模型前，用 `startTurnForRuntime` 持久化宿主提供的 `$scheduledRun` 来源；缺少逻辑运行 ID 或回合来源未能落库时停止，不执行模型。该记录用于精确回放，不从历史文本还原。
 - `beforeQuestionModelInput` 在模型收到实际异步答复前复核未采用回执的主体/定时来源；混合或无法验证时 CAS 写入同一逻辑运行、更新 live 绑定并记录精确回合，只禁止跨会话 Recall。持久化失败不发请求；回合重入、委派和工具重放保留限制。
@@ -67,6 +69,7 @@ verified_at: a58f7f0c894d9f5a651529336afeee76f365b82e
   - 其余 → `completed`。
 - 失败状态按 pass 结算：`onErrorCleanup` 可提前置 `hadError` 并记录 `terminalStatus`；只有既有续跑规则已准入的新 pass（例如工作区重放、held 运行接收明确输入）到达模型调用前，才可清旧 `hadError`、`terminalStatus`、`finalText`。先检查 `active.alive`、当前 owner 与未取消的请求信号，成功写 `working`（`unlessArchived`）后再次检查；归档拒绝写入则中断，不清旧状态。新 pass 成功后不遗留旧诊断；新 pass 失败则按其自身错误收尾（`orchestrator.ts:runAgentLoopUnlocked`）。
 - 每个 pass 开始时重读的叙述者配置（模型、权限模式、覆盖项等）和前缀构建读的行都按列投影（`orchestrator.ts:PASS_NARRATOR_COLUMNS`、`PREFIX_NARRATOR_COLUMNS`，经 `narratorService.getColumns`），不读整行大列；不缓存，改配置后下一次请求即生效。运行的 `finally` 把请求期间留在内存的上下文用量快照写库一次（`flushNarratorContextUsage`，见[上下文与压缩](../context.md)）。
+- 组装 `AgentConfig` 时，orchestrator 从 `freshNarrator.traits` 恢复 `codexLineage` 与 `promptCacheKey`：子代理根 session/cache 在 `codexLineage.sessionId`，通用 `promptCacheKey` 经 `narratorPromptCacheKey` 读取，来自 full-prefix aside 的 `prompt-cache-key:` trait，记录源在当前 provider 的实际缓存键；普通子代理即使遗留旧通用 trait 也会忽略它，新建子代理不再写后者，二级 aside 的普通 Responses 子线程键与 Codex 根键因此可以不同。`rootTurnId` 取血缘里的根 turn（缺省由 loop 等于本次 turnId）；`stickySessionSeed` 对子代理取直接 `parentNarratorId`，对顺便提问取 `askInPassingGroupId`，而 `stickySessionKey` 仍是当前 narratorId。血缘 trait 不下发前端，且只有 Codex 模式投影到线上，见 [Codex](../../agent/providers/codex.md)。
 - 轮后的 `injection-drain` 只在 `hadError` 为 false 时排空注入并续跑；失败前排队的 Watch/agent 通知不能自行授权恢复。没有获准的新 pass 时，真实失败保留错误终态，`allowInboxWake` 为 false，排队输入保留。错误清理不扩大续跑来源，也不改变取消、held 本地 Stop 与整次运行取消的区别。
 - 预算：上下文溢出重试 2 次（`MAX_CONTEXT_OVERFLOW_RETRIES`），回合中断重试 3 次，配额等待每次运行 3 次，`auto:` 源切换每次运行 3 次（`MAX_AUTO_SWITCHES_PER_RUN`）。
 - `auto:` 模型：等待不超过 15 分钟则等，否则切到另一个能服务同模型的来源；`<前缀>:<模型>` 不切换（`auto-forced-switch.ts`）。

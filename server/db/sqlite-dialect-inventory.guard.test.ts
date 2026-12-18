@@ -410,6 +410,10 @@ const SQLITE_ONLY_MODULES: ReadonlyMap<string, string> = new Map([
 	["server/db/migrate-narrator-drafts.ts", "one-time SQLite data migration"],
 	["server/db/integrity-probe-worker.ts", "read-only `PRAGMA integrity_check` subprocess"],
 	[
+		"server/db/integrity-protocol.ts",
+		"SQLite integrity probe verdicts and corruption result codes",
+	],
+	[
 		"server/db/wal-checkpointer.ts",
 		"owns the background WAL checkpointer thread and the main connection's `wal_autocheckpoint`",
 	],
@@ -496,6 +500,7 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/services/resource-protection-index.ts": ["driver", "handle"],
 	"server/db/integrity-check.ts": ["connectionModule", "sqliteCli"],
 	"server/db/integrity-probe-worker.ts": ["driver", "pragma"],
+	"server/db/integrity-protocol.ts": ["errorCode"],
 	// WAL checkpoints off the main thread: the supervisor, its thread, and the polling policy.
 	"server/db/wal-checkpointer.ts": ["driver", "pragma"],
 	"server/db/wal-checkpointer-worker.ts": ["driver", "connectionModule", "pragma"],
@@ -777,6 +782,9 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	// One-time sharded rowid walk that moves legacy narrator blobs to their side table
 	// (SQLite-only; PostgreSQL moves them in its migration).
 	"server/services/narrator-context-blobs-backfill.ts": ["driver", "handle", "rowid"],
+	// One-time sharded rowid walk that moves legacy tool results to their side table
+	// (SQLite-only; PostgreSQL copies them in the migration that drops the column).
+	"server/services/tool-outputs-backfill.ts": ["driver", "handle", "rowid"],
 	// Side-table helpers: the `*Sync`/`*Native` executors are SQLite; `*Query` is portable.
 	"server/services/narrator-context-blobs.ts": ["driver", "drizzleDialect"],
 	"server/services/token-recalculation-sqlite.ts": ["driver"],
@@ -869,6 +877,9 @@ function isExempt(posixPath: string): boolean {
 
 function collectSourceFiles(dir: string, out: string[] = []): string[] {
 	for (const entry of readdirSync(dir)) {
+		// Hidden entries hold no production code, and other tests create and delete
+		// dot-prefixed probes (compiled-worker tests) while this scan runs.
+		if (entry.startsWith(".")) continue;
 		const full = join(dir, entry);
 		if (statSync(full).isDirectory()) {
 			if (SKIP_DIR_NAMES.has(entry)) continue;

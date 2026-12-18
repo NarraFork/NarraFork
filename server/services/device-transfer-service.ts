@@ -37,6 +37,7 @@ import {
 	decodeChunkFrame,
 	encodeChunkFrame,
 	FEATURE_FS_STAT_RESOLVED_PATH_V1,
+	FEATURE_TRANSFER_UPLOAD_CONTENT_IDENTITY_V1,
 	type FsStatResult,
 	type TransferBeginResult,
 	type TransferDirection,
@@ -765,7 +766,7 @@ async function uploadFileInner(args: {
 	const contentDigest = await hashFileSha256(src, args.signal);
 	const supportsContentIdentity = hasDeviceProtocolFeature(
 		deviceId,
-		"transfer.upload-content-identity.v1",
+		FEATURE_TRANSFER_UPLOAD_CONTENT_IDENTITY_V1,
 	);
 	// Own the local handle before starting any remote receiver. Even a failed or
 	// timed-out begin may have reached the executor, so it needs the same abort

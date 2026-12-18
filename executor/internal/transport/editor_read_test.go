@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/narrafork/executor/internal/handlers"
+	"github.com/narrafork/executor/internal/protocol"
 	"github.com/narrafork/executor/internal/rpc"
 )
 
@@ -294,7 +295,7 @@ func TestEditorRawReadLoopback(t *testing.T) {
 			}
 			found := false
 			for _, feature := range ts.hello.Capabilities.Features {
-				if feature == rpc.FeatureEditorRawReadV1 {
+				if feature == protocol.FeatureEditorRawReadV1 {
 					found = true
 				}
 			}

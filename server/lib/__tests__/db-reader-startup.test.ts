@@ -383,8 +383,10 @@ test("main runs every gated startup service through the recovery initializer", (
 	expect(start).toBeGreaterThanOrEqual(0);
 	expect(end).toBeGreaterThan(start);
 	const initializer = source.slice(start, end);
+	expect(source).not.toMatch(
+		/(?:scheduleBackgroundIntegrityCheck|startDatabaseIntegrityCheck|runIntegrityProbe)\s*\(/,
+	);
 	for (const call of [
-		"scheduleBackgroundIntegrityCheck(startupShutdownState)",
 		"startHeartbeat()",
 		"initDeviceConnectionService()",
 		"initDeviceTransferService()",
@@ -404,6 +406,7 @@ test("main runs every gated startup service through the recovery initializer", (
 		"startTableRetentionMaintenance()",
 		"startToolOutputClearedBackfill()",
 		"startNarratorContextBlobsBackfill()",
+		"startToolOutputsBackfill()",
 		'startTeamDatabaseMaintenance("status"',
 	])
 		expect(initializer).toContain(call);

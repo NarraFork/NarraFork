@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { drizzle as drizzleProxy } from "drizzle-orm/pg-proxy";
 import { migrate } from "drizzle-orm/pg-proxy/migrator";
 import { applyPendingMigrationsByHash } from "../../server/db/run-migrations";
-import { migrationScript, psqlProxyCallback } from "./pg-baseline-model";
+import { psqlProxyCallback, quietMigrationScript } from "./pg-baseline-model";
 import { withPostgres } from "./pg-test-harness";
 
 async function migrationFixture(
@@ -176,7 +176,7 @@ describe("native media migration upgrades", () => {
 							migrate(
 								db,
 								async (queries) => {
-									await run(`BEGIN;\n${migrationScript(queries)}\nCOMMIT;`);
+									await run(`BEGIN;\n${quietMigrationScript(queries)}\nCOMMIT;`);
 								},
 								{ migrationsFolder: folder },
 							);
@@ -271,7 +271,7 @@ describe("native media migration upgrades", () => {
 								migrate(
 									db,
 									async (queries) => {
-										await run(`BEGIN;\n${migrationScript(queries)}\nCOMMIT;`);
+										await run(`BEGIN;\n${quietMigrationScript(queries)}\nCOMMIT;`);
 									},
 									{ migrationsFolder: folder },
 								);
@@ -378,7 +378,7 @@ describe("native media migration upgrades", () => {
 							migrate(
 								db,
 								async (queries) => {
-									await run(`BEGIN;\n${migrationScript(queries)}\nCOMMIT;`);
+									await run(`BEGIN;\n${quietMigrationScript(queries)}\nCOMMIT;`);
 								},
 								{ migrationsFolder: folder },
 							);

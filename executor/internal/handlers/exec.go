@@ -9,6 +9,8 @@ import (
 	"os/exec"
 	"sync"
 	"time"
+
+	"github.com/narrafork/executor/internal/protocol"
 )
 
 // execDrainDelay bounds inherited output pipes after the command exits or is
@@ -23,15 +25,24 @@ func (h *Handlers) ExecStart(ctx context.Context, params map[string]any, onStrea
 	if h.disableShell {
 		return nil, fmt.Errorf("shell execution is disabled on this executor (--disable-shell)")
 	}
-	command := stringParam(params, "command")
-	cwd, err := h.guardedExistingPath(params, "cwd")
+	var p protocol.ExecStartParams
+	assigned := decodeParams(params, &p)
+	command := p.Command
+	cwd, err := h.existingPath("cwd", p.Cwd)
 	if err != nil {
 		return nil, err
 	}
-	timeoutMs := intParam(params, "timeoutMs", 120000)
+	// Required, but an older caller that left them out still gets the old defaults.
+	timeoutMs := p.TimeoutMs
+	if !assigned["timeoutMs"] {
+		timeoutMs = 120000
+	}
 	// Output is buffered on the executor before delivery, so the caller's cap must
 	// never exceed this executor's own RPC budget (same rule as fs/grep/glob/git).
-	maxBytes := intParam(params, "maxBytes", h.maxRpcBytes)
+	maxBytes := p.MaxBytes
+	if !assigned["maxBytes"] {
+		maxBytes = h.maxRpcBytes
+	}
 	if maxBytes <= 0 || maxBytes > h.maxRpcBytes {
 		maxBytes = h.maxRpcBytes
 	}
@@ -42,7 +53,7 @@ func (h *Handlers) ExecStart(ctx context.Context, params map[string]any, onStrea
 	shell, shellArgs := loginShell(command)
 	cmd := exec.CommandContext(runCtx, shell, shellArgs...)
 	cmd.Dir = cwd
-	cmd.Env = commandEnv(boolParam(params, "freshEnv"), params)
+	cmd.Env = commandEnv(p.FreshEnv, p.Env)
 	configureProcAttr(cmd) // platform-specific: new process group
 
 	// Let os/exec own the copying goroutines and bounded pipe closure.
@@ -230,9 +241,9 @@ func (b *execStreamBuffer) send(ctx context.Context, stream StreamFunc) {
 			b.abort()
 			return
 		}
-		name := "stdout"
+		name := protocol.ChannelStdout
 		if channel == 1 {
-			name = "stderr"
+			name = protocol.ChannelStderr
 		}
 		stream(name, chunk)
 		b.mu.Lock()

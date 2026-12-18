@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 
 /** Module mocks live in a subprocess so neither a DB nor other tests' transports are touched. */
 test("remote bounded file RPCs negotiate features and preserve deadlines, cancellation and generation", async () => {
-	const backendPath = fileURLToPath(new URL("./device-remote-backend.ts", import.meta.url));
+	const backendPath = fileURLToPath(new URL("./executor-backend.ts", import.meta.url));
 	const connectionPath = fileURLToPath(new URL("./device-connection-service.ts", import.meta.url));
 	const settingsPath = fileURLToPath(new URL("../lib/settings/index.ts", import.meta.url));
 	const source = `
@@ -36,8 +36,8 @@ mock.module(${JSON.stringify(connectionPath)}, () => ({
     throw new Error("Unexpected RPC " + method);
   }
 }));
-const { RemoteBackend } = await import(${JSON.stringify(backendPath)});
-const backend = new RemoteBackend("DeviceCase", { connectionGeneration: 7, defaultCwd: "/work", platform: {os: "linux", arch: "x64"}, supportsFsStatResolvedPath: true, supportsFsReadAtomicResolvedPath: true, supportsFsWriteAtomicResolvedPath: true });
+const { ExecutorBackend } = await import(${JSON.stringify(backendPath)});
+const backend = new ExecutorBackend("DeviceCase", { connectionGeneration: 7, defaultCwd: "/work", platform: {os: "linux", arch: "x64"}, supportsFsStatResolvedPath: true, supportsFsReadAtomicResolvedPath: true, supportsFsWriteAtomicResolvedPath: true });
 const abort = new AbortController();
 await assert.rejects(backend.glob("**/*", {cwd: "/work", timeoutMs: 1500}), /unsupported glob.bounded.v1/);
 features.add("glob.bounded.v1");

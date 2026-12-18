@@ -2811,7 +2811,10 @@ export const handleNarratorWS = {
 					// connection is still subscribed and any structural change (delete /
 					// compact) already arrives via its own realtime broadcast. A truly
 					// unresolvable anchor still falls back to full_reload via the hitLimit
-					// path inside sendCatchUpForAnchor.
+					// path inside sendCatchUpForAnchor, and so does a row inserted below
+					// the anchor while this socket was gone (a compact marker placed at its
+					// boundary): its broadcast never reached this client, so
+					// getMessagesAfter reports hitLimit for it.
 					sendCatchUpForAnchor(ws, narratorId, catchUpAnchor, requestId).catch((err: unknown) =>
 						logger.warn("sync_check catch-up failed", { error: String(err) }),
 					);

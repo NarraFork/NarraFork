@@ -49,10 +49,10 @@ import {
 	type FacetName,
 	type JournalEntry,
 	type LedgerRow,
-	migrationScript,
 	parseCatalog,
 	parseDeparseOutput,
 	psqlProxyCallback,
+	quietMigrationScript,
 	type Snapshot,
 } from "./pg-baseline-model";
 import { physicalColumnOrderFromSql } from "./pg-baseline-sql-order";
@@ -223,7 +223,7 @@ describe("PostgreSQL baseline", () => {
 					db,
 					async (queries) => {
 						migrationStatements += queries.length;
-						const applied = await exec(migrationScript(queries));
+						const applied = await exec(quietMigrationScript(queries));
 						if (applied.code !== 0) {
 							throw new Error(`migration failed (${applied.code}): ${applied.stderr.slice(-600)}`);
 						}
@@ -278,7 +278,7 @@ INSERT INTO narrator_messages (id,narrator_id,role,content_json,created_at) VALU
 INSERT INTO narrator_tool_calls (id,narrator_id,message_id,tool_use_id,tool_name,created_at) VALUES ('fresh-tc','fresh-n','fresh-m','fresh-tu','Bash','t');
 INSERT INTO narrator_tool_continuations (id,tool_call_id,narrator_id,update_epoch,kind,created_at,updated_at) VALUES ('fresh-c','fresh-tc','fresh-n','e','deferred_tool','t','t');
 INSERT INTO background_tasks (id,parent_narrator_id,type,status,started_at,created_at,updated_at) VALUES ('fresh-b','fresh-n','bash','running','t','t','t');
-SELECT json_build_array((SELECT next_seq FROM narrators WHERE id='fresh-n'), (SELECT insert_seq FROM narrators WHERE id='fresh-n'), (SELECT insert_seq FROM background_tasks WHERE id='fresh-b'), (SELECT insert_seq FROM narrator_tool_continuations WHERE id='fresh-c'))::text;`);
+SELECT json_build_array(COALESCE((SELECT next_seq FROM narrator_runtime WHERE narrator_id='fresh-n'), 0), (SELECT insert_seq FROM narrators WHERE id='fresh-n'), (SELECT insert_seq FROM background_tasks WHERE id='fresh-b'), (SELECT insert_seq FROM narrator_tool_continuations WHERE id='fresh-c'))::text;`);
 				if (fresh.code !== 0) throw new Error(`Fresh identity probe failed: ${fresh.stderr}`);
 				expect(JSON.parse(fresh.stdout.trim())).toEqual([0, 1, 1, 1]);
 
@@ -521,7 +521,7 @@ CREATE UNIQUE INDEX "idx_integration_authorities_source_grant" ON "integration_a
 							await migrate(
 								db,
 								async (queries) => {
-									const applied = await exec(migrationScript(queries));
+									const applied = await exec(quietMigrationScript(queries));
 									if (applied.code !== 0)
 										throw new Error(`prefix migration failed: ${applied.stderr.slice(-600)}`);
 								},
@@ -596,7 +596,7 @@ CREATE UNIQUE INDEX "idx_integration_authorities_source_grant" ON "integration_a
 							migrate(
 								db,
 								async (queries) => {
-									await run(`BEGIN;\n${migrationScript(queries)}\nCOMMIT;`);
+									await run(`BEGIN;\n${quietMigrationScript(queries)}\nCOMMIT;`);
 								},
 								{ migrationsFolder: folder },
 							);
@@ -668,7 +668,12 @@ WHERE left(table_name,length('__nf_missing__'))='__nf_missing__';`);
 								`SELECT coalesce(json_agg(x),'[]'::json)::text FROM (${sql}) x`,
 								"upgrade probe",
 							)) as Record<string, unknown>[];
-						expect(await queryRows(`SELECT id,next_seq FROM narrators ORDER BY id`)).toEqual([
+						// The counter-retirement migration moved each legacy next_seq into narrator_runtime.
+						expect(
+							await queryRows(
+								`SELECT n.id,rt.next_seq FROM narrators n JOIN narrator_runtime rt ON rt.narrator_id=n.id ORDER BY n.id`,
+							),
+						).toEqual([
 							{ id: "old-a", next_seq: 12 },
 							{ id: "old-empty", next_seq: 0 },
 						]);
@@ -686,7 +691,9 @@ INSERT INTO background_tasks (id,parent_narrator_id,type,status,started_at,creat
 INSERT INTO narrator_tool_calls (id,narrator_id,message_id,tool_use_id,tool_name,created_at) VALUES ('tc3','old-a','m0','tu3','Bash','t');
 INSERT INTO narrator_tool_continuations (id,tool_call_id,narrator_id,update_epoch,kind,created_at,updated_at) VALUES ('c3','tc3','old-a','epoch','deferred_tool','t','t');`);
 						expect(
-							await queryRows(`SELECT next_seq,insert_seq FROM narrators WHERE id='new'`),
+							await queryRows(
+								`SELECT COALESCE((SELECT next_seq FROM narrator_runtime WHERE narrator_id='new'),0) AS next_seq,insert_seq FROM narrators WHERE id='new'`,
+							),
 						).toEqual([{ next_seq: 0, insert_seq: 3 }]);
 						for (const table of ["background_tasks", "narrators", "narrator_tool_continuations"]) {
 							expect(
@@ -696,18 +703,18 @@ INSERT INTO narrator_tool_continuations (id,tool_call_id,narrator_id,update_epoc
 						// Append and interior shift share the counter, with no unique seq index.
 						await run(`INSERT INTO narrator_messages (id,narrator_id,role,content_json,created_at) VALUES ('m12','old-a','user','[]','t'),('m-shift','old-a','user','[]','t');
 BEGIN;
-WITH claimed AS (UPDATE narrators SET next_seq=next_seq+1 WHERE id='old-a' RETURNING next_seq-1 AS seq)
+WITH claimed AS (UPDATE narrator_runtime SET next_seq=next_seq+1 WHERE narrator_id='old-a' RETURNING next_seq-1 AS seq)
 INSERT INTO narrator_message_refs (id,narrator_id,message_id,seq) SELECT 'new-ref','old-a','m12',seq FROM claimed;
 COMMIT;
 BEGIN;
-UPDATE narrators SET next_seq=next_seq+1 WHERE id='old-a';
+UPDATE narrator_runtime SET next_seq=next_seq+1 WHERE narrator_id='old-a';
 UPDATE narrator_message_refs SET seq=seq+1 WHERE narrator_id='old-a' AND seq>=5;
 INSERT INTO narrator_message_refs (id,narrator_id,message_id,seq) VALUES ('shift-ref','old-a','m-shift',5);
 COMMIT;
-BEGIN; UPDATE narrators SET next_seq=next_seq+1 WHERE id='old-a'; ROLLBACK;`);
-						expect(await queryRows(`SELECT next_seq FROM narrators WHERE id='old-a'`)).toEqual([
-							{ next_seq: 14 },
-						]);
+BEGIN; UPDATE narrator_runtime SET next_seq=next_seq+1 WHERE narrator_id='old-a'; ROLLBACK;`);
+						expect(
+							await queryRows(`SELECT next_seq FROM narrator_runtime WHERE narrator_id='old-a'`),
+						).toEqual([{ next_seq: 14 }]);
 						expect(
 							(
 								await queryRows(
@@ -757,11 +764,11 @@ INSERT INTO narrator_tool_continuations (id,tool_call_id,narrator_id,update_epoc
 						);
 						expect(checkMigrationLedger(entries, hashes, ledger as LedgerRow[])).toEqual([]);
 						// A real ledger replay must not rerun backfill and lower an already-advanced counter.
-						await run(`UPDATE narrators SET next_seq=99 WHERE id='old-a'`);
+						await run(`UPDATE narrator_runtime SET next_seq=99 WHERE narrator_id='old-a'`);
 						await apply(MIGRATIONS_FOLDER);
-						expect(await queryRows(`SELECT next_seq FROM narrators WHERE id='old-a'`)).toEqual([
-							{ next_seq: 99 },
-						]);
+						expect(
+							await queryRows(`SELECT next_seq FROM narrator_runtime WHERE narrator_id='old-a'`),
+						).toEqual([{ next_seq: 99 }]);
 						return {
 							counts,
 							ledgerRows: ledger.length,

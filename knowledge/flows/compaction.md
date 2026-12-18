@@ -28,7 +28,7 @@ keywords:
   - 主模型压缩
   - generatePrimaryModelCompactSummary
 status: draft
-verified_at: f3169cf3f8206da669ae60391dee88b4b48f18f1
+verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
 ---
 # 一次上下文压缩
 
@@ -43,13 +43,13 @@ verified_at: f3169cf3f8206da669ae60391dee88b4b48f18f1
 2. 前一次压缩的结果还没被循环应用时（`hasPendingHistoryCompact` 或 `isCompactDone`），用量触发被跳过，避免对即将缩小的上下文再压一次。
 3. 选边界：`narratorService.getCompactBoundaryMessage(narratorId, getAutoCompactKeepPairs())` 找出保留最近若干对消息之外的压缩边界（保留对数限制在 1–25）；找不到边界就不压缩。手动压缩可带 `beforeMessageId`。
 4. 加锁：`compactLocks` 每个叙述者一把；已有压缩时 blocking 请求等待它并把后台升级为 blocking，`triggerMidTurnCompact` 直接跳过。见 [上下文与压缩](../narrator/context.md)。
-5. 插入标记：`persistCompactingMessage` 在边界处插入一条状态为 compacting 的 system 标记消息，设置 `compacting` 子状态，广播 `message`（标记消息，重试时为 `message_updated`）与 `compacting`，界面显示压缩中。
+5. 插入标记：`persistCompactingMessage` 在边界处插入一条状态为 compacting 的 system 标记消息，设置 `compacting` 子状态，广播 `message`（标记消息，重试时为 `message_updated`）与 `compacting`，界面显示压缩中。标记落在历史中间（边界处，后续 `seq` 顺延）；当时断线的客户端收不到这条广播，重连追赶检测到锚点之下的新行后让它整体重载（`narrator-messages.ts:hasRowInsertedBelowAnchor`）。
 6. 生成摘要，两条路：
-   - 主模型（`resolveCompactUsePrimaryModel(narrator.compactUsePrimaryModelOverride)` 为真、调用方未指定模型、且 `currentPrimaryCompactAnchor` 找到可用锚点）：`narratorContext.generatePrimaryModelCompactSummary` 重放主模型最近一次请求的缓存前缀，后缀只放前缀之后的消息（按锚点 `lastMessageId` 取，见[缓存前缀分叉](../agent/cached-prefix-fork.md)）。锚点须由当前 model/provider、基于当前 `contextSummary` 生成，手动和自动压缩都适用。
+   - 主模型（`resolveCompactUsePrimaryModel(narrator.compactUsePrimaryModelOverride)` 为真、调用方未指定模型、且 `currentPrimaryCompactAnchor` 找到可用锚点）：`narratorContext.generatePrimaryModelCompactSummary` 重放主模型最近一次请求的缓存前缀，后缀只放前缀之后的消息（按锚点 `lastMessageId` 取，见[缓存前缀分叉](../agent/cached-prefix-fork.md)）。锚点须由当前 model/provider、基于当前 `contextSummary` 生成，手动和自动压缩都适用。该 diagnostic fork 是独立辅助 turn：`codexSessionId`、`turnId`、`rootTurnId` 都重置为它的 `transportSessionKey`，不带源会话的 `codexLineage`。Codex 的 header/body session/thread 都是诊断自身，只有 `prompt_cache_key` 保留父请求的缓存键。
    - 带边界时，边界之前的尾部消息进 `<recent_messages_after_cached_prefix>` 被总结，边界及之后进 `<kept_verbatim_after_compaction>` 并要求不重复总结（与 `getMessagesBefore` 一致：边界消息本身保留）；边界不在历史里或前缀已越过边界则回退。
    - 发送前用锚点 promptTokens + 后缀估算 + 输出预留（min(16384, 窗口/4)）判断是否超窗口，超出或缺用量即回退；超长错误、校验错误、不可重试错误立即回退，可重试错误最多 `PRIMARY_COMPACT_MAX_ATTEMPTS`（2）次，预算独立，不占 `compactMaxRetries`；停滞直接中止本次请求以便回退。用户换模则放弃主模型路径。
    - 回退或未启用：`narratorContext.generateCompactSummary` 用摘要模型（`settings.agent.summaryModel` 或调用方指定）读"上次压缩以来"的模型历史。两条路的流式输出都由 watchdog 监控；超时或停滞判失败。
-7. 分支，成功：在叙述者的变更准入内 `finalizeCompactingMessage` 一个事务里把该引用置 `isCompact = 1`，写 `narrators.contextSummary`，清 `apiConversationId` 与上下文用量快照；随后重置上游会话、标记"历史压缩待应用"，广播 `message_updated`（带压缩后占用估算）与 `compact_done`。标记与摘要状态冲突时报 `COMPACT_FINALIZE_CONFLICT`。
+7. 分支，成功：在叙述者的变更准入内 `finalizeCompactingMessage` 一个事务里把该引用置 `isCompact = 1`，经 `writeNarratorContextBlobsSync` 把摘要写进侧表 `narrator_context_blobs`（见[表结构](../data/schema.md)），清 `apiConversationId` 与上下文用量快照；随后重置上游会话、标记"历史压缩待应用"，广播 `message_updated`（带压缩后占用估算）与 `compact_done`。标记与摘要状态冲突时报 `COMPACT_FINALIZE_CONFLICT`。
 8. 分支，失败 / 取消 / 超时：标记被定为 failed（带原因）或还原，广播 `compact_failed`，`contextSummary` 不变。
 9. 之后的请求怎么读：`model-history-query.ts` 查最近一个 `is_compact = 1` 的 `seq` 作为游标，只读 `seq` 大于它、未被分段压缩隐藏、非 `disp` 的消息；摘要不在消息里，而是随 `contextSummary` 进入 `buildSystemPrompt`。见 [模型历史](../narrator/runtime/model-history.md)、[提示词与注入](../narrator/prompts.md)。
 10. 运行中的循环：下一次请求前，`rebuildRequestHistory` / `onBeforeTurn` 钩子重建历史与系统提示词（并 `clearActiveHistoryCompactPending`）；本轮已发出的请求不受影响。

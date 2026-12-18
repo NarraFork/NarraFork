@@ -93,7 +93,20 @@ import {
 	bufferedModePatch,
 	ordinaryBufferReorder,
 } from "@shared/buffer-queue-mode";
-import { and, asc, desc, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import {
+	and,
+	asc,
+	desc,
+	eq,
+	exists,
+	gt,
+	inArray,
+	isNotNull,
+	isNull,
+	lt,
+	or,
+	sql,
+} from "drizzle-orm";
 import type { BunSQLDatabase } from "drizzle-orm/bun-sql";
 import { WriteConflictError } from "../../db/backend/write-port";
 import { withPgRetry } from "../../db/pg-retry";
@@ -103,6 +116,7 @@ import {
 	runtimeAwaitedTerminalConsumptions as consumptions,
 	narratorBufferedMessages as mailbox,
 	narratorMessageRefs,
+	narratorQuestions,
 	narrators,
 	narratorToolCalls,
 	narratorToolContinuations,
@@ -110,7 +124,9 @@ import {
 } from "../../db/postgres-schema";
 import { generateId } from "../../lib/id";
 import { logger } from "../../lib/logger";
+import { narratorActivityStaleSql, narratorActivityStamp } from "../narrator-activity-stamp";
 import { lockPgNarratorRefs, restrictPgNarratorLocks } from "../narrator-refs/postgres-store";
+import { bumpMessageVersionsPg } from "../narrator-runtime-counters";
 import { MAILBOX_LIMITS as L } from "./limits";
 import {
 	AWAITED_TERMINAL_CONSUMED_REASON,
@@ -1068,10 +1084,17 @@ export function createPostgresRuntimeQueue(
 			const sender = senders[0];
 			const ids = [senderId];
 			if (sender?.type === "subagent" && sender.parentNarratorId) ids.push(sender.parentNarratorId);
+			await bumpMessageVersionsPg(tx, ids);
+			const stamp = narratorActivityStamp();
 			await tx
 				.update(narrators)
-				.set({ messageVersion: sql`${narrators.messageVersion} + 1`, updatedAt: now() })
-				.where(inArray(narrators.id, ids));
+				.set({ updatedAt: stamp.at })
+				.where(
+					and(
+						inArray(narrators.id, ids),
+						narratorActivityStaleSql(narrators.updatedAt, stamp.staleBefore),
+					),
+				);
 			const toolCallId = input.senderToolCallId ?? row.sourceToolCallId ?? undefined;
 			const attempt = input.sourceAttempt ?? row.sourceAttempt ?? undefined;
 			if (toolCallId && attempt != null) {
@@ -1602,6 +1625,7 @@ export function createPostgresRuntimeQueue(
 				resultRef: intent.resultRef,
 				summary: intent.summary,
 				dedupeKey,
+				passive: intent.passive === true,
 				updatedAt: now(),
 			})
 			.where(and(eq(outbox.id, slot.id), eq(outbox.state, "reserved")));
@@ -1673,6 +1697,7 @@ export function createPostgresRuntimeQueue(
 							logicalRunId: row.logicalRunId,
 							eventKind: row.eventKind,
 							resultRef: row.resultRef,
+							...(row.passive ? { passive: true } : {}),
 						},
 						L.publicationBytes,
 					);
@@ -1869,8 +1894,20 @@ export function createPostgresRuntimeQueue(
 					questionAnswerJson: sql<
 						string | null
 					>`CASE WHEN ${mailbox.kind} = 'task_notice' THEN (${mailbox.metadataJson}::jsonb -> 'questionAnswer')::text ELSE NULL END`,
+					questionResolved: exists(
+						db
+							.select({ id: narratorQuestions.id })
+							.from(narratorQuestions)
+							.where(
+								and(
+									eq(narratorQuestions.narratorId, mailbox.narratorId),
+									eq(narratorQuestions.answerMessageId, mailbox.recipientMessageId),
+									isNotNull(narratorQuestions.resolutionJson),
+								),
+							),
+					).mapWith(Boolean),
 					passive:
-						sql<boolean>`((${mailbox.kind} = 'agent_message' AND COALESCE(${mailbox.metadataJson}::jsonb -> 'isBroadcast', 'false'::jsonb) IN ('true'::jsonb, '1'::jsonb)) OR (${mailbox.kind} = 'task_notice' AND (${mailbox.metadataJson}::jsonb ->> 'eventKind') IN ('started', 'cancelled')))`.mapWith(
+						sql<boolean>`((${mailbox.kind} = 'agent_message' AND COALESCE(${mailbox.metadataJson}::jsonb -> 'isBroadcast', 'false'::jsonb) IN ('true'::jsonb, '1'::jsonb)) OR (${mailbox.kind} = 'task_notice' AND ((${mailbox.metadataJson}::jsonb ->> 'eventKind') IN ('started', 'cancelled') OR COALESCE(${mailbox.metadataJson}::jsonb -> 'passive', 'false'::jsonb) = 'true'::jsonb)))`.mapWith(
 							Boolean,
 						),
 				})
@@ -2007,6 +2044,8 @@ export function createPostgresRuntimeQueue(
 						eq(mailbox.state, "queued"),
 						eq(mailbox.kind, "task_notice"),
 						sql`(${mailbox.metadataJson}::jsonb ->> 'eventKind') NOT IN ('started', 'cancelled', 'question_answer')`,
+						// A passive notice waits for the recipient's next run (see isPassiveTaskNotice).
+						sql`COALESCE(${mailbox.metadataJson}::jsonb -> 'passive', 'false'::jsonb) <> 'true'::jsonb`,
 					),
 				)
 				.limit(1);
@@ -2030,6 +2069,7 @@ export function createPostgresRuntimeQueue(
 						eq(mailbox.kind, "task_notice"),
 						input.afterId ? gt(mailbox.id, input.afterId) : undefined,
 						sql`(${mailbox.metadataJson}::jsonb ->> 'eventKind') NOT IN ('started', 'cancelled')`,
+						sql`COALESCE(${mailbox.metadataJson}::jsonb -> 'passive', 'false'::jsonb) <> 'true'::jsonb`,
 					),
 				)
 				.orderBy(asc(mailbox.id))

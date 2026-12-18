@@ -44,7 +44,7 @@ keywords:
   - archivedWithNarratorId
   - narrator:status_changed
 status: draft
-verified_at: f3169cf3f8206da669ae60391dee88b4b48f18f1
+verified_at: 38874cfcf98e1d7c8c2e5a185ef16cdb6490bd62
 ---
 # 运行与停止
 
@@ -74,7 +74,7 @@ verified_at: f3169cf3f8206da669ae60391dee88b4b48f18f1
 - `server/services/narrator-service.ts:narratorService`（CRUD 与状态）、`prepareNarratorCreation`。
 - `server/services/narrator-session.ts:acceptUserMessage`、`feedMessageUnlocked`、`ensureNarrator`。
 - `server/services/narrator-executor.ts:executeAgentLoop`。
-- `narrator-session-state.ts`：`ActiveNarrator` 与缓冲邮箱/待决权限等内存状态类型；`narrator-subagent.ts` 只是子代理模块（alias/team/executor/runner/tools）的再导出桶。
+- `narrator-session-state.ts`：`ActiveNarrator` 与缓冲邮箱/待决权限等内存状态类型；`withNarratorWorkAdmission` 还把这次工作的数据库读放进根会话的读范围，让一个团队的读在读池里和别的团队轮流（见 [Worker 隔离](../../platform/workers.md)）；`narrator-subagent.ts` 只是子代理模块（alias/team/executor/runner/tools）的再导出桶。
 - 前端：`hooks/useNarrator.ts`（列表/分页/详情及文件树状态、回退预览等 hooks）、`lib/api/narrators.ts`（API 客户端）、`routes/narrators/`（`$narratorId`、`archived`、`index`、`workspace`）、`types/narrator.ts`（待决权限与异步提问类型）、`lib/agent-reference-store.ts`（按 WS 订阅的 agent 引用状态 unknown/unavailable/ready）、`hooks/useNarratorReadable.ts`（能否打开某会话，沿用 `useNarrator` 的请求与缓存）。
 - 测试：`server/services/__tests__/narrator-session-loop.test.ts`、`narrator-executor.test.ts`。
 

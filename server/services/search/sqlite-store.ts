@@ -48,7 +48,9 @@ import {
 	segmentCompactSql,
 } from "../../lib/db-worker/recall-sender";
 import { ValidationError } from "../../lib/errors";
+import { toolOutputSql } from "../../lib/tool-output-sql";
 import { narratorReadableSqlFragment } from "../narrator-acl";
+import { messageCountSql } from "../narrator-runtime-counters";
 import { narratorProjectIdText } from "../read/acl-sql";
 import type { SearchStore } from "./port";
 import { globalQueryTerms } from "./query";
@@ -227,7 +229,7 @@ export function createSqliteSearchStore(
 			  n.title as narrator_title, n.model, p.name as project_name`;
 
 	const NARRATOR_COLUMNS = `n.id, n.title, n.type, n.subagent_type, n.status, n.model,
-			  n.message_count, n.last_message_at, n.created_at, n.updated_at,
+			  ${messageCountSql("n")} AS message_count, n.last_message_at, n.created_at, n.updated_at,
 			  p.id as project_id, p.name as project_name`;
 
 	const KNOWLEDGE_ENTRY_COLUMNS = `e.id, e.collection_id, e.title, e.slug, e.tags_json, e.status,
@@ -991,7 +993,7 @@ export function createSqliteSearchStore(
 				 FROM (
 					SELECT src, instr(lower(src), lower(?)) AS pos, ord FROM (
 						SELECT 1 AS ord, ${cut("bb.model_text")} AS src
-						UNION ALL SELECT 2, ${cut(`(SELECT tc.output_json FROM narrator_tool_calls tc
+						UNION ALL SELECT 2, ${cut(`(SELECT ${toolOutputSql("tc")} FROM narrator_tool_calls tc
 							WHERE tc.block_id = bb.id ORDER BY tc.created_at DESC LIMIT 1)`)}
 						UNION ALL SELECT 3, ${cut("bb.payload")}
 					)

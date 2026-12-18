@@ -28,6 +28,7 @@ beforeEach(() => {
 		created_at TEXT, status TEXT DEFAULT 'success', is_file_history_checkpoint INTEGER DEFAULT 0,
 		tool_name TEXT DEFAULT 'Bash', result_message_id TEXT, input_json TEXT, output_json TEXT,
 		output_cleared INTEGER NOT NULL DEFAULT 0);
+		CREATE TABLE narrator_tool_outputs (tool_call_id TEXT PRIMARY KEY, output_json TEXT);
 		CREATE TABLE narrator_tool_continuations (id TEXT PRIMARY KEY, narrator_id TEXT,
 		tool_call_id TEXT, state TEXT, payload_json TEXT);
 		CREATE TABLE narrators (id TEXT PRIMARY KEY, parent_narrator_id TEXT,

@@ -14,6 +14,7 @@ import {
 	projects,
 } from "../db/schema";
 import { getNarratorWorkerTestDb } from "../services/__tests__/narrator-worker-fixture";
+import { exactly, writeRuntimeCountersSync } from "../services/narrator-runtime-counters";
 
 const fixture = getNarratorWorkerTestDb();
 const { db, sqlite } = fixture;
@@ -345,7 +346,7 @@ describe("narrator WebSocket message snapshot subscribe", () => {
 
 	it("forces a request-scoped reload when a version-only empty snapshot is stale", async () => {
 		await seedNarrators();
-		db.update(narrators).set({ messageVersion: 1 }).where(eq(narrators.id, "narrator-idle")).run();
+		writeRuntimeCountersSync(db, "narrator-idle", [exactly("message_version", 1)]);
 		const { ws, sent } = openFakeWs();
 
 		await handleNarratorWS.message(ws, {
@@ -394,7 +395,7 @@ describe("narrator WebSocket message snapshot subscribe", () => {
 				{ id: "ref-2", narratorId: "narrator-idle", messageId: "message-2", seq: 2 },
 			])
 			.run();
-		db.update(narrators).set({ messageVersion: 2 }).where(eq(narrators.id, "narrator-idle")).run();
+		writeRuntimeCountersSync(db, "narrator-idle", [exactly("message_version", 2)]);
 		const { ws, sent } = openFakeWs();
 
 		await handleNarratorWS.message(ws, {

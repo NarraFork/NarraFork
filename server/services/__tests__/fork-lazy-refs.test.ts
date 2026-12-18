@@ -12,6 +12,7 @@ import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
 import { narratorMessageRefs, narratorMessages, narrators } from "../../db/schema";
+import { messageVersionOf } from "../narrator-runtime-counters";
 import {
 	captureWorkerRejection,
 	captureWorkerRejectionThrower,
@@ -134,7 +135,7 @@ describe("fork materializes only post-compact refs", () => {
 		await db
 			.update(narrators)
 			.set({
-				contextSummary: "legacy summary",
+				legacyContextSummary: "legacy summary",
 				contextSummaryChars: 4,
 				contextSystemChars: 20,
 				contextToolsChars: 30,
@@ -430,7 +431,7 @@ describe("bounded inherited range preparation", () => {
 		await prepareRevertRefs(child.id, { kind: "from_seq", minSeq: 6 });
 		expect(await refsOf(child.id)).toEqual(before);
 		const version = db
-			.select({ version: narrators.messageVersion })
+			.select({ version: messageVersionOf(narrators) })
 			.from(narrators)
 			.where(eq(narrators.id, child.id))
 			.get()?.version;
@@ -439,7 +440,7 @@ describe("bounded inherited range preparation", () => {
 		expect((await lazyStateOf(child.id))?.refsBackfillCursor).toBe(2);
 		expect(
 			db
-				.select({ version: narrators.messageVersion })
+				.select({ version: messageVersionOf(narrators) })
 				.from(narrators)
 				.where(eq(narrators.id, child.id))
 				.get()?.version,

@@ -71,6 +71,26 @@ export function isNonTurnInjectionRow(
 }
 
 /**
+ * A "this context part changed" row (`narrator-epochs.ts` reconcile: `Context updated: models`).
+ * It is written on the request that already sees the new value, so it tells the narrator
+ * nothing it has to act on; the row before it holds the real tail. Leaving it as the tail
+ * is what let a restart resume an idle session into an empty turn ("已收到更新").
+ */
+export function isContextUpdateNoticeRow(
+	role: string | null | undefined,
+	elements: readonly unknown[],
+): boolean {
+	return (
+		role === "sys" &&
+		elements.some((element) => isRecord(element) && element.type === "context_update") &&
+		elements.every(
+			(element) =>
+				isRecord(element) && (element.type === "context_update" || element.type === "text"),
+		)
+	);
+}
+
+/**
  * The tool-declaration rebaseline notice (`tool-loading-service.ts:
  * requestToolDeclarationRebaseline`, e.g. `Team` after an upgrade on a `replace_tools` epoch):
  * a `user`-role `tool_loaded` row with `rebaseline: true` that the host writes, not a person.
@@ -94,16 +114,20 @@ export function isRebaselineNoticeRow(
 }
 
 /**
- * Host-written rows that are no turn of the conversation: the team conversion notes and the
- * rebaseline notice. One predicate for the composer (Retry / Continue targets,
- * `vlist-tail-meta.ts`) and the server (`narrator-session.ts`: the retry target, the
- * continuation tail and the trailing-injection check), so the button and the endpoint agree.
- * They stay in history; Retry keeps them (`retryKeptHostRowIds`) instead of deleting them with
- * the discarded output.
+ * Host-written rows that are no turn of the conversation: the team conversion notes, the
+ * rebaseline notice and the context-update notice. One predicate for the composer (Retry /
+ * Continue targets, `vlist-tail-meta.ts`) and the server (`narrator-session.ts`: the retry
+ * target, the continuation tail and the trailing-injection check), so the button and the
+ * endpoint agree. They stay in history; Retry keeps them (`retryKeptHostRowIds`) instead of
+ * deleting them with the discarded output.
  */
 export function isNonTurnHostRow(
 	role: string | null | undefined,
 	elements: readonly unknown[],
 ): boolean {
-	return isNonTurnInjectionRow(role, elements) || isRebaselineNoticeRow(role, elements);
+	return (
+		isNonTurnInjectionRow(role, elements) ||
+		isRebaselineNoticeRow(role, elements) ||
+		isContextUpdateNoticeRow(role, elements)
+	);
 }

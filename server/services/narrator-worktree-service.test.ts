@@ -4,7 +4,9 @@ import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
+import type { ExecutionBackend } from "../lib/agent/execution/backend";
 import { LocalBackend } from "../lib/agent/execution/local-backend";
+import { windowsPathSemantics } from "../lib/agent/execution/path-semantics";
 import { resolveToolJsonSchema } from "../lib/agent/tool-registry";
 import {
 	createAgentWorktreeTools,
@@ -2659,6 +2661,105 @@ describe("local worktree list/create fixtures", () => {
 		expect(tool.executionRouting?.resolve({ action: "list" }, {} as never)).toMatchObject({
 			operation: "read",
 		});
+	});
+});
+
+describe("local Windows worktree paths", () => {
+	const root = "D:\\Code\\demo";
+	const repository = "D:\\Code\\demo\\.git";
+	const destination = "D:\\Code\\demo\\nf-worktree-team-example";
+	const head = "a".repeat(40);
+	function windowsTarget(): WorktreeTarget {
+		return {
+			workspace: {
+				deviceId: "local",
+				cwd: root,
+				rootPath: root,
+				workspaceKey: "workspace",
+				repositoryKey: "repository",
+				state: "ready",
+				capabilities: { read: true, write: true },
+			},
+			backend: {
+				kind: "local",
+				deviceId: "local",
+				paths: windowsPathSemantics,
+				pathFlavor: "windows",
+				runtimeGeneration: 1,
+				resolvePathIdentity: async (path: string) => ({
+					lexicalPath: path,
+					canonicalPath: path,
+					exists: true,
+					runtimeGeneration: 1,
+				}),
+			} as unknown as ExecutionBackend,
+			repositoryPath: repository,
+		};
+	}
+	const porcelain = (paths: string[]) =>
+		paths
+			.map((path, index) =>
+				index === 0
+					? `worktree ${path}\0HEAD ${head}\0branch refs/heads/main\0\0`
+					: `worktree ${path}\0HEAD ${head}\0branch refs/heads/feature/win\0\0`,
+			)
+			.join("");
+	function fakeGit() {
+		target = windowsTarget();
+		ports.runGit = async (_workspace, args) => ({
+			exitCode: 0,
+			stderr: "",
+			stdout:
+				args[0] === "show"
+					? `${head} 1700000000\n`
+					: porcelain([root.replaceAll("\\", "/"), destination.replaceAll("\\", "/")]),
+		});
+		ports.statDirectory = async () => ({ birthtimeMs: 0, isDirectory: () => false });
+	}
+
+	test("lists local Windows entries using native separators with original case", async () => {
+		fakeGit();
+		const result = await service.list("actor", "narrator", { workspaceKey: "workspace" }, signal());
+		expect(result.truncated).toBe(false);
+		expect(result.entries.map((entry) => entry.path).sort()).toEqual([destination, root].sort());
+	});
+
+	test("path search accepts either separator on local Windows without changing branch search", async () => {
+		fakeGit();
+		for (const search of ["demo/nf-worktree", "demo\\nf-worktree", "FEATURE/WIN"]) {
+			const result = await service.list(
+				"actor",
+				"narrator",
+				{ workspaceKey: "workspace", search },
+				signal(),
+			);
+			expect(result.entries.map((entry) => entry.path)).toEqual([destination]);
+		}
+	});
+
+	test("legacy verification normalizes local Windows paths after certifying registrations", async () => {
+		target = windowsTarget();
+		const legacyPath = root.replaceAll("\\", "/");
+		ports.runGit = async (_workspace, args) => {
+			if (args.includes("-z"))
+				return {
+					exitCode: 129,
+					stderr: "error: unknown switch `z'\nusage: git worktree list [<options>]\n",
+					stdout: "",
+				};
+			return {
+				exitCode: 0,
+				stderr: "",
+				stdout:
+					args[0] === "show"
+						? ""
+						: `worktree ${legacyPath}\nHEAD ${head}\nbranch refs/heads/main\n\n`,
+			};
+		};
+		ports.statDirectory = async () => ({ birthtimeMs: 0, isDirectory: () => false });
+		const result = await service.list("actor", "narrator", { workspaceKey: "workspace" }, signal());
+		expect(result.truncated).toBe(false);
+		expect(result.entries.map((entry) => entry.path)).toEqual([root]);
 	});
 });
 

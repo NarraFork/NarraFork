@@ -29,7 +29,7 @@ func commitTestInput(t *testing.T, root, input string, args ...string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	cmd := testgit.CommandContext(ctx, args...)
-	cmd.Dir, cmd.Env = root, gitWorkspaceEnv(gitTestIdentity())
+	cmd.Dir, cmd.Env = root, gitWorkspaceEnv(gitTestIdentityEnv())
 	cmd.Stdin = strings.NewReader(input)
 	out, err := cmd.CombinedOutput()
 	if err != nil {

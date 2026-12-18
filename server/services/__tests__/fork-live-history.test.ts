@@ -13,6 +13,8 @@ import {
 	narratorToolCalls,
 	narratorToolContinuations,
 } from "../../db/schema";
+import { readNarratorContextBlobSync } from "../narrator-context-blobs";
+import { toolCallRowColumns } from "../tool-call-output";
 import { captureWorkerRejectionThrower, getNarratorWorkerTestDb } from "./narrator-worker-fixture";
 
 const fixture = getNarratorWorkerTestDb();
@@ -60,7 +62,9 @@ function lastRef(refs: ReturnType<typeof refsOf>) {
 
 function versionsOf(narratorId: string) {
 	return sqlite
-		.prepare("SELECT message_version, model_history_revision FROM narrators WHERE id = ?")
+		.prepare(
+			"SELECT message_version, model_history_revision FROM narrator_runtime WHERE narrator_id = ?",
+		)
 		.get(narratorId);
 }
 
@@ -85,7 +89,7 @@ function blocksOf(messageId: string) {
 
 function callsOf(messageId: string) {
 	return db
-		.select()
+		.select(toolCallRowColumns)
 		.from(narratorToolCalls)
 		.where(eq(narratorToolCalls.messageId, messageId))
 		.all();
@@ -488,7 +492,7 @@ for (const ancestorDepth of [0, 1, 2]) {
 					refsInheritedFrom: parentId,
 					refsBackfillCursor: tailSeq,
 					forkMessageId: tail.id,
-					contextSummary: "stable summary",
+					legacyContextSummary: "stable summary",
 				})
 				.where(eq(narrators.id, legacyId));
 			parentId = legacyId;
@@ -517,7 +521,10 @@ for (const ancestorDepth of [0, 1, 2]) {
 			output: "before fork",
 		});
 		expect(snapshotId).not.toBe(partial.id);
-		expect(callsOf(partial.id)[0].outputJson).toEqual({ taskId: "old-task", output: "after fork" });
+		expect(callsOf(partial.id)[0].outputJson).toEqual({
+			taskId: "old-task",
+			output: "after fork",
+		});
 		expect(childRefs.filter((ref) => ref.seq === refsOf("source")[1].seq)).toHaveLength(1);
 		expect(childRefs.map((ref) => ref.seq)).toEqual(refsOf("source").map((ref) => ref.seq));
 		expect(childRefs[0].messageId).toBe(stable.id);
@@ -616,12 +623,7 @@ for (const detached of [false, true]) {
 
 async function seedCompleteParentChain(depth: number) {
 	let parent = "source";
-	const summary =
-		db
-			.select({ summary: narrators.contextSummary })
-			.from(narrators)
-			.where(eq(narrators.id, "source"))
-			.get()?.summary ?? null;
+	const summary = readNarratorContextBlobSync(db, "source")?.contextSummary ?? null;
 	const copyRefs =
 		sqlite.prepare(`INSERT INTO narrator_message_refs (id, narrator_id, message_id, seq, is_compact, segment_compact_id)
 		SELECT lower(hex(randomblob(16))), ?, message_id, seq, is_compact, segment_compact_id FROM narrator_message_refs WHERE narrator_id = 'source'`);
@@ -630,7 +632,7 @@ async function seedCompleteParentChain(depth: number) {
 		seedNarrator(id);
 		await db
 			.update(narrators)
-			.set({ parentNarratorId: parent, inheritMode: "full", contextSummary: summary })
+			.set({ parentNarratorId: parent, inheritMode: "full", legacyContextSummary: summary })
 			.where(eq(narrators.id, id));
 		copyRefs.run(id);
 		parent = id;
@@ -864,7 +866,12 @@ test("129 COW and retained pending tool cards stay shared despite their open nat
 		.update(narrators)
 		.set({ parentNarratorId: "source", inheritMode: "full" })
 		.where(eq(narrators.id, "historical"));
-	const calls = callsOf(partial.id);
+	// cowEnvelopeTx copies ledger rows as stored.
+	const calls = db
+		.select()
+		.from(narratorToolCalls)
+		.where(eq(narratorToolCalls.messageId, partial.id))
+		.all();
 	db.transaction((tx) => {
 		const original = readEnvelope(tx, partial.id);
 		if (!original) throw new Error("Missing source message");

@@ -1,6 +1,9 @@
+import { unsupportedDatabaseIntegrityState } from "@shared/database-integrity";
 import { isStorageCategoryKey, type StorageCategoryKey } from "@shared/storage-categories";
 import { Hono } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { z } from "zod/v4";
+import { AppError } from "../lib/errors";
 import { requireAdmin } from "../middleware/auth";
 import {
 	DEFAULT_TOOL_CALL_PAYLOAD_DAYS,
@@ -246,6 +249,51 @@ storageRoutes.post("/database/legacy-request-dumps/clear", requireAdmin, async (
 	storageService.invalidateStorageCache();
 	return c.json(result);
 });
+
+const integrityStartSchema = z.strictObject({ mode: z.enum(["quick", "full"]) });
+const integrityCancelSchema = z.strictObject({ id: z.string().min(1).max(128).regex(/^\S+$/) });
+
+export function createDatabaseIntegrityRoutes(backend?: "sqlite" | "postgres") {
+	const routes = new Hono();
+	const isSqlite = async () =>
+		(backend ?? (await import("../db")).activeDatabaseBackend) === "sqlite";
+	routes.use("*", requireAdmin);
+	routes.get("/status", async (c) => {
+		if (!(await isSqlite())) return c.json({ state: unsupportedDatabaseIntegrityState });
+		const { getDatabaseIntegrityState } = await import("../db/integrity-check");
+		return c.json({ state: getDatabaseIntegrityState() });
+	});
+	// Refuse writes before reading the body or importing the SQLite probe.
+	routes.on("POST", ["/start", "/cancel"], async (_c, next) => {
+		if (!(await isSqlite())) {
+			throw new AppError(
+				"Database integrity checks require SQLite",
+				501,
+				"DATABASE_INTEGRITY_UNSUPPORTED",
+			);
+		}
+		await next();
+	});
+	const limit = bodyLimit({
+		maxSize: 1024,
+		onError: (c) => c.json({ error: "Integrity check request is too large" }, 413),
+	});
+	routes.post("/start", limit, async (c) => {
+		const parsed = integrityStartSchema.safeParse(await c.req.json().catch(() => null));
+		if (!parsed.success) return c.json({ error: "Invalid integrity check mode" }, 400);
+		const { startDatabaseIntegrityCheck } = await import("../db/integrity-check");
+		return c.json({ state: startDatabaseIntegrityCheck(parsed.data.mode) });
+	});
+	routes.post("/cancel", limit, async (c) => {
+		const parsed = integrityCancelSchema.safeParse(await c.req.json().catch(() => null));
+		if (!parsed.success) return c.json({ error: "Invalid integrity check id" }, 400);
+		const { cancelDatabaseIntegrityCheck } = await import("../db/integrity-check");
+		return c.json({ state: cancelDatabaseIntegrityCheck(parsed.data.id) });
+	});
+	return routes;
+}
+
+storageRoutes.route("/database/integrity", createDatabaseIntegrityRoutes());
 
 /**
  * POST /api/storage/database/vacuum — Run SQLite VACUUM to release reusable free pages.

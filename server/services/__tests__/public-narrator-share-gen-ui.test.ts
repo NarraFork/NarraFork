@@ -79,7 +79,7 @@ async function fixture(toolName = "GenUI") {
 			status: "success",
 			createdAt: now,
 			inputJson: { action: "show", path: `.narrafork/gen_ui/${secret}/index.tsx` },
-			outputJson: {
+			legacyOutputJson: {
 				text: secret,
 				_metadata: {
 					genUi: { version: 1, path: `${secret}/index.tsx`, title: secret },
@@ -186,7 +186,7 @@ describe("GenUI anonymous read boundary", () => {
 				content: "export default function App() { return <p>ordinary UI source</p>; }",
 			};
 			db.update(narratorToolCalls)
-				.set({ inputJson: input, outputJson: { text: input.content } })
+				.set({ inputJson: input, legacyOutputJson: { text: input.content } })
 				.where(eq(narratorToolCalls.id, f.toolCallId))
 				.run();
 			const detail = await f.get(`/tool-calls/${f.toolUseId}`);
@@ -520,8 +520,9 @@ describe("shared projection and live identity", () => {
 		}));
 		db.insert(narratorToolCalls)
 			.values(
-				toolCalls.map((call) => ({
+				toolCalls.map(({ outputJson, ...call }) => ({
 					...call,
+					legacyOutputJson: outputJson,
 					narratorId: f.narratorId,
 					messageId: f.messageId,
 					status: "success" as const,

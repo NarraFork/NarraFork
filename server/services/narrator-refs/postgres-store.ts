@@ -26,6 +26,12 @@ import {
 } from "../../db/postgres-schema";
 import { generateId } from "../../lib/id";
 import { logger } from "../../lib/logger";
+import {
+	atLeast,
+	bumpMessageVersionPg,
+	plus,
+	writeRuntimeCountersPg,
+} from "../narrator-runtime-counters";
 import { isNarratorSeqFloorHealed, markNarratorSeqFloorHealed } from "./seq-store";
 
 /** After a PG write section commits: mark this process as having raised the narrator floor. */
@@ -129,13 +135,11 @@ export async function lockPgNarratorRefs(tx: PgNarratorRefsTx, ids: string[]): P
  * `markNarratorSeqFloorHealed` only after that transaction commits.
  */
 export async function claimNextPgRefSeq(tx: PgNarratorRefsTx, narratorId: string): Promise<number> {
-	const [row] = await tx
-		.update(narrators)
-		.set({ nextSeq: sql`${narrators.nextSeq} + 1` })
-		.where(eq(narrators.id, narratorId))
-		.returning({ nextSeq: narrators.nextSeq });
+	// The counter lives on `narrator_runtime`; the upsert locks the narrators row first, so the
+	// claim still serializes appends per narrator without rewriting that row.
+	const row = await writeRuntimeCountersPg(tx, narratorId, [plus("next_seq")], ["next_seq"]);
 	if (!row) throw new Error(`Narrator not found: ${narratorId}`);
-	return row.nextSeq - 1;
+	return row.next_seq - 1;
 }
 
 /** In-tx floor raise for unhealed narrators (caller marks after commit). */
@@ -157,10 +161,7 @@ export async function claimPgShiftInsertSlot(
 	// next_seq/fromSeq alone does not guarantee next_seq > historical MAX(refs.seq).
 	// Callers that already raised in this section hit the healed/in-tx no-op path.
 	await raisePgSeqFloorForClaim(tx, narratorId);
-	await tx
-		.update(narrators)
-		.set({ nextSeq: sql`greatest(${narrators.nextSeq}, ${fromSeq})` })
-		.where(eq(narrators.id, narratorId));
+	await writeRuntimeCountersPg(tx, narratorId, [atLeast("next_seq", fromSeq)]);
 	await claimNextPgRefSeq(tx, narratorId);
 	await tx
 		.update(refs)
@@ -181,12 +182,14 @@ export async function initializePgRefSeqFloor(
 		.orderBy(desc(refs.seq))
 		.limit(1);
 	const floor = Math.max(reservedFloor, (top?.seq ?? -1) + 1);
-	const [row] = await tx
-		.update(narrators)
-		.set({ nextSeq: sql`greatest(${narrators.nextSeq}, ${floor})` })
-		.where(eq(narrators.id, narratorId))
-		.returning({ nextSeq: narrators.nextSeq });
-	return row.nextSeq;
+	const row = await writeRuntimeCountersPg(
+		tx,
+		narratorId,
+		[atLeast("next_seq", floor)],
+		["next_seq"],
+	);
+	if (!row) throw new Error(`Narrator not found: ${narratorId}`);
+	return row.next_seq;
 }
 
 /** Identities a committed message/ref append produced, plus the inserted row itself. */
@@ -252,21 +255,18 @@ export async function persistPgMessageWithRef(
 		.insert(refs)
 		.values({ id: refId, narratorId: message.narratorId, messageId: created.id, seq });
 	const bumpMessageVersion = options.bumpMessageVersion !== false;
-	await tx
-		.update(narrators)
-		.set({
-			...(bumpMessageVersion ? { messageVersion: sql`${narrators.messageVersion} + 1` } : {}),
-			messageCount: sql`coalesce(${narrators.messageCount}, 0) + 1`,
-			...(options.beforeMessageId === undefined
-				? {}
-				: { messageStructureVersion: sql`${narrators.messageStructureVersion} + 1` }),
-		})
-		.where(eq(narrators.id, message.narratorId));
-	if (parentNarratorId && bumpMessageVersion)
+	// The counters live on `narrator_runtime`: a plain append no longer rewrites `narrators`.
+	await writeRuntimeCountersPg(
+		tx,
+		message.narratorId,
+		bumpMessageVersion ? [plus("message_version"), plus("message_count")] : [plus("message_count")],
+	);
+	if (options.beforeMessageId !== undefined)
 		await tx
 			.update(narrators)
-			.set({ messageVersion: sql`${narrators.messageVersion} + 1` })
-			.where(eq(narrators.id, parentNarratorId));
+			.set({ messageStructureVersion: sql`${narrators.messageStructureVersion} + 1` })
+			.where(eq(narrators.id, message.narratorId));
+	if (parentNarratorId && bumpMessageVersion) await bumpMessageVersionPg(tx, parentNarratorId);
 	return {
 		messageId: created.id,
 		refId,
@@ -487,15 +487,16 @@ export function createPostgresNarratorMessageRefsPort(db: BunSQLDatabase): Narra
 				}
 				// Reserve the entire inherited window before allowing an append between copy pages.
 				const nextSeq = await initializePgRefSeqFloor(tx, input.targetId, input.untilSeq);
-				if (copied)
+				if (copied) {
+					await writeRuntimeCountersPg(tx, input.targetId, [
+						plus("message_version"),
+						plus("message_count", copied),
+					]);
 					await tx
 						.update(narrators)
-						.set({
-							messageVersion: sql`${narrators.messageVersion} + 1`,
-							messageStructureVersion: sql`${narrators.messageStructureVersion} + 1`,
-							messageCount: sql`coalesce(${narrators.messageCount}, 0) + ${copied}`,
-						})
+						.set({ messageStructureVersion: sql`${narrators.messageStructureVersion} + 1` })
 						.where(eq(narrators.id, input.targetId));
+				}
 				const last = selected.at(-1);
 				return {
 					copied,

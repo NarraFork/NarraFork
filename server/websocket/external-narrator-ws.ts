@@ -19,6 +19,7 @@ import {
 } from "../services/external-resource-service";
 import { integrationAuthorizationService } from "../services/integration-authorization-service";
 import { integrationEventDispatcher } from "../services/integration-event-dispatcher";
+import { messageVersionOf } from "../services/narrator-runtime-counters";
 import "../services/plugin-event-gateway";
 import {
 	type ExternalOAuthContext,
@@ -383,7 +384,8 @@ async function handleSyncCheck(
 	const revision = await readQuery(
 		db.query.narrators.findFirst({
 			where: eq(narrators.id, msg.narratorId),
-			columns: { messageVersion: true },
+			columns: { id: true },
+			extras: (n) => ({ messageVersion: messageVersionOf(n).as("nrt_message_version") }),
 		}),
 		{ executionPolicy: "worker-required", maxRows: 1 },
 	);

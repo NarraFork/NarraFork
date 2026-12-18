@@ -408,7 +408,7 @@ describe("ordinary single-record cold adoption", () => {
 		const input = await ordinaryFixture();
 		await db
 			.update(narratorToolCalls)
-			.set({ status: "success", executionStartedAt: NOW, outputJson: "durable result" })
+			.set({ status: "success", executionStartedAt: NOW, legacyOutputJson: "durable result" })
 			.where(eq(narratorToolCalls.id, "tc1"));
 		await toolContinuationService.complete("tc1", {
 			claimToken: "dead-owner",
@@ -1010,7 +1010,7 @@ describe("tool continuation claims", () => {
 			.update(narratorToolCalls)
 			.set({
 				status: "success",
-				outputJson: { _text: "reply from old process" },
+				legacyOutputJson: { _text: "reply from old process" },
 				completedAt: "2026-07-20T12:00:05.000Z",
 			})
 			.where(eq(narratorToolCalls.id, "tc-send-terminal"));

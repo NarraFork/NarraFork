@@ -207,3 +207,55 @@ export class LoopTranscript {
 		}
 	}
 }
+
+/**
+ * The rows a gate on one of a step's calls reads (a danger, plan or task reflection):
+ * the rows of the request that produced the step, then the step itself with every call
+ * in it settled. A loop writes its step only once the step's tools have run, so without
+ * this the reviewer would read a conversation in which the call it is asked about was
+ * never made, and could reasonably refuse a request it cannot trace.
+ *
+ * Calls that have a result carry it; the others carry `placeholder`, so every tool_use
+ * is answered and the reviewer's prompt can follow as the next input. The request still
+ * starts with the parent's bytes: the step only extends them.
+ */
+export function withGatedStep(
+	rows: readonly DbMessage[],
+	step: readonly ContentBlock[],
+	result: (toolUseId: string) => TranscriptToolResult | undefined,
+	placeholder: (toolUseId: string) => string,
+): DbMessage[] {
+	if (!step.some((block) => block.type === "tool_use")) return [...rows];
+	const transcript = new LoopTranscript(rows);
+	transcript.appendStep(step);
+	for (const block of step) {
+		if (block.type !== "tool_use") continue;
+		transcript.settleTool(
+			block.toolUseId,
+			result(block.toolUseId) ?? { output: placeholder(block.toolUseId) },
+		);
+	}
+	return transcript.rows;
+}
+
+/**
+ * Stored rows with one still-open call answered by `placeholder`, on a copy. A recovered
+ * gate (a call resumed after a restart) reads the host's rows, where the call it reviews
+ * is open; open calls never reach the model, so without this the reviewer would again
+ * read a conversation in which that call was never made. A settled call is left as it is.
+ */
+export function withOpenCallSettled(
+	rows: readonly DbMessage[],
+	toolUseId: string,
+	placeholder: string,
+): DbMessage[] {
+	for (let index = rows.length - 1; index >= 0; index--) {
+		const call = rows[index].toolCalls?.find((entry) => entry.toolUseId === toolUseId);
+		if (!call) continue;
+		if (call.status === "success" || call.status === "fail") return [...rows];
+		const transcript = new LoopTranscript(rows);
+		transcript.settleTool(toolUseId, { output: placeholder });
+		return transcript.rows;
+	}
+	return [...rows];
+}

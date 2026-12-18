@@ -183,6 +183,7 @@ describe("useNarratorWS initial catch-up cursor ownership", () => {
 		const errors: unknown[] = [];
 		const statusUpdates: unknown[] = [];
 		const paymentUpdates: unknown[] = [];
+		const dangerDecisions: string[] = [];
 		const substatusUpdates: unknown[] = [];
 		narratorWSManager.addListener = ((_opts, listener) => {
 			sourceListeners.push(listener);
@@ -205,6 +206,7 @@ describe("useNarratorWS initial catch-up cursor ownership", () => {
 			useNarratorWS(
 				props.narratorId,
 				{
+					onDangerReflectionResolved: ({ decision }) => dangerDecisions.push(decision),
 					onNarratorWarning: (info) => warnings.push(info),
 					onPaymentRequired: (info) => paymentUpdates.push(info),
 					onSubagentWarning: (id, info) => subagentWarnings.push({ id, ...info }),
@@ -238,6 +240,21 @@ describe("useNarratorWS initial catch-up cursor ownership", () => {
 		try {
 			root.render(createElement(Harness));
 			await settle();
+			for (const listener of sourceListeners) {
+				const frame = {
+					type: "danger_reflection_resolved",
+					narratorId: "n1",
+					toolUseId: "tool-1",
+					requestId: "req-1",
+					decision: "deny",
+				};
+				listener({ ...frame, failed: true });
+				listener(frame);
+				listener({ ...frame, failed: "false" });
+				listener({ ...frame, decision: "aborted" });
+				listener({ ...frame, decision: "allow" });
+			}
+			expect(dangerDecisions).toEqual(["failed", "deny", "deny", "aborted", "allow"]);
 			const paymentContext = `npc1.${(Date.now() + 900000).toString(36)}.${"n".repeat(22)}.${"m".repeat(43)}`;
 			for (const listener of sourceListeners) {
 				listener({

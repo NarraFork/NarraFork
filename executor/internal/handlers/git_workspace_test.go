@@ -19,7 +19,7 @@ func gitTestRun(t *testing.T, cwd string, args ...string) string {
 	defer cancel()
 	cmd := testgit.CommandContext(ctx, args...)
 	cmd.Dir = cwd
-	cmd.Env = gitWorkspaceEnv(map[string]any{"GIT_AUTHOR_NAME": "Fixture", "GIT_AUTHOR_EMAIL": "fixture@example.test", "GIT_COMMITTER_NAME": "Fixture", "GIT_COMMITTER_EMAIL": "fixture@example.test"})
+	cmd.Env = gitWorkspaceEnv(map[string]string{"GIT_AUTHOR_NAME": "Fixture", "GIT_AUTHOR_EMAIL": "fixture@example.test", "GIT_COMMITTER_NAME": "Fixture", "GIT_COMMITTER_EMAIL": "fixture@example.test"})
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("fixture git %v: %s (%v)", args, out, err)
@@ -29,6 +29,15 @@ func gitTestRun(t *testing.T, cwd string, args ...string) string {
 
 func gitTestIdentity() map[string]any {
 	return map[string]any{"GIT_AUTHOR_NAME": "Acting User", "GIT_AUTHOR_EMAIL": "acting@example.test", "GIT_COMMITTER_NAME": "Acting User", "GIT_COMMITTER_EMAIL": "acting@example.test"}
+}
+
+// gitTestIdentityEnv is gitTestIdentity as the string map gitWorkspaceEnv takes.
+func gitTestIdentityEnv() map[string]string {
+	out := map[string]string{}
+	for key, value := range gitTestIdentity() {
+		out[key] = value.(string)
+	}
+	return out
 }
 
 func newGitFixture(t *testing.T) (string, *Handlers) {

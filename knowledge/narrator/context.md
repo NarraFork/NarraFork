@@ -55,7 +55,7 @@ keywords:
   - api_conversation_id
   - model_history_revision
 status: draft
-verified_at: 02ee0d3292db09543c92283d67c2420d6ea94f30
+verified_at: 4a66f53866b94b6eaee86e7cbf2bb6c37d8b6f1d
 ---
 # 上下文与压缩
 
@@ -66,7 +66,7 @@ verified_at: 02ee0d3292db09543c92283d67c2420d6ea94f30
 - 每个叙述者同一时刻只有一把压缩锁 `compactLocks`：已有压缩在跑时，blocking 请求会等待它，并把后台压缩升级为 blocking；`triggerMidTurnCompact` 遇到锁直接跳过（避免第二个 `[Compacting]` 标记）。
 - 压缩标记有 compacting / compacted / failed 状态。单次请求停滞时，`createCompactWatchdog` 可以先中止本次请求，让已选替换模型或剩余自动重试额度接手；整次操作到达 30 分钟总时限仍然失败。用户取消普通压缩会还原或移除标记，不启动新请求。
 - `agent.compactMaxRetries` 独立于普通 API 的重试设置：默认 1，0 关闭自动重试，-1 表示不按次数限制，正整数是整次压缩可消耗的自动重试次数。用户显式换模不占用自动额度；摘要请求的重试与分块规则见[一次上下文压缩](../flows/compaction.md)。
-- 计划压缩：`narrator-persistence.ts:persistPlanMessage` 的实现里设置 `isCompact: 1`、`contextSummary` 与 `apiConversationId: null`（已核对），之后重置上游会话（`runPlanCompact`）。
+- 计划压缩：`narrator-persistence.ts:persistPlanMessage` 的实现里设置 `isCompact: 1`、`apiConversationId: null`，并把 `contextSummary` 写进侧表 `narrator_context_blobs`（已核对），之后重置上游会话（`runPlanCompact`）。
 - 压缩期间叙述者可能是空闲的但不能起新一轮（会基于即将被替换的历史运行），所以用户输入进队列；每次压缩退出（成功、失败、取消、超时）都要重查队列并唤醒（`compact-queue-drain.ts:drainQueuedMessagesAfterCompact`，测试 `compact-exit-drains-queue.test.ts`）。
 - 撤回压缩：`DELETE /:id/compact/:messageId` → `narrator-messages.ts:deleteCompactMessage`，只删本叙述者对该标记的引用（分叉兄弟保留自己的视图），正在进行（compacting）的压缩须先取消，否则 409 `COMPACT_IN_PROGRESS`。
 - 压缩流式进度：`compact-live-state.ts` 在内存中按消息分别缓存思考与输出两个通道的前 200k 字符，每个增量不超过 32k 字符；多个查看器的队列独立。

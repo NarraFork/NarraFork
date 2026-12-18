@@ -1,4 +1,5 @@
 import { DndContext, useDraggable } from "@dnd-kit/core";
+import { MantineProvider } from "@mantine/core";
 import { notificationsStore } from "@mantine/notifications";
 import { QueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
@@ -9,6 +10,7 @@ import { confirmAuthUser, setToken } from "../../lib/api/client";
 import { getPanelDrag, PANEL_DROP_PRIORITY, registerPanelDropTarget } from "../../lib/panel-drag";
 import { getRecentTabsScope } from "../../lib/recent-tabs-owner";
 import * as composer from "../narrator/composer/NarratorComposer.browser-fixture";
+import { RecentTabPinDivider } from "./RecentTabMenu";
 import { useRecentTabsDrag } from "./useRecentTabsDrag";
 
 const tabs: RecentTab[] = [
@@ -29,6 +31,7 @@ const query = new QueryClient();
 confirmAuthUser(setToken("fixture-auth:fixture-user"), "fixture-user");
 const fallbacks: string[] = [];
 const moves: string[] = [];
+export const dividerActions: string[] = [];
 let mounted = false;
 let dragging: { current: boolean } | null = null;
 let nativeDrops = 0;
@@ -96,6 +99,17 @@ function Sidebar() {
 				{tabs.map((tab) => (
 					<DragRow key={`${tab.type}:${tab.id}`} tab={tab} />
 				))}
+				{location.hash === "#divider" && (
+					<MantineProvider>
+						<RecentTabPinDivider
+							clearable
+							onClear={() => dividerActions.push("clear")}
+							onNew={() => dividerActions.push("new")}
+							touch={false}
+							t={(key) => key}
+						/>
+					</MantineProvider>
+				)}
 			</aside>
 		</DndContext>
 	);

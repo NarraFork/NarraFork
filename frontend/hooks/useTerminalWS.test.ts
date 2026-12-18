@@ -1,6 +1,6 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { withSocketTimers } from "../lib/ws-test-utils";
-import { TerminalWSManager } from "./useTerminalWS";
+import { CONNECT_TIMEOUT_MS, TerminalWSManager } from "./useTerminalWS";
 
 class Socket {
 	static CONNECTING = 0;
@@ -57,7 +57,7 @@ function withManager(run: (manager: TerminalWSManager, window: EventTarget) => v
 test("silent terminal handshake expires and retries", () => {
 	withSocketTimers((fire) =>
 		withManager((manager) => {
-			fire(10_000);
+			fire(CONNECT_TIMEOUT_MS);
 			expect(manager.disconnected).toBe(true);
 			fire(1000);
 			expect(Socket.instances[0]?.readyState).toBe(3);
@@ -70,7 +70,7 @@ test("terminal watchdog retries without a close event", () => {
 	withSocketTimers((fire) =>
 		withManager((manager) => {
 			Socket.instances[0]?.open();
-			fire(10_000);
+			fire(CONNECT_TIMEOUT_MS);
 			expect(manager.connected).toBe(true);
 			fire(60_000);
 			expect(manager.connected).toBe(false);
@@ -80,19 +80,70 @@ test("terminal watchdog retries without a close event", () => {
 	);
 });
 
-test("online replaces a pending socket but preserves an open socket", () => {
+test("online keeps a pending handshake and an open socket", () => {
+	// Closing a pending handshake counts as a failure against the whole tab in
+	// Chromium, and that penalty survives a reload.
+	withSocketTimers((fire) =>
+		withManager((manager, window) => {
+			fire(CONNECT_TIMEOUT_MS - 1000);
+			window.dispatchEvent(new Event("online"));
+			expect(Socket.instances).toHaveLength(1);
+			expect(Socket.instances[0]?.readyState).toBe(0);
+			Socket.instances[0]?.open();
+			window.dispatchEvent(new Event("online"));
+			expect(Socket.instances).toHaveLength(1);
+			expect(manager.connected).toBe(true);
+		}),
+	);
+});
+
+test("online retries at once when no socket is left", () => {
 	withSocketTimers(() =>
 		withManager((_manager, window) => {
-			window.dispatchEvent(new Event("online"));
-			expect(Socket.instances).toHaveLength(2);
-			Socket.instances[1]?.open();
+			const socket = Socket.instances[0];
+			if (!socket) throw new Error("Missing socket");
+			socket.readyState = 3;
+			socket.onclose?.({ code: 1006 });
 			window.dispatchEvent(new Event("online"));
 			expect(Socket.instances).toHaveLength(2);
 		}),
 	);
 });
 
-test("resume revives exhausted terminal retries", () => {
+test("coming back after a long hide leaves a pending handshake alone", () => {
+	let now = 1_000_000;
+	const clock = spyOn(Date, "now").mockImplementation(() => now);
+	try {
+		withSocketTimers((fire) =>
+			withManager((_manager, window) => {
+				const doc = document as unknown as EventTarget & { visibilityState: string };
+				doc.visibilityState = "hidden";
+				doc.dispatchEvent(new Event("visibilitychange"));
+				now += 120_000;
+				// The first socket dropped while hidden; its retry is a fresh handshake.
+				const first = Socket.instances[0];
+				if (!first) throw new Error("Missing socket");
+				first.readyState = 3;
+				first.onclose?.({ code: 1006 });
+				fire(1000);
+				expect(Socket.instances).toHaveLength(2);
+				doc.visibilityState = "visible";
+				doc.dispatchEvent(new Event("visibilitychange"));
+				window.dispatchEvent(new Event("focus"));
+				expect(Socket.instances).toHaveLength(2);
+				expect(Socket.instances[1]?.readyState).toBe(0);
+				// A handshake past its deadline is still replaced on return.
+				now += CONNECT_TIMEOUT_MS;
+				window.dispatchEvent(new Event("focus"));
+				expect(Socket.instances).toHaveLength(3);
+			}),
+		);
+	} finally {
+		clock.mockRestore();
+	}
+});
+
+test("coming back to the tab retries at once while backing off after many failures", () => {
 	withSocketTimers((fire) =>
 		withManager((_manager, window) => {
 			for (let attempt = 0; attempt <= 50; attempt++) {
@@ -100,11 +151,62 @@ test("resume revives exhausted terminal retries", () => {
 				if (!socket) throw new Error("Missing socket");
 				socket.readyState = 3;
 				socket.onclose?.({ code: 1006 });
-				fire(Math.min(1000 * 2 ** attempt, 30_000));
+				if (attempt < 50) fire(Math.min(1000 * 2 ** attempt, 30_000));
 			}
+			// The last failure left a capped 30s retry pending and no socket.
 			const count = Socket.instances.length;
 			window.dispatchEvent(new Event("pageshow"));
 			expect(Socket.instances).toHaveLength(count + 1);
+		}),
+	);
+});
+
+for (const code of [1001, 1012]) {
+	test(`a server restart (close ${code}) reconnects instead of leaving the terminal dead`, () => {
+		withSocketTimers((fire) =>
+			withManager((manager) => {
+				Socket.instances[0]?.open();
+				const socket = Socket.instances[0];
+				if (!socket) throw new Error("Missing socket");
+				socket.readyState = 3;
+				socket.onclose?.({ code });
+				expect(manager.disconnected).toBe(true);
+				// Fresh backoff: the first retry comes after the base delay.
+				fire(1000);
+				expect(Socket.instances).toHaveLength(2);
+				Socket.instances[1]?.open();
+				expect(manager.connected).toBe(true);
+				expect(manager.disconnected).toBe(false);
+			}),
+		);
+	});
+}
+
+test("retries never stop: past 50 failures a capped retry is still scheduled", () => {
+	withSocketTimers((fire) =>
+		withManager(() => {
+			for (let attempt = 0; attempt < 60; attempt++) {
+				const socket = Socket.instances.at(-1);
+				if (!socket) throw new Error("Missing socket");
+				socket.readyState = 3;
+				socket.onclose?.({ code: 1006 });
+				fire(Math.min(1000 * 2 ** attempt, 30_000));
+			}
+			expect(Socket.instances).toHaveLength(61);
+		}),
+	);
+});
+
+test("a manual retry keeps the lost state until the new socket opens", () => {
+	withSocketTimers((fire) =>
+		withManager((manager) => {
+			fire(CONNECT_TIMEOUT_MS);
+			expect(manager.disconnected).toBe(true);
+			manager.resetReconnect();
+			// Still lost while the retry is under way, so a dismissed banner stays dismissed.
+			expect(manager.disconnected).toBe(true);
+			Socket.instances.at(-1)?.open();
+			expect(manager.disconnected).toBe(false);
 		}),
 	);
 });

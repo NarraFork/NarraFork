@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { normalizePolicyViolationCode } from "@shared/agent-protocol/policy-violation";
 import { signatureSourcesCompatible } from "@shared/agent-protocol/reasoning-source";
 import type { NativeMediaInput } from "@shared/media-attachments";
@@ -15,14 +16,24 @@ import { logger } from "../logger";
 import { getEffectiveModelProfile } from "../model-catalog";
 import { redactSecretPatterns } from "../net/diagnostic-redaction";
 import { applyProxyExemptions, resolveProxyForUrl } from "../net/proxy";
-import { getToolMessage, type Locale } from "../prompt-i18n";
+import { getPrompt, getToolMessage, type Locale } from "../prompt-i18n";
 import { isNativeSearchChannelFirstEnabled } from "../search/native";
 import type { OpenAIProviderConfig } from "../settings";
 import { getReasoningEffortBlocklist, parseModelId, settings } from "../settings";
 import { readWithTimeout } from "../stream-timeout";
 import { extractOpenAIUsage } from "../usage-tracking";
-import { getHttpCodexUserAgent, getHttpUserAgent, resolveClientFingerprint } from "../user-agent";
-import { applyCodexStableRequestFields, createCodexRequestIdentity } from "./codex-request";
+import {
+	getHttpCodexUserAgent,
+	getHttpUserAgent,
+	originatorForUserAgentMode,
+	resolveClientFingerprint,
+} from "../user-agent";
+import {
+	applyCodexIdentityHeaders,
+	applyCodexStableRequestFields,
+	type CodexRequestIdentity,
+	createCodexRequestIdentity,
+} from "./codex-request";
 import {
 	type CodexResponsesRequestBody,
 	CodexWebSocketFallbackError,
@@ -117,6 +128,21 @@ import {
 import { orderUserContent } from "./user-content-order";
 
 export type OpenAIApiMode = "responses" | "completions" | "codex";
+
+// Temporary Codex adapters share the loop's lifetime, not a global turn-id cache.
+// Neither the token nor raw authorization belongs in serializable chat parameters.
+const httpTurnStates = new WeakMap<object, { key: string; value: string | null }>();
+function httpTurnState(owner: object, params: ChatParams, scope: unknown[]) {
+	if (!params.turnId || params.diagnostic || params.diagnosticFork) return { value: null };
+	const key = createHash("sha256")
+		.update(JSON.stringify([params.turnId, params.transportSessionKey, ...scope]))
+		.digest("hex");
+	const current = httpTurnStates.get(owner);
+	if (!params.resetUpstreamSession && current?.key === key) return current;
+	const state = { key, value: null };
+	httpTurnStates.set(owner, state);
+	return state;
+}
 
 export function applyOpenAIModelMetadata(
 	body: Record<string, unknown>,
@@ -666,8 +692,12 @@ export function diagnosticTransportIdentity(params: ChatParams): string {
  * diagnostic fork of it): the wire session stays the caller's own, the cache key is the
  * one that prefix was cached under.
  */
-export function requestPromptCacheKey(params: ChatParams): string {
-	return params.promptCacheKey ?? params.conversationId;
+export function requestPromptCacheKey(params: ChatParams, codex = false): string {
+	return (
+		(codex ? params.diagnosticFork?.codexPromptCacheKey : undefined) ??
+		params.promptCacheKey ??
+		params.conversationId
+	);
 }
 
 export function appendDiagnosticOpenAIInput(
@@ -697,7 +727,7 @@ export class OpenAIProvider implements ProviderAdapter {
 	apiMode: OpenAIApiMode;
 
 	/** The provider config this instance operates with. */
-	private config: OpenAIProviderConfig;
+	private config: OpenAIProviderConfig & { codexCredentialId?: string };
 
 	/**
 	 * 工具结果图片的去处。
@@ -721,9 +751,11 @@ export class OpenAIProvider implements ProviderAdapter {
 	private reasoningSourceOverride?: string;
 
 	constructor(
-		config: OpenAIProviderConfig,
+		config: OpenAIProviderConfig & { codexCredentialId?: string },
 		proxy?: string,
 		private transport?: ProviderTransport,
+		// Only the pool adapter supplies this, never a user-configured header.
+		private readonly agentIdentityScope?: string,
 	) {
 		this.config = config;
 		this.apiMode = resolveApiMode(config);
@@ -1054,6 +1086,7 @@ export class OpenAIProvider implements ProviderAdapter {
 		const model = parseModelId(params.model).model;
 		let endpoint: string;
 		let body: Record<string, unknown>;
+		const codexIdentity = this.apiMode === "codex" ? this.codexRequestIdentity(params) : undefined;
 
 		if (usesResponsesEndpoint(this.apiMode)) {
 			// Responses API & Codex: POST /responses
@@ -1066,6 +1099,7 @@ export class OpenAIProvider implements ProviderAdapter {
 					currentSource: this.getActiveReasoningSource(),
 				},
 				this.apiMode,
+				params.dangerReflection,
 			);
 
 			// Codex CLI sets store based on endpoint: false for standard OpenAI/ChatGPT
@@ -1094,14 +1128,10 @@ export class OpenAIProvider implements ProviderAdapter {
 				this.apiMode === "codex"
 					? resolveCodexRequestReasoningEffort(params.model, params.reasoningEffort)
 					: params.reasoningEffort;
-			if (this.apiMode === "codex") {
+			if (this.apiMode === "codex" && codexIdentity) {
 				applyCodexStableRequestFields(body, {
-					identity: createCodexRequestIdentity(
-						diagnosticTransportIdentity(params),
-						this.codexInstallationId(),
-					),
+					identity: codexIdentity,
 					reasoningEffort: normalizedCodexReasoningEffort,
-					promptCacheKey: requestPromptCacheKey(params),
 				});
 			} else {
 				// Plain Responses relays (apiMode "responses", e.g. NUG delegates):
@@ -1150,18 +1180,38 @@ export class OpenAIProvider implements ProviderAdapter {
 		appendDiagnosticOpenAIInput(body, params, usesResponsesEndpoint(this.apiMode));
 		if ((params.diagnosticFork || this.apiMode !== "codex") && params.conversationId) {
 			// OpenAI's prompt cache is per-machine; load-balanced relays need a stable routing key (codex sets its own).
-			body.prompt_cache_key = requestPromptCacheKey(params);
+			body.prompt_cache_key = requestPromptCacheKey(params, this.apiMode === "codex");
 		}
 		applyOpenAIModelMetadata(body, params.model, this.apiMode, params.maxOutputTokens);
-		const requestHeaders = this.buildHeaders(apiKey, diagnosticTransportIdentity(params));
+		const requestHeaders = this.buildHeaders(
+			apiKey,
+			diagnosticTransportIdentity(params),
+			codexIdentity,
+		);
 
-		// x-codex-turn-state is per-turn: the server hands it back on the first
-		// response of a turn and expects it replayed on every later request of
-		// that same turn (here: the strip-and-retry attempts below). codex-rs
-		// keeps it in a per-turn OnceLock and sends it as an HTTP header on this
-		// transport; the websocket path carries it in client_metadata instead
-		// (see applyTurnStateToRequest in codex-websocket.ts).
-		let turnState: string | null = null;
+		// Both tool continuations and strip-and-retry attempts use the first token.
+		const turnState = codexIdentity
+			? httpTurnState(params.codexHttpTurn ?? this, params, [
+					endpoint,
+					this.config.id,
+					this.getActiveReasoningSource(),
+					this.config.codexCredentialId,
+					this.config.codexAccountId,
+					codexIdentity.sessionId,
+					codexIdentity.clientMetadata,
+					this.agentIdentityScope,
+					Object.entries(requestHeaders).filter(([name, value]) => {
+						// Exclude only the exact signed assertion supplied by the pool.
+						if (
+							this.agentIdentityScope &&
+							name === "Authorization" &&
+							value === this.config.authorizationHeader
+						)
+							return false;
+						return /^(authorization|chatgpt-account-id|x-nug-relay-channel|x-api-key)$/i.test(name);
+					}),
+				])
+			: undefined;
 
 		// One strip-and-retry for endpoints that reject an optional request field
 		// (observed: NUG Responses relays refusing `max_output_tokens`). Only safe
@@ -1170,8 +1220,8 @@ export class OpenAIProvider implements ProviderAdapter {
 		const encodeBody = createRequestBodyEncoder();
 		const encodeDump = createNativeMediaDumpEncoder();
 		for (let attempt = 0; ; attempt++) {
-			if (turnState && this.apiMode === "codex") {
-				requestHeaders["x-codex-turn-state"] = turnState;
+			if (turnState?.value) {
+				requestHeaders["x-codex-turn-state"] = turnState.value;
 			}
 			await reportInputCharacters(params, body);
 			const bodyText = await encodeBody(body, params.signal);
@@ -1201,8 +1251,9 @@ export class OpenAIProvider implements ProviderAdapter {
 
 			// Capture the turn's sticky-routing token before status handling so
 			// even a non-2xx first response can seed the retried request.
-			if (this.apiMode === "codex" && !turnState) {
-				turnState = response.headers.get("x-codex-turn-state");
+			if (turnState && !turnState.value) {
+				const token = response.headers.get("x-codex-turn-state");
+				if (token && token.length <= 8192) turnState.value = token;
 			}
 
 			params.streamProgress?.onHeaders(response.status);
@@ -1790,6 +1841,20 @@ export class OpenAIProvider implements ProviderAdapter {
 	 * enrollment). Operators who need a different identity use
 	 * userAgentMode/extraHeaders, which still override everything here.
 	 */
+	private codexRequestIdentity(params: ChatParams): CodexRequestIdentity {
+		const conversationId = diagnosticTransportIdentity(params);
+		return createCodexRequestIdentity(conversationId, this.codexInstallationId(), {
+			turnId: params.turnId,
+			rootTurnId: params.rootTurnId,
+			sessionId: params.codexSessionId,
+			lineage: params.codexLineage,
+			promptCacheKey: params.promptCacheKey,
+			originator:
+				this.resolveFingerprint(conversationId).headers.originator ??
+				originatorForUserAgentMode(this.config.userAgentMode),
+		});
+	}
+
 	private resolveFingerprint(conversationId?: string): {
 		userAgent: string;
 		headers: Record<string, string>;
@@ -1807,7 +1872,11 @@ export class OpenAIProvider implements ProviderAdapter {
 	}
 
 	/** Build common request headers, with Codex-specific extras. */
-	private buildHeaders(apiKey: string, conversationId?: string): Record<string, string> {
+	private buildHeaders(
+		apiKey: string,
+		conversationId?: string,
+		codexIdentity?: CodexRequestIdentity,
+	): Record<string, string> {
 		const fingerprint = this.resolveFingerprint(conversationId);
 		const headers: Record<string, string> = {
 			"Content-Type": "application/json",
@@ -1837,9 +1906,12 @@ export class OpenAIProvider implements ProviderAdapter {
 		);
 		// Emulated codex headers + user-configured extra headers (user wins).
 		Object.assign(headers, fingerprint.headers);
-		// Runtime-dynamic headers last (e.g. the NUG client-relay channel id,
+		// Runtime-dynamic headers (e.g. the NUG client-relay channel id,
 		// which rotates on every relay reconnect and must be read per request).
 		Object.assign(headers, this.config.dynamicHeaders?.() ?? {});
+		// Managed Codex identity is authoritative across body and headers. Apply it last so
+		// operator extraHeaders cannot accidentally split session/thread/cache lineage.
+		if (codexIdentity) applyCodexIdentityHeaders(headers, codexIdentity);
 		return headers;
 	}
 
@@ -1874,6 +1946,8 @@ export class OpenAIProvider implements ProviderAdapter {
 			params.transportSessionKey ?? params.stickySessionKey ?? params.conversationId;
 		const conversationId = diagnosticTransportIdentity(params);
 		const fingerprint = this.resolveFingerprint(conversationId);
+		const codexIdentity = this.codexRequestIdentity(params);
+		applyCodexIdentityHeaders(fingerprint.headers, codexIdentity);
 
 		try {
 			await reportInputCharacters(params, request);
@@ -1896,6 +1970,7 @@ export class OpenAIProvider implements ProviderAdapter {
 				validateBeforeDispatch: params.diagnosticFork?.validateCredential,
 				userAgent: fingerprint.userAgent,
 				extraHeaders: fingerprint.headers,
+				turnMetadata: codexIdentity.turnMetadata,
 				requestDump: params.requestDump,
 			})) {
 				yield stampReasoningSource(event, this.getActiveReasoningSource());
@@ -1946,6 +2021,7 @@ export class OpenAIProvider implements ProviderAdapter {
 					currentSource: this.getActiveReasoningSource(),
 				},
 				"codex",
+				params.dangerReflection,
 			),
 			stream: true,
 			store: false,
@@ -1962,12 +2038,8 @@ export class OpenAIProvider implements ProviderAdapter {
 		request.tools = tools;
 
 		applyCodexStableRequestFields(request, {
-			identity: createCodexRequestIdentity(
-				diagnosticTransportIdentity(params),
-				this.codexInstallationId(),
-			),
+			identity: this.codexRequestIdentity(params),
 			reasoningEffort: resolveCodexRequestReasoningEffort(params.model, params.reasoningEffort),
-			promptCacheKey: requestPromptCacheKey(params),
 		});
 		if (params.serviceTier) {
 			request.service_tier = params.serviceTier;
@@ -1975,7 +2047,7 @@ export class OpenAIProvider implements ProviderAdapter {
 
 		applyOpenAIModelMetadata(request, params.model, "codex", params.maxOutputTokens);
 		appendDiagnosticOpenAIInput(request, params, true);
-		if (params.diagnosticFork) request.prompt_cache_key = requestPromptCacheKey(params);
+		if (params.diagnosticFork) request.prompt_cache_key = requestPromptCacheKey(params, true);
 		return request;
 	}
 
@@ -4244,6 +4316,7 @@ export function buildResponsesInput(
 	messages: OAIMessage[],
 	options: ReasoningReplayOptions,
 	mode: OpenAIApiMode,
+	dangerReflection?: ChatParams["dangerReflection"],
 ): OAIMessage[] {
 	// Reusable instructions must be in the input prefix to be eligible for caching.
 	const prefix: OAIMessage[] = [];
@@ -4263,7 +4336,16 @@ export function buildResponsesInput(
 	if (prefix.length === 0 && mode === "codex") {
 		prefix.push(markRuntimeSystemMessage(responsesDeveloperMessage(CODEX_DEFAULT_INSTRUCTIONS)));
 	}
-	return prefix.concat(convertHistoryToResponsesApi(history, options));
+	const input = prefix.concat(convertHistoryToResponsesApi(history, options));
+	// 提前放入 messages 会被提升到前缀。这里仅接受宿主生成的 ID，不提升待审内容。
+	if (dangerReflection) {
+		const { requestId, locale } = dangerReflection;
+		if (!/^[A-Za-z0-9_-]{1,128}$/.test(requestId))
+			throw new Error("Invalid danger reflection request ID");
+		const notice = getPrompt("dangerReflectionRuntime", locale).replace("{requestId}", requestId);
+		input.push(responsesDeveloperMessage(notice));
+	}
+	return input;
 }
 
 /**

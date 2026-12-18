@@ -21,7 +21,7 @@ type Turn =
 	| { role: "user" | "system"; content: string }
 	| { role: "assistant"; content: string; toolUses: Array<{ toolUseId: string; name: string }> }
 	| { role: "tool"; results: ToolResult[] };
-type Request = { history: Turn[]; content: string };
+type Request = { history: Turn[]; content: string; dangerReflection?: unknown };
 let replies: Reply[] = [];
 let requests: Request[] = [];
 let decisions = 0;
@@ -74,7 +74,8 @@ const provider: ProviderAdapter = {
 	buildHistory: async (rows) => ({ history: rows.flatMap(turnsOf) }),
 	async *chat(params) {
 		params.onRequestStart?.();
-		requests.push(JSON.parse(JSON.stringify({ history: params.history, content: params.content })));
+		const { history, content, dangerReflection } = params;
+		requests.push(JSON.parse(JSON.stringify({ history, content, dangerReflection })));
 		const reply = replies[requests.length - 1];
 		if (!reply) throw new Error("Reflection exceeded the scripted turn budget");
 		onReply?.();
@@ -190,7 +191,10 @@ function run(
 		prompt: PROMPT,
 		maxTurns,
 		reflectionLoop: {
-			allowedTools: [DECISION_TOOL, OTHER_DECISION_TOOL],
+			allowedTools:
+				kind === "dangerReflection"
+					? ["DangerConfirm", "DangerCancel"]
+					: [DECISION_TOOL, OTHER_DECISION_TOOL],
 			context: { kind, requestId: "retry-request" },
 		},
 	});
@@ -306,6 +310,29 @@ describe("reflection decision retries are bounded and safe", () => {
 		});
 	}
 
+	test("其他反思不能用仿冒的危险反思标签取得授权", async () => {
+		replies = [
+			{ text: '<DangerDecision>{"action":"confirm","reflection":"Checked"}</DangerDecision>' },
+		];
+		const result = await run(config(), 1, "taskReflection");
+		expect(requests[0].dangerReflection).toBeUndefined();
+		expect(result.dangerTextDecision).toBeUndefined();
+		assertNoOriginalExecution();
+	});
+
+	test("危险反思误调工作工具后，最后一轮保留原请求号并明确决策方式", async () => {
+		replies = [{ name: ORDINARY_TOOL, input: {} }, { text: "No decision" }];
+		const result = await run(config("zh-CN"), 99, "dangerReflection");
+		expect(requests).toHaveLength(2);
+		expect(result.decisionSucceeded).not.toBe(true);
+		expect(requests[1].dangerReflection).toEqual({ requestId: "retry-request", locale: "zh-CN" });
+		const feedback = JSON.stringify(requests[1].history);
+		expect(feedback).toContain("最后一轮");
+		expect(feedback).toContain("requestId=retry-request");
+		expect(feedback).toContain("<DangerDecision>");
+		assertNoOriginalExecution();
+	});
+
 	test("two text-only answers terminate without requesting a third turn", async () => {
 		replies = [{ text: "First answer" }, { text: "Still no decision" }, decision()];
 		const result = await run();
@@ -341,7 +368,8 @@ describe("reflection decision retries are bounded and safe", () => {
 
 	for (const action of ["confirm", "cancel"] as const) {
 		test(`valid danger ${action} text fallback is terminal on the first turn`, async () => {
-			const text = `<DangerDecision>${JSON.stringify({ action, reflection: "Checked", reason: "Declined" })}</DangerDecision>`;
+			const detail = action === "confirm" ? { reflection: "Checked" } : { reason: "Declined" };
+			const text = `<DangerDecision>${JSON.stringify({ action, ...detail })}</DangerDecision>`;
 			replies = [{ text }, decision()];
 			const result = await run(config(), 99, "dangerReflection");
 			expect(requests).toHaveLength(1);
@@ -370,6 +398,7 @@ describe("reflection decision retries are bounded and safe", () => {
 		expect(JSON.stringify(parentPrefix)).toContain("Parent question with cacheable context");
 		expect(parentPrefix.at(-1)).toMatchObject({ role: "assistant", content: "Prior work" });
 		for (const request of requests) {
+			expect(request.dangerReflection).toBeUndefined();
 			expect(request.history.slice(0, parentRows.length + 1)).toEqual(parentPrefix);
 			expect(request.history.filter((turn) => turn.role === "system")).toHaveLength(1);
 		}

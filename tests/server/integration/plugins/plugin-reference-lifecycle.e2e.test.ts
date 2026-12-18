@@ -12,6 +12,7 @@ import {
 	PLUGIN_TOOL_OUTPUT_FRAME_MAX_BYTES,
 	PLUGIN_TOOL_OUTPUT_MAX_BYTES,
 } from "@server/lib/plugins/protocol";
+import { toolOutputSql } from "@server/lib/tool-output-sql";
 import {
 	canonicalPluginToolName,
 	PluginAgentToolBridge,
@@ -286,14 +287,18 @@ describe("C1/C2 reference plugin lifecycle acceptance", () => {
 				toolCallId,
 			);
 			const stored = sqlite
-				.query("SELECT input_json, output_json, status FROM narrator_tool_calls WHERE id = ?")
+				.query(
+					`SELECT input_json, ${toolOutputSql()} AS output_json, output_json AS legacy_output_json, status FROM narrator_tool_calls WHERE id = ?`,
+				)
 				.get(toolCallId) as {
 				input_json: string;
 				output_json: string;
+				legacy_output_json: string | null;
 				status: string;
 			};
 			expect(JSON.parse(stored.input_json)).toEqual(input);
 			expect(JSON.parse(stored.output_json)).toBe(result.output);
+			expect(stored.legacy_output_json).toBeNull();
 			expect(stored.status).toBe("success");
 			expect(outputBytes).toBeGreaterThan(PLUGIN_TOOL_OUTPUT_MAX_BYTES * 0.98);
 			expect(outputBytes).toBeLessThan(PLUGIN_TOOL_OUTPUT_MAX_BYTES);

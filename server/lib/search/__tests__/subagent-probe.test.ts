@@ -154,7 +154,6 @@ describe("search subagent settings probe", () => {
 		expect(requests[0].model).toBe("claude-opus-5");
 		expect((requests[0].tools as Array<{ name: string }>).map((tool) => tool.name)).toEqual([
 			"WebSearch",
-			"WebFetch",
 			// Always-declared reflection gates are still denied outside their active gate.
 			"DangerConfirm",
 			"DangerCancel",
@@ -164,6 +163,7 @@ describe("search subagent settings probe", () => {
 			"PlanReview",
 			"TaskReflectConfirm",
 			"TaskReflectRevise",
+			"WebFetch",
 		]);
 		expect(requests[1].tool_choice).toEqual({ type: "tool", name: "web_search" });
 		expect(JSON.stringify(settings.search)).toBe(saved);

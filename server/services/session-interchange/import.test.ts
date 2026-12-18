@@ -29,6 +29,7 @@ import { getCommunicationTopology } from "../narrator-communication/reader";
 import { mutateCommunication } from "../narrator-communication/service";
 import { narratorService } from "../narrator-service";
 import { readSpecFile, writeSpecFile } from "../spec-vfs-service";
+import { toolCallRowColumns } from "../tool-call-output";
 import { importInterchangeSession } from "./import";
 
 const TAG = Date.now();
@@ -221,13 +222,15 @@ describe("importInterchangeSession", () => {
 		expect(assistant[0]?.providerMetadata).toEqual({ anthropic: { signature: "SIG" } });
 
 		const calls = await db
-			.select()
+			.select({ ...toolCallRowColumns, legacyOutputJson: narratorToolCalls.legacyOutputJson })
 			.from(narratorToolCalls)
 			.where(eq(narratorToolCalls.narratorId, result.narratorId));
 		const byName = new Map(calls.map((c) => [c.toolName, c]));
+		// Imported results land in narrator_tool_outputs; the legacy ledger column stays empty.
 		expect(byName.get("Bash")).toMatchObject({
 			status: "success",
 			outputJson: "a.txt",
+			legacyOutputJson: null,
 			executionAttempt: 0,
 			executionIdentityVersion: 0,
 		});

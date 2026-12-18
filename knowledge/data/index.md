@@ -19,7 +19,7 @@ keywords:
   - server/db/index.ts
   - db 句柄
 status: draft
-verified_at: e35c1bdc9d4becb6bdd5aabf3d3b12595b2426fe
+verified_at: d206ac78e22b2d6a69dd75ec58fe3499b62e87d8
 ---
 # 数据与存储
 

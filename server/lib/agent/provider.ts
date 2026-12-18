@@ -42,6 +42,7 @@ import { getTokenDanceCatalogModels, getTokenDanceRuntimeConfig } from "../token
 import type { UsageData } from "../usage-tracking";
 import { AnthropicProvider } from "./anthropic-provider";
 import { CodexProvider } from "./codex-provider";
+import type { CodexRequestLineage } from "./codex-request";
 import { buildCommandCodeProvider } from "./commandcode-provider";
 import { reportCredentialId } from "./credential-report";
 import { GeminiInteractionsProvider } from "./gemini-interactions-provider";
@@ -112,10 +113,28 @@ export interface ChatParams extends ProtocolChatParams {
 	 * the host's cache while keeping its own session identity. Defaults to `conversationId`.
 	 */
 	promptCacheKey?: string;
+	/** Codex-only session override; diagnostic forks keep cache and session independent. */
+	codexSessionId?: string;
+	/** Stable identity of this agent-loop turn, shared by retries and in-turn reflections. */
+	turnId?: string;
+	/** Opaque per-loop lifetime for HTTP routing, shared by recreated adapters. */
+	codexHttpTurn?: object;
+	/** Root turn of a delegation chain; independent of the current child turn. */
+	rootTurnId?: string;
+	/** Codex subagent/side-conversation lineage attached to this request. */
+	codexLineage?: CodexRequestLineage;
+	/** 只由宿主反思循环设置；不得从对话文本推断或携带待审输入。 */
+	dangerReflection?: { requestId: string; locale: import("@shared/i18n-locales").Locale };
 	/** Diagnostic calls are never allowed to run upstream-hosted tools. */
 	diagnostic?: boolean;
 	/** Opt-in adapters append this after projecting the unchanged anchor request. */
-	diagnosticFork?: { suffix: string; credentialId?: string; validateCredential?: () => boolean };
+	diagnosticFork?: {
+		suffix: string;
+		/** The source's Codex session may own a different cache than generic Responses. */
+		codexPromptCacheKey?: string;
+		credentialId?: string;
+		validateCredential?: () => boolean;
+	};
 	/** Reasoning effort level — maps to thinking config (Anthropic), reasoning config (Codex), or provider-specific effort ("max" may be provider-specific) */
 	reasoningEffort?: "none" | "low" | "medium" | "high" | "xhigh" | "max";
 	/** Optional output ceiling; effective model metadata may lower, never raise it. */

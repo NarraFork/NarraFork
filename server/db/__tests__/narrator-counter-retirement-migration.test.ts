@@ -1,0 +1,319 @@
+/**
+ * The migration that drops `narrators.next_seq`, `message_version` and `message_count` first
+ * copies them into `narrator_runtime`: a side value that is already set wins (it is newer), a NULL
+ * or missing side value takes the legacy one. The later migration that drops
+ * `narrators.model_history_revision` (contract v7) does the same for the revision. Each test
+ * replays the real journal; it ends on the current contract (v8, installed by a later
+ * trigger-only migration).
+ */
+import { Database } from "bun:sqlite";
+import { afterEach, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { MODEL_HISTORY_REVISION_CONTRACT } from "../../services/agent-runtime/model-history-revision-sql";
+import { applyPendingMigrationsByHash } from "../run-migrations";
+
+type JournalEntry = { tag: string; when: number };
+const MIGRATIONS_SOURCE = new URL("../../../drizzle/", import.meta.url);
+const databases: Database[] = [];
+const tempFolders: string[] = [];
+
+afterEach(() => {
+	for (const database of databases.splice(0)) database.close();
+	for (const folder of tempFolders.splice(0)) rmSync(folder, { recursive: true, force: true });
+});
+
+function readJournal() {
+	return JSON.parse(readFileSync(new URL("meta/_journal.json", MIGRATIONS_SOURCE), "utf8")) as {
+		entries: JournalEntry[];
+	};
+}
+
+function migrationIndex(entries: JournalEntry[], pattern: RegExp): number {
+	return entries.findIndex((entry) =>
+		pattern.test(readFileSync(new URL(`${entry.tag}.sql`, MIGRATIONS_SOURCE), "utf8")),
+	);
+}
+
+function migrationsFolder(entries: JournalEntry[], journal: object): string {
+	const folder = mkdtempSync(join(tmpdir(), "narrafork-counter-retirement-"));
+	tempFolders.push(folder);
+	mkdirSync(join(folder, "meta"));
+	writeFileSync(join(folder, "meta", "_journal.json"), JSON.stringify({ ...journal, entries }));
+	for (const entry of entries) {
+		writeFileSync(
+			join(folder, `${entry.tag}.sql`),
+			readFileSync(new URL(`${entry.tag}.sql`, MIGRATIONS_SOURCE)),
+		);
+	}
+	return folder;
+}
+
+test("legacy counters move into narrator_runtime before the columns are dropped", () => {
+	const journal = readJournal();
+	const target = migrationIndex(journal.entries, /ALTER TABLE `narrators` DROP COLUMN `next_seq`/);
+	expect(target).toBeGreaterThan(0);
+	const database = new Database(":memory:");
+	databases.push(database);
+	applyPendingMigrationsByHash(
+		database,
+		migrationsFolder(journal.entries.slice(0, target), journal),
+	);
+
+	const narrator = (id: string, seq: number, ver: number, cnt: number | null, rev = 0): void => {
+		database.run(
+			`INSERT INTO narrators (id, next_seq, message_version, message_count,
+			 model_history_revision, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'now', 'now')`,
+			[id, seq, ver, cnt, rev],
+		);
+	};
+	// Only legacy values: the backfill creates the row, revision from the legacy column.
+	narrator("legacy-only", 5, 3, 4, 2);
+	// A side row that only carries the revision: the NULL counters fill from narrators.
+	narrator("revision-only", 9, 7, 6);
+	database.run(
+		"INSERT INTO narrator_runtime (narrator_id, model_history_revision) VALUES ('revision-only', 11)",
+	);
+	// A side row already written by the counter-aware code: its values are newer and stay.
+	narrator("side-current", 1, 1, 1);
+	database.run(
+		`INSERT INTO narrator_runtime (narrator_id, model_history_revision, next_seq, message_version,
+		 message_count) VALUES ('side-current', 4, 20, 30, 40)`,
+	);
+	// One side counter set, the others NULL: each column is decided on its own.
+	narrator("mixed", 8, 8, 8);
+	database.run("INSERT INTO narrator_runtime (narrator_id, message_version) VALUES ('mixed', 12)");
+	// A NULL legacy count reads as 0, like it always did.
+	narrator("null-count", 0, 0, null);
+
+	applyPendingMigrationsByHash(
+		database,
+		migrationsFolder(journal.entries.slice(0, target + 1), journal),
+	);
+
+	const columns = database
+		.query<{ name: string }, []>("PRAGMA table_info(narrators)")
+		.all()
+		.map((row) => row.name);
+	for (const retired of ["next_seq", "message_version", "message_count"])
+		expect(columns).not.toContain(retired);
+	expect(columns).toContain("model_history_revision");
+
+	expect(
+		database
+			.query(
+				`SELECT narrator_id AS id, model_history_revision AS rev, next_seq AS seq,
+				 message_version AS ver, message_count AS cnt FROM narrator_runtime ORDER BY narrator_id`,
+			)
+			.all(),
+	).toEqual([
+		{ id: "legacy-only", rev: 2, seq: 5, ver: 3, cnt: 4 },
+		{ id: "mixed", rev: 0, seq: 8, ver: 12, cnt: 8 },
+		{ id: "null-count", rev: 0, seq: 0, ver: 0, cnt: 0 },
+		{ id: "revision-only", rev: 11, seq: 9, ver: 7, cnt: 6 },
+		{ id: "side-current", rev: 4, seq: 20, ver: 30, cnt: 40 },
+	]);
+});
+
+test("the legacy model-history revision moves into narrator_runtime before its column is dropped", () => {
+	const journal = readJournal();
+	const target = migrationIndex(
+		journal.entries,
+		/ALTER TABLE `narrators` DROP COLUMN `model_history_revision`/,
+	);
+	expect(target).toBeGreaterThan(0);
+	const database = new Database(":memory:");
+	databases.push(database);
+	applyPendingMigrationsByHash(
+		database,
+		migrationsFolder(journal.entries.slice(0, target), journal),
+	);
+
+	const narrator = (id: string, rev: number): void => {
+		database.run(
+			`INSERT INTO narrators (id, model_history_revision, created_at, updated_at)
+			 VALUES (?, ?, 'now', 'now')`,
+			[id, rev],
+		);
+	};
+	// Only the legacy value: the backfill creates the row with it.
+	narrator("legacy-only", 5);
+	// A side row the v6 triggers already wrote is the current value and stays.
+	narrator("side-current", 3);
+	database.run(
+		"INSERT INTO narrator_runtime (narrator_id, model_history_revision) VALUES ('side-current', 7)",
+	);
+	// A zero legacy value needs no row: a missing row reads 0.
+	narrator("zero", 0);
+
+	applyPendingMigrationsByHash(database, migrationsFolder(journal.entries, journal));
+
+	expect(
+		database
+			.query<{ name: string }, []>("PRAGMA table_info(narrators)")
+			.all()
+			.map((row) => row.name),
+	).not.toContain("model_history_revision");
+	expect(
+		database
+			.query(
+				"SELECT narrator_id AS id, model_history_revision AS rev FROM narrator_runtime ORDER BY narrator_id",
+			)
+			.all(),
+	).toEqual([
+		{ id: "legacy-only", rev: 5 },
+		{ id: "side-current", rev: 7 },
+	]);
+	// The current triggers are live: a rename creates the missing row, starting from 0.
+	database.run("UPDATE narrators SET title = 'renamed' WHERE id = 'zero'");
+	expect(
+		database
+			.query(
+				"SELECT model_history_revision AS rev FROM narrator_runtime WHERE narrator_id = 'zero'",
+			)
+			.get(),
+	).toEqual({ rev: 1 });
+	expect(
+		database.query("SELECT installed_version AS v FROM model_history_revision_contracts").all(),
+	).toEqual([{ v: MODEL_HISTORY_REVISION_CONTRACT }]);
+});
+
+/**
+ * Hash holes: a source-built database already ran equivalent local migrations, so a release
+ * build finds some of these hashes missing and replays them on a current-contract database. The
+ * retirement backfills find their source column gone (the values already moved), and the v6 and
+ * v7 installs would put back older triggers (v6's name the dropped column); the runner skips the
+ * one and restores the current contract after the others.
+ */
+for (const holes of [
+	["0282"],
+	["0281"],
+	["0279"],
+	["0284"],
+	["0279", "0281", "0282"],
+	["0282", "0283", "0284"],
+] as const) {
+	test(`a current-contract database replays a hash hole at ${holes.join(", ")} and keeps working`, () => {
+		const journal = readJournal();
+		const database = new Database(":memory:");
+		databases.push(database);
+		const folder = migrationsFolder(journal.entries, journal);
+		applyPendingMigrationsByHash(database, folder);
+		database.run(
+			"INSERT INTO narrators (id, title, created_at, updated_at) VALUES ('kept', 'a', 'now', 'now')",
+		);
+		database.run("UPDATE narrators SET title = 'b' WHERE id = 'kept'");
+		const revision = () =>
+			database
+				.query(
+					"SELECT model_history_revision AS rev FROM narrator_runtime WHERE narrator_id = 'kept'",
+				)
+				.get() as { rev: number };
+		expect(revision()).toEqual({ rev: 1 });
+		const triggers = () =>
+			database
+				.query<{ name: string }, []>(
+					"SELECT name FROM sqlite_schema WHERE type = 'trigger' AND name LIKE 'model_history_%' ORDER BY name",
+				)
+				.all()
+				.map((row) => row.name);
+		const installed = triggers();
+		for (const prefix of holes) {
+			const entry = journal.entries.find((candidate) => candidate.tag.startsWith(`${prefix}_`));
+			if (!entry) throw new Error(`No migration ${prefix}`);
+			database.run("DELETE FROM __drizzle_migrations WHERE created_at = ?", [entry.when]);
+		}
+
+		applyPendingMigrationsByHash(database, folder);
+
+		expect(triggers()).toEqual(installed);
+		expect(triggers().every((name) => name.startsWith("model_history_v8_"))).toBe(true);
+		expect(
+			database.query("SELECT installed_version AS v FROM model_history_revision_contracts").all(),
+		).toEqual([{ v: MODEL_HISTORY_REVISION_CONTRACT }]);
+		expect(revision()).toEqual({ rev: 1 });
+		// The triggers still work: a rename bumps the runtime row.
+		database.run("UPDATE narrators SET title = 'c' WHERE id = 'kept'");
+		expect(revision()).toEqual({ rev: 2 });
+		expect(
+			(database.query("SELECT COUNT(*) AS n FROM __drizzle_migrations").get() as { n: number }).n,
+		).toBe(journal.entries.length);
+	});
+}
+
+/**
+ * A source-built database whose local migration retired `narrators.model_history_revision`
+ * before the counters. The release's counter backfill also reads the revision (to seed new side
+ * rows), so it fails on the missing column; the runner copies the counters with 0 as the seed
+ * instead of skipping them, then the drops go ahead without losing a value.
+ */
+test("a local revision retirement ahead of the counters keeps every counter on replay", () => {
+	const journal = readJournal();
+	const counters = migrationIndex(
+		journal.entries,
+		/ALTER TABLE `narrators` DROP COLUMN `next_seq`/,
+	);
+	const revision = migrationIndex(
+		journal.entries,
+		/ALTER TABLE `narrators` DROP COLUMN `model_history_revision`/,
+	);
+	expect(counters).toBeGreaterThan(0);
+	expect(revision).toBeGreaterThan(counters);
+	const database = new Database(":memory:");
+	databases.push(database);
+	applyPendingMigrationsByHash(
+		database,
+		migrationsFolder(journal.entries.slice(0, counters), journal),
+	);
+	const narrator = (id: string, seq: number, ver: number, cnt: number, rev: number): void => {
+		database.run(
+			`INSERT INTO narrators (id, next_seq, message_version, message_count,
+			 model_history_revision, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'now', 'now')`,
+			[id, seq, ver, cnt, rev],
+		);
+	};
+	narrator("legacy", 100, 8, 17, 12);
+	narrator("side", 5, 5, 5, 3);
+	database.run(
+		"INSERT INTO narrator_runtime (narrator_id, model_history_revision, next_seq) VALUES ('side', 9, 40)",
+	);
+	narrator("zero", 2, 2, 2, 0);
+
+	// The local migration: the release's revision retirement, run while the counters remain.
+	const local = readFileSync(
+		new URL(`${journal.entries[revision]?.tag}.sql`, MIGRATIONS_SOURCE),
+		"utf8",
+	);
+	for (const statement of local.split("--> statement-breakpoint")) {
+		if (statement.trim()) database.run(statement.trim());
+	}
+	database.run("INSERT INTO __drizzle_migrations (hash, created_at) VALUES ('local', 1)");
+	const columns = () =>
+		database
+			.query<{ name: string }, []>("PRAGMA table_info(narrators)")
+			.all()
+			.map((row) => row.name);
+	expect(columns()).toContain("next_seq");
+	expect(columns()).not.toContain("model_history_revision");
+
+	applyPendingMigrationsByHash(database, migrationsFolder(journal.entries, journal));
+
+	for (const retired of ["next_seq", "message_version", "message_count", "model_history_revision"])
+		expect(columns()).not.toContain(retired);
+	expect(
+		database
+			.query(
+				`SELECT narrator_id AS id, model_history_revision AS rev, next_seq AS seq,
+				 message_version AS ver, message_count AS cnt FROM narrator_runtime ORDER BY narrator_id`,
+			)
+			.all(),
+	).toEqual([
+		{ id: "legacy", rev: 12, seq: 100, ver: 8, cnt: 17 },
+		{ id: "side", rev: 9, seq: 40, ver: 5, cnt: 5 },
+		{ id: "zero", rev: 0, seq: 2, ver: 2, cnt: 2 },
+	]);
+	expect(
+		database.query("SELECT installed_version AS v FROM model_history_revision_contracts").all(),
+	).toEqual([{ v: MODEL_HISTORY_REVISION_CONTRACT }]);
+});

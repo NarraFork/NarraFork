@@ -8,6 +8,11 @@ import {
 	MAX_CUSTOM_DANGER_RULES,
 } from "@shared/custom-danger-rules";
 import {
+	type ExecutorRoutesResponse,
+	executorRouteSettingsSchema,
+	mergeExecutorRouteSettings,
+} from "@shared/executor-routes";
+import {
 	noProxyRulesSchema,
 	proxyOverrideSchema,
 	proxyUrlSchema as webFetchProxyUrlSchema,
@@ -41,6 +46,7 @@ import {
 import { ValidationError } from "../lib/errors";
 import { generateShortId } from "../lib/id";
 import { purgeKimiUsageCache, refreshAllKimiUsages } from "../lib/kimi-usage-cache";
+import { executorRouteStatuses } from "../lib/local-executor/routes";
 import { logger } from "../lib/logger";
 import { redactDiagnosticText } from "../lib/net/diagnostic-redaction";
 import { getLanAddresses } from "../lib/net/lan-addresses";
@@ -360,6 +366,32 @@ export function mergeProxySettingsPatch(
  */
 import { remoteAccessSettingsSchema } from "../lib/remote-access-config";
 
+const MAX_RETRY_RULES = 100;
+const retryRuleFields = z.object({
+	match: z.enum(["error", "output"]).optional(),
+	domain: z.string().max(2048).optional(),
+	statusCode: z.number().int().min(100).max(599).optional(),
+	keyword: z.string().max(2048).optional(),
+	note: z.string().max(200).optional(),
+});
+const retryRuleSchema = retryRuleFields
+	.extend({ id: z.string().min(1), enabled: z.boolean().optional() })
+	.transform((rule) => {
+		// Only error cards carry display prefixes. Output rules match literal reply text.
+		if (rule.match === "output") {
+			return { ...rule, domain: undefined, statusCode: undefined, keyword: rule.keyword?.trim() };
+		}
+		return {
+			...rule,
+			domain: stripErrorDisplayPrefix(rule.domain ?? "") || undefined,
+			keyword: stripErrorDisplayPrefix(rule.keyword ?? "") || undefined,
+		};
+	})
+	.refine((rule) => Boolean(rule.domain || rule.statusCode || rule.keyword), {
+		message:
+			"Output rules require a keyword; error rules require at least one of domain, statusCode, or keyword",
+	});
+
 export const updateSettingsSchema = z
 	.object({
 		// Optional request precondition, never a persisted setting.
@@ -572,20 +604,7 @@ export const updateSettingsSchema = z
 				behaviorFenceAttachTasks: z.boolean(),
 				retryBackoffCeilMs: z.number().int().min(1000).max(300000),
 				firstTokenTimeoutMs: z.number().int().min(0).max(600000),
-				customRetryRules: z
-					.array(
-						z.object({
-							id: z.string().min(1),
-							match: z.enum(["error", "output"]).optional(),
-							domain: z.string().optional(),
-							statusCode: z.number().int().min(100).max(599).optional(),
-							keyword: z.string().optional(),
-							enabled: z.boolean().optional(),
-							note: z.string().max(200).optional(),
-						}),
-					)
-					.max(100)
-					.optional(),
+				customRetryRules: z.array(retryRuleSchema).max(MAX_RETRY_RULES).optional(),
 				// Windows are edited through the model catalog now. A page loaded before the
 				// upgrade still sends its old map; reject it rather than drop its edits silently.
 				modelContextWindows: z.unknown().refine(() => false, {
@@ -680,7 +699,11 @@ export const updateSettingsSchema = z
 		storageRetention: storageRetentionPatchSchema.optional(),
 		tableRetention: tableRetentionPatchSchema.optional(),
 		workspace: z
-			.object({ treeSnapshotsEnabled: z.boolean(), localExecutor: z.boolean() })
+			.object({
+				treeSnapshotsEnabled: z.boolean(),
+				localExecutor: z.boolean(),
+				executorRoutes: executorRouteSettingsSchema,
+			})
 			.partial()
 			.optional(),
 		outline: z.object({ enabled: z.boolean() }).partial().optional(),
@@ -1362,6 +1385,15 @@ settingsRoutes.get("/runtime", (c) =>
 	c.json(buildRuntimeSettings(settings, c.get("user").role === "admin")),
 );
 
+// Where each local capability runs (workspace.executorRoutes) and how often it fell back.
+settingsRoutes.get("/executor-routes", requireAdmin, (c) => {
+	const response: ExecutorRoutesResponse = {
+		localExecutor: settings.workspace?.localExecutor !== false,
+		routes: executorRouteStatuses(),
+	};
+	return c.json(response);
+});
+
 settingsRoutes.get("/context-thresholds", (c) => {
 	const model = c.req.query("model") ?? "";
 	const provider = c.req.query("provider") ?? "";
@@ -1918,6 +1950,22 @@ settingsRoutes.patch("/", requireAdmin, async (c) => {
 							}
 						: current.oauth?.externalWebSocket,
 				};
+			} else if (key === "workspace" && val && typeof val === "object") {
+				// Each executor route is its own setting: a patch names the ones it changes,
+				// so two admins editing different routes never undo each other.
+				const patch = val as NonNullable<typeof current.workspace>;
+				merged.workspace = {
+					...current.workspace,
+					...patch,
+					...(patch.executorRoutes
+						? {
+								executorRoutes: mergeExecutorRouteSettings(
+									current.workspace?.executorRoutes,
+									patch.executorRoutes,
+								),
+							}
+						: {}),
+				};
 			} else if (val && typeof val === "object" && !Array.isArray(val)) {
 				// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
 				(merged as any)[key] = { ...(current as any)[key], ...val };
@@ -2110,58 +2158,26 @@ settingsRoutes.post("/generate-tls", requireAdmin, async (c) => {
 	});
 });
 
-const addRetryRuleSchema = z
-	.object({
-		match: z.enum(["error", "output"]).optional(),
-		domain: z.string().min(1).optional(),
-		statusCode: z.number().int().min(100).max(599).optional(),
-		keyword: z.string().min(1).optional(),
-		note: z.string().max(200).optional(),
-	})
-	.refine(
-		(d) =>
-			d.match === "output" ? !!d.keyword?.trim() : Boolean(d.domain || d.statusCode || d.keyword),
-		{
-			message:
-				"Output rules require a keyword; error rules require at least one of domain, statusCode, or keyword",
-		},
-	);
+const addRetryRuleSchema = retryRuleFields
+	.transform(
+		(fields): z.input<typeof retryRuleSchema> => ({
+			...fields,
+			id: generateShortId(),
+			enabled: true,
+		}),
+	)
+	.pipe(retryRuleSchema);
 
 settingsRoutes.post("/retry-rules", requireAdmin, async (c) => {
 	const body = await c.req.json();
 	const parsed = addRetryRuleSchema.safeParse(body);
 	if (!parsed.success) throw new ValidationError(parsed.error.message);
 
-	// Output rules match the model's own reply text, which carries no error-card
-	// display prefix; only error rules need the prefix normalization below.
-	const isOutputRule = parsed.data.match === "output";
-	// Store the form the matcher compares against: the raw provider message has no
-	// `Error: ` / `[Error] ` display prefix, so a keyword lifted from a rendered
-	// error card must be normalized (see shared/retry-rule-keyword.ts).
-	const normalizedDomain =
-		!isOutputRule && parsed.data.domain
-			? stripErrorDisplayPrefix(parsed.data.domain) || undefined
-			: undefined;
-	const normalizedKeyword = parsed.data.keyword
-		? (isOutputRule ? parsed.data.keyword.trim() : stripErrorDisplayPrefix(parsed.data.keyword)) ||
-			undefined
-		: undefined;
-	if (!normalizedDomain && !parsed.data.statusCode && !normalizedKeyword) {
-		throw new ValidationError(
-			"Output rules require a keyword; error rules require at least one of domain, statusCode, or keyword",
-		);
-	}
-
-	const rule = {
-		id: generateShortId(),
-		...parsed.data,
-		match: parsed.data.match,
-		domain: normalizedDomain,
-		keyword: normalizedKeyword,
-		enabled: true,
-	};
-
+	const rule = parsed.data;
 	const current = settings;
+	if ((current.agent.customRetryRules?.length ?? 0) >= MAX_RETRY_RULES) {
+		throw new ValidationError(`At most ${MAX_RETRY_RULES} retry rules are allowed`);
+	}
 	const rules = [...(current.agent.customRetryRules ?? []), rule];
 	const merged = {
 		...current,

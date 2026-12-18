@@ -364,7 +364,7 @@ describe("deleteDanglingReasoningMessage", () => {
 			toolUseId: "tu1",
 			toolName: "Bash",
 			inputJson: { command: "ls" },
-			outputJson: { stdout: "ok" },
+			legacyOutputJson: { stdout: "ok" },
 			status: "success",
 			createdAt: NOW,
 		});

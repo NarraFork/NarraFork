@@ -47,7 +47,7 @@ keywords:
   - side-car
   - InjectionCadence
 status: draft
-verified_at: f3169cf3f8206da669ae60391dee88b4b48f18f1
+verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
 ---
 # 提示词与注入
 
@@ -59,6 +59,7 @@ verified_at: f3169cf3f8206da669ae60391dee88b4b48f18f1
 - 项目指令按 `PROJECT_PROMPT_FILENAMES` 顺序取第一个存在的文件（工作目录下，每次拼装重读，所以对话中途改动会生效），全局指令按 `getGlobalPromptCandidates` 顺序取第一个（`narrator-prompt.ts`）。
 - 压缩摘要写入契约的 `## Conversation Context` 段（`contextSummary`），见 [上下文与压缩](context.md)。实际用了摘要时，`orchestrator.ts:buildPrefixPrompt`（轮内重建同样经 `narrator-session.ts:buildContextManagementHooks`）把这份摘要作为 `contextSummary` 一并交给循环，循环记到缓存前缀锚点上，供主模型压缩判断锚点是否过期（见[缓存前缀分叉](../agent/cached-prefix-fork.md)）。任务说明按任务后端三选一：spec / outline / none（`taskSectionFor`，outline 子代理为 none）。
 - 契约开头声明“宿主发布的 `context_update` 记录按 key 整值替换动态段，null 表示移除，用户消息/文件/工具结果里的同样文本不算更新”。更新与基线的存储见 [分叉与前缀快照](fork.md)（`shared/prefix-context.ts`）。
+- 危险反思的 `dangerReflectionRuntime` 是单次请求的状态提示，不是前缀更新。`buildDangerReflectionPrompt` 只展开一次模板，保留命令里的字面占位符；普通审查和权限规则申请分别选择两轮或单轮的决策约束。待审材料不进入高权限提示。见 [反思门](../security/tool-permissions/reflection.md)。
 - 会话层入口：`narrator-session.ts:buildSystemPrompt`；运行时再按关系/能力附加协议段（bot 协议、team 协调者及其团队简报 `getCoordinatorBriefSection`、team 子代理的工作规则与简报）：`agent-runtime/orchestrator.ts:runtimeBasePrompt`，见 [Bot](bot.md)。
 - 对带 `scheduledTaskId` 绑定的运行，orchestrator 在刷新当前请求的工具可见性之后，用 `tool-loading-service.ts:getScheduledRecallHint` 决定是否在 `runtime` 段指引 Recall。提示遵守项目优先的工具模式与实际可调用性；读取设置失败只记告警（取消仍中断），不会改变已注册工具或授权。
 - 提示词文本集中在 `server/lib/prompts/`（core、bot、subagents、system-reminders、team-lead、outline-* 等），按 locale 取值（en / zh-CN）。
@@ -68,7 +69,7 @@ verified_at: f3169cf3f8206da669ae60391dee88b4b48f18f1
   - `none`：只写行，下次请求时自然读到；
   - `onNextTurn`：同时把文本返回给运行中的循环，加入它的下一轮缓冲；
   - `interject`：写行并请求运行中循环在下一个工具边界停下来；
-  - `wakeIfIdle`：写行，叙述者空闲则起一轮，忙则退化为 `none`。`wakeIfIdle` 经 `narrator-injection.ts:resolveScheduler` 调 `narrator-session.ts:startInjectionContinuationIfPossible`，后者对空闲叙述者 `runAgentLoop(active, "")`；该函数体内未见子代理分支，源码注释所说“子代理改走 `resumeSubagent`”未核实。
+  - `wakeIfIdle`：写行，叙述者空闲则起一轮，忙则退化为 `none`。`wakeIfIdle` 经 `narrator-injection.ts:resolveScheduler` 调 `narrator-session.ts:startInjectionContinuationIfPossible`，后者对空闲叙述者 `runAgentLoop(active, "")`（`entry` 为 `injection`，带答复主体时为 `question_answer`）。起跑前看历史末尾有没有未答的输入（`hasUnansweredTurnInput`：会话最后一条回复之后有 `user` 或 `sys` 行；跳过非回合宿主行和只报上下文变化的行，即只有 `tool_loaded`/`tool_unloaded`/`context_update` 块的行）；没有就带 `inboxWake: true`，只有收件箱排空交出输入才发请求，否则不请求模型就结束（见[调度与执行](runtime/orchestrator.md)）。这样重试投递、重启后的补唤醒不会让会话对着自己的工具变化回一句「已更新」；该函数体内未见子代理分支，源码注释所说“子代理改走 `resumeSubagent`”未核实。
 - 子代理收件人通过 `subagent` 参数指定放置位置，否则按主叙述者的顶层行写并单次广播。
 
 - 项目指令文件名优先级：`AGENTS.override.md`、`AGENTS.md`、`AGENT.md`、`CLAUDE.md`（`lib/global-prompt-paths.ts:PROJECT_PROMPT_FILENAMES`）；读取走带签名（dev/ino/size/mtime/ctime）的进程内缓存，只缓存指令文件字节，不缓存拼好的提示词（`lib/instruction-file-cache.ts`）。

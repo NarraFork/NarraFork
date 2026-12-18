@@ -12,6 +12,7 @@ import {
 	markAgentMessageConsumed,
 	trackAgentMessageHistory,
 } from "../agent-message-delivery";
+import { messageVersionSql } from "../narrator-runtime-counters";
 import {
 	drainPendingInjections,
 	projectPendingInjection,
@@ -552,7 +553,11 @@ describe("Send exact delivery receipts", () => {
 		sqlite
 			.prepare("UPDATE narrator_message_refs SET injection_consumed_at = ? WHERE message_id = ?")
 			.run(timestamp, id);
-		const before = sqlite.prepare("SELECT id,message_version FROM narrators ORDER BY id").all();
+		const before = sqlite
+			.prepare(
+				`SELECT id,${messageVersionSql("narrators")} AS message_version FROM narrators ORDER BY id`,
+			)
+			.all();
 		await markAgentMessageConsumed({
 			recipientNarratorId: "child",
 			recipientMessageId: id,
@@ -560,9 +565,13 @@ describe("Send exact delivery receipts", () => {
 			fromToolUseId: "send-call",
 		});
 		expect(consumedAt(id)).toBe(timestamp);
-		expect(sqlite.prepare("SELECT id,message_version FROM narrators ORDER BY id").all()).toEqual(
-			before,
-		);
+		expect(
+			sqlite
+				.prepare(
+					`SELECT id,${messageVersionSql("narrators")} AS message_version FROM narrators ORDER BY id`,
+				)
+				.all(),
+		).toEqual(before);
 	});
 
 	test("pending receipt work is capped and overflow does not permanently cache a missing row", async () => {
@@ -682,7 +691,9 @@ describe("Send exact delivery receipts", () => {
 		const versions = () =>
 			Object.fromEntries(
 				(
-					sqlite.prepare("SELECT id,message_version AS version FROM narrators").all() as Array<{
+					sqlite
+						.prepare(`SELECT id,${messageVersionSql("narrators")} AS version FROM narrators`)
+						.all() as Array<{
 						id: string;
 						version: number;
 					}>
@@ -713,7 +724,11 @@ describe("Send exact delivery receipts", () => {
 		const id = sent.targets[0].deliveryMessageId as string;
 		await consume();
 		const versions = () =>
-			sqlite.prepare("SELECT id,message_version FROM narrators ORDER BY id").all();
+			sqlite
+				.prepare(
+					`SELECT id,${messageVersionSql("narrators")} AS message_version FROM narrators ORDER BY id`,
+				)
+				.all();
 		const before = versions();
 		const delivery = {
 			recipientNarratorId: "child",
@@ -721,8 +736,10 @@ describe("Send exact delivery receipts", () => {
 			senderNarratorId: "sibling",
 			fromToolUseId: "send-call",
 		};
-		sqlite.run(`CREATE TEMP TRIGGER fail_receipt_version BEFORE UPDATE OF message_version ON narrators
-			WHEN OLD.id = 'parent' BEGIN SELECT RAISE(ABORT,'version unavailable'); END`);
+		// The version lives on narrator_runtime; every version upsert runs this INSERT first.
+		sqlite.run(`CREATE TEMP TRIGGER fail_receipt_version BEFORE INSERT ON narrator_runtime
+			WHEN NEW.narrator_id = 'parent' AND NEW.message_version IS NOT NULL
+			BEGIN SELECT RAISE(ABORT,'version unavailable'); END`);
 		try {
 			await expectRuntimeTestFailure(() => markAgentMessageConsumed(delivery), {
 				kind: "marker",
@@ -1103,8 +1120,8 @@ describe("Send exact delivery receipts", () => {
 			restores.push(() => lookup.mockRestore());
 		} else if (failure === "parent update") {
 			// The child's message/ref transaction commits before this separate update fails.
-			sqlite.run(`CREATE TEMP TRIGGER fail_parent_version BEFORE UPDATE OF message_version
-					ON narrators WHEN OLD.id = 'parent'
+			sqlite.run(`CREATE TEMP TRIGGER fail_parent_version BEFORE INSERT ON narrator_runtime
+					WHEN NEW.narrator_id = 'parent' AND NEW.message_version IS NOT NULL
 					BEGIN SELECT RAISE(ABORT, 'parent version unavailable'); END`);
 			restores.push(() => sqlite.run("DROP TRIGGER fail_parent_version"));
 		} else if (failure.startsWith("creator")) {
@@ -1148,10 +1165,18 @@ describe("Send exact delivery receipts", () => {
 			]);
 			expect(sqlite.prepare("SELECT id FROM narrator_message_refs").all()).toHaveLength(1);
 			expect(
-				sqlite.prepare("SELECT message_version FROM narrators WHERE id = 'child'").get(),
+				sqlite
+					.prepare(
+						`SELECT ${messageVersionSql("narrators")} AS message_version FROM narrators WHERE id = 'child'`,
+					)
+					.get(),
 			).toEqual({ message_version: 1 });
 			expect(
-				sqlite.prepare("SELECT message_version FROM narrators WHERE id = 'parent'").get(),
+				sqlite
+					.prepare(
+						`SELECT ${messageVersionSql("narrators")} AS message_version FROM narrators WHERE id = 'parent'`,
+					)
+					.get(),
 			).toEqual({ message_version: 0 });
 			const received = broadcasts.filter(({ event }) => event.type === "user_message");
 			expect(received.map(({ target }) => target)).toEqual(["child"]);
@@ -1193,7 +1218,11 @@ describe("Send exact delivery receipts", () => {
 			).toHaveLength(0);
 			expect(sqlite.prepare("SELECT id FROM narrator_message_refs").all()).toHaveLength(0);
 			expect(
-				sqlite.prepare("SELECT message_version FROM narrators WHERE id = 'child'").get(),
+				sqlite
+					.prepare(
+						`SELECT ${messageVersionSql("narrators")} AS message_version FROM narrators WHERE id = 'child'`,
+					)
+					.get(),
 			).toEqual({ message_version: 0 });
 			expect(broadcasts.filter(({ event }) => event.type === "user_message")).toHaveLength(0);
 		} finally {

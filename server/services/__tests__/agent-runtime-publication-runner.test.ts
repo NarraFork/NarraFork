@@ -97,7 +97,7 @@ async function fixture() {
 			toolUseId,
 			toolName: "Agent",
 			inputJson: {},
-			outputJson: "OLD RESULT",
+			legacyOutputJson: "OLD RESULT",
 			status: "success",
 			executionIdentityVersion: 1,
 			executionAttempt: 1,
@@ -134,7 +134,8 @@ const parentRows = (parent: string) =>
 		.where(eq(narratorBufferedMessages.narratorId, parent))
 		.all();
 const toolOutput = (toolCallId: string) =>
-	db.select().from(narratorToolCalls).where(eq(narratorToolCalls.id, toolCallId)).get()?.outputJson;
+	db.select().from(narratorToolCalls).where(eq(narratorToolCalls.id, toolCallId)).get()
+		?.legacyOutputJson;
 
 for (const fail of [false, true]) {
 	test(`a legacy registration cannot publish a new answer even after pass failure=${fail}`, async () => {

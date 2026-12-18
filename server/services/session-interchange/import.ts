@@ -63,12 +63,18 @@ import { backgroundOccupancyStore } from "../background-occupancy-store";
 import { compileDelegationCeiling } from "../custom-subagent-service";
 import { publishCommunicationChanged } from "../narrator-communication/service";
 import { ensureCommunicationNodeTx } from "../narrator-communication/store";
-import { insertNarratorContextBlobsSync, type NarratorRecord } from "../narrator-context-blobs";
+import {
+	insertNarratorContextBlobsSync,
+	type NarratorRecord,
+	writeNarratorContextBlobsSync,
+} from "../narrator-context-blobs";
 import { bumpNarratorMessageVersion } from "../narrator-persistence";
 import { dbTransactionWithSeqFloor } from "../narrator-refs/seq-floor-tx";
 import { claimNextRefSeq } from "../narrator-refs/seq-store";
+import { exactly, writeRuntimeCountersSync } from "../narrator-runtime-counters";
 import { narratorService } from "../narrator-service";
 import { storedTitleSlug } from "../subagent-alias";
+import { writeToolOutputSync } from "../tool-call-output";
 
 /** Messages per insert transaction. Small enough that one batch never stalls the loop. */
 export const IMPORT_BATCH_MESSAGES = 200;
@@ -171,7 +177,7 @@ function rowBytes(row: Insertable): number {
 	let bytes = JSON.stringify(row.message.contentJson ?? null).length;
 	for (const call of row.toolCalls) {
 		bytes += JSON.stringify(call.inputJson ?? null).length;
-		bytes += typeof call.outputJson === "string" ? call.outputJson.length : 0;
+		bytes += typeof call.legacyOutputJson === "string" ? call.legacyOutputJson.length : 0;
 	}
 	return bytes;
 }
@@ -340,7 +346,7 @@ function assistantRow(
 				toolUseId: block.id,
 				toolName: block.name,
 				inputJson: input,
-				outputJson: output,
+				legacyOutputJson: output,
 				status: result && !result.isError ? "success" : "fail",
 				errorMessage: result ? (result.isError ? output : null) : "Imported without a result",
 				executionAttempt: ownsSubagent ? 1 : 0,
@@ -406,7 +412,12 @@ async function insertRows(
 						isCompact: row.isCompact ? 1 : 0,
 					})
 					.run();
-				for (const call of row.toolCalls) tx.insert(narratorToolCalls).values(call).run();
+				for (const { legacyOutputJson, ...call } of row.toolCalls) {
+					tx.insert(narratorToolCalls)
+						.values({ ...call, legacyOutputJson: null })
+						.run();
+					writeToolOutputSync(tx, call.id, legacyOutputJson);
+				}
 			}
 		});
 		await yieldToLoop();
@@ -420,15 +431,22 @@ function finalizeNarrator(narratorId: string, rows: Insertable[]): void {
 		? ((lastCompact.message.contentJson as Array<{ summary?: string }>)[0]?.summary ?? null)
 		: null;
 	const last = rows.at(-1)?.message.createdAt ?? null;
-	db.update(narrators)
-		.set({
-			messageCount: sql`(SELECT count(*) FROM ${narratorMessageRefs} WHERE ${narratorMessageRefs.narratorId} = ${narratorId})`,
-			lastMessageAt: last,
-			...(summary ? { contextSummary: summary } : {}),
-			updatedAt: new Date().toISOString(),
-		})
-		.where(eq(narrators.id, narratorId))
-		.run();
+	db.transaction((tx) => {
+		if (summary) writeNarratorContextBlobsSync(tx, narratorId, { contextSummary: summary });
+		const refs = tx
+			.select({ n: sql<number>`count(*)`.mapWith(Number) })
+			.from(narratorMessageRefs)
+			.where(eq(narratorMessageRefs.narratorId, narratorId))
+			.get();
+		writeRuntimeCountersSync(tx, narratorId, [exactly("message_count", refs?.n ?? 0)]);
+		tx.update(narrators)
+			.set({
+				lastMessageAt: last,
+				updatedAt: new Date().toISOString(),
+			})
+			.where(eq(narrators.id, narratorId))
+			.run();
+	});
 }
 
 function importTitle(session: InterchangeSession, options: ImportSessionOptions): string {

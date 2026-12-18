@@ -38,7 +38,7 @@ keywords:
   - 叙事线遗留
   - worktree 删除
 status: draft
-verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
+verified_at: 4463f7612dfc0c75118f528607052e37153caa14
 ---
 # 会话 worktree
 
@@ -48,6 +48,7 @@ verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
 - 资源表 `narrator_worktree_resources`：以 `(device_id, worktree_path)` 唯一，状态 `preparing/ready/unknown`，`create_request_id` 记录创建请求；`owner_narrator_id` 在叙述者删除后置空，资源仍保留（`server/db/schema.ts`）。作用域 `scope_kind` 为 unknown/standalone/project，项目被删后 `scope_project_id` 置空而不降级，缺证据就拒绝。PostgreSQL 后端暂无适配，注册表直接抛 503 `WORKTREE_RESOURCE_BACKEND_UNAVAILABLE`（`narrator-worktree-resources.ts`）。
 - 路由挂在 `/api/narrators/:id/git/worktrees`（请求体上限 16 KiB）：`POST prepare`、`POST reconcile`、`GET`（列表，游标带 HMAC 签名，快照缓存 60 秒/16 MiB/16 份）、`POST removal/plan`、`POST removal`、`POST`（创建）（`routes/narrator-worktrees.ts`）。
 - 创建：先 `prepare` 取得工作区修订，再带唯一 `requestId` 创建；同一 requestId 加同一提案可在断线后重试，结果为 `unknown` 不代表失败，不得换 ID 盲目重试；分支已存在报 `WORKTREE_BRANCH_EXISTS`。未指定目标路径时默认落在仓库根的 `.worktrees/<名>`（该目录是符号链接则拒绝，目录不存在则落在仓库根下的 `nf-worktree-<名>`）（`narrator-worktree-service.ts`，约 1840–1870 行）。创建超时 120 秒，不对创建本身加固，保留仓库自己的检出钩子。
+- 本地 Windows 路径：Git 的两种列表输出用正斜杠，而登记目的地、资源表和工作项按本机反斜杠路径逐字查询。`entries()` 在 `-z` 解析、legacy 解析及旧版验真完成后，仅对 local Windows 后端按 `backend.paths.normalize` 统一条目路径（保留大小写）；对账成功回执返回登记时的 `record.destination` 作为 `worktree.path`（回执校验也要求与登记逐字相等）；列表 `search` 的路径匹配同时接受 `/` 与 `\`，不改变分支搜索与 POSIX 文件名中的反斜杠（`narrator-worktree-service.ts:normalizeListedWorktreePaths`、`list`、`reconcile`）。
 - 工具：现用的是 `ListWorktrees`、`CreateWorktree`、`AttachWorktree`、`GetWorktreeOperation`；旧的 `Worktree` 工具 `isAvailable: () => false`。工具声明远程执行、删除和 prune 均不支持（`lib/agent/tools/worktree.ts`）。
 - 删除只有一条通道：`NarratorWorktreeService.remove` → `applyGuardedRemoval` 里的 `git worktree remove`，在整个 `server/` 非测试代码中没有其他调用点。先 `removal/plan` 预检，列出阻塞项（主工作区、已锁定、有容器或卷快照在用、依赖会话在运行、依赖无处迁移、依赖枚举无界等，错误码形如 `WORKTREE_REMOVAL_*`）。
 - 保护声明是 `narrators.cwd` / `workspace_context.cwd`，不是状态：归档的会话仍占着目录，所以移除时要把它们迁到别处（`relocate`）；终端先于所有者行关闭（`onDelete: restrict`），后台任务先取消并确认停止才动 git（`narrator-worktree-retirement.ts` 文件头）。

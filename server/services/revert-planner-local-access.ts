@@ -42,6 +42,7 @@ import {
 	prepareLazyChildrenForHistoryRewrite,
 	prepareRevertRefs,
 } from "./narrator-refs-backfill";
+import { messageVersionOf } from "./narrator-runtime-counters";
 import type { ScopedRevertUnavailableReason } from "./narrator-scoped-revert";
 import {
 	invalidateWorkspaceTreeCache,
@@ -490,7 +491,7 @@ export async function prepareLocalRevertPlan(request: RevertPlannerRequest) {
 		await access.owner(request.principal, request.narratorId, signal);
 		assertFileHistoryEnabledForDevice(LOCAL_DEVICE_ID);
 		const current = db
-			.select({ messageVersion: narrators.messageVersion })
+			.select({ messageVersion: messageVersionOf(narrators) })
 			.from(narrators)
 			.where(eq(narrators.id, request.narratorId))
 			.get();
@@ -667,7 +668,7 @@ export async function prepareLocalRevertAction(
 		}
 		await prepareLocalRevertHistory({ narratorId, selector, kind, signal });
 		const narrator = db
-			.select({ messageVersion: narrators.messageVersion })
+			.select({ messageVersion: messageVersionOf(narrators) })
 			.from(narrators)
 			.where(eq(narrators.id, narratorId))
 			.get();

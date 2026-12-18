@@ -277,6 +277,7 @@ const REFLECTION_LABEL_STATES = [
 	"Confirmed",
 	"Cancelled",
 	"Aborted",
+	"Failed",
 	"Resolved",
 ] as const;
 
@@ -285,7 +286,7 @@ const REFLECTION_LABEL_STATES = [
  *
  * These are ADAPTER labels because the title is measured: it wraps on narrow
  * cards, so its wording changes the reflection notice's height. Enumerating the
- * full matrix here (24 entries) keeps the adapter free of i18n while guaranteeing
+ * full matrix here keeps the adapter free of i18n while guaranteeing
  * a title is never missing at layout time — a missing key would fall back to the
  * English default and silently measure a different string than it paints.
  */

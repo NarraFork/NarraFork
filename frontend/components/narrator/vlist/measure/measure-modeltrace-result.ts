@@ -94,6 +94,7 @@ export function prepareModelTraceResult(data: ModelTraceResultBlock): ModelTrace
 		results,
 		decision: data.decision,
 		error: data.error,
+		stopped: data.stopped === true,
 		progressOnly: data.progressOnly === true,
 		calibrationRequested: data.calibrationRequested === true,
 		calibrationId:

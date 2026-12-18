@@ -1,7 +1,7 @@
 /**
  * Shared web-tree-sitter engine bootstrap.
  *
- * The core engine (`tree-sitter.wasm`, 205 KB) stays embedded in the binary —
+ * The core engine (`web-tree-sitter.wasm`, 206 KB) stays embedded in the binary —
  * only the per-language grammars are downloaded on demand. Pass its bytes to
  * Emscripten directly: its native filesystem reader cannot open compiled `$bunfs`
  * assets. Avoid materialized temp files, which otherwise leak whenever a worker
@@ -21,7 +21,7 @@
 
 // `import ... with { type: "file" }` gives Bun an explicit asset edge so the wasm
 // is present both in dev and in packaged binaries.
-import embeddedTreeSitterWasm from "web-tree-sitter/tree-sitter.wasm" with { type: "file" };
+import embeddedTreeSitterWasm from "web-tree-sitter/web-tree-sitter.wasm" with { type: "file" };
 
 export interface TreeSitterNodeLike {
 	type: string;

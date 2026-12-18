@@ -16,6 +16,7 @@ import type { AgentConfig, AgentEvent } from "../types";
 
 let attempts = 0;
 let scriptedTexts: string[] = [];
+let nativeSearch: ParsedStreamEvent["webSearch"];
 let sent: Array<{ content: string; history: string }> = [];
 
 const testProvider: ProviderAdapter = {
@@ -33,6 +34,7 @@ const testProvider: ProviderAdapter = {
 		});
 		const text = scriptedTexts[index];
 		if (text === undefined) throw new Error(`Unexpected provider.chat() call ${attempts}`);
+		if (nativeSearch) yield { webSearch: nativeSearch } satisfies ParsedStreamEvent;
 		yield { text } satisfies ParsedStreamEvent;
 	},
 	generate: async () => "",
@@ -97,6 +99,7 @@ const originalRules = settings.agent.customRetryRules;
 
 beforeEach(() => {
 	settings.agent.customRetryRules = undefined;
+	nativeSearch = undefined;
 });
 
 afterEach(() => {
@@ -136,6 +139,35 @@ describe("output retry rules", () => {
 		expect(secondRequest).not.toContain("broken");
 	});
 
+	test.each([
+		false,
+		true,
+	])("never replays an attempt with native search (final=%s)", async (final) => {
+		settings.agent.customRetryRules = [
+			{ id: "out-search", match: "output", keyword: KEYWORD, enabled: true },
+		];
+		nativeSearch = {
+			id: "ws_1",
+			status: final ? "completed" : "in_progress",
+			final,
+			query: "weather",
+		};
+		const events = await runLoop([`answer ${KEYWORD}`]);
+		expect(attempts).toBe(1);
+		expect(events.some((e) => e.type === "attempt_discarded")).toBe(false);
+		expect(events.some((e) => e.type === "web_search")).toBe(true);
+		expect(events.some((e) => e.type === "assistant_message")).toBe(true);
+	});
+
+	test("hidden citation markers do not match output rules", async () => {
+		settings.agent.customRetryRules = [
+			{ id: "out-cite", match: "output", keyword: "turn0search0", enabled: true },
+		];
+		const events = await runLoop(["answer \ue200cite\ue202turn0search0\ue201"]);
+		expect(attempts).toBe(1);
+		expect(events.some((e) => e.type === "attempt_discarded")).toBe(false);
+		expect(events.find((e) => e.type === "assistant_message")?.text.trim()).toBe("answer");
+	});
 	test("ignores disabled rules and rules that only match API errors", async () => {
 		settings.agent.customRetryRules = [
 			{ id: "out-disabled", match: "output", keyword: KEYWORD, enabled: false },

@@ -18,6 +18,7 @@ import {
 	readPostgresModelHistorySignature,
 	readSqliteModelHistorySignature,
 } from "./model-history-revision";
+import { MODEL_HISTORY_REVISION_CONTRACT } from "./model-history-revision-sql";
 
 declare const self: Worker;
 
@@ -199,4 +200,9 @@ self.onmessage = async (event: MessageEvent<Request | { type: "ack" }>) => {
 };
 
 // Identity is embedded in this worker's code, never copied from the parent's request/environment.
-postMessage({ type: "ready", buildId: RUNTIME_BUILD_ID });
+// The contract is the one this code trusts; the parent refuses a thread that trusts another.
+postMessage({
+	type: "ready",
+	buildId: RUNTIME_BUILD_ID,
+	contract: MODEL_HISTORY_REVISION_CONTRACT,
+});

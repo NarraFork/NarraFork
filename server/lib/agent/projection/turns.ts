@@ -20,6 +20,8 @@ import {
 	type ToolChange,
 } from "@shared/narrator-blocks/types";
 import { isClearedToolOutput } from "@shared/storage-retention";
+import { logger } from "../../logger";
+import { isValidToolName, normalizeToolName } from "../tool-name";
 
 /** What the request targets; everything here can change the projected bytes. */
 export interface ProjectionTarget {
@@ -164,6 +166,7 @@ function assistantItems(
 	envelope: CanonicalEnvelope,
 	target: ProjectionTarget,
 	assets: ProjectionAssets,
+	wireToolName: (name: string) => string,
 ): NeutralAssistantItem[] {
 	const items: NeutralAssistantItem[] = [];
 	for (const block of envelope.blocks) {
@@ -258,7 +261,7 @@ function assistantItems(
 					kind: "tool_call",
 					blockId: block.id,
 					wireId: block.wireId,
-					name: block.subtype,
+					name: wireToolName(block.subtype),
 					input: record(block.payload.input),
 					...(signature
 						? {
@@ -281,7 +284,11 @@ function assistantItems(
 	return items;
 }
 
-function toolResults(envelope: CanonicalEnvelope, assets: ProjectionAssets): NeutralToolResult[] {
+function toolResults(
+	envelope: CanonicalEnvelope,
+	assets: ProjectionAssets,
+	wireToolName: (name: string) => string,
+): NeutralToolResult[] {
 	const results: NeutralToolResult[] = [];
 	for (const block of envelope.blocks) {
 		if (block.kind !== "tool" || block.payload.executor !== "local" || !isModelVisible(block))
@@ -292,7 +299,7 @@ function toolResults(envelope: CanonicalEnvelope, assets: ProjectionAssets): Neu
 		const text = outputToText(output.output);
 		results.push({
 			wireId: block.wireId,
-			name: block.subtype,
+			name: wireToolName(block.subtype),
 			isError: output.status === "fail",
 			text: appendix ? `${text}${appendix}` : text,
 			images: [...(assets.toolResultImages.get(block.id) ?? [])],
@@ -302,6 +309,27 @@ function toolResults(envelope: CanonicalEnvelope, assets: ProjectionAssets): Neu
 		});
 	}
 	return results;
+}
+
+/**
+ * Stored tool names are replayed verbatim, but a provider alphabet is narrower than what a
+ * history can contain: names minted by an agent integration (`agy:update_steps`), by an
+ * upstream that accepts more than the target does, or by a provider the session has since
+ * switched away from. Every provider validates the whole request, so one such name rejects
+ * every later turn of a session with no bad turn in sight, and retrying never clears it:
+ * `[input[28].name] [invalid_string] ... does not match pattern` (Codex Responses).
+ *
+ * Rewriting happens on the projection only — stored rows keep the original, and pairing is
+ * unaffected because calls are matched to results by id. The mapping is pure, so a name is
+ * rewritten to the same replacement on every rebuild.
+ */
+function createWireToolNameGuard(renamed: Map<string, string>): (name: string) => string {
+	return (name) => {
+		if (isValidToolName(name)) return name;
+		const normalized = normalizeToolName(name);
+		renamed.set(name, normalized);
+		return normalized;
+	};
 }
 
 /**
@@ -317,12 +345,14 @@ export function toTurns(
 ): NeutralHistory {
 	const turns: NeutralTurn[] = [];
 	const emittedInputIds: string[] = [];
+	const renamed = new Map<string, string>();
+	const wireToolName = createWireToolNameGuard(renamed);
 	let group: NeutralInputGroup | undefined;
 	for (const envelope of envelopes) {
 		if (envelope.parentToolUseId) continue;
 		if (envelope.role === "assistant") {
 			group = undefined;
-			const items = assistantItems(envelope, target, assets);
+			const items = assistantItems(envelope, target, assets, wireToolName);
 			if (items.length === 0) continue;
 			turns.push({
 				kind: "assistant",
@@ -330,7 +360,7 @@ export function toTurns(
 				...(envelope.upstreamMessageId ? { upstreamMessageId: envelope.upstreamMessageId } : {}),
 				items,
 			});
-			const results = toolResults(envelope, assets);
+			const results = toolResults(envelope, assets, wireToolName);
 			if (results.length) turns.push({ kind: "tool_results", envelopeId: envelope.id, results });
 			continue;
 		}
@@ -358,6 +388,12 @@ export function toTurns(
 		group.items.push(item);
 		emittedInputIds.push(envelope.id);
 	}
+	if (renamed.size)
+		logger.warn("Rewrote provider-invalid tool names while rebuilding model history", {
+			count: renamed.size,
+			names: [...renamed].slice(0, 10).map(([from, to]) => `${from}→${to}`),
+			note: "Stored rows keep the original names; a call and its result pair by id.",
+		});
 	return { turns, emittedInputIds };
 }
 

@@ -20,7 +20,7 @@ import { Hono } from "hono";
 import { narrators, projects, remoteDevices, userGitIdentities, users } from "../db/schema";
 import type { ExecutionBackend } from "../lib/agent/execution/backend";
 import { windowsPathSemantics } from "../lib/agent/execution/path-semantics";
-import { localBackend, setRemoteBackendResolver } from "../lib/agent/execution/registry";
+import { localBackend, setExecutorBackendResolver } from "../lib/agent/execution/registry";
 import { AppError } from "../lib/errors";
 import { generateId } from "../lib/id";
 import { getHome } from "../lib/platform";
@@ -581,7 +581,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
 	activeNarrators.delete(narratorId);
-	setRemoteBackendResolver(null);
+	setExecutorBackendResolver(null);
 	if (scanProjectIds.length)
 		await db.delete(projects).where(inArray(projects.id, scanProjectIds.splice(0)));
 	await rm(root, { recursive: true, force: true });
@@ -973,7 +973,7 @@ describe("authenticated Git management", () => {
 				runtimeGeneration: 1,
 			}),
 		} as unknown as ExecutionBackend;
-		setRemoteBackendResolver(() => backend);
+		setExecutorBackendResolver(() => backend);
 		const ws = await workspace();
 		expect(ws.deviceId).toBe(deviceId);
 		expect(ws.cwd).toBe("/remote/work");
@@ -1208,7 +1208,7 @@ test("execution path policy rejects a remote cwd before any Git probe", async ()
 			};
 		},
 	} as unknown as ExecutionBackend;
-	setRemoteBackendResolver(() => backend);
+	setExecutorBackendResolver(() => backend);
 	const compile = spyOn(executionPolicyEngine, "compile").mockImplementation(
 		async (id, context) => ({
 			...compileExecutionPolicy(
@@ -1262,7 +1262,7 @@ test("a pre-cancelled modifications request starts no remote Git RPC", async () 
 	});
 	await db.update(narrators).set({ defaultDeviceId: deviceId }).where(eq(narrators.id, narratorId));
 	let calls = 0;
-	setRemoteBackendResolver(
+	setExecutorBackendResolver(
 		() =>
 			({
 				...localBackend,
@@ -1527,7 +1527,7 @@ test("remote Windows sibling paths use case-folded workspace attribution", async
 			runtimeGeneration: 1,
 		}),
 	} as unknown as ExecutionBackend;
-	setRemoteBackendResolver(() => backend);
+	setExecutorBackendResolver(() => backend);
 	await recordAttribution({
 		deviceId,
 		workspacePath: "c:\\repo\\packages\\a",

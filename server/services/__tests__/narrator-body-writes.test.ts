@@ -248,7 +248,8 @@ describe("store writes read the rows", () => {
 			sqlite
 				.prepare(
 					`SELECT m.body_revision AS body, m.state_revision AS state,
-					n.model_history_revision AS history
+					COALESCE((SELECT model_history_revision FROM narrator_runtime
+						WHERE narrator_id = n.id), 0) AS history
 					FROM narrator_messages m JOIN narrators n ON n.id = m.narrator_id WHERE m.id = ?`,
 				)
 				.get(marker.id) as { body: number; state: number; history: number };

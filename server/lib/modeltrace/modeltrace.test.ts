@@ -5,6 +5,7 @@ import type { Worker } from "node:worker_threads";
 import { loadDetector } from "lmfpd-sdk";
 import { WorkerHandle } from "../worker-runtime/lifecycle";
 import { analyzeModelTrace, buildModelTraceChallenges, MODELTRACE_MAX_TEXT_LENGTH } from "./index";
+import { createNumberCounter, MODELTRACE_MAX_NUMBERS } from "./protocol";
 import { makeModelTraceRunner } from "./worker-client";
 
 function sample(
@@ -199,4 +200,20 @@ test("timeout and cancellation terminate the worker without returning a rank or 
 	} finally {
 		cancelled.exit(1);
 	}
+});
+
+test("the number counter counts digit runs once across stream chunks", () => {
+	expect(MODELTRACE_MAX_NUMBERS).toBe(1000);
+	const count = createNumberCounter();
+	expect(count("")).toBe(0);
+	expect(count("[12, 3")).toBe(2);
+	// "34" continues the number that ended the previous chunk.
+	expect(count("4, 56")).toBe(3);
+	expect(count("\n7 and 8x9")).toBe(6);
+	expect(count("no digits")).toBe(6);
+	expect(count("0")).toBe(7);
+	// Matches the detector's own `\d+` tokens for a whole reply.
+	const text = "1, 22; 333\n4444 abc 5";
+	const whole = createNumberCounter()(text);
+	expect(whole).toBe(text.match(/\d+/g)?.length ?? 0);
 });

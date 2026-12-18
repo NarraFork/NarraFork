@@ -1745,7 +1745,7 @@ describe("External v1 narrator messages", () => {
 			toolUseId: "external-tool-use",
 			toolName: "Bash",
 			inputJson: { command: "raw-input-secret" },
-			outputJson: { stdout: "raw-output-secret" },
+			legacyOutputJson: { stdout: "raw-output-secret" },
 			status: "success",
 			createdAt: new Date(now + 1).toISOString(),
 		});
@@ -1904,7 +1904,7 @@ describe("External v1 layered message detail", () => {
 				toolUseId: "layered-bash",
 				toolName: "Bash",
 				inputJson: { command: "systemctl status robot" },
-				outputJson: { stdout: "layered-output-secret" },
+				legacyOutputJson: { stdout: "layered-output-secret" },
 				status: "success" as const,
 				durationMs: 42,
 				createdAt: new Date(now + 1).toISOString(),
@@ -2099,7 +2099,7 @@ describe("External v1 layered message detail", () => {
 				toolUseId: `cleared-${toolName}`,
 				toolName,
 				inputJson: { file_path: `/private/${secret}`, content: secret },
-				outputJson: marker,
+				legacyOutputJson: marker,
 				outputCleared: true,
 				status: "success",
 				createdAt: new Date().toISOString(),
@@ -2162,7 +2162,7 @@ describe("External v1 layered message detail", () => {
 		const huge = "z".repeat(8 * 1024);
 		await db
 			.update(narratorToolCalls)
-			.set({ outputJson: { stdout: huge } })
+			.set({ legacyOutputJson: { stdout: huge } })
 			.where(
 				and(
 					eq(narratorToolCalls.narratorId, fixture.narratorId),

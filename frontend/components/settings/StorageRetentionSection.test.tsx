@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import {
 	api,
 	type StorageHistoryJob,
@@ -8,6 +8,7 @@ import {
 	type StorageRetentionTarget,
 } from "@frontend/lib/api";
 import { MantineProvider } from "@mantine/core";
+import type { DatabaseIntegrityState } from "@shared/database-integrity";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createInstance, type i18n as I18nInstance } from "i18next";
 import { parseHTML } from "linkedom";
@@ -17,6 +18,7 @@ import { I18nextProvider } from "react-i18next";
 import en from "../../locales/en/settings.json";
 import zh from "../../locales/zh-CN/settings.json";
 import { BlockBackfillCard } from "./BlockBackfillCard";
+import { DatabaseIntegrityCard } from "./DatabaseIntegrityCard";
 import {
 	STORAGE_HISTORY_QUERY_KEY,
 	StorageRetentionSection,
@@ -664,6 +666,169 @@ test.each([
 	expect(row("toolCallPayloads").textContent).not.toContain(
 		language === "en" ? "retained" : "保留 0 项",
 	);
+});
+
+describe("manual SQLite integrity check", () => {
+	let state: DatabaseIntegrityState;
+	let status: ReturnType<typeof spyOn<typeof api, "getDatabaseIntegrityStatus">>;
+	let run: ReturnType<typeof spyOn<typeof api, "startDatabaseIntegrityCheck">>;
+	let stop: ReturnType<typeof spyOn<typeof api, "cancelDatabaseIntegrityCheck">>;
+
+	beforeEach(() => {
+		state = {
+			status: "idle",
+			mode: null,
+			id: null,
+			startedAt: null,
+			finishedAt: null,
+			details: null,
+			repair: null,
+		};
+		status = spyOn(api, "getDatabaseIntegrityStatus").mockImplementation(async () => ({ state }));
+		run = spyOn(api, "startDatabaseIntegrityCheck").mockImplementation(async (mode) => {
+			state = { ...state, status: "running", mode, id: "check-1", startedAt: Date.now() };
+			return { state };
+		});
+		stop = spyOn(api, "cancelDatabaseIntegrityCheck").mockImplementation(async () => {
+			state = { ...state, status: "cancelling" };
+			return { state };
+		});
+	});
+
+	afterEach(() => {
+		for (const spy of [status, run, stop]) spy.mockRestore();
+	});
+
+	function action(label: string) {
+		const element = [...document.querySelectorAll("button")].find((e) => e.textContent === label);
+		if (!element) throw new Error(`Missing button ${label}`);
+		return element;
+	}
+
+	function pollingInterval() {
+		const query = client.getQueryCache().find({ queryKey: ["storage", "database-integrity"] });
+		if (!query) throw new Error("Missing integrity status query");
+		const interval = query.observers[0].options.refetchInterval;
+		return typeof interval === "function" ? interval(query) : interval;
+	}
+
+	test("only starts on click, polls through cancellation and stops on the terminal result", async () => {
+		await render(<DatabaseIntegrityCard />);
+		expect(document.body.textContent).toContain(en.storageIntegrityDescription);
+		expect(status).toHaveBeenCalledTimes(1);
+		expect(pollingInterval()).toBe(false);
+		const select = document.querySelector("select");
+		if (!select) throw new Error("Missing integrity mode");
+		await act(async () => {
+			Object.defineProperty(select, "value", { configurable: true, value: "full" });
+			select.dispatchEvent(new window.Event("change", { bubbles: true }));
+		});
+		expect(run).not.toHaveBeenCalled();
+		await click(action(en.storageIntegrityStart));
+		expect(run.mock.calls).toEqual([["full"]]);
+		expect(pollingInterval()).toBeGreaterThan(0);
+		expect(document.body.textContent).toContain(en.storageIntegrityStatus_running);
+		await render(null);
+		expect(stop).not.toHaveBeenCalled();
+		await render(<DatabaseIntegrityCard />);
+		expect(document.body.textContent).toContain(en.storageIntegrityMode_full);
+		await click(action(en.storageIntegrityCancel));
+		expect(stop.mock.calls).toEqual([["check-1"]]);
+		expect(action(en.storageIntegrityCancel).disabled).toBe(true);
+		expect(pollingInterval()).toBeGreaterThan(0);
+		state = { ...state, status: "cancelled", startedAt: 1_000, finishedAt: 66_000 };
+		await act(async () => client.refetchQueries());
+		await flush();
+		expect(document.body.textContent).toContain(en.storageIntegrityStatus_cancelled);
+		expect(document.body.textContent).toContain("1m05s");
+		expect(pollingInterval()).toBe(false);
+		expect(scan).not.toHaveBeenCalled();
+	});
+
+	test("keeps a refused start visible even when no job was created", async () => {
+		await render(<DatabaseIntegrityCard />);
+		let rejectStart!: (result: { state: DatabaseIntegrityState }) => void;
+		run.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					rejectStart = resolve;
+				}),
+		);
+		await click(action(en.storageIntegrityStart));
+		await act(async () =>
+			rejectStart({ state: { ...state, status: "unavailable", details: "Restart required" } }),
+		);
+		await flush();
+		expect(document.body.textContent).toContain("Restart required");
+		expect(pollingInterval()).toBe(false);
+	});
+
+	test("recovers from a failed status read and a lost start response without retrying the start", async () => {
+		status.mockRejectedValueOnce(new Error("offline"));
+		await render(<DatabaseIntegrityCard />);
+		expect(document.body.textContent).toContain("offline");
+		expect(document.querySelector("select")).toBeNull();
+		await click(action(en.storageIntegrityRefresh));
+		run.mockImplementationOnce(async () => {
+			state = { ...state, status: "running", id: "lost-response", mode: "quick" };
+			throw new Error("connection lost");
+		});
+		await click(action(en.storageIntegrityStart));
+		expect(run.mock.calls).toEqual([["quick"]]);
+		expect(document.body.textContent).toContain("connection lost");
+		expect(document.body.textContent).toContain(en.storageIntegrityStatus_running);
+		expect(pollingInterval()).toBeGreaterThan(0);
+	});
+
+	test("an unreadable marker asks for verification, not a restore or automatic check", async () => {
+		state = { ...state, repair: "verify" };
+		await render(<DatabaseIntegrityCard />);
+		expect(document.body.textContent).toContain(en.storageIntegrityRepair_verify);
+		expect(document.body.textContent).not.toContain(en.storageIntegrityRepair_manual);
+		await act(async () => {
+			await i18n.changeLanguage("zh-CN");
+		});
+		expect(document.body.textContent).toContain(zh.storageIntegrityRepair_verify);
+		expect(document.body.textContent).not.toContain(zh.storageIntegrityRepair_manual);
+		expect(run).not.toHaveBeenCalled();
+	});
+
+	test.each([
+		"fts",
+		"database",
+		"manual",
+	] as const)("shows the %s recovery instruction and diagnostics in both languages", async (repair) => {
+		state = { ...state, status: "corrupt", repair, details: "page 17" };
+		await render(<DatabaseIntegrityCard />);
+		for (const [language, labels] of [
+			["en", en],
+			["zh-CN", zh],
+		] as const) {
+			await act(async () => {
+				await i18n.changeLanguage(language);
+			});
+			expect(document.body.textContent).toContain(labels.storageIntegrityStatus_corrupt);
+			expect(document.body.textContent).toContain(labels[`storageIntegrityRepair_${repair}`]);
+			expect(document.body.textContent).toContain("page 17");
+			expect(document.body.textContent?.includes("NARRAFORK_DB_REPAIR=1")).toBe(
+				repair === "database",
+			);
+		}
+		expect(run).not.toHaveBeenCalled();
+	});
+
+	test.each([
+		"ok",
+		"unsupported",
+		"unavailable",
+	] as const)("handles %s without launching any jobs", async (result) => {
+		state = { ...state, status: result };
+		await render(<DatabaseIntegrityCard />);
+		expect(document.body.textContent).toContain(en[`storageIntegrityStatus_${result}`]);
+		expect(document.querySelector("button") === null).toBe(result === "unsupported");
+		expect(pollingInterval()).toBe(false);
+		expect(run).not.toHaveBeenCalled();
+	});
 });
 
 test("validates calendar dates and preserves local midnight", () => {

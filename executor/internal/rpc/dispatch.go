@@ -41,7 +41,7 @@ func (d *Dispatcher) DiscardEditorRead(result any) {
 
 // CancelEditorRead releases a pull cancelled before its handler could start.
 func (d *Dispatcher) CancelEditorRead(method string, params map[string]any) {
-	if method == "editor.read.chunk" {
+	if method == protocol.MethodEditorReadChunk {
 		id, _ := params["readId"].(string)
 		d.editorReads.closeRead(EditorRawReadClose{ReadID: id, Abort: true})
 	}
@@ -73,11 +73,13 @@ func (d *Dispatcher) Dispatch(
 	stream handlers.StreamFunc,
 ) (any, error) {
 	switch method {
-	case "system.ping":
+	case protocol.MethodSystemPing:
 		return map[string]any{"ok": true}, nil
-	case "editor.capabilities", "editor.stage.open", "editor.stage.append", "editor.stage.seal", "editor.stage.abort", "editor.query":
+	case protocol.MethodEditorCapabilities, protocol.MethodEditorStageOpen,
+		protocol.MethodEditorStageAppend, protocol.MethodEditorStageSeal,
+		protocol.MethodEditorStageAbort, protocol.MethodEditorQuery:
 		return d.h.EditorDispatch(ctx, method, params)
-	case "editor.apply":
+	case protocol.MethodEditorApply:
 		var req EditorApplyRequest
 		if err := decodeEditorParams(params, &req); err != nil {
 			return nil, err
@@ -86,13 +88,13 @@ func (d *Dispatcher) Dispatch(
 			return nil, err
 		}
 		return d.h.EditorDispatch(ctx, method, params)
-	case "editor.read.open":
+	case protocol.MethodEditorReadOpen:
 		var req EditorRawReadPreflight
 		if err := decodeEditorParams(params, &req); err != nil {
 			return nil, err
 		}
 		return d.editorReads.open(ctx, req)
-	case "editor.read.chunk":
+	case protocol.MethodEditorReadChunk:
 		var req EditorRawReadChunkRequest
 		if err := decodeEditorParams(params, &req); err != nil {
 			id, _ := params["readId"].(string)
@@ -100,49 +102,49 @@ func (d *Dispatcher) Dispatch(
 			return nil, err
 		}
 		return d.editorReads.chunk(ctx, req)
-	case "editor.read.close":
+	case protocol.MethodEditorReadClose:
 		var req EditorRawReadClose
 		if err := decodeEditorParams(params, &req); err != nil {
 			return nil, err
 		}
 		return d.editorReads.closeRead(req)
-	case "fs.stat":
+	case protocol.MethodFsStat:
 		return d.h.FsStat(params)
-	case "fs.exists":
+	case protocol.MethodFsExists:
 		return d.h.FsExists(params)
-	case "fs.read":
+	case protocol.MethodFsRead:
 		return d.h.FsReadContext(ctx, params)
-	case "fs.write":
+	case protocol.MethodFsWrite:
 		return d.h.FsWriteContext(ctx, params)
-	case "fs.writeConditional":
+	case protocol.MethodFsWriteConditional:
 		return d.h.FsWriteConditional(ctx, params)
-	case "fs.remove":
+	case protocol.MethodFsRemove:
 		return d.h.FsRemoveContext(ctx, params)
-	case "fs.mkdirp":
+	case protocol.MethodFsMkdirp:
 		return d.h.FsMkdirp(params)
-	case "fs.mkdirExclusive":
+	case protocol.MethodFsMkdirExclusive:
 		return d.h.FsMkdirExclusive(ctx, params)
-	case "fs.list":
+	case protocol.MethodFsList:
 		return d.h.FsList(params)
-	case "glob":
+	case protocol.MethodGlob:
 		return d.h.GlobContext(ctx, params)
-	case "grep":
+	case protocol.MethodGrep:
 		return d.h.Grep(params)
-	case "exec.start":
+	case protocol.MethodExecStart:
 		return d.h.ExecStart(ctx, params, stream)
-	case "git.status":
+	case protocol.MethodGitStatus:
 		return d.h.GitStatus(params)
-	case "git.diff":
+	case protocol.MethodGitDiff:
 		return d.h.GitDiff(params)
-	case "git.workspace":
+	case protocol.MethodGitWorkspace:
 		return d.h.GitWorkspace(ctx, params)
-	case "pty.open":
+	case protocol.MethodPtyOpen:
 		return d.h.PtyOpen(ctx, params, stream)
-	case "pty.write":
+	case protocol.MethodPtyWrite:
 		return d.h.PtyWrite(params)
-	case "pty.resize":
+	case protocol.MethodPtyResize:
 		return d.h.PtyResize(params)
-	case "pty.kill":
+	case protocol.MethodPtyKill:
 		return d.h.PtyKill(params)
 	case protocol.MethodSessionOpen:
 		return d.h.SessionOpen(params)
@@ -164,24 +166,24 @@ func (d *Dispatcher) Dispatch(
 		return d.h.ExecutorReexec(params)
 	case protocol.MethodExecutorDrain:
 		return d.h.ExecutorDrain(params)
-	case "transfer.stat":
+	case protocol.MethodTransferStat:
 		return d.h.TransferStat(params)
-	case "transfer.begin":
+	case protocol.MethodTransferBegin:
 		if d.transfers == nil {
 			return nil, fmt.Errorf("transfers not available")
 		}
 		return d.transfers.Begin(ctx, params)
-	case "transfer.ack":
+	case protocol.MethodTransferAck:
 		if d.transfers == nil {
 			return nil, fmt.Errorf("transfers not available")
 		}
 		return d.transfers.Ack(params)
-	case "transfer.complete":
+	case protocol.MethodTransferComplete:
 		if d.transfers == nil {
 			return nil, fmt.Errorf("transfers not available")
 		}
 		return d.transfers.Complete(ctx, params)
-	case "transfer.abort":
+	case protocol.MethodTransferAbort:
 		if d.transfers == nil {
 			return nil, fmt.Errorf("transfers not available")
 		}

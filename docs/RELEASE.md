@@ -291,7 +291,22 @@ bun scripts/release.ts 0.9.0 --target=github --index-only
 bun scripts/release.ts 0.9.0 --target=github --index-only --publish-index
 ```
 
-显式把 GitHub beta 晋升 stable 后，须运行索引修复才更新客户端通道指针；修复采用远端已批准状态，不重新编译。仅修改 GitHub `latest` 不等于索引已更新。内容寻址 notes 不自动垃圾回收，旧索引引用不会被新发布覆盖。
+### Beta 转正式版：promote
+
+先部署支持 `mirror/promote` 和签名晋升消息的更新服务器，确认对应 Beta 已在镜像提交（WebDAV 暂存成功不算）。在默认分支运行 `Release`，填写原 tag、勾选 `promote`。不要同时选 `index_only` 或填恢复、诊断参数。默认只预览；要执行则同时勾选 `publish`，通过 release 环境审批。
+
+```bash
+# 预览，不改变已发布状态
+gh workflow run release.yml --ref main -f tag=v0.9.20 -F promote=true
+# 执行，审批前自动重新预览
+gh workflow run release.yml --ref main -f tag=v0.9.20 -F promote=true -F publish=true
+# 仅在 GitHub 和索引已完成、镜像需独立重试时使用
+gh workflow run update-server-mirror.yml --ref main -f kind=main -f tag=v0.9.20 -F promote=true
+```
+
+- 预览核对公开 Release、tag、索引及资产身份；审批后重新核验。晋升修改 GitHub prerelease/Latest 并更新 `stable`，不覆盖较新的 beta，不构建、不换 tag、不生成补丁。若 GitHub 已转正但索引或回执失败，重新运行 promote；已完成的索引不重复递增代次。仅手动修改 Latest 不会更新客户端通道。
+- 镜像继续使用独立审批。直连只提交索引元数据；WebDAV 只传签名控制消息，`STAGED_FOR_PULL` 后仍需等服务器消费。两者都不重传安装包、补丁或说明文件。以镜像 `/api/v3/products/narrafork/mirror/index` 的 `channels.stable` 和目标 `prerelease=false` 验收。
+- 服务器按原覆盖范围（仅补丁或含全量包）校验本地资产后原子切换。未同步、缺件、损坏或其他版本记录不一致时拒绝切换，不自动回退上传。先排查、必要时显式执行普通镜像补同步，再核验通道。
 
 ## GitHub / CI 的增量资产约定
 
@@ -312,7 +327,7 @@ bun scripts/release.ts 0.9.0 --target=github --index-only --publish-index
 
 生产补丁基线只能是此前 GitHub 已公开的原始二进制，必须核对该 Release sidecar 的 size/hash；不能按独立服务器的 stable/beta 历史另生成兼容补丁，也不能枚举未经核验的本地 dist 当基线。Release CI 生成并完整重建验证当前 patch；普通本地开发构建可 full-only。
 
-独立服务器只复制当前 GitHub 已公开的 patch pairs。服务器没有 fromVersion、旧版本号高低、原补丁hash不同，不要求补历史包、不阻止当前投影；客户端自行验证本机 base，不能用时从所选来源获取同一目标全量包（镜像模式需事先同步全量包）。GitHub beta→stable晋升后仍需索引修复，镜像采用新的canonical channel指针，不自行修改通道或生成stable补包。
+独立服务器只复制当前 GitHub 已公开的 patch pairs。服务器没有 fromVersion、旧版本号高低、原补丁hash不同，不要求补历史包、不阻止当前投影；客户端自行验证本机 base，不能用时从所选来源获取同一目标全量包（镜像模式需事先同步全量包）。`promote` 同步更新 GitHub 和索引，镜像只采用新的 canonical channel 指针，不自行修改通道或生成 stable 补包。
 
 原 `--patch-from`、`--skip-stable-patch` 等独立服务器生成参数已经废弃；不会通过“补包失败只告警”继续保留第二套权威。若未来需新增某条生产升级路径，应在GitHub canonical发布体系内提供并验证，不在镜像端再生成。
 

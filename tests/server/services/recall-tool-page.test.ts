@@ -27,6 +27,7 @@ beforeEach(() => {
 	CREATE TABLE narrator_tool_calls(id TEXT PRIMARY KEY, tool_use_id TEXT, tool_name TEXT,
 	status TEXT, duration_ms INTEGER, error_message TEXT, created_at TEXT, narrator_id TEXT,
 	input_json TEXT, output_json TEXT, permission_decided_by TEXT, permission_decided_at TEXT);
+	CREATE TABLE narrator_tool_outputs (tool_call_id TEXT PRIMARY KEY, output_json TEXT);
 	CREATE TABLE narrator_questions(id TEXT PRIMARY KEY, narrator_id TEXT, tool_call_id TEXT UNIQUE,
 	tool_use_id TEXT, questions_json TEXT, answers_json TEXT, answer_message_id TEXT,
 	decided_by TEXT, decided_at TEXT, status TEXT, origin TEXT, resolution_json TEXT);

@@ -17,9 +17,9 @@ import {
 	initDeviceConnectionService,
 	isDeviceOnline,
 } from "../services/device-connection-service";
-import { RemoteBackend } from "../services/device-remote-backend";
 import { hashDeviceToken } from "../services/device-service";
 import { EditorDocumentService } from "../services/editor-document-service";
+import { ExecutorBackend } from "../services/executor-backend";
 import { createEditorDocumentRoutes } from "./editor-documents";
 
 async function waitFor(check: () => boolean, ms = 10000) {
@@ -247,7 +247,7 @@ test("real executor process -> authenticated WS RPC -> authorized raw service; n
 		await waitFor(
 			() => isDeviceOnline(deviceId) && getDeviceConnectionGeneration(deviceId) !== generation,
 		);
-		const old = new RemoteBackend(deviceId, {
+		const old = new ExecutorBackend(deviceId, {
 			connectionGeneration: generation,
 			defaultCwd: remoteRoot,
 			platform: { os: "linux", arch: "amd64" },

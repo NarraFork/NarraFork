@@ -5,6 +5,7 @@ import type { DangerInfo, PermissionResult, ReasoningEffort } from "../lib/agent
 import { forgetCachedPrefixAnchor } from "../lib/agent/cached-prefix-fork";
 import type { PendingPlanReflectionRunner } from "../lib/agent/pending-plan-reflection";
 import { AsyncMutex } from "../lib/async-mutex";
+import { withDbReadScope } from "../lib/db-worker/read-scope";
 import { AppError, NotFoundError } from "../lib/errors";
 import { eventBus } from "../lib/event-bus";
 import { hotSafe } from "../lib/hot-safe";
@@ -1052,9 +1053,11 @@ export function withNarratorWorkAdmission<T>(
 		// Keep reentrant start mutex tokens, not another narrator's work lease. Reentry
 		// still checks the target's own gate before touching its history.
 		const starts = new Map(parent?.starts);
+		// One team shares one read scope, so its bursts queue fairly against other teams.
+		const scoped = () => withDbReadScope(`narrator:${rootId}`, fn);
 		return admissionContext.run({ work, starts }, async () => {
 			try {
-				const result = await fn();
+				const result = await scoped();
 				const terminal = until?.(result);
 				if (terminal) void terminal.then(lease.release, lease.release);
 				else lease.release();

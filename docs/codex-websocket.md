@@ -20,7 +20,7 @@ NarraFork 的 Codex WebSocket 传输基于 Responses WebSocket。
 当前 WebSocket 传输使用：
 
 - WebSocket URL：`wss://chatgpt.com/backend-api/codex/responses`
-- 握手头（`buildHandshakeHeaders`，按实际发送顺序）：
+- 握手头（`buildHandshakeHeaders` 生成，生产流再移除逐 turn 字段）：
   - `Authorization: Bearer ...`（`authorization` 选项优先，否则用 `apiKey`）
   - `User-Agent`：调用方传入的 `userAgent`，缺省为 `codex-tui/{managed-version} (...)`
   - `originator`：默认 `codex-tui`；当 `userAgentMode` 为 `narrafork` 时由
@@ -28,8 +28,8 @@ NarraFork 的 Codex WebSocket 传输基于 Responses WebSocket。
     其他模式（`codex` / `claude-code` / `custom` / 未设置）保持 `codex-tui`。
   - `Origin`：官方域名下为 `https://chatgpt.com`，否则为 `baseUrl`
   - `OpenAI-Beta: responses_websockets=2026-02-06`
-  - `session-id` / `thread-id`：同取 `conversationId`
-  - `x-client-request-id`：同取 `conversationId`。codex-rs 在 HTTP `/responses`
+  - `session-id` / `thread-id`：主会话同取 `conversationId`；子代理保留根 session、独立 thread，临时旁问借用宿主 session、独立 thread
+  - `x-client-request-id`：取当前 `thread-id`。codex-rs 在 HTTP `/responses`
     （codex-api/src/endpoint/responses.rs，与 `build_session_headers` 同处）和 WS 握手
     （`build_websocket_headers`）都发送它，只有 `/responses/compact` 不发。因此它由
     `buildCodexEmulationHeaders`（HTTP/WS 共用的身份层）统一投影，本传输再写入同值
@@ -39,8 +39,8 @@ NarraFork 的 Codex WebSocket 传输基于 Responses WebSocket。
     installation id 只出现在 body `client_metadata`（及 turn-metadata blob）；唯一把它做成
     真实 HTTP 头的是 remote-control 注册接口，不是 `/responses`。
   - 可选 `ChatGPT-Account-Id`（仅官方域名且提供了 accountId 时）
-  - 可选 `x-codex-turn-metadata`（仅调用方显式传入时）
-  - 最后合并调用方的 `extraHeaders`，因此它可以覆盖上面任意一项
+  - `buildHandshakeHeaders` 仍接受显式 `turnMetadata` 供独立调用方使用，但生产 `streamCodexResponsesWebSocket` 会在握手前大小写不敏感地移除 `x-codex-turn-metadata`。已打开 socket 无法更新它；每轮权威值放在 `response.create.client_metadata`
+  - 最后合并调用方的 `extraHeaders`；普通指纹头可由 operator 覆盖，session/thread/父子关系等受管身份随后由 `applyCodexIdentityHeaders` 再校正，不能与 body 分裂
 - **握手头不含** `x-codex-turn-state`：该 token 要等一个 turn 的首个响应才拿到，而那时本连接的
   握手早已发出、且连接会被 turn 内后续请求复用，握手头结构上不可能承载它。它改走每个
   `response.create` 的 `client_metadata`（见 `applyTurnStateToRequest`），与 codex-rs 一致——
@@ -48,7 +48,7 @@ NarraFork 的 Codex WebSocket 传输基于 Responses WebSocket。
   里注入该 token；只有 HTTP 路径才把它作为请求头发送
 - 系统提示词作为 `input` 开头的 `developer` 消息发送，不写入顶层 `instructions`，以便缓存。官方客户端也在非 Lite 模式下使用这种布局。
 - **不发送** `x-openai-internal-codex-responses-lite`：官方客户端仅在模型目录设置 `ModelInfo.use_responses_lite` 时才发送此头，并把顶层工具改放到 `input` 中的 `additional_tools`，同时禁用并行工具调用。NarraFork 保留顶层 `tools`，以支持 `web_search` / `image_generation` 等 hosted 工具；`stripResponsesLiteHeader` 也会移除 `extraHeaders` 中的此头。
-- 请求体：`{ type: "response.create", ...ResponsesRequestBody }`，包含稳定的 `client_metadata`、`prompt_cache_key`、`tool_choice: "auto"`、`parallel_tool_calls: false`、`reasoning.summary: "auto"`（非 lite 形态省略 `reasoning.context`，与 codex-rs 0.177.3 一致）与 `text.verbosity: "low"`，`client_metadata` 含会话稳定的 `x-codex-window-id`，以及拿到 turn state 之后的 `x-codex-turn-state`
+- 请求体：`{ type: "response.create", ...ResponsesRequestBody }`，包含稳定的 `client_metadata`、`prompt_cache_key`、`tool_choice: "auto"`、`parallel_tool_calls: false`、`reasoning.summary: "auto"`（非 lite 形态省略 `reasoning.context`，与 codex-rs 0.177.3 一致）与 `text.verbosity: "low"`，`client_metadata` 含会话稳定的 `x-codex-window-id`、当前 turn 的 `x-codex-turn-metadata`，以及拿到 turn state 之后的 `x-codex-turn-state`
 - 增量续写复用判定（`requestWithoutInput`）**排除 `client_metadata`**：该字段带有随请求变化的运行时值
   （尤其是 `x-codex-turn-state`），若参与比较，首个响应之后的每个请求都会被判定为「不同请求」，
   从而静默退化成全量重发并丢失 prompt cache。codex-rs 的
@@ -64,7 +64,7 @@ NarraFork 的 Codex WebSocket 传输基于 Responses WebSocket。
 
 ## 已实现能力
 
-- 连接复用（按 session / credential / model 缓存）
+- 连接复用（按 session / credential / model 缓存，且实际握手 headers 规范化后必须一致）；session/thread/父子关系、originator、认证或 operator header 变化会丢弃旧 response chain 并重连，单纯 turnId 变化仍可复用
 - `previous_response_id` 增量续写
 - `response.output_item.done` 基线跟踪
 - `x-codex-turn-state` 回放（握手响应头 + `response.metadata` 事件两个来源）
@@ -101,8 +101,8 @@ NarraFork 的 Codex WebSocket 传输基于 Responses WebSocket。
 沿用缓存的 delta（仍带 `previous_response_id`）会让"本该救回这一轮"的重发在新 socket 上
 必然失败——症状看起来像重连没用，实际是重连时带了一个新连接根本不认识的基线。
 
-`turnState` **不清**：sticky-routing token 属于 turn 而非连接，同一 turn 内经由替换 socket
-发出的请求仍必须回放它。
+`turnState` 只在同一 turn、握手身份不变时保留，替换 socket 后仍可回放。
+切换 turn 或握手身份时先清除旧令牌；即使新 turn 能复用连接和响应链，也不能复用上一轮的令牌。
 
 ### 重连必须清空 accumulator
 

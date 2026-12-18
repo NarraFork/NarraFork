@@ -38,8 +38,8 @@ import {
 	stopDirectDial,
 	testDeviceConnection,
 } from "../device-connection-service";
-import { createRemoteBackend } from "../device-remote-backend";
 import { hashDeviceToken } from "../device-service";
+import { createExecutorBackend } from "../executor-backend";
 import { integrationAuthorityService } from "../integration-authority-service";
 import { revokeOAuthGrantForUser } from "../oauth-grant-service";
 
@@ -781,7 +781,7 @@ describe("remote backend connection binding", () => {
 		await waitFor(upgraded.ready, "upgraded executor handshake");
 		const upgradedGeneration = getDeviceConnectionGeneration(deviceId);
 		if (upgradedGeneration === null) throw new Error("missing upgraded connection generation");
-		const backend = createRemoteBackend(deviceId, {
+		const backend = createExecutorBackend(deviceId, {
 			connectionGeneration: upgradedGeneration,
 			platform: { os: "linux", arch: "x64" },
 			defaultCwd: "/remote/work",
@@ -824,7 +824,7 @@ describe("remote backend connection binding", () => {
 				expectedResolvedPath: planPath,
 			}),
 		).rejects.toThrow(/connection changed/i);
-		const downgradedBackend = createRemoteBackend(deviceId, {
+		const downgradedBackend = createExecutorBackend(deviceId, {
 			connectionGeneration: legacyGeneration,
 			platform: { os: "linux", arch: "x64" },
 			defaultCwd: "/remote/work",
@@ -888,7 +888,7 @@ describe("remote backend connection binding", () => {
 		await waitFor(executor.ready, "linux path executor handshake");
 		const generation = getDeviceConnectionGeneration(deviceId);
 		if (generation === null) throw new Error("missing connection generation");
-		const backend = createRemoteBackend(deviceId, {
+		const backend = createExecutorBackend(deviceId, {
 			connectionGeneration: generation,
 			platform: { os: "linux", arch: "x64" },
 			defaultCwd: "/remote/work",
@@ -943,7 +943,7 @@ describe("remote backend connection binding", () => {
 		await waitFor(executor.ready, "windows path executor handshake");
 		const generation = getDeviceConnectionGeneration(deviceId);
 		if (generation === null) throw new Error("missing connection generation");
-		const backend = createRemoteBackend(deviceId, {
+		const backend = createExecutorBackend(deviceId, {
 			connectionGeneration: generation,
 			platform: { os: "windows", arch: "x64" },
 			defaultCwd: "C:\\Work",
@@ -995,7 +995,7 @@ describe("remote backend connection binding", () => {
 		await waitFor(executor.ready, "missing path executor handshake");
 		const generation = getDeviceConnectionGeneration(deviceId);
 		if (generation === null) throw new Error("missing connection generation");
-		const backend = createRemoteBackend(deviceId, {
+		const backend = createExecutorBackend(deviceId, {
 			connectionGeneration: generation,
 			platform: { os: "windows", arch: "x64" },
 			defaultCwd: "C:\\Work",
@@ -1046,7 +1046,7 @@ describe("remote backend connection binding", () => {
 		await waitFor(executor.ready, "path-mismatch executor handshake");
 		const generation = getDeviceConnectionGeneration(deviceId);
 		if (generation === null) throw new Error("missing connection generation");
-		const backend = createRemoteBackend(deviceId, {
+		const backend = createExecutorBackend(deviceId, {
 			connectionGeneration: generation,
 			platform: { os: "linux", arch: "x64" },
 			defaultCwd: "/remote/work",

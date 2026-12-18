@@ -130,7 +130,10 @@ function TabWithMenu(props: IDockviewPanelHeaderProps) {
 							/>
 						</Menu.Target>
 					</Portal>
-					<Menu.Dropdown data-fixture-context-menu>
+					<Menu.Dropdown
+						data-fixture-context-menu
+						onPointerDown={(event) => event.stopPropagation()}
+					>
 						<Menu.Item
 							onClick={() => {
 								document.documentElement.dataset.fixtureMenuClicked = "true";

@@ -202,18 +202,19 @@ export async function seedFixture(owner: FixtureLifetime) {
 				updatedAt: now(),
 			})
 			.run();
-		for (const id of ["narrator", "fork"])
+		for (const id of ["narrator", "fork"]) {
 			db.insert(schema.narrators)
 				.values({
 					id,
 					ownerUserId: "alice",
 					contextProjectId: "project",
 					cwd: workspace,
-					messageVersion: 7,
 					createdAt: now(),
 					updatedAt: now(),
 				})
 				.run();
+			db.insert(schema.narratorRuntime).values({ narratorId: id, messageVersion: 7 }).run();
+		}
 	})();
 	runtime = makeFixtureRuntime({
 		db,

@@ -66,6 +66,7 @@ import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
 import { bodySql, keepsProjection, readBodies, rowsOnlyColumn } from "../lib/narrator-bodies";
 import { settings } from "../lib/settings";
+import { toolOutputSql } from "../lib/tool-output-sql";
 import { blockIdForElement, reassignBlockIdForElement } from "./narrator-block-ids";
 import {
 	queueBlockIndex,
@@ -770,14 +771,17 @@ interface LedgerRow extends PlanLedgerRow {
  * block's columns take from a result), never the result itself, which can be megabytes.
  * `instr` rules out nearly every output before any JSON is parsed.
  */
-const BROKEN_OUTPUT_SQL = `CASE WHEN instr(output_json, '"_broken"') > 0 AND json_valid(output_json)
-	AND json_type(output_json, '$._broken') = 'true' THEN '{"_broken":true}' END`;
+/** The call's effective result (side table, else the legacy column) in `FROM narrator_tool_calls`. */
+const LEDGER_OUTPUT_SQL = toolOutputSql();
+
+const BROKEN_OUTPUT_SQL = `CASE WHEN instr(${LEDGER_OUTPUT_SQL}, '"_broken"') > 0 AND json_valid(${LEDGER_OUTPUT_SQL})
+	AND json_type(${LEDGER_OUTPUT_SQL}, '$._broken') = 'true' THEN '{"_broken":true}' END`;
 
 export const CLEARED_TOOL_OUTPUT_SQL = clearedToolOutputSql();
 
 const LEDGER_COLUMNS = `id, tool_use_id AS toolUseId, tool_name AS toolName,
 	CASE WHEN ${CLEARED_TOOL_OUTPUT_SQL} THEN NULL ELSE input_json END AS inputJson,
-	CASE WHEN ${CLEARED_TOOL_OUTPUT_SQL} THEN output_json ELSE ${BROKEN_OUTPUT_SQL} END AS outputJson,
+	CASE WHEN ${CLEARED_TOOL_OUTPUT_SQL} THEN ${LEDGER_OUTPUT_SQL} ELSE ${BROKEN_OUTPUT_SQL} END AS outputJson,
 	status, model_revision AS modelRevision`;
 
 /** Retention writes keep this tiny marker in the column, even for rows-only bodies. */
@@ -829,7 +833,7 @@ function ledgerRevisionOf(attempt: LedgerRow | { id: string; modelRevision: numb
 /** An attempt's stored result, for the assets a tool block references. */
 function ledgerOutput(attemptId: string): unknown {
 	const row = database.sqlite
-		.prepare("SELECT output_json AS output FROM narrator_tool_calls WHERE id = ?")
+		.prepare(`SELECT ${LEDGER_OUTPUT_SQL} AS output FROM narrator_tool_calls WHERE id = ?`)
 		.get(attemptId) as { output: string | null } | null;
 	return row ? parse(row.output) : undefined;
 }

@@ -90,6 +90,7 @@ import {
 } from "../narrator-refs/postgres-store";
 import { assertRecoveryFields, assertRecoveryRunAdmission } from "../recovery-observation";
 import { TERMINAL_WATCH_COMMAND_PREFIX, WATCH_COMMAND_PREFIX } from "../terminal-watch-constants";
+import { writeToolOutput } from "../tool-call-output";
 import { MAILBOX_LIMITS as L } from "./limits";
 import {
 	assertAgentStartFailureIdentity,
@@ -347,6 +348,8 @@ export interface PgTerminalTransitionInput {
 	readonly summary: string;
 	readonly eventKind: Exclude<PublicationEvent, "started">;
 	readonly deferPublication?: boolean;
+	/** Publish without wake authority (see `PublicationIntent.passive`). */
+	readonly passive?: boolean;
 	/** Observation-only CAS: release its own reservation without publishing or consuming the target. */
 	readonly silentObservation?: boolean;
 	/** Transfer callbacks must not settle a newer generation after resume. */
@@ -1550,7 +1553,7 @@ export function createPostgresRuntimePublication(
 					const updated = await tx
 						.update(narratorToolCalls)
 						.set({
-							outputJson: conclusion.output,
+							legacyOutputJson: null,
 							outputCleared: false,
 							outputChars: conclusion.output.length,
 							status: conclusion.status,
@@ -1572,6 +1575,7 @@ export function createPostgresRuntimePublication(
 							),
 						)
 						.returning({ id: narratorToolCalls.id });
+					for (const row of updated) await writeToolOutput(tx, row.id, conclusion.output);
 					conclusionApplied = updated.length === 1;
 					if (updated.length !== 1 && !conclusion.onlyIfActive)
 						throw new Error("Detached terminal tool conclusion is stale");
@@ -1998,6 +2002,7 @@ export function createPostgresRuntimePublication(
 					eventKind: input.eventKind,
 					resultRef: section.resultRef,
 					summary: summarize(input.summary),
+					...(input.passive ? { passive: true } : {}),
 				});
 				return task;
 			});
@@ -2147,6 +2152,9 @@ export function createPostgresRuntimePublication(
 					eventKind: input.eventKind,
 					resultRef: section.resultRef,
 					summary: summarize(input.text),
+					// A command the restart settled is an environment event: the parent reads it
+					// on its next run, but it never starts one.
+					...(task.type === "bash" ? { passive: true } : {}),
 				});
 				if (
 					task.type === "bash" &&

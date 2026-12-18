@@ -488,7 +488,7 @@ export interface RecentTabsDeltaApplyResult {
 const NO_DELTA_FOLLOW_UP: RecentTabsDeltaApplyResult = { gaps: [], backfill: [] };
 
 /**
- * Apply a mutation/WS delta atomically across every loaded section.
+ * Apply a mutation/WS delta to every loaded section that does not hold it yet.
  *
  * The returned result is what decides whether a page fetch follows. A delta that
  * applied cleanly needs NO fetch: the operations carry `beforeKey`/`afterKey`
@@ -522,16 +522,22 @@ export function applyRecentTabsDelta(
 	if (loaded.length === 0) return NO_DELTA_FOLLOW_UP;
 
 	const revisions = loaded.map(({ data }) => recentTabsDataRevision(data));
-	if (revisions.every((revision) => revision !== undefined && revision >= delta.revision))
-		return NO_DELTA_FOLLOW_UP;
+	const holdsDelta = (revision: number | undefined) =>
+		revision !== undefined && revision >= delta.revision;
+	if (revisions.every(holdsDelta)) return NO_DELTA_FOLLOW_UP;
+	// Sections are read separately, so one can already be a snapshot taken after this
+	// delta while the other still sits at its base: a preference refetch whose two
+	// requests straddle a visit's write. The newer section already holds this delta;
+	// only a section that is neither there nor at the base has missed one.
 	// Rebuilding is the caller's job (one `reset` refresh). Invalidating here as well
 	// would make an active infinite query refetch every loaded page on top of it.
-	if (revisions.some((revision) => revision === undefined || revision !== baseRevision)) {
+	if (revisions.some((revision) => !holdsDelta(revision) && revision !== baseRevision)) {
 		return { gaps: ["projects", "work"], backfill: [] };
 	}
 
 	const backfill: RecentTabsSection[] = [];
 	for (const { section, key, data } of loaded) {
+		if (holdsDelta(recentTabsDataRevision(data))) continue;
 		const relevant = delta.operations.filter(
 			(operation) => operationSection(operation) === section,
 		);
@@ -862,6 +868,85 @@ function withCachedRuntimeFields(
 	};
 }
 
+/**
+ * Whether a delta newer than this fetched snapshot was applied while it was in flight.
+ *
+ * Deltas are the only writers that advance a section's revision, so a cache that moved
+ * past the snapshot during the request already holds everything the snapshot has and
+ * more. Writing the snapshot would roll that delta back and leave the section behind
+ * its sibling, and the next delta would then look like a gap and reload both sections.
+ * A cache that was already ahead before the request (a restored server) is not this
+ * case: the server is the authority then and the snapshot wins.
+ */
+function appliedNewerDeltaInFlight(
+	qc: QueryClient,
+	scope: RecentTabsScope,
+	section: RecentTabsSection,
+	startRevision: number | undefined,
+	fetched: RecentTabsInfiniteData | undefined,
+): boolean {
+	const fetchedRevision = recentTabsDataRevision(fetched);
+	const cachedRevision = recentTabsDataRevision(
+		qc.getQueryData<RecentTabsInfiniteData>(recentTabsSectionQueryKey(scope, section)),
+	);
+	return (
+		fetchedRevision !== undefined &&
+		cachedRevision !== undefined &&
+		cachedRevision !== startRevision &&
+		cachedRevision > fetchedRevision
+	);
+}
+
+/**
+ * One page of a section's infinite query.
+ *
+ * The first page is refetched by broad `["user-preferences"]` invalidations (the WS
+ * connection edge, preference-change hints) that know nothing about revisions, so it
+ * can race the visit's own delta: the server answers at revision N, the delta for N+1
+ * lands, then the N page arrives. Keeping the newer cached page there is what stops one
+ * cold load from reloading both sections a third time.
+ */
+export async function fetchRecentTabsSectionPage(
+	qc: QueryClient,
+	scope: RecentTabsScope | null,
+	section: RecentTabsSection,
+	pageParam: string | undefined,
+	signal?: AbortSignal,
+): Promise<RecentTabsPageResponse> {
+	requireRecentTabsScope(scope);
+	const key = recentTabsSectionQueryKey(scope, section);
+	const startRevision = recentTabsDataRevision(qc.getQueryData<RecentTabsInfiniteData>(key));
+	const page = await api.getRecentTabsPage(section, {
+		limit: RECENT_TABS_PAGE_SIZE,
+		...(pageParam ? { cursor: pageParam } : {}),
+		signal,
+	});
+	requireRecentTabsScope(scope);
+	const current = qc.getQueryData<RecentTabsInfiniteData>(key);
+	if (pageParam) {
+		const revision = recentTabsDataRevision(current);
+		if (revision === undefined || page.revision !== revision) {
+			throw new RecentTabsStaleWindowError("Recent-tabs cursor revision changed");
+		}
+	} else if (
+		current?.pages[0] &&
+		appliedNewerDeltaInFlight(qc, scope, section, startRevision, {
+			pages: [page],
+			pageParams: [undefined],
+		})
+	) {
+		return current.pages[0];
+	}
+	// The page endpoint returns persisted columns only; carry the runtime fields the
+	// live window already knows about so a refetch never blanks status/terminal badges.
+	const previous = new Map(flattenPages(current).map((tab) => [tabKey(tab), tab]));
+	if (previous.size === 0) return page;
+	return {
+		...page,
+		items: page.items.map((tab) => mergeRecentTabRuntime(tab, previous.get(tabKey(tab)))),
+	};
+}
+
 export async function refreshRecentTabsAfterReconnect(
 	qc: QueryClient,
 	scope = getRecentTabsScope(),
@@ -912,6 +997,7 @@ export function refreshRecentTabsLoadedWindow(
 			{
 				section,
 				pageCount: Math.max(1, data.pages.length),
+				startRevision: recentTabsDataRevision(data),
 				// Only a fallback for rows that `reset` truncates out of the cache before the
 				// fetch. Live runtime fields are re-read from the cache at write time.
 				truncatedTabs: new Map(flattenPages(data).map((tab) => [tabKey(tab), tab])),
@@ -952,6 +1038,12 @@ export function refreshRecentTabsLoadedWindow(
 		}
 		if (!windows) throw lastError;
 		if (!isRecentTabsScopeCurrent(scope) || loadedWindowRefreshGenerations.get(qc) !== generation)
+			return;
+		if (
+			plans.some(({ section, startRevision }) =>
+				appliedNewerDeltaInFlight(qc, scope, section, startRevision, windows.get(section)),
+			)
+		)
 			return;
 		for (const { section, truncatedTabs } of plans) {
 			const data = windows.get(section);
@@ -1024,32 +1116,8 @@ function useRecentTabsSection(scope: RecentTabsScope | null, section: RecentTabs
 	return useInfiniteQuery({
 		queryKey: recentTabsSectionQueryKey(scope, section),
 		enabled: scope !== null,
-		queryFn: async ({ pageParam, signal }) => {
-			requireRecentTabsScope(scope);
-			const page = await api.getRecentTabsPage(section, {
-				limit: RECENT_TABS_PAGE_SIZE,
-				...(pageParam ? { cursor: pageParam } : {}),
-				signal,
-			});
-			requireRecentTabsScope(scope);
-			const current = qc.getQueryData<RecentTabsInfiniteData>(
-				recentTabsSectionQueryKey(scope, section),
-			);
-			if (pageParam) {
-				const revision = recentTabsDataRevision(current);
-				if (revision === undefined || page.revision !== revision) {
-					throw new RecentTabsStaleWindowError("Recent-tabs cursor revision changed");
-				}
-			}
-			// The page endpoint returns persisted columns only; carry the runtime fields the
-			// live window already knows about so a refetch never blanks status/terminal badges.
-			const previous = new Map(flattenPages(current).map((tab) => [tabKey(tab), tab]));
-			if (previous.size === 0) return page;
-			return {
-				...page,
-				items: page.items.map((tab) => mergeRecentTabRuntime(tab, previous.get(tabKey(tab)))),
-			};
-		},
+		queryFn: ({ pageParam, signal }) =>
+			fetchRecentTabsSectionPage(qc, scope, section, pageParam, signal),
 		initialPageParam: undefined as string | undefined,
 		getNextPageParam: (lastPage) => (lastPage.hasMore ? lastPage.nextCursor : undefined),
 		retry: (failureCount, error) => !isRecentTabsStaleCursorError(error) && failureCount < 1,
