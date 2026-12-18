@@ -500,6 +500,9 @@ test("leftover legacy results move in committed batches with headroom for one ba
 	applyPendingMigrationsByHash(database, migrationsFolder(journal.entries.slice(0, drop), journal));
 	const calls = Array.from({ length: 24 }, (_, i) => [`call-${i}`, bigResult(`r${i}`, 1)] as const);
 	seedToolCalls(database, calls);
+	// Free pages left by earlier writes would add to the headroom (how many depends on the SQLite
+	// version), so the limit below counts only pages added from here on.
+	database.run("VACUUM");
 	const pageSize = (database.query("PRAGMA page_size").get() as { page_size: number }).page_size;
 	// About 12 MB of room: more than one batch (8 MB), far less than the 24 MB of results.
 	database.run(`PRAGMA max_page_count = ${pageCount(database) + (12 * 1024 * 1024) / pageSize}`);
@@ -557,6 +560,9 @@ test("an interrupted move keeps its committed batches and finishes on the next s
 	);
 	const huge = ["huge", bigResult("h", 20)] as const;
 	seedToolCalls(database, [...small, huge]);
+	// Free pages left by earlier writes would add to the headroom (how many depends on the SQLite
+	// version), so the limit below counts only pages added from here on.
+	database.run("VACUUM");
 	const pageSize = (database.query("PRAGMA page_size").get() as { page_size: number }).page_size;
 	const limit = pageCount(database) + (12 * 1024 * 1024) / pageSize;
 	// The 20 MB result alone does not fit, but every batch before it does.
