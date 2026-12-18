@@ -642,6 +642,23 @@ describe("VListContentViewHost — back to the start of this body", () => {
 		// 120px above the fold → move up 120 plus the 8px breathing gap.
 		expect(scroller.scrollTops).toEqual([1000 - 120 - 8]);
 	});
+
+	test("delegates the jump to the list without starting a competing smooth scroll", async () => {
+		const jumps: number[] = [];
+		const { controls } = makeControls({
+			readFromStart: (node, top) => {
+				expect(node === container).toBe(true);
+				jumps.push(top);
+				return true;
+			},
+		});
+		await renderHost({ target: CODE_TARGET, controls });
+		const scroller = stubScrollGeometry({ above: 120, scrollTop: 1000 });
+		await hover();
+		clickAction("readFromStart");
+		expect(jumps).toEqual([872]);
+		expect(scroller.scrollTops).toEqual([]);
+	});
 });
 
 /**
@@ -858,10 +875,16 @@ describe("VListContentViewHost — touch scroll-to-top", () => {
 		expect(touchButton()).toBeTruthy();
 	});
 
-	test("clicking it scrolls the head back into view", async () => {
+	test("clicking it delegates to the same list jump as the desktop bar", async () => {
 		touchPointerMatches = true;
 		isMobileViewport = true;
-		const { controls } = makeControls();
+		const jumps: number[] = [];
+		const { controls } = makeControls({
+			readFromStart: (_node, top) => {
+				jumps.push(top);
+				return true;
+			},
+		});
 		await renderHost({ target: CODE_TARGET, controls });
 		const scroller = stubScrollGeometry({ above: 120, scrollTop: 1000 });
 		await settleFloat();
@@ -871,7 +894,8 @@ describe("VListContentViewHost — touch scroll-to-top", () => {
 			button.click();
 		});
 		// Same arithmetic as the bar's button: 120px above the fold + 8px gap.
-		expect(scroller.scrollTops).toEqual([1000 - 120 - 8]);
+		expect(jumps).toEqual([1000 - 120 - 8]);
+		expect(scroller.scrollTops).toEqual([]);
 	});
 
 	test("its taps never arm the body's double-tap fullscreen shortcut", async () => {

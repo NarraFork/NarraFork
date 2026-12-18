@@ -244,6 +244,38 @@ async function loadedTopHarness(itemCount = 40, narratorId = "loaded-top") {
 	};
 }
 
+describe("read from the start during streaming", () => {
+	it("lands before the next scroll frame and ignores late tail corrections until re-pinned", async () => {
+		const harness = await loadedTopHarness();
+		const { source, bindings, node } = harness;
+		const readFromStart = shellScrollCallback<(scroller: typeof node, top: number) => boolean>(
+			source,
+			"readFromStart",
+			{
+				...bindings,
+				detachFromBottom: shellScrollCallback<() => void>(source, "detachFromBottom", bindings),
+				olderHistoryIntentAtRef: harness.olderHistoryIntentAtRef,
+			},
+		);
+		// An inner scroller owns its own navigation, not the list's pin.
+		expect(readFromStart({ ...node }, 872)).toBe(false);
+		expect(harness.events).toEqual([]);
+		expect(readFromStart(node, 872)).toBe(true);
+		expect(harness.readState()).toMatchObject({ stateTop: 872, following: false });
+		expect(harness.readCurrentView()).toMatchObject({ scrollTop: 872, pinnedToBottom: false });
+		node.scrollHeight += 80;
+		const bottom = node.scrollHeight - node.clientHeight;
+		harness.correction(bottom, "bottom", true);
+		harness.correction(bottom, "bottom");
+		expect(node.scrollTop).toBe(872);
+		expect(harness.readState().following).toBe(false);
+
+		bindings.suppressScrollStateRef.current = false;
+		harness.readerScrollTo(bottom);
+		expect(harness.readCurrentView().pinnedToBottom).toBe(true);
+	});
+});
+
 describe("loaded-history scroll-to-top action", () => {
 	it("keeps a suspended queued scroll frame and older-history admission inert", async () => {
 		const harness = await loadedTopHarness();
