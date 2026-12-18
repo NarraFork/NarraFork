@@ -547,6 +547,9 @@ export function useVListLabels(): VListLabels {
 			noticeBrokenCall: t("sidecar.body.noticeBrokenCall", { toolNames: "{toolNames}" }),
 			noticeContinue: t("sidecar.body.noticeContinue"),
 			noticeWorkspaceChanged: t("sidecar.body.noticeWorkspaceChanged"),
+			noticeOutputRuleRetry: t("sidecar.body.noticeOutputRuleRetry", {
+				keyword: "{keyword}",
+			}),
 			tasksCurrent: t("sidecar.body.tasksCurrent", { n: "{n}" }),
 			tasksEmptyNever: t("sidecar.body.tasksEmptyNever"),
 			tasksEmptyDone: t("sidecar.body.tasksEmptyDone"),

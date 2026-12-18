@@ -40,6 +40,7 @@ const MESSAGE_TABLE_KEYS = [
 	"noticeBrokenCall",
 	"noticeContinue",
 	"noticeWorkspaceChanged",
+	"noticeOutputRuleRetry",
 	// prose headings (keyed by side-car source)
 	"behavior_fenceHeading",
 	// tasks

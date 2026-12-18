@@ -58,7 +58,7 @@ keywords:
   - 首 token 超时
   - tool-output 截断
 status: draft
-verified_at: 1895cb5abc3f6e3e8688a0d9ef0969054d3264e6
+verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
 ---
 # Agent Loop
 
@@ -79,6 +79,7 @@ verified_at: 1895cb5abc3f6e3e8688a0d9ef0969054d3264e6
 - 普通危险反思最多两轮，第二轮统一附带同一请求号的纠错提醒；权限规则申请限一轮。`parseDangerReflectionTextFallback` 仅在无工具的完整答复结束时解析，随内部 `done` 传给观察者，不从诊断文本或中间轮次取授权。无有效决策时 `resolveDangerReflectionDecision` 按检查失败拒绝执行，用户接管除外。
 - 危险决策不在流中提前执行。`hasDangerDecisionConflict` 在通用工具去重前核对调用编号、名称、参数和停止原因，整包与分片重复上报同一决定只执行一次。收齐单轮响应后再排除未完成分片和冲突决策；其他反思的提前执行行为不变。原生调用、文本兜底与清理都绑定到同一挂起对象，旧检查不得影响同号的下一次请求。
 - 重试（`loop.ts` 的 `chatRetryCount` 循环）：仅无状态提供商在循环内重试同一次 `provider.chat()`；有状态模型（`usesStatefulModel`）或本轮已有图片生成时 `getMaxChatRetries()` 为 0，由外层运行时重放。重试次数来自 `config.maxTransientRetries`（-1 表示无限），退避上限默认 20s。是否可重试由 `error-handling.ts:isRetryableError` 判定：策略违规（policy violation）与 TokenDance 恢复动作一律不重试，排在自定义重试规则之前。
+- 自定义输出重试规则（`match: "output"`）：`error-handling.ts:matchOutputRetryRule` 用 `keyword` 对 `outputContent.finalizeText().text` 去除内部引用后的可见文本做大小写不敏感子串匹配，已有原生搜索事件时不重放；`matchesCustomRetryRules` 跳过 output 规则，避免它把 API 错误判成可重试。命中仅在非反思循环、无错误事件、`completionLimitMessage == null`、无半截工具输入且 `canReplayInPlace()`（无工具调用/已执行副作用/生图）时生效：发 `retrying`，`abandonAttemptForReplay(message, { retireEmptyStep: true })` 发出带 `retireEmptyStep` 的 `attempt_discarded` 丢弃这次回复，再 `queueLoopNotice("output_rule_retry", { keyword })` + `flushLoopInjections()` 写入侧车提示行，并把交付的 part 移入当前轮 `currentInputParts`；宿主提供 `rebuildRequestHistory` 时同时 `applyHistoryReplacement` 让新注入行进入请求历史，然后退避重试。`retireEmptyStep` 让宿主在写提示前经 `narratorStore.retireDiscardedStep` 删除已空的 partial assistant 行并清空 `partialMessageId`（保留仍有内容/已执行工具的步骤走普通截断），使持久化顺序保持用户输入 → 侧车提示 → 重新生成的回复。上限 `MAX_OUTPUT_RULE_RETRIES`（3），`outputRuleRetryCount` 仅在成功 turn 后复位，切换模型共享本步预算；用尽后再命中会丢弃回复并发出 `invalid_state`（reason `output_rule_exhausted`，前端 `error-localization.ts` 映射 `outputRuleExhausted`）。侧车文案键为 `noticeOutputRuleRetry`（`shared/sidecar-body.ts`、`lib/sidecar-templates.ts`、`lib/i18n.ts`、`useVListLabels.ts`）。
 - 空响应：默认最多重放 3 次；上游已确认服务过的 `usage_only` / `stop_without_content` 只重放 1 次（`loop.ts:maxEmptyResponseRetriesFor`）。畸形请求重放上限 2 次（`MAX_MALFORMED_REPLAYS`）。
 - 按需计划反思：`executeToolAfterReflections` 在 ExitPlanMode 走「本次不反思」分支（且非反思循环内）时，把 `createPendingPlanReflectionRunner` 生成的运行器按 narrator + tool_use 注册到 `pending-plan-reflection.ts`，审批等待结束即注销（闭包持有本轮 `config`/`rows`）。
 - 运行器 `runPendingExitPlanReflection`：只用审批卡已解析的输入；无法形成决策时交回人工（`handOverExitPlanReflection`），不 fail-closed 驳回；等待先被人工决定或本轮中止时，`discardExitPlanReflection` 丢弃合成 gate、不落库覆盖真实记录；登记的 gate 带 `onDemand: true`，审查过程不写 `narrator_tool_calls` 行（那一行仍是人的待批审批），结论只经 `resolvePermission` 落到该行，详见[反思门](../security/tool-permissions/reflection.md)。
@@ -102,7 +103,7 @@ verified_at: 1895cb5abc3f6e3e8688a0d9ef0969054d3264e6
 
 ## 改它时
 - 加一种 `AgentEvent`：改 `types.ts` 的联合类型，再在宿主的 `narrator-event-handler.ts:processEvent` 与 WebSocket/前端消费处处理；循环不负责持久化，只产出事件。
-- 改重试规则：判定在 `error-handling.ts:isRetryableError`，策略违规与 TokenDance 恢复动作必须排在自定义重试规则之前；退避走 `abortable-sleep.ts`；畸形请求重放里宣告的 `delayMs` 与实际睡眠只算一次、共用同一个值。
+- 改重试规则：错误判定在 `error-handling.ts:isRetryableError`，策略违规与 TokenDance 恢复动作必须排在自定义重试规则之前；输出重试规则由 `matchOutputRetryRule` + `loop.ts` 的 `chatRetryLoop` 输出规则块消费（用 `attempt_discarded` 丢弃回复，经 `output_rule_retry` 侧车提示重试）；退避走 `abortable-sleep.ts`；畸形请求重放里宣告的 `delayMs` 与实际睡眠只算一次、共用同一个值。测试：`loop-output-retry-rule.test.ts`、`error-handling.test.ts`。
 - 改历史投影要同时看 `history-build.ts` 与各适配器的 `buildHistory`；`loop-transcript.ts` 的内存行必须与数据库行同形，不要另造一套历史构造。
 - 工具并行规则的单一来源是 `shared/tool-parallel-groups.ts`，改它要跑 `tool-execution-groups.test.ts` 与 `loop-*` 并行预检测试。
 - 任何新增的主线程长耗时（压缩、哈希、大 JSON 序列化）按仓库规则放工作线程，且工作线程失败不得回退主线程（`tests/worker-main-thread-fallback.guard.test.ts` 扫描遗留的回退标识）。

@@ -336,7 +336,13 @@ export const settingsApi = {
 			fileName: parseContentDispositionFileName(res.headers.get("content-disposition")),
 		};
 	},
-	addRetryRule: (data: { domain?: string; statusCode?: number; keyword?: string; note?: string }) =>
+	addRetryRule: (data: {
+		match?: "error" | "output";
+		domain?: string;
+		statusCode?: number;
+		keyword?: string;
+		note?: string;
+	}) =>
 		request<{ id: string }>("/settings/retry-rules", {
 			method: "POST",
 			body: JSON.stringify(data),

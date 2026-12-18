@@ -366,6 +366,79 @@ export function mergeProxySettingsPatch(
  */
 import { remoteAccessSettingsSchema } from "../lib/remote-access-config";
 
+const MAX_RETRY_RULES = 100;
+const retryRuleFields = z.object({
+	match: z.enum(["error", "output"]).optional(),
+	domain: z.string().max(2048).optional(),
+	statusCode: z.number().int().min(100).max(599).optional(),
+	keyword: z.string().max(2048).optional(),
+	note: z.string().max(200).optional(),
+});
+const retryRuleInput = retryRuleFields.extend({
+	id: z.string().min(1),
+	enabled: z.boolean().optional(),
+});
+const retryRuleSchema = retryRuleInput
+	.transform((rule) => {
+		// Only error cards carry display prefixes. Output rules match literal reply text.
+		if (rule.match === "output") {
+			return { ...rule, domain: undefined, statusCode: undefined, keyword: rule.keyword?.trim() };
+		}
+		return {
+			...rule,
+			domain: stripErrorDisplayPrefix(rule.domain ?? "") || undefined,
+			keyword: stripErrorDisplayPrefix(rule.keyword ?? "") || undefined,
+		};
+	})
+	.refine((rule) => Boolean(rule.domain || rule.statusCode || rule.keyword), {
+		message:
+			"Output rules require a keyword; error rules require at least one of domain, statusCode, or keyword",
+	});
+
+// The settings form resends every rule even when editing unrelated fields. Old POSTs
+// had no length or count cap. Grandfather exact error-rule copies only, once per
+// saved occurrence; an over-limit list can shrink but cannot acquire new entries.
+const patchRetryRuleInput = retryRuleInput.extend({
+	domain: z.string().optional(),
+	keyword: z.string().optional(),
+});
+type RetryRuleInput = z.input<typeof retryRuleInput>;
+const retryRuleKeys = Object.keys(retryRuleInput.shape) as (keyof RetryRuleInput)[];
+function retryRuleIdentity(rule: RetryRuleInput) {
+	return JSON.stringify(retryRuleKeys.map((key) => rule[key]));
+}
+const patchRetryRulesSchema = z.array(patchRetryRuleInput).transform((rules, ctx) => {
+	const saved = settings.agent.customRetryRules ?? [];
+	const overLimit = rules.length > MAX_RETRY_RULES;
+	if (overLimit && rules.length > saved.length) {
+		ctx.addIssue({ code: "custom", message: `At most ${MAX_RETRY_RULES} retry rules are allowed` });
+		return z.NEVER;
+	}
+	const remaining = new Map<string, number>();
+	for (const rule of saved) {
+		const key = retryRuleIdentity(rule);
+		remaining.set(key, (remaining.get(key) ?? 0) + 1);
+	}
+	return rules.map((rule, index) => {
+		const key = retryRuleIdentity(rule);
+		const count = remaining.get(key) ?? 0;
+		if (count > 0) {
+			remaining.set(key, count - 1);
+			if (rule.match !== "output") return rule;
+		} else if (overLimit) {
+			ctx.addIssue({
+				code: "custom",
+				message: `At most ${MAX_RETRY_RULES} retry rules are allowed`,
+			});
+			return z.NEVER;
+		}
+		const parsed = retryRuleSchema.safeParse(rule);
+		if (parsed.success) return parsed.data;
+		ctx.addIssue({ code: "custom", path: [index], message: parsed.error.issues[0].message });
+		return z.NEVER;
+	});
+});
+
 export const updateSettingsSchema = z
 	.object({
 		// Optional request precondition, never a persisted setting.
@@ -578,19 +651,7 @@ export const updateSettingsSchema = z
 				behaviorFenceAttachTasks: z.boolean(),
 				retryBackoffCeilMs: z.number().int().min(1000).max(300000),
 				firstTokenTimeoutMs: z.number().int().min(0).max(600000),
-				customRetryRules: z
-					.array(
-						z.object({
-							id: z.string().min(1),
-							domain: z.string().optional(),
-							statusCode: z.number().int().min(100).max(599).optional(),
-							keyword: z.string().optional(),
-							enabled: z.boolean().optional(),
-							note: z.string().max(200).optional(),
-						}),
-					)
-					.max(100)
-					.optional(),
+				customRetryRules: patchRetryRulesSchema.optional(),
 				// Windows are edited through the model catalog now. A page loaded before the
 				// upgrade still sends its old map; reject it rather than drop its edits silently.
 				modelContextWindows: z.unknown().refine(() => false, {
@@ -2144,44 +2205,26 @@ settingsRoutes.post("/generate-tls", requireAdmin, async (c) => {
 	});
 });
 
-const addRetryRuleSchema = z
-	.object({
-		domain: z.string().min(1).optional(),
-		statusCode: z.number().int().min(100).max(599).optional(),
-		keyword: z.string().min(1).optional(),
-		note: z.string().max(200).optional(),
-	})
-	.refine((d) => d.domain || d.statusCode || d.keyword, {
-		message: "At least one of domain, statusCode, or keyword is required",
-	});
+const addRetryRuleSchema = retryRuleFields
+	.transform(
+		(fields): z.input<typeof retryRuleSchema> => ({
+			...fields,
+			id: generateShortId(),
+			enabled: true,
+		}),
+	)
+	.pipe(retryRuleSchema);
 
 settingsRoutes.post("/retry-rules", requireAdmin, async (c) => {
 	const body = await c.req.json();
 	const parsed = addRetryRuleSchema.safeParse(body);
 	if (!parsed.success) throw new ValidationError(parsed.error.message);
 
-	// Store the form the matcher compares against: the raw provider message has no
-	// `Error: ` / `[Error] ` display prefix, so a keyword lifted from a rendered
-	// error card must be normalized (see shared/retry-rule-keyword.ts).
-	const normalizedDomain = parsed.data.domain
-		? stripErrorDisplayPrefix(parsed.data.domain) || undefined
-		: undefined;
-	const normalizedKeyword = parsed.data.keyword
-		? stripErrorDisplayPrefix(parsed.data.keyword) || undefined
-		: undefined;
-	if (!normalizedDomain && !parsed.data.statusCode && !normalizedKeyword) {
-		throw new ValidationError("At least one of domain, statusCode, or keyword is required");
-	}
-
-	const rule = {
-		id: generateShortId(),
-		...parsed.data,
-		domain: normalizedDomain,
-		keyword: normalizedKeyword,
-		enabled: true,
-	};
-
+	const rule = parsed.data;
 	const current = settings;
+	if ((current.agent.customRetryRules?.length ?? 0) >= MAX_RETRY_RULES) {
+		throw new ValidationError(`At most ${MAX_RETRY_RULES} retry rules are allowed`);
+	}
 	const rules = [...(current.agent.customRetryRules ?? []), rule];
 	const merged = {
 		...current,

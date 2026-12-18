@@ -74,7 +74,7 @@ import {
 	storeNarratorContextUsage,
 } from "./narrator-context-composition";
 import { completeAssistantOutput } from "./narrator-output-recovery";
-import { bumpNarratorMessageVersion, narratorPersistence } from "./narrator-persistence";
+import { narratorPersistence } from "./narrator-persistence";
 import type { EnterPlanModeToolResultCommit } from "./narrator-plan-mode";
 import {
 	enrichToolUseBlocks,
@@ -1196,6 +1196,7 @@ async function discardAttemptPersistedBlocks(
 	narratorId: string,
 	broadcastTargetId: string,
 	requestId: string,
+	retireEmptyStep = false,
 ): Promise<void> {
 	// The live view is showing content that is about to be deleted, so it has to be
 	// told — clearing only the server-side reconnect snapshot would leave an attached
@@ -1231,26 +1232,63 @@ async function discardAttemptPersistedBlocks(
 			baseline,
 			requestId,
 		);
-		if (!discarded) return;
-		partialId = discarded.messageId;
-		ctx.setPartialMessageId(partialId);
-		for (const toolUseId of discarded.removedToolUseIds) ctx.toolCallIdsMap?.delete(toolUseId);
+		if (discarded) {
+			partialId = discarded.messageId;
+			for (const toolUseId of discarded.removedToolUseIds) ctx.toolCallIdsMap?.delete(toolUseId);
 
-		logger.info("Discarded persisted blocks of a replayed attempt", {
-			narratorId,
-			partialId,
-			baseline,
-			discardedBlocks: discarded.discardedBlocks,
-			retainedExecutedToolCalls: discarded.retainedExecutedCalls,
-		});
+			logger.info("Discarded persisted blocks of a replayed attempt", {
+				narratorId,
+				partialId,
+				baseline,
+				discardedBlocks: discarded.discardedBlocks,
+				retainedExecutedToolCalls: discarded.retainedExecutedCalls,
+			});
+		}
+		// Truncation already committed. Even when retirement fails, publish that row
+		// before stopping the replay, otherwise attached clients keep rejected text.
+		let retirementError: CriticalEventPersistenceError | undefined;
+		let retired = false;
+		if (retireEmptyStep) {
+			try {
+				retired = await narratorStore.retireDiscardedStep(narratorId, partialId);
+			} catch (cause) {
+				retirementError = new CriticalEventPersistenceError(
+					"Failed to retire rejected assistant step",
+					{ cause },
+				);
+				if (!discarded) throw retirementError;
+			}
+		}
+		if (retired) {
+			// The rejected step holds nothing worth keeping. Retire it completely so the
+			// side-car notice written next gets its own seq BEFORE the regenerated reply,
+			// and the next block_complete opens a fresh assistant step after that notice.
+			ctx.setPartialMessageId(undefined);
+			logger.info("Retired empty partial step of a discarded attempt", {
+				narratorId,
+				partialId,
+				requestId,
+			});
+			dualBroadcast(ctx, {
+				type: "messages_deleted",
+				narratorId: broadcastTargetId,
+				deletedMessageIds: [partialId],
+			});
+			ctx.sseEmitter?.emit("event", {
+				type: "messages_deleted",
+				data: { narratorId: broadcastTargetId, deletedMessageIds: [partialId] },
+			});
+			return;
+		}
+		if (!discarded) return;
+		ctx.setPartialMessageId(partialId);
 
 		// `streaming_reset` above only drops LIVE streaming blocks. Blocks that already
 		// completed were served to clients from this partial row, so they sit in the
 		// message cache and nothing else would retire them until the turn's
 		// `assistant_message` arrives — which is many seconds and several retries away.
-		// Publish the truncated row (and bump the sync version, mirroring every other
-		// message mutation) so an attached client and a reconnecting one agree.
-		await bumpNarratorMessageVersion(narratorId);
+		// COW bumped the sync version in the truncation transaction. Publish the
+		// same row without a second write that might fail before notification.
 		queueContextCharacterRefresh(narratorId, partialId);
 		const updated = fillBody(
 			await db.query.narratorMessages.findFirst({
@@ -1275,8 +1313,17 @@ async function discardAttemptPersistedBlocks(
 			});
 			ctx.sseEmitter?.emit("event", { type: "message_updated", data: processed });
 		}
+		if (retirementError) throw retirementError;
 	} catch (err) {
-		// Cleanup is best-effort: failing it must not abort the replay. The remnants are
+		// Output-rule retries rebuild history immediately after this event: never
+		// let the rejected text or a stale partial seq leak into the next attempt.
+		if (retireEmptyStep) {
+			if (err instanceof CriticalEventPersistenceError) throw err;
+			throw new CriticalEventPersistenceError("Failed to discard rejected assistant output", {
+				cause: err,
+			});
+		}
+		// Other cleanup is best-effort: failing it must not abort the replay. The remnants are
 		// invisible to the model (an unexecuted tool call is never replayed into history),
 		// so the cost of a miss is a longer transcript, not a corrupted one.
 		logger.warn("Failed to discard persisted blocks of a replayed attempt", {
@@ -3577,7 +3624,13 @@ export async function processEvent(
 			// would stack a near-identical copy of the reasoning and tool calls onto the
 			// same assistant message on every replay — the transcript grows while the
 			// outgoing request never changes.
-			await discardAttemptPersistedBlocks(ctx, narratorId, broadcastTargetId, event.requestId);
+			await discardAttemptPersistedBlocks(
+				ctx,
+				narratorId,
+				broadcastTargetId,
+				event.requestId,
+				event.retireEmptyStep === true,
+			);
 			return null;
 		}
 

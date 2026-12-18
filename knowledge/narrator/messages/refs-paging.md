@@ -60,7 +60,7 @@ keywords:
   - round_previews_request
   - resolveLazyLineage
 status: draft
-verified_at: 0f6104089da8ecb103703e1313d1b96b46c0c998
+verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
 ---
 # 消息与引用
 

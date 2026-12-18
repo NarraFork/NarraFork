@@ -1172,6 +1172,10 @@ export function matchesCustomRetryRules(
 
 	for (const rule of rules) {
 		if (rule.enabled === false) continue;
+		// Output rules match the model's reply text and have no bearing on whether an
+		// API error is retryable. Without this an output keyword could accidentally
+		// turn an unrelated provider error into a transient one.
+		if (rule.match === "output") continue;
 		let matched = true;
 		let hasCondition = false;
 
@@ -1197,4 +1201,37 @@ export function matchesCustomRetryRules(
 		if (hasCondition && matched) return true;
 	}
 	return false;
+}
+
+/** The output rule a reply matched, and the keyword that triggered it. */
+export interface OutputRetryRuleMatch {
+	ruleId: string;
+	keyword: string;
+	note?: string;
+}
+
+/**
+ * Match the model's visible reply text against user-configured output retry rules.
+ *
+ * A rule with `match: "output"` discards the reply that produced the keyword and
+ * regenerates it. Matching is a case-insensitive substring test; disabled rules and
+ * rules without a keyword never match. Returns null without copying the text when no
+ * output rule is active.
+ */
+export function matchOutputRetryRule(
+	text: string,
+	rules = settings.agent.customRetryRules,
+): OutputRetryRuleMatch | null {
+	if (!text || !rules?.length) return null;
+	let lower: string | undefined;
+	for (const rule of rules) {
+		if (rule.enabled === false || rule.match !== "output") continue;
+		const keyword = rule.keyword?.trim();
+		if (!keyword) continue;
+		lower ??= text.toLowerCase();
+		if (lower.includes(keyword.toLowerCase())) {
+			return { ruleId: rule.id, keyword, ...(rule.note ? { note: rule.note } : {}) };
+		}
+	}
+	return null;
 }
