@@ -322,10 +322,9 @@ export async function clearStorageHistoryCandidate(input: {
 					if (input.canClear?.() === false) return RETAINED;
 					clearedAttempt = call.attempt;
 					const output = clearedToolOutput(clearedAt);
-					// The cleared marker is the call's result now: it goes where results live,
-					// and the ledger column is left empty.
+					// The cleared marker is the call's result now: it goes where results live.
 					database.sqlite
-						.query(`UPDATE narrator_tool_calls SET input_json = CASE WHEN ? THEN input_json ELSE NULL END, output_json = NULL,
+						.query(`UPDATE narrator_tool_calls SET input_json = CASE WHEN ? THEN input_json ELSE NULL END,
 					output_cleared = TRUE, input_chars = 0, output_chars = ?, error_message = NULL WHERE id = ?`)
 						.run(
 							retainsStorageReplayInput(call.toolName) ? 1 : 0,

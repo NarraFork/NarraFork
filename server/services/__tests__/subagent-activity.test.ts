@@ -1,6 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { insertToolCalls } from "../../../tests/tool-output";
 import { db, sqlite } from "../../db";
-import { narratorMessages, narrators, narratorToolCalls } from "../../db/schema";
+import { narratorMessages, narrators } from "../../db/schema";
 import * as pool from "../../lib/db-worker/pool";
 import { generateId } from "../../lib/id";
 import { getRecentSubagentToolActivity, summarizeSubagentToolCall } from "../subagent-activity";
@@ -31,19 +32,17 @@ test("Await's recent activity reads a bounded, narrow projection in an ordinary 
 			})
 			.run();
 		for (let i = 0; i < 8; i++) {
-			tx.insert(narratorToolCalls)
-				.values({
-					id: generateId(),
-					narratorId,
-					messageId,
-					toolUseId: generateId(),
-					toolName: "Read",
-					status: "success",
-					createdAt: `2026-08-01T00:00:0${i}.000Z`,
-					inputJson: { file_path: `/repo/${i}.txt`, message: "not selected" },
-					legacyOutputJson: { text: "not selected" },
-				})
-				.run();
+			insertToolCalls(tx, {
+				id: generateId(),
+				narratorId,
+				messageId,
+				toolUseId: generateId(),
+				toolName: "Read",
+				status: "success",
+				createdAt: `2026-08-01T00:00:0${i}.000Z`,
+				inputJson: { file_path: `/repo/${i}.txt`, message: "not selected" },
+				outputJson: { text: "not selected" },
+			});
 		}
 	});
 	const worker = spyOn(pool, "runReadTask");

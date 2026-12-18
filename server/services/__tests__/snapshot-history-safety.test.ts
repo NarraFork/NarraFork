@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { and, eq, inArray } from "drizzle-orm";
 import { testEnvironment } from "../../../tests/preload";
+import { setToolOutput } from "../../../tests/tool-output";
 import { db, sqlite } from "../../db";
 import {
 	narratorMessageRefs,
@@ -584,10 +585,7 @@ describe("origin-bound derived history cleanup", () => {
 			{ type: "tool_use", id: "large-write", name: "Write" },
 		]);
 		const call = addTool(narratorId, selected, "large-write", join(cwd, "large.txt"));
-		db.update(narratorToolCalls)
-			.set({ legacyOutputJson: "x".repeat(4 * 1024 * 1024) })
-			.where(eq(narratorToolCalls.id, call))
-			.run();
+		setToolOutput(db, call, "x".repeat(4 * 1024 * 1024));
 		await expect(
 			narratorService.deleteMessage(narratorId, selected, { skipRevert: true }),
 		).rejects.toThrow(/safety budget/);
@@ -1329,13 +1327,13 @@ describe("keep-files range snapshot diagnostics", () => {
 							: {
 									toolName: "Bash",
 									inputJson: { command: "fixture" },
-									legacyOutputJson: "x".repeat(payloadBytes),
 									treeHashBefore: "a".repeat(40),
 									treeHashAfter: "b".repeat(40),
 								},
 					)
 					.where(eq(narratorToolCalls.id, call))
 					.run();
+				if (shape !== "large-write") setToolOutput(db, call, "x".repeat(payloadBytes));
 			}
 			const info = spyOn(logger, "info").mockImplementation(() => {});
 			const warn = spyOn(logger, "warn").mockImplementation(() => {});

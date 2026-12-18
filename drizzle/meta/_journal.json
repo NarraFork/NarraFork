@@ -1996,6 +1996,13 @@
       "when": 1797512047065,
       "tag": "0284_tool-outputs-v8",
       "breakpoints": true
+    },
+    {
+      "idx": 285,
+      "version": "6",
+      "when": 1797522511741,
+      "tag": "0285_drop-legacy-tool-output",
+      "breakpoints": true
     }
   ]
 }

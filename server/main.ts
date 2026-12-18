@@ -220,14 +220,6 @@ import {
 	stopTableRetentionMaintenance,
 } from "./services/table-retention-maintenance";
 import { terminalService } from "./services/terminal-service";
-import {
-	startToolOutputClearedBackfill,
-	stopToolOutputClearedBackfill,
-} from "./services/tool-output-cleared-backfill";
-import {
-	startToolOutputsBackfill,
-	stopToolOutputsBackfill,
-} from "./services/tool-outputs-backfill";
 import { UNATTENDED_SHUTDOWN_REASON, unattendedMode } from "./services/unattended-mode";
 import { markUpdateRestarting } from "./services/update-coordinator";
 import {
@@ -1663,16 +1655,9 @@ async function initializeDatabaseStartup(): Promise<void> {
 		// history, rows of deleted narrators): small sharded deletes on an interval. SQLite only:
 		// it reads and writes through the SQLite handle. Not once shutdown has begun.
 		if (httpLifecycle.accepting) startTableRetentionMaintenance();
-		// One-time background walk that flags tool outputs cleared before `output_cleared`
-		// existed; sharded, resumable, SQLite only. A no-op once its cursor is complete.
-		if (httpLifecycle.accepting) startToolOutputClearedBackfill();
 		// One-time background walk that moves narrator prompts/context snapshots from the legacy
 		// `narrators` columns into `narrator_context_blobs`; sharded, resumable, SQLite only.
 		if (httpLifecycle.accepting) startNarratorContextBlobsBackfill();
-		// One-time background walk that moves tool results from the legacy
-		// `narrator_tool_calls.output_json` into `narrator_tool_outputs`; sharded by rows and
-		// bytes, resumable, SQLite only.
-		if (httpLifecycle.accepting) startToolOutputsBackfill();
 		// Re-derive which project every session belongs to, in bounded background pages.
 		void scheduleProjectIndexRebuild();
 		// Model aggregations become auto:/provider values; batched, logs and retries on failure.
@@ -2115,9 +2100,7 @@ async function performGracefulShutdown(
 		const fanoutStop = stopNotificationFanout();
 		const notificationMaintenanceStop = stopNotificationCenterMaintenance();
 		const tableRetentionStop = stopTableRetentionMaintenance();
-		const toolOutputClearedStop = stopToolOutputClearedBackfill();
 		const narratorContextBlobsStop = stopNarratorContextBlobsBackfill();
-		const toolOutputsStop = stopToolOutputsBackfill();
 		const notificationBackgroundStop = stopNotificationBackgroundWork({
 			deadlineAt: ownerDeadlineAt,
 		});
@@ -2136,9 +2119,7 @@ async function performGracefulShutdown(
 			fanoutStop,
 			notificationMaintenanceStop,
 			tableRetentionStop,
-			toolOutputClearedStop,
 			narratorContextBlobsStop,
-			toolOutputsStop,
 			notificationBackgroundStop,
 		])
 			void Promise.resolve(stopping).catch(() => {});

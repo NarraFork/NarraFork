@@ -4,6 +4,7 @@ import { PublicShareSession } from "@frontend/lib/public-share-session";
 import type { CreatedPublicShare } from "@shared/public-narrator-share";
 import { eq, sql } from "drizzle-orm";
 import { Hono } from "hono";
+import { insertToolCalls } from "../../../tests/tool-output";
 import { db } from "../../db";
 import {
 	aclGrants,
@@ -11,7 +12,6 @@ import {
 	narratorMessages,
 	narratorPublicShares,
 	narrators,
-	narratorToolCalls,
 	users,
 } from "../../db/schema";
 import { createToken } from "../../lib/auth";
@@ -133,19 +133,17 @@ function tool(
 	},
 ): string {
 	const toolUseId = generateId();
-	db.insert(narratorToolCalls)
-		.values({
-			id: generateId(),
-			narratorId,
-			messageId,
-			toolUseId,
-			toolName: name,
-			status: "success",
-			inputJson: { command: "pwd", device: "PRIVATE-DEVICE", credentialId: "PRIVATE-CREDENTIAL" },
-			legacyOutputJson: output,
-			createdAt: now,
-		})
-		.run();
+	insertToolCalls(db, {
+		id: generateId(),
+		narratorId,
+		messageId,
+		toolUseId,
+		toolName: name,
+		status: "success",
+		inputJson: { command: "pwd", device: "PRIVATE-DEVICE", credentialId: "PRIVATE-CREDENTIAL" },
+		outputJson: output,
+		createdAt: now,
+	});
 	return toolUseId;
 }
 async function shared(narratorId = narrator()) {

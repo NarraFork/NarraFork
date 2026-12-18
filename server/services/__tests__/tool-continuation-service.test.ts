@@ -1,6 +1,7 @@
 import { afterAll, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
+import { setStoredToolOutput } from "../../../tests/tool-output";
 import {
 	fileChangeOperations,
 	narratorMessages,
@@ -408,8 +409,9 @@ describe("ordinary single-record cold adoption", () => {
 		const input = await ordinaryFixture();
 		await db
 			.update(narratorToolCalls)
-			.set({ status: "success", executionStartedAt: NOW, legacyOutputJson: "durable result" })
+			.set({ status: "success", executionStartedAt: NOW })
 			.where(eq(narratorToolCalls.id, "tc1"));
+		setStoredToolOutput(sqlite, "tc1", JSON.stringify("durable result"));
 		await toolContinuationService.complete("tc1", {
 			claimToken: "dead-owner",
 			payloadJson: {
@@ -1010,10 +1012,14 @@ describe("tool continuation claims", () => {
 			.update(narratorToolCalls)
 			.set({
 				status: "success",
-				legacyOutputJson: { _text: "reply from old process" },
 				completedAt: "2026-07-20T12:00:05.000Z",
 			})
 			.where(eq(narratorToolCalls.id, "tc-send-terminal"));
+		setStoredToolOutput(
+			sqlite,
+			"tc-send-terminal",
+			JSON.stringify({ _text: "reply from old process" }),
+		);
 
 		const reconciled = await toolContinuationService.checkpointSendAwait({
 			toolCallId: "tc-send-terminal",

@@ -3,24 +3,20 @@ import { isHistoryClearedContent } from "../storage-retention";
 /**
  * Whether a tool call's output was cleared by retention: the explicit
  * `narrator_tool_calls.output_cleared` flag. Every writer that stores the
- * `clearedToolOutput()` marker sets it in the same statement, and every writer that
- * stores any other output resets it. Rows cleared before the column existed are flagged by a
- * background job (`tool-output-cleared-backfill.ts`); until it reaches them, the bounded legacy
- * probe also counts, so they stay hidden from every reader (retention may have kept their
- * input). The probe reads only the value's length for anything over 512 bytes, so a flagged or
- * large row never loads its payload. `table` qualifies the columns when a query joins.
- * The result is a boolean expression on both SQLite (0/1) and PostgreSQL (boolean).
+ * `clearedToolOutput()` marker sets it in the same transaction, and every writer that stores
+ * any other output resets it; the migration that dropped the ledger's legacy result column
+ * flagged the markers left there. `table` qualifies the column when a query joins. The result
+ * is a boolean expression on both SQLite (0/1) and PostgreSQL (boolean).
  */
 export function clearedToolOutputSql(table?: string): string {
-	const q = table ? `${table}.` : "";
-	return `(${q}output_cleared OR ${legacyClearedToolOutputSql(`${q}output_json`)})`;
+	return `(${table ? `${table}.` : ""}output_cleared)`;
 }
 
 /**
- * The pre-column probe for the compact JSON emitted by clearedToolOutput(), for data that
- * predates `output_cleared`: the background backfill, imports of older snapshots, and readers
- * (inside `clearedToolOutputSql()`) until the backfill has flagged every such row. The byte-length guard comes first so neither engine loads a large payload:
- * SQLite answers `octet_length` from the record header, PostgreSQL from the TOAST header.
+ * The probe for the compact JSON emitted by clearedToolOutput(), for data that predates
+ * `output_cleared`: imports of older snapshots, whose tool calls carry their result and no flag.
+ * The byte-length guard comes first so neither engine loads a large payload: SQLite answers
+ * `octet_length` from the record header, PostgreSQL from the TOAST header.
  */
 export function legacyClearedToolOutputSql(column = "output_json"): string {
 	const prefix = `substr(CAST(${column} AS TEXT), 1, 512)`;
@@ -29,13 +25,13 @@ export function legacyClearedToolOutputSql(column = "output_json"): string {
 }
 
 /**
- * One-time backfill of `output_cleared` for rows cleared before the column existed, as one
- * statement. Used when `ensureColumns` adds the column, and as the custom PostgreSQL migration.
- * On SQLite the normal path is the sharded background job (`tool-output-cleared-backfill.ts`).
- * Idempotent.
+ * One-time flag of `output_cleared` for calls whose stored result is a cleared-output marker,
+ * for a database whose ledger lacked the column (`ensureColumns` adds it after diverged migration
+ * history). Results live in `narrator_tool_outputs`. Idempotent.
  */
 export const TOOL_OUTPUT_CLEARED_BACKFILL_SQL = `UPDATE narrator_tool_calls
-	SET output_cleared = TRUE WHERE output_cleared = FALSE AND output_json IS NOT NULL AND ${legacyClearedToolOutputSql()}`;
+	SET output_cleared = TRUE WHERE output_cleared = FALSE AND id IN
+	(SELECT tool_call_id FROM narrator_tool_outputs WHERE ${legacyClearedToolOutputSql()})`;
 
 /** New human text after retention keeps the old execution ledger out of replay. */
 export function isHistoryProtectedContent(value: unknown): boolean {

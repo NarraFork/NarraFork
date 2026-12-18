@@ -12,6 +12,7 @@ import {
 	narratorMessageRefs as refs,
 	narratorToolCalls as toolCalls,
 } from "../../db/postgres-schema";
+import { pgToolOutputJson } from "../tool-call-output";
 import { createPostgresRuntimePublication } from "./postgres-runtime-publication";
 import { createPostgresRuntimeQueue } from "./postgres-runtime-queue";
 
@@ -189,7 +190,13 @@ const PG_ENABLED = process.env.PG_INTEGRATION === "1";
 					},
 				});
 				expect(repeated.status).toBe("duplicate");
-				expect((await db.select().from(toolCalls))[0]).toMatchObject({
+				expect(
+					(
+						await db
+							.select({ status: toolCalls.status, outputJson: pgToolOutputJson })
+							.from(toolCalls)
+					)[0],
+				).toMatchObject({
 					status: "success",
 					outputJson: "RECOVERED PARENT RESULT",
 				});
@@ -209,9 +216,9 @@ const PG_ENABLED = process.env.PG_INTEGRATION === "1";
 					summary: "done",
 					toolConclusion: terminalConclusion,
 				});
-				expect((await db.select().from(toolCalls))[0]?.legacyOutputJson).toBe(
-					"RECOVERED PARENT RESULT",
-				);
+				expect(
+					(await db.select({ outputJson: pgToolOutputJson }).from(toolCalls))[0]?.outputJson,
+				).toBe("RECOVERED PARENT RESULT");
 				await db.delete(toolCalls);
 				const missingParent = await engine.commitAgentTerminal({
 					run: first,

@@ -374,11 +374,16 @@ test("old packages without output_cleared derive the flag from the cleared marke
 	narrator();
 	message("call", 1, { type: "text", text: "tool calls" }, false, "assistant");
 	const marker = JSON.stringify(clearedToolOutput(oldTime));
-	const tool = (id: string, output: string) =>
+	const tool = (id: string, output: string) => {
 		sqlite.run(
-			"INSERT INTO narrator_tool_calls (id, narrator_id, message_id, tool_use_id, tool_name, output_json, status, created_at) VALUES (?, 'owner', 'call', ?, 'Bash', ?, 'success', ?)",
-			[id, `use-${id}`, output, oldTime],
+			"INSERT INTO narrator_tool_calls (id, narrator_id, message_id, tool_use_id, tool_name, status, created_at) VALUES (?, 'owner', 'call', ?, 'Bash', 'success', ?)",
+			[id, `use-${id}`, oldTime],
 		);
+		sqlite.run("INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES (?, ?)", [
+			id,
+			output,
+		]);
+	};
 	tool("cleared", marker);
 	tool("live", JSON.stringify({ text: "ordinary output" }));
 	// Starts like the marker but is far larger than anything retention writes.

@@ -5,11 +5,11 @@ import {
 	narratorMessageRefs,
 	narratorMessages,
 	narrators,
-	narratorToolCalls,
 	users,
 } from "../../../server/db/schema";
 import { measureSerializedCharacters } from "../../../server/lib/context-characters";
 import { getNarratorWorkerTestDb } from "../../../server/services/__tests__/narrator-worker-fixture";
+import { insertToolCalls } from "../../tool-output";
 
 const fixture = getNarratorWorkerTestDb();
 await fixture.ready;
@@ -159,51 +159,48 @@ fixture.db
 	.run();
 
 // Tool calls: one inherited on ancestor, two on child-fork
-fixture.db
-	.insert(narratorToolCalls)
-	.values([
-		{
-			id: "tc-row-1",
-			toolUseId: "tu-bash-fail",
-			narratorId: "ancestor",
-			messageId: "m-ancestor-tool",
-			toolName: "Bash",
-			status: "fail",
-			inputJson: { command: "bun test server/deploy.test.ts" },
-			legacyOutputJson: { stderr: "migration lock timeout" },
-			// Writers store these counters with the JSON; list_tool_calls reads them, not the JSON.
-			inputChars: measureSerializedCharacters({ command: "bun test server/deploy.test.ts" }),
-			outputChars: measureSerializedCharacters({ stderr: "migration lock timeout" }),
-			errorMessage: "migration lock timeout",
-			createdAt: T2,
+insertToolCalls(fixture.db, [
+	{
+		id: "tc-row-1",
+		toolUseId: "tu-bash-fail",
+		narratorId: "ancestor",
+		messageId: "m-ancestor-tool",
+		toolName: "Bash",
+		status: "fail",
+		inputJson: { command: "bun test server/deploy.test.ts" },
+		outputJson: { stderr: "migration lock timeout" },
+		// Writers store these counters with the JSON; list_tool_calls reads them, not the JSON.
+		inputChars: measureSerializedCharacters({ command: "bun test server/deploy.test.ts" }),
+		outputChars: measureSerializedCharacters({ stderr: "migration lock timeout" }),
+		errorMessage: "migration lock timeout",
+		createdAt: T2,
+	},
+	{
+		id: "tc-row-2",
+		toolUseId: "tu-edit-cfg",
+		narratorId: "child-fork",
+		messageId: "m-sub-report",
+		toolName: "Edit",
+		status: "success",
+		resolvedFilePath: "/repo/server/config/deploy.ts",
+		inputJson: { file_path: "/repo/server/config/deploy.ts", old_string: "a", new_string: "b" },
+		outputJson: { ok: true },
+		createdAt: T4,
+	},
+	{
+		id: "tc-row-3",
+		toolUseId: "tu-ask-q",
+		narratorId: "child-fork",
+		messageId: "m-sub-report",
+		toolName: "AskUserQuestion",
+		status: "success",
+		inputJson: {
+			questions: [{ header: "Rollout Window", description: "When?", options: [] }],
 		},
-		{
-			id: "tc-row-2",
-			toolUseId: "tu-edit-cfg",
-			narratorId: "child-fork",
-			messageId: "m-sub-report",
-			toolName: "Edit",
-			status: "success",
-			resolvedFilePath: "/repo/server/config/deploy.ts",
-			inputJson: { file_path: "/repo/server/config/deploy.ts", old_string: "a", new_string: "b" },
-			legacyOutputJson: { ok: true },
-			createdAt: T4,
-		},
-		{
-			id: "tc-row-3",
-			toolUseId: "tu-ask-q",
-			narratorId: "child-fork",
-			messageId: "m-sub-report",
-			toolName: "AskUserQuestion",
-			status: "success",
-			inputJson: {
-				questions: [{ header: "Rollout Window", description: "When?", options: [] }],
-			},
-			legacyOutputJson: { answers: { "Rollout Window": "Tonight" } },
-			createdAt: T4,
-		},
-	])
-	.run();
+		outputJson: { answers: { "Rollout Window": "Tonight" } },
+		createdAt: T4,
+	},
+]);
 
 // Add a tool block to narrator_blocks for tool-hit metadata verification
 fixture.db

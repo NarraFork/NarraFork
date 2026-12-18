@@ -2044,7 +2044,26 @@ describe("already-satisfied drop tolerance (source-built upgrade holes)", () => 
 			columnNames(db, table)
 				.map((column) => `"${column}"`)
 				.join(", ");
-		const toolProjection = projection("narrator_tool_calls");
+		// A call's result, wherever the schema at hand keeps it: the ledger column before it
+		// moved, the side table after the upgrade that drops the column.
+		const toolColumns = columnNames(db, "narrator_tool_calls").filter(
+			(column) => column !== "output_json",
+		);
+		const toolProjection = () => {
+			const legacy = columnNames(db, "narrator_tool_calls").includes("output_json");
+			const side = db
+				.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='narrator_tool_outputs'")
+				.get();
+			const sideResult =
+				"(SELECT o.output_json FROM narrator_tool_outputs o WHERE o.tool_call_id = narrator_tool_calls.id)";
+			const result =
+				legacy && side
+					? `COALESCE(${sideResult}, output_json)`
+					: legacy
+						? "output_json"
+						: sideResult;
+			return [...toolColumns.map((column) => `"${column}"`), `${result} AS output_json`].join(", ");
+		};
 		const messageProjection = projection("narrator_messages");
 		const stableHistory = () => ({
 			narrators: sqlite
@@ -2053,7 +2072,9 @@ describe("already-satisfied drop tolerance (source-built upgrade holes)", () => 
 			messages: sqlite
 				?.prepare(`SELECT ${messageProjection} FROM narrator_messages ORDER BY id`)
 				.all(),
-			tools: sqlite?.prepare(`SELECT ${toolProjection} FROM narrator_tool_calls ORDER BY id`).all(),
+			tools: sqlite
+				?.prepare(`SELECT ${toolProjection()} FROM narrator_tool_calls ORDER BY id`)
+				.all(),
 			refs: sqlite?.prepare("SELECT * FROM narrator_message_refs ORDER BY id").all(),
 		});
 		const historyBefore = stableHistory();

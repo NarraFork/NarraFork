@@ -20,6 +20,7 @@ import { GEN_UI_PUBLIC_SUMMARY, GEN_UI_PUBLIC_SUMMARY_CODE } from "@shared/gen-u
 import { clearedToolOutput, isClearedToolOutput } from "@shared/storage-retention";
 import { eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
+import { insertToolCalls } from "../../../tests/tool-output";
 import { narratorMessageRefs, narratorMessages, narratorToolCalls } from "../../db/schema";
 import { getNarratorWorkerTestDb } from "./narrator-worker-fixture";
 
@@ -100,14 +101,14 @@ async function seedToolCall(params: {
 	status?: "success" | "fail";
 	createdAt?: string;
 }) {
-	await db.insert(narratorToolCalls).values({
+	insertToolCalls(db, {
 		id: params.id,
 		narratorId: params.narratorId,
 		messageId: params.messageId,
 		toolUseId: params.toolUseId,
 		toolName: params.toolName ?? "Read",
 		inputJson: params.input ?? { file_path: "a.ts" },
-		legacyOutputJson: params.output ?? "ok",
+		outputJson: params.output ?? "ok",
 		outputCleared: isClearedToolOutput(params.output),
 		status: params.status ?? "success",
 		durationMs: 12,

@@ -154,8 +154,8 @@ import {
 import {
 	copyToolOutputsSync,
 	decodeRelationalToolOutputs,
-	ledgerRowWithOutput,
 	toolCallRowQueryOptions,
+	toolOutputSideBytes,
 	writeToolOutputSync,
 } from "./tool-call-output";
 
@@ -1028,8 +1028,9 @@ export function snapshotMutableForkMessagesTx(
 		.where(inArray(narratorBlocks.messageId, messageIds))
 		.limit(FORK_SNAPSHOT_MAX_ROWS + 1)
 		.all();
+	// A call's result lives in its side row; count it with the ledger columns.
 	const calls = tx
-		.select({ bytes: storedBytes(narratorToolCalls) })
+		.select({ bytes: sql<number>`(${storedBytes(narratorToolCalls)} + ${toolOutputSideBytes})` })
 		.from(narratorToolCalls)
 		.where(inArray(narratorToolCalls.messageId, messageIds))
 		.limit(FORK_SNAPSHOT_MAX_ROWS + 1)
@@ -4806,7 +4807,7 @@ const sqliteNarratorPersistence = {
 						.all();
 					// The new attempt reopens its tool block in the same commit.
 					flushQueuedSince(queueMark);
-					return ledgerRowWithOutput(created);
+					return { ...created, outputJson: null };
 				},
 				{ behavior: "immediate" },
 			);
@@ -5065,7 +5066,6 @@ const sqliteNarratorPersistence = {
 						const updated = tx
 							.update(narratorToolCalls)
 							.set({
-								legacyOutputJson: null,
 								outputCleared: false,
 								outputChars: measureSerializedCharacters(
 									result.output ?? result.errorMessage ?? null,
@@ -5211,7 +5211,6 @@ const sqliteNarratorPersistence = {
 			const rows = tx
 				.update(narratorToolCalls)
 				.set({
-					legacyOutputJson: null,
 					outputCleared: false,
 					outputChars: measureSerializedCharacters(result.output ?? result.errorMessage ?? null),
 					status: result.status,

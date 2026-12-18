@@ -7,6 +7,7 @@ import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
 import { cleanDb } from "../../../tests/setup";
+import { insertToolCalls } from "../../../tests/tool-output";
 import {
 	fileChangeExecutionSegments,
 	narratorBufferedMessages,
@@ -181,19 +182,17 @@ function history(id: string, placement: string) {
 			.values({ id: `${messageId}-ref`, narratorId: id, messageId, seq: index })
 			.run();
 		if (index === 1)
-			db.insert(narratorToolCalls)
-				.values({
-					id: `${id}-tool-call`,
-					narratorId: id,
-					messageId,
-					toolUseId: `${id}-tool-use`,
-					toolName: "Read",
-					inputJson: { file_path: "old.txt" },
-					legacyOutputJson: "prior tool output",
-					status: "success",
-					createdAt: NOW,
-				})
-				.run();
+			insertToolCalls(db, {
+				id: `${id}-tool-call`,
+				narratorId: id,
+				messageId,
+				toolUseId: `${id}-tool-use`,
+				toolName: "Read",
+				inputJson: { file_path: "old.txt" },
+				outputJson: "prior tool output",
+				status: "success",
+				createdAt: NOW,
+			});
 	}
 }
 async function run(id: string) {

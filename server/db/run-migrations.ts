@@ -24,6 +24,7 @@ import {
 	MODEL_HISTORY_REVISION_CONTRACT_V5,
 	MODEL_HISTORY_REVISION_CONTRACT_V6,
 	MODEL_HISTORY_REVISION_CONTRACT_V7,
+	MODEL_HISTORY_REVISION_CONTRACT_V8,
 	renderModelHistoryReinstallSql,
 	renderModelHistoryRevisionSql,
 	renderModelHistoryRevisionSqlV1,
@@ -33,6 +34,7 @@ import {
 	renderModelHistoryRevisionSqlV5,
 	renderModelHistoryRevisionSqlV6,
 	renderModelHistoryRevisionSqlV7,
+	renderModelHistoryRevisionSqlV8,
 } from "../services/agent-runtime/model-history-revision-sql";
 import {
 	completeDeferredLegacyRequestRetirement,
@@ -812,12 +814,40 @@ function settleMovedNarratorBackfill(
 }
 
 /**
- * A hash hole can replay a superseded model-history install (v1–v6) on a database that already
- * runs v7. Their triggers name `narrators.model_history_revision`, which v7 dropped, so they would
- * break every write that fires them. Once the batch is done, a database whose revision lives only
- * on the runtime row gets the current contract back exactly (drop the current triggers, then the
- * full install, which also drops v1–v6), unless it already holds it. Only called when a migration
- * that ran in this batch touched the contract table.
+ * The statements in front of the migration that drops `narrator_tool_calls.output_json`
+ * (`scripts/lib/narrator-counter-retirement.ts`) that read the legacy column: the copy of every
+ * result left on it into a side row, and the `output_cleared` flag for its cleared markers.
+ */
+const TOOL_OUTPUT_RETIREMENT_HEADS = [
+	"INSERT INTO `narrator_tool_outputs` (`tool_call_id`, `output_json`) SELECT `id`, `output_json` FROM `narrator_tool_calls` WHERE `output_json` IS NOT NULL ON CONFLICT (`tool_call_id`) DO NOTHING",
+	"UPDATE narrator_tool_calls SET output_cleared = TRUE WHERE output_cleared = FALSE AND output_json IS NOT NULL AND ",
+];
+
+/**
+ * Whether a failed tool-output retirement statement can be skipped: in a hash hole a source-built
+ * database already dropped the legacy column with an equivalent local migration, so the values it
+ * would copy or probe already moved. Anything else keeps the error.
+ */
+function isSettledToolOutputRetirement(sqlite: Database, err: unknown, stmt: string): boolean {
+	if (missingColumnFromError(err) === null) return false;
+	const normalized = normalizeMigrationSql(stmt);
+	return (
+		(normalized === TOOL_OUTPUT_RETIREMENT_HEADS[0] ||
+			normalized.startsWith(TOOL_OUTPUT_RETIREMENT_HEADS[1] as string)) &&
+		tableExists(sqlite, "narrator_tool_calls") &&
+		tableExists(sqlite, "narrator_tool_outputs") &&
+		!columnExists(sqlite, "narrator_tool_calls", "output_json")
+	);
+}
+
+/**
+ * A hash hole can replay a superseded model-history install (v1–v8) on a database that already
+ * runs the current contract. Their triggers name `narrators.model_history_revision` (gone since
+ * v7) or `narrator_tool_calls.output_json` (gone since v9), so they would break every write that
+ * fires them. Once the batch is done, a database whose revision lives only on the runtime row and
+ * whose results live only in their side table gets the current contract back exactly (drop the
+ * current triggers, then the full install, which also drops v1–v8), unless it already holds it.
+ * Only called when a migration that ran in this batch touched the contract table.
  */
 function restoreCurrentModelHistoryContract(sqlite: Database): boolean {
 	if (
@@ -825,15 +855,18 @@ function restoreCurrentModelHistoryContract(sqlite: Database): boolean {
 		!columnExists(sqlite, "narrator_runtime", "model_history_revision") ||
 		!tableExists(sqlite, "narrators") ||
 		columnExists(sqlite, "narrators", "model_history_revision") ||
-		// v8 reads results from their side table: a batch that has run brought it in.
-		!tableExists(sqlite, "narrator_tool_outputs")
+		// v9 reads results only from their side table: a batch that has run brought it in and
+		// dropped the legacy column.
+		!tableExists(sqlite, "narrator_tool_outputs") ||
+		!tableExists(sqlite, "narrator_tool_calls") ||
+		columnExists(sqlite, "narrator_tool_calls", "output_json")
 	)
 		return false;
 	if (
 		isModelHistoryContractInstalled(
 			sqlite,
 			MODEL_HISTORY_REVISION_CONTRACT,
-			MODEL_HISTORY_V8_TRIGGERS,
+			MODEL_HISTORY_V9_TRIGGERS,
 		)
 	)
 		return false;
@@ -847,7 +880,7 @@ function restoreCurrentModelHistoryContract(sqlite: Database): boolean {
 		!isModelHistoryContractInstalled(
 			sqlite,
 			MODEL_HISTORY_REVISION_CONTRACT,
-			MODEL_HISTORY_V8_TRIGGERS,
+			MODEL_HISTORY_V9_TRIGGERS,
 		)
 	)
 		throw new Error("Restoring the current model-history contract did not install it");
@@ -958,8 +991,9 @@ const contractTriggers = (sql: string) =>
 	);
 /**
  * The v2 (block storage), v3 (state writes), v4 (tombstone-aware), v5 (summary on its side row),
- * v6 (revision on the runtime row), v7 (legacy revision column dropped) and current v8 (tool
- * results on their side table) contracts' triggers: each supersedes the ones before.
+ * v6 (revision on the runtime row), v7 (legacy revision column dropped), v8 (tool results on
+ * their side table) and current v9 (legacy result column dropped) contracts' triggers: each
+ * supersedes the ones before.
  */
 const MODEL_HISTORY_V2_TRIGGERS = contractTriggers(renderModelHistoryRevisionSqlV2("sqlite"));
 const MODEL_HISTORY_V3_TRIGGERS = contractTriggers(renderModelHistoryRevisionSqlV3("sqlite"));
@@ -967,7 +1001,8 @@ const MODEL_HISTORY_V4_TRIGGERS = contractTriggers(renderModelHistoryRevisionSql
 const MODEL_HISTORY_V5_TRIGGERS = contractTriggers(renderModelHistoryRevisionSqlV5("sqlite"));
 const MODEL_HISTORY_V6_TRIGGERS = contractTriggers(renderModelHistoryRevisionSqlV6("sqlite"));
 const MODEL_HISTORY_V7_TRIGGERS = contractTriggers(renderModelHistoryRevisionSqlV7("sqlite"));
-const MODEL_HISTORY_V8_TRIGGERS = contractTriggers(renderModelHistoryRevisionSql("sqlite"));
+const MODEL_HISTORY_V8_TRIGGERS = contractTriggers(renderModelHistoryRevisionSqlV8("sqlite"));
+const MODEL_HISTORY_V9_TRIGGERS = contractTriggers(renderModelHistoryRevisionSql("sqlite"));
 
 function isOfficialModelHistoryMigration(statements: readonly string[]): boolean {
 	return (
@@ -982,8 +1017,8 @@ function isOfficialModelHistoryMigration(statements: readonly string[]): boolean
  * Bounded catalog proof only; this never installs or repairs live DDL. A database whose
  * v1 contract was later reinstalled as v2 (block storage), v3 (state writes), v4 (session
  * tombstones), v5 (summary on its side row), v6 (revision on the runtime row), v7 (legacy
- * revision column dropped) or v8 (tool results on their side table) has the v1 migration's
- * effect too.
+ * revision column dropped), v8 (tool results on their side table) or v9 (legacy result column
+ * dropped) has the v1 migration's effect too.
  */
 function isModelHistoryRevisionInstalled(sqlite: Database): boolean {
 	return (
@@ -1024,8 +1059,13 @@ function isModelHistoryRevisionInstalled(sqlite: Database): boolean {
 		) ||
 		isModelHistoryContractInstalled(
 			sqlite,
-			MODEL_HISTORY_REVISION_CONTRACT,
+			MODEL_HISTORY_REVISION_CONTRACT_V8,
 			MODEL_HISTORY_V8_TRIGGERS,
+		) ||
+		isModelHistoryContractInstalled(
+			sqlite,
+			MODEL_HISTORY_REVISION_CONTRACT,
+			MODEL_HISTORY_V9_TRIGGERS,
 		)
 	);
 }
@@ -1064,7 +1104,9 @@ function isModelHistoryContractInstalled(
 		["narrator_messages", "body_revision", "INTEGER", "0", 0],
 		["narrator_tool_calls", "model_revision", "INTEGER", "0", 0],
 		// v7 on keeps the revision only on the runtime row; the v1 column moved there.
-		contract === MODEL_HISTORY_REVISION_CONTRACT || contract === MODEL_HISTORY_REVISION_CONTRACT_V7
+		contract === MODEL_HISTORY_REVISION_CONTRACT ||
+		contract === MODEL_HISTORY_REVISION_CONTRACT_V8 ||
+		contract === MODEL_HISTORY_REVISION_CONTRACT_V7
 			? (["narrator_runtime", "model_history_revision", "INTEGER", "0", 0] as const)
 			: (["narrators", "model_history_revision", "INTEGER", "0", 0] as const),
 	] as const) {
@@ -1344,6 +1386,12 @@ export function applyPendingMigrationsByHash(sqlite: Database, migrationsFolder:
 											: "Copied narrator counters without the retired revision seed",
 										{ folderMillis: migration.folderMillis },
 									);
+									continue;
+								}
+								if (isSettledToolOutputRetirement(sqlite, err, stmt)) {
+									logger.info("Skipped tool result retirement whose column is already gone", {
+										folderMillis: migration.folderMillis,
+									});
 									continue;
 								}
 								if (isRetiredIndexCreateError(sqlite, err, stmt, migrations.slice(index + 1))) {

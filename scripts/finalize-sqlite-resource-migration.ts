@@ -10,6 +10,7 @@ import {
 	MODEL_HISTORY_REVISION_CONTRACT_V4,
 	MODEL_HISTORY_REVISION_CONTRACT_V5,
 	MODEL_HISTORY_REVISION_CONTRACT_V7,
+	MODEL_HISTORY_REVISION_CONTRACT_V8,
 	MODEL_HISTORY_TRIGGER_TABLES,
 	modelHistoryContractOnlyContract,
 	modelHistoryContractOnlySql,
@@ -19,7 +20,10 @@ import {
 	renderModelHistoryContractSql,
 	splitGeneratedModelHistoryTriggers,
 } from "./lib/generated-model-history-triggers";
-import { narratorCounterRetirementPrefix } from "./lib/narrator-counter-retirement";
+import {
+	narratorCounterRetirementPrefix,
+	toolOutputRetirementStatements,
+} from "./lib/narrator-counter-retirement";
 
 interface SnapshotTable {
 	columns: Record<
@@ -546,7 +550,9 @@ interface ModelHistoryParts {
 }
 /** The contract a trigger-only migration replaces: what the previous migrations installed. */
 const CONTRACT_ONLY_PREVIOUS: Record<string, string> = {
-	[MODEL_HISTORY_REVISION_CONTRACT]: MODEL_HISTORY_REVISION_CONTRACT_V7,
+	// v8 (#956, 0284): writers moved results to narrator_tool_outputs over the v7 schema. v9 is
+	// never trigger-only: the migration that drops the legacy column installs it.
+	[MODEL_HISTORY_REVISION_CONTRACT_V8]: MODEL_HISTORY_REVISION_CONTRACT_V7,
 };
 /** Byte-exact allowlist, not a grammar relaxation: anything else stays schema SQL, which the
  * ordinary parser rejects (DROP/CREATE TRIGGER, altered bodies, extra statements). */
@@ -646,7 +652,9 @@ function counterRetirementParts(
 	if (!retirement) return { retirement, rest: sql };
 	if (!sql.startsWith(retirement))
 		throw new Error(
-			"Dropping the narrators counter or revision columns requires the narrator_runtime backfill first",
+			toolOutputRetirementStatements(before, after, "sqlite")
+				? "Dropping narrator_tool_calls.output_json requires the narrator_tool_outputs copy first"
+				: "Dropping the narrators counter or revision columns requires the narrator_runtime backfill first",
 		);
 	return { retirement, rest: sql.slice(retirement.length) };
 }

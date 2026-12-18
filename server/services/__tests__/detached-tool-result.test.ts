@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { cleanDb, getTestDb } from "../../../tests/setup";
+import { insertToolCalls } from "../../../tests/tool-output";
 import {
 	narratorMessageRefs,
 	narratorMessages,
@@ -382,11 +383,11 @@ describe("detached tool result durable settlement", () => {
 		await seed();
 		const old = await row();
 		if (!old) throw new Error("missing fixture");
-		await db.insert(narratorToolCalls).values({
+		insertToolCalls(db, {
 			...old,
 			id: "new-attempt",
 			executionAttempt: 2,
-			legacyOutputJson: "new output",
+			outputJson: "new output",
 			status: "success",
 		});
 		await persistDetachedToolResult("owner", result());

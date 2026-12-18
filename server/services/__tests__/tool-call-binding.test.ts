@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod/v4";
 import { cleanDb } from "../../../tests/setup";
+import { setStoredToolOutput } from "../../../tests/tool-output";
 import {
 	fileChangeExecutionSegments,
 	fileChangeOperations,
@@ -500,13 +501,13 @@ describe("真实工具行执行绑定", () => {
 			.update(narratorToolCalls)
 			.set({
 				status: "fail",
-				legacyOutputJson: "denied",
 				permissionDecidedBy: "user",
 				permissionDecidedAt: now,
 				permissionDenyMessage: "no",
 				executionStartedAt: now,
 			})
 			.where(eq(narratorToolCalls.id, source.toolCallId));
+		setStoredToolOutput(sqlite, source.toolCallId, JSON.stringify("denied"));
 		await db
 			.insert(narratorMessageRefs)
 			.values({ id: "fork-ref", narratorId: "fork", messageId: "shared", seq: 1 });

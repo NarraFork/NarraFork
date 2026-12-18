@@ -1,13 +1,9 @@
 /** The agent's actual search -> source -> context -> tool-evidence workflow, on committed fixtures. */
 import { afterAll, expect, mock, test } from "bun:test";
-import {
-	narratorMessageRefs,
-	narratorMessages,
-	narrators,
-	narratorToolCalls,
-} from "../../../server/db/schema";
+import { narratorMessageRefs, narratorMessages, narrators } from "../../../server/db/schema";
 import type { RecallMessagePage } from "../../../server/lib/recall-contract";
 import { getNarratorWorkerTestDb } from "../../../server/services/__tests__/narrator-worker-fixture";
+import { insertToolCalls } from "../../tool-output";
 
 const fixture = getNarratorWorkerTestDb();
 await fixture.ready;
@@ -66,25 +62,22 @@ for (const [id, owner, role, origin, text, seq] of [
 		.values({ id: `ref-${id}`, narratorId: "fork", messageId: id, seq })
 		.run();
 }
-fixture.db
-	.insert(narratorToolCalls)
-	.values({
-		id: "question-ledger",
-		toolUseId: "question-use",
-		narratorId: "fork",
-		messageId: "assistant",
-		toolName: "AskUserQuestion",
-		status: "success",
-		inputJson: {
-			questions: [{ header: "Boundary", description: "Which boundary?", options: [] }],
-			answers: { Boundary: "Only communication" },
-		},
-		legacyOutputJson: { _text: "Recorded answer" },
-		permissionDecidedBy: "reflection",
-		permissionDecidedAt: createdAt,
-		createdAt,
-	})
-	.run();
+insertToolCalls(fixture.db, {
+	id: "question-ledger",
+	toolUseId: "question-use",
+	narratorId: "fork",
+	messageId: "assistant",
+	toolName: "AskUserQuestion",
+	status: "success",
+	inputJson: {
+		questions: [{ header: "Boundary", description: "Which boundary?", options: [] }],
+		answers: { Boundary: "Only communication" },
+	},
+	outputJson: { _text: "Recorded answer" },
+	permissionDecidedBy: "reflection",
+	permissionDecidedAt: createdAt,
+	createdAt,
+});
 function run(input: Record<string, unknown>) {
 	return recallTool.execute(input, {
 		narratorId: "fork",

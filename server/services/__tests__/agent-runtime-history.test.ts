@@ -995,9 +995,14 @@ for (const width of [3, 17_001])
 			);
 			connection
 				.query(
-					"INSERT INTO narrator_tool_calls (id, narrator_id, message_id, tool_use_id, tool_name, input_json, output_json, status, created_at) VALUES ('tool-row', 'primary', 'shared-assistant', 'shared-call', 'Read', ?, ?, 'success', ?)",
+					"INSERT INTO narrator_tool_calls (id, narrator_id, message_id, tool_use_id, tool_name, input_json, status, created_at) VALUES ('tool-row', 'primary', 'shared-assistant', 'shared-call', 'Read', ?, 'success', ?)",
 				)
-				.run(JSON.stringify(input), JSON.stringify(output), time);
+				.run(JSON.stringify(input), time);
+			connection
+				.query(
+					"INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES ('tool-row', ?)",
+				)
+				.run(JSON.stringify(output));
 			const backend = { backend: "sqlite" as const, sqlite: connection };
 			const source = await loadModelHistorySource(backend, "primary");
 			await freezeModelHistorySource(source);

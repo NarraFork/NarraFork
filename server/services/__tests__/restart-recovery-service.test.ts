@@ -4,6 +4,11 @@ import { eq } from "drizzle-orm";
 import { testEnvironment } from "../../../tests/preload";
 import { cleanDb } from "../../../tests/setup";
 import {
+	insertToolCalls,
+	setStoredToolOutput,
+	type ToolCallSeed,
+} from "../../../tests/tool-output";
+import {
 	backgroundTasks,
 	narratorMessageRefs,
 	narratorMessages,
@@ -112,11 +117,7 @@ function coldReset() {
 	coordinator.resetUpdateCoordinationForTests();
 }
 
-async function seedTool(
-	id: string,
-	narratorId: string,
-	values: Partial<typeof narratorToolCalls.$inferInsert> = {},
-) {
+async function seedTool(id: string, narratorId: string, values: Partial<ToolCallSeed> = {}) {
 	const messageId = `message-${id}`;
 	const toolUseId = `use-${id}`;
 	const toolName = values.toolName ?? "Bash";
@@ -136,7 +137,7 @@ async function seedTool(
 		messageId,
 		seq: refs.length,
 	});
-	await db.insert(narratorToolCalls).values({
+	insertToolCalls(db, {
 		id,
 		narratorId,
 		messageId,
@@ -169,7 +170,7 @@ async function seedAgent(background = false) {
 	await seedTool("agent-call", "parent", {
 		toolName: "Agent",
 		executionStartedAt: now,
-		...(background ? { status: "success", legacyOutputJson: backgroundStartOutput } : {}),
+		...(background ? { status: "success", outputJson: backgroundStartOutput } : {}),
 	});
 	await seedNarrator("child", {
 		parentNarratorId: "parent",
@@ -479,13 +480,14 @@ describe("restart classification Worker observations", () => {
 				db.update(narratorToolCalls)
 					.set(
 						field === "status"
-							? { status: "success", legacyOutputJson: "kept" }
+							? { status: "success" }
 							: field === "attempt"
 								? { executionAttempt: 2 }
 								: { executionStartedAt: "2026-10-08T00:00:00.000Z" },
 					)
 					.where(eq(narratorToolCalls.id, "started"))
 					.run();
+				if (field === "status") setStoredToolOutput(sqlite, "started", JSON.stringify("kept"));
 			}
 			return result;
 		}) as typeof reads.readQuery);
@@ -949,11 +951,11 @@ describe("ordinary restart with real persisted recovery records", () => {
 		await seedNarrator("active-legacy", { logicalRunId: null });
 		await seedTool("legacy-success", "active-legacy", {
 			status: "success",
-			legacyOutputJson: "kept",
+			outputJson: "kept",
 		});
 		await seedTool("legacy-fail", "active-legacy", {
 			status: "fail",
-			legacyOutputJson: "kept failure",
+			outputJson: "kept failure",
 		});
 		await seedNarrator("done", { status: "idle", logicalRunId: null });
 		await seedNarrator("cancelled", {
@@ -983,8 +985,9 @@ describe("ordinary restart with real persisted recovery records", () => {
 		await seedAgent();
 		await db
 			.update(narratorToolCalls)
-			.set({ status: "success", legacyOutputJson: "Historical result" })
+			.set({ status: "success" })
 			.where(eq(narratorToolCalls.id, "agent-call"));
+		setStoredToolOutput(sqlite, "agent-call", JSON.stringify("Historical result"));
 		await snapshotRuns("child");
 		let prepared = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
 		expect(
@@ -1277,7 +1280,7 @@ describe("ordinary restart with real persisted recovery records", () => {
 		await seedPrimary("unlisted");
 		await seedTool("primary-saved", "primary", {
 			status: "success",
-			legacyOutputJson: "Saved result",
+			outputJson: "Saved result",
 		});
 		await seedTool("primary-started", "primary", { executionStartedAt: now });
 		const replyOptions = { userId: "primary-user", replyInUserLanguage: true };

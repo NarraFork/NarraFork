@@ -2,9 +2,9 @@
  * The migration that drops `narrators.next_seq`, `message_version` and `message_count` first
  * copies them into `narrator_runtime`: a side value that is already set wins (it is newer), a NULL
  * or missing side value takes the legacy one. The later migration that drops
- * `narrators.model_history_revision` (contract v7) does the same for the revision. Each test
- * replays the real journal; it ends on the current contract (v8, installed by a later
- * trigger-only migration).
+ * `narrators.model_history_revision` (contract v7) does the same for the revision, and the one
+ * that drops `narrator_tool_calls.output_json` (contract v9) moves every result still there to
+ * `narrator_tool_outputs`. Each test replays the real journal and ends on the current contract.
  */
 import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
@@ -182,9 +182,9 @@ test("the legacy model-history revision moves into narrator_runtime before its c
 /**
  * Hash holes: a source-built database already ran equivalent local migrations, so a release
  * build finds some of these hashes missing and replays them on a current-contract database. The
- * retirement backfills find their source column gone (the values already moved), and the v6 and
- * v7 installs would put back older triggers (v6's name the dropped column); the runner skips the
- * one and restores the current contract after the others.
+ * retirement backfills find their source column gone (the values already moved), and the v6, v7
+ * and v8 installs would put back older triggers (v6's and v8's name dropped columns); the runner
+ * skips the one and restores the current contract after the others.
  */
 for (const holes of [
 	["0282"],
@@ -193,6 +193,8 @@ for (const holes of [
 	["0284"],
 	["0279", "0281", "0282"],
 	["0282", "0283", "0284"],
+	["0285"],
+	["0284", "0285"],
 ] as const) {
 	test(`a current-contract database replays a hash hole at ${holes.join(", ")} and keeps working`, () => {
 		const journal = readJournal();
@@ -228,7 +230,7 @@ for (const holes of [
 		applyPendingMigrationsByHash(database, folder);
 
 		expect(triggers()).toEqual(installed);
-		expect(triggers().every((name) => name.startsWith("model_history_v8_"))).toBe(true);
+		expect(triggers().every((name) => name.startsWith("model_history_v9_"))).toBe(true);
 		expect(
 			database.query("SELECT installed_version AS v FROM model_history_revision_contracts").all(),
 		).toEqual([{ v: MODEL_HISTORY_REVISION_CONTRACT }]);
@@ -316,4 +318,86 @@ test("a local revision retirement ahead of the counters keeps every counter on r
 	expect(
 		database.query("SELECT installed_version AS v FROM model_history_revision_contracts").all(),
 	).toEqual([{ v: MODEL_HISTORY_REVISION_CONTRACT }]);
+});
+
+test("legacy tool results move into narrator_tool_outputs before the column is dropped", () => {
+	const journal = readJournal();
+	const drop = migrationIndex(
+		journal.entries,
+		/ALTER TABLE `narrator_tool_calls` DROP COLUMN `output_json`/,
+	);
+	expect(drop).toBeGreaterThan(0);
+	const database = new Database(":memory:");
+	databases.push(database);
+	applyPendingMigrationsByHash(database, migrationsFolder(journal.entries.slice(0, drop), journal));
+	database.run(
+		"INSERT INTO narrators (id, title, created_at, updated_at) VALUES ('n', 'a', 'now', 'now')",
+	);
+	database.run(
+		`INSERT INTO narrator_messages (id, narrator_id, role, content_json, created_at)
+		 VALUES ('m', 'n', 'assistant', '[]', 'now')`,
+	);
+	const cleared =
+		'{"_text":"[Tool details cleared]","_payloadClearedAt":"2026-01-01T00:00:00.000Z"}';
+	const tool = (id: string, output: string | null) =>
+		database.run(
+			`INSERT INTO narrator_tool_calls (id, narrator_id, message_id, tool_use_id, tool_name, output_json, created_at)
+			 VALUES (?, 'n', 'm', ?, 'Bash', ?, 'now')`,
+			[id, `use-${id}`, output],
+		);
+	// Not moved yet; moved (the side row wins over a stale legacy copy); cleared; none.
+	tool("legacy", '"old result"');
+	tool("moved", '"stale"');
+	database.run(
+		"INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES ('moved', '\"current\"')",
+	);
+	tool("cleared", cleared);
+	tool("none", null);
+
+	applyPendingMigrationsByHash(database, migrationsFolder(journal.entries, journal));
+
+	expect(
+		database
+			.query<{ name: string }, []>("PRAGMA table_info(narrator_tool_calls)")
+			.all()
+			.map((row) => row.name),
+	).not.toContain("output_json");
+	expect(
+		database
+			.query(
+				"SELECT tool_call_id AS id, output_json AS output FROM narrator_tool_outputs ORDER BY tool_call_id",
+			)
+			.all(),
+	).toEqual([
+		{ id: "cleared", output: cleared },
+		{ id: "legacy", output: '"old result"' },
+		{ id: "moved", output: '"current"' },
+	]);
+	expect(
+		database
+			.query("SELECT id, output_cleared AS cleared FROM narrator_tool_calls ORDER BY id")
+			.all(),
+	).toEqual([
+		{ id: "cleared", cleared: 1 },
+		{ id: "legacy", cleared: 0 },
+		{ id: "moved", cleared: 0 },
+		{ id: "none", cleared: 0 },
+	]);
+	expect(
+		database.query("SELECT installed_version AS v FROM model_history_revision_contracts").all(),
+	).toEqual([{ v: MODEL_HISTORY_REVISION_CONTRACT }]);
+	// The v9 triggers count a result on its side row.
+	const revision = () =>
+		(
+			database
+				.query("SELECT model_revision AS r FROM narrator_tool_calls WHERE id = 'legacy'")
+				.get() as {
+				r: number;
+			}
+		).r;
+	const before = revision();
+	database.run(
+		"UPDATE narrator_tool_outputs SET output_json = '\"new\"' WHERE tool_call_id = 'legacy'",
+	);
+	expect(revision()).toBe(before + 1);
 });

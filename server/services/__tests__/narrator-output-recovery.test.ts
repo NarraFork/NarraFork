@@ -9,6 +9,7 @@ import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { z } from "zod";
 import { readTestMessageContent } from "../../../tests/setup";
+import { setStoredToolOutput } from "../../../tests/tool-output";
 import * as relations from "../../db/relations";
 import * as schema from "../../db/schema";
 import { OutputContentAccumulator } from "../../lib/agent/output-content";
@@ -400,8 +401,9 @@ describe("cold recovery output boundary", () => {
 			// Agent already acknowledged the independent child; only the owner's approval is pending.
 			await db
 				.update(schema.narratorToolCalls)
-				.set({ status: "success", legacyOutputJson: "Independent child started" })
+				.set({ status: "success" })
 				.where(eq(schema.narratorToolCalls.id, origin.id));
+			setStoredToolOutput(sqlite, origin.id, JSON.stringify("Independent child started"));
 			await db.insert(schema.narrators).values({
 				id: "running-child",
 				type: "subagent",

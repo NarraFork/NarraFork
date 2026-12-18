@@ -1,8 +1,8 @@
 /**
- * Data portability and moved tool results: a result in `narrator_tool_outputs` is written back
- * into the archive's `narrator_tool_calls.output_json`, so the archive format stays the same and
- * any importer, older ones included, gets every result. Clearing sessions removes moved results,
- * and an import walks the background move again for the results it brings.
+ * Data portability and tool results: a result lives in `narrator_tool_outputs`, and the archive
+ * writes it into its own `narrator_tool_calls.output_json`, so the archive format stays the same
+ * and any importer, older ones included, gets every result. Clearing sessions removes results,
+ * and an import writes the results it brings to side rows.
  */
 import { Database } from "bun:sqlite";
 import { afterAll, beforeEach, expect, test } from "bun:test";
@@ -17,12 +17,6 @@ const testHome = mkdtempSync(join(tmpdir(), "narrafork-portability-tool-outputs-
 process.env.NARRAFORK_HOME = testHome;
 const { sqlite } = await import("../../db");
 const { applyImport, clearData, exportData, previewImport } = await import("../data-portability");
-const {
-	resetToolOutputsBackfillState,
-	runToolOutputsTick,
-	stopToolOutputsBackfill,
-	TOOL_OUTPUTS_JOB,
-} = await import("../tool-outputs-backfill");
 
 const NOW = "2026-12-01T00:00:00Z";
 const include = { sessions: true, requests: false, providers: false };
@@ -38,15 +32,22 @@ function session() {
 		[NOW],
 	);
 }
-function call(id: string, legacy: string | null) {
+function call(id: string, result: string | null) {
 	sqlite.run(
-		`INSERT INTO narrator_tool_calls (id, narrator_id, message_id, tool_use_id, tool_name, output_json, status, created_at)
-		 VALUES (?, 'n', 'm', ?, 'Bash', ?, 'success', ?)`,
-		[id, `use-${id}`, legacy, NOW],
+		`INSERT INTO narrator_tool_calls (id, narrator_id, message_id, tool_use_id, tool_name, status, created_at)
+		 VALUES (?, 'n', 'm', ?, 'Bash', 'success', ?)`,
+		[id, `use-${id}`, NOW],
 	);
+	if (result !== null)
+		sqlite.run("INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES (?, ?)", [
+			id,
+			result,
+		]);
 }
-const legacyOutput = (database: Database, id: string) =>
+const archivedOutput = (database: Database, id: string) =>
 	database.query("SELECT output_json AS o FROM narrator_tool_calls WHERE id = ?").get(id);
+const sideOutput = (id: string) =>
+	sqlite.query("SELECT output_json AS o FROM narrator_tool_outputs WHERE tool_call_id = ?").get(id);
 const sideCount = () =>
 	(sqlite.query("SELECT count(*) AS n FROM narrator_tool_outputs").get() as { n: number }).n;
 
@@ -69,25 +70,21 @@ beforeEach(() => {
 		[NOW],
 	);
 });
-afterAll(async () => {
-	await stopToolOutputsBackfill();
+afterAll(() => {
 	if (previousHome === undefined) delete process.env.NARRAFORK_HOME;
 	else process.env.NARRAFORK_HOME = previousHome;
 	rmSync(testHome, { recursive: true, force: true });
 });
 
-test("the archive carries moved results in the ledger column and no side table", async () => {
+test("the archive carries results in the ledger column and no side table", async () => {
 	session();
-	call("moved", null);
-	sqlite.run(
-		"INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES ('moved', '\"side result\"')",
-	);
-	call("legacy", '"legacy result"');
+	call("result", '"side result"');
+	call("empty", null);
 	const preview = await archive();
 	const snapshot = new Database(preview.snapshotPath, { readonly: true });
 	try {
-		expect(legacyOutput(snapshot, "moved")).toEqual({ o: '"side result"' });
-		expect(legacyOutput(snapshot, "legacy")).toEqual({ o: '"legacy result"' });
+		expect(archivedOutput(snapshot, "result")).toEqual({ o: '"side result"' });
+		expect(archivedOutput(snapshot, "empty")).toEqual({ o: null });
 		expect(
 			snapshot
 				.query(
@@ -99,30 +96,24 @@ test("the archive carries moved results in the ledger column and no side table",
 		snapshot.close();
 	}
 	// The live database is untouched.
-	expect(legacyOutput(sqlite, "moved")).toEqual({ o: null });
 	expect(sideCount()).toBe(1);
 
 	await clearData("sessions");
 	expect(sideCount()).toBe(0);
-	// A finished move: the import's legacy results need another walk.
+	await applyImport(preview.token, { include, importingUserId: "writer" });
+	expect(sideOutput("result")).toEqual({ o: '"side result"' });
+	expect(sideOutput("empty")).toBeNull();
+	expect(sideCount()).toBe(1);
+});
+
+test("an import keeps the result of a call that is already local", async () => {
+	session();
+	call("kept", '"archived result"');
+	const preview = await archive();
 	sqlite.run(
-		`INSERT INTO maintenance_jobs (job, cursor, complete, updated_at) VALUES (?, 99, 1, ?)
-		ON CONFLICT(job) DO UPDATE SET cursor = 99, complete = 1`,
-		[TOOL_OUTPUTS_JOB, NOW],
+		"UPDATE narrator_tool_outputs SET output_json = '\"local result\"' WHERE tool_call_id = 'kept'",
 	);
 	await applyImport(preview.token, { include, importingUserId: "writer" });
-	expect(legacyOutput(sqlite, "moved")).toEqual({ o: '"side result"' });
-	expect(legacyOutput(sqlite, "legacy")).toEqual({ o: '"legacy result"' });
-	expect(sideCount()).toBe(0);
-	expect(
-		sqlite
-			.query("SELECT cursor, complete FROM maintenance_jobs WHERE job = ?")
-			.get(TOOL_OUTPUTS_JOB),
-	).toEqual({ cursor: 0, complete: 0 });
-	// The background move then takes them to the side table, as readers already see them.
-	await stopToolOutputsBackfill();
-	resetToolOutputsBackfillState();
-	expect(await runToolOutputsTick()).toEqual({ moved: 2, complete: true });
-	expect(legacyOutput(sqlite, "moved")).toEqual({ o: null });
-	expect(sideCount()).toBe(2);
+	expect(sideOutput("kept")).toEqual({ o: '"local result"' });
+	expect(sideCount()).toBe(1);
 });

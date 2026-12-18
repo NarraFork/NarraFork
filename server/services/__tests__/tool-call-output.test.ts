@@ -1,12 +1,13 @@
 /**
- * tool-call-output.test.ts — a tool call's result is read from `narrator_tool_outputs` when the
- * call has a side row there, and from the legacy ledger column otherwise, through every read
- * shape: core selects (Drizzle and PostgreSQL-neutral raw SQL), relational queries (top level
- * and nested under a message), and byte budgets. Deleting the ledger row deletes its side row.
+ * tool-call-output.test.ts — a tool call's result is read from its `narrator_tool_outputs` row,
+ * and a call without one has none, through every read shape: core selects (Drizzle and
+ * PostgreSQL-neutral raw SQL), relational queries (top level and nested under a message), and
+ * byte budgets. Deleting the ledger row deletes its side row.
  */
 import { afterAll, beforeEach, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
+import { insertToolCalls } from "../../../tests/tool-output";
 import { narratorMessages, narratorToolCalls } from "../../db/schema";
 import {
 	decodeRelationalToolOutputs,
@@ -38,36 +39,28 @@ beforeEach(() => {
 		.values({ id: "m", narratorId: "n", role: "assistant", contentJson: [], createdAt: now })
 		.run();
 	for (const [id, output] of [
-		["legacy", "legacy result"],
-		["moved", null],
+		["moved", { text: "123", lines: 2 }],
 		["none", null],
 	] as const) {
-		db.insert(narratorToolCalls)
-			.values({
-				id,
-				narratorId: "n",
-				messageId: "m",
-				toolUseId: `use-${id}`,
-				toolName: "Read",
-				legacyOutputJson: output,
-				status: "success",
-				createdAt: now,
-			})
-			.run();
+		insertToolCalls(db, {
+			id,
+			narratorId: "n",
+			messageId: "m",
+			toolUseId: `use-${id}`,
+			toolName: "Read",
+			outputJson: output,
+			status: "success",
+			createdAt: now,
+		});
 	}
-	// The moved call: its result lives only in the side table (the legacy column is NULL).
-	sqlite.run(`INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES ('moved', ?)`, [
-		JSON.stringify({ text: "123", lines: 2 }),
-	]);
 });
 
 const expected = {
-	legacy: "legacy result",
 	moved: { text: "123", lines: 2 },
 	none: null,
 };
 
-test("a core select reads the side row first and the legacy column otherwise", () => {
+test("a core select reads the side row, and a call without one reads null", () => {
 	const rows = db
 		.select({ id: narratorToolCalls.id, outputJson: toolOutputJson })
 		.from(narratorToolCalls)
@@ -130,7 +123,6 @@ test("side-row bytes count toward a call's stored size", () => {
 		.orderBy(narratorToolCalls.id)
 		.all();
 	expect(Object.fromEntries(rows.map((row) => [row.id, row.side]))).toEqual({
-		legacy: 0,
 		moved: JSON.stringify(expected.moved).length,
 		none: 0,
 	});

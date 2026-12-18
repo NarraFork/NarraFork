@@ -7,9 +7,11 @@ import { FILE_CHANGE_LIMITS, type FileChangeRevertSelector } from "@shared/file-
 import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { openSchemaCopyInMemory } from "../../tests/sqlite-schema-image";
+import { insertToolCalls, setStoredToolOutput } from "../../tests/tool-output";
 import { sqlite as isolatedTemplate } from "../db";
 import * as schema from "../db/schema";
 import { measureMessageCharacters } from "../lib/context-characters";
+import { toolOutputSql } from "../lib/tool-output-sql";
 import { createMailboxStore } from "./agent-runtime/mailbox";
 import type { RuntimeDb } from "./agent-runtime/mailbox-types";
 import { createFileChangeIdentity, fileChangeIdentityKey } from "./file-change-identity";
@@ -204,25 +206,23 @@ function tool(
 	extra: Partial<typeof schema.narratorToolCalls.$inferInsert> = {},
 ) {
 	const id = `tool-${serial++}`;
-	db.insert(schema.narratorToolCalls)
-		.values({
-			id,
-			messageId,
-			narratorId: "root",
-			toolUseId,
-			toolName,
-			status: "success",
-			executionIdentityVersion: 1,
-			executionAttempt: 1,
-			executionDeviceId: "local",
-			executionPathFlavor: "posix",
-			runtimeGeneration: 1,
-			inputJson: { file_path: "/repo/x" },
-			legacyOutputJson: { ok: true },
-			createdAt: time,
-			...extra,
-		})
-		.run();
+	insertToolCalls(db, {
+		id,
+		messageId,
+		narratorId: "root",
+		toolUseId,
+		toolName,
+		status: "success",
+		executionIdentityVersion: 1,
+		executionAttempt: 1,
+		executionDeviceId: "local",
+		executionPathFlavor: "posix",
+		runtimeGeneration: 1,
+		inputJson: { file_path: "/repo/x" },
+		outputJson: { ok: true },
+		createdAt: time,
+		...extra,
+	});
 	return id;
 }
 function withTools(seq = 1, names = ["a", "b"], narratorId = "root") {
@@ -940,15 +940,15 @@ describe("fixed selector history application", () => {
 		const op = operation(kept);
 		sqlite
 			.query(
-				"UPDATE narrator_tool_calls SET execution_origin_tool_call_id=?, input_json=?, output_json=?, owned_paths_json=? WHERE id=?",
+				"UPDATE narrator_tool_calls SET execution_origin_tool_call_id=?, input_json=?, owned_paths_json=? WHERE id=?",
 			)
 			.run(
 				"earliest-execution-pk",
 				'{ "large":9007199254740993,"escaped":"\\u0061" }',
-				'{ "result":-0 }',
 				'[ "x" ]',
 				kept,
 			);
+		setStoredToolOutput(sqlite, kept, '{ "result":-0 }');
 		sqlite
 			.query("UPDATE file_change_operations SET source_id=?,tool_call_id=? WHERE id=?")
 			.run("earliest-execution-pk", "earliest-execution-pk", op);
@@ -996,7 +996,7 @@ describe("fixed selector history application", () => {
 			owned_paths_json: string;
 			started_at: string;
 		}>(
-			"SELECT id,narrator_id,execution_origin_tool_call_id,file_change_operation_id,input_json,output_json,owned_paths_json,started_at FROM narrator_tool_calls WHERE message_id=?",
+			`SELECT id,narrator_id,execution_origin_tool_call_id,file_change_operation_id,input_json,${toolOutputSql()} AS output_json,owned_paths_json,started_at FROM narrator_tool_calls WHERE message_id=?`,
 			clonedId,
 		);
 		expect(calls).toHaveLength(1);
@@ -1028,15 +1028,12 @@ describe("fixed selector history application", () => {
 		expect(next.evidenceComplete).toBe(true);
 	});
 
-	test("a COW copy carries a result moved to narrator_tool_outputs; a side row added after preparation is stale", async () => {
+	test("a COW copy carries the result in narrator_tool_outputs; a side row changed after preparation is stale", async () => {
 		const target = withTools(1, ["a", "keep"]);
 		ref(target.messageId, "fork", 1, { isCompact: 1 });
 		ref(target.messageId, "other", 1);
 		const [removed, kept] = target.tools;
-		sqlite.query("UPDATE narrator_tool_calls SET output_json=NULL WHERE id=?").run(kept);
-		sqlite
-			.query("INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES (?, ?)")
-			.run(kept, '{"moved":true}');
+		setStoredToolOutput(sqlite, kept, '{"moved":true}');
 		const token = await prepare({ kind: "tool_calls", toolCallIds: [removed] }, "fork");
 		const result = apply(token);
 		const clonedId = result.replacements[0].messageId;
@@ -1058,9 +1055,7 @@ describe("fixed selector history application", () => {
 		ref(next.messageId, "fork", 2, { isCompact: 1 });
 		ref(next.messageId, "other", 2);
 		const stale = await prepare({ kind: "tool_calls", toolCallIds: [next.tools[0]] }, "fork");
-		sqlite
-			.query("INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES (?, ?)")
-			.run(next.tools[1], '{"late":true}');
+		setStoredToolOutput(sqlite, next.tools[1], '{"late":true}');
 		let error: unknown;
 		try {
 			apply(stale);
@@ -1506,10 +1501,7 @@ describe("drift, ACL and capability/transaction boundaries", () => {
 				sqlite
 					.query("UPDATE narrator_message_refs SET is_compact=1 WHERE message_id=?")
 					.run(target.messageId);
-			if (kind === "tool")
-				sqlite
-					.query("UPDATE narrator_tool_calls SET output_json='{}' WHERE id=?")
-					.run(target.tools[0]);
+			if (kind === "tool") setStoredToolOutput(sqlite, target.tools[0], "{}");
 			if (kind === "association") question(target.tools[0]);
 			if (kind === "shared") ref(target.messageId, "other", 1);
 			if (kind === "unrelated")
@@ -3010,9 +3002,12 @@ describe("bounded preparation and synchronous atomic commit", () => {
 		test(`full COW rows count ${column}, not just contentJson`, async () => {
 			const target = withTools();
 			ref(target.messageId, "fork", 1);
-			sqlite
-				.query(`UPDATE narrator_tool_calls SET ${column}=? WHERE id=?`)
-				.run("x".repeat(FILE_CHANGE_LIMITS.historyCowBytes + 1), target.tools[1]);
+			const value = "x".repeat(FILE_CHANGE_LIMITS.historyCowBytes + 1);
+			if (column === "output_json") setStoredToolOutput(sqlite, target.tools[1], value);
+			else
+				sqlite
+					.query(`UPDATE narrator_tool_calls SET ${column}=? WHERE id=?`)
+					.run(value, target.tools[1]);
 			await expect(
 				prepare({ kind: "tool_calls", toolCallIds: [target.tools[0]] }, "fork"),
 			).rejects.toMatchObject({ statusCode: 409 });
@@ -3031,8 +3026,9 @@ describe("bounded preparation and synchronous atomic commit", () => {
 	test("full delete does not SELECT or JSON-parse huge tool input/output", async () => {
 		const target = withTools();
 		sqlite
-			.query("UPDATE narrator_tool_calls SET input_json=?,output_json=? WHERE id=?")
-			.run("x".repeat(5 * 1024 * 1024), "y".repeat(5 * 1024 * 1024), target.tools[0]);
+			.query("UPDATE narrator_tool_calls SET input_json=? WHERE id=?")
+			.run("x".repeat(5 * 1024 * 1024), target.tools[0]);
+		setStoredToolOutput(sqlite, target.tools[0], "y".repeat(5 * 1024 * 1024));
 		const selected: string[] = [];
 		const realQuery = sqlite.query.bind(sqlite);
 		const trace = spyOn(sqlite, "query").mockImplementation(((text: string) => {
@@ -3097,9 +3093,7 @@ describe("bounded preparation and synchronous atomic commit", () => {
 		const removed = tool(id, "remove");
 		const kept = tool(id, "keep");
 		ref(id, "fork", 1);
-		sqlite
-			.query("UPDATE narrator_tool_calls SET output_json=? WHERE id=?")
-			.run("y".repeat(2 * 1024 * 1024 + 100), kept);
+		setStoredToolOutput(sqlite, kept, "y".repeat(2 * 1024 * 1024 + 100));
 		await expect(
 			prepare({ kind: "tool_calls", toolCallIds: [removed] }, "fork"),
 		).rejects.toMatchObject({ code: "REVERT_HISTORY_BUDGET_EXCEEDED" });
