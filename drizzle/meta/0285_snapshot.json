@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "283c9be3-4a1d-4efd-9199-7e8ecfad467c",
+  "id": "11cdc1f2-300c-49fe-bad0-b15b5047ea0b",
   "prevId": "47f22dd4-87d3-4290-84cd-d731d31e6cd2",
   "tables": {
     "acl_events": {

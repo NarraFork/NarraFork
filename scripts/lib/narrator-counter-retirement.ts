@@ -54,15 +54,19 @@ const SQLITE_REVISION_BACKFILL = `INSERT INTO \`narrator_runtime\` (\`narrator_i
 const POSTGRES_REVISION_BACKFILL = `INSERT INTO "narrator_runtime" ("narrator_id", "model_history_revision") SELECT "id", "model_history_revision" FROM "narrators" WHERE "model_history_revision" <> 0 ON CONFLICT ("narrator_id") DO NOTHING;`;
 
 /**
- * Frozen with the published migration that drops `narrator_tool_calls.output_json`: the probe is
- * `legacyClearedToolOutputSql()` as it stood then, spelled out so a later change to the reader's
- * probe cannot change the migration's bytes.
+ * Frozen with the published migration that drops `narrator_tool_calls.output_json` (SQLite 0285,
+ * PG 0102): the cleared-marker probe spelled out so a later change to the reader's probe
+ * (`legacyClearedToolOutputSql()`) cannot change the migration's bytes. SQLite gets a `CASE`
+ * because it evaluates both sides of a scalar `AND`, so an `AND` guard would still read every
+ * large result; PostgreSQL stops at the false length check.
  */
-const LEGACY_CLEARED_PROBE = `coalesce((octet_length(output_json) <= 512 AND (substr(CAST(output_json AS TEXT), 1, 512) LIKE '{"!_text":"[Tool details cleared]","!_payloadClearedAt":"%' ESCAPE '!' OR substr(CAST(output_json AS TEXT), 1, 512) LIKE '{"!_payloadClearedAt":"%","!_text":"[Tool details cleared]"}' ESCAPE '!')), FALSE)`;
+const POSTGRES_LEGACY_CLEARED_PROBE = `coalesce((octet_length(output_json) <= 512 AND (substr(CAST(output_json AS TEXT), 1, 512) LIKE '{"!_text":"[Tool details cleared]","!_payloadClearedAt":"%' ESCAPE '!' OR substr(CAST(output_json AS TEXT), 1, 512) LIKE '{"!_payloadClearedAt":"%","!_text":"[Tool details cleared]"}' ESCAPE '!')), FALSE)`;
+const SQLITE_LEGACY_CLEARED_PROBE = `CASE WHEN octet_length(output_json) <= 512 THEN coalesce((substr(CAST(output_json AS TEXT), 1, 512) LIKE '{"!_text":"[Tool details cleared]","!_payloadClearedAt":"%' ESCAPE '!' OR substr(CAST(output_json AS TEXT), 1, 512) LIKE '{"!_payloadClearedAt":"%","!_text":"[Tool details cleared]"}' ESCAPE '!'), FALSE) ELSE FALSE END`;
 
 const SQLITE_TOOL_OUTPUT_COPY = `INSERT INTO \`narrator_tool_outputs\` (\`tool_call_id\`, \`output_json\`) SELECT \`id\`, \`output_json\` FROM \`narrator_tool_calls\` WHERE \`output_json\` IS NOT NULL ON CONFLICT (\`tool_call_id\`) DO NOTHING;`;
 const POSTGRES_TOOL_OUTPUT_COPY = `INSERT INTO "narrator_tool_outputs" ("tool_call_id", "output_json") SELECT "id", "output_json" FROM "narrator_tool_calls" WHERE "output_json" IS NOT NULL ON CONFLICT ("tool_call_id") DO NOTHING;`;
-const TOOL_OUTPUT_CLEARED = `UPDATE narrator_tool_calls SET output_cleared = TRUE WHERE output_cleared = FALSE AND output_json IS NOT NULL AND ${LEGACY_CLEARED_PROBE};`;
+const toolOutputCleared = (dialect: MigrationDialect) =>
+	`UPDATE narrator_tool_calls SET output_cleared = TRUE WHERE output_cleared = FALSE AND output_json IS NOT NULL AND ${dialect === "postgres" ? POSTGRES_LEGACY_CLEARED_PROBE : SQLITE_LEGACY_CLEARED_PROBE};`;
 
 function retiresToolOutput(before: Snapshot, after: Snapshot, dialect: MigrationDialect) {
 	return (
@@ -109,7 +113,7 @@ export function toolOutputRetirementStatements(
 	return [
 		...drops,
 		dialect === "postgres" ? POSTGRES_TOOL_OUTPUT_COPY : SQLITE_TOOL_OUTPUT_COPY,
-		TOOL_OUTPUT_CLEARED,
+		toolOutputCleared(dialect),
 	];
 }
 

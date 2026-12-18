@@ -6,7 +6,10 @@
  */
 import { Database } from "bun:sqlite";
 import { afterEach, expect, test } from "bun:test";
-import { TOOL_OUTPUT_CLEARED_BACKFILL_SQL } from "@shared/narrator-blocks/retention";
+import {
+	legacyClearedToolOutputSql,
+	TOOL_OUTPUT_CLEARED_BACKFILL_SQL,
+} from "@shared/narrator-blocks/retention";
 import { clearedToolOutput } from "@shared/storage-retention";
 import { ensureColumns } from "../ensure-columns";
 
@@ -66,4 +69,20 @@ test("the backfill is idempotent", () => {
 	expect(database.run(TOOL_OUTPUT_CLEARED_BACKFILL_SQL).changes).toBe(2);
 	expect(database.run(TOOL_OUTPUT_CLEARED_BACKFILL_SQL).changes).toBe(0);
 	expect(flagged(database)).toEqual(["cleared", "cleared-reordered"]);
+});
+
+// SQLite evaluates both sides of a scalar AND, so only a CASE keeps the prefix checks (which read
+// the result text) away from results longer than any marker.
+test("the probe reads a result's text only when it is marker-sized", () => {
+	const probe = legacyClearedToolOutputSql("o");
+	expect(probe.startsWith("CASE WHEN octet_length(o) <= 512 THEN ")).toBe(true);
+	expect(probe.indexOf("substr(")).toBeGreaterThan(probe.indexOf(" THEN "));
+	expect(probe.endsWith(" ELSE FALSE END")).toBe(true);
+	const database = new Database(":memory:");
+	databases.push(database);
+	const flag = (value: string | null) =>
+		(database.query(`SELECT ${probe} AS v FROM (SELECT ? AS o)`).get(value) as { v: number }).v;
+	expect(flag(marker)).toBe(1);
+	expect(flag(`${marker.slice(0, -2)}${"x".repeat(1024)}"}`)).toBe(0);
+	expect(flag(null)).toBe(0);
 });

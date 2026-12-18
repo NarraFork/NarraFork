@@ -332,7 +332,7 @@ DROP TRIGGER IF EXISTS model_history_v8_tool_output_delete;
 --> statement-breakpoint
 INSERT INTO `narrator_tool_outputs` (`tool_call_id`, `output_json`) SELECT `id`, `output_json` FROM `narrator_tool_calls` WHERE `output_json` IS NOT NULL ON CONFLICT (`tool_call_id`) DO NOTHING;
 --> statement-breakpoint
-UPDATE narrator_tool_calls SET output_cleared = TRUE WHERE output_cleared = FALSE AND output_json IS NOT NULL AND coalesce((octet_length(output_json) <= 512 AND (substr(CAST(output_json AS TEXT), 1, 512) LIKE '{"!_text":"[Tool details cleared]","!_payloadClearedAt":"%' ESCAPE '!' OR substr(CAST(output_json AS TEXT), 1, 512) LIKE '{"!_payloadClearedAt":"%","!_text":"[Tool details cleared]"}' ESCAPE '!')), FALSE);
+UPDATE narrator_tool_calls SET output_cleared = TRUE WHERE output_cleared = FALSE AND output_json IS NOT NULL AND CASE WHEN octet_length(output_json) <= 512 THEN coalesce((substr(CAST(output_json AS TEXT), 1, 512) LIKE '{"!_text":"[Tool details cleared]","!_payloadClearedAt":"%' ESCAPE '!' OR substr(CAST(output_json AS TEXT), 1, 512) LIKE '{"!_payloadClearedAt":"%","!_text":"[Tool details cleared]"}' ESCAPE '!'), FALSE) ELSE FALSE END;
 --> statement-breakpoint
 PRAGMA foreign_keys=OFF;
 --> statement-breakpoint

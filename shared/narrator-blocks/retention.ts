@@ -16,12 +16,14 @@ export function clearedToolOutputSql(table?: string): string {
  * The probe for the compact JSON emitted by clearedToolOutput(), for data that predates
  * `output_cleared`: imports of older snapshots, whose tool calls carry their result and no flag.
  * The byte-length guard comes first so neither engine loads a large payload: SQLite answers
- * `octet_length` from the record header, PostgreSQL from the TOAST header.
+ * `octet_length` from the record header, PostgreSQL from the TOAST header. It is a `CASE`, not an
+ * `AND`: SQLite evaluates both sides of a scalar `AND`, so the prefix checks would still read the
+ * whole result.
  */
 export function legacyClearedToolOutputSql(column = "output_json"): string {
 	const prefix = `substr(CAST(${column} AS TEXT), 1, 512)`;
-	return `coalesce((octet_length(${column}) <= 512 AND (${prefix} LIKE '{"!_text":"[Tool details cleared]","!_payloadClearedAt":"%' ESCAPE '!'
-		OR ${prefix} LIKE '{"!_payloadClearedAt":"%","!_text":"[Tool details cleared]"}' ESCAPE '!')), FALSE)`;
+	return `CASE WHEN octet_length(${column}) <= 512 THEN coalesce((${prefix} LIKE '{"!_text":"[Tool details cleared]","!_payloadClearedAt":"%' ESCAPE '!'
+		OR ${prefix} LIKE '{"!_payloadClearedAt":"%","!_text":"[Tool details cleared]"}' ESCAPE '!'), FALSE) ELSE FALSE END`;
 }
 
 /**
