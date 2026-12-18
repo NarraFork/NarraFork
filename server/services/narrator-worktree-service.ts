@@ -627,6 +627,20 @@ function removalBlocker(
 function samePath(left: string, right: string): boolean {
 	return localPathSemantics.identityKey(left) === localPathSemantics.identityKey(right);
 }
+/**
+ * Local Windows Git prints worktree paths with forward slashes while the registered destination
+ * and every database row use the native spelling. Normalize only those entries, preserving their
+ * case; POSIX paths (including literal backslashes in file names) stay untouched.
+ */
+function normalizeListedWorktreePaths(
+	target: WorktreeTarget,
+	result: ReturnType<typeof parseWorktreePorcelain>,
+): ReturnType<typeof parseWorktreePorcelain> {
+	const backend = target.backend;
+	if (!backend || backend.kind !== "local" || backend.paths.flavor !== "windows") return result;
+	for (const entry of result.entries) entry.path = backend.paths.normalize(entry.path);
+	return result;
+}
 
 // Receipts are untrusted filesystem data, not typed service responses. Parse into fresh,
 // bounded objects before using them for recovery or exposing a stored result.
@@ -1063,11 +1077,15 @@ export class NarratorWorktreeService<Principal> {
 			result = await this.run(target, ["worktree", "list", "--porcelain"], signal, false, maxBytes);
 		}
 		if (result.exitCode !== 0) worktreeListError(result);
-		if (legacy) return this.legacyEntries(target, result, signal);
-		return parseWorktreePorcelain(
-			result.stdout,
-			!!(result.stdoutTruncated || result.stderrTruncated),
-			WORKTREE_LIST_MAX_ENTRIES,
+		if (legacy)
+			return normalizeListedWorktreePaths(target, await this.legacyEntries(target, result, signal));
+		return normalizeListedWorktreePaths(
+			target,
+			parseWorktreePorcelain(
+				result.stdout,
+				!!(result.stdoutTruncated || result.stderrTruncated),
+				WORKTREE_LIST_MAX_ENTRIES,
+			),
 		);
 	}
 
@@ -1258,6 +1276,11 @@ export class NarratorWorktreeService<Principal> {
 				await this.enrichListEntries(target, result.entries, listSignal);
 				startStage("snapshotMs");
 				const needle = search.toLowerCase();
+				// Local Windows entries use native separators; a path search still matches either
+				// separator without making branch or POSIX file-name searches separator-insensitive.
+				const windowsPaths =
+					target.backend?.kind === "local" && target.backend.paths.flavor === "windows";
+				const pathNeedle = windowsPaths ? needle.replaceAll("\\", "/") : needle;
 				const name = (entry: WorktreeEntry) =>
 					entry.branch?.replace(/^refs\/heads\//, "") ??
 					entry.path.split(/[\\/]/).at(-1) ??
@@ -1267,7 +1290,10 @@ export class NarratorWorktreeService<Principal> {
 					.filter(
 						(entry) =>
 							!needle ||
-							`${name(entry)}\n${entry.branch ?? ""}\n${entry.path}`.toLowerCase().includes(needle),
+							`${name(entry)}\n${entry.branch ?? ""}\n${entry.path}`
+								.toLowerCase()
+								.includes(needle) ||
+							(windowsPaths && entry.path.toLowerCase().replaceAll("\\", "/").includes(pathNeedle)),
 					)
 					.sort((a, b) => {
 						const tie = compareText(name(a), name(b)) || compareText(a.path, b.path);
@@ -2299,7 +2325,9 @@ export class NarratorWorktreeService<Principal> {
 				}
 				return {
 					outcome: "created",
-					worktree: found,
+					// The receipt, resource row and work-item queries compare this path exactly;
+					// report the registered destination spelling, not Git's path alias.
+					worktree: { ...found, path: record.destination },
 					residuals: { destinationExists, branchExists },
 				};
 			}
