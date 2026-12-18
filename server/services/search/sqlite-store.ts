@@ -680,6 +680,7 @@ export function createSqliteSearchStore(
 		const blockOnly = useIndex && mode.blockOnly();
 		const direction = query.sort === "oldest" ? "ASC" : "DESC";
 		const timeSorted = query.sort === "newest" || query.sort === "oldest";
+		const paged = query.cursorPaging === true && timeSorted;
 		const edgeOrder =
 			query.sort === "oldest" ? "m2.created_at DESC, m2.id DESC" : "m2.created_at ASC, m2.id DESC";
 		const edgeOutputOrder =
@@ -734,10 +735,10 @@ export function createSqliteSearchStore(
 			const legacyCte = blockOnly
 				? `legacyCand AS (SELECT m.id, NULL AS block_id, NULL AS r
 					 FROM narrator_messages m
-					 WHERE m.body_format = 1 AND ${inScope("m.id")} AND ${legacyPred.sql}${filters.sql}${timeSorted ? ` ORDER BY ${recallOrder(query)}` : ""}
+					 WHERE m.body_format = 1 AND ${inScope("m.id")} AND ${legacyPred.sql}${filters.sql}${paged ? ` ORDER BY ${recallOrder(query)}` : ""}
 					 LIMIT ${SCOPED_CANDIDATES}),`
 				: "";
-			const edgeCte = !timeSorted
+			const edgeCte = !paged
 				? ""
 				: blockOnly
 					? `,
@@ -769,7 +770,7 @@ export function createSqliteSearchStore(
 				   AND f.rowid >= ${spanEdge("lo", "-9223372036854775808")}
 				   AND f.rowid <= ${spanEdge("hi", "9223372036854775807")}
 				   AND ${inScope("m.id")} AND ${shortPred.sql}${filters.sql}
-				 ORDER BY ${timeSorted ? recallOrder(query) : `f.rowid ${direction}`} LIMIT ${SCOPED_CANDIDATES}),
+				 ORDER BY ${paged ? recallOrder(query) : `f.rowid ${direction}`} LIMIT ${SCOPED_CANDIDATES}),
 				${legacyCte}
 				scanned AS (SELECT count(*) AS n, ${SCOPED_CANDIDATES} AS cap,
 				 (SELECT n FROM probe) >= ${SCOPED_RANK_DOCS} AS unranked,
@@ -794,12 +795,12 @@ export function createSqliteSearchStore(
 					ON rr.narrator_id = rs.narrator_id
 					JOIN narrator_messages m ON m.id = rr.message_id
 					WHERE ${sourceRef}${filters.sql}
-					ORDER BY ${timeSorted ? recallOrder(query) : `rr.seq ${direction}`} LIMIT ${SCOPED_SUBSTRING_SCAN}`
+					ORDER BY ${paged ? recallOrder(query) : `rr.seq ${direction}`} LIMIT ${SCOPED_SUBSTRING_SCAN}`
 				: `SELECT wm.message_id AS id FROM effective_recall_refs wm
 					JOIN narrator_messages m ON m.id = wm.message_id
 					WHERE 1 = 1${filters.sql}
-					ORDER BY ${timeSorted ? recallOrder(query) : `wm.seq ${direction}`} LIMIT ${SCOPED_SUBSTRING_SCAN}`;
-			const edgeCte = !timeSorted
+					ORDER BY ${paged ? recallOrder(query) : `wm.seq ${direction}`} LIMIT ${SCOPED_SUBSTRING_SCAN}`;
+			const edgeCte = !paged
 				? ""
 				: `,
 				winEdge AS MATERIALIZED (SELECT m2.created_at AS created_at, m2.id AS id
@@ -819,16 +820,14 @@ export function createSqliteSearchStore(
 		const window = textWindowSql(query, query.previewChars, RECALL_SNIPPET);
 		const excerpt = blockExcerptSql(query);
 		const cutoffDir = query.sort === "oldest" ? "<" : ">";
-		const topFilter = timeSorted
+		const topFilter = paged
 			? `
 			 LEFT JOIN cutoff c ON 1 = 1
 			 WHERE c.created_at IS NULL OR m.created_at ${cutoffDir} c.created_at
 			   OR (m.created_at = c.created_at AND m.id <= c.id)`
 			: "";
-		const edgeSql = timeSorted
-			? `, cutoff.created_at AS edge_created_at, cutoff.id AS edge_id`
-			: "";
-		const edgeJoin = timeSorted ? " LEFT JOIN cutoff ON 1 = 1" : "";
+		const edgeSql = paged ? `, cutoff.created_at AS edge_created_at, cutoff.id AS edge_id` : "";
+		const edgeJoin = paged ? " LEFT JOIN cutoff ON 1 = 1" : "";
 		const sql = `WITH ${ctes},
 			top AS (
 				SELECT h.id, h.block_id, h.r AS recall_rank
@@ -853,7 +852,7 @@ export function createSqliteSearchStore(
 			SELECT found.*, scanned.n AS scanned_rows, scanned.cap AS scan_cap,
 			  scanned.unranked AS scan_unranked, scanned.legacy_n AS legacy_rows${edgeSql}
 			 FROM scanned LEFT JOIN found ON 1 = 1${edgeJoin}`;
-		const edgeBindings = timeSorted ? (useIndex && blockOnly ? 2 : 1) : 0;
+		const edgeBindings = paged ? (useIndex && blockOnly ? 2 : 1) : 0;
 		const params = [
 			...values,
 			...Array.from({ length: edgeBindings }, () => narratorId),
@@ -872,12 +871,12 @@ export function createSqliteSearchStore(
 		if (
 			stats &&
 			(Number(stats.scanned_rows) >= Number(stats.scan_cap) ||
-				(timeSorted && Number(stats.legacy_rows) >= Number(stats.scan_cap)))
+				(paged && Number(stats.legacy_rows) >= Number(stats.scan_cap)))
 		)
 			result.scanTruncated = true;
 		if (
 			result.scanTruncated &&
-			timeSorted &&
+			paged &&
 			stats &&
 			stats.edge_created_at != null &&
 			stats.edge_id != null

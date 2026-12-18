@@ -419,7 +419,7 @@ for (const blockOnly of [false, true]) {
 					},
 				);
 				const rows = await bounded.searchRecallMessages(
-					q({ narratorId: "hidden", sort: "newest", limit: 1 }),
+					q({ narratorId: "hidden", sort: "newest", cursorPaging: true, limit: 1 }),
 				);
 				expect(rows).toHaveLength(0);
 				expect(rows.scanTruncated).toBe(true);
@@ -444,7 +444,13 @@ for (const blockOnly of [false, true]) {
 					let cursor: { createdAt: string; id: string } | undefined;
 					for (let page = 0; page < 8; page++) {
 						const rows = await bounded.searchRecallMessages(
-							q({ origins: ["user"], sort, limit: 3, ...(cursor ? { cursor } : {}) }),
+							q({
+								origins: ["user"],
+								sort,
+								cursorPaging: true,
+								limit: 3,
+								...(cursor ? { cursor } : {}),
+							}),
 						);
 						seen.push(...ids(rows));
 						const last = rows.at(-1);
@@ -786,6 +792,7 @@ describe("PostgreSQL Recall bound SQL contract (no database connection)", () => 
 						sort,
 						narratorId: "fork",
 						limit: 2,
+						cursorPaging: true,
 						cursor: { createdAt: NOW, id: "a" },
 					}),
 				);

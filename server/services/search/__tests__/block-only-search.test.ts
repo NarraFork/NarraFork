@@ -315,7 +315,7 @@ describe("scoped Recall over the block index", () => {
 			},
 		);
 		const newest = (extra: Partial<Parameters<typeof store.searchRecallMessages>[0]> = {}) =>
-			recall("zebra", { sort: "newest", limit: 10, ...extra }, bounded);
+			recall("zebra", { sort: "newest", cursorPaging: true, limit: 10, ...extra }, bounded);
 		const p1 = await newest();
 		expect(p1.map((row) => row.messageId)).toEqual([zC]);
 		expect(p1.scanTruncated).toBe(true);
@@ -330,11 +330,15 @@ describe("scoped Recall over the block index", () => {
 		expect(done.scanTruncated).toBeUndefined();
 		expect(done.nextCursor).toBeUndefined();
 
-		const oldest = await recall("zebra", { sort: "oldest", limit: 10 }, bounded);
+		const oldest = await recall(
+			"zebra",
+			{ sort: "oldest", cursorPaging: true, limit: 10 },
+			bounded,
+		);
 		expect(oldest.map((row) => row.messageId)).toEqual([zA]);
 		const oldestNext = await recall(
 			"zebra",
-			{ sort: "oldest", limit: 10, cursor: oldest.nextCursor },
+			{ sort: "oldest", cursorPaging: true, limit: 10, cursor: oldest.nextCursor },
 			bounded,
 		);
 		expect(oldestNext.map((row) => row.messageId)).toEqual([zB]);
@@ -388,7 +392,7 @@ describe("scoped Recall over the block index", () => {
 		for (let page = 0; page < 10; page++) {
 			const rows = await recall(
 				"yak",
-				{ sort: "newest", limit: 1, ...(cursor ? { cursor } : {}) },
+				{ sort: "newest", cursorPaging: true, limit: 1, ...(cursor ? { cursor } : {}) },
 				bounded,
 			);
 			seen.push(...rows.map((row) => row.messageId));
@@ -442,6 +446,7 @@ describe("scoped Recall over the block index", () => {
 				text: "mixedneedle",
 				strategy: "index",
 				sort: "newest",
+				cursorPaging: true,
 				limit: 3,
 				narratorId: "n4",
 				previewChars: 200,
@@ -454,6 +459,17 @@ describe("scoped Recall over the block index", () => {
 			else break;
 		}
 		expect(seen).toEqual(["mx1", "mx2", "mxlegacy"]);
+		const merged = await bounded.searchRecallMessages({
+			text: "mixedneedle",
+			strategy: "index",
+			sort: "newest",
+			limit: 3,
+			narratorId: "n4",
+			previewChars: 200,
+		});
+		expect(merged.map((row) => row.messageId)).toEqual(["mx1", "mx2", "mxlegacy"]);
+		expect(merged.scanTruncated).toBe(true);
+		expect(merged.nextCursor).toBeUndefined();
 	});
 
 	test("substring scans apply filters and cursor inside the scan window", async () => {
@@ -489,6 +505,7 @@ describe("scoped Recall over the block index", () => {
 				text: "qq",
 				strategy: "substring",
 				sort: "newest",
+				cursorPaging: true,
 				limit: 10,
 				narratorId: "n3",
 				previewChars: 200,

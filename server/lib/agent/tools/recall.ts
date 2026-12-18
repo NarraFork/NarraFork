@@ -598,6 +598,12 @@ async function handleSearch(
 		? [...new Set(input.narrator_ids)]
 		: [input.narrator_id ?? (input.all_narrators ? null : currentNarratorId)];
 	const narratorId = targetNarratorIds.length === 1 ? targetNarratorIds[0] : null;
+	const groupBy = input.group_by ?? "none";
+	const singlePageable =
+		queries.length === 1 &&
+		targetNarratorIds.length === 1 &&
+		groupBy === "none" &&
+		(input.sort === "newest" || input.sort === "oldest");
 	const groupedAll = input.group_by === "conversation" && targetNarratorIds.includes(null);
 	const fetchLimit = groupedAll ? RECALL_LIMITS.maxResults + 1 : limit + 1;
 	const lists: { query: string; rows: RecallMessageResult }[] = [];
@@ -629,6 +635,7 @@ async function handleSearch(
 				...(input.sender_kinds ? { senderKinds: input.sender_kinds } : {}),
 				...(input.sender_ids ? { senderIds: input.sender_ids } : {}),
 				...(input.search_cursor ? { cursor: input.search_cursor } : {}),
+				cursorPaging: singlePageable,
 				sort:
 					input.sort === "newest" || input.sort === "oldest" || input.sort === "relevance"
 						? input.sort
@@ -683,16 +690,10 @@ async function handleSearch(
 				compare(a.id, b.id),
 		);
 	}
-	const groupBy = input.group_by ?? "none";
 	const { results, groupedTruncated } =
 		groupBy === "conversation"
 			? groupResultsByConversation(candidates, limit)
 			: { results: candidates.slice(0, limit), groupedTruncated: candidates.length > limit };
-	const singlePageable =
-		queries.length === 1 &&
-		targetNarratorIds.length === 1 &&
-		groupBy === "none" &&
-		(input.sort === "newest" || input.sort === "oldest");
 	let nextCursor: RecallSearchCursor | null = null;
 	if (singlePageable) {
 		const rows = lists[0]?.rows;

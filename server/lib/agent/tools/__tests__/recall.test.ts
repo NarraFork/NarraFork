@@ -235,7 +235,11 @@ test("search uses global scope only when explicitly requested without a target",
 test("time-sorted search returns a keyset nextCursor and forwards search_cursor", async () => {
 	hits = [hit("m2", "2026-01-02T00:00:00.000Z"), hit("m1", "2026-01-01T00:00:00.000Z")];
 	const first = await run({ action: "search", query: "request", sort: "newest", limit: 1 });
-	expect(search.mock.calls[0]?.[0]).toMatchObject({ limit: 2, sort: "newest" });
+	expect(search.mock.calls[0]?.[0]).toMatchObject({
+		limit: 2,
+		sort: "newest",
+		cursorPaging: true,
+	});
 	const metadata = first.metadata as {
 		hasMore: boolean;
 		nextCursor?: { createdAt: string; id: string };
@@ -293,6 +297,7 @@ test("a truncated scan returns its window edge even when the page has no hits", 
 test("relevance and multi-target searches stay top-K without a cursor", async () => {
 	hits = [hit("m2", "2026-01-02T00:00:00.000Z"), hit("m1", "2026-01-01T00:00:00.000Z")];
 	const relevance = await run({ action: "search", query: "request", limit: 1 });
+	expect(search.mock.calls[0]?.[0].cursorPaging).toBe(false);
 	expect(
 		(relevance.metadata as { hasMore: boolean; nextCursor?: unknown }).nextCursor,
 	).toBeUndefined();
@@ -316,6 +321,7 @@ test("relevance and multi-target searches stay top-K without a cursor", async ()
 		limit: 1,
 	});
 	expect(search).toHaveBeenCalledTimes(2);
+	expect(search.mock.calls[0]?.[0].cursorPaging).toBe(false);
 	expect((multi.metadata as { nextCursor?: unknown }).nextCursor).toBeUndefined();
 	expect(multi.output).not.toContain("Next page:");
 });

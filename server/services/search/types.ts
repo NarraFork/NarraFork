@@ -295,6 +295,9 @@ export interface RecallSearchQuery {
 	strategy: SearchStrategy;
 	limit: number;
 	narratorId: string | null;
+	/** Caller offers a nextCursor for this page (single query and target, time sort):
+	 * windows cut at the earliest truncated source boundary and return its edge. */
+	cursorPaging?: boolean;
 	/** Continue strictly after this keyset; only combined with a time sort (newest/oldest). */
 	cursor?: RecallSearchCursor;
 	createdFrom?: string;
