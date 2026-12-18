@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, open, realpath, stat } from "node:fs/promises";
 import type { GitWorkspace, GitWorkspaceState } from "@shared/git-workspace";
+import { recordedDeviceDirectory } from "@shared/workspace-directories";
 import { eq } from "drizzle-orm";
 import { db } from "../db";
 import { narrators, projects } from "../db/schema";
@@ -300,6 +301,7 @@ export async function resolveNarratorGitTarget(
 		| "cwd"
 		| "workspaceRevision"
 		| "workspaceContext"
+		| "workspaceDirectories"
 		| "contextProjectId"
 		| "defaultDeviceId"
 		| "traits"
@@ -319,6 +321,7 @@ export async function resolveNarratorGitTarget(
 							cwd: true,
 							workspaceRevision: true,
 							workspaceContext: true,
+							workspaceDirectories: true,
 							contextProjectId: true,
 							defaultDeviceId: true,
 							traits: true,
@@ -375,9 +378,13 @@ export async function resolveNarratorGitTarget(
 	} catch {
 		return { workspace, contextProjectId: projectId, configuredCwd: localCwd };
 	}
-	// Match toolBaseCwd: remote tools use the executor's cwd, never the host-side
+	// Match the tool's base cwd after a session workspace is bound: a remote tool runs in
+	// this device's recorded directory, else the executor's own cwd — never the host-side
 	// narrator.cwd. Local tools use the live session cwd, then the persisted override.
-	workspace.cwd = backend.kind === "remote" ? (backend.defaultCwd ?? "") : localCwd;
+	workspace.cwd =
+		backend.kind === "remote"
+			? (recordedDeviceDirectory(narrator, deviceId)?.cwd ?? backend.defaultCwd ?? "")
+			: localCwd;
 	const target: GitWorkspaceTarget = {
 		workspace,
 		backend,

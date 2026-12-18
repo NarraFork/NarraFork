@@ -39,14 +39,14 @@ keywords:
   - 改动归属
   - file_attributions
 status: draft
-verified_at: 15ac8734e99e0dcdc8020dcc8510e4ae7b414d06
+verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
 ---
 # 工作区归属与监听
 
 一个叙述者对应哪个 git 工作树、当前用户能不能读写它、谁改了哪些文件、改动如何推给订阅者。git 命令本身与状态缓存见 [git 服务与状态](service-status.md)。
 
 ## 关键规则
-- 工作区由叙述者解析，不信任客户端路径：`resolveNarratorGitTarget` 取叙述者的 cwd 与设备，探测 `rev-parse`（超时 10s、输出 32KB），得到 `GitWorkspaceState`（ready / not_git / missing_directory / git_unavailable / access_denied / device_offline / unsupported），并以 `sha256(设备, 根路径)` 算出 `workspaceKey` / `repositoryKey`。裸仓库一律 unsupported（`git-workspace.ts:probeLocalGitWorkspace`）。
+- 工作区由叙述者解析，不信任客户端路径：`resolveNarratorGitTarget` 取叙述者的 cwd 与设备。远程设备取 `workspaceDirectories` 中该设备记录的目录（旧行回退其 `workspaceContext`），没有记录时才用设备 `defaultCwd`；本地用会话 cwd。随后探测 `rev-parse`（超时 10s、输出 32KB），得到 `GitWorkspaceState`（ready / not_git / missing_directory / git_unavailable / access_denied / device_offline / unsupported），并以 `sha256(设备, 根路径)` 算出 `workspaceKey` / `repositoryKey`。裸仓库一律 unsupported（`git-workspace.ts:probeLocalGitWorkspace`）。
 - 请求带的 `workspaceKey` 与当前解析结果不符就报 409 `GIT_WORKSPACE_CHANGED`（`assertGitWorkspaceKey`）；`cachedDiscovery` 仅用于展示类读取，写操作始终走未缓存探测。
 - 访问判定 `authorizeGitTargetForPrincipal`：总预算 30s，工作区解析后的项目与路径检查再限 5s（`GitAccessScan`，超时报 503 `GIT_WORKSPACE_ACCESS_CHECK_UNAVAILABLE`，即失败关闭）。依次检查叙述者 ACL、上下文项目、远程设备授权、OAuth 运行时策略、执行策略对 cwd/根/仓库路径的读写（`gitPathPolicyAllows`，整树操作不能跳过被禁子目录），并对本地后端拒绝 NarraFork 数据目录与 .ssh/.aws/.gnupg/.kube 等密钥路径。
 - 非管理员还要过「相关项目」检查：路径祖先或其子孙登记为别人的项目时，必须对该项目有读权限，写权限取交集；被拒绝时目标被抹掉路径和键，只剩 `access_denied`（`redactDeniedTarget`）。`capabilities.write` 为假时写请求直接 403。

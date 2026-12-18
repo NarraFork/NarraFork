@@ -33,7 +33,7 @@ keywords:
   - resolveNarratorSessionCwd
   - defaultProjectDir
 status: draft
-verified_at: 449b61452
+verified_at: 00cb221fa
 ---
 # 执行工作区
 
@@ -43,7 +43,7 @@ verified_at: 449b61452
 - 上下文服务：`workspaceContextService`（`workspace-context-service.ts`）管叙述者的工作目录与设备目录映射，修订号存 `narrators.workspaceRevision`；`withRevision` 在变更准入内比对修订号，变了报 `WORKSPACE_CONTEXT_CONFLICT`，忙碌报 `WORKSPACE_CONTEXT_BUSY`。
 - 切换范围：`switch` 仅限 primary 且无 `background` 特征、非知识管家的叙述者，HTTP 来源在运行/等待中被拒，agent 来源不受此限（`supportsDirectorySwitch`、`switch`）。它不读写 `workspaces` 面板表。
 - 接口：`GET /api/narrators/:id/workspace-context`、`POST /:id/workspace-context/switch`（请求体 ≤ 16 KiB，带 `expectedRevision`、`requestId`、`target: {deviceId, cwd}`），旧的 `PATCH /:id/cwd` 走同一条准入/比对/安装路径；目标设备必须是 `local` 或该叙述者工具实际被授权的设备，slug 先解析为规范设备 ID 再保存（`routes/narrator-workspace-context.ts`）。
-- 数据形态：叙述者每台执行设备各记一个目录（`deviceId → {cwd, pathFlavor}`，路径语法按记录时的 flavor 判断，不按宿主 OS 推断），`narrators.cwd`/`defaultDeviceId` 仍表示当前生效值；这些类型前后端共用，不依赖 `node:path`（`shared/workspace-context.ts`、`shared/workspace-directories.ts`）。
+- 数据形态：叙述者每台执行设备各记一个目录（`deviceId → {cwd, pathFlavor}`，路径语法按记录时的 flavor 判断，不按宿主 OS 推断），`narrators.cwd`/`defaultDeviceId` 仍表示当前生效值；这些类型前后端共用，不依赖 `node:path`（`shared/workspace-context.ts`、`shared/workspace-directories.ts`）。`recordedDeviceDirectory` 是这份映射的共用解析入口（含旧 `workspaceContext` 兜底）：Git 工作区与文件引用读远程目录时都经它，没有记录才回退设备 `defaultCwd`，从不回退宿主 cwd。
 - 目录解析：`resolveNarratorSessionCwd` 取 `narrator.cwd`，缺则项目 git 路径，再缺则调用方给的兜底；无目录且无 `standalone` 特征的旧“章节会话”由 `isFormerChapterSessionWithoutDirectory` 识别，调用方须让用户选目录（`WORKSPACE_DIRECTORY_REQUIRED`），不得静默落到 home（`narrator-cwd.ts`）。
 - 独立会话：创建没传目录时，只在 `settings.paths.defaultProjectDir` 指向已存在目录时采用，否则返回 `required`，不创建目录（`standalone-narrator-cwd.ts`）。
 - 创建期目标：`execution-device-target.ts` 的 `resolveCreationDevice` 判定新会话可用的设备（可见、在线，`"local"` 视为本服务器）、`resolveRemoteCreationCwd` 校验远端目录（按设备 flavor 判绝对路径并在该设备上 stat）、`isSameDeviceDirectory` 按设备语法比较两个目录。HTTP 创建会话与定时任务共用这些函数，不要在调用方各写一份。
