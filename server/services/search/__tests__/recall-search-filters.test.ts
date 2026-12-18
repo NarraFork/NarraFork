@@ -408,6 +408,37 @@ for (const blockOnly of [false, true]) {
 				).toEqual(["x-assistant"]);
 				expect(ids(await store.searchRecallMessages(newest))).toEqual(["a-user", "b-user"]);
 			});
+
+			test("time-sorted cursor pages equal-timestamp rows across window boundaries", async () => {
+				const bounded = createSqliteSearchStore(
+					async (sql, params) =>
+						sqlite.prepare<Record<string, unknown>, typeof params>(sql).all(...params),
+					{
+						blockOnly: () => blockOnly,
+						scopedRecallLimits: { candidates: 2, substringScan: 2, rankDocs: 1 },
+					},
+				);
+				const expected: Record<"newest" | "oldest", string[]> = {
+					newest: ["a-user", "b-user", "legacy-user", "old-user"],
+					oldest: ["legacy-user", "old-user", "a-user", "b-user"],
+				};
+				for (const sort of ["newest", "oldest"] as const) {
+					const seen: string[] = [];
+					let cursor: { createdAt: string; id: string } | undefined;
+					for (let page = 0; page < 8; page++) {
+						const rows = await bounded.searchRecallMessages(
+							q({ origins: ["user"], sort, limit: 3, ...(cursor ? { cursor } : {}) }),
+						);
+						seen.push(...ids(rows));
+						const last = rows.at(-1);
+						if (rows.length === 3 && last)
+							cursor = { createdAt: last.createdAt, id: last.messageId };
+						else if (rows.scanTruncated && rows.nextCursor) cursor = rows.nextCursor;
+						else break;
+					}
+					expect(seen).toEqual(expected[sort]);
+				}
+			});
 		});
 	}
 }
@@ -730,6 +761,31 @@ describe("PostgreSQL Recall bound SQL contract (no database connection)", () => 
 			expect(calls.at(-1)?.sql).not.toContain("m.origin IS NULL");
 			await store.searchRecallMessages(query({ strategy, roles: [], origins: [] }));
 			expect(calls.at(-1)?.sql).toContain("AND FALSE");
+
+			for (const sort of ["newest", "oldest"] as const) {
+				await store.searchRecallMessages(
+					query({
+						strategy,
+						sort,
+						narratorId: "fork",
+						limit: 2,
+						cursor: { createdAt: NOW, id: "a" },
+					}),
+				);
+				const cursorCall = calls.at(-1);
+				if (!cursorCall) throw new Error("Recall must execute its SQL query");
+				const cursorBeforeLimit = cursorCall.sql.slice(0, cursorCall.sql.lastIndexOf("LIMIT"));
+				const pattern =
+					sort === "oldest"
+						? /m\.created_at > \$(\d+) OR \(m\.created_at = \$(\d+) AND m\.id > \$(\d+)\)/
+						: /m\.created_at < \$(\d+) OR \(m\.created_at = \$(\d+) AND m\.id > \$(\d+)\)/;
+				const keyset = cursorBeforeLimit.match(pattern);
+				expect(keyset).not.toBeNull();
+				expect(keyset?.[1]).toBe(keyset?.[2]);
+				expect(cursorCall.params).toContain(NOW);
+				expect(cursorCall.params).toContain("a");
+				expect(cursorCall.params.at(-1)).toBe(2);
+			}
 		});
 	}
 });

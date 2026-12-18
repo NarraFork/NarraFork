@@ -1,6 +1,6 @@
 import { searchStore } from "../../../services/search/backend";
 import { globalStrategy, sanitizeQuery } from "../../../services/search/query";
-import type { RecallMessageResult } from "../../../services/search/types";
+import type { RecallMessageResult, RecallSearchCursor } from "../../../services/search/types";
 import { RECALL_LIMITS, type RecallSender } from "../../recall-contract";
 import type { ToolContext, ToolDefinition, ToolResult } from "../types";
 import { type RecallArguments, recallParameters } from "./recall-schema";
@@ -26,7 +26,7 @@ Choose the smallest action (progressive retrieval: map -> filter -> read):
 - overview: inspect a conversation map first — message count, time span, participants (with real sender IDs), tool distribution (total/failed), key anchors (compacts, AskUserQuestion, commits), and spawned subagents.
 - list_conversations: find saved sessions by title, scope (all/project/subagents), and creation time (from/to or time_range). sort:recent_activity (default) orders by last activity, sort:created by creation. Set all_narrators:true for scope:all/project; scope:subagents lists this session's own subagents without the flag, under the same access checks. Copy nextCursor as conversation_cursor.
 - list_tool_calls: filter tool calls directly by tool_names, tool_statuses, path, query, or time without scanning message bodies. Returns toolUseId, summary, error, and inputChars/outputChars so you can jump straight to read_tool_call.
-- search: locate messages with plain keywords. Filter by sender_kinds (human/agent/system), sender_ids, roles, origins, or time before limit. Supports narrator_ids for targeted multi-conversation search and group_by:"conversation" to prevent one long session from monopolizing results. Tool block hits include toolUseId and toolName.
+- search: locate messages with plain keywords. Filter by sender_kinds (human/agent/system), sender_ids, roles, origins, or time before limit. Supports narrator_ids for targeted multi-conversation search and group_by:"conversation" to prevent one long session from monopolizing results. Tool block hits include toolUseId and toolName. Relevance is top-K only; with a single query and one target, sort newest/oldest returns nextCursor, passed back as search_cursor to page through every match.
 - read_conversation: browse chronological previews without keywords. Supports sender_kinds, sender_ids, roles, origins, tool_names (implies include_tool_calls:true), and only_with_tools:true. Copy {seq,messageId} cursor with direction:older/newer.
 - read_message: read complete saved message body by message_id (or batch message_ids, up to 5 sharing the output budget). offset/max_chars use Unicode code points.
 - read_tool_call: inspect saved input/output by toolUseId (tool_call_id, or batch tool_call_ids up to 5). Resolves across fork lineage. Use part:input or part:output and continue with nextOffset.
@@ -628,6 +628,7 @@ async function handleSearch(
 				origins: input.origins,
 				...(input.sender_kinds ? { senderKinds: input.sender_kinds } : {}),
 				...(input.sender_ids ? { senderIds: input.sender_ids } : {}),
+				...(input.search_cursor ? { cursor: input.search_cursor } : {}),
 				sort:
 					input.sort === "newest" || input.sort === "oldest" || input.sort === "relevance"
 						? input.sort
@@ -673,13 +674,13 @@ async function handleSearch(
 		}
 	}
 	const candidates = [...unique.values()];
-	if (input.sort === "oldest" || input.sort === "newest") {
+	if ((input.sort === "oldest" || input.sort === "newest") && lists.length > 1) {
 		const ascending = input.sort === "oldest";
+		const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 		candidates.sort(
 			(a, b) =>
-				(ascending
-					? a.createdAt.localeCompare(b.createdAt)
-					: b.createdAt.localeCompare(a.createdAt)) || a.id.localeCompare(b.id),
+				(ascending ? compare(a.createdAt, b.createdAt) : compare(b.createdAt, a.createdAt)) ||
+				compare(a.id, b.id),
 		);
 	}
 	const groupBy = input.group_by ?? "none";
@@ -687,7 +688,22 @@ async function handleSearch(
 		groupBy === "conversation"
 			? groupResultsByConversation(candidates, limit)
 			: { results: candidates.slice(0, limit), groupedTruncated: candidates.length > limit };
-	const hasMore = groupedTruncated || lists.some((entry) => entry.rows.length > limit);
+	const singlePageable =
+		queries.length === 1 &&
+		targetNarratorIds.length === 1 &&
+		groupBy === "none" &&
+		(input.sort === "newest" || input.sort === "oldest");
+	let nextCursor: RecallSearchCursor | null = null;
+	if (singlePageable) {
+		const rows = lists[0]?.rows;
+		const last = results.at(-1);
+		const windowReached = Boolean(rows?.scanTruncated);
+		if (last && results.length === limit && ((rows?.length ?? 0) > limit || windowReached))
+			nextCursor = { createdAt: last.createdAt, id: last.id };
+		else if (windowReached && rows?.nextCursor) nextCursor = rows.nextCursor;
+	}
+	const hasMore =
+		nextCursor !== null || groupedTruncated || lists.some((entry) => entry.rows.length > limit);
 	const filters = {
 		roles: input.roles,
 		origins: input.origins,
@@ -729,15 +745,33 @@ async function handleSearch(
 			`\nSnippets are previews, not the complete source. Read the first hit: ${JSON.stringify({ action: "read_message", message_id: results[0].id, ...continuationScope(results[0].narratorId, currentNarratorId) })}.${firstToolHit ? ` Read matched tool call: ${JSON.stringify({ action: "read_tool_call", tool_call_id: firstToolHit.toolUseId, ...continuationScope(firstToolHit.narratorId, currentNarratorId) })}.` : ""} Use each hit's IDs to read another.`,
 		);
 	}
-	if (hasMore)
+	if (nextCursor) {
+		const pageArgs = {
+			action: "search",
+			query: queries[0],
+			sort: input.sort,
+			...(targetNarratorIds[0] === null
+				? { all_narrators: true }
+				: continuationScope(targetNarratorIds[0], currentNarratorId)),
+			...(input.sender_kinds ? { sender_kinds: input.sender_kinds } : {}),
+			...(input.sender_ids ? { sender_ids: input.sender_ids } : {}),
+			...(input.roles ? { roles: input.roles } : {}),
+			...(input.origins ? { origins: input.origins } : {}),
+			...(timeFilter?.from ? { from: timeFilter.from } : {}),
+			...(timeFilter?.to ? { to: timeFilter.to } : {}),
+			search_cursor: nextCursor,
+			limit,
+		};
+		lines.push(`\nNext page: ${JSON.stringify(pageArgs)}`);
+	} else if (hasMore)
 		lines.push(
-			"More matches exist. Narrow query/sender_kinds/roles/origins/time, or browse a matching conversation with read_conversation.",
+			`More matches exist. Narrow query/sender_kinds/roles/origins/time, or browse a matching conversation with read_conversation.${input.sort === "relevance" || input.sort === undefined ? ' Relevance is top-K only; to page through every match, rerun with sort "newest" or "oldest" and follow search_cursor.' : ""}`,
 		);
 	const scanTruncated = lists.some((entry) => entry.rows.scanTruncated);
 	const unranked = lists.some((entry) => entry.rows.unranked);
-	if (scanTruncated)
+	if (scanTruncated && !nextCursor)
 		lines.push(
-			`Search bound reached: only the ${input.sort === "oldest" ? "oldest" : "newest"} part of a conversation's matches (or, for terms under 3 characters, of its messages) was examined. Use longer or more specific keywords, a time range, or read_conversation to reach the rest.`,
+			`Search bound reached: only the ${input.sort === "oldest" ? "oldest" : "newest"} part of a conversation's matches (or, for terms under 3 characters, of its messages) was examined. Use longer or more specific keywords, a time range, or read_conversation to reach the rest.${input.sort === "relevance" || input.sort === undefined ? ' Rerun with sort "newest" or "oldest" and follow search_cursor to page through every match.' : ""}`,
 		);
 	if (unranked)
 		lines.push(
@@ -751,6 +785,7 @@ async function handleSearch(
 			...(queries.length === 1 ? { query: queries[0] } : { queries }),
 			results,
 			hasMore,
+			...(nextCursor ? { nextCursor } : {}),
 			...(scanTruncated ? { scanTruncated } : {}),
 			...(unranked ? { unranked } : {}),
 			limit,

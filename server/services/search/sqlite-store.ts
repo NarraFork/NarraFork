@@ -483,6 +483,13 @@ export function createSqliteSearchStore(
 				values.push(...ids.params);
 			}
 		}
+		if (query.cursor) {
+			const ascending = query.sort === "oldest";
+			sql += ascending
+				? " AND (m.created_at > ? OR (m.created_at = ? AND m.id > ?))"
+				: " AND (m.created_at < ? OR (m.created_at = ? AND m.id > ?))";
+			values.push(query.cursor.createdAt, query.cursor.createdAt, query.cursor.id);
+		}
 		return { sql, values };
 	}
 
@@ -672,6 +679,7 @@ export function createSqliteSearchStore(
 		const useIndex = query.strategy === "index" && indexed.length > 0;
 		const blockOnly = useIndex && mode.blockOnly();
 		const direction = query.sort === "oldest" ? "ASC" : "DESC";
+		const timeSorted = query.sort === "newest" || query.sort === "oldest";
 		// A ref of one of the lineage's sources (`recall_ref_sources`, the target at depth 0)
 		// that the source's fork cursor still covers. A message is in scope when it has one;
 		// `effective_recall_refs` additionally keeps only the closest, which only matters for
@@ -718,11 +726,11 @@ export function createSqliteSearchStore(
 					 CROSS JOIN narrator_messages m ON m.rowid = f.rowid`;
 			const legacyPred = foldedContainsAll("m.content_text", terms);
 			// Legacy envelopes (no blocks yet) are what `idx_messages_legacy_body` holds.
-			const legacy = blockOnly
-				? `UNION ALL SELECT * FROM (SELECT m.id, NULL AS block_id, NULL AS r
+			const legacyCte = blockOnly
+				? `legacyCand AS (SELECT m.id, NULL AS block_id, NULL AS r
 					 FROM narrator_messages m
-					 WHERE m.body_format = 1 AND ${inScope("m.id")} AND ${legacyPred.sql}${filters.sql}
-					 LIMIT ${SCOPED_CANDIDATES})`
+					 WHERE m.body_format = 1 AND ${inScope("m.id")} AND ${legacyPred.sql}${filters.sql}${timeSorted ? ` ORDER BY ${recallOrder(query)}` : ""}
+					 LIMIT ${SCOPED_CANDIDATES}),`
 				: "";
 			ctes = `probe AS MATERIALIZED (SELECT
 					(SELECT count(*) FROM (
@@ -734,10 +742,11 @@ export function createSqliteSearchStore(
 				   AND f.rowid >= ${spanEdge("lo", "-9223372036854775808")}
 				   AND f.rowid <= ${spanEdge("hi", "9223372036854775807")}
 				   AND ${inScope("m.id")} AND ${shortPred.sql}${filters.sql}
-				 ORDER BY f.rowid ${direction} LIMIT ${SCOPED_CANDIDATES}),
+				 ORDER BY ${timeSorted ? recallOrder(query) : `f.rowid ${direction}`} LIMIT ${SCOPED_CANDIDATES}),
+				${legacyCte}
 				scanned AS (SELECT count(*) AS n, ${SCOPED_CANDIDATES} AS cap,
 				 (SELECT n FROM probe) >= ${SCOPED_RANK_DOCS} AS unranked FROM cand),
-				hits AS (SELECT id, MIN(r) AS r, block_id FROM (SELECT * FROM cand ${legacy}) GROUP BY id)`;
+				hits AS (SELECT id, MIN(r) AS r, block_id FROM (${blockOnly ? "SELECT * FROM cand UNION ALL SELECT * FROM legacyCand" : "SELECT * FROM cand"}) GROUP BY id)`;
 			values = [
 				matchExpr,
 				...indexed.map((term) => prefixExpr(term)),
@@ -749,23 +758,46 @@ export function createSqliteSearchStore(
 		} else {
 			const pred = foldedContainsAll("m.content_text", terms);
 			// Own refs are read newest first through `idx_narrator_refs_seq`; an inherited
-			// lineage is ordered from its effective refs.
+			// lineage is ordered from its effective refs. Filters and any cursor run before
+			// the scan bound so time windows and continuation reach the rest of the scope.
+			// A time sort scans in the exact output order, so a page boundary never splits ties.
 			const window = refs.ownOnly
-				? `SELECT rr.message_id FROM recall_ref_sources rs CROSS JOIN narrator_message_refs rr
-					ON rr.narrator_id = rs.narrator_id WHERE ${sourceRef}
-					ORDER BY rr.seq ${direction} LIMIT ${SCOPED_SUBSTRING_SCAN}`
-				: `SELECT message_id FROM effective_recall_refs ORDER BY seq ${direction}
-					LIMIT ${SCOPED_SUBSTRING_SCAN}`;
+				? `SELECT rr.message_id AS id FROM recall_ref_sources rs CROSS JOIN narrator_message_refs rr
+					ON rr.narrator_id = rs.narrator_id
+					JOIN narrator_messages m ON m.id = rr.message_id
+					WHERE ${sourceRef}${filters.sql}
+					ORDER BY ${timeSorted ? recallOrder(query) : `rr.seq ${direction}`} LIMIT ${SCOPED_SUBSTRING_SCAN}`
+				: `SELECT wm.message_id AS id FROM effective_recall_refs wm
+					JOIN narrator_messages m ON m.id = wm.message_id
+					WHERE 1 = 1${filters.sql}
+					ORDER BY ${timeSorted ? recallOrder(query) : `wm.seq ${direction}`} LIMIT ${SCOPED_SUBSTRING_SCAN}`;
 			ctes = `win AS MATERIALIZED (${window}),
 				scanned AS (SELECT count(*) AS n, ${SCOPED_SUBSTRING_SCAN} AS cap, 0 AS unranked
 				 FROM win),
 				hits AS (SELECT m.id, NULL AS r, NULL AS block_id
-				 FROM win w CROSS JOIN narrator_messages m ON m.id = w.message_id
-				 WHERE ${pred.sql}${filters.sql})`;
-			values = [...pred.values, ...filters.values];
+				 FROM win w CROSS JOIN narrator_messages m ON m.id = w.id
+				 WHERE ${pred.sql})`;
+			values = [...filters.values, ...pred.values];
 		}
 		const window = textWindowSql(query, query.previewChars, RECALL_SNIPPET);
 		const excerpt = blockExcerptSql(query);
+		const windowCte = useIndex ? "cand" : "win";
+		const edgeWindow =
+			useIndex && blockOnly ? "SELECT id FROM cand UNION ALL SELECT id FROM legacyCand" : windowCte;
+		const edgeOrder =
+			query.sort === "oldest" ? "m2.created_at DESC, m2.id DESC" : "m2.created_at ASC, m2.id DESC";
+		const edgeSql = timeSorted
+			? `,
+			  edge.edge_created_at AS edge_created_at, edge.edge_id AS edge_id`
+			: "";
+		const edgeJoin = timeSorted
+			? `
+			 LEFT JOIN (
+				SELECT m2.created_at AS edge_created_at, m2.id AS edge_id
+				 FROM (${edgeWindow}) w JOIN narrator_messages m2 ON m2.id = w.id
+				 ORDER BY ${edgeOrder} LIMIT 1
+			 ) edge ON 1 = 1`
+			: "";
 		const sql = `WITH ${ctes},
 			top AS (
 				SELECT h.id, h.block_id, h.r AS recall_rank
@@ -788,8 +820,8 @@ export function createSqliteSearchStore(
 				 LEFT JOIN narrator_blocks bb ON bb.id = t.block_id
 			)
 			SELECT found.*, scanned.n AS scanned_rows, scanned.cap AS scan_cap,
-			  scanned.unranked AS scan_unranked
-			 FROM scanned LEFT JOIN found ON 1 = 1`;
+			  scanned.unranked AS scan_unranked${edgeSql}
+			 FROM scanned LEFT JOIN found ON 1 = 1${edgeJoin}`;
 		const params = [
 			...values,
 			query.limit,
@@ -805,6 +837,17 @@ export function createSqliteSearchStore(
 		const result: RecallMessageResult = found.map(toRecallRow);
 		const stats = rows[0];
 		if (stats && Number(stats.scanned_rows) >= Number(stats.scan_cap)) result.scanTruncated = true;
+		if (
+			result.scanTruncated &&
+			timeSorted &&
+			stats &&
+			stats.edge_created_at != null &&
+			stats.edge_id != null
+		)
+			result.nextCursor = {
+				createdAt: String(stats.edge_created_at),
+				id: String(stats.edge_id),
+			};
 		if (
 			stats &&
 			Number(stats.scan_unranked) === 1 &&

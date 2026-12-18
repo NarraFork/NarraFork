@@ -1,6 +1,7 @@
 import { beforeEach, expect, mock, test } from "bun:test";
 import type { RecallMessagePage } from "../../../recall-contract";
 import type { ToolResult } from "../../types";
+import { recallParameters } from "../recall-schema";
 
 const hit = (id: string, createdAt = "2026-01-01T00:00:00.000Z") => ({
 	messageId: id,
@@ -229,6 +230,126 @@ test("batch search deduplicates queries that sanitize to the same text while pre
 test("search uses global scope only when explicitly requested without a target", async () => {
 	await run({ action: "search", query: "request", all_narrators: true });
 	expect(search.mock.calls[0]?.[0].narratorId).toBeNull();
+});
+
+test("time-sorted search returns a keyset nextCursor and forwards search_cursor", async () => {
+	hits = [hit("m2", "2026-01-02T00:00:00.000Z"), hit("m1", "2026-01-01T00:00:00.000Z")];
+	const first = await run({ action: "search", query: "request", sort: "newest", limit: 1 });
+	expect(search.mock.calls[0]?.[0]).toMatchObject({ limit: 2, sort: "newest" });
+	const metadata = first.metadata as {
+		hasMore: boolean;
+		nextCursor?: { createdAt: string; id: string };
+	};
+	expect(metadata.nextCursor).toEqual({
+		createdAt: "2026-01-02T00:00:00.000Z",
+		id: "m2",
+	});
+	expect(metadata.hasMore).toBe(true);
+	expect(first.output).not.toContain("More matches exist");
+	const nextLine = first.output.split("\n").find((line) => line.startsWith("Next page: "));
+	if (!nextLine) throw new Error("missing Next page line");
+	const nextArgs = JSON.parse(nextLine.slice("Next page: ".length));
+	expect(nextArgs).toMatchObject({
+		action: "search",
+		query: "request",
+		sort: "newest",
+		search_cursor: { createdAt: "2026-01-02T00:00:00.000Z", id: "m2" },
+		limit: 1,
+	});
+	expect(recallParameters.safeParse(nextArgs).success).toBe(true);
+
+	search.mockClear();
+	hits = [hit("m1", "2026-01-01T00:00:00.000Z")];
+	const second = await run(nextArgs);
+	expect(search.mock.calls[0]?.[0]).toMatchObject({
+		cursor: { createdAt: "2026-01-02T00:00:00.000Z", id: "m2" },
+		limit: 2,
+	});
+	expect((second.metadata as { nextCursor?: unknown }).nextCursor).toBeUndefined();
+	expect(second.output).not.toContain("Next page:");
+});
+
+test("a truncated scan returns its window edge even when the page has no hits", async () => {
+	hits = Object.assign([] as typeof hits, {
+		scanTruncated: true,
+		nextCursor: { createdAt: "2025-12-01T00:00:00.000Z", id: "edge" },
+	});
+	const result = await run({ action: "search", query: "request", sort: "oldest", limit: 5 });
+	const metadata = result.metadata as {
+		hasMore: boolean;
+		scanTruncated?: boolean;
+		nextCursor?: { createdAt: string; id: string };
+	};
+	expect(metadata.nextCursor).toEqual({
+		createdAt: "2025-12-01T00:00:00.000Z",
+		id: "edge",
+	});
+	expect(metadata.hasMore).toBe(true);
+	expect(metadata.scanTruncated).toBe(true);
+	expect(result.output).toContain("Next page: ");
+	expect(result.output).not.toContain("Search bound reached");
+});
+
+test("relevance and multi-target searches stay top-K without a cursor", async () => {
+	hits = [hit("m2", "2026-01-02T00:00:00.000Z"), hit("m1", "2026-01-01T00:00:00.000Z")];
+	const relevance = await run({ action: "search", query: "request", limit: 1 });
+	expect(
+		(relevance.metadata as { hasMore: boolean; nextCursor?: unknown }).nextCursor,
+	).toBeUndefined();
+	expect((relevance.metadata as { hasMore: boolean }).hasMore).toBe(true);
+	expect(relevance.output).toContain('rerun with sort "newest" or "oldest"');
+	expect(relevance.output).not.toContain("Next page:");
+
+	hits = Object.assign([hit("m2", "2026-01-02T00:00:00.000Z")], { scanTruncated: true });
+	const truncated = await run({ action: "search", query: "request", limit: 1 });
+	expect(truncated.output).toContain("Search bound reached");
+	expect(truncated.output).toContain('Rerun with sort "newest" or "oldest"');
+
+	search.mockClear();
+	hits = [hit("m2", "2026-01-02T00:00:00.000Z"), hit("m1", "2026-01-01T00:00:00.000Z")];
+	const multi = await run({
+		action: "search",
+		query: "request",
+		narrator_ids: ["self", "other"],
+		all_narrators: true,
+		sort: "newest",
+		limit: 1,
+	});
+	expect(search).toHaveBeenCalledTimes(2);
+	expect((multi.metadata as { nextCursor?: unknown }).nextCursor).toBeUndefined();
+	expect(multi.output).not.toContain("Next page:");
+});
+
+test("Next page arguments carry an absolute time window and remain schema-valid for a foreign target", async () => {
+	hits = [hit("m2", "2026-01-02T00:00:00.000Z"), hit("m1", "2026-01-01T00:00:00.000Z")];
+	const result = await run({
+		action: "search",
+		query: "request",
+		narrator_id: "other",
+		all_narrators: true,
+		sort: "newest",
+		limit: 1,
+		time_range: "24h",
+	});
+	const nextLine = result.output.split("\n").find((line) => line.startsWith("Next page: "));
+	if (!nextLine) throw new Error("missing Next page line");
+	const nextArgs = JSON.parse(nextLine.slice("Next page: ".length));
+	expect(nextArgs).toMatchObject({
+		action: "search",
+		narrator_id: "other",
+		all_narrators: true,
+		sort: "newest",
+		limit: 1,
+	});
+	expect(typeof nextArgs.from).toBe("string");
+	expect(typeof nextArgs.to).toBe("string");
+	expect(nextArgs.time_range).toBeUndefined();
+	expect(recallParameters.safeParse(nextArgs).success).toBe(true);
+	expect(search.mock.calls[0]?.[0]).toMatchObject({
+		narratorId: "other",
+		createdFrom: nextArgs.from,
+		createdTo: nextArgs.to,
+	});
 });
 
 test("invalid dates and empty sanitized queries are actionable errors, not unfiltered searches", async () => {

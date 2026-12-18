@@ -57,6 +57,13 @@ export const recallParameters = z
 			.describe(
 				"list_tool_calls only. Copy the complete nextCursor, retaining tool_names/tool_statuses/path/query/time filters.",
 			),
+		search_cursor: z
+			.object({ createdAt: z.string().trim().min(1).max(64), id: reference })
+			.strict()
+			.optional()
+			.describe(
+				"search only. Copy the complete nextCursor from a prior search with sort newest or oldest. Requires a single query string, one target (narrator_id, this conversation, or all_narrators without narrator_id), and no group_by; cannot combine with narrator_ids.",
+			),
 		query: z
 			.union([query, z.array(query).min(1).max(RECALL_LIMITS.queries)])
 			.optional()
@@ -160,7 +167,7 @@ export const recallParameters = z
 			.enum(["relevance", "newest", "oldest", ...RECALL_CONVERSATION_SORTS])
 			.optional()
 			.describe(
-				"search: relevance (default), newest, or oldest. list_conversations: recent_activity (default) or created.",
+				"search: relevance (default), newest, or oldest. Relevance is top-K only; newest and oldest accept search_cursor to page through every match. list_conversations: recent_activity (default) or created.",
 			),
 		message_id: reference
 			.optional()
@@ -303,6 +310,7 @@ export const recallParameters = z
 				"group_by",
 				"limit",
 				"sort",
+				"search_cursor",
 				"from",
 				"to",
 				"time_range",
@@ -355,6 +363,22 @@ export const recallParameters = z
 				fail("sort", "search sort must be relevance, newest, or oldest.");
 			if (args.narrator_id && args.narrator_ids)
 				fail("narrator_ids", "Use either narrator_id or narrator_ids, not both.");
+			if (args.search_cursor) {
+				if (args.sort !== "newest" && args.sort !== "oldest")
+					fail(
+						"search_cursor",
+						"search_cursor requires sort newest or oldest; relevance is top-K only.",
+					);
+				if (Array.isArray(args.query))
+					fail("search_cursor", "search_cursor accepts a single query string, not an array.");
+				if (args.narrator_ids)
+					fail(
+						"search_cursor",
+						"search_cursor supports one target; use narrator_id instead of narrator_ids.",
+					);
+				if (args.group_by && args.group_by !== "none")
+					fail("search_cursor", "search_cursor cannot be combined with group_by.");
+			}
 		}
 		if (args.action === "read_message") {
 			if (!args.message_id && !args.message_ids)
