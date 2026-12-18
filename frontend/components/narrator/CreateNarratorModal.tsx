@@ -257,7 +257,9 @@ export function CreateNarratorModalBody({
 	const rememberedCwdsRef = useRef<Record<string, string>>({});
 	const [remoteBrowserOpen, setRemoteBrowserOpen] = useState(false);
 	const deviceProjectId = contextProjectId ?? sourceProjectId ?? null;
-	const workspaceDevicesQuery = useWorkspaceDevices(deviceProjectId, opened);
+	const workspaceDevicesQuery = useWorkspaceDevices(deviceProjectId, opened, {
+		revalidateOnOpen: true,
+	});
 	const remoteDevices = (workspaceDevicesQuery.data?.devices ?? []).filter(
 		(device) => device.id !== LOCAL_DEVICE,
 	);

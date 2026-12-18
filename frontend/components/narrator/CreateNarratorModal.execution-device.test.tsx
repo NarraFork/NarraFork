@@ -158,9 +158,18 @@ mock.module("@mantine/core", () => ({
 mock.module("@mantine/hooks", () => ({ useMediaQuery: () => false }));
 mock.module("@mantine/notifications", () => ({ notifications: { show: mock(() => {}) } }));
 mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+const { QueryClient, useQuery: realUseQuery } = await import("@tanstack/react-query");
+let deviceClient: InstanceType<typeof QueryClient> | undefined;
 mock.module("@tanstack/react-query", () => ({
-	useQuery: () => ({ data: { paths: { defaultProjectDir: "/instance" }, agent: {} } }),
-	useQueryClient: () => ({ invalidateQueries }),
+	useQuery: (options: import("@tanstack/react-query").UseQueryOptions) => {
+		if (options.queryKey[0] !== "workspaceDevices") {
+			return { data: { paths: { defaultProjectDir: "/instance" }, agent: {} } };
+		}
+		workspaceDevicesProjectId = options.queryKey[1] as string | null;
+		if (deviceClient) return realUseQuery(options, deviceClient);
+		return { data: deviceData, isLoading: !deviceData && !deviceError, error: deviceError };
+	},
+	useQueryClient: () => deviceClient ?? { invalidateQueries },
 	useMutation: () => ({ mutate: mock(() => {}), reset: mock(() => {}), isPending: false }),
 }));
 mock.module("../../hooks/useModels", () => ({ useAllModels: () => ({ groupedModels: [] }) }));
@@ -200,18 +209,11 @@ mock.module("../../hooks/useGitIdentities", () => ({
 	useFolderGitIdentity: () => ({ data: undefined }),
 	narratorGitIdentityQueryKey: (id: string) => ["narrator", id, "gitIdentity"],
 }));
-mock.module("../../hooks/useWorkspaceContext", () => ({
-	useWorkspaceDevices: (projectId?: string | null) => {
-		workspaceDevicesProjectId = projectId;
-		return {
-			data: deviceData,
-			isLoading: !deviceData && !deviceError,
-			error: deviceError,
-		};
-	},
-}));
+const getWorkspaceDevices = mock(async (_projectId: string) => deviceData);
+mock.module("../../lib/narrator-ws-manager", () => ({ narratorWSManager: {} }));
 mock.module("../../lib/api", () => ({
 	api: {
+		getWorkspaceDevices,
 		getSettings: mock(() => {}),
 		setNarratorGitIdentity,
 		browseWorkspaceDirectory: mock(async () => ({
@@ -282,6 +284,9 @@ beforeEach(() => {
 
 afterEach(() => {
 	act(() => root.unmount());
+	deviceClient?.clear();
+	deviceClient = undefined;
+	getWorkspaceDevices.mockClear();
 });
 
 function render() {
@@ -482,6 +487,45 @@ function expectBlocked(reason: string) {
 	if (!invokeCreate) throw new Error("Missing create handler");
 	act(invokeCreate);
 	expect(create).not.toHaveBeenCalled();
+}
+
+for (const remount of [false, true]) {
+	test(`reopening rechecks a fresh offline cache after reconnect (remount=${remount})`, async () => {
+		deviceClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		deviceClient.setQueryData(["workspaceDevices", "proj-1"], deviceData);
+		const dialog = (opened: boolean) => (
+			<CreateNarratorModalBody
+				opened={opened}
+				onClose={() => {}}
+				initialDeviceId="asleep-box"
+				initialCwd="/srv/app"
+				sourceProjectId="proj-1"
+				sourceProjectCanWrite
+			/>
+		);
+		await act(async () => {
+			root.render(dialog(true));
+		});
+		expectBlocked("executionDeviceOfflineHint");
+		act(() => {
+			root.render(remount ? null : dialog(false));
+		});
+		getWorkspaceDevices.mockClear();
+		deviceData = { devices: devices.map((device) => ({ ...device, online: true })) };
+		await act(async () => {
+			root.render(dialog(true));
+		});
+		expect(getWorkspaceDevices).toHaveBeenCalledWith("proj-1");
+		// React Query schedules observer notifications after the request settles.
+		await act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 0));
+		});
+		submit();
+		expect(create.mock.calls[0]?.[0]).toMatchObject({
+			deviceId: "asleep-box",
+			deviceProjectId: "proj-1",
+		});
+	});
 }
 
 test("a cold device list must resolve before project authorization is submitted", () => {
