@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { Hono } from "hono";
+import { buildCommandCodeSessionHeader } from "../lib/agent/commandcode-session";
 import { buildOpencodeSessionHeader } from "../lib/agent/opencode-session";
 import { logger } from "../lib/logger";
 import {
@@ -276,6 +277,11 @@ export async function fetchOpenaiModels(
 	Object.assign(
 		headers,
 		buildOpencodeSessionHeader({ baseUrl: config.baseUrl, extraHeaders: config.extraHeaders }),
+		buildCommandCodeSessionHeader({
+			baseUrl: config.baseUrl,
+			providerId: config.id,
+			extraHeaders: config.extraHeaders,
+		}),
 		config.extraHeaders,
 	);
 	if (config.apiMode === "codex") {

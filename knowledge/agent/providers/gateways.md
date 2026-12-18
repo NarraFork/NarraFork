@@ -23,6 +23,7 @@ anchors:
   - frontend/routes/settings/providers.tokendance.callback.tsx
   - frontend/lib/qr.ts
   - server/lib/agent/commandcode-provider.ts
+  - server/lib/agent/commandcode-session.ts
   - server/lib/commandcode-manager.ts
   - server/lib/commandcode-models.ts
   - server/lib/commandcode-protocol.ts
@@ -44,6 +45,7 @@ keywords:
   - /api/tokendance
   - /api/commandcode
   - x-opencode-session
+  - CommandCode-Session-Id
   - imageRef
   - top_up_balance
   - reauthorize_api_key
@@ -69,6 +71,7 @@ verified_at: 567af687c
 - NUG 路由 `/api/nug`：模型列表与 `/relay-status`、渠道健康、账单订单、登录与 OAuth（`routes/nug.ts`）；网关事件在 `gateway-events.ts`。NUG 模型缓存与刷新见 [模型目录与来源](../model-catalog/sourcing.md)。
 - TokenDance：`/api/tokendance/*`（OAuth 开始/完成/取消/恢复、连接、模型刷新、支付会话、余额）；恢复动作 `top_up_balance` / `reauthorize_api_key` / `api_key_quota` 由前端 `tokendance-recovery.ts` 转成对话框事件，只认自家诊断（`shared/tokendance.ts`、`services/tokendance-service.ts`）。
 - CommandCode：`/api/commandcode/{status,usage,models/refresh}`；凭据取设置页 API key，缺省回退 CLI 的 `~/.commandcode/auth.json`（`commandcode-manager.ts`）；按模型选 Anthropic 或 OpenAI 端点。
+- CommandCode 会话头：`commandcode-session.ts` 为每个对话派生稳定的 `CommandCode-Session-Id`（对话 id 加命名空间的 sha256 → v4 UUID；无对话的请求用进程级 id），发往 Provider API 与 MOAT API 的推理请求必须带（缺了 400 `session_id_required`），只看 `api.commandcode.ai` 主机；Command Code 提供商即使自定义 baseUrl（代理）也强制带；操作者 `extraHeaders` 已设同名头（任意大小写）时不覆盖。
 - OpenCode Go 的 `x-opencode-session` 路由头让同一会话落到同一上游以命中缓存，按主机判断是否 OpenCode 网关（`opencode-session.ts`）。
 - 逐模型协议切换集合里 tokendance 取目录声明、CommandCode 除 `gemini-compatible` 外全部、NUG 不可切换，见 [适配器与历史构造](adapters.md)。
 
@@ -76,7 +79,7 @@ verified_at: 567af687c
 - `server/lib/agent/nug-provider.ts`、`tokendance-provider.ts`、`commandcode-provider.ts`：三个适配器。
 - `server/routes/nug.ts`、`tokendance.ts`、`commandcode.ts`：对应路由。
 - 设置页区块 `NUGProvidersSection`、`TokenDanceSection`、`CommandCodeSection` 见 [设置页与路由](settings-ui.md)。
-- 测试：`agent/__tests__/nug-*.test.ts`、`tokendance-provider.test.ts`、`opencode-session.test.ts`、`gateway-events.test.ts`；`routes/__tests__/commandcode-routes.test.ts`。
+- 测试：`agent/__tests__/nug-*.test.ts`、`tokendance-provider.test.ts`、`opencode-session.test.ts`、`commandcode-session.test.ts`、`gateway-events.test.ts`；`routes/__tests__/commandcode-routes.test.ts`。
 
 - Command Code 拉取成功且配置代际仍匹配后，先发布缓存再通知[本地模型库](../model-catalog/sourcing.md)发现新来源；失败或过期响应不会当作新目录发布。
 
@@ -85,6 +88,7 @@ verified_at: 567af687c
 - 改出口中继：`nug-proxy.test.ts`、`nug-anonymous-protocol.test.ts`；白名单默认只有 `chatgpt.com`，加主机前先确认安全。
 - 新增 TokenDance 恢复动作：`shared/tokendance.ts`、`tokendance-recovery.ts`、`TokenDanceRecoveryHost` 一起改，`tokendance-provider.test.ts` 回归。
 - 改 CommandCode 端点选择：`commandcode-protocol.ts` 与 `commandcode-routes.test.ts`。
+- 改 CommandCode 会话头：`commandcode-session.ts`；会话 id 必须确定性（provider 每轮重建），出站请求带头的路径是 `openai-provider.ts`/`anthropic-provider.ts` 的 `buildHeaders`/`buildRequestHeaders`、`routes/openai.ts` 的模型拉取、`commandcode-models.ts`，回归 `commandcode-session.test.ts`。
 - 新增会拉取或展示额度的网关，额度部分放 [供应商余额与额度](../provider-quota.md)，不要放进适配器。
 
 ## 相关

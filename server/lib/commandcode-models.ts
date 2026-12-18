@@ -7,12 +7,14 @@
 
 import fs, { type FSWatcher } from "node:fs";
 import { basename, dirname } from "node:path";
+import { buildCommandCodeSessionHeader } from "./agent/commandcode-session";
 import {
 	commandCodeAuthPath,
 	type CommandCodeCredential,
 	resolveCommandCodeToken,
 } from "./commandcode-manager";
 import {
+	COMMAND_CODE_PREFIX,
 	type CommandCodeModelInfo,
 	commandCodeProviderBase,
 	parseCommandCodeModels,
@@ -274,7 +276,12 @@ async function fetchCommandCodeModels(
 		const response = await endpointFetch(
 			`${base}/models`,
 			{
-				headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+				headers: {
+					Authorization: `Bearer ${token}`,
+					Accept: "application/json",
+					// 模型目录与推理走同一个网关，统一带上会话头。
+					...buildCommandCodeSessionHeader({ baseUrl: base, providerId: COMMAND_CODE_PREFIX }),
+				},
 				signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
 			},
 			settings.commandCode?.proxy,

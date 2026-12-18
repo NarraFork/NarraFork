@@ -44,6 +44,7 @@ import {
 	CodexWebSocketFallbackError,
 	streamCodexResponsesWebSocket,
 } from "./codex-websocket";
+import { buildCommandCodeSessionHeader } from "./commandcode-session";
 import { fetchWithNetworkDiagnostics } from "./diagnostic-fetch";
 import { parseErrorDiagnostics, parseUpstreamErrorEnvelope } from "./error-diagnostics";
 import {
@@ -1875,6 +1876,14 @@ export class OpenAIProvider implements ProviderAdapter {
 			headers,
 			buildOpencodeSessionHeader({
 				baseUrl: this.config.baseUrl,
+				conversationId,
+				extraHeaders: this.config.extraHeaders,
+			}),
+			// Command Code 的 Provider API 自 2026-12-23 起要求每次推理请求带
+			// `CommandCode-Session-Id`（缺了 400 session_id_required）。
+			buildCommandCodeSessionHeader({
+				baseUrl: this.config.baseUrl,
+				providerId: this.config.id,
 				conversationId,
 				extraHeaders: this.config.extraHeaders,
 			}),
