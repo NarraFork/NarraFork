@@ -47,7 +47,7 @@ keywords:
   - 拖放分区
   - swapPanels
 status: draft
-verified_at: a09cffb094e243258448a6d2eec68da8fa0296f9
+verified_at: 50bd27e74bc7ca2cdc82a08cec80d3247b222b8e
 ---
 # 面板与布局
 
@@ -65,7 +65,7 @@ verified_at: a09cffb094e243258448a6d2eec68da8fa0296f9
 - 终端面板（`terminal/`）：`NarratorTerminal` 管一个叙述者的多个终端（标签 + `TerminalGrid` 的 single/split-h/split-v/triple/quad 布局，换布局时按需创建终端），视图状态经 `useTerminalViewState` 乐观更新后防抖写服务端；`WorkspaceTerminalPanel` 是工作区里带头部的包装；`TerminalPanel` 才是 xterm 实例。
 - dock 通过真实面板可见性（不是焦点）传给讨论室与终端。`NarratorTerminal` 隐藏、document 不可见或权限未确认为可写时卸载内容，释放 xterm/WS/在途实体读，服务端 PTY 不因此结束；讨论室则保持 `ChatRoomView`/coordinator 挂载，只 suspended 传输以保留输入与锚点（见[聊天](../collaboration/chat.md)）。
 - `TerminalPanel` 的输出先攒进缓冲，同时挂 rAF 与 250ms 定时器两路冲刷（先到先执行），待写缓冲超过 1,000,000 字符就丢最旧部分；scrollback 2000 行；`terminal-reply.ts:isHeadlessTerminalReply` 把服务端无头缓冲已回写的设备报告（CPR、DA 等）在浏览器侧丢弃，避免重复应答；`osc52-handler.ts` 拦截 OSC 52，读请求与写请求都只吞掉，不写剪贴板。
-- 终端 WebSocket 是 `useTerminalWS.ts:TerminalWSManager` 单例，订阅/退订多个终端；重连指数退避 1s→30s，连续失败 3 次起标记断开，50 次后放弃；收到 1001 不再重连；60s 内没收到服务端 ping 就断开重连；页面隐藏 ≥30s 回来强制重连。
+- 终端 WebSocket 是 `useTerminalWS.ts:TerminalWSManager` 单例，订阅/退订多个终端；重连指数退避 1s→30s，连续失败 3 次起标记断开，不设上限、一直按 30s 重试；收到 1001/1012（服务端关停或重启中）立即标记断开、退避清零并照常重连（以前 1001 直接停手，服务重启后终端条目永远停在断开，横幅因此一直挂着）；手动或回到前台的重试不清断开标记，只有 `onopen` 才清；60s 内没收到服务端 ping 就断开重连；页面隐藏 ≥30s 回来强制重连，回来时没有套接字就立即重试。握手超时 `CONNECT_TIMEOUT_MS`=30s；还在握手的套接字不因 `online` 或回到前台被提前关掉（`online` 只在没有套接字时立即重试），只有超时才换，原因同叙述者套接字（见[数据获取与实时同步](data-flow.md)）。
 
 - 拖拽状态：`lib/panel-drag.ts` 是与框架无关的指针拖拽单例（侧栏最近标签、面板头都经它拖到 dockview 表面上），拖拽对象分 `narrator`（只有它能新建工作区或实体化成叙述者面板）与 `tool`（只在表面内重排，永不新建工作区）；另有 @dnd-kit 路径 `startDragManual/moveDrag/endDrag`（此时指针归 @dnd-kit 管）。
 - 独立窗口：任一 dock 面板可经 `window/panel-window.ts` 把规范化后的参数序列化进 `/windows/panel` 的 `d` 查询参数，`StandalonePanelWindow` 直接渲染面板内容组件而不是 dockview 适配器；描述符丢弃面板行 ID、一次性高亮请求和未知字段，新旧版本互相降级到共同字段，调试用 `mock` 面板不可打开（`panel-window.ts` 里对 `mock` 直接返回 null）。侧栏标签的「在窗口中打开」（`recentTabWindowHref`）：会话与子代理开聊天面板窗口，工作区开整个表面，项目开完整应用的项目页，团队开完整应用的协调者会话页并铺开团队列（`team-session-link.ts:teamSessionHref`，聊天窗口没有团队面板）。窗口是独立的 JS 环境，自带叙述者 WS 连接（`StandaloneWindowLayout` 自己不连）；它在没有令牌或会话丢失时跳 `/login`，临时的鉴权查询失败不会清掉会话。依赖 dock 的跨面板桥（聊天↔终端推送、详情上下文、文件引用发布）在窗口里缺席。窗口没有来处，聊天窗口头部左上角的返回按钮由 `StandalonePanelWindow.tsx:ChatWindow` 显式传 `onBack` 回首页 `/`；不传时 `NarratorPanel` 会退到 `navigate({ to: ".." })`，从 `/windows/panel` 落到只有布局、没有页面的 `/windows`。裸 `/windows` 本身由 `routes/windows/index.tsx` 在 `beforeLoad` 里重定向到 `/`（`replace`）。

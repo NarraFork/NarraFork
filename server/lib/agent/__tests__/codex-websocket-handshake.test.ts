@@ -159,6 +159,17 @@ describe("codex WebSocket handshake headers", () => {
 		expect(build({ turnMetadata: "meta" })["x-codex-turn-metadata"]).toBe("meta");
 	});
 
+	test("explicit turn metadata realigns stale extras with the request body", () => {
+		const turnMetadata = JSON.stringify({ turn_id: "turn-1", request_kind: "turn" });
+		const headers = build({
+			turnMetadata,
+			extraHeaders: { "X-Codex-Turn-Metadata": "stale" },
+		});
+
+		expect(headers["x-codex-turn-metadata"]).toBe(turnMetadata);
+		expect(headers["X-Codex-Turn-Metadata"]).toBeUndefined();
+	});
+
 	test("userAgent overrides the default UA", () => {
 		const headers = build({ userAgent: "codex-tui/test (probe)" });
 

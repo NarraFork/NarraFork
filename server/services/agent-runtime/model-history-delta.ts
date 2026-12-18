@@ -1,4 +1,5 @@
 import { bodyBytesSql, bodySql } from "../../lib/narrator-bodies";
+import { blobLength, toolOutputBytesSql, toolOutputSql } from "../../lib/tool-output-sql";
 import { ModelHistoryBudget } from "./model-history-json";
 import {
 	assembleBlockBodies,
@@ -269,7 +270,7 @@ export async function queryModelHistoryDelta(
 			if (changedTools.length) {
 				budget.check();
 				const sizes = await query<{ id: string; bytes: number }>(
-					`SELECT id, CASE WHEN ${MODEL_HISTORY_TOOL_CLEARED_SQL} THEN 0 ELSE coalesce(length(CAST(input_json AS BLOB)),0) END+coalesce(length(CAST(output_json AS BLOB)),0) AS bytes
+					`SELECT id, CASE WHEN ${MODEL_HISTORY_TOOL_CLEARED_SQL} THEN 0 ELSE coalesce(length(CAST(input_json AS BLOB)),0) END+coalesce(${toolOutputBytesSql(undefined, blobLength)},0) AS bytes
 					 FROM narrator_tool_calls WHERE id IN (${changedTools.map(() => "?").join(",")})`,
 					changedTools.map((tool) => tool.id),
 				);
@@ -294,7 +295,7 @@ export async function queryModelHistoryDelta(
 				const toolIds = changedTools.slice(index, end).map((tool) => tool.id);
 				const bodies = await query<ModelToolSourceRow & { messageId: string }>(
 					`SELECT id,message_id AS "messageId",model_revision AS "modelRevision",execution_attempt AS "executionAttempt",created_at AS "createdAt",
-					 tool_use_id AS "toolUseId",tool_name AS "toolName",${MODEL_HISTORY_TOOL_INPUT_SQL} AS "inputJson",output_json AS "outputJson",status
+					 tool_use_id AS "toolUseId",tool_name AS "toolName",${MODEL_HISTORY_TOOL_INPUT_SQL} AS "inputJson",${toolOutputSql()} AS "outputJson",status
 					 FROM narrator_tool_calls WHERE id IN (${toolIds.map(() => "?").join(",")})`,
 					toolIds,
 				);

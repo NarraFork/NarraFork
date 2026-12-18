@@ -26,6 +26,25 @@ import {
 
 let sqlite: Database | undefined;
 
+/**
+ * The model-history revision a reader sees: the legacy `narrators` column before migration 0282
+ * dropped it (v6 and older), the runtime row after (v7, no row reads 0).
+ */
+function revisionAsSeen(database: Database): string {
+	const legacy = database
+		.prepare("SELECT 1 FROM pragma_table_info('narrators') WHERE name = 'model_history_revision'")
+		.get();
+	const runtime = database
+		.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'narrator_runtime'")
+		.get();
+	const side =
+		"(SELECT model_history_revision FROM narrator_runtime WHERE narrator_id = narrators.id)";
+	if (legacy && runtime)
+		return `COALESCE(${side}, narrators.model_history_revision) AS model_history_revision`;
+	if (legacy) return "narrators.model_history_revision AS model_history_revision";
+	return `COALESCE(${side}, 0) AS model_history_revision`;
+}
+
 afterEach(() => {
 	sqlite?.close();
 	sqlite = undefined;
@@ -2029,7 +2048,7 @@ describe("already-satisfied drop tolerance (source-built upgrade holes)", () => 
 		const messageProjection = projection("narrator_messages");
 		const stableHistory = () => ({
 			narrators: sqlite
-				?.prepare("SELECT id, title, model_history_revision FROM narrators ORDER BY id")
+				?.prepare(`SELECT id, title, ${revisionAsSeen(db)} FROM narrators ORDER BY id`)
 				.all(),
 			messages: sqlite
 				?.prepare(`SELECT ${messageProjection} FROM narrator_messages ORDER BY id`)
@@ -2145,7 +2164,9 @@ describe("already-satisfied drop tolerance (source-built upgrade holes)", () => 
 		);
 		const history = () => ({
 			narrators: sqlite
-				?.prepare("SELECT id, title, model_history_revision FROM narrators ORDER BY id")
+				?.prepare(
+					`SELECT id, title, ${revisionAsSeen(sqlite as Database)} FROM narrators ORDER BY id`,
+				)
 				.all(),
 			messages: sqlite?.prepare("SELECT id, body_revision FROM narrator_messages").all(),
 			tools: sqlite?.prepare("SELECT id, model_revision FROM narrator_tool_calls").all(),

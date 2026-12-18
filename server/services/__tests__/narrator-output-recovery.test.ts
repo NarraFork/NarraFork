@@ -17,6 +17,7 @@ import type { AgentEvent } from "../../lib/agent/types";
 import { measureMessageCharacters } from "../../lib/context-characters";
 import { resetDbWorkerPoolForTest } from "../../lib/db-worker/pool";
 import type { EventHandlerContext } from "../narrator-event-handler";
+import { decodeRelationalToolOutputs, toolCallRowQueryOptions } from "../tool-call-output";
 
 // This fixture follows the current schema without depending on gitignored migration
 // artifacts, and never writes to drizzle/ or opens a production database.
@@ -399,7 +400,7 @@ describe("cold recovery output boundary", () => {
 			// Agent already acknowledged the independent child; only the owner's approval is pending.
 			await db
 				.update(schema.narratorToolCalls)
-				.set({ status: "success", outputJson: "Independent child started" })
+				.set({ status: "success", legacyOutputJson: "Independent child started" })
 				.where(eq(schema.narratorToolCalls.id, origin.id));
 			await db.insert(schema.narrators).values({
 				id: "running-child",
@@ -495,9 +496,12 @@ describe("cold recovery output boundary", () => {
 				await new Promise((resolve) => setTimeout(resolve, 5));
 			if (finished && !pendingPermissions.has(probe.id)) {
 				const outcome = await execution;
-				const persisted = await db.query.narratorToolCalls.findFirst({
-					where: eq(schema.narratorToolCalls.id, probe.id),
-				});
+				const persisted = decodeRelationalToolOutputs(
+					await db.query.narratorToolCalls.findFirst({
+						...toolCallRowQueryOptions(),
+						where: eq(schema.narratorToolCalls.id, probe.id),
+					}),
+				);
 				throw new Error(
 					`Recovery ended before approval: ${JSON.stringify({ outcome, output: persisted?.outputJson })}`,
 				);
@@ -507,17 +511,23 @@ describe("cold recovery output boundary", () => {
 			expect(await resolvePermission(probe.id, "allow")).toBe(true);
 			expect(await execution).toMatchObject({ ok: true, shouldContinue: true });
 			expect(executions).toBe(1);
-			const result = await db.query.narratorToolCalls.findFirst({
-				where: eq(schema.narratorToolCalls.id, probe.id),
-			});
+			const result = decodeRelationalToolOutputs(
+				await db.query.narratorToolCalls.findFirst({
+					...toolCallRowQueryOptions(),
+					where: eq(schema.narratorToolCalls.id, probe.id),
+				}),
+			);
 			expect(result?.status).toBe("success");
 			expect(result?.outputJson).toBe("approval survived shared output cleanup");
 			expect(message(forkRef.messageId)).toEqual(before);
 			const snapshotProbe = historyTools.find((call) => call.toolUseId === probe.toolUseId);
 			if (!snapshotProbe) throw new Error("Sibling snapshot did not preserve the tool history");
-			const forkProbe = await db.query.narratorToolCalls.findFirst({
-				where: eq(schema.narratorToolCalls.id, snapshotProbe.id),
-			});
+			const forkProbe = decodeRelationalToolOutputs(
+				await db.query.narratorToolCalls.findFirst({
+					...toolCallRowQueryOptions(),
+					where: eq(schema.narratorToolCalls.id, snapshotProbe.id),
+				}),
+			);
 			expect(forkProbe?.status).toBe("pending");
 			expect(forkProbe?.outputJson).toBeNull();
 			expect(getNarraforkHome()).toBe(directory);

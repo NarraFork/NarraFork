@@ -26,7 +26,7 @@ import { useTranslation } from "react-i18next";
 export function RouteChunkErrorBoundary({ error, reset }: ErrorComponentProps) {
 	const router = useRouter();
 	const { t } = useTranslation("common");
-	const message = error?.message ?? "";
+	const message = error instanceof Error ? error.message : "";
 	// A failed dynamic import is reported by the browser as a fetch failure for the
 	// module. Anything else is a genuine render error and must not claim the page
 	// merely needs reloading.

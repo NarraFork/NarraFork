@@ -61,6 +61,9 @@ let typedDirectory = "";
 let favoriteDirectories: { id: string; path: string; label?: string | null }[] = [];
 /** Project ID the dialog asked workspace devices for. */
 let workspaceDevicesProjectId: string | null | undefined;
+let deviceData: { devices: typeof devices } | undefined;
+let deviceError: Error | null;
+let invokeCreate: (() => void) | undefined;
 
 mock.module("@mantine/core", () => ({
 	Alert: box,
@@ -143,11 +146,14 @@ mock.module("@mantine/core", () => ({
 		children?: ReactNode;
 		disabled?: boolean;
 		onClick?: () => void;
-	}) => (
-		<button type="button" disabled={disabled} onClick={onClick}>
-			{children}
-		</button>
-	),
+	}) => {
+		if (children === "createNarrator") invokeCreate = onClick;
+		return (
+			<button type="button" disabled={disabled} onClick={onClick}>
+				{children}
+			</button>
+		);
+	},
 }));
 mock.module("@mantine/hooks", () => ({ useMediaQuery: () => false }));
 mock.module("@mantine/notifications", () => ({ notifications: { show: mock(() => {}) } }));
@@ -198,9 +204,9 @@ mock.module("../../hooks/useWorkspaceContext", () => ({
 	useWorkspaceDevices: (projectId?: string | null) => {
 		workspaceDevicesProjectId = projectId;
 		return {
-			data: { devices },
-			isLoading: false,
-			error: null,
+			data: deviceData,
+			isLoading: !deviceData && !deviceError,
+			error: deviceError,
 		};
 	},
 }));
@@ -221,8 +227,13 @@ mock.module("../../lib/api", () => ({
 // The local picker is a marker: these tests assert WHICH editor is shown, so a real
 // picker (with its own queries) would only add moving parts.
 mock.module("../common/DirectoryPicker", () => ({
-	DirectoryPicker: ({ value }: { value?: string }) => (
-		<div data-local-directory-picker="true" data-value={value ?? ""} />
+	DirectoryPicker: ({ value, onChange }: { value?: string; onChange: (value: string) => void }) => (
+		<button
+			type="button"
+			data-local-directory-picker="true"
+			data-value={value ?? ""}
+			onClick={() => onChange("")}
+		/>
 	),
 }));
 // Favorites render through @dnd-kit; the static list is all these tests need.
@@ -264,6 +275,9 @@ beforeEach(() => {
 	create.mockClear();
 	favoriteDirectories = [];
 	workspaceDevicesProjectId = undefined;
+	deviceData = { devices };
+	deviceError = null;
+	invokeCreate = undefined;
 });
 
 afterEach(() => {
@@ -428,6 +442,85 @@ test("favorites stay selectable on a remote device", () => {
 	if (!favoriteButton) throw new Error("Favorite button not rendered");
 	act(() => favoriteButton.click());
 	expect(directoryField()?.getAttribute("data-value")).toBe("C:\\fav\\repo");
+});
+
+test("switching away and back preserves cleared local and remote directories", () => {
+	render();
+	const local = () => container.querySelector<HTMLButtonElement>("[data-local-directory-picker]");
+	expect(local()?.getAttribute("data-value")).toBe("/instance");
+	act(() => local()?.click());
+	pickDevice("win-box");
+	typeDirectory("");
+	pickDevice("local");
+	expect(local()?.getAttribute("data-value")).toBe("");
+	pickDevice("win-box");
+	expect(directoryField()?.getAttribute("data-value")).toBe("");
+});
+
+function renderInheritedProjectDevice(id = "win-box") {
+	act(() => {
+		root.render(
+			<CreateNarratorModalBody
+				opened
+				onClose={() => {}}
+				initialDeviceId={id}
+				initialCwd="/srv/app"
+				sourceProjectId="proj-1"
+				sourceProjectCanWrite
+			/>,
+		);
+	});
+}
+
+function expectBlocked(reason: string) {
+	expect(container.querySelector("[data-select]")?.getAttribute("data-error")).toBe(reason);
+	expect(
+		[...container.querySelectorAll("button")].find(
+			(button) => button.textContent === "createNarrator",
+		)?.disabled,
+	).toBe(true);
+	if (!invokeCreate) throw new Error("Missing create handler");
+	act(invokeCreate);
+	expect(create).not.toHaveBeenCalled();
+}
+
+test("a cold device list must resolve before project authorization is submitted", () => {
+	deviceData = undefined;
+	renderInheritedProjectDevice();
+	expectBlocked("executionDeviceLoading");
+	deviceData = { devices };
+	renderInheritedProjectDevice();
+	submit();
+	expect(create.mock.calls[0]?.[0]).toMatchObject({
+		deviceId: "win-box",
+		deviceProjectId: "proj-1",
+		cwd: "/srv/app",
+	});
+	expect(create.mock.calls[0]?.[0]?.contextProjectId).toBeUndefined();
+});
+
+test("a missing or offline inherited project device requires an explicit switch", () => {
+	renderInheritedProjectDevice("removed");
+	expectBlocked("executionDeviceMissing");
+	renderInheritedProjectDevice("asleep-box");
+	expectBlocked("executionDeviceOfflineHint");
+	pickDevice("global-box");
+	submit();
+	expect(create.mock.calls[0]?.[0]?.deviceId).toBe("global-box");
+});
+
+test("device query failures block remote creation even with cached data but not local creation", () => {
+	deviceError = new Error("failed");
+	deviceData = undefined;
+	renderInheritedProjectDevice();
+	expectBlocked("executionDeviceLoadFailed");
+	deviceData = { devices };
+	renderInheritedProjectDevice();
+	expectBlocked("executionDeviceLoadFailed");
+	pickDevice("local");
+	submit();
+	expect(create).toHaveBeenCalledTimes(1);
+	expect(create.mock.calls[0]?.[0]?.deviceId).toBeUndefined();
 });
 
 test("a project-scoped inherited device authorizes through deviceProjectId only", () => {

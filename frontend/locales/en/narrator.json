@@ -87,6 +87,7 @@
 	"submissionReceipt_unknown": "The submission result is unknown. Your draft is preserved; retry first checks the receipt. Do not send another copy.",
 	"submissionReceipt_expired": "The deduplication window expired. This submission will not retry automatically; explicitly send a new message after checking its status.",
 	"submissionReceipt_changed": "The previous submission is unconfirmed or accepted with an earlier draft. The current content differs; verify the previous submission before sending again.",
+	"submissionReceipt_cause": "Reason: {{cause}}",
 	"agentReference": {
 		"unknown": "Agent status unknown",
 		"unavailable": "Agent unavailable or access denied"
@@ -98,6 +99,9 @@
 	"modelTraceSampling": "Sampling…",
 	"modelTraceRetry": "Retry",
 	"modelTraceRetryFailed": "Could not retry ModelTrace.",
+	"modelTraceStop": "Stop",
+	"modelTraceStopFailed": "Could not stop ModelTrace.",
+	"modelTraceStopped": "Stopped manually.",
 	"modelTraceUsage": "Usage: /modeltrace [--fork|-f] [--calibrate|-c]",
 	"modelTraceFootnote": "Reference-bank ranking, not proof of identity.",
 	"modelTracePartial": "Uncalibrated match weights among the displayed candidates, not model identity probabilities.",

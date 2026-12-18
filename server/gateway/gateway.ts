@@ -36,6 +36,8 @@ import { resolveProxyForUrl } from "../lib/net/proxy";
 import { resolveInitialRelaxedPlan } from "../lib/permission-modes";
 import { FOLLOW_DEFAULT_MODEL, settings } from "../lib/settings";
 import type { ImageRef } from "../lib/uploads";
+import { insertNarratorContextBlobsSync } from "../services/narrator-context-blobs";
+import { messageCountOf } from "../services/narrator-runtime-counters";
 import { sendMessage } from "../services/narrator-session";
 import { pendingPermissions } from "../services/narrator-session-state";
 import { getRecentTabUserIdsForNarrator, listAllRecentTabs } from "../services/recent-tabs-service";
@@ -699,42 +701,45 @@ class Gateway {
 		const appUserId = await this.resolveAppUserId();
 
 		const gwPermMode = this.config?.defaultPermissionMode ?? "default";
-		await db.insert(narrators).values({
-			id: narratorId,
-			contextProjectId: projectId,
-			type: "primary",
-			title: `IM: ${msg.username} (${msg.platform})`,
-			status: "idle",
-			model: FOLLOW_DEFAULT_MODEL,
-			permissionMode: gwPermMode,
-			messageCount: 0,
-			totalCostUsd: 0,
-			// 无人值守 IM 不跟随用户的 fastModeDefault，显式关闭以免意外走 priority 计费。
-			fastModeOverride: "off",
-			fastMode: false,
-			// 全部允许时强制宽松，忽略用户默认设置，避免无人值守 IM 被计划模式卡住。
-			relaxedPlan: resolveInitialRelaxedPlan({
-				permissionMode: gwPermMode,
-				defaultRelaxedPlan: settings.agent.defaultRelaxedPlan,
-			}),
-			planMode: false,
-			isBackground: false,
-			isAskInPassing: false,
-			variant: "primary",
-			traits: ["standalone"],
-			// A new root session like any other: the outline's while it is switched on.
-			taskBackend: defaultTaskBackendForNewSession(),
-			messageVersion: 0,
-			// Access control: the auto-resolved deployment user owns the session, the
-			// same id already used for attribution and knowledge-base reads below. It
-			// can be null on a brand-new install with no users yet, which leaves the
-			// narrator admin-managed until someone is handed ownership.
-			ownerUserId: appUserId,
-			// IM sessions are unattended and shared by nature — an operator other than
-			// the resolved owner must be able to follow what the bot is doing.
-			visibility: "public",
-			createdAt: now,
-			updatedAt: now,
+		db.transaction((tx) => {
+			tx.insert(narrators)
+				.values({
+					id: narratorId,
+					contextProjectId: projectId,
+					type: "primary",
+					title: `IM: ${msg.username} (${msg.platform})`,
+					status: "idle",
+					model: FOLLOW_DEFAULT_MODEL,
+					permissionMode: gwPermMode,
+					totalCostUsd: 0,
+					// 无人值守 IM 不跟随用户的 fastModeDefault，显式关闭以免意外走 priority 计费。
+					fastModeOverride: "off",
+					fastMode: false,
+					// 全部允许时强制宽松，忽略用户默认设置，避免无人值守 IM 被计划模式卡住。
+					relaxedPlan: resolveInitialRelaxedPlan({
+						permissionMode: gwPermMode,
+						defaultRelaxedPlan: settings.agent.defaultRelaxedPlan,
+					}),
+					planMode: false,
+					isBackground: false,
+					isAskInPassing: false,
+					variant: "primary",
+					traits: ["standalone"],
+					// A new root session like any other: the outline's while it is switched on.
+					taskBackend: defaultTaskBackendForNewSession(),
+					// Access control: the auto-resolved deployment user owns the session, the
+					// same id already used for attribution and knowledge-base reads below. It
+					// can be null on a brand-new install with no users yet, which leaves the
+					// narrator admin-managed until someone is handed ownership.
+					ownerUserId: appUserId,
+					// IM sessions are unattended and shared by nature — an operator other than
+					// the resolved owner must be able to follow what the bot is doing.
+					visibility: "public",
+					createdAt: now,
+					updatedAt: now,
+				})
+				.run();
+			insertNarratorContextBlobsSync(tx, narratorId, {});
 		});
 
 		// Create mapping
@@ -1518,9 +1523,9 @@ class Gateway {
 								id: true,
 								status: true,
 								model: true,
-								messageCount: true,
 								totalCostUsd: true,
 							},
+							extras: (n) => ({ messageCount: messageCountOf(n).as("nrt_message_count") }),
 						}),
 						{ executionPolicy: "worker-required", maxRows: 1 },
 					);

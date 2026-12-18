@@ -5,6 +5,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/narrafork/executor/internal/protocol"
 )
 
 func (h *Handlers) checkPrivateGitTree(cwd string) error {
@@ -40,7 +42,9 @@ func (h *Handlers) checkPrivateGitTree(cwd string) error {
 
 // GitStatus runs `git status --porcelain` in cwd.
 func (h *Handlers) GitStatus(params map[string]any) (any, error) {
-	cwd, err := h.guardedExistingPath(params, "cwd")
+	var p protocol.GitCwdParams
+	decodeParams(params, &p)
+	cwd, err := h.existingPath("cwd", p.Cwd)
 	if err != nil {
 		return nil, err
 	}
@@ -55,25 +59,24 @@ func (h *Handlers) GitStatus(params map[string]any) (any, error) {
 
 // GitDiff runs `git diff [args...]` in cwd with an output byte cap.
 func (h *Handlers) GitDiff(params map[string]any) (any, error) {
-	cwd, err := h.guardedExistingPath(params, "cwd")
+	var p protocol.GitDiffParams
+	decodeParams(params, &p)
+	cwd, err := h.existingPath("cwd", p.Cwd)
 	if err != nil {
 		return nil, err
 	}
-	maxBytes := intParam(params, "maxBytes", 2*1024*1024)
+	maxBytes := intOr(p.MaxBytes, 2*1024*1024)
 	if maxBytes > h.maxRpcBytes {
 		maxBytes = h.maxRpcBytes
 	}
 
 	gitArgs := []string{"diff"}
-	if raw, ok := params["args"].([]any); ok {
-		for _, a := range raw {
-			if s, ok := a.(string); ok {
-				if err := h.guard.checkPrivateArgument(cwd, s); err != nil {
-					return nil, err
-				}
-				gitArgs = append(gitArgs, s)
-			}
+	// Non-string args are skipped, as before.
+	for _, s := range p.Args {
+		if err := h.guard.checkPrivateArgument(cwd, s); err != nil {
+			return nil, err
 		}
+		gitArgs = append(gitArgs, s)
 	}
 	if err := h.checkPrivateGitTree(cwd); err != nil {
 		return nil, err

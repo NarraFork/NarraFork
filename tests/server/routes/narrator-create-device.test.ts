@@ -17,7 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { narrators, projects, users } from "@server/db/schema";
 import { windowsPathSemantics } from "@server/lib/agent/execution/path-semantics";
-import { localBackend, setRemoteBackendResolver } from "@server/lib/agent/execution/registry";
+import { localBackend, setExecutorBackendResolver } from "@server/lib/agent/execution/registry";
 import { AppError } from "@server/lib/errors";
 import { generateId } from "@server/lib/id";
 import * as deviceConnections from "@server/services/device-connection-service";
@@ -102,7 +102,7 @@ beforeEach(async () => {
 		createdAt: now,
 		updatedAt: now,
 	});
-	setRemoteBackendResolver((deviceId) =>
+	setExecutorBackendResolver((deviceId) =>
 		deviceId === WINDOWS_DEVICE
 			? Object.assign(Object.create(localBackend), {
 					kind: "remote" as const,
@@ -122,7 +122,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
 	for (const restore of restorers.splice(0).reverse()) restore();
-	setRemoteBackendResolver(null);
+	setExecutorBackendResolver(null);
 	await db.delete(narrators).where(eq(narrators.ownerUserId, owner));
 	await db.delete(projects).where(eq(projects.id, projectId));
 	await db.delete(users).where(eq(users.id, owner));

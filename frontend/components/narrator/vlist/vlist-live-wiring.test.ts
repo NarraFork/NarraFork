@@ -579,6 +579,7 @@ describe("reflectionResolvedStatus", () => {
 			expect(reflectionResolvedStatus(kind, "allow")).toBe("confirmed");
 			expect(reflectionResolvedStatus(kind, "aborted")).toBe("aborted");
 			expect(reflectionResolvedStatus(kind, "deny")).toBe("cancelled");
+			expect(reflectionResolvedStatus(kind, "failed")).toBe("failed");
 		}
 		// An aborted question gate returns the decision to the user (awaiting_user)
 		// where the other three families abort. Copied deliberately from the chunked

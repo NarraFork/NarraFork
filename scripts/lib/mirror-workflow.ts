@@ -249,6 +249,7 @@ export async function verifyMirrorPublicationReceiptSet(
 	for (const { trigger, value } of entries)
 		receipts.push(await verifyMirrorPublicationReceipt(value, trigger, rawRun));
 	if (
+		(receipts.length !== 1 && receipts.some((r) => r.promote)) ||
 		receipts.reduce((sum, r) => sum + r.assets.length, 0) > 200 ||
 		new Set(receipts.map((r) => r.kind)).size !== receipts.length ||
 		new Set(receipts.map((r) => r.tag)).size !== receipts.length
@@ -269,6 +270,10 @@ export async function verifyMirrorPublicationReceipt(
 	const positive = (v: unknown) => Number.isSafeInteger(v) && Number(v) > 0;
 	if (
 		r.schemaVersion !== 1 ||
+		(r.promote !== undefined &&
+			(r.promote !== true ||
+				r.kind !== "main" ||
+				r.source?.nativeProof !== "verified-public-index-repair")) ||
 		!["main", "helpers", "executor", "remote-peer"].includes(r.kind) ||
 		r.repository?.toLowerCase() !== trigger.repository.toLowerCase() ||
 		!/^[a-f0-9]{40}$/.test(r.commit ?? "") ||
@@ -340,6 +345,8 @@ export async function verifyMirrorPublicationReceipt(
 			throw new Error("Receipt lacks confirmed canonical index");
 		const snapshot = await readIndexSnapshot(run, trigger.repository);
 		if (
+			(r.promote &&
+				(release.prerelease !== false || snapshot.index.channels.stable !== r.version)) ||
 			snapshot.index.generation < (r.generation as number) ||
 			!snapshot.index.releases.some((v) => v.tag === r.tag && v.commit === r.commit)
 		)

@@ -1,4 +1,5 @@
 /** Remote terminal runtime backed by a PTY on a remote executor device. */
+import { FEATURE_PTY_READY_STREAM_V1, PTY_CHANNELS } from "../../shared/executor-protocol/pty";
 import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
 import {
@@ -7,10 +8,10 @@ import {
 } from "../services/device-connection-service";
 import type { TerminalRuntime, TerminalSpawnOptions } from "./runtime";
 
-export const REMOTE_PTY_READY_FEATURE = "pty.ready-stream.v1";
+export const REMOTE_PTY_READY_FEATURE = FEATURE_PTY_READY_STREAM_V1;
 const DEFAULT_READY_TIMEOUT_MS = 15_000;
 const DEFAULT_MAX_QUEUED_WRITE_BYTES = 1024 * 1024;
-const VALID_OUTPUT_CHANNELS = new Set(["pty"]);
+const VALID_OUTPUT_CHANNELS = new Set<string>([PTY_CHANNELS.ChannelPty]);
 
 type SendRpc = (
 	deviceId: string,
@@ -122,7 +123,7 @@ export function spawnRemotePty(
 			longLived: true,
 			onStream: (channel, chunk) => {
 				if (exited) return;
-				if (channel === "pty_ready") {
+				if (channel === PTY_CHANNELS.ChannelPtyReady) {
 					if (!ready) {
 						resolveReady();
 						flushQueuedInput();

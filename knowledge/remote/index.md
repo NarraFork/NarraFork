@@ -20,7 +20,7 @@ keywords:
   - narrafork-vscode
   - rdev_
 status: draft
-verified_at: cf135939ebf92132d5a03bc18cf391d612c36614
+verified_at: 6540fc6844ef3e1dfffe6d9d1833382535f33789
 ---
 # 远程与设备
 

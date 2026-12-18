@@ -2,8 +2,8 @@
  * An ask-in-passing aside is a forked session that replays its host's prefix and
  * appends one question. The host's prefix is cached under the host's prompt cache key,
  * so the aside must send that key (and the same prefix) to read the cache, while its
- * wire session (session-id, thread-id, client_metadata) stays its own: sharing the
- * session would chain it to the host's upstream session state.
+ * routing headers share the host session for cache affinity, while thread-id and
+ * client_metadata preserve the aside's own identity. Its transport remains independent.
  *
  * Observed before the fix: an aside on a ~468K-token session read 4K from cache while
  * the host's next request read 467K, because the aside sent its own fresh key.
@@ -16,7 +16,16 @@ type Captured = { headers: Record<string, string>; body: Record<string, unknown>
 
 async function capture(
 	apiMode: "codex" | "responses" | "completions",
-	params: Pick<ChatParams, "conversationId" | "promptCacheKey" | "history" | "content">,
+	params: Pick<
+		ChatParams,
+		| "conversationId"
+		| "promptCacheKey"
+		| "history"
+		| "content"
+		| "turnId"
+		| "rootTurnId"
+		| "codexLineage"
+	>,
 ): Promise<Captured> {
 	const provider = new OpenAIProvider({
 		id: "nug-test",
@@ -77,15 +86,18 @@ const hostHistory = [
 ];
 
 describe("an aside reads its host's prompt cache", () => {
-	test("Codex (the NUG codex channel): same cache key and prefix, own wire session", async () => {
+	test("Codex (the NUG codex channel): shared cache/session routing with an independent thread", async () => {
 		const host = await capture("codex", {
 			conversationId: "host-conversation",
+			turnId: "host-turn",
 			history: hostHistory,
 			content: "Verify the fix",
 		});
 		const aside = await capture("codex", {
 			conversationId: "aside-conversation",
 			promptCacheKey: "host-conversation",
+			turnId: "aside-turn",
+			codexLineage: { kind: "side", forkedFromThreadId: "host-conversation" },
 			history: hostHistory,
 			content: "What does fusing mean here?",
 		});
@@ -100,8 +112,8 @@ describe("an aside reads its host's prompt cache", () => {
 		const asideInput = aside.body.input as unknown[];
 		expect(asideInput.slice(0, hostInput.length - 1)).toEqual(hostInput.slice(0, -1));
 
-		// The session identity is the aside's own.
-		expect(aside.headers["session-id"]).toBe("aside-conversation");
+		// Routing shares the host session, while the aside keeps its own thread and body identity.
+		expect(aside.headers["session-id"]).toBe("host-conversation");
 		expect(aside.headers["thread-id"]).toBe("aside-conversation");
 		const metadata = aside.body.client_metadata as Record<string, string>;
 		expect(metadata.session_id).toBe("aside-conversation");
@@ -109,6 +121,15 @@ describe("an aside reads its host's prompt cache", () => {
 		expect(metadata["x-codex-window-id"]).not.toBe(
 			(host.body.client_metadata as Record<string, string>)["x-codex-window-id"],
 		);
+		const turn = JSON.parse(aside.headers["x-codex-turn-metadata"] as string);
+		expect(turn).toMatchObject({
+			session_id: "aside-conversation",
+			thread_id: "aside-conversation",
+			turn_id: "aside-turn",
+			root_turn_id: "aside-turn",
+			forked_from_thread_id: "host-conversation",
+			thread_source: "tui_side_chat",
+		});
 	});
 
 	test.each([

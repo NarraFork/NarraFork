@@ -21,3 +21,15 @@ export const KNOWLEDGE_KIND_PRELOAD_TOOLS = [
 ] as const;
 
 export const KNOWLEDGE_KIND_PRELOAD_TOOLS_ADMIN = "KnowledgeAdmin";
+
+/**
+ * Tools a Knowledge Steward narrator does NOT need — denied in toolFilter and tool loading.
+ * MUST contain ONLY clearly-unrelated content tools. NEVER include planning/reflection
+ * control tools (plan mode, pipeline, danger/exit-plan/task reflection, Task), or the agent
+ * loop would stall. A knowledge steward works against the local knowledge base, not the live
+ * web, so web search/fetch are dropped.
+ */
+export const KNOWLEDGE_KIND_DENY_CORE: ReadonlySet<string> = new Set<string>([
+	"WebSearch",
+	"WebFetch",
+]);

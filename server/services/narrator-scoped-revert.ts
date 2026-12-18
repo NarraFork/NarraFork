@@ -14,6 +14,7 @@ import { logger } from "../lib/logger";
 import { broadcastToNarrator } from "../websocket/narrator-ws";
 import { getDefaultLocalFileChangeRuntime } from "./file-change-runtime";
 import type { NarratorPrincipal } from "./narrator-acl";
+import { messageVersionOf } from "./narrator-runtime-counters";
 import {
 	invalidateWorkspaceTreeCache,
 	resetActiveUpstreamSession,
@@ -165,7 +166,7 @@ export async function planNarratorScopedRevert(
 		options?.signal ?? AbortSignal.timeout(60_000),
 	);
 	const narrator = db
-		.select({ messageVersion: narrators.messageVersion })
+		.select({ messageVersion: messageVersionOf(narrators) })
 		.from(narrators)
 		.where(eq(narrators.id, narratorId))
 		.get();

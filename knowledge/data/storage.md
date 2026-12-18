@@ -12,6 +12,8 @@ anchors:
   - server/services/storage-history-service.ts
   - server/db/backend/sqlite-maintenance.ts
   - frontend/components/settings/BlockBackfillCard.tsx
+  - frontend/components/settings/DatabaseIntegrityCard.tsx
+  - shared/database-integrity.ts
   - frontend/components/settings/StorageRetentionSection.tsx
   - frontend/components/settings/StorageSection.tsx
   - frontend/routes/admin/storage.tsx
@@ -48,13 +50,15 @@ keywords:
   - /admin/storage
   - invalidateStorageCache
 status: draft
-verified_at: 8c1a195dd8346d7c3c1cddf92a80303ec972b635
+verified_at: b105ad3b0f5ba12563a527ba3cd8a8f8713eeb9b
 ---
 # 存储管理与清理
 
 管理员在设置页查看各类数据占用、预览并清理历史会话和工具调用载荷、手动回收数据库空间。全部是 admin 路由（`requireAdmin`），挂在 `/api/storage`。
 
 ## 关键规则
+- `DatabaseIntegrityCard` 是独立于占用统计的 SQLite 完整性检查。仅管理员手动 `POST /database/integrity/start`（`mode: quick|full`），`GET /database/integrity/status` 查看当前或本进程最近的结果，`POST /database/integrity/cancel` 按 `id` 取消。打开页面只读状态，运行期间每 2 秒刷新，离开页面不停止检查。两种模式都读全库且不限时；PG 状态为 `unsupported`、写请求 501。损坏标记与离线修复见[实例锁、完整性与重启恢复](../platform/instance-recovery.md)。
+- 修复标记无效时卡片显示 `verify`，建议完整检查而非恢复备份。数据库卷可用空间不足以保留 WAL 余量时停止检查，报告无法判断而非损坏。
 - 扫描按类别独立作业：`database`、`uploads`、`chatAttachments`、`shares`、`worktrees`、`treeSnapshots`、`requestRecordings`、`savedRequestRecordings`、`dormantIgnored`、`containers`（`shared/storage-categories.ts`）。每类有自己的槽和 abort；同类已在跑时返回当前状态而不叠加（`storage-scan-job.ts`）。路由 `/scan/start`、`/scan/status`、`/scan/cancel`。start/cancel 的 `categories` 收名字（`routes/storage.ts:parseStorageScanSelection`）：本服务器没有的类别（旧页面发来的已删类别，如 P5 删掉的 `coordinatorOutputs`）被丢掉，只剩这类名字时什么都不启动也不取消（不会变成「全部」）；格式不对仍 400。
 - 数据库体积测量走 `DatabaseStoragePort`：SQLite 由 worker 执行分片扫描；后端不能测量就拒绝（`DatabaseStorageUnsupportedError`），不返回零值（`storage/database-storage-port.ts`、`storage/store.ts`）。
 - SQLite 的 `database` 类别总量是整组文件：主库及其 `-wal`/`-shm`，加上主库旁前缀快照库 `narrafork-prefix-snapshots.db` 的三个文件（`storage/sqlite-database-storage.ts`）。快照库只用异步 `stat` 量大小，放在明细的 `prefixSnapshotStore` 里，不做 dbstat，也不计入 `categories`/`objectBytes`/`freelistBytes`（那些只描述主库）（`database-cleanup-service.ts:scanDatabaseBreakdown`）。前端在类别卡片的文件行后加「前缀快照 …」，并在内容分布里单列一行（`StorageSection.tsx`）。清理前后的体积对比仍只算主库。
@@ -66,6 +70,7 @@ verified_at: 8c1a195dd8346d7c3c1cddf92a80303ec972b635
 - 孤儿上传目录清理（`storage-service.ts:cleanupOrphanedUploads`）：会话 ID 与“哪些会话的消息引用了图片”都在读 Worker 上按 ID 分页读取（每页 256，`worker-required`）；引用判断在 SQL 里做（`storage/upload-reference-predicate.ts:uploadReferencePredicate`，SQLite 用 json1、PG 用 jsonb），只有 owner ID 越过 Worker 边界。删目录前再按主键查一次会话是否存在（`narratorExistsNow`），分页读之后新建的会话保留目录。
 - 聊天附件清理（`storage-service.ts:cleanupOrphanedChatAttachments`）：过期草稿的删除语句自带草稿条件（`message_id IS NULL` 且超期），读之后被消息认领的草稿不删，只删实际删掉的行对应的文件；房间目录删除前按主键复查房间（`chatRoomExistsNow`）；没有行的附件文件若仍在发布中（`isChatAttachmentPublishing`）或删除前查到已入库（`chatAttachmentRecordedNow`）则保留。
 - 历史保留策略（`/api/storage/database/history`：`jobs`、`preview`、`cleanup`、`cancel`，请求体上限 8192 字节）有两个目标 `toolCallPayloads` 与 `messageHistory`（`shared/storage-retention.ts`），规则存 `settings.storageRetention.<target>`（`retentionDays` 1..36500 或 null，`autoCleanup` 默认关）；`storage-history-runtime.ts:startStorageHistoryRetention` 启动自动清理并在设置变化时重新对账；实际改写在 `storage-history-mutations.ts`，不删除 refs 和执行回执，`Write/Edit/StructSed/GenUI` 的输入不被清除，因为旧版首次触碰文件的重建还要用（`retainsStorageReplayInput`）。
+- 工具结果可能在旁表 `narrator_tool_outputs`（见[工具调用记录](../narrator/messages/tool-calls.md)）：数据库清理的「清空工具载荷」和单条历史清理都先删旁表行再改账本，大小统计和预览样本按 `toolOutputSql` 读有效结果。
 - 工具调用被清理的状态是显式列 `narrator_tool_calls.output_cleared`：`storage-history-mutations.ts` 在写入 `clearedToolOutput()` 标记的同一条 UPDATE 里置 1，其它写 `output_json` 的路径（结果落库、中断、重启恢复、重跑重置）和 `database-cleanup-service.ts` 的整列置空都把它置回 0，所以它始终等于「`output_json` 是清理标记」。读者一律用 `shared/narrator-blocks/retention.ts:clearedToolOutputSql()`（返回这一列），不再前缀探测 `output_json`；候选扫描（`lib/db-worker/storage-history-query.ts`）用它排除已清理的行。列出现前就清理过的行由后台任务 `tool-output-cleared-backfill.ts` 补标：仅 SQLite，按 rowid 每片 2000 行一条 UPDATE，每次 tick 预算 50ms，游标存在 `maintenance_jobs`（重启续跑，走到启动时的最大 rowid 即标记完成，之后不再扫描）。补完之前，这些旧行读作未清理，内容就是清理标记本身。SQLite 迁移由生成器产生、不能手加数据语句，所以不在迁移里回填；PostgreSQL 从不清理，只有旧版导入带来的行需要用 `TOOL_OUTPUT_CLEARED_BACKFILL_SQL` 做自定义迁移。`ensureColumns` 补列时也直接执行这条语句（见[表结构](schema.md)）。
 - 旧的 `/database/preview`、`/database/cleanup` 在 `target=toolCallPayloads` 时转入同一套历史作业（`routes/storage.ts`），所以旧客户端也不会同步删。
 - 区块回填：`GET /blocks/backfill`、`POST /blocks/backfill/pause`、`POST /blocks/projection`；前端 `BlockBackfillCard` 只在回填进行时显示。
@@ -77,7 +82,7 @@ verified_at: 8c1a195dd8346d7c3c1cddf92a80303ec972b635
 - `server/services/database-cleanup-service.ts`：预览、执行、`vacuumDatabase`。
 - `server/services/storage-service.ts`：非数据库类别的扫描与缓存。
 - `server/db/backend/sqlite-maintenance.ts`：checkpoint / VACUUM 的 SQLite 实现。
-- 前端：`frontend/components/settings/StorageSection.tsx`（路由 `/settings/storage`、`/admin/storage`）、`StorageRetentionSection.tsx`（保留策略）、`BlockBackfillCard.tsx`；数据导入导出的卡片见 [数据导入导出](portability.md)。
+- 前端：`frontend/components/settings/StorageSection.tsx`（路由 `/settings/storage`、`/admin/storage`）、`StorageRetentionSection.tsx`（保留策略）、`TableRetentionSection.tsx`（后台清理窗口，见[只增表的保留清理](table-retention.md)）、`BlockBackfillCard.tsx`；数据导入导出的卡片见 [数据导入导出](portability.md)。
 - `server/services/storage-history-service.ts`、`storage-history-runtime.ts`、`storage-history-mutations.ts`：保留策略的作业、运行时与改写。
 
 ## 改它时
@@ -90,4 +95,4 @@ verified_at: 8c1a195dd8346d7c3c1cddf92a80303ec972b635
 ## 相关
 - [PostgreSQL 后端](postgres.md)：PG 下统计与 VACUUM 的行为。
 - [数据导入导出](portability.md)
-- [只增表的保留清理](table-retention.md)：系统表（审计、OAuth 凭证、运行记录、已删会话遗留行）的自动保留，不经这里的设置。
+- [只增表的保留清理](table-retention.md)：系统表（审计、OAuth 凭证、运行记录、已删会话遗留行）的自动保留，窗口是单独的 `settings.tableRetention`，不经这里的历史保留策略。

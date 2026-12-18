@@ -34,11 +34,7 @@ export function markCleanShutdown(sqlite: Database): void {
 /**
  * Read the clean-shutdown marker WITHOUT resetting it.
  *
- * Must be called before {@link ensureFts}, which resets `application_id` to 0
- * after deciding whether to rebuild the FTS indexes. The value read here reflects
- * how the *previous* process exited: `wasClean === true` means the last run wrote
- * the clean marker on graceful shutdown (so the DB and FTS indexes are trustworthy
- * and the expensive startup integrity check can be skipped).
+ * Read it before startup consumes it. A clean shutdown is not a database health verdict.
  */
 export function readCleanShutdownState(sqlite: Database): { wasClean: boolean } {
 	const appId =
@@ -63,9 +59,7 @@ export function consumeCleanShutdownState(sqlite: Database): { wasClean: boolean
 
 /** Env flag: rebuild every FTS index after an unclean shutdown, before serving. An operator's
  * explicit choice of a slow startup; without it, startup reads no index (see `ensureFts`). */
-const FORCE_FULL_FTS_REBUILD =
-	process.env.NARRAFORK_DB_FULL_INTEGRITY_CHECK === "1" ||
-	process.env.NARRAFORK_FTS_FULL_REBUILD === "1";
+const FORCE_FULL_FTS_REBUILD = process.env.NARRAFORK_FTS_FULL_REBUILD === "1";
 
 /** The FTS indexes `ensureFts` manages: the ones it rebuilds when a check finds them broken. */
 export const FTS_INDEX_TABLES = [
@@ -434,7 +428,7 @@ export function ensureFts(
 		 */
 		wasClean?: boolean;
 		/**
-		 * Indexes an earlier background integrity check found corrupt (`ftsIndexFindings`), to
+		 * Indexes an earlier manual integrity check found corrupt (`ftsIndexFindings`), to
 		 * rebuild now. Startup itself reads no index to find out.
 		 */
 		repairFtsTables?: readonly string[];
@@ -863,13 +857,13 @@ export function ensureFts(
 	// Three reasons, none of which reads an index to find out:
 	//   1) Migration (tokenizer change / dropped-and-recreated table): the index is empty or
 	//      built with the wrong tokenizer, so every index is rebuilt.
-	//   2) A background integrity check found an index corrupt (`repairFtsTables`): that index.
+	//   2) A manual integrity check found an index corrupt (`repairFtsTables`): that index.
 	//   3) An unclean shutdown with NARRAFORK_FTS_FULL_REBUILD=1: every index, by request.
 	// An unclean shutdown alone probes nothing. FTS5's 'integrity-check' reads the whole index
 	// (and, for external content, the whole content table) on the main thread before the server
 	// listens, and it needs the write lock, so it cannot move off this thread: on a 47 GB database
 	// the server sat unreachable in it. WAL commits an index change with the row it indexes, so a
-	// crash cannot split them; the background `quick_check` (integrity-check.ts) runs FTS5's own
+	// crash cannot split them; the manual `quick_check` (integrity-check.ts) runs FTS5's own
 	// check read-only in a subprocess and names any index it finds broken for the next startup.
 	const migrationForcedRebuild = ftsTablesRecreated.length > 0;
 	const forcedAfterCrash = uncleanShutdown && FORCE_FULL_FTS_REBUILD;

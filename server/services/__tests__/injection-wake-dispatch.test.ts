@@ -41,6 +41,8 @@ interface RunCall {
 	binding: unknown;
 	principal: unknown;
 	sessionUser: string | null | undefined;
+	entry: unknown;
+	inboxWake: unknown;
 }
 const runCalls: RunCall[] = [];
 let runThrows: Error | null = null;
@@ -60,13 +62,17 @@ spyOn(runModule, "startNarratorRun").mockImplementation(async (request) => {
 		binding: request.binding,
 		principal: request.principal,
 		sessionUser: request.active?._currentUserId,
+		entry: request.entry,
+		inboxWake: request.inboxWake,
 	});
 	if (runThrows) throw runThrows;
 	return { started: true, foreground: idle, terminal: idle, completion: idle };
 });
 const { getExecutionOwner, tryClaimExecution } = await import("../agent-runtime/ownership");
 
-const { startInjectionContinuationIfPossible } = await import("../narrator-session");
+const { hasUnansweredTurnInput, startInjectionContinuationIfPossible } = await import(
+	"../narrator-session"
+);
 // Preserve collaborator initialization order without unused/shadowed local bindings.
 await import("../parent-inbound-queue");
 await import("../bg-completion-queue");
@@ -426,5 +432,144 @@ describe("a session with no relationship at all", () => {
 		expect(result.started).toBe(true);
 		await waitUntil(() => runCalls.length > 0);
 		expect(runCalls[0]).toMatchObject({ narratorId: PARENT_ID, text: "" });
+	});
+});
+
+/**
+ * History rows for the "nothing unread" wake: a narrator whose history ends on its own reply,
+ * optionally followed by host rows.
+ */
+let seq = 0;
+function seedRow(narratorId: string, role: string, contentJson: unknown[], text = "") {
+	const id = `${narratorId}-row-${++seq}`;
+	sqlite
+		.prepare(
+			`INSERT INTO narrator_messages (id, narrator_id, role, origin, content_json, content_text, created_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		)
+		.run(
+			id,
+			narratorId,
+			role,
+			role === "assistant" ? null : "system",
+			JSON.stringify(contentJson),
+			text,
+			now,
+		);
+	sqlite
+		.prepare(
+			"INSERT INTO narrator_message_refs (id, narrator_id, message_id, seq) VALUES (?, ?, ?, ?)",
+		)
+		.run(`${id}-ref`, narratorId, id, seq);
+	sqlite.run(
+		"INSERT INTO narrator_runtime (narrator_id, next_seq) VALUES (?, ?) ON CONFLICT(narrator_id) DO UPDATE SET next_seq = excluded.next_seq",
+		[narratorId, seq + 1],
+	);
+}
+const reply = (id: string) => seedRow(id, "assistant", [{ type: "text", text: "Done." }], "Done.");
+const toolNotice = (id: string, type: "tool_loaded" | "tool_unloaded", name: string) =>
+	seedRow(
+		id,
+		"user",
+		[{ type, toolName: name, toolNames: [name], text: `[${name} ${type}]` }],
+		`[${name} ${type}]`,
+	);
+const contextUpdate = (id: string) =>
+	seedRow(
+		id,
+		"sys",
+		[
+			{ type: "text", text: "Context updated: devices, tools.availability" },
+			{ type: "context_update", epochId: "e1", changes: [] },
+		],
+		"Context updated: devices, tools.availability",
+	);
+const injection = (id: string) =>
+	seedRow(
+		id,
+		"sys",
+		[{ type: "system_injection", source: "background_task", text: "The build finished." }],
+		"The build finished.",
+	);
+
+describe("a wake with nothing unread", () => {
+	test("a history that ends on the session's reply starts only for queued inbox input", async () => {
+		seedNarrator(PARENT_ID);
+		reply(PARENT_ID);
+
+		const result = await startInjectionContinuationIfPossible(PARENT_ID, "en");
+		expect(result.started).toBe(true);
+		await waitUntil(() => runCalls.length > 0);
+		// The orchestrator stops before any model request unless the inbox drain delivers input.
+		expect(runCalls[0]).toMatchObject({ entry: "injection", inboxWake: true });
+	});
+
+	test("tool load and unload notices and a context update after the reply are nothing to answer", async () => {
+		seedNarrator(PARENT_ID);
+		reply(PARENT_ID);
+		toolNotice(PARENT_ID, "tool_unloaded", "SwitchDevice");
+		toolNotice(PARENT_ID, "tool_loaded", "ContextBrief");
+		contextUpdate(PARENT_ID);
+
+		await startInjectionContinuationIfPossible(PARENT_ID, "en");
+		await waitUntil(() => runCalls.length > 0);
+		expect(runCalls[0]).toMatchObject({ entry: "injection", inboxWake: true });
+	});
+
+	test("an injected row after the reply is the turn's input, and the run starts on it", async () => {
+		seedNarrator(PARENT_ID);
+		reply(PARENT_ID);
+		injection(PARENT_ID);
+
+		await startInjectionContinuationIfPossible(PARENT_ID, "en");
+		await waitUntil(() => runCalls.length > 0);
+		expect(runCalls[0]).toMatchObject({ entry: "injection", text: "" });
+		expect(runCalls[0].inboxWake).toBeUndefined();
+	});
+});
+
+describe("hasUnansweredTurnInput", () => {
+	const row = (role: string, contentJson: unknown[] = [{ type: "text", text: "x" }]) => ({
+		role,
+		contentJson,
+	});
+	const notice = (type: string) => row("user", [{ type, toolName: "T", text: "t" }]);
+
+	test("a reply last means nothing is unread", () => {
+		expect(hasUnansweredTurnInput([row("user"), row("assistant")])).toBe(false);
+		expect(hasUnansweredTurnInput([])).toBe(false);
+	});
+
+	test("a user or injected row after the reply is unread", () => {
+		expect(hasUnansweredTurnInput([row("assistant"), row("user")])).toBe(true);
+		expect(hasUnansweredTurnInput([row("assistant"), row("sys")])).toBe(true);
+	});
+
+	test("context-change rows are looked past, an injection under them still counts", () => {
+		const update = row("sys", [
+			{ type: "text", text: "Context updated" },
+			{ type: "context_update" },
+		]);
+		expect(
+			hasUnansweredTurnInput([
+				row("assistant"),
+				notice("tool_unloaded"),
+				notice("tool_loaded"),
+				update,
+			]),
+		).toBe(false);
+		expect(hasUnansweredTurnInput([row("assistant"), row("sys"), notice("tool_loaded")])).toBe(
+			true,
+		);
+	});
+
+	test("subagent rows and epoch markers are not the session's own turn", () => {
+		expect(
+			hasUnansweredTurnInput([
+				row("assistant"),
+				{ ...row("user"), parentToolUseId: "toolu_1" },
+				row("system", [{ type: "epoch" }]),
+			]),
+		).toBe(false);
 	});
 });

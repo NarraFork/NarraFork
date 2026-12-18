@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/narrafork/executor/internal/protocol"
 )
 
 // Keep these argv and wire fields in sync with git-commit-preview-parse.ts.
@@ -218,8 +220,8 @@ func commitFileFailure(status string, maxBytes int64) (any, error) {
 	return commitPreviewResult(map[string]string{"found": "1", "fileStatus": status}, "", false, maxBytes)
 }
 
-func (h *Handlers) workspaceCommitPreview(g *workspaceGit, op string, params map[string]any, maxBytes int64) (any, error) {
-	sha := stringParam(params, "commit")
+func (h *Handlers) workspaceCommitPreview(g *workspaceGit, op string, req *protocol.GitWorkspaceRequest, maxBytes int64) (any, error) {
+	sha := req.Commit
 	if !validCommitSHA(sha) {
 		return nil, fmt.Errorf("invalid commit SHA")
 	}
@@ -241,7 +243,7 @@ func (h *Handlers) workspaceCommitPreview(g *workspaceGit, op string, params map
 	if op == "commitDetail" {
 		return h.commitDetail(g, sha, maxBytes)
 	}
-	path, oldPath := stringParam(params, "path"), stringParam(params, "oldPath")
+	path, oldPath := req.Path, req.OldPath
 	if err := historicalGitPath(path); err != nil {
 		return nil, err
 	}

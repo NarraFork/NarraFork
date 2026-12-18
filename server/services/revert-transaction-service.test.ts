@@ -26,7 +26,7 @@ import {
 	workspace,
 	write,
 } from "./__tests__/revert-transaction.fixture";
-
+import { exactly, writeRuntimeCountersSync } from "./narrator-runtime-counters";
 import { RevertMutationJournal } from "./revert-mutation-journal";
 import { RevertSelectionService } from "./revert-selection-service";
 
@@ -406,8 +406,9 @@ describe("independent file restoration", () => {
 	});
 	test("a version-only change does not veto a structurally identical confirmed plan", async () => {
 		const { a, plan } = await twoFiles();
+		writeRuntimeCountersSync(db, "narrator", [exactly("message_version", 8)]);
 		db.update(schema.narrators)
-			.set({ messageVersion: 8, status: "working" })
+			.set({ status: "working" })
 			.where(eq(schema.narrators.id, "narrator"))
 			.run();
 		const result = await execution(plan).whenSettled;
@@ -441,8 +442,9 @@ describe("independent file restoration", () => {
 					seq: 999,
 				})
 				.run();
+			writeRuntimeCountersSync(db, "narrator", [exactly("message_version", 8)]);
 			db.update(schema.narrators)
-				.set({ messageVersion: 8, status: "working" })
+				.set({ status: "working" })
 				.where(eq(schema.narrators.id, "narrator"))
 				.run();
 			const result = await execution(plan).whenSettled;
@@ -469,13 +471,13 @@ describe("independent file restoration", () => {
 		) {
 			if (!scheduled && request.expectedMessageVersion !== undefined) {
 				scheduled = true;
-				queueMicrotask(() =>
-					db
-						.update(schema.narrators)
-						.set({ messageVersion: 8, status: "working" })
+				queueMicrotask(() => {
+					writeRuntimeCountersSync(db, "narrator", [exactly("message_version", 8)]);
+					db.update(schema.narrators)
+						.set({ status: "working" })
 						.where(eq(schema.narrators.id, "narrator"))
-						.run(),
-				);
+						.run();
+				});
 			}
 			return realCollect.call(this, request);
 		});
@@ -493,10 +495,7 @@ describe("independent file restoration", () => {
 	test("a selected message change still rejects before file dispatch", async () => {
 		const { a, plan } = await twoFiles();
 		db.update(schema.narratorMessages).set({ contentJson: [] }).run();
-		db.update(schema.narrators)
-			.set({ messageVersion: 8 })
-			.where(eq(schema.narrators.id, "narrator"))
-			.run();
+		writeRuntimeCountersSync(db, "narrator", [exactly("message_version", 8)]);
 		await expect((await settleWorkerRead(execution(plan).whenSettled)).result()).rejects.toThrow();
 		expect(await fs.readFile(a, "utf8")).toBe("changed");
 		expect(operation(plan)?.status).toBe("prepared");
@@ -557,10 +556,7 @@ describe("independent file restoration", () => {
 							})
 							.run();
 					}
-					db.update(schema.narrators)
-						.set({ messageVersion: 8 })
-						.where(eq(schema.narrators.id, "narrator"))
-						.run();
+					writeRuntimeCountersSync(db, "narrator", [exactly("message_version", 8)]);
 				},
 			);
 			try {
@@ -589,10 +585,7 @@ describe("independent file restoration", () => {
 		db.insert(schema.narratorMessageRefs)
 			.values({ id: "new-suffix-ref", narratorId: "narrator", messageId: "new-suffix", seq: 999 })
 			.run();
-		db.update(schema.narrators)
-			.set({ messageVersion: 8 })
-			.where(eq(schema.narrators.id, "narrator"))
-			.run();
+		writeRuntimeCountersSync(db, "narrator", [exactly("message_version", 8)]);
 		await expect((await settleWorkerRead(execution(plan).whenSettled)).result()).rejects.toThrow();
 		expect(await fs.readFile(a, "utf8")).toBe("changed");
 		expect(operation(plan)?.status).toBe("prepared");

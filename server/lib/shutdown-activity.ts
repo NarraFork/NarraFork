@@ -2,13 +2,9 @@
  * Tracks the outcome of each graceful-shutdown teardown step so the shutdown sequence can
  * decide, at the very end, whether the database clean-shutdown marker may be persisted.
  *
- * The clean marker means "the previous process reached a quiescent, consistent state, so the
- * next startup may skip the expensive integrity check + FTS rebuild". That guarantee only holds
- * when in-flight requests drained AND every teardown step finished successfully. If any step
- * timed out or threw, we must NOT persist the marker — the next startup should run its integrity
- * check because we cannot prove the DB is consistent. On that degraded path the shutdown still
- * releases the instance lock (so an update-handoff replacement can start), it just skips the
- * clean marker.
+ * The clean marker certifies that in-flight requests drained and every teardown step
+ * finished successfully. A degraded shutdown releases the instance lock for handoff
+ * but must not persist the marker. Neither outcome schedules a database scan.
  */
 import { hotSafe } from "./hot-safe";
 

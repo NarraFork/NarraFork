@@ -110,6 +110,7 @@ describe("ordinary restart of an independent session", () => {
 				false,
 				undefined,
 				{
+					entry: "restart_recovery",
 					resumeRunId: RUN,
 					recovered: true,
 					recoveryObservation: expect.objectContaining({ id: CHILD, logicalRunId: RUN }),

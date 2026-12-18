@@ -10,6 +10,7 @@
  */
 
 import { TEAM_TRAIT } from "@shared/team-trait";
+import type { CodexRequestLineage } from "./agent/codex-request";
 
 // ---------------------------------------------------------------------------
 // Variant helpers
@@ -170,6 +171,100 @@ export function isDraftTrait(trait: string): boolean {
  */
 export const NARRATOR_RECOVERY_OFFERED_TRAIT_PREFIX = "recovery-offered:";
 
+/** Versioned, server-only Codex thread/turn lineage for subagents and side conversations. */
+export const NARRATOR_CODEX_LINEAGE_TRAIT_PREFIX = "codex-lineage:";
+const CODEX_LINEAGE_TRAIT_MAX_LENGTH = 2048;
+const CODEX_LINEAGE_ID_MAX_LENGTH = 128;
+const CODEX_LINEAGE_AGENT_NAME_MAX_LENGTH = 512;
+const CODEX_LINEAGE_ID_FIELDS = [
+	"sessionId",
+	"parentThreadId",
+	"parentTurnId",
+	"rootTurnId",
+	"forkedFromThreadId",
+] as const;
+
+function normalizeCodexLineage(value: unknown): CodexRequestLineage | null {
+	if (!value || typeof value !== "object") return null;
+	const candidate = value as Record<string, unknown>;
+	if (candidate.kind !== "subagent" && candidate.kind !== "side") return null;
+	const lineage: CodexRequestLineage = { kind: candidate.kind };
+	for (const field of CODEX_LINEAGE_ID_FIELDS) {
+		const fieldValue = candidate[field];
+		if (fieldValue === undefined) continue;
+		if (
+			typeof fieldValue !== "string" ||
+			!fieldValue ||
+			fieldValue.length > CODEX_LINEAGE_ID_MAX_LENGTH
+		) {
+			return null;
+		}
+		lineage[field] = fieldValue;
+	}
+	if (candidate.agentName !== undefined) {
+		if (
+			typeof candidate.agentName !== "string" ||
+			!candidate.agentName ||
+			candidate.agentName.length > CODEX_LINEAGE_AGENT_NAME_MAX_LENGTH
+		) {
+			return null;
+		}
+		lineage.agentName = candidate.agentName;
+	}
+	return lineage;
+}
+
+/** Read the first valid Codex lineage trait without trusting unbounded persisted JSON. */
+export function codexLineageFromTraits(raw: unknown): CodexRequestLineage | undefined {
+	for (const trait of parseTraits(raw)) {
+		if (
+			!trait.startsWith(NARRATOR_CODEX_LINEAGE_TRAIT_PREFIX) ||
+			trait.length > CODEX_LINEAGE_TRAIT_MAX_LENGTH
+		) {
+			continue;
+		}
+		try {
+			const json = Buffer.from(
+				trait.slice(NARRATOR_CODEX_LINEAGE_TRAIT_PREFIX.length),
+				"base64url",
+			).toString("utf-8");
+			const parsed = JSON.parse(json) as Record<string, unknown>;
+			if (parsed.version !== 1) continue;
+			const lineage = normalizeCodexLineage(parsed);
+			if (lineage) return lineage;
+		} catch {
+			// Malformed internal state is absent, never a reason to break session startup.
+		}
+	}
+	return undefined;
+}
+
+/** Pre-lineage asides borrowed a cache key, but it need not identify their source thread. */
+export function narratorCodexLineage(narrator: {
+	traits: unknown;
+	isAskInPassing?: boolean | null;
+}): CodexRequestLineage | undefined {
+	return (
+		codexLineageFromTraits(narrator.traits) ??
+		(narrator.isAskInPassing ? { kind: "side" } : undefined)
+	);
+}
+
+/** Replace (or, with no lineage, remove) the server-only Codex lineage trait. */
+export function withCodexLineageTrait(
+	traits: string[],
+	lineage: CodexRequestLineage | null | undefined,
+): string[] {
+	const rest = traits.filter((trait) => !trait.startsWith(NARRATOR_CODEX_LINEAGE_TRAIT_PREFIX));
+	const normalized = normalizeCodexLineage(lineage);
+	if (!normalized) return rest;
+	const trait = `${NARRATOR_CODEX_LINEAGE_TRAIT_PREFIX}${Buffer.from(
+		JSON.stringify({ version: 1, ...normalized }),
+		"utf-8",
+	).toString("base64url")}`;
+	return trait.length <= CODEX_LINEAGE_TRAIT_MAX_LENGTH ? [...rest, trait] : rest;
+}
+
 /**
  * Trait prefix carrying the prompt cache key an ask-in-passing aside sends instead of
  * its own conversation id. The aside replays its host's prefix, and the host's prefix
@@ -192,6 +287,19 @@ export function promptCacheKeyFromTraits(raw: unknown): string | undefined {
 }
 
 /**
+ * Generic provider cache keys belong to full-prefix asides, not independent subagents.
+ * Ignore the legacy root key on ordinary subagents; their Codex root lives in lineage.
+ */
+export function narratorPromptCacheKey(narrator: {
+	traits: unknown;
+	type?: string | null;
+	isAskInPassing?: boolean | null;
+}): string | undefined {
+	if (narrator.type === "subagent" && !narrator.isAskInPassing) return undefined;
+	return promptCacheKeyFromTraits(narrator.traits);
+}
+
+/**
  * The prompt cache key an aside asked from `source` should send: the key `source`'s own
  * requests were cached under. That is the key `source` itself borrowed when it is an
  * aside too (its prefix is its host's), otherwise its upstream conversation id. `null`
@@ -199,12 +307,41 @@ export function promptCacheKeyFromTraits(raw: unknown): string | undefined {
  */
 export function askInPassingPromptCacheKey(source: {
 	traits: unknown;
+	type?: string | null;
+	isAskInPassing?: boolean | null;
 	apiConversationId: string | null;
 }): string | null {
-	return promptCacheKeyFromTraits(source.traits) ?? source.apiConversationId ?? null;
+	return narratorPromptCacheKey(source) ?? source.apiConversationId ?? null;
 }
 
 /** Replace (or, with no key, remove) the prompt cache key a narrator's traits pin. */
+/**
+ * The sticky session an aside borrows its first credential from: its host narrator's. Credential
+ * pools remember which account served each narrator; an aside is a new narrator with no such
+ * entry, and an account other than the host's never saw the cached prefix it repeats.
+ */
+export function askInPassingStickySessionSeed(narrator: {
+	isAskInPassing?: boolean | null;
+	askInPassingGroupId?: string | null;
+}): string | undefined {
+	return narrator.isAskInPassing ? (narrator.askInPassingGroupId ?? undefined) : undefined;
+}
+
+/**
+ * Credential affinity starts at the direct parent for a subagent, while an aside keeps
+ * borrowing its display host. The child's own narratorId remains its stickySessionKey.
+ */
+export function narratorStickySessionSeed(narrator: {
+	type?: string | null;
+	parentNarratorId?: string | null;
+	isAskInPassing?: boolean | null;
+	askInPassingGroupId?: string | null;
+}): string | undefined {
+	const asideSeed = askInPassingStickySessionSeed(narrator);
+	if (asideSeed) return asideSeed;
+	return narrator.type === "subagent" ? (narrator.parentNarratorId ?? undefined) : undefined;
+}
+
 export function withPromptCacheKeyTrait(
 	traits: string[],
 	key: string | null | undefined,
@@ -230,6 +367,7 @@ export const NARRATOR_INTERNAL_TRAIT_PREFIXES = [
 	NARRATOR_DRAFT_TRAIT_PREFIX,
 	NARRATOR_RECOVERY_OFFERED_TRAIT_PREFIX,
 	NARRATOR_PROMPT_CACHE_KEY_TRAIT_PREFIX,
+	NARRATOR_CODEX_LINEAGE_TRAIT_PREFIX,
 ] as const;
 
 /** Whether this trait is server-internal bookkeeping that must stay out of responses. */

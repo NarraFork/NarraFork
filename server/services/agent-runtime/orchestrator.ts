@@ -62,7 +62,9 @@ import {
 	isBotNarrator,
 	isPlanModeTrait,
 	isTeamNarrator,
-	promptCacheKeyFromTraits,
+	narratorCodexLineage,
+	narratorPromptCacheKey,
+	narratorStickySessionSeed,
 	redactDraftTraits,
 	userSendChannel,
 } from "../../lib/narrator-utils";
@@ -137,6 +139,7 @@ import {
 	toBufferSummary,
 } from "../narrator-buffer";
 import { runCustomCompact, runPlanCompact } from "../narrator-compact";
+import { writeNarratorContextBlobsSync } from "../narrator-context-blobs";
 import {
 	flushNarratorContextUsage,
 	freezeNarratorContextComposition,
@@ -388,6 +391,8 @@ export const PASS_NARRATOR_COLUMNS = {
 	traits: true,
 	title: true,
 	parentNarratorId: true,
+	isAskInPassing: true,
+	askInPassingGroupId: true,
 	model: true,
 	reasoningEffort: true,
 	policySourceNarratorId: true,
@@ -1016,8 +1021,15 @@ export async function runAgentLoopUnlocked(
 				const inboxInput = await drainAndPersistPendingInjections(active);
 				if (requireInboxInput) {
 					requireInboxInput = false;
-					// The last queued receipt may have been discarded after the wake probe.
-					if (!inboxInput) break;
+					// The last queued receipt may have been discarded after the wake probe, or a wake
+					// found nothing unread (an injected row another turn already answered).
+					if (!inboxInput) {
+						logger.info("Run stopped before its model request: no unread input", {
+							narratorId,
+							logicalRunId: run?.logicalRunId,
+						});
+						break;
+					}
 				}
 			}
 
@@ -1131,7 +1143,8 @@ export async function runAgentLoopUnlocked(
 						(!tool.isAvailable || tool.isAvailable()) &&
 						profileToolFilter(tool) &&
 						(!oauthRuntime || oauthRuntime.allowedTools.has(tool.name)) &&
-						!active._disabledTools.has(tool.name)
+						!active._disabledTools.has(tool.name) &&
+						!(active._narratorKind === "knowledge" && KNOWLEDGE_KIND_DENY_CORE.has(tool.name))
 					)
 						managedOptionalTools.add(tool.name);
 				}
@@ -1219,9 +1232,11 @@ export async function runAgentLoopUnlocked(
 					);
 				}
 				if (runtimePolicy.tools.builtin !== "all") return true;
+				if (active._narratorKind === "knowledge" && KNOWLEDGE_KIND_DENY_CORE.has(tool.name))
+					return false;
 				if (outlineEditCore && tool.name === OUTLINE_EDIT_TOOL) return true;
 				if (OPTIONAL_TOOLS.has(tool.name)) return managedOptionalTools.has(tool.name);
-				return active._narratorKind !== "knowledge" || !KNOWLEDGE_KIND_DENY_CORE.has(tool.name);
+				return true;
 			};
 			const toolLoadingInput = (identity: RequestModelIdentity) => ({
 				// Freeze one request's derivation; live active membership is only for execution.
@@ -1410,6 +1425,26 @@ export async function runAgentLoopUnlocked(
 						});
 					}
 				}
+				const toolSearchAvailable =
+					(runtimePolicy.tools.builtin === "all" ||
+						runtimePolicy.tools.builtin.includes("ToolSearch")) &&
+					!active._disabledTools.has("ToolSearch") &&
+					(!currentOAuth || currentOAuth.allowedTools.has("ToolSearch"));
+				const toolCatalogHint = toolSearchAvailable
+					? await (await import("../tool-loading-service"))
+							.buildToolCatalogHint({
+								narratorId,
+								userId: actingUserId,
+								locale,
+							})
+							.catch((error: unknown) => {
+								logger.warn("Tool catalogue hint unavailable", {
+									narratorId,
+									error: error instanceof Error ? error.message : String(error),
+								});
+								return "";
+							})
+					: "";
 				const built = await buildSystemPrompt(
 					{
 						systemPrompt: currentOAuth
@@ -1488,6 +1523,7 @@ export async function runAgentLoopUnlocked(
 								: `Function WebSearch channel available: ${hasUsableFunctionSearchChannelFor(model.provider)}.`,
 							scheduledRecallHint,
 							pendingQuestionHint,
+							toolCatalogHint,
 						]
 							.filter(Boolean)
 							.join("\n\n"),
@@ -1899,14 +1935,13 @@ export async function runAgentLoopUnlocked(
 				onAssistantMessageFinalized: () => runDeferredPlanApproval(active),
 				onClearCompactSummary: async () => {
 					if (!active._usedCompactSummary) return;
-					await db
-						.update(narrators)
-						.set({
-							contextSummary: null,
-							contextSummaryChars: 0,
-							updatedAt: new Date().toISOString(),
-						})
-						.where(eq(narrators.id, narratorId));
+					db.transaction((tx) => {
+						writeNarratorContextBlobsSync(tx, narratorId, { contextSummary: null });
+						tx.update(narrators)
+							.set({ contextSummaryChars: 0, updatedAt: new Date().toISOString() })
+							.where(eq(narrators.id, narratorId))
+							.run();
+					});
 					queueContextCharacterRefresh(narratorId);
 					active._usedCompactSummary = false;
 				},
@@ -2001,6 +2036,7 @@ export async function runAgentLoopUnlocked(
 			};
 
 			const resolvedReasoningEffort = active.reasoningEffort ?? undefined;
+			const codexLineage = narratorCodexLineage(freshNarrator);
 
 			// Restrictions come from the same strict per-pass resolution as the ceiling.
 			runState.stopHooks = runtimePolicy.capabilities.stopHooks;
@@ -2035,7 +2071,10 @@ export async function runAgentLoopUnlocked(
 				narratorId,
 				conversationId: active.conversationId,
 				// An ask-in-passing aside replays its host's prefix: route to the host's cache.
-				promptCacheKey: promptCacheKeyFromTraits(freshNarrator.traits),
+				promptCacheKey: narratorPromptCacheKey(freshNarrator),
+				codexLineage,
+				rootTurnId: codexLineage?.rootTurnId,
+				stickySessionSeed: narratorStickySessionSeed(freshNarrator),
 				model: resolved.model,
 				provider: resolved.provider,
 				cwd: active.cwd,

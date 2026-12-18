@@ -35,7 +35,7 @@ import type { CapabilityResult, DatabaseBackendId } from "./capability";
  * `wasClean` is deliberately NOT a plain boolean on the port surface (see
  * {@link DatabaseLifecyclePort.start}): on SQLite it is a marker the previous process wrote, and an
  * engine with no such marker must be able to say "I cannot answer that" rather than report `false`,
- * which reads as "the last shutdown was dirty" and would trigger verification work forever.
+ * which reads as "the last shutdown was dirty".
  */
 export interface DatabaseStartupState {
 	readonly wasClean: boolean;
@@ -67,7 +67,11 @@ export type DatabaseRepairOutcome =
 	/** A repair was owed but deliberately not run now. */
 	| {
 			readonly kind: "skipped";
-			readonly reason: "hot_reload" | "budget_spent" | "attempt_counter_unwritable";
+			readonly reason:
+				| "not_requested"
+				| "hot_reload"
+				| "budget_spent"
+				| "attempt_counter_unwritable";
 	  }
 	/** The database was repaired before the first query. */
 	| { readonly kind: "repaired"; readonly via: string }
@@ -163,11 +167,11 @@ export interface DatabaseVerificationPort {
 	/**
 	 * Whether scheduling an out-of-band verification pass makes sense for this backend.
 	 *
-	 * Returns a description of the probe rather than running it: the caller owns the schedule, the
-	 * timeout, the output cap and the bookkeeping of a verdict.
+	 * Describes the probe without running it. The caller owns admission, cancellation,
+	 * output limits and the bookkeeping of a verdict.
 	 */
 	outOfBandProbe(): CapabilityResult<{
-		/** Human-readable form for the startup log, e.g. `read-only subprocess probe`. */
+		/** Human-readable description, e.g. `read-only subprocess probe`. */
 		readonly description: string;
 		/** True when the probe cannot write, checkpoint, or take the write lock. */
 		readonly readOnly: boolean;

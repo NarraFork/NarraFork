@@ -906,6 +906,7 @@ function ScopedRecentTabList({
 	const resolveTabTarget = useCallback(
 		async (
 			tabOrNarratorId: RecentTab | string,
+			purpose: "copy" | "create",
 		): Promise<(TabSessionDirectory & { projectCanWrite?: boolean }) | null> => {
 			try {
 				const narratorId =
@@ -921,8 +922,7 @@ function ScopedRecentTabList({
 					gcTime: PREFETCH_QUERY_GC_TIME_MS,
 				});
 				const directory = tabSessionDirectory(narrator);
-				if (!directory) return null;
-				if (!directory.projectId) return { ...directory, projectCanWrite: undefined };
+				if (!directory || purpose === "copy" || !directory.projectId) return directory;
 				const projectId = directory.projectId;
 				try {
 					const project = (await qc.fetchQuery({
@@ -967,7 +967,7 @@ function ScopedRecentTabList({
 			const target = { narratorId };
 			newNarratorTargetRef.current = target;
 			setNewNarratorTarget(target);
-			const source = await resolveTabTarget(narratorId);
+			const source = await resolveTabTarget(narratorId, "create");
 			if (request !== newNarratorRequestRef.current || newNarratorTargetRef.current !== target) {
 				return;
 			}
@@ -995,6 +995,15 @@ function ScopedRecentTabList({
 		setCtxMenu(null);
 		void newNarratorHereFor(ctxTab);
 	}, [ctxMenu, ctxTab, newNarratorHereFor, setCtxMenu]);
+
+	/** 分隔线上「+」：没有目录目标，弹窗用默认工作目录。 */
+	const handleNewNarrator = useCallback(() => {
+		if (!requireSetup()) return;
+		newNarratorRequestRef.current += 1;
+		const target = {};
+		newNarratorTargetRef.current = target;
+		setNewNarratorTarget(target);
+	}, [requireSetup]);
 
 	const handleNewNarratorHereCreated = useCallback(
 		// The modal closes (clearing `newNarratorTarget`) before it reports creation, so the
@@ -1059,7 +1068,7 @@ function ScopedRecentTabList({
 	/** 复制工作目录到剪贴板（narrator/subagent） */
 	const copyTabCwd = useCallback(
 		async (tab: RecentTab) => {
-			const dir = (await resolveTabTarget(tab))?.cwd ?? null;
+			const dir = (await resolveTabTarget(tab, "copy"))?.cwd ?? null;
 			if (!dir) {
 				notifications.show({ color: "red", message: t("copyCwdNoDir") });
 				return;
@@ -1434,6 +1443,7 @@ function ScopedRecentTabList({
 									<RecentTabPinDivider
 										clearable={hasClearableTabs}
 										onClear={() => clearTabs("inactive_narrators", activeTabKey)}
+										onNew={handleNewNarrator}
 										touch={isTouch}
 										t={t}
 									/>

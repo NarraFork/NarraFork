@@ -12,6 +12,7 @@ import {
 	users,
 } from "../../db/schema";
 import type { ProviderAdapter } from "../../lib/agent/provider";
+import { exactly, writeRuntimeCountersSync } from "../narrator-runtime-counters";
 import type { ActiveNarrator } from "../narrator-session-state";
 
 // Real durable question -> answer injection -> scheduler -> resume -> runner ->
@@ -227,7 +228,7 @@ describe("late async answers retain their durable execution principal", () => {
 		db.insert(narratorMessageRefs)
 			.values({ id: "foreign-child-ref", narratorId: CHILD, messageId: "foreign-receipt", seq: 2 })
 			.run();
-		db.update(narrators).set({ nextSeq: 2 }).where(eq(narrators.id, CHILD)).run();
+		writeRuntimeCountersSync(db, CHILD, [exactly("next_seq", 2)]);
 		spyOn(devices, "getSessionDevices").mockResolvedValue([]);
 		spyOn(knowledgeInjection, "resolveInjections").mockResolvedValue([]);
 		spyOn(sessionService, "startBackgroundCompletionContinuationIfPossible").mockResolvedValue({

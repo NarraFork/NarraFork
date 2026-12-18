@@ -45,6 +45,7 @@ import {
 	legacyBodyTextMatches,
 } from "../lib/narrator-bodies";
 import { settings } from "../lib/settings";
+import { toolOutputBytesSql } from "../lib/tool-output-sql";
 import type { WorkerHandle } from "../lib/worker-runtime/lifecycle";
 import { type PoolWorker, WorkerPool, type WorkerTaskContext } from "../lib/worker-runtime/pool";
 import {
@@ -54,6 +55,7 @@ import {
 } from "./file-change-identity";
 import type { FileChangeReversalEffect } from "./file-change-reversal";
 import type { NarratorAclRow, NarratorPrincipal } from "./narrator-acl";
+import { messageVersionSql } from "./narrator-runtime-counters";
 import { isNoDispatch } from "./revert-selection-completeness";
 
 export { isSnapshotSelectionComplete } from "./revert-selection-completeness";
@@ -1479,7 +1481,7 @@ const NARRATOR_CONTEXT_COLUMNS = `id, owner_user_id AS ownerUserId, visibility, 
  acl_root_narrator_id AS aclRootNarratorId, context_project_id AS contextProjectId,
  parent_narrator_id AS parentNarratorId, origin_tool_call_id AS originToolCallId`;
 const NARRATOR_CONTEXT_SELECT = `SELECT ${NARRATOR_CONTEXT_COLUMNS} FROM narrators`;
-const NARRATOR_SELECT = `SELECT ${NARRATOR_CONTEXT_COLUMNS}, message_version AS messageVersion,
+const NARRATOR_SELECT = `SELECT ${NARRATOR_CONTEXT_COLUMNS}, ${messageVersionSql("narrators")} AS messageVersion,
  refs_inherited_from AS refsInheritedFrom, refs_backfill_cursor AS refsBackfillCursor, status FROM narrators`;
 /** Same read-only dependency predicate as assertNoLazyChildrenForHistoryRewriteTx, on the injected DB. */
 export const REVERT_LAZY_CHILD_DEPENDENCY_QUERY = `SELECT child.id FROM narrators child INDEXED BY idx_narrators_refs_inherited_from
@@ -1511,7 +1513,7 @@ const TOOL_SELECT = `SELECT id, narrator_id AS narratorId, message_id AS message
  execution_attempt AS executionAttempt, file_change_operation_id AS fileChangeOperationId, execution_device_id AS executionDeviceId,
  execution_path_flavor AS executionPathFlavor, resolved_file_path AS resolvedFilePath, canonical_file_path AS canonicalFilePath,
  runtime_generation AS runtimeGeneration, is_file_history_checkpoint AS isFileHistoryCheckpoint, execution_segment_id AS executionSegmentId,
- coalesce(octet_length(input_json),0) + coalesce(octet_length(output_json),0) + coalesce(octet_length(execution_targets_json),0) AS copyBytes
+ coalesce(octet_length(input_json),0) + coalesce(${toolOutputBytesSql()},0) + coalesce(octet_length(execution_targets_json),0) AS copyBytes
  FROM narrator_tool_calls`;
 const OPERATION_SELECT = `SELECT id, execution_segment_id AS executionSegmentId, evidence_version AS evidenceVersion, source_instance_id AS sourceInstanceId, source_kind AS sourceKind, source_id AS sourceId,
  attempt, journal_seq AS journalSeq, tool_call_id AS toolCallId, narrator_id AS narratorId, project_id AS projectId, request_digest AS requestDigest,

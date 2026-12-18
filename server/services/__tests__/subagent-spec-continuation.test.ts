@@ -824,7 +824,7 @@ describe("persisted continuation reaches the next executor request", () => {
 					});
 					await db
 						.update(narratorToolCalls)
-						.set({ status: "success", outputJson: "TOOL_RESULT_MARKER" })
+						.set({ status: "success", legacyOutputJson: "TOOL_RESULT_MARKER" })
 						.where(eq(narratorToolCalls.toolUseId, completedToolId));
 					if (options.hints) {
 						await input.config.deliverInjectionRow?.({

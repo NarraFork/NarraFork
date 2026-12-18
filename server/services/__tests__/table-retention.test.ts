@@ -1,4 +1,9 @@
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
+import {
+	isValidTableRetentionValue,
+	TABLE_RETENTION_SETTING_BOUNDS,
+	TABLE_RETENTION_SETTING_FIELDS,
+} from "@shared/table-retention";
 import { cleanDb } from "../../../tests/setup";
 import { db, sqlite } from "../../db";
 import {
@@ -15,6 +20,7 @@ import {
 	scheduledTasks,
 	users,
 } from "../../db/schema";
+import { settings } from "../../lib/settings";
 import {
 	resetTableRetentionCursors,
 	runTableRetentionTick,
@@ -24,9 +30,11 @@ import {
 	tableRetentionShards,
 } from "../table-retention-maintenance";
 import {
+	effectiveTableRetention,
 	scheduledTaskRunCutoff,
 	TABLE_RETENTION,
 	tableRetentionCutoffs,
+	tableRetentionDefaults,
 } from "../table-retention-policy";
 
 const DAY = 86_400_000;
@@ -62,8 +70,10 @@ beforeEach(async () => {
 	resetTableRetentionCursors();
 	now = Date.now();
 });
+const savedWindows = structuredClone(settings.tableRetention);
 afterEach(async () => {
 	await stopTableRetentionMaintenance();
+	settings.tableRetention = structuredClone(savedWindows);
 });
 afterAll(() => {
 	cleanDb(sqlite);
@@ -83,6 +93,40 @@ describe("retention policy", () => {
 			TABLE_RETENTION.oauthSecurityEventsDays,
 		])
 			expect(days).toBeGreaterThanOrEqual(90);
+	});
+
+	test("adjustable windows default to TABLE_RETENTION, within their bounds; orphan grace stays internal", () => {
+		const defaults = tableRetentionDefaults();
+		expect(Object.keys(defaults).sort()).toEqual([...TABLE_RETENTION_SETTING_FIELDS].sort());
+		expect(defaults).not.toHaveProperty("orphanGraceDays");
+		for (const field of TABLE_RETENTION_SETTING_FIELDS) {
+			expect(defaults[field]).toBe(TABLE_RETENTION[field]);
+			expect(isValidTableRetentionValue(field, defaults[field])).toBe(true);
+		}
+		// Audit logs can never be configured below 90 days either.
+		for (const field of [
+			"aclEventsDays",
+			"integrationAuditDays",
+			"oauthSecurityEventsDays",
+		] as const)
+			expect(TABLE_RETENTION_SETTING_BOUNDS[field].min).toBeGreaterThanOrEqual(90);
+		expect(isValidTableRetentionValue("oauthTokenGraceDays", 0)).toBe(false);
+		expect(isValidTableRetentionValue("scheduledTaskRunsKeepLatest", 0)).toBe(false);
+		expect(isValidTableRetentionValue("aclEventsDays", 90.5)).toBe(false);
+	});
+
+	test("cutoffs follow the given windows; the orphan cutoff does not", () => {
+		const fixed = Date.parse("2026-12-15T00:00:00.000Z");
+		const c = tableRetentionCutoffs(fixed, {
+			...tableRetentionDefaults(),
+			aclEventsDays: 100,
+			oauthTokenGraceDays: 2,
+			scheduledTaskRunsKeepLatest: 50,
+		});
+		expect(c.aclEvents).toBe(new Date(fixed - 100 * DAY).toISOString());
+		expect(c.oauthTokens).toBe("2026-12-13T00:00:00.000Z");
+		expect(c.scheduledTaskRunsKeepLatest).toBe(50);
+		expect(c.orphans).toBe("2026-12-14T00:00:00.000Z");
 	});
 
 	test("scheduled run cutoff is the earlier of the age cutoff and the keep boundary", () => {
@@ -411,5 +455,124 @@ describe("maintenance tick", () => {
 		expect(remaining("oauth_security_events")).toEqual([]);
 		await stopTableRetentionMaintenance();
 		expect((await runTableRetentionTick(now)).skipped).toBe(true);
+	});
+
+	test("each tick reads the current settings, so a changed window moves the cutoff without a restart", async () => {
+		const acl = (id: string, ageDays: number) =>
+			db
+				.insert(aclEvents)
+				.values({
+					id,
+					eventType: "grant_added",
+					scopeType: "project",
+					outcome: "granted",
+					createdAt: iso(-ageDays * DAY),
+				})
+				.run();
+		acl("a200", 200);
+		acl("a120", 120);
+		acl("a60", 60);
+		startTableRetentionMaintenance();
+		const tickUntilAcl = async () => {
+			let deleted = 0;
+			for (let i = 0; i < 8; i++)
+				deleted += (await runTableRetentionTick(now)).deleted.aclEvents ?? 0;
+			return deleted;
+		};
+		// Default 365 days: nothing is old enough.
+		expect(await tickUntilAcl()).toBe(0);
+		settings.tableRetention = { ...settings.tableRetention, aclEventsDays: 180 };
+		expect(await tickUntilAcl()).toBe(1);
+		expect(remaining("acl_events")).toEqual(["a120", "a60"]);
+		settings.tableRetention = { ...settings.tableRetention, aclEventsDays: 90 };
+		expect(await tickUntilAcl()).toBe(1);
+		expect(remaining("acl_events")).toEqual(["a60"]);
+	});
+
+	test("the keep-latest count comes from settings too", async () => {
+		db.insert(scheduledTasks)
+			.values({
+				id: "t",
+				name: "t",
+				cronExpr: "* * * * *",
+				prompt: "p",
+				createdAt: iso(0),
+				updatedAt: iso(0),
+			})
+			.run();
+		db.insert(scheduledTaskRuns)
+			.values(
+				Array.from({ length: 15 }, (_, i) => ({
+					id: `t-${i.toString().padStart(2, "0")}`,
+					taskId: "t",
+					status: "success" as const,
+					runContext: "standalone" as const,
+					createdAt: iso(-60 * DAY + i * 1000),
+				})),
+			)
+			.run();
+		settings.tableRetention = {
+			...settings.tableRetention,
+			scheduledTaskRunsKeepLatest: 10,
+			scheduledTaskRunsMinDays: 30,
+		};
+		startTableRetentionMaintenance();
+		let deleted = 0;
+		for (let i = 0; i < 8; i++)
+			deleted += (await runTableRetentionTick(now)).deleted.scheduledTaskRuns ?? 0;
+		expect(deleted).toBe(5);
+		expect(remaining("scheduled_task_runs")).toEqual(
+			Array.from({ length: 10 }, (_, i) => `t-${(i + 5).toString().padStart(2, "0")}`),
+		);
+	});
+
+	test("a missing or out-of-bounds window keeps the most it can and never stalls the job", async () => {
+		const acl = (id: string, ageDays: number) =>
+			db
+				.insert(aclEvents)
+				.values({
+					id,
+					eventType: "grant_added",
+					scopeType: "project",
+					outcome: "granted",
+					createdAt: iso(-ageDays * DAY),
+				})
+				.run();
+		const integration = (id: string, ageDays: number) =>
+			db
+				.insert(integrationAuditEvents)
+				.values({
+					id,
+					principalType: "user",
+					transport: "http",
+					operationId: "op",
+					outcome: "allowed",
+					createdAt: iso(-ageDays * DAY),
+				})
+				.run();
+		acl("a400", 400);
+		integration("i400", 400);
+		// As a reset that deleted the field in place and then failed to save would leave it.
+		const broken = { ...settings.tableRetention } as Partial<typeof settings.tableRetention>;
+		delete broken.aclEventsDays;
+		broken.oauthTokenGraceDays = -5;
+		settings.tableRetention = broken as typeof settings.tableRetention;
+		const longest = {
+			...tableRetentionDefaults(),
+			aclEventsDays: TABLE_RETENTION_SETTING_BOUNDS.aclEventsDays.max,
+			oauthTokenGraceDays: TABLE_RETENTION_SETTING_BOUNDS.oauthTokenGraceDays.max,
+		};
+		expect(effectiveTableRetention(broken)).toEqual(longest);
+		startTableRetentionMaintenance();
+		const deleted: Record<string, number> = {};
+		for (let i = 0; i < 8; i++) {
+			const tick = await runTableRetentionTick(now);
+			expect(tick.skipped).toBe(false);
+			for (const [rule, count] of Object.entries(tick.deleted))
+				deleted[rule] = (deleted[rule] ?? 0) + (count ?? 0);
+		}
+		// The broken window keeps its rows; the other rules still run.
+		expect(remaining("acl_events")).toEqual(["a400"]);
+		expect(deleted.integrationAudit).toBe(1);
 	});
 });

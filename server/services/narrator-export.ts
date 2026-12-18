@@ -67,6 +67,7 @@ import {
 import { blockReadsEnabled } from "./narrator-block-scans";
 import { resolveLazyLineage } from "./narrator-refs-backfill";
 import { projectPublicNarratorPayload } from "./public-narrator-share-gen-ui";
+import { toolOutputJson } from "./tool-call-output";
 
 // ── Tunables ───────────────────────────────────────────────────────────────
 
@@ -730,9 +731,7 @@ async function loadToolCallMeta(messageIds: string[]) {
 			),
 			outputBytes: sql<number>`CASE
 				WHEN ${narratorToolCalls.toolName} = ${GEN_UI_TOOL_NAME} THEN 0
-				ELSE length(COALESCE(CAST(${narratorToolCalls.outputJson} AS TEXT), '')) END`.as(
-				"output_bytes",
-			),
+				ELSE length(COALESCE(CAST(${toolOutputJson} AS TEXT), '')) END`.as("output_bytes"),
 			rank: sql<number>`row_number() OVER (
 					PARTITION BY ${narratorToolCalls.messageId}
 					ORDER BY ${narratorToolCalls.createdAt}, ${narratorToolCalls.id}
@@ -822,7 +821,7 @@ async function loadToolCalls(
 				>`CASE WHEN ${CLEARED_EXPORT_TOOL_SQL} THEN NULL ELSE substr(CAST(${narratorToolCalls.inputJson} AS TEXT), 1, ${EXPORT_TOOL_FIELD_LIMIT}) END`,
 				output: sql<
 					string | null
-				>`substr(CAST(${narratorToolCalls.outputJson} AS TEXT), 1, ${EXPORT_TOOL_FIELD_LIMIT})`,
+				>`substr(CAST(${toolOutputJson} AS TEXT), 1, ${EXPORT_TOOL_FIELD_LIMIT})`,
 			})
 			.from(narratorToolCalls)
 			// Keyed by primary key, and the key set is what the budget just approved,

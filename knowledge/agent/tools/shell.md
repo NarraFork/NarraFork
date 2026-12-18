@@ -51,14 +51,14 @@ keywords:
   - terminal watch
   - [watch]
 status: draft
-verified_at: 3682bce78f1b2b7edd83f785e1b609942587910b
+verified_at: ee19aaa00675121e9180ef049a69ce69614d14df
 ---
 # 命令与终端工具
 
 执行命令有两条路：Bash（一次性命令，可转后台）和 Terminal（持久交互式 PTY）。等待结果的方式不是阻塞，而是 Watch 观察 + 邮箱通知；旧的 Await 已退役。
 
 ## 关键规则
-- Bash 在所有平台都叫 `Bash`（`tool-name.ts`）。前台默认超时 120000ms，上限 86,400,000ms；后台默认 5 小时，传 0 表示无墙钟限制（`bash.ts:resolveBashTimeoutMs`）。内存中输出上限 10MB，实时输出推送限 100000 字符、约每 250ms 一次（`bash.ts` 顶部常量）。工具描述里写的“最多 600000ms”与 `resolveBashTimeoutMs` 的实际上限不一致，以代码为准。超时由工具自己计时并结束命令；前台命令把能延长到的上限（`MAX_TIMEOUT_MS`，24 小时）作为 `ExecParams.timeoutMs` 交给后端，远端设备据此放宽 `exec.start` 的执行器期限，不会被 `devices.rpcTimeoutMs`（默认 120 秒）提前杀掉，运行中延长超时或转到后台也不受执行器期限限制（`device-remote-backend.ts:remoteExecDeadlineMs`）。代价是 Bash 的停止指令若丢失而连接还在，命令最多跑到 24 小时；断线时执行器会立即停止它。
+- Bash 在所有平台都叫 `Bash`（`tool-name.ts`）。前台默认超时 120000ms，上限 86,400,000ms；后台默认 5 小时，传 0 表示无墙钟限制（`bash.ts:resolveBashTimeoutMs`）。内存中输出上限 10MB，实时输出推送限 100000 字符、约每 250ms 一次（`bash.ts` 顶部常量）。工具描述里写的“最多 600000ms”与 `resolveBashTimeoutMs` 的实际上限不一致，以代码为准。超时由工具自己计时并结束命令；前台命令把能延长到的上限（`MAX_TIMEOUT_MS`，24 小时）作为 `ExecParams.timeoutMs` 交给后端，远端设备据此放宽 `exec.start` 的执行器期限，不会被 `devices.rpcTimeoutMs`（默认 120 秒）提前杀掉，运行中延长超时或转到后台也不受执行器期限限制（`executor-backend.ts:remoteExecDeadlineMs`）。代价是 Bash 的停止指令若丢失而连接还在，命令最多跑到 24 小时；断线时执行器会立即停止它。
 - 并行：同一轮里 Bash 默认串行，仅 `parallel: true` 且未设 `strict_serial` 才能与同组并发（`shared/tool-parallel-groups.ts:isBashParallelOptIn`）。
 - 后台：`run_in_background: true`；`background_kind` 为 `task`（默认，构建/测试）或 `service`（dev/preview/watch 服务，必须配合后台运行；service 不关闭超时，非请求的退出——即使退出码 0——算失败）。取消用 `Stop({type:"bash", id})`，Bash 只负责启动。运行中可更新超时（`updateBashTimeout`，钳到 1000ms 以上）。
 - 后台 Bash 在远程设备上：执行器支持 `session.exec.v1` 时命令跑在执行器的持久会话里，断线和 NarraFork 重启都不会停止它，重启后按 `background_tasks.executor_session_json` 重新附着（task 和 service 都是）；细节见 [设备与远程执行](../../remote/devices.md)。本地在本机执行器可用时（`workspace.localExecutor`，Linux/macOS）也一样：task 和 service 都跑在它的 exec 会话里、按同一列重新附着（端点 `local-executor`，见[本地执行器](../../executor/local-executor.md)）；执行器不可用时只有 `service` 能跨重启（`durable-service.ts`）。工具给后端的 `backgroundSession` 带 `bind`（打开前先把会话写进任务行）和 `unbind`（执行器明确拒绝、改走别的路径时撤销绑定，`background-task-service.ts:unbindExecutorSession`）。
@@ -86,7 +86,7 @@ verified_at: 3682bce78f1b2b7edd83f785e1b609942587910b
   - terminal：先等 `terminalService.whenStartupRecoverySettled()`，在后台挂接，不拖慢叙述者恢复；终端已退出或已脱离，由 Watch 自己报告。
   - terminal 文本观察：只在执行器会话终端上能续接。登记时 `saveDurableAnchor` 把起点（读取游标）交给缓冲（`BufferManager.setDurableAnchor`）并立刻落盘一次；之后每次快照都带上它，关停时 `release` 保留它。存的是匹配器在那次快照时的检查点（`WatchFrameMatcher.checkpoint`：起点在起点行文本里的偏移 `skip`，以及仍当作旧输出的出现次数 `excluded`），不存输入：echo 起点在回显被找到之前没有检查点，这段时间不落盘，所以不回显的输入（密码）不会进快照。重启后 `resumeExecutorSession` 取回快照里的起点（`takeRestoredAnchors` → `registerRestoredWatchAnchors`），在 Watch 挂接前把续读的输出整个暂存（`holdOutputWhile`）；`resumeTerminalWatch` 用 `claimRestoredWatchAnchor` 取到同一行、同一模式的起点，用检查点续上匹配器（`createWatchFrameMatcher(pattern, start, checkpoint)`），从起点那一行重扫——停机前打印但还没检查过的输出也算，起点前的旧文本和已消失又重现之外的旧出现不算——然后 `finishRestoredWatchAnchor` 放行暂存输出。暂存输出写回前先检查一次文本 Watch，之后每写回约 1000 行（`HELD_OUTPUT_CHECK_ROWS`）再检查一次，所以超过 scrollback 的续读也不会把匹配挤掉；续读里的缺口、执行器重启和退出照常由活着的 Watch 处理。没人认领的起点在全部终端 Watch 挂接完后由 `closeRestoredWatchAnchors` 丢弃（之后恢复的终端不再保留），最晚 `RESTORED_WATCH_CLAIM_TIMEOUT_MS`（60 秒）也会放行。没有存下起点（dtach 终端、登记后还没来得及落盘、登记后终端改过布局）时按 interrupted 结束。
   - 挂接复用原行 id 与精确句柄（`restoreTaskAlias`）；重复遗留行并入先挂接的观察时，只有持有活观察的那一行算挂接成功。
-  - 挂接失败：行被标为失败并带 `TERMINAL_WATCH_RESTART_NOTICE`（只声称 Watch 没有停止目标，重启本身可能已停止）。
+  - 挂接失败：行被标为失败并带 `TERMINAL_WATCH_RESTART_NOTICE`（只声称 Watch 没有停止目标，重启本身可能已停止）。这类重启结算的失败通知是被动的：留在收件箱、不唤醒闲置的父叙述者（见[发布](../../narrator/runtime/publication.md)）。
 - 没有续接的 running 后台 Bash 行（Watch 与已结算的服务之外）记为 failed、不重跑，输出是通用的「结果未知，命令未重跑」；命令前缀为 `[context-brief]` 的 ContextBrief 行改用 `CONTEXT_BRIEF_RESTART_NOTICE`（简报只读，目标没有变化，可再请求一次；`context-brief-constants.ts`）。SQLite 与 PG 两条恢复路径用同一段文本（`recoverStaleTaskPages`）。
 - Terminal（可选工具）：动作 `create` / `rename` / `read` / `write` / `list`。`read` 默认增量，只给上次读/写之后的新输出，`last_n_lines` 覆盖增量；`write` 的 `notify_on` 在发送前先建立 Watch 并排除输入回显。终端是不受逐行检查的 shell，是否可用由会话权限模式整体决定。Terminal 不做一次性命令。终端行的查找（按 id、再按名字先 running 后 exited）、访问检查、`list` 与 Watch 的状态读取都在读 Worker 上（`terminal.ts:resolveTerminalId`/`assertTerminalAccess`/`listTerminals`，`worker-required`、30s 超时），Worker 不可用时该动作失败。
 - Terminal 的输入转义：模型把回车写成字面 `\n`、控制键写成 `\x03`，`terminal-escapes.ts:processTerminalEscapes` 转成发给 PTY 的字节。

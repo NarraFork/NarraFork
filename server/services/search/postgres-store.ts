@@ -49,6 +49,7 @@ import {
 } from "../../lib/db-worker/recall-sender";
 import { AppError, ValidationError } from "../../lib/errors";
 import { narratorReadableSqlFragment } from "../narrator-acl";
+import { messageCountSql } from "../narrator-runtime-counters";
 import { narratorProjectIdText } from "../read/acl-sql";
 import type { SearchStore } from "./port";
 import { globalQueryTerms } from "./query";
@@ -287,7 +288,7 @@ const MESSAGE_COLUMNS = `m.id, m.narrator_id, substr(m.content_text, 1, ${PREVIE
 		  n.title AS narrator_title, n.model, p.name AS project_name`;
 
 const NARRATOR_COLUMNS = `n.id, n.title, n.type, n.subagent_type, p.id AS project_id,
-		  n.status, n.model, n.message_count,
+		  n.status, n.model, ${messageCountSql("n")} AS message_count,
 		  n.last_message_at, n.created_at, n.updated_at, p.name AS project_name`;
 
 const KNOWLEDGE_ENTRY_COLUMNS = `e.id, e.collection_id, e.title, e.slug, e.tags_json, e.status,

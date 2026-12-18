@@ -165,9 +165,13 @@ test("真实 Dockview：过渡、重挂载、拆分、缩放和退出模式不�
 		expect(split.tool.marked).toBe(true);
 		expect(split.otherTool.marked).toBe(false);
 		expect(split.otherTool.group?.top).toBeGreaterThan(32);
-		await page.evaluate(() =>
-			(window as unknown as FixtureWindow).fixture.moveTool("tool-7", "center"),
-		);
+		await page.evaluate(() => {
+			const fixture = (window as unknown as FixtureWindow).fixture;
+			fixture.moveTool("tool-7", "center");
+			// Dockview 8 only resizes a hidden panel's layer to the plain content area and lays it
+			// out again when shown, so measure the panel that is on screen.
+			fixture.activate("tool-0");
+		});
 		await settle(page);
 		for (const width of [1000, 1700]) {
 			await page.setViewport({ width, height: 900 });

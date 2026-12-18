@@ -7,6 +7,7 @@ import {
 	rowsAsHistory,
 } from "../../../tests/fixtures/model-input";
 import { testEnvironment } from "../../../tests/preload";
+import { setStoredToolOutput } from "../../../tests/tool-output";
 import { db, sqlite } from "../../db";
 import {
 	narratorBufferedMessages,
@@ -20,6 +21,7 @@ import {
 import { type ProviderAdapter, registerExternalProviderResolver } from "../../lib/agent/provider";
 import { registerCoreTools } from "../../lib/agent/tools/index";
 import { settings } from "../../lib/settings";
+import { decodeRelationalToolOutputs, toolCallRowQueryOptions } from "../tool-call-output";
 
 // Match the service initialization order of the runtime host.
 const { narratorService } = await import("../narrator-service");
@@ -280,11 +282,16 @@ test("scheduled provenance survives an exact tool retry and a queued recovery, b
 		).toMatchObject({ ok: true });
 		expect(await finishExpected()).toMatchObject({ hasError: false, finalText: "finished replay" });
 		expect(await registration()).toMatchObject({ scheduledTaskId: task.id });
-		const replayed = await db.query.narratorToolCalls.findMany({ where: ref });
+		const replayed = decodeRelationalToolOutputs(
+			await db.query.narratorToolCalls.findMany({ ...toolCallRowQueryOptions(), where: ref }),
+		);
 		expect(replayed.find((row) => row.executionAttempt > 1)?.outputJson).toBeDefined();
-		const resumedCall = await db.query.narratorToolCalls.findFirst({
-			where: eq(narratorToolCalls.toolUseId, "scheduled-resumed-use"),
-		});
+		const resumedCall = decodeRelationalToolOutputs(
+			await db.query.narratorToolCalls.findFirst({
+				...toolCallRowQueryOptions(),
+				where: eq(narratorToolCalls.toolUseId, "scheduled-resumed-use"),
+			}),
+		);
 		expect(historyStrings(resumedCall?.outputJson)).toContain(
 			"Scheduled Recall requires a narrator_id",
 		);
@@ -555,9 +562,12 @@ test("scheduled provenance survives an exact tool retry and a queued recovery, b
 			logicalRunId: mixedRun.logicalRunId,
 			crossRecallRestricted: true,
 		});
-		const mixedRecall = await db.query.narratorToolCalls.findFirst({
-			where: eq(narratorToolCalls.toolUseId, "mixed-answer-recall"),
-		});
+		const mixedRecall = decodeRelationalToolOutputs(
+			await db.query.narratorToolCalls.findFirst({
+				...toolCallRowQueryOptions(),
+				where: eq(narratorToolCalls.toolUseId, "mixed-answer-recall"),
+			}),
+		);
 		expect(historyStrings(mixedRecall?.outputJson)).toContain(
 			"Cross-conversation Recall is unavailable for mixed or unverified question answers",
 		);
@@ -583,8 +593,9 @@ test("scheduled provenance survives an exact tool retry and a queued recovery, b
 		});
 		await db
 			.update(narratorToolCalls)
-			.set({ status: "pending", executionStartedAt: null, outputJson: null })
+			.set({ status: "pending", executionStartedAt: null })
 			.where(eq(narratorToolCalls.id, mixedRecall.id));
+		setStoredToolOutput(sqlite, mixedRecall.id, null);
 		expect(
 			await session.reExecuteDeniedToolCall(
 				existing.id,
@@ -598,9 +609,12 @@ test("scheduled provenance survives an exact tool retry and a queued recovery, b
 				},
 			),
 		).toMatchObject({ ok: true });
-		const replayedMixed = await db.query.narratorToolCalls.findFirst({
-			where: eq(narratorToolCalls.id, mixedRecall.id),
-		});
+		const replayedMixed = decodeRelationalToolOutputs(
+			await db.query.narratorToolCalls.findFirst({
+				...toolCallRowQueryOptions(),
+				where: eq(narratorToolCalls.id, mixedRecall.id),
+			}),
+		);
 		expect(historyStrings(replayedMixed?.outputJson)).toContain(
 			"Cross-conversation Recall is unavailable for mixed or unverified question answers",
 		);
@@ -620,9 +634,12 @@ test("scheduled provenance survives an exact tool retry and a queued recovery, b
 			hasError: false,
 			finalText: "finished mixed-resumed",
 		});
-		const mixedResumed = await db.query.narratorToolCalls.findFirst({
-			where: eq(narratorToolCalls.toolUseId, "mixed-resumed-recall"),
-		});
+		const mixedResumed = decodeRelationalToolOutputs(
+			await db.query.narratorToolCalls.findFirst({
+				...toolCallRowQueryOptions(),
+				where: eq(narratorToolCalls.toolUseId, "mixed-resumed-recall"),
+			}),
+		);
 		expect(historyStrings(mixedResumed?.outputJson)).toContain(
 			"Cross-conversation Recall is unavailable for mixed or unverified question answers",
 		);
@@ -684,10 +701,13 @@ test("scheduled provenance survives an exact tool retry and a queued recovery, b
 			let racedWake: Promise<boolean> | undefined;
 			const answer = await (async () => {
 				if (delivery !== "missing-origin") return questions.answerAsyncQuestion(question.id, args);
-				const origin = await db.query.narratorToolCalls.findFirst({
-					where: eq(narratorToolCalls.id, question.toolCallId ?? ""),
-					columns: { messageId: true },
-				});
+				const origin = decodeRelationalToolOutputs(
+					await db.query.narratorToolCalls.findFirst({
+						...toolCallRowQueryOptions(),
+						where: eq(narratorToolCalls.id, question.toolCallId ?? ""),
+						columns: { messageId: true },
+					}),
+				);
 				if (!origin) throw new Error("Missing scheduled question origin");
 				expect(
 					(await readRecallTurnScope(existing.id, origin.messageId)).scheduled,
@@ -776,9 +796,12 @@ test("scheduled provenance survives an exact tool retry and a queued recovery, b
 				} finally {
 					checkedReceipts.mockRestore();
 				}
-				const call = await db.query.narratorToolCalls.findFirst({
-					where: eq(narratorToolCalls.toolUseId, "history-only-recall"),
-				});
+				const call = decodeRelationalToolOutputs(
+					await db.query.narratorToolCalls.findFirst({
+						...toolCallRowQueryOptions(),
+						where: eq(narratorToolCalls.toolUseId, "history-only-recall"),
+					}),
+				);
 				expect(historyStrings(call?.outputJson)).toContain(
 					"Cross-conversation Recall is unavailable for mixed or unverified question answers",
 				);
@@ -868,9 +891,12 @@ test("scheduled provenance survives an exact tool retry and a queued recovery, b
 						checkedReceipts.mockRestore();
 						acknowledgedReceipts.mockRestore();
 					}
-					const call = await db.query.narratorToolCalls.findFirst({
-						where: eq(narratorToolCalls.toolUseId, "supplied-answer-recall"),
-					});
+					const call = decodeRelationalToolOutputs(
+						await db.query.narratorToolCalls.findFirst({
+							...toolCallRowQueryOptions(),
+							where: eq(narratorToolCalls.toolUseId, "supplied-answer-recall"),
+						}),
+					);
 					expect(historyStrings(call?.outputJson)).toContain(
 						"Cross-conversation Recall is unavailable for mixed or unverified question answers",
 					);
@@ -919,9 +945,12 @@ test("scheduled provenance survives an exact tool retry and a queued recovery, b
 				scheduledTaskId: task.id,
 				principal: { userId: owner },
 			});
-			const call = await db.query.narratorToolCalls.findFirst({
-				where: eq(narratorToolCalls.toolUseId, `scheduled-answer-${questionNumber}`),
-			});
+			const call = decodeRelationalToolOutputs(
+				await db.query.narratorToolCalls.findFirst({
+					...toolCallRowQueryOptions(),
+					where: eq(narratorToolCalls.toolUseId, `scheduled-answer-${questionNumber}`),
+				}),
+			);
 			expect(historyStrings(call?.outputJson)).toContain("Scheduled Recall requires a narrator_id");
 		}
 	} finally {
@@ -1135,9 +1164,12 @@ test("guidance retry keeps scheduled scope, co-writer guidance questions wake cl
 		expect(await session.retryLastMessage(shared.id, "en", false, owner)).toEqual({ ok: true });
 		const retriedRun = await finishExpected();
 		expect(retriedRun).toMatchObject({ hasError: false, finalText: "finished guidance-retry" });
-		const retryRecall = await db.query.narratorToolCalls.findFirst({
-			where: eq(narratorToolCalls.toolUseId, "guidance-retry-recall"),
-		});
+		const retryRecall = decodeRelationalToolOutputs(
+			await db.query.narratorToolCalls.findFirst({
+				...toolCallRowQueryOptions(),
+				where: eq(narratorToolCalls.toolUseId, "guidance-retry-recall"),
+			}),
+		);
 		expect(historyStrings(retryRecall?.outputJson)).toContain(
 			"Scheduled Recall requires a narrator_id",
 		);
@@ -1158,9 +1190,12 @@ test("guidance retry keeps scheduled scope, co-writer guidance questions wake cl
 		const askRun = await finishExpected();
 		expect(askRun).toMatchObject({ hasError: false, finalText: "finished cowriter-ask" });
 
-		const askCall = await db.query.narratorToolCalls.findFirst({
-			where: eq(narratorToolCalls.toolUseId, "cowriter-async-question"),
-		});
+		const askCall = decodeRelationalToolOutputs(
+			await db.query.narratorToolCalls.findFirst({
+				...toolCallRowQueryOptions(),
+				where: eq(narratorToolCalls.toolUseId, "cowriter-async-question"),
+			}),
+		);
 		expect(askCall).toBeDefined();
 		const question = await db.query.narratorQuestions.findFirst({
 			where: eq(narratorQuestions.toolCallId, askCall?.id ?? ""),
@@ -1184,9 +1219,12 @@ test("guidance retry keeps scheduled scope, co-writer guidance questions wake cl
 		expect(answerMessageId).toBeString();
 		const wokeRun = await finishExpected();
 		expect(wokeRun).toMatchObject({ hasError: false, finalText: "finished cowriter-answer" });
-		const answerRecall = await db.query.narratorToolCalls.findFirst({
-			where: eq(narratorToolCalls.toolUseId, "cowriter-answer-recall"),
-		});
+		const answerRecall = decodeRelationalToolOutputs(
+			await db.query.narratorToolCalls.findFirst({
+				...toolCallRowQueryOptions(),
+				where: eq(narratorToolCalls.toolUseId, "cowriter-answer-recall"),
+			}),
+		);
 		expect(historyStrings(answerRecall?.outputJson)).toContain(
 			"Scheduled Recall requires a narrator_id",
 		);
@@ -1228,9 +1266,12 @@ test("guidance retry keeps scheduled scope, co-writer guidance questions wake cl
 		);
 		const forkRun1 = await finishExpected();
 		expect(forkRun1).toMatchObject({ hasError: false, finalText: "finished fork-turn-1" });
-		const forkRecall1 = await db.query.narratorToolCalls.findFirst({
-			where: eq(narratorToolCalls.toolUseId, "fork-turn-1-recall"),
-		});
+		const forkRecall1 = decodeRelationalToolOutputs(
+			await db.query.narratorToolCalls.findFirst({
+				...toolCallRowQueryOptions(),
+				where: eq(narratorToolCalls.toolUseId, "fork-turn-1-recall"),
+			}),
+		);
 		expect(historyStrings(forkRecall1?.outputJson)).toContain(
 			"Cross-conversation Recall is unavailable for mixed or unverified question answers",
 		);
@@ -1256,9 +1297,12 @@ test("guidance retry keeps scheduled scope, co-writer guidance questions wake cl
 		);
 		const forkRun2 = await finishExpected();
 		expect(forkRun2).toMatchObject({ hasError: false, finalText: "finished fork-turn-2" });
-		const forkRecall2 = await db.query.narratorToolCalls.findFirst({
-			where: eq(narratorToolCalls.toolUseId, "fork-turn-2-recall"),
-		});
+		const forkRecall2 = decodeRelationalToolOutputs(
+			await db.query.narratorToolCalls.findFirst({
+				...toolCallRowQueryOptions(),
+				where: eq(narratorToolCalls.toolUseId, "fork-turn-2-recall"),
+			}),
+		);
 		expect(historyStrings(forkRecall2?.outputJson)).not.toContain(
 			"Cross-conversation Recall is unavailable for mixed or unverified question answers",
 		);

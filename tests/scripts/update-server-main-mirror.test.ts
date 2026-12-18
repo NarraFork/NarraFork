@@ -49,6 +49,22 @@ const options = (fixture: ReturnType<typeof mirrorFixture>) => ({
 	downloadAsset: fixture.downloadAsset,
 });
 describe("canonical independent main mirror", () => {
+	test("unsupported promotion endpoint never falls back to uploads or relay", async () => {
+		const f = mirrorFixture();
+		f.failPath = "/promote";
+		const relay = relayFixture();
+		await expect(
+			mirrorPublishedGitHubRelease({
+				...options(f),
+				patchOnly: undefined,
+				promote: true,
+				relay: relay.options,
+			}),
+		).rejects.toBeInstanceOf(IndependentMirrorError);
+		expect(f.httpCalls.map((r) => r.path)).toEqual(["/api/v3/products/narrafork/mirror/promote"]);
+		expect(f.downloaded).toHaveLength(0);
+		expect(relay.dav.requests).toHaveLength(0);
+	});
 	test("remote frontend release extras are ignored without extending main mirror or index DTOs", async () => {
 		const f = mirrorFixture();
 		const originalIndex = structuredClone(f.index);
@@ -170,6 +186,32 @@ describe("canonical independent main mirror", () => {
 				expect(requests.some((r) => r.method === "GET")).toBe(false);
 				expect(result.verification).toBe("server-sha256");
 				expect(result.uploaded).toContain(f.name);
+				// Independent retry after commit reuses the original server projection.
+				requests.length = 0;
+				f.ghCalls.length = 0;
+				f.downloaded.length = 0;
+				const retry = await mirrorPublishedGitHubRelease({
+					...options(f),
+					patchOnly: undefined,
+					promote: true,
+					config: serverConfig,
+					http,
+				});
+				expect(retry).toMatchObject({
+					promote: true,
+					status: "METADATA_ONLY",
+					snapshotCommitted: true,
+					uploaded: [],
+					verified: result.verified,
+				});
+				expect(requests.map((r) => [r.method, r.path.split("/").at(-1)])).toEqual([
+					["POST", "promote"],
+					["GET", "index"],
+				]);
+				expect(f.downloaded).toHaveLength(0);
+				expect(f.ghCalls.some((args) => /releases\/assets\/|contents\/notes\//.test(args[1]))).toBe(
+					false,
+				);
 			} finally {
 				await rm(root, { recursive: true, force: true });
 			}

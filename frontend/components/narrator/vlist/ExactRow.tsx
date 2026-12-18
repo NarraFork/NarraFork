@@ -22,8 +22,13 @@
 import { narratorsApi } from "@frontend/lib/api/narrators";
 import { notifications } from "@mantine/notifications";
 import { coerceInjectionTarget } from "@shared/pretext-layout/injection-target";
-import { memo, type ReactNode, useLayoutEffect, useMemo, useRef } from "react";
+import { memo, type ReactNode, useContext, useLayoutEffect, useMemo, useRef } from "react";
 import { QUOTE_ROLE_ATTR } from "../composer/quote-source-attrs";
+import {
+	MermaidViewBodyKeyContext,
+	MermaidViewMemoryContext,
+	MermaidViewRowScopeContext,
+} from "../markdown/mermaid-view-state";
 import { MessageContextMenuCtx } from "../message/MessageContextMenuCtx";
 import { openCommunicationRecipient } from "./communication-navigation";
 import type { MeasuredSubagent } from "./measure/measure-subagent";
@@ -68,6 +73,7 @@ import { VListInteractionRowBoundsContext } from "./vlist-interaction-admission-
 import { traceRowFoldChannel } from "./vlist-interaction-state";
 import type { VListItem } from "./vlist-pipeline";
 import type { VListRowToolActions } from "./vlist-row-actions";
+import { createMermaidViewRowScope } from "./vlist-row-mermaid-view";
 import { resolveStreamAnimExtra } from "./vlist-stream-anim-extra";
 import {
 	injectUserBubbleAttachmentOpen,
@@ -406,6 +412,20 @@ export const ExactRow = memo(
 		teamStatusLatest,
 		onQuoteJump,
 	}: ExactRowProps) {
+		// The reader's per-diagram size choice outlives this row's mount (the shell
+		// owns the memory, next to its height overrides). Bodies are named by the same
+		// canonical key a text expansion uses, so a live row and the committed row that
+		// replaces it address one record.
+		const mermaidViewMemory = useContext(MermaidViewMemoryContext);
+		const specRef = useRef(item.spec);
+		specRef.current = item.spec;
+		const mermaidViewScope = useMemo(
+			() =>
+				mermaidViewMemory
+					? createMermaidViewRowScope(mermaidViewMemory, () => specRef.current)
+					: null,
+			[mermaidViewMemory],
+		);
 		const extra = resolveRenderExtra(item.spec);
 		const translationSource = item.spec.reasoningTranslationSources?.[0];
 		if (translationSource) extra.reasoningTranslationSource = translationSource;
@@ -685,6 +705,14 @@ export const ExactRow = memo(
 					cardExtra,
 				);
 			};
+			// A drilled-in card is a body of its own: its diagrams must not share the
+			// trace row's remembered view (mermaid-view-state).
+			const buildRowCard = extra.rowCard as (row: MeasuredTraceRow) => ReactNode;
+			extra.rowCard = (row: MeasuredTraceRow) => (
+				<MermaidViewBodyKeyContext.Provider value={`card:${row.key}`}>
+					{buildRowCard(row)}
+				</MermaidViewBodyKeyContext.Provider>
+			);
 		}
 		// Dynamic Spec notice cards (fork carryover / context cleared / goal added)
 		// own real buttons whose mutations live outside vlist/, so the shell injects
@@ -1036,13 +1064,15 @@ export const ExactRow = memo(
 						/>
 					))}
 					<VListInteractionRowBoundsContext.Provider value={admissionBounds}>
-						{isDynamic ? (
-							<DynamicHeightReporter onHeight={onUnknownHeight}>
-								{interactiveBody}
-							</DynamicHeightReporter>
-						) : (
-							interactiveBody
-						)}
+						<MermaidViewRowScopeContext.Provider value={mermaidViewScope}>
+							{isDynamic ? (
+								<DynamicHeightReporter onHeight={onUnknownHeight}>
+									{interactiveBody}
+								</DynamicHeightReporter>
+							) : (
+								interactiveBody
+							)}
+						</MermaidViewRowScopeContext.Provider>
 					</VListInteractionRowBoundsContext.Provider>
 				</div>
 				{/* The extended part of the hit box (the gap below this row) carries no

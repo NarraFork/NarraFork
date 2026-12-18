@@ -9,6 +9,7 @@ import {
 	narrators,
 	narratorToolCalls,
 } from "../../db/schema";
+import { exactly, writeRuntimeCountersSync } from "../narrator-runtime-counters";
 import type { ActiveNarrator } from "../narrator-session-state";
 import { drainRuntimeTestWork, expectRuntimeTestFailure } from "./agent-runtime-test-database";
 import { captureWorkerRejectionThrower, getNarratorWorkerTestDb } from "./narrator-worker-fixture";
@@ -184,10 +185,7 @@ async function fillNoticeInbox(prefix: string) {
 		const result = await scheduleQuestionAnswerDelivery(narratorId, messageId, text, undefined);
 		expect(result).toEqual({ ready: true, started: false });
 	}
-	db.update(narrators)
-		.set({ nextSeq: MAILBOX_LIMITS.noticePending + 1 })
-		.where(eq(narrators.id, narratorId))
-		.run();
+	writeRuntimeCountersSync(db, narratorId, [exactly("next_seq", MAILBOX_LIMITS.noticePending + 1)]);
 }
 
 async function waitForAnswerAdoption(answerId: string) {
@@ -274,7 +272,7 @@ async function seedQuestion() {
 	db.insert(narratorMessageRefs)
 		.values({ id: "ref-ask", narratorId, messageId: "ask", seq: 1 })
 		.run();
-	db.update(narrators).set({ nextSeq: 1 }).where(eq(narrators.id, narratorId)).run();
+	writeRuntimeCountersSync(db, narratorId, [exactly("next_seq", 1)]);
 	backgroundOccupancyStore.refreshNarrator(narratorId);
 	await backgroundOccupancyStore.flush();
 	db.insert(narratorToolCalls)

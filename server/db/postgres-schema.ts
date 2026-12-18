@@ -222,7 +222,6 @@ export const narrators = pgTable(
 		apiConversationId: text("api_conversation_id"),
 		logicalRunId: text("logical_run_id"),
 		inboxSequence: integer("inbox_sequence").notNull().default(0),
-		nextSeq: integer("next_seq").notNull().default(0),
 		forkMessageId: text("fork_message_id").references((): PgColumn => narratorMessages.id, {}),
 		type: text("type").notNull().default("primary"),
 		subagentType: text("subagent_type"),
@@ -242,16 +241,16 @@ export const narrators = pgTable(
 		),
 		originToolCallId: text("origin_tool_call_id"),
 		subagentOriginKind: text("subagent_origin_kind"),
-		contextSummary: text("context_summary"),
+		legacyContextSummary: text("context_summary"),
 		contextSummaryChars: integer("context_summary_chars").notNull().default(0),
 		contextSystemChars: integer("context_system_chars").notNull().default(0),
 		contextToolsChars: integer("context_tools_chars").notNull().default(0),
 		contextCharRevision: integer("context_char_revision").notNull().default(0),
-		contextUsageSnapshotJson: jsonText("context_usage_snapshot_json"),
-		contextCharCacheJson: jsonText("context_char_cache_json"),
+		legacyContextUsageSnapshotJson: jsonText("context_usage_snapshot_json"),
+		legacyContextCharCacheJson: jsonText("context_char_cache_json"),
 		model: text("model").default("claude-sonnet-4.5"),
 		pendingModelRestore: text("pending_model_restore"),
-		systemPrompt: text("system_prompt"),
+		legacySystemPrompt: text("system_prompt"),
 		permissionMode: text("permission_mode").default("default"),
 		previousPermissionMode: text("previous_permission_mode"),
 		planFileId: text("plan_file_id"),
@@ -274,7 +273,6 @@ export const narrators = pgTable(
 			.notNull()
 			.default("inherit"),
 		taskBackend: text("task_backend").notNull().default("spec"),
-		messageCount: integer("message_count").default(0),
 		totalCostUsd: doublePrecision("total_cost_usd").default(0),
 		lastMessageAt: text("last_message_at"),
 		lastStopReason: text("last_stop_reason"),
@@ -302,8 +300,6 @@ export const narrators = pgTable(
 		backgroundCompletedAt: text("background_completed_at"),
 		isAskInPassing: boolean("is_ask_in_passing").notNull().default(false),
 		turnStartedAt: text("turn_started_at"),
-		messageVersion: integer("message_version").notNull().default(0),
-		modelHistoryRevision: integer("model_history_revision").notNull().default(0),
 		messageStructureVersion: integer("message_structure_version").notNull().default(0),
 		defaultDeviceId: text("default_device_id"),
 		oauthOwnerGrantId: text("oauth_owner_grant_id").references((): PgColumn => oauthGrants.id, {
@@ -703,6 +699,28 @@ export const modelHistoryRevisionContracts = pgTable("model_history_revision_con
 	installedVersion: text("installed_version").notNull(),
 });
 
+export const narratorContextBlobs = pgTable("narrator_context_blobs", {
+	narratorId: text("narrator_id")
+		.primaryKey()
+		.notNull()
+		.references((): PgColumn => narrators.id, { onDelete: "cascade" }),
+	systemPrompt: text("system_prompt"),
+	contextUsageSnapshotJson: jsonText("context_usage_snapshot_json"),
+	contextCharCacheJson: jsonText("context_char_cache_json"),
+	contextSummary: text("context_summary"),
+});
+
+export const narratorRuntime = pgTable("narrator_runtime", {
+	narratorId: text("narrator_id")
+		.primaryKey()
+		.notNull()
+		.references((): PgColumn => narrators.id, { onDelete: "cascade" }),
+	modelHistoryRevision: integer("model_history_revision").notNull().default(0),
+	nextSeq: integer("next_seq"),
+	messageVersion: integer("message_version"),
+	messageCount: integer("message_count"),
+});
+
 export const narratorContextPins = pgTable(
 	"narrator_context_pins",
 	{
@@ -848,7 +866,7 @@ export const narratorToolCalls = pgTable(
 		toolName: text("tool_name").notNull(),
 		modelRevision: integer("model_revision").notNull().default(0),
 		inputJson: jsonText("input_json"),
-		outputJson: jsonText("output_json"),
+		legacyOutputJson: jsonText("output_json"),
 		inputChars: integer("input_chars").notNull().default(0),
 		outputChars: integer("output_chars").notNull().default(0),
 		outputCleared: boolean("output_cleared").notNull().default(false),
@@ -954,6 +972,14 @@ export const narratorToolCalls = pgTable(
 		}).onDelete("set null"),
 	],
 );
+
+export const narratorToolOutputs = pgTable("narrator_tool_outputs", {
+	toolCallId: text("tool_call_id")
+		.primaryKey()
+		.notNull()
+		.references((): PgColumn => narratorToolCalls.id, { onDelete: "cascade" }),
+	outputJson: jsonText("output_json"),
+});
 
 export const narratorBlocks = pgTable(
 	"narrator_blocks",
@@ -2421,6 +2447,7 @@ export const runtimePublicationOutbox = pgTable(
 		deliveryId: text("delivery_id").notNull(),
 		dedupeKey: text("dedupe_key").notNull(),
 		lastError: text("last_error"),
+		passive: boolean("passive").notNull().default(false),
 		createdAt: text("created_at").notNull(),
 		updatedAt: text("updated_at").notNull(),
 	},
@@ -4780,8 +4807,8 @@ export const teamWorkEvents = pgTable(
 );
 // biome-ignore format: coverage is parsed as strict JSON by parity tooling.
 export const POSTGRES_SCHEMA_COVERAGE = {
-  "tableCount": 154,
-  "columnCount": 2005,
+  "tableCount": 157,
+  "columnCount": 2014,
   "tables": [
     {
       "exportName": "permissionRuleRequests",
@@ -5820,17 +5847,6 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "defaultExpression": "0"
         },
         {
-          "property": "nextSeq",
-          "name": "next_seq",
-          "kind": "integer",
-          "pgType": "integer",
-          "notNull": true,
-          "primary": false,
-          "unique": false,
-          "defaultValue": "0",
-          "defaultExpression": "0"
-        },
-        {
           "property": "forkMessageId",
           "name": "fork_message_id",
           "kind": "text",
@@ -5990,7 +6006,7 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false
         },
         {
-          "property": "contextSummary",
+          "property": "legacyContextSummary",
           "name": "context_summary",
           "kind": "text",
           "pgType": "text",
@@ -6043,7 +6059,7 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "defaultExpression": "0"
         },
         {
-          "property": "contextUsageSnapshotJson",
+          "property": "legacyContextUsageSnapshotJson",
           "name": "context_usage_snapshot_json",
           "kind": "text",
           "mode": "json",
@@ -6053,7 +6069,7 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false
         },
         {
-          "property": "contextCharCacheJson",
+          "property": "legacyContextCharCacheJson",
           "name": "context_char_cache_json",
           "kind": "text",
           "mode": "json",
@@ -6083,7 +6099,7 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false
         },
         {
-          "property": "systemPrompt",
+          "property": "legacySystemPrompt",
           "name": "system_prompt",
           "kind": "text",
           "pgType": "text",
@@ -6258,17 +6274,6 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false,
           "defaultValue": "\"spec\"",
           "defaultExpression": "\"spec\""
-        },
-        {
-          "property": "messageCount",
-          "name": "message_count",
-          "kind": "integer",
-          "pgType": "integer",
-          "notNull": false,
-          "primary": false,
-          "unique": false,
-          "defaultValue": "0",
-          "defaultExpression": "0"
         },
         {
           "property": "totalCostUsd",
@@ -6528,28 +6533,6 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "notNull": false,
           "primary": false,
           "unique": false
-        },
-        {
-          "property": "messageVersion",
-          "name": "message_version",
-          "kind": "integer",
-          "pgType": "integer",
-          "notNull": true,
-          "primary": false,
-          "unique": false,
-          "defaultValue": "0",
-          "defaultExpression": "0"
-        },
-        {
-          "property": "modelHistoryRevision",
-          "name": "model_history_revision",
-          "kind": "integer",
-          "pgType": "integer",
-          "notNull": true,
-          "primary": false,
-          "unique": false,
-          "defaultValue": "0",
-          "defaultExpression": "0"
         },
         {
           "property": "messageStructureVersion",
@@ -8662,6 +8645,138 @@ export const POSTGRES_SCHEMA_COVERAGE = {
       "primaryKeys": []
     },
     {
+      "exportName": "narratorContextBlobs",
+      "name": "narrator_context_blobs",
+      "columns": [
+        {
+          "property": "narratorId",
+          "name": "narrator_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": true,
+          "unique": false,
+          "references": {
+            "table": "narrators",
+            "column": "id",
+            "onDelete": "cascade",
+            "constraintName": "narrator_context_blobs_narrator_id_narrators_id_fk"
+          },
+          "emitAsTableConstraint": false
+        },
+        {
+          "property": "systemPrompt",
+          "name": "system_prompt",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "contextUsageSnapshotJson",
+          "name": "context_usage_snapshot_json",
+          "kind": "text",
+          "mode": "json",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "contextCharCacheJson",
+          "name": "context_char_cache_json",
+          "kind": "text",
+          "mode": "json",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "contextSummary",
+          "name": "context_summary",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        }
+      ],
+      "indexes": [],
+      "checks": [],
+      "checkDefinitions": [],
+      "foreignKeys": [],
+      "uniqueConstraints": [],
+      "primaryKeys": []
+    },
+    {
+      "exportName": "narratorRuntime",
+      "name": "narrator_runtime",
+      "columns": [
+        {
+          "property": "narratorId",
+          "name": "narrator_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": true,
+          "unique": false,
+          "references": {
+            "table": "narrators",
+            "column": "id",
+            "onDelete": "cascade",
+            "constraintName": "narrator_runtime_narrator_id_narrators_id_fk"
+          },
+          "emitAsTableConstraint": false
+        },
+        {
+          "property": "modelHistoryRevision",
+          "name": "model_history_revision",
+          "kind": "integer",
+          "pgType": "integer",
+          "notNull": true,
+          "primary": false,
+          "unique": false,
+          "defaultValue": "0",
+          "defaultExpression": "0"
+        },
+        {
+          "property": "nextSeq",
+          "name": "next_seq",
+          "kind": "integer",
+          "pgType": "integer",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "messageVersion",
+          "name": "message_version",
+          "kind": "integer",
+          "pgType": "integer",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "messageCount",
+          "name": "message_count",
+          "kind": "integer",
+          "pgType": "integer",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        }
+      ],
+      "indexes": [],
+      "checks": [],
+      "checkDefinitions": [],
+      "foreignKeys": [],
+      "uniqueConstraints": [],
+      "primaryKeys": []
+    },
+    {
       "exportName": "narratorContextPins",
       "name": "narrator_context_pins",
       "columns": [
@@ -9566,7 +9681,7 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false
         },
         {
-          "property": "outputJson",
+          "property": "legacyOutputJson",
           "name": "output_json",
           "kind": "text",
           "mode": "json",
@@ -10243,6 +10358,44 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false
         }
       ],
+      "checks": [],
+      "checkDefinitions": [],
+      "foreignKeys": [],
+      "uniqueConstraints": [],
+      "primaryKeys": []
+    },
+    {
+      "exportName": "narratorToolOutputs",
+      "name": "narrator_tool_outputs",
+      "columns": [
+        {
+          "property": "toolCallId",
+          "name": "tool_call_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": true,
+          "unique": false,
+          "references": {
+            "table": "narratorToolCalls",
+            "column": "id",
+            "onDelete": "cascade",
+            "constraintName": "narrator_tool_outputs_tool_call_id_narrator_tool_calls_id_fk"
+          },
+          "emitAsTableConstraint": false
+        },
+        {
+          "property": "outputJson",
+          "name": "output_json",
+          "kind": "text",
+          "mode": "json",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        }
+      ],
+      "indexes": [],
       "checks": [],
       "checkDefinitions": [],
       "foreignKeys": [],
@@ -18648,6 +18801,18 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "notNull": false,
           "primary": false,
           "unique": false
+        },
+        {
+          "property": "passive",
+          "name": "passive",
+          "kind": "integer",
+          "mode": "boolean",
+          "pgType": "boolean",
+          "notNull": true,
+          "primary": false,
+          "unique": false,
+          "defaultValue": "false",
+          "defaultExpression": "false"
         },
         {
           "property": "createdAt",

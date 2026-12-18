@@ -160,7 +160,7 @@ func openReporting(p *protocol.SessionOpenParams, info session.Info, err error) 
 // resolveSessionCwd checks a session's working directory against the path guard;
 // a variable so tests can hold it.
 var resolveSessionCwd = func(h *Handlers, cwd string) (string, error) {
-	return h.guardedExistingPath(map[string]any{"cwd": cwd}, "cwd")
+	return h.existingPath("cwd", cwd)
 }
 
 func valueOr(v *int64, def int64) int64 {

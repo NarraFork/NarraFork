@@ -8,7 +8,7 @@ anchors:
   - server/lib/agent/loop.ts
   - server/lib/agent/tool-executor.ts
 status: draft
-verified_at: 76114b51c90c7bb12378a51b128d09bf040230bc
+verified_at: 1895cb5abc3f6e3e8688a0d9ef0969054d3264e6
 ---
 # 核心流程
 
@@ -18,7 +18,7 @@ verified_at: 76114b51c90c7bb12378a51b128d09bf040230bc
 
 ## 怎么用
 - 想改"消息怎么进来、模型怎么被请求、输出怎么到界面"：先看 [一轮对话](turn.md)。
-- 想加或改一个工具、权限判断、审批卡片：看 [一次工具调用](tool-call.md)。
+- 想加或改一个工具、权限判断、审批卡片：看 [一次工具调用](tool-call.md)。危险审查的运行时标记、决策和失败状态见 [反思门](../security/tool-permissions/reflection.md)。
 - 想改写文件、改动展示、回退：看 [一次文件修改与回退](file-change.md)。
 - 想改子代理、后台任务、嵌套限制：看 [一次子代理委派](subagent.md)。
 - 想改压缩的触发、标记、压缩后读什么：看 [一次上下文压缩](compaction.md)。

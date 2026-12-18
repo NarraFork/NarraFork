@@ -118,7 +118,7 @@ async function fixture(cow: boolean) {
 			toolUseId: generateId(),
 			status: "success",
 			createdAt: now,
-			outputJson: { _text: "media file", _media: [mediaRefToContentBlock(toolMedia)] },
+			legacyOutputJson: { _text: "media file", _media: [mediaRefToContentBlock(toolMedia)] },
 		})
 		.run();
 	const fork = await narratorService.forkNarrator(source, null, {
@@ -509,7 +509,7 @@ test("tool rows are paged before following a later message page", async () => {
 				status: "success",
 				createdAt: now,
 				// Decoys mention the id, so they pass the SQL prefilter and fill a tool page.
-				outputJson:
+				legacyOutputJson:
 					index === 64
 						? { _media: [mediaRefToContentBlock(media)] }
 						: { _text: `mentions ${media.mediaId}` },
@@ -539,7 +539,7 @@ test("revoking a ref during tool pagination prevents stale authorization", async
 				status: "success",
 				createdAt: now,
 				// Decoys mention the id so the lookup pages (and yields) through tool rows.
-				outputJson:
+				legacyOutputJson:
 					index === 64
 						? { _media: [mediaRefToContentBlock(media)] }
 						: { _text: `mentions ${media.mediaId}` },
@@ -571,7 +571,7 @@ test("authorizes exact references in oversized tool outputs shared by a fork", a
 			toolUseId: generateId(),
 			status: "success",
 			createdAt: now,
-			outputJson: { _text: "x".repeat(129 * 1024), _media: [mediaRefToContentBlock(media)] },
+			legacyOutputJson: { _text: "x".repeat(129 * 1024), _media: [mediaRefToContentBlock(media)] },
 		})
 		.run();
 	expect(await narratorReferencesMedia(context, source, media.mediaId)).toBe(true);

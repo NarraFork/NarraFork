@@ -2,8 +2,8 @@ import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 
 // Keep module mocks in a child process: no DB or production connection is opened.
-test("RemoteBackend Git RPC pins generation, negotiates capabilities and forwards cancellation", async () => {
-	const backendPath = fileURLToPath(new URL("./device-remote-backend.ts", import.meta.url));
+test("ExecutorBackend Git RPC pins generation, negotiates capabilities and forwards cancellation", async () => {
+	const backendPath = fileURLToPath(new URL("./executor-backend.ts", import.meta.url));
 	const connectionPath = fileURLToPath(new URL("./device-connection-service.ts", import.meta.url));
 	const settingsPath = fileURLToPath(new URL("../lib/settings/index.ts", import.meta.url));
 	const source = `
@@ -30,8 +30,8 @@ mock.module(${JSON.stringify(connectionPath)}, () => ({
   return {stdout:"patch",truncated:true};
  }
 }));
-const { RemoteBackend } = await import(${JSON.stringify(backendPath)});
-const b = new RemoteBackend("remote-device", {connectionGeneration:3,platform:{os:"windows",arch:"x64"}});
+const { ExecutorBackend } = await import(${JSON.stringify(backendPath)});
+const b = new ExecutorBackend("remote-device", {connectionGeneration:3,platform:{os:"windows",arch:"x64"}});
 assert.equal(b.supportsGitWorkspace,true);
 assert.equal(b.supportsGitWorkspaceStatus,true);
 statusSupported=false;

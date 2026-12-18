@@ -386,7 +386,7 @@ export function warnReadQueryRejected(
 /** Admission-only snapshot: no SQL, binds, database identity or caller-owned labels. */
 export function warnReadQueueFull(
 	input: {
-		reason: "count" | "bytes" | "normal-count" | "normal-bytes";
+		reason: "count" | "bytes" | "normal-count" | "normal-bytes" | "scope-count";
 		taskClass?: "normal" | "short";
 		reservedCapacity?: number;
 		normalCapacity?: number;

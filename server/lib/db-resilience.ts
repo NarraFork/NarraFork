@@ -8,6 +8,7 @@ import {
 	unlinkSync,
 	writeFileSync,
 } from "node:fs";
+import { isIntegrityCorruption } from "../db/integrity-protocol";
 import { DbBusyError, runInDbRetryScope, safeDbOperationLabel } from "./db-busy";
 import { sqliteLockCode, UNCODED_LOCK_ERROR, workerFailureDetails } from "./db-worker/failure";
 import { logger } from "./logger";
@@ -142,11 +143,19 @@ export async function withDbRetry<T>(
 			const lockCode = sqliteLockCode(err, { legacyMessages: retryLegacyMessages });
 			if (lockCode === undefined) {
 				try {
-					logger.error("Database operation failed", {
-						operation,
-						attempt,
-						...workerFailureDetails(err, false),
-					});
+					const failure = workerFailureDetails(err, false);
+					// A driver error warrants an alert, not a scan or permission to replace a live DB.
+					const suspectedCorruption = isIntegrityCorruption(failure);
+					logger.error(
+						suspectedCorruption
+							? "Possible SQLite corruption — back up the database and run a manual integrity check in Settings > Storage"
+							: "Database operation failed",
+						{
+							operation,
+							attempt,
+							...failure,
+						},
+					);
 				} catch {
 					// Diagnostic failure must not replace the original error.
 				}
@@ -231,14 +240,8 @@ export function checkIntegrity(sqlite: Database): { ok: boolean; details: string
  * Run PRAGMA quick_check and return whether the database is healthy.
  *
  * `quick_check` does the same page-level and structural checks as `integrity_check` but SKIPS
- * the most expensive step — verifying that index content matches table content. On a multi-GB
- * database this is typically several times faster than `integrity_check`, which is why it is
- * used as the default startup probe after an unclean shutdown.
- *
- * Safety trade-off: it can miss "index rows out of sync with the table" corruption that a full
- * `integrity_check` would catch. That residual risk is covered by the runtime malformed-error
- * safety net (recoverWithCli) and by the NARRAFORK_DB_FULL_INTEGRITY_CHECK=1 escape hatch, which
- * forces the caller to run the full check instead.
+ * the most expensive step — verifying that index content matches table content. Both modes
+ * scan the database and are unsuitable for automatic startup or request-path checks.
  */
 export function quickCheck(sqlite: Database): { ok: boolean; details: string } {
 	try {

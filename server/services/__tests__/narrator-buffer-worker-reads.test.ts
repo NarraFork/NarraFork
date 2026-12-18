@@ -8,6 +8,7 @@ import {
 	narratorToolCalls,
 } from "../../db/schema";
 import * as pool from "../../lib/db-worker/pool";
+import { messageVersionOf } from "../narrator-runtime-counters";
 import { captureWorkerRejection, getNarratorWorkerTestDb } from "./narrator-worker-fixture";
 
 const fixture = getNarratorWorkerTestDb();
@@ -512,13 +513,21 @@ test("a reparented initiating tool cannot bump the stale parent's message versio
 	}
 	expect(await outcome).toMatchObject({ statusCode: 409, code: "RUNTIME_READ_CONFLICT" });
 	gate.restore();
-	expect(db.select().from(narrators).where(eq(narrators.id, "actor")).get()?.messageVersion).toBe(
-		0,
-	);
+	expect(
+		db
+			.select({ v: messageVersionOf(narrators) })
+			.from(narrators)
+			.where(eq(narrators.id, "actor"))
+			.get()?.v,
+	).toBe(0);
 	await bumpParentNarratorMessageVersion("wire");
-	expect(db.select().from(narrators).where(eq(narrators.id, "other")).get()?.messageVersion).toBe(
-		1,
-	);
+	expect(
+		db
+			.select({ v: messageVersionOf(narrators) })
+			.from(narrators)
+			.where(eq(narrators.id, "other"))
+			.get()?.v,
+	).toBe(1);
 	await bumpParentNarratorMessageVersion("missing");
 });
 

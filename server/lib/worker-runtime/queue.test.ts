@@ -195,6 +195,112 @@ describe("TaskQueue admission", () => {
 		(await a2).release();
 		(await a3).release();
 	});
+
+	test("a third key and unkeyed work get turns while two keys stay busy", async () => {
+		const q = queue({ maxQueued: 64 });
+		const order: string[] = [];
+		const hold = await acquire(q, { key: "a" });
+		const pending: Promise<void>[] = [];
+		const enqueue = (label: string, key?: string) =>
+			pending.push(
+				acquire(q, key === undefined ? {} : { key }).then((permit) => {
+					order.push(label);
+					// Release on the next tick so every grant goes through the queue's choice.
+					queueMicrotask(() => permit.release());
+				}),
+			);
+		for (let i = 1; i <= 4; i++) enqueue(`a${i}`, "a");
+		for (let i = 1; i <= 4; i++) enqueue(`b${i}`, "b");
+		enqueue("c1", "c");
+		enqueue("u1");
+		hold.release();
+		await Promise.all(pending);
+		// b, c and unkeyed were never served, so each goes before a's second job.
+		expect(order.slice(0, 4)).toEqual(["b1", "c1", "u1", "a1"]);
+		expect(order).toHaveLength(10);
+	});
+
+	test("a group that goes idle and comes back cannot overtake one already waiting", async () => {
+		const q = queue({ maxQueued: 64 });
+		const order: string[] = [];
+		const pending: Promise<void>[] = [];
+		let rounds = 0;
+		// Each a or b job queues the other letter while it runs, so that letter is always a
+		// group returning from idle, and the two would trade turns forever ahead of c.
+		const enqueue = (label: string, key: string) =>
+			pending.push(
+				acquire(q, { key }).then((permit) => {
+					order.push(label);
+					if (key !== "c" && ++rounds < 8)
+						enqueue(key === "a" ? "b" : "a", key === "a" ? "b" : "a");
+					queueMicrotask(() => permit.release());
+				}),
+			);
+		const hold = await acquire(q, { key: "c" });
+		enqueue("c2", "c");
+		enqueue("a", "a");
+		hold.release();
+		while (pending.length > order.length) await Promise.all(pending);
+		expect(order.indexOf("c2")).toBeLessThanOrEqual(2);
+	});
+
+	test("a team's ordinary grants do not cost its turn in a full lane", async () => {
+		const q = queue({ concurrency: 3, maxQueued: 8, laneCapacity: { long: 1 } });
+		const order: string[] = [];
+		const track = (label: string, permit: Promise<TaskQueuePermit>) =>
+			permit.then((granted) => {
+				order.push(label);
+				return granted;
+			});
+		const bLong1 = await acquire(q, { key: "b", lane: "long" });
+		const bLong2 = track("b-long2", acquire(q, { key: "b", lane: "long" }));
+		const aLong = track("a-long", acquire(q, { key: "a", lane: "long" }));
+		// Team a's point read starts on a free ordinary slot after b's recall started.
+		await acquire(q, { key: "a" });
+		bLong1.release();
+		(await aLong).release();
+		await bLong2;
+		expect(order).toEqual(["a-long", "b-long2"]);
+	});
+
+	test("a full lane waits while other work takes the free slots", async () => {
+		const q = queue({
+			concurrency: 3,
+			maxQueued: 8,
+			maxQueuedPerKey: 2,
+			laneCapacity: { long: 2 },
+		});
+		const long = [acquire(q, { lane: "long" }), acquire(q, { lane: "long" })];
+		const longs = await Promise.all(long);
+		const waitingLong = acquire(q, { lane: "long", key: "t" });
+		const point = await acquire(q, {});
+		expect(q.stats).toMatchObject({ active: 3, queued: 1, activeByLane: { long: 2 } });
+		// The lane job still counts against its key's waiting cap.
+		void acquire(q, { lane: "long", key: "t" });
+		await expect(q.acquire({ key: "t" })).rejects.toMatchObject({
+			code: "TASK_QUEUE_FULL",
+			reason: "key-count",
+		});
+		point.release();
+		expect(q.stats).toMatchObject({ active: 2, queued: 2 });
+		longs[0].release();
+		(await waitingLong).release();
+		await expect(q.acquire({ lane: "other" })).rejects.toThrow(RangeError);
+	});
+
+	test("the per-key waiting cap counts only that key", async () => {
+		const q = queue({ maxQueued: 8, maxQueuedPerKey: 2 });
+		const hold = await acquire(q, { key: "a" });
+		const a = [acquire(q, { key: "a" }), acquire(q, { key: "a" })];
+		await expect(q.acquire({ key: "a" })).rejects.toMatchObject({
+			code: "TASK_QUEUE_FULL",
+			reason: "key-count",
+		});
+		const b = acquire(q, { key: "b" });
+		hold.release();
+		for (const next of [...a, b]) void next.then((permit) => permit.release());
+		await Promise.all([...a, b]);
+	});
 });
 
 describe("TaskQueue existing active byte budgets", () => {

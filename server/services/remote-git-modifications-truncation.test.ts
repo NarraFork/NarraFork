@@ -3,11 +3,11 @@ import { Hono } from "hono";
 import { db } from "../db";
 import { narrators, remoteDevices, users } from "../db/schema";
 import type { ExecutionBackend } from "../lib/agent/execution/backend";
-import { localBackend, setRemoteBackendResolver } from "../lib/agent/execution/registry";
+import { localBackend, setExecutorBackendResolver } from "../lib/agent/execution/registry";
 import { generateId } from "../lib/id";
 import { narratorGitRoutes } from "../routes/git";
 
-afterEach(() => setRemoteBackendResolver(null));
+afterEach(() => setExecutorBackendResolver(null));
 
 for (const [count, upstreamTruncated] of [
 	[200, false],
@@ -76,7 +76,7 @@ for (const [count, upstreamTruncated] of [
 				runtimeGeneration: 1,
 			}),
 		} as unknown as ExecutionBackend;
-		setRemoteBackendResolver(() => backend);
+		setExecutorBackendResolver(() => backend);
 		const app = new Hono();
 		app.use("*", async (c, next) => {
 			c.set("user", { sub: owner, role: "user", iat: 0, exp: Number.MAX_SAFE_INTEGER });

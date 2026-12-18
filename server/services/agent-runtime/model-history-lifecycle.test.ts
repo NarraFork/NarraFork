@@ -8,7 +8,10 @@ import { resumeDbWorkerPool, shutdownDbWorkerPool } from "../../lib/db-worker/po
 import { logger } from "../../lib/logger";
 import { settings } from "../../lib/settings";
 import { modelHistoryFixtureSql } from "./model-history-fixture";
-import { renderModelHistoryRevisionSql } from "./model-history-revision-sql";
+import {
+	MODEL_HISTORY_REVISION_CONTRACT,
+	renderModelHistoryRevisionSql,
+} from "./model-history-revision-sql";
 import {
 	clearModelHistorySourceCacheForTest,
 	closeModelHistoryWorkers,
@@ -39,7 +42,10 @@ function insert(index: number) {
 		"INSERT INTO narrator_message_refs(id,narrator_id,message_id,seq) VALUES (?,'owner',?,?)",
 	).run(id, id, index);
 }
+/** Stand-ins report the contract this process trusts, as the real worker does. */
+const READY = `type:'ready',contract:${JSON.stringify(MODEL_HISTORY_REVISION_CONTRACT)}`;
 function standIn(source: string) {
+	source = source.replaceAll("type:'ready'", READY);
 	const url = URL.createObjectURL(new Blob([source], { type: "application/javascript" }));
 	urls.push(url);
 	return url;
@@ -216,7 +222,7 @@ test.each([
 	);
 	restores.push(() => check.mockRestore());
 	const url = standIn(
-		`self.onmessage = () => {}; postMessage(${JSON.stringify({ type: "ready", buildId })});`,
+		`self.onmessage = () => {}; postMessage(${JSON.stringify({ type: "ready", buildId, contract: MODEL_HISTORY_REVISION_CONTRACT })});`,
 	);
 	let sends = 0;
 	intercept((RealWorker) => {
@@ -233,6 +239,77 @@ test.each([
 		expect.objectContaining({ phase: "ready", code: "DB_WORKER_BUILD_MISMATCH" }),
 	);
 	noSlots();
+});
+
+test.each([
+	undefined,
+	"model-history-v0",
+])("a worker that trusts contract %s refuses to start, asking for a restart", async (contract) => {
+	// A source run spawns each new thread from the files on disk: after a `git pull` that is newer
+	// code than this process migrated to, and its signatures would never agree with ours.
+	const url = standIn(
+		`self.onmessage = () => {}; postMessage(${JSON.stringify({ type: "ready", buildId: null, contract })});`,
+	);
+	let sends = 0;
+	intercept((RealWorker) => {
+		const worker = new RealWorker(url);
+		spyOn(worker, "postMessage").mockImplementation(() => {
+			sends++;
+		});
+		return worker;
+	});
+	const error = await load().catch((error) => error);
+	expect(error).toMatchObject({ code: "MODEL_HISTORY_WORKER_CODE_CHANGED", statusCode: 503 });
+	expect(error.message).toContain("restart the server");
+	expect(sends).toBe(0);
+	expect(failureDiagnostics()).toContainEqual(expect.objectContaining({ phase: "ready" }));
+	noSlots();
+});
+
+test("a hot reload stops the threads that loaded the old code; later reads get new ones", async () => {
+	let exited = 0;
+	const worker = intercept((RealWorker, args) => {
+		const instance = new RealWorker(...args);
+		instance.addEventListener("close", () => {
+			exited++;
+		});
+		return instance;
+	});
+	await load();
+	expect(modelHistorySourceStats()).toMatchObject({ threads: 1, created: 1 });
+	// Bun --hot re-evaluates the module in the same process; a new specifier does the same here.
+	await import(`./model-history-source.ts?hot-reload=${crypto.randomUUID()}`);
+	for (let i = 0; i < 200 && exited < 1; i++) await Bun.sleep(5);
+	expect(exited).toBe(1);
+	expect(modelHistorySourceStats()).toMatchObject({ threads: 0 });
+	insert(1);
+	expect((await load()).messages).toHaveLength(2);
+	expect(worker).toHaveBeenCalledTimes(2);
+	expect(modelHistorySourceStats()).toMatchObject({ threads: 1, created: 2, reused: 0 });
+});
+
+test("reloads over a pool from code before retireAll stop its idle threads and never throw", async () => {
+	let exited = 0;
+	intercept((RealWorker, args) => {
+		const instance = new RealWorker(...args);
+		instance.addEventListener("close", () => {
+			exited++;
+		});
+		return instance;
+	});
+	await load();
+	const current = Reflect.get(globalThis, Symbol.for("narrator.modelHistorySource.v2"));
+	// The shape a process started on older code carries: no flag, a pool without retireAll.
+	delete current.evaluated;
+	Object.defineProperty(current.pool, "retireAll", { value: undefined, configurable: true });
+	restores.push(() => Reflect.deleteProperty(current.pool, "retireAll"));
+	for (const reload of ["first", "second"])
+		await import(`./model-history-source.ts?${reload}=${crypto.randomUUID()}`);
+	for (let i = 0; i < 200 && exited < 1; i++) await Bun.sleep(5);
+	expect(exited).toBe(1);
+	expect(current.evaluated).toBe(true);
+	insert(1);
+	expect((await load()).messages).toHaveLength(2);
 });
 
 test.each([

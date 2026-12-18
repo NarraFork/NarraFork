@@ -28,6 +28,7 @@
 import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
 import { cleanDb } from "../../../tests/setup";
 import { delegationRegistration } from "../../lib/validators/runtime-registration";
+import { messageVersionSql } from "../narrator-runtime-counters";
 import { getNarratorWorkerTestDb } from "./narrator-worker-fixture";
 
 const fixture = getNarratorWorkerTestDb();
@@ -166,7 +167,9 @@ function readRow(id: string) {
 
 function messageVersion(narratorId: string): number {
 	return (
-		sqlite.prepare("SELECT message_version AS v FROM narrators WHERE id = ?").get(narratorId) as {
+		sqlite
+			.prepare(`SELECT ${messageVersionSql("narrators")} AS v FROM narrators WHERE id = ?`)
+			.get(narratorId) as {
 			v: number;
 		}
 	).v;

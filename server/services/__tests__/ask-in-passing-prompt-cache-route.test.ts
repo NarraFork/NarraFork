@@ -9,7 +9,12 @@ import { Hono } from "hono";
 import { cleanDb } from "../../../tests/setup";
 import { narratorMessageRefs, narratorMessages, narrators, users } from "../../db/schema";
 import { AppError } from "../../lib/errors";
-import { promptCacheKeyFromTraits } from "../../lib/narrator-utils";
+import {
+	askInPassingStickySessionSeed,
+	codexLineageFromTraits,
+	promptCacheKeyFromTraits,
+	withCodexLineageTrait,
+} from "../../lib/narrator-utils";
 import { getNarratorWorkerTestDb } from "./narrator-worker-fixture";
 
 const fixture = getNarratorWorkerTestDb();
@@ -122,11 +127,17 @@ describe("an aside borrows its source's prompt cache key", () => {
 		const { row, response } = await ask("source");
 
 		expect(promptCacheKeyFromTraits(row.traits)).toBe("host-conversation");
+		expect(codexLineageFromTraits(row.traits)).toEqual({
+			kind: "side",
+			sessionId: "host-conversation",
+			forkedFromThreadId: "host-conversation",
+		});
 		expect(row.apiConversationId).toBeNull();
 		expect(row.isAskInPassing).toBe(true);
 		expect(sent).toEqual([row.id]);
 		// Internal bookkeeping: never sent to a client.
 		expect(JSON.stringify(response)).not.toContain("prompt-cache-key:");
+		expect(JSON.stringify(response)).not.toContain("codex-lineage:");
 	});
 
 	test("an aside asked from an aside uses the host's key, not the first aside's session", async () => {
@@ -140,6 +151,36 @@ describe("an aside borrows its source's prompt cache key", () => {
 		const { row: second } = await ask(first.id);
 
 		expect(promptCacheKeyFromTraits(second.traits)).toBe("host-conversation");
+		expect(codexLineageFromTraits(second.traits)).toEqual({
+			kind: "side",
+			sessionId: "host-conversation",
+			forkedFromThreadId: "first-aside-session",
+		});
+		// Both asides start from the host narrator's account, not from each other's.
+		expect(askInPassingStickySessionSeed(first)).toBe("source");
+		expect(askInPassingStickySessionSeed(second)).toBe("source");
+	});
+
+	test("an aside from a subagent keeps generic and Codex cache ancestry separate", async () => {
+		await source("child-thread");
+		await db
+			.update(narrators)
+			.set({
+				traits: withCodexLineageTrait(["standalone"], {
+					kind: "subagent",
+					sessionId: "codex-root",
+					parentThreadId: "parent-thread",
+				}),
+			})
+			.where(eq(narrators.id, "source"));
+		const { row } = await ask("source");
+
+		expect(promptCacheKeyFromTraits(row.traits)).toBe("child-thread");
+		expect(codexLineageFromTraits(row.traits)).toEqual({
+			kind: "side",
+			sessionId: "codex-root",
+			forkedFromThreadId: "child-thread",
+		});
 	});
 
 	test("a source that has sent nothing yet has no cache to share", async () => {
@@ -147,6 +188,7 @@ describe("an aside borrows its source's prompt cache key", () => {
 		const { row } = await ask("source");
 
 		expect(promptCacheKeyFromTraits(row.traits)).toBeUndefined();
+		expect(codexLineageFromTraits(row.traits)).toEqual({ kind: "side" });
 	});
 
 	test("an ordinary fork of an aside is its own conversation again", async () => {
@@ -155,5 +197,22 @@ describe("an aside borrows its source's prompt cache key", () => {
 		const fork = await narratorService.forkNarrator(aside.id, null, { inheritMode: "full" });
 
 		expect(promptCacheKeyFromTraits(fork.traits)).toBeUndefined();
+		expect(codexLineageFromTraits(fork.traits)).toBeUndefined();
+		expect(askInPassingStickySessionSeed(fork)).toBeUndefined();
+	});
+
+	test("promoting an aside clears its borrowed cache and side lineage", async () => {
+		await source("host-conversation");
+		const { row: aside } = await ask("source");
+		const response = await app().request(`/narrators/${aside.id}/promote`, { method: "POST" });
+		expect(response.status).toBe(200);
+		const promoted = await db.query.narrators.findFirst({
+			where: (table, { eq }) => eq(table.id, aside.id),
+		});
+
+		expect(promoted?.isAskInPassing).toBe(false);
+		expect(promptCacheKeyFromTraits(promoted?.traits)).toBeUndefined();
+		expect(codexLineageFromTraits(promoted?.traits)).toBeUndefined();
+		expect(JSON.stringify(await response.json())).not.toContain("codex-lineage:");
 	});
 });

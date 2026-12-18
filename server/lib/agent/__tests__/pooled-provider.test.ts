@@ -113,6 +113,35 @@ describe("pooled provider", () => {
 		expect(selectProviderKey(PROVIDER, "s-new")?.id).toBe(second.id);
 	});
 
+	test("an aside starts on its host's key without moving the host", async () => {
+		const second = store().add(PROVIDER, { apiKey: "sk-two" });
+		const { build, calls } = fakeBuild({ "sk-one": [], "sk-two": [] });
+		const pool = new PooledProvider(PROVIDER, build);
+		await drain(pool.chat(params("host")));
+		// New sessions would now start on the second key.
+		store().reorder(PROVIDER, [second.id]);
+		await drain(pool.chat({ ...params("aside"), stickySessionSeed: "host" }));
+		expect(calls).toEqual(["sk-one", "sk-one"]);
+		// The aside is bound to the host's key on its own; the host's binding is untouched.
+		expect(selectProviderKey(PROVIDER, "aside")?.id).toBe(PROVIDER);
+		expect(selectProviderKey(PROVIDER, "host")?.id).toBe(PROVIDER);
+		// Without a seed the same aside would have started elsewhere.
+		expect(selectProviderKey(PROVIDER, "other-aside")?.id).toBe(second.id);
+	});
+
+	test("an aside whose host key is resting starts elsewhere and leaves the host bound", async () => {
+		const second = store().add(PROVIDER, { apiKey: "sk-two" });
+		const { build, calls } = fakeBuild({
+			"sk-one": [new ApiError(429, "Weekly usage limit reached")],
+			"sk-two": [],
+		});
+		const pool = new PooledProvider(PROVIDER, build);
+		expect(selectProviderKey(PROVIDER, "host")?.id).toBe(PROVIDER);
+		await drain(pool.chat({ ...params("aside"), stickySessionSeed: "host" }));
+		expect(calls).toEqual(["sk-one", "sk-two"]);
+		expect(selectProviderKey(PROVIDER, "aside")?.id).toBe(second.id);
+	});
+
 	test("a rejected key is turned off; output already streamed is never replayed", async () => {
 		store().add(PROVIDER, { apiKey: "sk-two" });
 		const { build } = fakeBuild({

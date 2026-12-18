@@ -14,6 +14,7 @@ import {
 } from "../measure/measure-injection-bubble";
 import { typographyMetrics } from "../pretext-fonts";
 import { hasUnpredictableBlock } from "../vlist-unpredictable-blocks";
+import { MermaidBodyPart, toolSectionMermaidPart } from "./MermaidBodyPart";
 import { RenderTextPreview, type TextPreviewLabels } from "./RenderTextPreview";
 
 export interface RenderCommunicationBubbleProps {
@@ -27,7 +28,13 @@ export interface RenderCommunicationBubbleProps {
 	data?: Partial<
 		Pick<
 			CommunicationBubbleData,
-			"recipients" | "broadcast" | "awaitReply" | "status" | "labels" | "deliveryState"
+			| "toolUseId"
+			| "recipients"
+			| "broadcast"
+			| "awaitReply"
+			| "status"
+			| "labels"
+			| "deliveryState"
 		>
 	>;
 	/** Interactive recipient chips supplied by the host, with its route/context-menu behavior. */
@@ -200,20 +207,24 @@ export function RenderCommunicationBubble({
 						overflowX: dynamicBody ? undefined : "hidden",
 					}}
 				>
-					<RenderTextPreview
-						measured={measured}
-						textPreviewLabels={
-							fullTextLoading && !textExpanded
-								? {
-										...textPreviewLabels,
-										expand: textPreviewLabels?.loading ?? "Loading…",
-										collapse: textPreviewLabels?.loading ?? "Loading…",
-									}
-								: textPreviewLabels
-						}
-						onToggleTextExpanded={toggleTextExpanded}
-						onUnknownHeight={dynamicBody ? undefined : onUnknownHeight}
-					/>
+					{/* Same diagram identity as the approval card's message section this row
+					    replaced, so a size the reader chose there carries over. */}
+					<MermaidBodyPart part={toolSectionMermaidPart(data?.toolUseId, "input.message")}>
+						<RenderTextPreview
+							measured={measured}
+							textPreviewLabels={
+								fullTextLoading && !textExpanded
+									? {
+											...textPreviewLabels,
+											expand: textPreviewLabels?.loading ?? "Loading…",
+											collapse: textPreviewLabels?.loading ?? "Loading…",
+										}
+									: textPreviewLabels
+							}
+							onToggleTextExpanded={toggleTextExpanded}
+							onUnknownHeight={dynamicBody ? undefined : onUnknownHeight}
+						/>
+					</MermaidBodyPart>
 				</div>
 				{failed ? (
 					<div

@@ -61,40 +61,131 @@ import { agentWorktreeTools, worktreeTool } from "./worktree";
 import { writeTool } from "./write";
 
 /**
+ * Optional tool names — kept separate from tool bindings so circular importers
+ * can check membership without touching module-level tool definitions in TDZ.
+ */
+const OPTIONAL_TOOL_NAMES: ReadonlySet<string> = new Set([
+	"Eval",
+	"Terminal",
+	"ShareFile",
+	"GenUI",
+	"ImageGen",
+	"Notification",
+	"Recall",
+	"Browser",
+	"Drawio",
+	"ForkNarrator",
+	"ScheduledTask",
+	"NarraForkAdmin",
+	"PackList",
+	"PackActivate",
+	"PackDeactivate",
+	"PluginInstall",
+	"McpAdmin",
+	"HookAdmin",
+	"ScheduledTaskAdmin",
+	"KnowledgeCreate",
+	"KnowledgeEdit",
+	"KnowledgeAdmin",
+	"KnowledgeReview",
+	"OutlineEdit",
+	"StartPipeline",
+	"ExtractPipeline",
+	// Formerly core tools: now discovered through ToolSearch (or the prompt's optional-tool
+	// catalogue) and loaded on demand, unless their routine mode is configured to resident.
+	"TeamStatus",
+	"ContextBrief",
+	"RequestPermissionRule",
+	"SwitchWorkingDirectory",
+	"SwitchDevice",
+	"TransferFile",
+	"LearningGuide",
+	"Question",
+	"Stop",
+	"WebFetch",
+]);
+
+let optionalToolsCache: ReadonlyMap<string, ToolDefinition> | null = null;
+
+function materializeOptionalTools(): ReadonlyMap<string, ToolDefinition> {
+	if (optionalToolsCache) return optionalToolsCache;
+	optionalToolsCache = new Map<string, ToolDefinition>([
+		["Eval", evalTool],
+		["Terminal", terminalTool],
+		["ShareFile", shareFileTool],
+		["GenUI", genUiTool],
+		["ImageGen", imageGenTool],
+		["Notification", notificationTool],
+		["Recall", recallTool],
+		["Browser", browserTool],
+		["Drawio", drawioTool],
+		["ForkNarrator", forkNarratorTool],
+		["ScheduledTask", scheduledTaskTool],
+		["NarraForkAdmin", narraforkAdminTool],
+		["PackList", packListTool],
+		["PackActivate", packActivateTool],
+		["PackDeactivate", packDeactivateTool],
+		["PluginInstall", pluginInstallTool],
+		["McpAdmin", mcpAdminTool],
+		["HookAdmin", hookAdminTool],
+		["ScheduledTaskAdmin", scheduledTaskAdminTool],
+		["KnowledgeCreate", knowledgeCreateTool],
+		["KnowledgeEdit", knowledgeEditTool],
+		["KnowledgeAdmin", knowledgeAdminTool],
+		["KnowledgeReview", knowledgeReviewTool],
+		["OutlineEdit", outlineEditTool],
+		["StartPipeline", startPipelineTool],
+		["ExtractPipeline", extractPipelineTool],
+		// Formerly core tools: now discovered through ToolSearch (or the prompt's optional-tool
+		// catalogue) and loaded on demand, unless their routine mode is configured to resident.
+		["TeamStatus", teamStatusTool],
+		["ContextBrief", contextBriefTool],
+		["RequestPermissionRule", requestPermissionRuleTool],
+		["SwitchWorkingDirectory", switchWorkingDirectoryTool],
+		["SwitchDevice", switchDeviceTool],
+		["TransferFile", transferFileTool],
+		["LearningGuide", learningGuideTool],
+		["Question", questionTool],
+		["Stop", stopTool],
+		["WebFetch", webFetchTool],
+	]);
+	return optionalToolsCache;
+}
+
+/**
  * Optional tools — registered in the registry but excluded by default.
  * They are included in a narrator session only when explicitly loaded
  * (via `/load <name>` or when the corresponding routine is enabled).
  *
+ * Materialized lazily so re-entrant imports never read tool bindings in TDZ.
  * Map key = tool name as it appears in the registry (e.g. "Terminal").
  */
-export const OPTIONAL_TOOLS: ReadonlyMap<string, ToolDefinition> = new Map([
-	["Eval", evalTool],
-	["Terminal", terminalTool],
-	["ShareFile", shareFileTool],
-	["GenUI", genUiTool],
-	["ImageGen", imageGenTool],
-	["Notification", notificationTool],
-	["Recall", recallTool],
-	["Browser", browserTool],
-	["Drawio", drawioTool],
-	["ForkNarrator", forkNarratorTool],
-	["ScheduledTask", scheduledTaskTool],
-	["NarraForkAdmin", narraforkAdminTool],
-	["PackList", packListTool],
-	["PackActivate", packActivateTool],
-	["PackDeactivate", packDeactivateTool],
-	["PluginInstall", pluginInstallTool],
-	["McpAdmin", mcpAdminTool],
-	["HookAdmin", hookAdminTool],
-	["ScheduledTaskAdmin", scheduledTaskAdminTool],
-	["KnowledgeCreate", knowledgeCreateTool],
-	["KnowledgeEdit", knowledgeEditTool],
-	["KnowledgeAdmin", knowledgeAdminTool],
-	["KnowledgeReview", knowledgeReviewTool],
-	["OutlineEdit", outlineEditTool],
-	["StartPipeline", startPipelineTool],
-	["ExtractPipeline", extractPipelineTool],
-]);
+export const OPTIONAL_TOOLS: ReadonlyMap<string, ToolDefinition> = {
+	get size() {
+		return OPTIONAL_TOOL_NAMES.size;
+	},
+	has(key: string) {
+		return OPTIONAL_TOOL_NAMES.has(key);
+	},
+	get(key: string) {
+		return materializeOptionalTools().get(key);
+	},
+	keys() {
+		return OPTIONAL_TOOL_NAMES.keys();
+	},
+	values() {
+		return materializeOptionalTools().values();
+	},
+	entries() {
+		return materializeOptionalTools().entries();
+	},
+	forEach(callbackfn, thisArg) {
+		materializeOptionalTools().forEach(callbackfn, thisArg);
+	},
+	[Symbol.iterator]() {
+		return materializeOptionalTools()[Symbol.iterator]();
+	},
+};
 
 /**
  * Knowledge Steward preload tool names live in a dependency-free leaf module so
@@ -103,21 +194,10 @@ export const OPTIONAL_TOOLS: ReadonlyMap<string, ToolDefinition> = new Map([
  * backward compatibility with existing importers.
  */
 export {
+	KNOWLEDGE_KIND_DENY_CORE,
 	KNOWLEDGE_KIND_PRELOAD_TOOLS,
 	KNOWLEDGE_KIND_PRELOAD_TOOLS_ADMIN,
 } from "./knowledge-kind";
-
-/**
- * Core tools a Knowledge Steward narrator does NOT need — denied in toolFilter for this kind.
- * MUST contain ONLY clearly-unrelated content tools. NEVER include planning/reflection
- * control tools (plan mode, pipeline, danger/exit-plan/task reflection, Task), or the agent
- * loop would stall. A knowledge steward works against the local knowledge base, not the live
- * web, so web search/fetch are dropped.
- */
-export const KNOWLEDGE_KIND_DENY_CORE: ReadonlySet<string> = new Set<string>([
-	"WebSearch",
-	"WebFetch",
-]);
 
 /** Core tools provider — always-available tools. */
 const coreProvider: ToolProvider = {
@@ -134,19 +214,13 @@ const coreProvider: ToolProvider = {
 			structViewTool,
 			structSedTool,
 			webSearchTool,
-			webFetchTool,
-			learningGuideTool,
 			enterPlanModeTool,
 			exitPlanModeTool,
 			agentTool,
-			stopTool,
 			watchTool,
-			contextBriefTool,
 			sendTool,
-			teamStatusTool,
 			teamTool,
 			askUserQuestionTool,
-			questionTool,
 			skillTool,
 			knowledgeSearchTool,
 			knowledgeReadTool,
@@ -154,12 +228,8 @@ const coreProvider: ToolProvider = {
 			outlineReadTool,
 			outlineSearchTool,
 			askTool,
-			switchDeviceTool,
-			switchWorkingDirectoryTool,
 			worktreeTool,
 			...agentWorktreeTools,
-			requestPermissionRuleTool,
-			transferFileTool,
 			dangerConfirmTool,
 			dangerCancelTool,
 			exitPlanConfirmTool,

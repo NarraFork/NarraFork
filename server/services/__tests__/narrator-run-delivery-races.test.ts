@@ -130,7 +130,7 @@ function seed() {
 			toolUseId: ORIGIN,
 			toolName: "Agent",
 			inputJson: {},
-			outputJson: "PENDING",
+			legacyOutputJson: "PENDING",
 			status: "running",
 			executionIdentityVersion: 1,
 			executionAttempt: 1,
@@ -172,7 +172,7 @@ function scriptPasses(
 const toolOutput = () =>
 	String(
 		db.select().from(narratorToolCalls).where(eq(narratorToolCalls.id, ORIGIN_ROW)).get()
-			?.outputJson,
+			?.legacyOutputJson,
 	);
 const taskRow = () => db.select().from(backgroundTasks).where(eq(backgroundTasks.id, RUN)).get();
 const sessionRow = () => db.select().from(narrators).where(eq(narrators.id, RUN)).get();

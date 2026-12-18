@@ -29,6 +29,7 @@ import { CopyButton } from "../../components/common/CopyButton";
 import { useConfirmDialog } from "../../components/common/confirm-dialog-context";
 import { DevicePathRulesEditor } from "../../components/settings/DevicePathRulesEditor";
 import { ExecutorInstallModal } from "../../components/settings/ExecutorInstallModal";
+import { ExecutorRoutesSection } from "../../components/settings/ExecutorRoutesSection";
 import { useCurrentUser } from "../../hooks/useAuth";
 import { api } from "../../lib/api";
 import type {
@@ -246,6 +247,7 @@ function SettingsDevicesPage() {
 			)}
 
 			<PlaintextEnrollmentSetting isAdmin={isAdmin} />
+			{isAdmin && <ExecutorRoutesSection />}
 
 			<CreateDeviceWizard
 				opened={createOpen}

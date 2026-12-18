@@ -11,6 +11,10 @@ on:
         type: choice
         options: [main, helpers, executor, remote-peer]
         required: true
+      promote:
+        description: Retry main channel promotion only (metadata only, no asset uploads)
+        type: boolean
+        default: false
       tag:
         description: Exact already-public tag; never builds or publishes GitHub assets
         type: string
@@ -43,6 +47,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       eligible: ${{ steps.qualified.outputs.eligible }}
+      promote: ${{ steps.qualified.outputs.promote }}
       artifact-name: ${{ steps.trigger.outputs.artifact_name }}
       peer-artifact-name: ${{ steps.trigger.outputs.peer_artifact_name }}
       peer-receipt: ${{ steps.trigger.outputs.peer_receipt }}
@@ -88,7 +93,7 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
             bun scripts/mirror-update-server.ts --verify-trigger-receipt --event-file="$GITHUB_EVENT_PATH" --receipt-file=artifacts/source-publication/publication-receipt.json --peer-receipt-file=artifacts/source-peer-publication/remote-peer-publication-receipt.json
           else
-            printf 'eligible=true\n' >> "$GITHUB_OUTPUT"
+            printf 'eligible=true\npromote=%s\n' '${{ inputs.promote && 'true' || 'false' }}' >> "$GITHUB_OUTPUT"
           fi
 
   mirror:
@@ -140,11 +145,17 @@ jobs:
           NF_UPDATE_TOKEN: ${{ secrets.NF_UPDATE_TOKEN }}
           MIRROR_KIND: ${{ inputs.kind }}
           MIRROR_TAG: ${{ inputs.tag }}
+          PROMOTE: ${{ needs.preflight.outputs.promote }}
         run: |
+          case "$PROMOTE" in
+            true) args=(--promote) ;;
+            false) args=() ;;
+            *) exit 1 ;;
+          esac
           if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
-            bun scripts/mirror-update-server.ts --event-file="$GITHUB_EVENT_PATH" --receipt-file=artifacts/source-publication/publication-receipt.json --peer-receipt-file=artifacts/source-peer-publication/remote-peer-publication-receipt.json
+            bun scripts/mirror-update-server.ts "${args[@]}" --event-file="$GITHUB_EVENT_PATH" --receipt-file=artifacts/source-publication/publication-receipt.json --peer-receipt-file=artifacts/source-peer-publication/remote-peer-publication-receipt.json
           else
-            bun scripts/mirror-update-server.ts --kind="$MIRROR_KIND" --tag="$MIRROR_TAG"
+            bun scripts/mirror-update-server.ts "${args[@]}" --kind="$MIRROR_KIND" --tag="$MIRROR_TAG"
           fi
       - name: Stage for server pull (STAGED_FOR_PULL is not a committed mirror)
         if: vars.NF_MIRROR_TRANSPORT == 'webdav'
@@ -163,11 +174,17 @@ jobs:
           NF_MIRROR_RELAY_SIGNING_KEY: ${{ secrets.NF_MIRROR_RELAY_SIGNING_KEY }}
           MIRROR_KIND: ${{ inputs.kind }}
           MIRROR_TAG: ${{ inputs.tag }}
+          PROMOTE: ${{ needs.preflight.outputs.promote }}
         run: |
+          case "$PROMOTE" in
+            true) args=(--promote) ;;
+            false) args=() ;;
+            *) exit 1 ;;
+          esac
           if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
-            bun scripts/mirror-update-server.ts --event-file="$GITHUB_EVENT_PATH" --receipt-file=artifacts/source-publication/publication-receipt.json --peer-receipt-file=artifacts/source-peer-publication/remote-peer-publication-receipt.json
+            bun scripts/mirror-update-server.ts "${args[@]}" --event-file="$GITHUB_EVENT_PATH" --receipt-file=artifacts/source-publication/publication-receipt.json --peer-receipt-file=artifacts/source-peer-publication/remote-peer-publication-receipt.json
           else
-            bun scripts/mirror-update-server.ts --kind="$MIRROR_KIND" --tag="$MIRROR_TAG"
+            bun scripts/mirror-update-server.ts "${args[@]}" --kind="$MIRROR_KIND" --tag="$MIRROR_TAG"
           fi
       - name: Preserve independent mirror result (hard cancellation may have no receipt)
         if: always()

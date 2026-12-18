@@ -41,7 +41,7 @@ test("Await's recent activity reads a bounded, narrow projection in an ordinary 
 					status: "success",
 					createdAt: `2026-08-01T00:00:0${i}.000Z`,
 					inputJson: { file_path: `/repo/${i}.txt`, message: "not selected" },
-					outputJson: { text: "not selected" },
+					legacyOutputJson: { text: "not selected" },
 				})
 				.run();
 		}

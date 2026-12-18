@@ -84,6 +84,7 @@ import { getExecutionOwner } from "./agent-runtime/ownership";
 import type { PgMaterializer } from "./agent-runtime/postgres-runtime-queue";
 import { RuntimeReadConflictError } from "./agent-runtime/read-conflict";
 import { backgroundOccupancyStore } from "./background-occupancy-store";
+import { touchNarratorActivitySync } from "./narrator-activity-touch";
 import {
 	CLEARED_TOOL_OUTPUT_SQL,
 	contentByAttempt,
@@ -107,6 +108,7 @@ import {
 	updateEnvelope,
 	writeEnvelopeBody,
 } from "./narrator-body-writes";
+import { writeNarratorContextBlobsSync } from "./narrator-context-blobs";
 import { enrichToolUseBlocks, truncateToolIO } from "./narrator-messages";
 import type { RefMessage, RefMessageInput } from "./narrator-refs/port";
 import {
@@ -127,6 +129,13 @@ import {
 	ensureRefsCoverMessage,
 	prepareLazyChildrenForHistoryRewrite,
 } from "./narrator-refs-backfill";
+import {
+	bumpMessageVersionSync,
+	bumpMessageVersionsSync,
+	bumpMessageVersionsWhereSync,
+	plus,
+	writeRuntimeCountersSync,
+} from "./narrator-runtime-counters";
 import { assertNarratorNotReverting, withNarratorWorkAdmission } from "./narrator-session-state";
 import {
 	type CommittedNarratorStatus as CommittedStatus,
@@ -142,6 +151,13 @@ import {
 	type RestartNarrator,
 	type RestartRecoveryObservation,
 } from "./recovery-observation";
+import {
+	copyToolOutputsSync,
+	decodeRelationalToolOutputs,
+	ledgerRowWithOutput,
+	toolCallRowQueryOptions,
+	writeToolOutputSync,
+} from "./tool-call-output";
 
 // ── Internal helpers ───────────────────────────────────────────────────────
 
@@ -310,13 +326,8 @@ export function updateRecipientMessageRef(
 		.limit(100)
 		.all();
 	for (const parent of parents) if (parent.id) ids.add(parent.id);
-	tx.update(narrators)
-		.set({
-			messageVersion: sql`${narrators.messageVersion} + 1`,
-			updatedAt: new Date().toISOString(),
-		})
-		.where(inArray(narrators.id, [...ids]))
-		.run();
+	bumpMessageVersionsSync(tx, [...ids]);
+	touchNarratorActivitySync(tx, [...ids]);
 }
 
 /** Preserve negative dedupe before removing recipient refs, in the caller's real transaction. */
@@ -625,19 +636,22 @@ export function cowEnvelopeTx(
 	insertEnvelope(tx, copy, {
 		copyOf: original.id,
 		rows: () => {
-			if (input.toolCalls.length)
+			if (input.toolCalls.length) {
+				const copies = input.toolCalls.map((call) => ({ from: call.id, to: generateId() }));
 				tx.insert(narratorToolCalls)
 					.values(
-						input.toolCalls.map((call) => ({
+						input.toolCalls.map((call, index) => ({
 							...call,
 							executionOriginToolCallId: call.executionOriginToolCallId ?? call.id,
-							id: generateId(),
+							id: copies[index].to,
 							narratorId: ref.narratorId,
 							messageId: id,
 							createdAt: now,
 						})),
 					)
 					.run();
+				copyToolOutputsSync(tx, copies);
+			}
 		},
 	});
 	tx.update(narratorMessageRefs)
@@ -1157,13 +1171,8 @@ async function bumpNarratorMessageVersions(
 ): Promise<void> {
 	const ids = [...new Set([...narratorIds].filter((id): id is string => !!id))];
 	if (ids.length === 0) return;
-	await db
-		.update(narrators)
-		.set({
-			messageVersion: sql`${narrators.messageVersion} + 1`,
-			updatedAt: new Date().toISOString(),
-		})
-		.where(inArray(narrators.id, ids));
+	bumpMessageVersionsSync(db, ids);
+	touchNarratorActivitySync(db, ids);
 }
 
 export async function bumpParentNarratorMessageVersion(
@@ -1191,13 +1200,8 @@ export async function bumpParentNarratorMessageVersion(
 			current.toolUseId !== parentToolUseId
 		)
 			throw new RuntimeReadConflictError();
-		tx.update(narrators)
-			.set({
-				messageVersion: sql`${narrators.messageVersion} + 1`,
-				updatedAt: new Date().toISOString(),
-			})
-			.where(eq(narrators.id, parentToolCall.narratorId))
-			.run();
+		bumpMessageVersionSync(tx, parentToolCall.narratorId);
+		touchNarratorActivitySync(tx, [parentToolCall.narratorId]);
 	});
 }
 
@@ -1279,13 +1283,12 @@ function appendMessageRefSync(
 	// Deletions are handled by the read path instead of by matching decrements: refs
 	// are removed from ~30 scattered call sites, so the counter is treated as a fast
 	// upper bound that self-corrects when read. See narrator-message-count.ts.
-	tx.update(narrators)
-		.set({
-			...(bumpMessageVersion ? { messageVersion: sql`${narrators.messageVersion} + 1` } : {}),
-			messageCount: sql`COALESCE(${narrators.messageCount}, 0) + 1`,
-		})
-		.where(eq(narrators.id, narratorId))
-		.run();
+	// Both live on the narrow `narrator_runtime` row: an append no longer rewrites `narrators`.
+	writeRuntimeCountersSync(
+		tx,
+		narratorId,
+		bumpMessageVersion ? [plus("message_version"), plus("message_count")] : [plus("message_count")],
+	);
 
 	return seq;
 }
@@ -1592,9 +1595,9 @@ export async function recoverStaleCompactingMessages(
 							if (!compactBlock || !hasRetryHistory) {
 								for (const ref of refs) {
 									deleteRecipientMessageRefs(tx).where(eq(narratorMessageRefs.id, ref.id)).run();
+									bumpMessageVersionSync(tx, ref.narratorId);
 									tx.update(narrators)
 										.set({
-											messageVersion: sql`${narrators.messageVersion} + 1`,
 											updatedAt: now,
 										})
 										.where(eq(narrators.id, ref.narratorId))
@@ -1640,9 +1643,9 @@ export async function recoverStaleCompactingMessages(
 									.set({ isCompact: 0 })
 									.where(eq(narratorMessageRefs.id, ref.id))
 									.run();
+								bumpMessageVersionSync(tx, ref.narratorId);
 								tx.update(narrators)
 									.set({
-										messageVersion: sql`${narrators.messageVersion} + 1`,
 										updatedAt: now,
 									})
 									.where(eq(narrators.id, ref.narratorId))
@@ -2525,9 +2528,9 @@ const sqliteNarratorPersistence = {
 						})
 						.run();
 
+					bumpMessageVersionSync(tx, narratorId);
 					tx.update(narrators)
 						.set({
-							messageVersion: sql`${narrators.messageVersion} + 1`,
 							updatedAt: createdAt,
 						})
 						.where(eq(narrators.id, narratorId))
@@ -2678,9 +2681,9 @@ const sqliteNarratorPersistence = {
 							.sync(),
 					);
 					if (!updated) throw new NotFoundError("Message", messageId);
+					bumpMessageVersionSync(tx, narratorId);
 					tx.update(narrators)
 						.set({
-							messageVersion: sql`${narrators.messageVersion} + 1`,
 							updatedAt: now,
 						})
 						.where(eq(narrators.id, narratorId))
@@ -2726,13 +2729,15 @@ const sqliteNarratorPersistence = {
 					isCompact: 1,
 				})
 				.run();
+			writeNarratorContextBlobsSync(tx, narratorId, {
+				contextUsageSnapshotJson: null,
+				contextSummary: content,
+			});
+			bumpMessageVersionSync(tx, narratorId);
 			tx.update(narrators)
 				.set({
-					contextSummary: content,
 					contextSummaryChars: measureSummaryCharacters(content),
 					apiConversationId: null,
-					contextUsageSnapshotJson: null,
-					messageVersion: sql`${narrators.messageVersion} + 1`,
 					updatedAt: now,
 				})
 				.where(eq(narrators.id, narratorId))
@@ -2769,13 +2774,15 @@ const sqliteNarratorPersistence = {
 					isCompact: 1,
 				})
 				.run();
+			writeNarratorContextBlobsSync(tx, narratorId, {
+				contextUsageSnapshotJson: null,
+				contextSummary: null,
+			});
+			bumpMessageVersionSync(tx, narratorId);
 			tx.update(narrators)
 				.set({
-					contextSummary: null,
 					contextSummaryChars: 0,
 					apiConversationId: null,
-					contextUsageSnapshotJson: null,
-					messageVersion: sql`${narrators.messageVersion} + 1`,
 					updatedAt: now,
 				})
 				.where(eq(narrators.id, narratorId))
@@ -2872,11 +2879,11 @@ const sqliteNarratorPersistence = {
 						isCompact: 1,
 					})
 					.run();
+				writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
+				bumpMessageVersionSync(tx, narratorId);
 				tx.update(narrators)
 					.set({
 						apiConversationId: null,
-						contextUsageSnapshotJson: null,
-						messageVersion: sql`${narrators.messageVersion} + 1`,
 						updatedAt: now,
 					})
 					.where(eq(narrators.id, narratorId))
@@ -3053,17 +3060,20 @@ const sqliteNarratorPersistence = {
 				.where(eq(narratorMessageRefs.id, copied.ref.id))
 				.run();
 
+			if (status === "compacted")
+				writeNarratorContextBlobsSync(tx, narratorId, {
+					contextUsageSnapshotJson: null,
+					contextSummary: summary,
+				});
+			bumpMessageVersionSync(tx, narratorId);
 			tx.update(narrators)
 				.set({
 					...(status === "compacted"
 						? {
-								contextSummary: summary,
 								contextSummaryChars: measureSummaryCharacters(summary),
 								apiConversationId: null,
-								contextUsageSnapshotJson: null,
 							}
 						: {}),
-					messageVersion: sql`${narrators.messageVersion} + 1`,
 					updatedAt: now,
 				})
 				.where(eq(narrators.id, narratorId))
@@ -3537,7 +3547,7 @@ const sqliteNarratorPersistence = {
 				await db.query.narratorMessages.findFirst({
 					where: eq(narratorMessages.id, messageId),
 					...bodyColumns(),
-					with: { toolCalls: true },
+					with: { toolCalls: toolCallRowQueryOptions() },
 				}),
 			);
 			if (!published) throw new NotFoundError("Assistant message", messageId);
@@ -3760,10 +3770,10 @@ const sqliteNarratorPersistence = {
 
 	async updateModel(narratorId: string, model: string) {
 		const now = new Date().toISOString();
-		await db
-			.update(narrators)
-			.set({ model, contextUsageSnapshotJson: null, updatedAt: now })
-			.where(eq(narrators.id, narratorId));
+		db.transaction((tx) => {
+			writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
+			tx.update(narrators).set({ model, updatedAt: now }).where(eq(narrators.id, narratorId)).run();
+		});
 	},
 
 	async updatePermissionMode(narratorId: string, permissionMode: PermissionMode) {
@@ -4130,12 +4140,12 @@ const sqliteNarratorPersistence = {
 										isCompact: 0,
 									})
 									.run();
+								bumpMessageVersionSync(tx, narratorId);
 								return versionNarratorStatusCommit(
 									tx
-										.update(narrators)
-										.set({ messageVersion: sql`${narrators.messageVersion} + 1` })
+										.select(statusPatchColumns)
+										.from(narrators)
 										.where(eq(narrators.id, narratorId))
-										.returning(statusPatchColumns)
 										.get(),
 								);
 							}),
@@ -4189,6 +4199,7 @@ const sqliteNarratorPersistence = {
 			substatus?: string[];
 			errorMessage?: string;
 			diagnostics?: ApiRequestDiagnostics;
+			recoveryObservation?: RestartNarrator;
 		},
 	): Promise<boolean> {
 		// When transitioning to an active status without explicit substatus,
@@ -4233,6 +4244,11 @@ const sqliteNarratorPersistence = {
 				async () =>
 					db.transaction((tx) => {
 						if (requestedSubstatus !== undefined) assertNarratorRead(tx, narratorId, observed);
+						const recoveryObservation = options?.recoveryObservation;
+						if (recoveryObservation) {
+							if (recoveryObservation.id !== narratorId) throw new RuntimeReadConflictError();
+							assertRestartRecoveryObservation(tx, { narrator: recoveryObservation });
+						}
 						const committed = tx
 							.update(narrators)
 							.set({
@@ -4685,9 +4701,12 @@ const sqliteNarratorPersistence = {
 	/** Resume an unstarted attempt, or append a new attempt after isolating shared history. */
 	async prepareToolCallAttempt(narratorId: string, sourceToolCallId: string, resume = false) {
 		return toolAttemptCreationLock.acquire(narratorId, async () => {
-			const source = await db.query.narratorToolCalls.findFirst({
-				where: eq(narratorToolCalls.id, sourceToolCallId),
-			});
+			const source = decodeRelationalToolOutputs(
+				await db.query.narratorToolCalls.findFirst({
+					where: eq(narratorToolCalls.id, sourceToolCallId),
+					...toolCallRowQueryOptions(),
+				}),
+			);
 			if (!source) throw new NotFoundError("Tool call", sourceToolCallId);
 			const ref = await db.query.narratorMessageRefs.findFirst({
 				where: and(
@@ -4787,7 +4806,7 @@ const sqliteNarratorPersistence = {
 						.all();
 					// The new attempt reopens its tool block in the same commit.
 					flushQueuedSince(queueMark);
-					return created;
+					return ledgerRowWithOutput(created);
 				},
 				{ behavior: "immediate" },
 			);
@@ -5046,7 +5065,7 @@ const sqliteNarratorPersistence = {
 						const updated = tx
 							.update(narratorToolCalls)
 							.set({
-								outputJson: result.output ?? null,
+								legacyOutputJson: null,
 								outputCleared: false,
 								outputChars: measureSerializedCharacters(
 									result.output ?? result.errorMessage ?? null,
@@ -5093,6 +5112,7 @@ const sqliteNarratorPersistence = {
 						// A redirected or sanitized input is stored with the result it produced.
 						if (result.input !== undefined)
 							for (const row of updated) overwriteToolInputTx(tx, row.id, toolUseId, result.input);
+						for (const row of updated) writeToolOutputSync(tx, row.id, result.output ?? null);
 						result.onPersist?.(tx);
 						// The settled tool block (phase, binding, searchable result) commits with it.
 						flushQueuedSince(queueMark);
@@ -5119,13 +5139,9 @@ const sqliteNarratorPersistence = {
 									)
 								)`
 										: undefined;
-							tx.update(narrators)
-								.set({
-									messageVersion: sql`${narrators.messageVersion} + 1`,
-									updatedAt: new Date().toISOString(),
-								})
-								.where(or(inArray(narrators.id, ownerIds), parentCondition))
-								.run();
+							const versioned = or(inArray(narrators.id, ownerIds), parentCondition);
+							bumpMessageVersionsWhereSync(tx, versioned);
+							touchNarratorActivitySync(tx, versioned);
 						}
 						return updated;
 					},
@@ -5192,10 +5208,10 @@ const sqliteNarratorPersistence = {
 		const affectedToolCalls = db.transaction((tx) => {
 			if (recoveryObservation) assertRestartRecoveryObservation(tx, recoveryObservation);
 			recoveryGuard?.(tx);
-			return tx
+			const rows = tx
 				.update(narratorToolCalls)
 				.set({
-					outputJson: result.output ?? null,
+					legacyOutputJson: null,
 					outputCleared: false,
 					outputChars: measureSerializedCharacters(result.output ?? result.errorMessage ?? null),
 					status: result.status,
@@ -5221,10 +5237,13 @@ const sqliteNarratorPersistence = {
 				})
 				.where(condition)
 				.returning({
+					id: narratorToolCalls.id,
 					narratorId: narratorToolCalls.narratorId,
 					messageId: narratorToolCalls.messageId,
 				})
 				.all();
+			for (const row of rows) writeToolOutputSync(tx, row.id, result.output ?? null);
+			return rows;
 		});
 		if (affectedToolCalls.length === 0) return false;
 		const affectedNarratorIds = affectedToolCalls.map((tc) => tc.narratorId);
@@ -5244,9 +5263,12 @@ const sqliteNarratorPersistence = {
 	},
 
 	async getToolCallByToolUseId(toolUseId: string) {
-		return db.query.narratorToolCalls.findFirst({
-			where: eq(narratorToolCalls.toolUseId, toolUseId),
-		});
+		return decodeRelationalToolOutputs(
+			await db.query.narratorToolCalls.findFirst({
+				where: eq(narratorToolCalls.toolUseId, toolUseId),
+				...toolCallRowQueryOptions(),
+			}),
+		);
 	},
 
 	async copyOnWriteMessage(
@@ -5315,10 +5337,10 @@ const sqliteNarratorPersistence = {
 				const narrator = tx.query.narrators
 					.findFirst({ where: eq(narrators.id, recipientId), columns: { forkMessageId: true } })
 					.sync();
+				bumpMessageVersionSync(tx, recipientId);
 				tx.update(narrators)
 					.set({
 						...(narrator?.forkMessageId === messageId ? { forkMessageId: replacementId } : {}),
-						messageVersion: sql`${narrators.messageVersion} + 1`,
 						updatedAt: now,
 					})
 					.where(eq(narrators.id, recipientId))
@@ -5693,9 +5715,9 @@ const sqliteNarratorPersistence = {
 				)
 				.run();
 
+			bumpMessageVersionSync(tx, narratorId);
 			tx.update(narrators)
 				.set({
-					messageVersion: sql`${narrators.messageVersion} + 1`,
 					updatedAt: now,
 				})
 				.where(eq(narrators.id, narratorId))
@@ -5734,7 +5756,7 @@ const sqliteNarratorPersistence = {
 			await db.query.narratorMessages.findMany({
 				where: inArray(narratorMessages.id, ids),
 				...bodyColumns(),
-				with: { toolCalls: true },
+				with: { toolCalls: toolCallRowQueryOptions() },
 			}),
 		);
 
@@ -5801,11 +5823,11 @@ const sqliteNarratorPersistence = {
 					.run();
 			}
 
+			writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
+			bumpMessageVersionSync(tx, narratorId);
 			tx.update(narrators)
 				.set({
-					messageVersion: sql`${narrators.messageVersion} + 1`,
 					apiConversationId: null,
-					contextUsageSnapshotJson: null,
 					updatedAt: now,
 				})
 				.where(eq(narrators.id, narratorId))
@@ -5849,7 +5871,7 @@ const sqliteNarratorPersistence = {
 			await db.query.narratorMessages.findMany({
 				where: inArray(narratorMessages.id, ids),
 				...bodyColumns(),
-				with: { toolCalls: true },
+				with: { toolCalls: toolCallRowQueryOptions() },
 			}),
 		);
 
@@ -5898,11 +5920,11 @@ const sqliteNarratorPersistence = {
 				.where(and(eq(narratorMessages.id, messageId), eq(narratorMessages.narratorId, narratorId)))
 				.run();
 
+			writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
+			bumpMessageVersionSync(tx, narratorId);
 			tx.update(narrators)
 				.set({
 					apiConversationId: null,
-					contextUsageSnapshotJson: null,
-					messageVersion: sql`${narrators.messageVersion} + 1`,
 					updatedAt: now,
 				})
 				.where(eq(narrators.id, narratorId))
@@ -5958,8 +5980,9 @@ const sqliteNarratorPersistence = {
 				},
 			});
 
+			writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
 			tx.update(narrators)
-				.set({ apiConversationId: null, contextUsageSnapshotJson: null, updatedAt: now })
+				.set({ apiConversationId: null, updatedAt: now })
 				.where(eq(narrators.id, narratorId))
 				.run();
 		});

@@ -17,6 +17,7 @@ import (
 
 	"github.com/narrafork/executor/internal/config"
 	"github.com/narrafork/executor/internal/handlers"
+	"github.com/narrafork/executor/internal/protocol"
 	"github.com/narrafork/executor/internal/rpc"
 )
 
@@ -31,7 +32,7 @@ func startEditorWriteLoopback(t *testing.T, root, stateRoot string) (*testServer
 	}
 	h.SetEditorEngine(engine)
 	cfg := &config.Config{ServerURL: strings.Replace(server.URL, "http", "ws", 1), DeviceRef: "device", Token: "rdev_fixture", DefaultCwd: root, ReconnectMaxSeconds: 1}
-	client := NewClient(cfg, rpc.NewDispatcher(h), rpc.Platform{}, rpc.Capabilities{Features: []string{handlers.FeatureEditorDurableWriteV1, handlers.FeatureEditorTargetQueueV1}})
+	client := NewClient(cfg, rpc.NewDispatcher(h), rpc.Platform{}, rpc.Capabilities{Features: []string{protocol.FeatureEditorDurableWriteV1, protocol.FeatureEditorTargetQueueV1}})
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	done := make(chan struct{})
 	go func() { _ = client.Run(ctx); close(done) }()
@@ -88,7 +89,7 @@ func TestEditorWriteFullLoopbackSizesAndLostSuccessQuery(t *testing.T) {
 			for _, feature := range peer.hello.Capabilities.Features {
 				found[feature] = true
 			}
-			if !found[handlers.FeatureEditorDurableWriteV1] || !found[handlers.FeatureEditorTargetQueueV1] {
+			if !found[protocol.FeatureEditorDurableWriteV1] || !found[protocol.FeatureEditorTargetQueueV1] {
 				t.Fatal("writer hello is missing explicit target-queue coordination")
 			}
 			meta := editorWireCall(t, peer, ctx, "stat", "fs.stat", map[string]any{"path": path, "editorRoot": root, "editorIdentity": true})

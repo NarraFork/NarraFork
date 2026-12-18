@@ -36,6 +36,7 @@ import {
 } from "@server/lib/db-worker/storage-scan-runner";
 import { AppError } from "@server/lib/errors";
 import { logger } from "@server/lib/logger";
+import { toolOutputSql } from "@server/lib/tool-output-sql";
 import { narratorService } from "@server/services/narrator-service";
 import { TEAM_TRAIT } from "../lib/narrator-utils";
 import {
@@ -114,6 +115,8 @@ export function withDatabaseMaintenance<T>(work: () => Promise<T>): Promise<T> {
 
 const SESSION_OWNED_TABLES: SessionOwnedTableRelation[] = [
 	{ tableName: "narrator_message_refs", alias: "r", narratorColumn: "narrator_id" },
+	// The system prompt and usage snapshot that used to be sized with the `narrators` row.
+	{ tableName: "narrator_context_blobs", alias: "ncb", narratorColumn: "narrator_id" },
 	{
 		tableName: "narrator_tool_calls",
 		alias: "tc",
@@ -651,12 +654,12 @@ async function buildToolCallPayloadPreview(
 			n.title AS narratorTitle,
 			tc.created_at AS createdAt,
 			length(CAST(coalesce(tc.input_json, '') AS BLOB)) +
-				length(CAST(coalesce(tc.output_json, '') AS BLOB)) AS approxBytes
+				length(CAST(coalesce(${toolOutputSql("tc")}, '') AS BLOB)) AS approxBytes
 		 FROM narrator_tool_calls tc
 		 LEFT JOIN narrators n ON n.id = tc.narrator_id
 		 WHERE tc.created_at <= ?
 			 AND tc.is_file_history_checkpoint = 0
-			 AND (tc.input_json IS NOT NULL OR tc.output_json IS NOT NULL)
+			 AND (tc.input_json IS NOT NULL OR ${toolOutputSql("tc")} IS NOT NULL)
 		 ORDER BY tc.created_at ASC
 		 LIMIT ?`,
 		)
@@ -960,16 +963,27 @@ export const databaseCleanupService = {
 						// The WHERE clause mirrors the preview exactly, checkpoint exclusion
 						// included: a divergence here would clear rows the preview promised to
 						// keep, and the checkpoint rows are the file-history replay source.
-						const result = sqlite
-							.prepare(
-								`UPDATE narrator_tool_calls
-							 SET input_json = NULL, output_json = NULL, output_cleared = FALSE
-							 WHERE created_at <= ?
-								 AND is_file_history_checkpoint = 0
-								 AND (input_json IS NOT NULL OR output_json IS NOT NULL)`,
-							)
-							.run(cutoffIso);
-						changed = numberFromRow(result?.changes) > 0;
+						// A result moved to narrator_tool_outputs goes with its ledger payload.
+						const cleared = sqlite.transaction(() => {
+							const moved = sqlite
+								.prepare(
+									`DELETE FROM narrator_tool_outputs WHERE tool_call_id IN (
+									 SELECT id FROM narrator_tool_calls
+									 WHERE created_at <= ? AND is_file_history_checkpoint = 0)`,
+								)
+								.run(cutoffIso);
+							const ledger = sqlite
+								.prepare(
+									`UPDATE narrator_tool_calls
+								 SET input_json = NULL, output_json = NULL, output_cleared = FALSE
+								 WHERE created_at <= ?
+									 AND is_file_history_checkpoint = 0
+									 AND (input_json IS NOT NULL OR output_json IS NOT NULL)`,
+								)
+								.run(cutoffIso);
+							return numberFromRow(moved?.changes) + numberFromRow(ledger?.changes);
+						})();
+						changed = cleared > 0;
 					}
 				} else {
 					const sessionPlan = planSessionCleanup(

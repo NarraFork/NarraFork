@@ -480,17 +480,17 @@ describe("bounds, real committed assets, and source AST guard", () => {
 			);
 		}
 		const narrators = result.order.get("narrators");
-		// 0010 appends stop reason after both context columns, then 0012 appends the model-history
-		// revision; schema declaration order cannot substitute for physical order reconstructed
-		// from the full journal.
+		// 0010 appends stop reason after both context columns, then 0012 appended the model-history
+		// revision that 0099 drops again; schema declaration order cannot substitute for physical
+		// order reconstructed from the full journal.
 		const historicalStart = narrators?.indexOf("context_char_cache_json") ?? -1;
 		expect(historicalStart).toBeGreaterThanOrEqual(0);
-		expect(narrators?.slice(historicalStart, historicalStart + 4)).toEqual([
+		expect(narrators?.slice(historicalStart, historicalStart + 3)).toEqual([
 			"context_char_cache_json",
 			"context_usage_snapshot_json",
 			"last_stop_reason",
-			"model_history_revision",
 		]);
+		expect(narrators).not.toContain("model_history_revision");
 		// 0047 追加 ModelTrace 舱的两列，0048 追加大纲任务后端，0051 追加回复上下文，
 		// 0060 追加按会话的问题反思覆盖，0062 追加每执行器的工作目录映射，0078 追加顺便提问的分组和归档来源。
 		const recentStart = narrators?.indexOf("runtime_registration_json") ?? -1;
@@ -507,7 +507,9 @@ describe("bounds, real committed assets, and source AST guard", () => {
 			"ask_in_passing_group_id",
 			"archived_with_narrator_id",
 		]);
-		expect(narrators?.indexOf("next_seq")).toBeLessThan(narrators?.indexOf("insert_seq") ?? -1);
+		// 0098 dropped the counters that moved to narrator_runtime.
+		for (const retired of ["next_seq", "message_version", "message_count"])
+			expect(narrators).not.toContain(retired);
 		// The main-branch 0010 migration appends background_kind after insert_seq;
 		// 0079 later appends the watch registrant and 0085 the executor session binding.
 		expect(result.order.get("background_tasks")?.slice(-4)).toEqual([

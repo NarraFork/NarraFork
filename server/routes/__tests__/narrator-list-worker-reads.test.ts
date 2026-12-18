@@ -11,6 +11,7 @@ import * as schema from "../../db/schema";
 import { buildAppErrorResponse } from "../../lib/app-error-response";
 import * as pool from "../../lib/db-worker/pool";
 import { parseSubstatus, redactInternalTraits } from "../../lib/narrator-utils";
+import { messageCountOf } from "../../services/narrator-runtime-counters";
 
 const home = mkdtempSync(join(tmpdir(), "narrator-list-workers-"));
 const file = join(home, "fixture.db");
@@ -27,6 +28,8 @@ const drafts = await import("../../services/narrator-draft-service");
 const { backgroundTaskService } = await import("../../services/background-task-service");
 const { narratorReadableWhere } = await import("../../services/narrator-acl");
 const { countNarratorMessageRefsBatch } = await import("../../services/narrator-message-count");
+const { decodeNarratorBlobJson, narratorContextBlobExtras, WITHOUT_LEGACY_BLOB_COLUMNS } =
+	await import("../../services/narrator-context-blobs");
 const app = new Hono();
 app.use("*", async (c, next) => {
 	c.set("user", { sub: "alice", role: "user", iat: 0, exp: 0 });
@@ -77,7 +80,6 @@ function seed() {
 				title: i < 2 ? null : `title-${Math.floor(i / 2)}`,
 				status: i === 5 ? "archived" : i % 2 ? "waiting" : "working",
 				hiddenFromLists: i === 7,
-				messageCount: Math.floor(i / 2) * 10,
 				traits: ["standalone"],
 				substatus: '["thinking"]',
 				enabledTools: ["Read"],
@@ -85,6 +87,9 @@ function seed() {
 				createdAt: new Date(Date.parse(now) + Math.floor(i / 2) * 1000).toISOString(),
 				updatedAt: new Date(Date.parse(now) + Math.floor(i / 3) * 1000).toISOString(),
 			})
+			.run();
+		db.insert(schema.narratorRuntime)
+			.values({ narratorId: id, messageCount: Math.floor(i / 2) * 10 })
 			.run();
 		db.insert(terminals)
 			.values({
@@ -142,7 +147,7 @@ function seed() {
 type Sort = "updatedAt" | "createdAt" | "title" | "messageCount";
 async function inlineBaseline(params: URLSearchParams) {
 	const sortBy = (params.get("sortBy") ?? "updatedAt") as Sort;
-	const column = narrators[sortBy];
+	const column = sql`${sortBy === "messageCount" ? messageCountOf(narrators) : narrators[sortBy]}`;
 	const order = params.get("sortOrder") === "asc" ? asc : desc;
 	const cmp = params.get("sortOrder") === "asc" ? gt : lt;
 	const limit = Number(params.get("limit") ?? 2);
@@ -168,12 +173,16 @@ async function inlineBaseline(params: URLSearchParams) {
 		const { v, id } = JSON.parse(Buffer.from(cursor, "base64url").toString());
 		cursorWhere = or(cmp(column, v), and(eq(column, v), cmp(narrators.id, id)));
 	}
-	const list = await db.query.narrators.findMany({
-		columns: { runtimeRegistrationJson: false },
-		where: and(baseWhere, cursorWhere),
-		orderBy: [order(column), order(narrators.id)],
-		limit: limit + 1,
-	});
+	// The context blobs are read from their side table (the legacy columns are not public).
+	const list = (
+		await db.query.narrators.findMany({
+			columns: { runtimeRegistrationJson: false, ...WITHOUT_LEGACY_BLOB_COLUMNS },
+			extras: (n) => narratorContextBlobExtras(n),
+			where: and(baseWhere, cursorWhere),
+			orderBy: [order(column), order(narrators.id)],
+			limit: limit + 1,
+		})
+	).map(decodeNarratorBlobJson);
 	const hasMore = list.length > limit;
 	const page = hasMore ? list.slice(0, limit) : list;
 	const last = page.at(-1);

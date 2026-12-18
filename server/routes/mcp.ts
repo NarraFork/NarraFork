@@ -558,7 +558,8 @@ mcpOAuthCallbackRoutes.get("/callback", async (c) => {
 
 /** Import MCP servers from JSON (Claude Desktop / Cursor / VS Code format). */
 mcpRoutes.post("/servers/import", requireAdmin, async (c) => {
-	const body = await c.req.json();
+	// biome-ignore lint/suspicious/noExplicitAny: flexible import format, checked field by field below
+	const body = await c.req.json<{ json?: any }>();
 	const json = body.json;
 	if (!json || typeof json !== "object") {
 		return c.json({ error: "Invalid JSON" }, 400);

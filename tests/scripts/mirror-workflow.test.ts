@@ -215,6 +215,22 @@ describe("independent mirror trigger provenance", () => {
 		const run = (args: string[]) =>
 			args[1].includes("/compare/") ? JSON.stringify({ status: "identical" }) : f.run(args);
 		expect((await verifyMirrorPublicationReceipt(receipt, trigger, run)).tag).toBe(receipt.tag);
+		await expect(
+			verifyMirrorPublicationReceipt({ ...receipt, promote: true }, trigger, run),
+		).rejects.toThrow("provenance");
+		const promotion = {
+			...receipt,
+			promote: true,
+			buildSource: undefined,
+			source: { ...receipt.source, nativeProof: "verified-public-index-repair" },
+		};
+		expect((await verifyMirrorPublicationReceipt(promotion, trigger, run)).promote).toBe(true);
+		await expect(
+			verifyMirrorPublicationReceipt({ ...promotion, promote: "true" }, trigger, run),
+		).rejects.toThrow("provenance");
+		f.publicRelease.prerelease = true;
+		await expect(verifyMirrorPublicationReceipt(promotion, trigger, run)).rejects.toThrow("index");
+		f.publicRelease.prerelease = false;
 		// Original QA run A=9/1 does not replace publisher run B=123/2.
 		receipt.source.runId = receipt.buildSource.runId;
 		await expect(verifyMirrorPublicationReceipt(receipt, trigger, run)).rejects.toThrow(
@@ -341,6 +357,10 @@ describe("independent mirror trigger provenance", () => {
 		const dav = workflow
 			.split("- name: Stage for server pull")[1]
 			.split("- name: Preserve independent mirror result")[0];
+		for (const step of [direct, dav]) {
+			expect(step).toContain(`PROMOTE: \${{ needs.preflight.outputs.promote }}`);
+			expect(step).toContain("true) args=(--promote)");
+		}
 		expect(direct).toContain("NF_MIRROR_TRANSPORT: direct");
 		expect(direct).toContain("secrets.NF_UPDATE_TOKEN");
 		for (const step of [direct, dav])

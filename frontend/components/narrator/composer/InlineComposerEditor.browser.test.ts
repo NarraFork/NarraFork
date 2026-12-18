@@ -155,6 +155,10 @@ async function focusedEditor(page: Page) {
 		() =>
 			document.hasFocus() && document.activeElement === document.querySelector('[role="textbox"]'),
 	);
+	// ProseMirror's focus handler writes its model selection back to the DOM 20ms after focus.
+	// A native caret key (Home) landing in that window, before its selectionchange is read, is
+	// silently undone. Equal-delay timers fire in order, so this one runs after ProseMirror's.
+	await page.evaluate(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
 }
 async function chord(
 	page: Page,

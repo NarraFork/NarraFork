@@ -7,11 +7,16 @@
  * format alone counts for nothing. Block rows of a legacy envelope never count. A tool
  * block's phase follows its newest ledger attempt. v3: a state-only write (it moves
  * `state_revision`) neither counts nor queues a sync (§5.4). v4: a tombstoned holder
- * (`narrators.deleted_at`) is never bumped.
+ * (`narrators.deleted_at`) is never bumped. v5: the compaction summary counts where readers see
+ * it, its side row's value or else the legacy `narrators` column. v6: every bump lands on the
+ * narrow `narrator_runtime` row and never rewrites `narrators`. v7: that row is the only home
+ * of the revision (no row reads 0).
  */
 
 import { beforeEach, describe, expect, test } from "bun:test";
 import { cleanDb, getTestDb } from "../../../tests/setup";
+import { writeNarratorContextBlobsNative } from "../narrator-context-blobs";
+import { modelHistoryRevisionSql } from "../narrator-runtime-counters";
 import { readSqliteModelHistorySignature } from "./model-history-revision";
 import {
 	MODEL_HISTORY_REVISION_CONTRACT,
@@ -69,7 +74,9 @@ function block(
 
 function revision(): number {
 	return (
-		sqlite.prepare("SELECT model_history_revision AS r FROM narrators WHERE id = 'n1'").get() as {
+		sqlite
+			.prepare(`SELECT ${modelHistoryRevisionSql("n")} AS r FROM narrators n WHERE n.id = 'n1'`)
+			.get() as {
 			r: number;
 		}
 	).r;
@@ -160,7 +167,9 @@ describe("model-history v2 triggers", () => {
 		const forkRevision = () =>
 			(
 				sqlite
-					.prepare("SELECT model_history_revision AS r FROM narrators WHERE id = 'fork'")
+					.prepare(
+						`SELECT ${modelHistoryRevisionSql("n")} AS r FROM narrators n WHERE n.id = 'fork'`,
+					)
 					.get() as { r: number }
 			).r;
 		const fork = forkRevision();
@@ -307,6 +316,207 @@ describe("model-history v2 triggers", () => {
 				),
 			).toBe(true);
 		}
+	});
+
+	test("v5: the summary counts where readers see it, on its side row or its legacy column", () => {
+		envelope("m1", 2, "assistant");
+		sqlite.run(
+			"INSERT INTO narrator_message_refs (id, narrator_id, message_id, seq) VALUES ('ref-fork-m1', 'fork', 'm1', 1)",
+		);
+		const forkRevision = () =>
+			(
+				sqlite
+					.prepare(
+						`SELECT ${modelHistoryRevisionSql("n")} AS r FROM narrators n WHERE n.id = 'fork'`,
+					)
+					.get() as { r: number }
+			).r;
+		const side = (sql: string) => () => sqlite.run(sql);
+		// Unsplit: the legacy column is what readers see.
+		expect(bumps(side("UPDATE narrators SET context_summary = 'legacy' WHERE id = 'n1'"))).toBe(
+			true,
+		);
+		// Moving it to the side row changes nothing a reader sees, in either order.
+		expect(
+			bumps(
+				side(
+					"INSERT INTO narrator_context_blobs (narrator_id, context_summary) VALUES ('n1', 'legacy')",
+				),
+			),
+		).toBe(false);
+		expect(bumps(side("UPDATE narrators SET context_summary = NULL WHERE id = 'n1'"))).toBe(false);
+		// Split: the side value counts, for the owner and for a session holding its message.
+		const fork = forkRevision();
+		expect(
+			bumps(
+				side("UPDATE narrator_context_blobs SET context_summary = 'new' WHERE narrator_id = 'n1'"),
+			),
+		).toBe(true);
+		expect(forkRevision()).toBeGreaterThan(fork);
+		expect(
+			bumps(
+				side("UPDATE narrator_context_blobs SET context_summary = 'new' WHERE narrator_id = 'n1'"),
+			),
+		).toBe(false);
+		// A stray legacy write under a side value is invisible.
+		expect(bumps(side("UPDATE narrators SET context_summary = 'hidden' WHERE id = 'n1'"))).toBe(
+			false,
+		);
+		expect(bumps(side("UPDATE narrators SET context_summary = 'new' WHERE id = 'n1'"))).toBe(false);
+		// Clearing the side value shows the legacy one again; dropping the side row does too.
+		expect(
+			bumps(
+				side("UPDATE narrator_context_blobs SET context_summary = NULL WHERE narrator_id = 'n1'"),
+			),
+		).toBe(false);
+		expect(bumps(side("UPDATE narrators SET context_summary = NULL WHERE id = 'n1'"))).toBe(true);
+		sqlite.run(
+			"UPDATE narrator_context_blobs SET context_summary = 'last' WHERE narrator_id = 'n1'",
+		);
+		expect(bumps(side("DELETE FROM narrator_context_blobs WHERE narrator_id = 'n1'"))).toBe(true);
+		// The writer the app uses moves and clears without a spurious bump.
+		sqlite.run("UPDATE narrators SET context_summary = 'kept' WHERE id = 'n1'");
+		expect(
+			bumps(() => writeNarratorContextBlobsNative(sqlite, "n1", { systemPrompt: "prompt" })),
+		).toBe(false);
+		expect(
+			bumps(() => writeNarratorContextBlobsNative(sqlite, "n1", { contextSummary: null })),
+		).toBe(true);
+		// A tombstoned owner is not bumped.
+		sqlite.run("UPDATE narrators SET deleted_at = ? WHERE id = 'n1'", [NOW]);
+		expect(
+			bumps(
+				side("UPDATE narrator_context_blobs SET context_summary = 'gone' WHERE narrator_id = 'n1'"),
+			),
+		).toBe(false);
+	});
+
+	test("v7: a bump writes the narrow runtime row, starting from 0, and narrators has no revision", () => {
+		expect(
+			sqlite
+				.prepare(
+					"SELECT 1 FROM pragma_table_info('narrators') WHERE name = 'model_history_revision'",
+				)
+				.get(),
+		).toBeNull();
+		const runtimeRow = () =>
+			sqlite
+				.prepare(
+					"SELECT model_history_revision AS r FROM narrator_runtime WHERE narrator_id = 'n1'",
+				)
+				.get();
+		const changes = () => (sqlite.prepare("SELECT total_changes() AS c").get() as { c: number }).c;
+		// No row yet: the revision reads 0.
+		expect(runtimeRow()).toBeNull();
+		expect(revision()).toBe(0);
+		envelope("m1", 2, "assistant");
+		// The first bump creates the row at 1; later ones count up from it.
+		expect(runtimeRow()).not.toBeNull();
+		const first = revision();
+		expect(first).toBeGreaterThan(0);
+		expect(bumps(() => block("b1", "m1"))).toBe(true);
+		expect(revision()).toBeGreaterThan(first);
+		// A block bump is the block row, its envelope's body_revision and one runtime upsert.
+		const before = changes();
+		block("b2", "m1");
+		expect(changes() - before).toBe(3);
+		const renamed = revision();
+		sqlite.run("UPDATE narrators SET title = 'renamed' WHERE id = 'n1'");
+		expect(revision()).toBe(renamed + 1);
+		expect(readSqliteModelHistorySignature(sqlite, "n1").revision).toBe(String(revision()));
+	});
+
+	test("v8: a result counts where readers see it, on its side row or its legacy column", () => {
+		envelope("m1", 2, "assistant");
+		block("t1", "m1", { kind: "tool", phase: "done", wireId: "call-1" });
+		sqlite.run(
+			`INSERT INTO narrator_tool_calls (id, narrator_id, message_id, tool_use_id, tool_name, status, output_json, execution_attempt, block_id, created_at) VALUES ('a1', 'n1', 'm1', 'call-1', 'Read', 'running', NULL, 1, 't1', ?)`,
+			[NOW],
+		);
+		sqlite.run(
+			`UPDATE narrator_tool_calls SET status = 'success', output_json = '"ok"' WHERE id = 'a1'`,
+		);
+		expect(phase("t1")).toBe("done");
+		const queued = () =>
+			(sqlite.prepare("SELECT count(*) AS n FROM narrator_block_sync_queue").get() as { n: number })
+				.n;
+		const modelRevision = () =>
+			(
+				sqlite
+					.prepare("SELECT model_revision AS r FROM narrator_tool_calls WHERE id = 'a1'")
+					.get() as {
+					r: number;
+				}
+			).r;
+		const side =
+			(sql: string, ...params: string[]) =>
+			() =>
+				sqlite.run(sql, params);
+		const ledger = (output: string | null) => () =>
+			sqlite.run("UPDATE narrator_tool_calls SET output_json = ? WHERE id = 'a1'", [output]);
+		sqlite.run("DELETE FROM narrator_block_sync_queue");
+		const calls = modelRevision();
+		// Moving the same value, side row first, changes nothing readers see.
+		expect(
+			bumps(
+				side(`INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES ('a1', '"ok"')`),
+			),
+		).toBe(false);
+		expect(bumps(ledger(null))).toBe(false);
+		expect(queued()).toBe(0);
+		expect(modelRevision()).toBe(calls);
+		// The side row is what readers see now.
+		expect(
+			bumps(
+				side(`UPDATE narrator_tool_outputs SET output_json = '"new"' WHERE tool_call_id = 'a1'`),
+			),
+		).toBe(true);
+		expect(modelRevision()).toBe(calls + 1);
+		expect(queued()).toBe(1);
+		sqlite.run("DELETE FROM narrator_block_sync_queue");
+		expect(bumps(ledger('"hidden"'))).toBe(false);
+		expect(queued()).toBe(0);
+		expect(
+			bumps(
+				side(
+					`UPDATE narrator_tool_outputs SET output_json = '{"_text":"bad","_broken":true}' WHERE tool_call_id = 'a1'`,
+				),
+			),
+		).toBe(true);
+		expect(phase("t1")).toBe("failed");
+		// Deleting the side row shows the legacy value again.
+		expect(bumps(side("DELETE FROM narrator_tool_outputs WHERE tool_call_id = 'a1'"))).toBe(true);
+		expect(phase("t1")).toBe("done");
+		// With no side row, the legacy column counts by itself.
+		sqlite.run("DELETE FROM narrator_block_sync_queue");
+		expect(bumps(ledger('"again"'))).toBe(true);
+		expect(queued()).toBe(1);
+		// A status change still counts and queues under a side row.
+		sqlite.run(
+			`INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES ('a1', '"again"')`,
+		);
+		sqlite.run("DELETE FROM narrator_block_sync_queue");
+		expect(
+			bumps(() => sqlite.run("UPDATE narrator_tool_calls SET status = 'fail' WHERE id = 'a1'")),
+		).toBe(true);
+		expect(queued()).toBe(1);
+		// A writer's upsert enqueues a message already queued without a conflict: an outer
+		// upsert overrides a trigger's OR IGNORE.
+		expect(queued()).toBe(1);
+		expect(
+			bumps(() =>
+				sqlite.run(
+					`INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES ('a1', '"upserted"') ON CONFLICT (tool_call_id) DO UPDATE SET output_json = excluded.output_json`,
+				),
+			),
+		).toBe(true);
+		expect(queued()).toBe(1);
+		// Deleting the call cascades to its side row without failing.
+		sqlite.run("DELETE FROM narrator_tool_calls WHERE id = 'a1'");
+		expect(
+			sqlite.prepare("SELECT count(*) AS n FROM narrator_tool_outputs").get() as { n: number },
+		).toEqual({ n: 0 });
+		expect(readSqliteModelHistorySignature(sqlite, "n1").trusted).toBe(true);
 	});
 
 	test("the installed contract is exactly the rendered trigger set", () => {

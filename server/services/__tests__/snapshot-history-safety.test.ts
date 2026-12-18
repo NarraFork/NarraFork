@@ -13,6 +13,7 @@ import {
 } from "../../db/schema";
 import { generateId } from "../../lib/id";
 import { logger } from "../../lib/logger";
+import { messageVersionOf } from "../narrator-runtime-counters";
 import * as scopedRevert from "../narrator-scoped-revert";
 import { narratorService } from "../narrator-service";
 import * as snapshotRevert from "../snapshot-revert";
@@ -164,7 +165,12 @@ function messageBlocks(messageId: string) {
 }
 
 function narratorState(narratorId: string) {
-	return db.query.narrators.findFirst({ where: eq(narrators.id, narratorId) }).sync();
+	return db.query.narrators
+		.findFirst({
+			where: eq(narrators.id, narratorId),
+			extras: (n) => ({ messageVersion: messageVersionOf(n).as("nrt_message_version") }),
+		})
+		.sync();
 }
 
 /** File execution is the seam; all message selection, COW and SQL below are real. */
@@ -579,7 +585,7 @@ describe("origin-bound derived history cleanup", () => {
 		]);
 		const call = addTool(narratorId, selected, "large-write", join(cwd, "large.txt"));
 		db.update(narratorToolCalls)
-			.set({ outputJson: "x".repeat(4 * 1024 * 1024) })
+			.set({ legacyOutputJson: "x".repeat(4 * 1024 * 1024) })
 			.where(eq(narratorToolCalls.id, call))
 			.run();
 		await expect(
@@ -1323,7 +1329,7 @@ describe("keep-files range snapshot diagnostics", () => {
 							: {
 									toolName: "Bash",
 									inputJson: { command: "fixture" },
-									outputJson: "x".repeat(payloadBytes),
+									legacyOutputJson: "x".repeat(payloadBytes),
 									treeHashBefore: "a".repeat(40),
 									treeHashAfter: "b".repeat(40),
 								},

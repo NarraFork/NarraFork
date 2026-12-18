@@ -12,7 +12,6 @@ import { fileChangeOperations, narrators, users } from "../db/schema";
 import { resolveBackend } from "../lib/agent/execution/registry";
 import { safeSpawn } from "../lib/spawn";
 import { denyHostEditorHelpers, nativeEditorFixture } from "../routes/editor-native-fixture";
-import { RemoteBackend } from "./device-remote-backend";
 import {
 	executeEditorDocumentFileChange,
 	getEditorDocumentService,
@@ -24,6 +23,7 @@ import {
 	type EditorDocumentService,
 	editorResourceKey,
 } from "./editor-document-service";
+import { ExecutorBackend } from "./executor-backend";
 import { getDefaultLocalFileChangeRuntime } from "./file-change-runtime";
 import { workspaceContextService } from "./workspace-context-service";
 import { withProtectionReservation } from "./worktree-lifecycle-guard";
@@ -44,7 +44,7 @@ const hash = (value: Uint8Array | string) => createHash("sha256").update(value).
 let root: string, workspace: string, target: string;
 let fixture: Awaited<ReturnType<typeof nativeEditorFixture>>;
 let guard: ReturnType<typeof denyHostEditorHelpers>;
-let service: EditorDocumentService, actor: EditorActor, backend: RemoteBackend;
+let service: EditorDocumentService, actor: EditorActor, backend: ExecutorBackend;
 let revoked = false;
 let documents: string[] = [];
 beforeEach(async () => {
@@ -58,7 +58,7 @@ beforeEach(async () => {
 	fixture = await nativeEditorFixture(root, workspace);
 	await fixture.start();
 	const resolved = resolveBackend({ requested: fixture.deviceId });
-	if (!(resolved instanceof RemoteBackend)) throw new Error("Remote fixture unavailable");
+	if (!(resolved instanceof ExecutorBackend)) throw new Error("Remote fixture unavailable");
 	backend = resolved;
 	const userId = randomUUID(),
 		narratorId = randomUUID(),
@@ -303,7 +303,7 @@ test("lost apply reply stays unknown until original executor proof; no second ap
 	}
 	await fixture.reconnect();
 	const reconnected = resolveBackend({ requested: fixture.deviceId });
-	if (!(reconnected instanceof RemoteBackend)) throw new Error("Remote fixture unavailable");
+	if (!(reconnected instanceof ExecutorBackend)) throw new Error("Remote fixture unavailable");
 	backend = reconnected;
 	expect(await readFile(target, "utf8")).toBe("after");
 	expect(fixture.applies).toBe(1);

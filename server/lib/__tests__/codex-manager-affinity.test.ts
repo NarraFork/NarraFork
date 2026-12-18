@@ -187,6 +187,47 @@ describe("CodexManager session affinity", () => {
 		}
 	});
 
+	test("balanced 模式下顺便提问首次沿用主会话的账号，且不改主会话的绑定", async () => {
+		const { manager, tmpHome } = createManagerWithCredentials([
+			{ id: "cred-a", priority: 0 },
+			{ id: "cred-b", priority: 1 },
+		]);
+		tempHomes.push(tmpHome);
+		manager.setLoadBalancingMode("balanced");
+
+		const originalRandom = Math.random;
+		// Unseeded, the host would land on cred-b and a new session on cred-a.
+		const randomValues = [0.9, 0.1, 0.1];
+		let randomIndex = 0;
+		Math.random = () => randomValues[randomIndex++] ?? 0;
+		try {
+			const host = await manager.acquireContext("host");
+			expect(host.id).toBe("cred-b");
+			const aside = await manager.acquireContext("aside", "host");
+			expect(aside.id).toBe("cred-b");
+			expect(manager.snapshot().stickySessionCount).toBe(2);
+			expect((await manager.acquireContext("aside")).id).toBe("cred-b");
+			expect((await manager.acquireContext("other")).id).toBe("cred-a");
+			expect((await manager.acquireContext("host")).id).toBe("cred-b");
+		} finally {
+			Math.random = originalRandom;
+		}
+	});
+
+	test("顺便提问沿用的账号不可用时照常另选", async () => {
+		const { manager, tmpHome } = createManagerWithCredentials([
+			{ id: "cred-a", priority: 0 },
+			{ id: "cred-b", priority: 1 },
+		]);
+		tempHomes.push(tmpHome);
+		manager.setLoadBalancingMode("balanced");
+
+		const host = await manager.acquireContext("host");
+		manager.setDisabled(host.id, true);
+		const aside = await manager.acquireContext("aside", "host");
+		expect(aside.id).not.toBe(host.id);
+	});
+
 	test("粘性绑定凭据被禁用后自动切换并重绑", async () => {
 		const { manager, tmpHome } = createManagerWithCredentials([
 			{ id: "cred-a", priority: 0 },

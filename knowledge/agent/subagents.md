@@ -8,6 +8,7 @@ anchors:
   - server/services/agent-message-task-view.ts
   - shared/agent-message-tasks.ts
   - server/services/subagent-runner.ts
+  - server/services/subagent-launch-admission.ts
   - server/services/subagent-resources.ts
   - server/services/subagent-lifecycle.ts
   - server/services/custom-subagent-service.ts
@@ -76,7 +77,7 @@ keywords:
   - subagent_nested_changed
   - FORK_NARRATOR_MAX_DEPTH
 status: draft
-verified_at: 3682bce78f1b2b7edd83f785e1b609942587910b
+verified_at: 38874cfcf98e1d7c8c2e5a185ef16cdb6490bd62
 ---
 # 子代理
 
@@ -91,6 +92,7 @@ verified_at: 3682bce78f1b2b7edd83f785e1b609942587910b
 - Agent 工具参数：`subagent_type`（缺省为 `general`；创建团队工作项时缺省 `worker`）、`model`、`reasoning_effort`、`workdir`、`alias`（会话内唯一，缺省由描述生成）、`task`（任务正文；办结用 `Send({ resolve: 原任务消息ID, message: "结果" })`）或 `prompt`（普通初始消息）、`isolation: "worktree"`（仅团队协调者，为工作项建分支与 worktree）。
 - 远程设备上的会话：子代理的目录属于那台设备。`execution/subagent-directory.ts:resolveRemoteSubagentDirectory` 以会话后端绑定的设备目录为基准、按设备的路径语法解析 `workdir`（与 Bash 的 `workdir` 相同），设备目录未知时要求绝对路径，设备不可用时报错而不回退本机。`runSubagent` 的 `device` 把设备目录和父会话的本机目录一起写进子代理的 `workspaceDirectories`，并以该设备为子代理的 `defaultDeviceId`；没有这份记录时子代理会落到设备默认目录，Windows 服务器还会把 `/srv/app` 解析成 `C:/srv/app`。团队工作项的 worktree 在服务器本机：协调者的会话在远程设备上时，工人以服务器（`local`）为默认设备、在该 worktree 里运行；会话不许在服务器执行（`allowLocalExecution` 为 false）时，`Agent` 拒绝建立或进入工作项。审批同样按设备目录比较，见[审批流程](../security/tool-permissions/flow.md)。
 - `Agent` 把宿主提供的定时来源及执行主体传给 `runSubagent`，登记在子代理运行绑定中。委派不会新增 Recall 权限；已准入的定时跨会话读取仍检查任务创建者及父会话受众，见 [定时任务](../automation/scheduled.md)。
+- 委派血缘来自 `ToolContext.turnId` / `rootTurnId`，不是模型入参：`task.ts` 将其作为 `parentTurnId` / `rootTurnId` 传给 `runSubagent` 和 `createSubagent`。创建行用内部 `codex-lineage:` trait 保存 `sessionId`（根 session/cache，依次取父 lineage.sessionId、父通用缓存键、父 `apiConversationId`）、直接父 thread/turn、根 turn 与 agent path；子代理不再写 `prompt-cache-key:` trait，那个通用缓存键只用于 full-prefix aside。`codexLineage` 只由 Codex 模式投影，非 Codex provider 不把它变成上游身份。子代理的 `stickySessionKey` 仍是自己的 narratorId，`stickySessionSeed` 只从直接父会话开始。内部 traits 不下发前端，运行时如何恢复见[调度与执行](../narrator/runtime/orchestrator.md)。
 - 资源回收（`subagent-resources.ts`）：子代理被归档或删除时，关闭它创建的所有运行中终端和启动的浏览器会话；一次运行结束且没有待处理工作（helper 仍在工作、或已排队的输入）时，关闭此刻打开的浏览器会话，终端保留（dev server、REPL 可跨轮使用）。主叙述者不受影响，所有函数尽力而为、不抛错；单次最多关闭 50 个终端。
 - `subagent-lifecycle.ts:interruptAndArchiveSubagent`：先取消运行再标记归档，不抛错，保证删除历史不会因副作用失败。
 - 与子代理通信用 Send；它的最终回复只留在自己的会话。收到任务的会话要主动发回单。单独的 Agent 启动回执只返回标识和会话链接，不能用 Watch 等它的结果。
@@ -106,12 +108,13 @@ verified_at: 3682bce78f1b2b7edd83f785e1b609942587910b
 ## 从哪读起
 - `server/lib/agent/tools/task.ts`：工具入口与参数。
 - `server/services/subagent-runner.ts`：从模板创建叙述者、登记与调用方的关系，并交给统一的 run 服务启动（执行本身在 `agent-runtime/run.ts`）。
+- `server/services/subagent-launch-admission.ts`：全进程同时最多 8 个子代理处在启动阶段（`SUBAGENT_LAUNCH_CONCURRENCY`），其余排队等到调用方取消为止；已启动的子代理运行不受限。
 - `server/services/agent-runtime/policy.ts`：模板与能力上限。
 - 测试：`server/services/__tests__/subagent-*.test.ts`、`tools/__tests__/agent-team-worktree.test.ts`
 - 模型来源与池：`subagent-model.ts` 与 `server/lib/runtime-source.ts` 决定子代理的模型和能力来自谁（显式存储的 `policy_source_narrator_id` 列与运行时登记，不靠父子关系推断），「跟随父级模型」用 `__parent__` 标记（`shared/model-inheritance.ts`），模型池与固定推理档位的形状在 `shared/subagent-model-policy.ts`、校验在 `lib/validators/subagent-models.ts`，运行中改模型走 `subagent-model-switch.ts`。登记的读写在 `narrator-runtime-registration.ts`（内部服务，没有路由，模型输入碰不到），旧委派在启动后补登记（`legacy-delegation-materializer.ts`）。
 - 资源上限（`agent-resource-caps.ts`）：每个子代理最多 3 个运行中终端、2 个浏览器会话，一棵团队树最多 6 个，进程内由代理启动的浏览器会话最多 20 个。
 - 嵌套层的展示与路由：第一层子代理卡片最多列 5 个下级（`shared/subagent-nested.ts`，`subagent-nested.ts`），嵌套子代理的事件还要送到 ACL 根的页面（`nested-subagent-routing.ts`）。
-- 活动的投影：启动卡返回子会话链接，不内联子会话的结论。活动汇总在 `subagent-activity.ts`，别名与对人/模型的标签在 `subagent-alias.ts`、`subagent-label.ts`。别名占用及原团队控制/观察选择使用这个父会话里仍可寻址的成员（`idle` / `working` / `waiting`，`addressableTeamMembersWhere`）；普通 Send 仍按上述通讯域和执行权限解析，已授权的归档精确 ID 只产生逐收件人失败，不形成投递。已归档且不在该集合里的别名不再被选中，也不占名，没有时间截止。候选名（基名、`基名-2`…）用 `narrators.title_slug`、`alias_selector` 和进行中的任务行做索引等值查询，按不同的值去重，重复标题填不满条数上限，不扫描历史，也不再因兄弟行数抛错。归档和取消归档只在调用者自己的子代理里解析：归档点可寻址成员，不跟旧的后台任务别名；取消归档只点已归档候选。精确 id 优先，同名多于一个就报错。选择器查询先按归档或可寻址状态过滤，再取有限行，所以活着的同名成员不会把已归档的挤出窗口。取消归档后 `reconcileRestoredSubagentAlias` 只给真正的团队成员重新登记（主会话分叉虽有 parent，也不写子代理别名）：活着的占用者留原名，恢复的那个拿空闲后缀，同一笔写入改掉它拥有的 agent 任务别名。TeamStatus `get_task` 的精确任务 id 仍指向那一行。别名在这个占用者有任务时丢掉其他已归档的 agent 任务，再按创建时间取最新一行，所以较新的 Bash 或传输盖过恢复的 agent，较新的归档 agent 不能盖过它。投递里恰有一个成员的持久别名或完整 id 等于选择器时，它压过别人的标题 slug。显式 `@handle` 可明确选择 handle；裸 handle 与标题、标题 slug 和 ID 前缀同级；若它与另一会话的活动或持久别名相撞，也须拒绝，不能让排名把该冲突挤出限量结果。无 handle 冲突时保留别名对标题的优先级，同一 ID 同时匹配多个属性不算跨会话歧义。跨会话歧义必须要求精确 ID，不能任意选首行。导入子代理和提取主会话同事务保存实际标题的 `title_slug`，无需启动回填即可按 slug 解析。Send 的自动放行用同一次解析，审批对象和送达对象是同一个。TeamStatus 的 file_changes 用历史查找：精确 id 能点到已归档成员，名字被复用时不猜，只在汇报团队里查。ContextBrief 也按名字匹配活着和已归档的成员，但只在通过读授权的候选里计数。团队外或不可读的精确 id 与不存在的会话同一句回复，不带标题。孙代理的别名留在它自己的父上。`registerTaskAlias` 把标题当别名来源并 slug 化；`restoreTaskAlias` 按原样恢复已持久化的别名，只在本进程内别的 id 已占用时才加后缀，Watch 重启挂接用它。`title_slug` 由写入和 `alias-selector-backfill.ts` 保持与 JS 的 `slugifyTaskAlias` 一致；`shared/agent-reference.ts` 是消息里 `#nf-agent=` 链接的封闭 URL 形状与排版常量。
+- 活动的投影：启动卡返回子会话链接，不内联子会话的结论。活动汇总在 `subagent-activity.ts`，别名与对人/模型的标签在 `subagent-alias.ts`、`subagent-label.ts`。别名占用及原团队控制/观察选择使用这个父会话里仍可寻址的成员（`idle` / `working` / `waiting`，`addressableTeamMembersWhere`）；普通 Send 仍按上述通讯域和执行权限解析，已授权的归档精确 ID 只产生逐收件人失败，不形成投递。已归档且不在该集合里的别名不再被选中，也不占名，没有时间截止。候选名（基名、`基名-2`…）用 `narrators.title_slug`、`alias_selector` 和进行中的任务行做索引等值查询，按不同的值去重，重复标题填不满条数上限，不扫描历史，也不再因兄弟行数抛错。整批候选只发 4 次读：三个选择器列合成一条 UNION、进行中任务、按 id 的任务行，以及每个候选各取最新一行（`idx_bg_tasks_parent_alias`）再 UNION ALL 成一条，不再每个候选单独读。归档和取消归档只在调用者自己的子代理里解析：归档点可寻址成员，不跟旧的后台任务别名；取消归档只点已归档候选。精确 id 优先，同名多于一个就报错。选择器查询先按归档或可寻址状态过滤，再取有限行，所以活着的同名成员不会把已归档的挤出窗口。取消归档后 `reconcileRestoredSubagentAlias` 只给真正的团队成员重新登记（主会话分叉虽有 parent，也不写子代理别名）：活着的占用者留原名，恢复的那个拿空闲后缀，同一笔写入改掉它拥有的 agent 任务别名。TeamStatus `get_task` 的精确任务 id 仍指向那一行。别名在这个占用者有任务时丢掉其他已归档的 agent 任务，再按创建时间取最新一行，所以较新的 Bash 或传输盖过恢复的 agent，较新的归档 agent 不能盖过它。投递里恰有一个成员的持久别名或完整 id 等于选择器时，它压过别人的标题 slug。显式 `@handle` 可明确选择 handle；裸 handle 与标题、标题 slug 和 ID 前缀同级；若它与另一会话的活动或持久别名相撞，也须拒绝，不能让排名把该冲突挤出限量结果。无 handle 冲突时保留别名对标题的优先级，同一 ID 同时匹配多个属性不算跨会话歧义。跨会话歧义必须要求精确 ID，不能任意选首行。导入子代理和提取主会话同事务保存实际标题的 `title_slug`，无需启动回填即可按 slug 解析。Send 的自动放行用同一次解析，审批对象和送达对象是同一个。TeamStatus 的 file_changes 用历史查找：精确 id 能点到已归档成员，名字被复用时不猜，只在汇报团队里查。ContextBrief 也按名字匹配活着和已归档的成员，但只在通过读授权的候选里计数。团队外或不可读的精确 id 与不存在的会话同一句回复，不带标题。孙代理的别名留在它自己的父上。`registerTaskAlias` 把标题当别名来源并 slug 化；`restoreTaskAlias` 按原样恢复已持久化的别名，只在本进程内别的 id 已占用时才加后缀，Watch 重启挂接用它。`title_slug` 由写入和 `alias-selector-backfill.ts` 保持与 JS 的 `slugifyTaskAlias` 一致；`shared/agent-reference.ts` 是消息里 `#nf-agent=` 链接的封闭 URL 形状与排版常量。
 - 执行段与文件改动：子代理一次逻辑运行的执行段回执在 `subagent-execution-boundary.ts`，文件改动的有界元数据投影在 `subagent-file-changes.ts`（只有当前执行段内已落定的 v2 结果算精确行，旧 `file_attributions` 只是累计搅动量），团队级改动追踪在 `subagent-team.ts`，终端在 `subagent-terminals.ts`（列表上限 100）。
 - 其他：`subagent-extract.ts` 把子代理会话提取为独立的主叙述者（不是已移除的克隆，也不是普通 fork）；`subagent-knowledge-injection.ts` 对子代理收到的文本做被动知识注入；`subagent-tools.ts` 按运行时策略过滤工具与 MCP 工具；`subagent-executor.ts` 只剩重试恢复的展示广播；自定义子代理的 REST 在 `routes/custom-subagents.ts`（`/api/custom-subagents`，列表/读取/创建/更新/删除），前端 `useCustomSubagents.ts`。
 

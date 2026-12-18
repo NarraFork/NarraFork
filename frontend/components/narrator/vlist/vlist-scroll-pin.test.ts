@@ -789,6 +789,7 @@ describe("loaded-history scroll-to-top action", () => {
 			reflectionTakeOverCacheRef: { current: new Map() },
 			permissionHeightReportersRef: { current: new Map() },
 			heightOverrideWidthsRef: { current: new Map() },
+			mermaidViewMemoryRef: { current: null },
 			resizeDirtyKeysRef: { current: new Set() },
 			useEffect: (callback: () => void) => callback(),
 		};

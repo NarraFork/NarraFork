@@ -136,6 +136,7 @@ import {
 	storedBodyBytesSql,
 } from "./narrator-body-reads";
 import { insertEnvelope, readEnvelope, writeEnvelopeBody } from "./narrator-body-writes";
+import { writeNarratorContextBlobsSync } from "./narrator-context-blobs";
 import {
 	createPostgresNarratorDisplayPagePort,
 	readDisplayFixtureMessages,
@@ -155,6 +156,7 @@ import {
 	hasUnmaterializedRefsBelow,
 	prepareLazyChildrenForHistoryRewrite,
 } from "./narrator-refs-backfill";
+import { bumpMessageVersionSync, messageVersionOf } from "./narrator-runtime-counters";
 import {
 	authorizeRevertHistory,
 	revertNarratorScopedForMessages,
@@ -192,6 +194,13 @@ import {
 } from "./subagent-file-changes";
 import { getRecentSubagentModelInheritance } from "./subagent-model";
 import { loadNestedSubagentSummaries } from "./subagent-nested";
+import {
+	copyToolOutputsSync,
+	toolCallRowColumns,
+	toolCallRowQueryOptions,
+	toolOutputJson,
+	toolOutputSideBytes,
+} from "./tool-call-output";
 import { toolEditPreviewColumns } from "./tool-edit-preview";
 
 // ── Internal helpers ───────────────────────────────────────────────────────
@@ -375,6 +384,14 @@ function storedRowBytes(columns: AnyColumn[]): SQL<number> {
 	)}`;
 }
 
+/** A tool call's stored bytes: its ledger columns (bar `exclude`) and its side-table result. */
+function toolCallStoredBytes(exclude: AnyColumn[] = []): SQL<number> {
+	const columns = Object.values(getTableColumns(narratorToolCalls)).filter(
+		(column) => !exclude.includes(column),
+	);
+	return sql<number>`(${storedRowBytes(columns)} + ${toolOutputSideBytes})`;
+}
+
 type HistoryBudget = (rows: number, bytes?: number) => void;
 type HistoryWarning = {
 	code: "DERIVED_HISTORY_RETAINED";
@@ -426,7 +443,7 @@ function loadHistoryToolsTx(tx: MessageTx, messageIds: string[], reserve: Histor
 			...historyToolMetadataColumns,
 			executionDeviceId: narratorToolCalls.executionDeviceId,
 			executionTargetsJson: narratorToolCalls.executionTargetsJson,
-			bytes: storedRowBytes(Object.values(getTableColumns(narratorToolCalls))),
+			bytes: toolCallStoredBytes(),
 		})
 		.from(narratorToolCalls)
 		.where(inArray(narratorToolCalls.messageId, messageIds))
@@ -744,9 +761,11 @@ function planBlockDeletions(
 	grouped: Map<string, number[]>,
 	opts?: BlockDeleteOptions,
 ) {
-	const narrator = tx.query.narrators
-		.findFirst({ where: eq(narrators.id, narratorId), columns: { messageVersion: true } })
-		.sync();
+	const narrator = tx
+		.select({ messageVersion: messageVersionOf(narrators) })
+		.from(narrators)
+		.where(eq(narrators.id, narratorId))
+		.get();
 	if (!narrator) throw new NotFoundError("Narrator", narratorId);
 	let rowCount = 0;
 	let byteCount = 0;
@@ -836,7 +855,7 @@ function planBlockDeletions(
 			})
 			.sync();
 		const toolSizes = tx
-			.select({ bytes: storedRowBytes(Object.values(getTableColumns(narratorToolCalls))) })
+			.select({ bytes: toolCallStoredBytes() })
 			.from(narratorToolCalls)
 			.where(eq(narratorToolCalls.messageId, messageId))
 			.limit(BLOCK_DELETE_ROW_LIMIT + 1)
@@ -1157,11 +1176,11 @@ async function deleteBlockSelection(
 				});
 		}
 		if (!opts?.skipNarratorUpdate) {
+			writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
+			bumpMessageVersionSync(tx, narratorId);
 			tx.update(narrators)
 				.set({
 					...(opts?.preserveConversationId ? {} : { apiConversationId: null }),
-					messageVersion: sql`${narrators.messageVersion} + 1`,
-					contextUsageSnapshotJson: null,
 					updatedAt: new Date().toISOString(),
 				})
 				.where(eq(narrators.id, narratorId))
@@ -1215,7 +1234,7 @@ async function deleteBlockSelection(
 					.findFirst({
 						...bodyColumns(),
 						where: eq(narratorMessages.id, item.id),
-						with: { toolCalls: true },
+						with: { toolCalls: toolCallRowQueryOptions() },
 					})
 					.sync(),
 			);
@@ -1391,11 +1410,11 @@ function deleteOutputlessAssistantMessage(
 			})
 			.sync();
 		if (!otherRef) tx.delete(narratorMessages).where(eq(narratorMessages.id, messageId)).run();
+		writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
+		bumpMessageVersionSync(tx, narratorId);
 		tx.update(narrators)
 			.set({
 				apiConversationId: null,
-				messageVersion: sql`${narrators.messageVersion} + 1`,
-				contextUsageSnapshotJson: null,
 				messageStructureVersion: sql`${narrators.messageStructureVersion} + 1`,
 				updatedAt: new Date().toISOString(),
 			})
@@ -1530,9 +1549,11 @@ function planMessageRangeDeletion(
 	opts?: BlockDeleteOptions,
 ) {
 	const reserve = createHistoryBudget();
-	const narrator = tx.query.narrators
-		.findFirst({ where: eq(narrators.id, narratorId), columns: { messageVersion: true } })
-		.sync();
+	const narrator = tx
+		.select({ messageVersion: messageVersionOf(narrators) })
+		.from(narrators)
+		.where(eq(narrators.id, narratorId))
+		.get();
 	if (!narrator) throw new NotFoundError("Narrator", narratorId);
 	const boundary = tx.query.narratorMessageRefs
 		.findFirst({
@@ -1731,18 +1752,17 @@ async function deleteMessageRange(
 					.run(),
 			);
 			measureSync("deleteOrphans", () => deleteOrphanedMessages(tx, planned.orphanIds));
-			measureSync("updateNarrator", () =>
-				tx
-					.update(narrators)
+			writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
+			measureSync("updateNarrator", () => {
+				bumpMessageVersionSync(tx, narratorId);
+				tx.update(narrators)
 					.set({
 						...(opts?.preserveConversationId ? {} : { apiConversationId: null }),
-						messageVersion: sql`${narrators.messageVersion} + 1`,
-						contextUsageSnapshotJson: null,
 						updatedAt: new Date().toISOString(),
 					})
 					.where(eq(narrators.id, narratorId))
-					.run(),
-			);
+					.run();
+			});
 		};
 		await ensureRefsCoverMessage(narratorId, messageId, { signal: opts?.signal });
 		const minimum = (tx: Pick<MessageTx, "select">) => {
@@ -1883,11 +1903,12 @@ function insertFileHistoryCheckpoints(
 				segmentCompactId: checkpointId,
 			})
 			.run();
+		const clones = group.toolCalls.map((toolCall) => ({ from: toolCall.id, to: generateId() }));
 		tx.insert(narratorToolCalls)
 			.values(
-				group.toolCalls.map((toolCall) => ({
+				group.toolCalls.map((toolCall, index) => ({
 					...toolCall,
-					id: generateId(),
+					id: clones[index].to,
 					narratorId,
 					messageId: checkpointId,
 					toolUseId: generateId(),
@@ -1896,6 +1917,7 @@ function insertFileHistoryCheckpoints(
 				})),
 			)
 			.run();
+		copyToolOutputsSync(tx, clones);
 	}
 }
 
@@ -2090,6 +2112,46 @@ function childCatchUpCondition(anchor: ResolvedChildAnchor): SQL<unknown> {
 		gt(narratorMessageRefs.seq, anchor.seq),
 		eq(narratorMessages.parentToolUseId, anchor.parentToolUseId),
 	) as SQL<unknown>;
+}
+
+/**
+ * True when a visible top-level row of this narrator was written after the
+ * catch-up anchor but sits below it in seq order.
+ *
+ * New rows normally take the next seq, so anything written after the anchor
+ * sorts after it. A row written later that still sorts before it was placed
+ * mid-history by `claimShiftInsertSlot` (a compact marker at its boundary, a
+ * custom compact before a chosen message). `getMessagesAfter` only replays
+ * `seq > anchor`, so the client cannot learn about such a row from a delta.
+ *
+ * A client that already received the marker live, and still names an older
+ * anchor, also matches; it pays one full reload, which is always correct. The
+ * scan is bounded by `idx_messages_narrator` to the rows written since the
+ * anchor, i.e. what changed while the client was away.
+ */
+async function hasRowInsertedBelowAnchor(
+	narratorId: string,
+	anchor: { seq: number; createdAt: string; ownTurn: SQL | undefined },
+): Promise<boolean> {
+	const conditions = [
+		eq(narratorMessages.narratorId, narratorId),
+		gt(narratorMessages.createdAt, anchor.createdAt),
+		eq(narratorMessageRefs.narratorId, narratorId),
+		lt(narratorMessageRefs.seq, anchor.seq),
+		isNull(narratorMessageRefs.segmentCompactId),
+	];
+	if (anchor.ownTurn) conditions.push(anchor.ownTurn);
+	// CROSS JOIN keeps messages as the outer loop: SQLite seeks the rows written
+	// since the anchor on `(narrator_id, created_at)`, then each one's ref by
+	// `idx_narrator_refs_unique`. Without it, an un-analyzed database can start
+	// from `idx_narrator_refs_seq` and walk every ref below the anchor.
+	const rows = await db
+		.select({ seq: narratorMessageRefs.seq })
+		.from(narratorMessages)
+		.crossJoin(narratorMessageRefs)
+		.where(and(eq(narratorMessageRefs.messageId, narratorMessages.id), ...conditions))
+		.limit(1);
+	return rows.length > 0;
 }
 
 function combineOrConditions(conditions: SQL<unknown>[]): SQL<unknown> | undefined {
@@ -3390,11 +3452,8 @@ function getToolCallDetailTx(
 	const selected = selectVisibleToolCallTx(tx, narratorId, toolUseId, reference);
 	// Even a unique authorized row has a response budget. Never truncate it and
 	// claim it is complete, or parse a large payload just to discover its length.
-	const columns = getTableColumns(narratorToolCalls);
-	const allBytes = storedRowBytes(Object.values(columns));
-	const visibleBytes = storedRowBytes(
-		Object.values(columns).filter((column) => column !== narratorToolCalls.inputJson),
-	);
+	const allBytes = toolCallStoredBytes();
+	const visibleBytes = toolCallStoredBytes([narratorToolCalls.inputJson]);
 	const size = tx
 		.select({
 			bytes: sql<number>`CASE WHEN ${sql.raw(CLEARED_TOOL_OUTPUT_SQL)} THEN ${visibleBytes} ELSE ${allBytes} END`,
@@ -3412,7 +3471,7 @@ function getToolCallDetailTx(
 	}
 	const detail = tx
 		.select({
-			...columns,
+			...toolCallRowColumns,
 			inputJson:
 				sql<unknown>`CASE WHEN ${sql.raw(CLEARED_TOOL_OUTPUT_SQL)} THEN NULL ELSE ${narratorToolCalls.inputJson} END`.mapWith(
 					narratorToolCalls.inputJson,
@@ -3534,7 +3593,7 @@ const narratorMessageQueriesUnlocked = {
 			await db.query.narratorMessages.findMany({
 				where: inArray(narratorMessages.id, messageIds),
 				...bodyColumns(),
-				with: { toolCalls: true },
+				with: { toolCalls: toolCallRowQueryOptions() },
 			}),
 		);
 		const seqMap = new Map(refRows.map((row) => [row.messageId, row.seq]));
@@ -3602,7 +3661,7 @@ const narratorMessageQueriesUnlocked = {
 			await db.query.narratorMessages.findMany({
 				where: inArray(narratorMessages.id, messageIds),
 				...bodyColumns(),
-				with: { toolCalls: true },
+				with: { toolCalls: toolCallRowQueryOptions() },
 			}),
 		);
 
@@ -3708,8 +3767,8 @@ const narratorMessageQueriesUnlocked = {
 					ELSE substr(CAST(${narratorToolCalls.inputJson} AS TEXT), 1, ${CONTEXT_ASK_TOOL_INPUT_LIMIT})
 				END`,
 				outputText: sql<string | null>`CASE
-					WHEN ${narratorToolCalls.outputJson} IS NULL THEN NULL
-					ELSE substr(CAST(${narratorToolCalls.outputJson} AS TEXT), 1, ${CONTEXT_ASK_TOOL_OUTPUT_LIMIT})
+					WHEN ${toolOutputJson} IS NULL THEN NULL
+					ELSE substr(CAST(${toolOutputJson} AS TEXT), 1, ${CONTEXT_ASK_TOOL_OUTPUT_LIMIT})
 				END`,
 				inputTruncated: sql<number>`CASE
 					WHEN ${sql.raw(CLEARED_TOOL_OUTPUT_SQL)} THEN 0
@@ -3718,8 +3777,8 @@ const narratorMessageQueriesUnlocked = {
 					THEN 1 ELSE 0
 				END`,
 				outputTruncated: sql<number>`CASE
-					WHEN ${narratorToolCalls.outputJson} IS NOT NULL
-						AND length(CAST(${narratorToolCalls.outputJson} AS TEXT)) > ${CONTEXT_ASK_TOOL_OUTPUT_LIMIT}
+					WHEN ${toolOutputJson} IS NOT NULL
+						AND length(CAST(${toolOutputJson} AS TEXT)) > ${CONTEXT_ASK_TOOL_OUTPUT_LIMIT}
 					THEN 1 ELSE 0
 				END`,
 			})
@@ -3892,7 +3951,7 @@ const narratorMessageQueriesUnlocked = {
 				where: inArray(narratorMessages.id, messageIds),
 				...bodyColumns(),
 				with: {
-					toolCalls: true,
+					toolCalls: toolCallRowQueryOptions(),
 					creator: { columns: { username: true } },
 					narrator: { columns: { title: true } },
 				},
@@ -4230,10 +4289,11 @@ const narratorMessageQueriesUnlocked = {
 	 * "bump version ⟺ broadcast" pairing intact.
 	 */
 	async getMessageVersion(narratorId: string): Promise<number> {
-		const row = await db.query.narrators.findFirst({
-			where: eq(narrators.id, narratorId),
-			columns: { messageVersion: true },
-		});
+		const row = await db
+			.select({ messageVersion: messageVersionOf(narrators) })
+			.from(narrators)
+			.where(eq(narrators.id, narratorId))
+			.get();
 		return row?.messageVersion ?? 0;
 	},
 
@@ -4383,7 +4443,8 @@ const narratorMessageQueriesUnlocked = {
 		const buildPage = async () => {
 			const narratorMeta = await db.query.narrators.findFirst({
 				where: eq(narrators.id, narratorId),
-				columns: { ...RUNTIME_SOURCE_COLUMNS, messageVersion: true },
+				columns: RUNTIME_SOURCE_COLUMNS,
+				extras: (n) => ({ messageVersion: messageVersionOf(n).as("nrt_message_version") }),
 			});
 			const placement = narratorMeta ? ownTurnPlacementOf(narratorMeta) : null;
 			const messageVersion = narratorMeta?.messageVersion ?? 0;
@@ -4607,6 +4668,8 @@ const narratorMessageQueriesUnlocked = {
 		const inputCursor: CatchUpCursor = after;
 
 		let parentAnchorSeq: number | null = null;
+		/** When the client's top-level anchor row was written; see `hasRowInsertedBelowAnchor`. */
+		let parentAnchorCreatedAt: string | null = null;
 		let parentLastMessageId = inputCursor.parentLastMessageId;
 		const baseChildAnchors = new Map<string, CatchUpChildAnchor>();
 
@@ -4632,7 +4695,7 @@ const narratorMessageQueriesUnlocked = {
 			});
 			const parentMessage = await db.query.narratorMessages.findFirst({
 				where: eq(narratorMessages.id, parentLastMessageId),
-				columns: { narratorId: true, parentToolUseId: true },
+				columns: { narratorId: true, parentToolUseId: true, createdAt: true },
 			});
 			if (parentMessage?.parentToolUseId && !isTopLevelMessage(parentMessage, placement)) {
 				const childAnchorMessageId = parentLastMessageId;
@@ -4655,6 +4718,7 @@ const narratorMessageQueriesUnlocked = {
 				}
 			} else if (parentRef) {
 				parentAnchorSeq = parentRef.seq;
+				parentAnchorCreatedAt = parentMessage?.createdAt ?? null;
 				await addOpenAnchorsForMessage(parentLastMessageId);
 			}
 		}
@@ -4759,6 +4823,31 @@ const narratorMessageQueriesUnlocked = {
 					.limit(limit + 1)
 			: [];
 
+		// Either stream returning more than `limit` rows means we're past the
+		// catch-up threshold. Short-circuit to a full reload before reading any
+		// large message payloads (content_json / input_json / output_json).
+		if (refRows.length + childRefRows.length > limit) {
+			return { topLevel: [], orphanChildren: [], subagentActivities, hitLimit: true };
+		}
+
+		// Catch-up only replays rows ABOVE the anchor. A row the server inserted
+		// below it while this client was away (a compact marker placed at its
+		// boundary, which shifts every later seq) can never arrive that way, and its
+		// realtime broadcast went to a socket that no longer existed. Answer with a
+		// full reload instead of an incomplete delta (or an empty `sync_ok`). Runs
+		// after the limit check, so the rows written since the anchor are few.
+		if (
+			parentAnchorSeq != null &&
+			parentAnchorCreatedAt &&
+			(await hasRowInsertedBelowAnchor(narratorId, {
+				seq: parentAnchorSeq,
+				createdAt: parentAnchorCreatedAt,
+				ownTurn,
+			}))
+		) {
+			return { topLevel: [], orphanChildren: [], subagentActivities, hitLimit: true };
+		}
+
 		if (refRows.length === 0 && childRefRows.length === 0) {
 			const cursor = buildCatchUpCursor({
 				parentLastMessageId,
@@ -4767,13 +4856,6 @@ const narratorMessageQueriesUnlocked = {
 				childMessages: [],
 			});
 			return { topLevel: [], orphanChildren: [], subagentActivities, hitLimit: false, cursor };
-		}
-
-		// Either stream returning more than `limit` rows means we're past the
-		// catch-up threshold. Short-circuit to a full reload before reading any
-		// large message payloads (content_json / input_json / output_json).
-		if (refRows.length + childRefRows.length > limit) {
-			return { topLevel: [], orphanChildren: [], subagentActivities, hitLimit: true };
 		}
 
 		const allRefRows = [...refRows, ...childRefRows];
@@ -5077,17 +5159,19 @@ const narratorMessageQueriesUnlocked = {
 				}
 
 				const now = new Date().toISOString();
+				writeNarratorContextBlobsSync(tx, narratorId, {
+					contextUsageSnapshotJson: null,
+					...(compactBlock.status === "compacted" ? { contextSummary: null } : {}),
+				});
+				bumpMessageVersionSync(tx, narratorId);
 				tx.update(narrators)
 					.set({
 						...(compactBlock.status === "compacted"
 							? {
-									contextSummary: null,
 									contextSummaryChars: 0,
 									apiConversationId: null,
 								}
 							: {}),
-						messageVersion: sql`${narrators.messageVersion} + 1`,
-						contextUsageSnapshotJson: null,
 						updatedAt: now,
 					})
 					.where(eq(narrators.id, narratorId))
@@ -5158,10 +5242,10 @@ const narratorMessageQueriesUnlocked = {
 			if (!otherRef) {
 				tx.delete(narratorMessages).where(eq(narratorMessages.id, messageId)).run();
 			}
+			writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
+			bumpMessageVersionSync(tx, narratorId);
 			tx.update(narrators)
 				.set({
-					messageVersion: sql`${narrators.messageVersion} + 1`,
-					contextUsageSnapshotJson: null,
 					updatedAt: new Date().toISOString(),
 				})
 				.where(eq(narrators.id, narratorId))
@@ -5225,10 +5309,10 @@ const narratorMessageQueriesUnlocked = {
 			if (!otherRef) {
 				tx.delete(narratorMessages).where(eq(narratorMessages.id, messageId)).run();
 			}
+			writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
+			bumpMessageVersionSync(tx, narratorId);
 			tx.update(narrators)
 				.set({
-					messageVersion: sql`${narrators.messageVersion} + 1`,
-					contextUsageSnapshotJson: null,
 					updatedAt: new Date().toISOString(),
 				})
 				.where(eq(narrators.id, narratorId))
@@ -5298,10 +5382,10 @@ const narratorMessageQueriesUnlocked = {
 			if (!otherRef) {
 				tx.delete(narratorMessages).where(eq(narratorMessages.id, messageId)).run();
 			}
+			writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
+			bumpMessageVersionSync(tx, narratorId);
 			tx.update(narrators)
 				.set({
-					messageVersion: sql`${narrators.messageVersion} + 1`,
-					contextUsageSnapshotJson: null,
 					updatedAt: new Date().toISOString(),
 				})
 				.where(eq(narrators.id, narratorId))
@@ -5363,10 +5447,10 @@ const narratorMessageQueriesUnlocked = {
 			if (!otherRef) {
 				tx.delete(narratorMessages).where(eq(narratorMessages.id, messageId)).run();
 			}
+			writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
+			bumpMessageVersionSync(tx, narratorId);
 			tx.update(narrators)
 				.set({
-					messageVersion: sql`${narrators.messageVersion} + 1`,
-					contextUsageSnapshotJson: null,
 					updatedAt: new Date().toISOString(),
 				})
 				.where(eq(narrators.id, narratorId))
@@ -5387,14 +5471,14 @@ const narratorMessageQueriesUnlocked = {
 		// idempotent success: just clear the narrator-level error and notify, so the
 		// user never sees a spurious "Message not found" when clicking dismiss.
 		if (!msg) {
+			writeNarratorContextBlobsSync(db, narratorId, { contextUsageSnapshotJson: null });
+			bumpMessageVersionSync(db, narratorId);
 			const committed = versionNarratorStatusCommit(
 				db
 					.update(narrators)
 					.set({
 						errorMessage: null,
 						errorRetryable: null,
-						messageVersion: sql`${narrators.messageVersion} + 1`,
-						contextUsageSnapshotJson: null,
 					})
 					.where(eq(narrators.id, narratorId))
 					.returning(narratorStatusPatchColumns)
@@ -5438,14 +5522,14 @@ const narratorMessageQueriesUnlocked = {
 			if (!otherRef) {
 				tx.delete(narratorMessages).where(eq(narratorMessages.id, messageId)).run();
 			}
+			writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
+			bumpMessageVersionSync(tx, narratorId);
 			return versionNarratorStatusCommit(
 				tx
 					.update(narrators)
 					.set({
 						errorMessage: null,
 						errorRetryable: null,
-						messageVersion: sql`${narrators.messageVersion} + 1`,
-						contextUsageSnapshotJson: null,
 					})
 					.where(eq(narrators.id, narratorId))
 					.returning(narratorStatusPatchColumns)
@@ -5624,13 +5708,15 @@ const narratorMessageQueriesUnlocked = {
 					},
 				});
 
+				writeNarratorContextBlobsSync(tx, narratorId, {
+					contextUsageSnapshotJson: null,
+					contextSummary: summary,
+				});
+				bumpMessageVersionSync(tx, narratorId);
 				tx.update(narrators)
 					.set({
-						contextSummary: summary,
 						contextSummaryChars: measureSummaryCharacters(summary),
 						apiConversationId: null,
-						messageVersion: sql`${narrators.messageVersion} + 1`,
-						contextUsageSnapshotJson: null,
 						updatedAt: now,
 					})
 					.where(eq(narrators.id, narratorId))

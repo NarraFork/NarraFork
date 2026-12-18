@@ -70,6 +70,7 @@ function createFixture(sqlite: Database): void {
 		"CREATE TABLE narrator_blocks(id TEXT PRIMARY KEY, message_id TEXT, ordinal INTEGER, payload TEXT, state TEXT)",
 	);
 	sqlite.run("CREATE TABLE narrator_block_sync_queue(message_id TEXT PRIMARY KEY)");
+	sqlite.run("CREATE TABLE narrator_tool_outputs(tool_call_id TEXT PRIMARY KEY, output_json TEXT)");
 	sqlite.run("CREATE INDEX idx_tools_message ON narrator_tool_calls(message_id)");
 	sqlite.run(
 		"CREATE INDEX idx_tools_latest ON narrator_tool_calls(message_id, tool_use_id, execution_attempt, created_at, id)",
@@ -551,8 +552,10 @@ describe("real readonly display page worker", () => {
 				.map((key) => (key === "composerDocument" ? "hasComposerDocument" : key))
 				.sort(),
 		);
+		// The ledger's own column is `legacyOutputJson`; the DTO field is the effective result.
+		const toolField = (key: string) => (key === "legacyOutputJson" ? "outputJson" : key);
 		expect(DISPLAY_TOOL_COLUMNS.map((column) => column.field).sort()).toEqual(
-			Object.keys(getTableColumns(narratorToolCalls)).sort(),
+			Object.keys(getTableColumns(narratorToolCalls)).map(toolField).sort(),
 		);
 		for (const [descriptors, table] of [
 			[DISPLAY_MESSAGE_COLUMNS, narratorMessages],
@@ -562,7 +565,11 @@ describe("real readonly display page worker", () => {
 			for (const descriptor of descriptors)
 				expect(descriptor.column).toBe(
 					actualColumns[
-						descriptor.field === "hasComposerDocument" ? "composerDocument" : descriptor.field
+						descriptor.field === "hasComposerDocument"
+							? "composerDocument"
+							: descriptor.field === "outputJson" && table === narratorToolCalls
+								? "legacyOutputJson"
+								: descriptor.field
 					].name,
 				);
 		}

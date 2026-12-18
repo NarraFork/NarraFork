@@ -6,12 +6,17 @@
  * it must never leak into the next independent request.
  */
 import { afterEach, describe, expect, test } from "bun:test";
+import { CodexProvider } from "../codex-provider";
 import { OpenAIProvider } from "../openai-provider";
 import { resetUnsupportedParameterMemory } from "../unsupported-parameter-fallback";
 
-type Captured = { url: string; headers: Record<string, string>; body: Record<string, unknown> };
+type Captured = {
+	url: string;
+	headers: Partial<Record<string, string>>;
+	body: Record<string, unknown>;
+};
 
-function makeProvider(): OpenAIProvider {
+function makeProvider(overrides: Record<string, string> = {}): OpenAIProvider {
 	return new OpenAIProvider({
 		id: "codex",
 		name: "Codex",
@@ -21,6 +26,9 @@ function makeProvider(): OpenAIProvider {
 		defaultModel: "gpt-6.1-sol",
 		apiMode: "codex",
 		userAgentMode: "codex",
+		codexWebSearch: false,
+		codexImageGeneration: false,
+		...overrides,
 		// biome-ignore lint/suspicious/noExplicitAny: test config subset
 	} as any);
 }
@@ -60,6 +68,161 @@ afterEach(() => {
 });
 
 describe("codex HTTP turn-state", () => {
+	test("pool assertion refresh keeps routing only for the same agent identity and task", async () => {
+		const provider = new CodexProvider({ useWebSocket: false });
+		const credential = {
+			id: "account",
+			authMode: "agent_identity",
+			agentRuntimeId: "runtime",
+			taskId: "task",
+			agentPrivateKey: "fixture-key",
+		};
+		let sequence = 0;
+		Object.assign(provider, {
+			manager: {
+				acquireContext: async () => ({
+					credential,
+					id: credential.id,
+					token: "",
+					authorization: `AgentAssertion signed-${++sequence}`,
+				}),
+				snapshot: () => ({ available: 1 }),
+				refreshUsageOnUseIfNeeded: async () => {},
+				reportSuccess: () => {},
+			},
+		});
+		const codexHttpTurn = {};
+		const requests: Captured["headers"][] = [];
+		const realFetch = globalThis.fetch;
+		globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+			requests.push(headersOf(init));
+			return sseResponse({ "x-codex-turn-state": `route-${requests.length}` });
+		}) as typeof fetch;
+		const chat = async () => {
+			for await (const _ of provider.chat({
+				codexHttpTurn,
+				turnId: "turn",
+				conversationId: "thread",
+				model: "codex:gpt-5.5",
+				cwd: ".",
+				content: "continue",
+				history: [],
+				tools: [],
+				toolResults: [],
+				signal: new AbortController().signal,
+			})) {
+				/* consume */
+			}
+		};
+		try {
+			await chat();
+			await chat();
+			credential.taskId = "task-2";
+			await chat();
+			credential.agentRuntimeId = "runtime-2";
+			await chat();
+			credential.agentPrivateKey = "fixture-key-2";
+			await chat();
+			credential.id = "other-account";
+			await chat();
+			expect(requests.map((r) => r.authorization)).toEqual(
+				Array.from({ length: 6 }, (_, i) => `AgentAssertion signed-${i + 1}`),
+			);
+			expect(requests.map((r) => r["x-codex-turn-state"])).toEqual([
+				undefined,
+				"route-1",
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+			]);
+		} finally {
+			globalThis.fetch = realFetch;
+		}
+	});
+
+	test("replays the first route across HTTP tool calls only for the same upstream turn", async () => {
+		const requests: Captured[] = [];
+		const realFetch = globalThis.fetch;
+		const call = { type: "function_call", call_id: "call-1", name: "Read", arguments: "{}" };
+		globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+			requests.push({
+				url: String(input),
+				headers: headersOf(init),
+				body: JSON.parse(String(init?.body)),
+			});
+			if (requests.length !== 1) return sseResponse({ "x-codex-turn-state": "route-B" });
+			const events = [
+				{ type: "response.output_item.added", output_index: 0, item: { ...call, arguments: "" } },
+				{ type: "response.output_item.done", output_index: 0, item: call },
+				{ type: "response.completed", response: { output: [call] } },
+			];
+			return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), {
+				headers: { "content-type": "text/event-stream", "x-codex-turn-state": "route-A" },
+			});
+		}) as typeof fetch;
+		const codexHttpTurn = {};
+		const chat = async (
+			overrides: Partial<Parameters<OpenAIProvider["chat"]>[0]> = {},
+			provider = makeProvider(),
+		) => {
+			const events = [];
+			for await (const event of provider.chat({
+				codexHttpTurn,
+				conversationId: "thread",
+				turnId: "turn-A",
+				model: "codex:gpt-6.1-sol",
+				cwd: process.cwd(),
+				history: [],
+				content: "hello",
+				tools: [],
+				toolResults: [],
+				signal: new AbortController().signal,
+				...overrides,
+			}))
+				events.push(event);
+			return events;
+		};
+		try {
+			const first = await chat();
+			expect(first.some((event) => event.toolUseChunk?.name === "Read")).toBe(true);
+			const result = { type: "function_call_output", call_id: call.call_id, output: "result" };
+			await chat({ content: "", history: [call], toolResults: [result] });
+			expect(requests[1].body.input).toContainEqual(result);
+			await chat({ diagnostic: true });
+			await chat({ diagnosticFork: { suffix: "suffix" } });
+			await chat();
+			expect(requests.map((r) => r.headers["x-codex-turn-state"])).toEqual([
+				undefined,
+				"route-A",
+				undefined,
+				undefined,
+				"route-A",
+			]);
+			const isolated = async (...args: Parameters<typeof chat>) => {
+				await chat(...args);
+				expect(requests.at(-1)?.headers["x-codex-turn-state"]).toBeUndefined();
+				await chat(); // restore the baseline before changing one field at a time
+			};
+			await isolated({ turnId: "turn-B" });
+			await isolated({ codexHttpTurn: {} });
+			await isolated({ codexSessionId: "other" });
+			await isolated({ conversationId: "other", codexSessionId: "thread" });
+			await isolated({}, makeProvider({ apiKey: "other" }));
+			// A user-configured assertion is not a trusted pool identity.
+			await chat({}, makeProvider({ authorizationHeader: "AgentAssertion custom-1" }));
+			await isolated({}, makeProvider({ authorizationHeader: "AgentAssertion custom-2" }));
+			await isolated({}, makeProvider({ codexCredentialId: "other" }));
+			await isolated({}, makeProvider({ baseUrl: "https://other.invalid" }));
+			const relay = makeProvider();
+			relay.setReasoningSourceOverride("other");
+			await isolated({}, relay);
+			await isolated({ resetUpstreamSession: true });
+		} finally {
+			globalThis.fetch = realFetch;
+		}
+	});
+
 	test("replays a captured x-codex-turn-state on the same-turn retry", async () => {
 		const provider = makeProvider();
 		const requests: Captured[] = [];

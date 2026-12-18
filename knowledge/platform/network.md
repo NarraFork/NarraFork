@@ -12,6 +12,7 @@ anchors:
   - server/lib/net/proxy-env.ts
   - server/lib/net/proxy.ts
   - server/lib/net/tls-transport-error.ts
+  - server/lib/net/windows-system-proxy.ts
   - shared/proxy-settings.ts
   - shared/server-host.ts
   - frontend/lib/proxy.ts
@@ -19,6 +20,7 @@ anchors:
   - tests/server/lib/net-proxy.test.ts
   - tests/server/lib/net-no-proxy-rules.test.ts
   - tests/server/lib/proxy-env.test.ts
+  - tests/server/lib/windows-system-proxy.test.ts
 keywords:
   - 代理设置
   - 不走代理
@@ -35,7 +37,7 @@ keywords:
   - 局域网地址
   - redactDiagnosticUrl
 status: draft
-verified_at: 543e7851886485d45cbccbbb6dde48d5bce4b628
+verified_at: a6fabbdd36d0399050fd37de5db76374987b2ecc
 ---
 
 # 出站网络与代理
@@ -44,8 +46,8 @@ verified_at: 543e7851886485d45cbccbbb6dde48d5bce4b628
 
 ## 关键规则
 - 启动最先中和环境代理：`server/index.ts` 在其他逻辑之前调用 `neutralizeAmbientProxyEnv`，把 `HTTP(S)_PROXY`/`ALL_PROXY`/`NO_PROXY`（大小写两套）快照后写成空串；用赋值不用 `delete`，因为只有赋值能到达 Bun 原生环境（`proxy-env.ts`）。幂等，二次调用不覆盖快照。
-- 「系统」模式读快照而非实时环境（`ambientSystemProxy`：HTTPS → HTTP → ALL）；用户驱动的子进程（终端、容器、更新）用 `envWithAmbientProxy` 恢复原值，NarraFork 自己的出站请求不得用它。
-- 全局策略 `getOutboundProxy`：`system` 读快照；`custom` 取 `settings.proxy.url`；其余（含无配置）直连。逐处覆盖 `resolveOverride`：`default` 回落全局，`direct`/`system`/`custom` 各自处理（`proxy.ts`）。
+- 「系统」模式先读快照而非实时环境（`ambientSystemProxy`：HTTPS → HTTP → ALL）；在 Windows 上环境为空时异步读取当前用户 WinINET 代理（`HKCU\\...\\Internet Settings` 的 `ProxyEnable` / `ProxyServer` / `ProxyOverride`，支持 `host:port`、`http=`/`https=` 按目标协议映射以及 `ProxyOverride` 绕过列表），启动时预热并去重缓存 2 秒，不在主线程同步执行子进程（`windows-system-proxy.ts`）。用户驱动的子进程（终端、容器、更新）用 `envWithAmbientProxy` 恢复原环境值，NarraFork 自己的出站请求不得用它。
+- 全局策略 `getOutboundProxy`：`system` 走上一条的系统代理检测；`custom` 取 `settings.proxy.url`；其余（含无配置）直连。逐处覆盖 `resolveOverride`：`default` 回落全局，`direct`/`system`/`custom` 各自处理（`proxy.ts`）。
 - 豁免只会让目标直连，不会强制走代理；`explainProxyBypass` 按顺序判断：回环/本机地址 → 环境 `NO_PROXY` 快照（支持 `*`、后缀、前导点）→ `settings.proxy.noProxyRules`；入口是 `resolveProxyForUrl`/`applyProxyExemptions`，所有渠道经此继承豁免（`proxy.ts`）。
 - 规则匹配（`no-proxy.ts:matchNoProxyRules`）：
   - `regex` 规则先于 `wildcard`，同类内按列表顺序首个命中即止。
@@ -71,6 +73,7 @@ verified_at: 543e7851886485d45cbccbbb6dde48d5bce4b628
 ## 改它时
 - 新增出站渠道：用 `resolveProxyForUrl(url, override)` 求代理再交给 `outboundFetch`，不要自己读环境变量；子进程要继承用户代理时用 `envWithAmbientProxy`。
 - 改 `noProxyRules` 的形状：同步 `shared/proxy-settings.ts`（zod + `MAX_*`）、`routes/settings.ts` 的 `updateSettingsSchema`/`mergeProxySettingsPatch`、前端 `settings/proxy.tsx`；测试 `tests/server/lib/net-no-proxy-rules.test.ts`、`net-proxy.test.ts`、`proxy-env.test.ts`。
+- 改系统代理检测：`proxy.ts:detectSystemProxy` 先读环境快照，再在 Windows 上回退到 `windows-system-proxy.ts` 的 WinINET 读取；测试 `tests/server/lib/windows-system-proxy.test.ts`、`net-proxy.test.ts`、`proxy-env.test.ts`。
 - 改重放或 TLS 判断：`outbound-fetch-tls-retry.test.ts` 钉着「握手错误可重放、确定性证书错误不重放、POST 不因模糊 ECONNRESET 重放」。
 - 不变量：规则只豁免不启用代理；回环地址永远直连；新增脱敏白名单项要确认值不含凭据。
 

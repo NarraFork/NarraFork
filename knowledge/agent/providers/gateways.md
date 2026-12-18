@@ -51,7 +51,7 @@ keywords:
   - 渠道健康
   - relay-status
 status: draft
-verified_at: d190aad606e324ae0bd316519635b1e8bc4d67a0
+verified_at: 1895cb5abc3f6e3e8688a0d9ef0969054d3264e6
 ---
 # 网关类提供商
 
@@ -59,6 +59,7 @@ verified_at: d190aad606e324ae0bd316519635b1e8bc4d67a0
 
 ## 关键规则
 - `NugProvider` 内部委托 Anthropic/OpenAI 并走 NUG 网关；`TokenDanceProvider` 按所选协议委托 Anthropic/Gemini/OpenAI；CommandCode 不写新适配器，按模型选 Anthropic 或 OpenAI 适配器（`commandcode-protocol.ts`、`commandcode-models.ts`）。
+- NUG `channelType:"codex"` 复用 `OpenAIProvider(apiMode:"codex")` 的统一会话树投影：子代理从 `codex-lineage.sessionId` 共享根 session/cache 并带 `collab_spawn`/parent lineage，不写通用 `prompt-cache-key:` trait；临时旁问的 Codex `session-id` / 缓存键取 side lineage.sessionId、body 保留自己的 session/thread，普通 Responses 则只用通用 `promptCacheKey`，所以子代理的二级 aside 可分别使用 Codex 根键与子线程键；reflection 复用父 turn。它只走 HTTP，保持 `store:false`、完整 history 和无 `previous_response_id`；非 Codex Responses 不投影这套 lineage。线协议覆盖在 `nug-codex-request-identity.test.ts` 与 `codex-chat-parity.test.ts`。
 - TokenDance 把会话 id、`transportSessionKey`、`stickySessionKey` 和借来的 `promptCacheKey` 都加上同一个凭证作用域后缀（`<id>:tokendance:<scope>`）再交给下层适配器，不同凭证不共用上游缓存，顺便提问借宿主的键时也和宿主落到同一个缓存（`tokendance-provider.ts:chat`）。
 - NUG 图片去重：每张图带内容哈希 `imageRef`，网关确认缓存后才去掉内联数据只发引用，请求结束（成败皆然）必须还原；网关 409 缓存未命中则丢弃该确认并内联重发（`nug-image-dedup.ts`）。该逻辑只在 NUG 路径使用。
 - NUG 客户端出口中继（`server/lib/nug-relay/`）：出口模式为本地直连/代理的 NUG 提供商，保持一条到网关 `/v1/relay` 的 WSS 连接，按严格白名单（默认只有 `chatgpt.com`）响应拨号请求；客户端随 `NugProvider` 构造惰性创建。

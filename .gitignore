@@ -182,6 +182,7 @@ scripts/__tests__/*
 !scripts/__tests__/prepare-drawio-assets.test.ts
 # Generated model-history trigger contracts and their migration fixtures must ship with the generators.
 !scripts/lib/generated-model-history-triggers.ts
+!scripts/lib/narrator-counter-retirement.ts
 !scripts/lib/__tests__/model-history-migration-fixture.ts
 !scripts/lib/__tests__/model-history-trigger-generators.test.ts
 # Full application loading/layout smoke is referenced by the browser regression tests.

@@ -14,6 +14,8 @@ import {
 	textIdentity,
 } from "../../scripts/lib/update-index";
 import {
+	executeGitHubPromotion,
+	prepareGitHubPromotion,
 	preparePublishedUpdateIndexRelease,
 	publishUpdateIndex,
 } from "../../scripts/lib/update-index-github";
@@ -197,6 +199,18 @@ function fakeGitHub(fixtures: Fixture[]) {
 			return head
 				? json({ ref: "refs/heads/narrafork-updates", object: { type: "commit", sha: head } })
 				: notFound();
+		if (path === "releases/latest") {
+			const latest = [...releases.values()].find((r) => !r.draft && !r.prerelease);
+			return latest ? json(latest) : notFound();
+		}
+		if (/^releases\/\d+$/.test(path) && body) {
+			expect(args).toContain("PATCH");
+			expect(body).toEqual({ prerelease: false, make_latest: "true" });
+			const release = [...releases.values()].find((r) => r.id === Number(path.slice(9)));
+			if (!release) return notFound();
+			release.prerelease = false;
+			return json(release);
+		}
 		if (path.startsWith("releases/tags/")) {
 			const release = releases.get(decodeURIComponent(path.slice(14)));
 			if (!release) return notFound();
@@ -375,6 +389,100 @@ describe("local update index producer", () => {
 		rmSync(join(f.root, f.name));
 		symlinkSync(join(f.root, `${f.name}.metadata.json`), join(f.root, f.name));
 		await expect(prepareUpdateIndexRelease(f.options)).rejects.toThrow("size/type");
+	});
+});
+
+describe("metadata-only GitHub promotion", () => {
+	async function setup() {
+		const target = await fixture("1.2.1", true);
+		const newer = await fixture("1.2.2");
+		const gh = fakeGitHub([target, newer]);
+		const index = mergeUpdateIndex(
+			mergeUpdateIndex(null, target.release, repository),
+			newer.release,
+			repository,
+		);
+		gh.seed(index, target.notes);
+		const identity = { repository, commit, version: target.release.version, run: gh.run };
+		const published = await preparePublishedUpdateIndexRelease(identity);
+		const remote = gh.releases.get(target.release.tag);
+		const other = gh.releases.get(newer.release.tag);
+		if (!remote || !other) throw new Error("missing fixture");
+		const preview = async () =>
+			prepareGitHubPromotion({
+				...identity,
+				published: remote.prerelease
+					? published
+					: await preparePublishedUpdateIndexRelease(identity),
+			});
+		const execute = (prepared: Awaited<ReturnType<typeof preview>>) =>
+			executeGitHubPromotion({ ...identity, prepared });
+		gh.calls.length = 0;
+		return { gh, index, target, remote, other, preview, execute };
+	}
+	test("retains newer beta, exact notes and patches; repeating makes no writes", async () => {
+		const { gh, index, target, preview, execute } = await setup();
+		const plan = await preview();
+		expect(gh.writes()).toHaveLength(0);
+		expect(plan.release).toEqual({ ...target.release, prerelease: false });
+		expect(plan.index.channels).toEqual({ stable: "1.2.1", beta: "1.2.2" });
+		const result = await execute(plan);
+		expect(result.generation).toBe(index.generation + 1);
+		expect(gh.index()?.channels).toEqual(plan.index.channels);
+		expect(gh.index()?.releases).toEqual(plan.index.releases);
+		expect(gh.writes().filter((c) => c.args[1].endsWith("git/blobs"))).toHaveLength(1);
+		expect(gh.writes().filter((c) => c.args[1].endsWith("releases/1"))).toHaveLength(1);
+		expect(gh.calls.some((c) => c.args.includes("Accept: application/octet-stream"))).toBe(false);
+		gh.calls.length = 0;
+		expect(await execute(await preview())).toEqual({ ...result, unchanged: true });
+		expect(gh.writes()).toHaveLength(0);
+	});
+	test("already promoted on GitHub repairs only the index", async () => {
+		const { remote, gh, execute, preview } = await setup();
+		remote.prerelease = false;
+		expect((await execute(await preview())).unchanged).toBe(false);
+		expect(gh.writes().some((c) => c.args[1].includes("releases/"))).toBe(false);
+	});
+	test("rejects a higher promoted nonzero stable, missing notes and changed indexed patches", async () => {
+		const { gh, index, target, other, preview } = await setup();
+		other.prerelease = false;
+		await expect(preview()).rejects.toThrow(/rollback/);
+		other.prerelease = true;
+		gh.seed(index);
+		await expect(preview()).rejects.toThrow(/notes/);
+		const changed = structuredClone(index);
+		for (const release of changed.releases) for (const file of release.files) file.patches = [];
+		gh.seed(changed, target.notes);
+		await expect(preview()).rejects.toThrow(/identity/);
+		expect(gh.writes()).toHaveLength(0);
+	});
+	test("preflight pins the Release, assets, tag SHA and metadata head", async () => {
+		const { gh, index, target, remote, preview, execute } = await setup();
+		const plan = await preview();
+		remote.commit = "b".repeat(40);
+		await expect(execute(plan)).rejects.toThrow(/identity/);
+		remote.commit = commit;
+		remote.id++;
+		await expect(execute(plan)).rejects.toThrow();
+		remote.id--;
+		const asset = remote.assets[0];
+		if (!asset) throw new Error("missing asset");
+		const digest = asset.digest;
+		asset.digest = null;
+		await expect(execute(plan)).rejects.toThrow(/identity/);
+		asset.digest = digest;
+		gh.seed(index, target.notes);
+		await expect(execute(plan)).rejects.toThrow(/preflight/);
+		expect(gh.writes()).toHaveLength(0);
+	});
+	test("a competing ref update after the GitHub edit requires a new preview", async () => {
+		const { gh, index, target, remote, preview, execute } = await setup();
+		gh.conflicts = 1;
+		gh.onConflict = () => gh.seed(index, target.notes);
+		await expect(execute(await preview())).rejects.toThrow(/index changed/);
+		expect(remote.prerelease).toBe(false);
+		expect(gh.index()?.channels.stable).toBeNull();
+		expect((await execute(await preview())).generation).toBe(index.generation + 1);
 	});
 });
 

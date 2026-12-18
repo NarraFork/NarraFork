@@ -33,9 +33,24 @@ import { MarkdownListMarker } from "@frontend/components/common/MarkdownListMark
 import { useShikiTokens } from "@frontend/hooks/useShikiTokens";
 import { MD_HEADING_SLUG_ATTR } from "@frontend/lib/markdown-anchor-scroll";
 import { Box } from "@mantine/core";
-import { Fragment, lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import {
+	Fragment,
+	lazy,
+	memo,
+	Suspense,
+	useContext,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { MarkdownImage } from "../../markdown/MarkdownImage";
 import { MarkdownLink } from "../../markdown/MarkdownLink";
+import {
+	MermaidViewBodyKeyContext,
+	MermaidViewRowScopeContext,
+	mermaidViewId,
+} from "../../markdown/mermaid-view-state";
 import { MEASURE_MARKDOWN_CODE_PADDING } from "../measure/measure-markdown";
 import { pretextLineMetrics } from "../measure/pretext-metrics";
 import { MARKDOWN_CONSTANTS } from "../parse-markdown";
@@ -59,6 +74,10 @@ import { hasUnpredictableBlock } from "../vlist-unpredictable-blocks";
 import "../vlist-markdown.css";
 import { inlineFlowForWidth } from "@shared/pretext-layout/agent-reference-flow";
 import { fragmentTextStyle, letterSpacingForFont } from "@shared/pretext-layout/fragment-style";
+import {
+	MERMAID_COLLAPSED_HEIGHT,
+	MERMAID_COLLAPSED_PADDING,
+} from "@shared/pretext-layout/mermaid-geometry";
 import { getTypographyRevision } from "@shared/pretext-layout/typography";
 import { TokenText } from "../../content/TokenLines";
 import { VListCodeCopyButton } from "../VListCodeCopyButton";
@@ -239,6 +258,20 @@ function RenderMarkdownBody({
 	// retain the ordinary source scrollport unless content was actually hidden.
 	const limited = measured.textPreview?.clipped === true && !measured.textPreview.expanded;
 	const hasUnknown = useMemo(() => !limited && hasUnpredictableBlock(blocks), [blocks, limited]);
+	// Each diagram's place among this body's diagrams: with the row's body scope, its
+	// identity for the reader's size choice (mermaid-view-state). Counted from the
+	// body's start, so a diagram keeps its place while later text streams in. A body
+	// clipped to a preview gets none: a tail preview starts mid-body, and its fixed
+	// viewport means a diagram there cannot move the row anyway.
+	const mermaidOrdinals = useMemo(() => {
+		if (limited) return null;
+		let next = 0;
+		const ordinals = new Map<number, number>();
+		blocks.forEach((block, index) => {
+			if (block.kind === "unknown" && block.tag === "mermaid") ordinals.set(index, next++);
+		});
+		return ordinals;
+	}, [blocks, limited]);
 	const committedBody = useRef<{
 		key: string | undefined;
 		scope: string | undefined;
@@ -374,6 +407,7 @@ function RenderMarkdownBody({
 								animScope={animScope}
 								sealAnimation={sealAnimation}
 								codeCopyPlacement={copyPlacements.get(index)}
+								mermaidOrdinal={mermaidOrdinals?.get(index)}
 							/>
 						</div>
 					);
@@ -406,6 +440,7 @@ function RenderMarkdownBody({
 						animScope={animScope}
 						sealAnimation={sealAnimation}
 						codeCopyPlacement={copyPlacements.get(index)}
+						mermaidOrdinal={mermaidOrdinals?.get(index)}
 					/>
 				);
 				return (
@@ -606,6 +641,7 @@ function BlockView({
 	animScope,
 	sealAnimation,
 	codeCopyPlacement,
+	mermaidOrdinal,
 }: {
 	block: PreparedBlock;
 	frame: BlockFrame;
@@ -619,6 +655,8 @@ function BlockView({
 	sealAnimation?: boolean;
 	/** Non-default corner for a fenced panel's copy button; absent → top-right. */
 	codeCopyPlacement?: CodeCopyPlacement;
+	/** A diagram's place among its body's diagrams (absent → no remembered view). */
+	mermaidOrdinal?: number;
 }) {
 	switch (block.kind) {
 		case "inline":
@@ -650,7 +688,14 @@ function BlockView({
 				<MarkdownImageBlockView block={block} frame={frame} contentWidth={contentWidth} />
 			) : null; // Other fixed tags are rendered by the owning element.
 		case "unknown":
-			return <UnknownBlockView block={block} frame={frame} flowing={flowing} />;
+			return (
+				<UnknownBlockView
+					block={block}
+					frame={frame}
+					flowing={flowing}
+					mermaidOrdinal={mermaidOrdinal}
+				/>
+			);
 	}
 }
 
@@ -1682,11 +1727,21 @@ function UnknownBlockView({
 	block,
 	frame,
 	flowing,
+	mermaidOrdinal,
 }: {
 	block: PreparedUnknownBlock;
 	frame: BlockFrame;
 	flowing: boolean;
+	mermaidOrdinal?: number;
 }) {
+	const viewScope = useContext(MermaidViewRowScopeContext);
+	const viewBodyKey = useContext(MermaidViewBodyKeyContext);
+	const viewMemory = viewScope && mermaidOrdinal !== undefined ? viewScope.memory : undefined;
+	const viewId =
+		viewScope && mermaidOrdinal !== undefined
+			? mermaidViewId(viewScope.bodyScope(viewBodyKey), mermaidOrdinal)
+			: undefined;
+	const viewRecord = viewMemory && viewId ? viewMemory.get(viewId) : undefined;
 	const source =
 		typeof block.data?.source === "string"
 			? block.data.source
@@ -1700,10 +1755,23 @@ function UnknownBlockView({
 				return source ? (
 					<Suspense
 						fallback={
+							// Same fixed box as every other collapsed diagram state: the
+							// source may be any number of lines, but while the chunk loads
+							// it must occupy exactly the reserved height, or the row moves
+							// when the diagram arrives.
 							<pre
+								data-nf-mermaid-state="loading"
 								style={{
 									margin: 0,
-									padding: 8,
+									// A diagram the reader left at "actual size" holds the height it
+									// last painted instead (see mermaid-view-state).
+									height:
+										viewRecord?.mode === "actual" && viewRecord.height
+											? viewRecord.height
+											: MERMAID_COLLAPSED_HEIGHT,
+									boxSizing: "border-box",
+									overflow: "hidden",
+									padding: MERMAID_COLLAPSED_PADDING,
 									font: codeFont(),
 									whiteSpace: "pre-wrap",
 									color: "var(--mantine-color-dimmed)",
@@ -1713,7 +1781,15 @@ function UnknownBlockView({
 							</pre>
 						}
 					>
-						<LazyMermaidDiagram code={source} />
+						{/* An unterminated fence is still streaming: its parse errors are
+						    provisional, so the diagram keeps its last good render instead of
+						    flashing the failure state on every incomplete chunk. */}
+						<LazyMermaidDiagram
+							code={source}
+							provisional={block.data?.closed === false}
+							viewMemory={viewMemory}
+							viewId={viewId}
+						/>
 					</Suspense>
 				) : (
 					<div style={{ padding: 8, color: "var(--mantine-color-dimmed)" }}>(empty mermaid)</div>

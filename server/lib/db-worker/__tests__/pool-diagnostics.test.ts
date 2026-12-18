@@ -11,7 +11,6 @@ import { WorkerCleanupError, WorkerHandle } from "../../worker-runtime/lifecycle
 import { type PoolWorker, WorkerPool } from "../../worker-runtime/pool";
 import {
 	DB_READ_QUEUE_MAX_BYTES,
-	DB_READ_QUEUE_MAX_TASKS,
 	DbReadTaskOverloadedError,
 	getDbReadSchedulingPressure,
 	getDbWorkerAvailability,
@@ -50,6 +49,8 @@ const select = (): DbReadTaskParams => ({
 	maxRows: 1,
 });
 const failureOf = (promise: Promise<unknown>) => promise.catch((error: unknown) => error);
+/** Overflow tests pin a small count cap; production defaults to a much larger safety net. */
+const TEST_MAX_QUEUED = 64;
 
 let directory: string;
 let databasePath: string;
@@ -57,6 +58,7 @@ let now: number;
 let epoch = 1_800_000_000_000;
 let previousConcurrency: string | undefined;
 let previousWorker: string | undefined;
+let previousMaxQueued: string | undefined;
 let previousSqlDiagnostics: string | undefined;
 let spawn: ReturnType<typeof spyOn<typeof WorkerHandle, "thread">>;
 let originalSetTimeout: typeof setTimeout;
@@ -132,7 +134,7 @@ async function fillActive(count: number, options: RunReadTaskOptions = {}) {
 	for (let index = 0; index < count; index++) start(select(), options);
 	await flushUntil(() => getDbWorkerPoolStats().busy === count);
 }
-async function fillQueue(count = (DB_READ_QUEUE_MAX_TASKS * 3) / 4) {
+async function fillQueue(count = (TEST_MAX_QUEUED * 3) / 4) {
 	const previous = getDbWorkerPoolStats().queued;
 	for (let index = 0; index < count; index++) start();
 	await flushUntil(() => getDbWorkerPoolStats().queued === previous + count);
@@ -185,6 +187,8 @@ beforeEach(async () => {
 	previousSqlDiagnostics = process.env.NF_DB_WORKER_SQL_DIAGNOSTICS;
 	delete process.env.NF_DB_WORKER_SQL_DIAGNOSTICS;
 	process.env.NARRAFORK_DB_WORKER_CONCURRENCY = "4";
+	previousMaxQueued = process.env.NARRAFORK_DB_WORKER_MAX_QUEUED;
+	process.env.NARRAFORK_DB_WORKER_MAX_QUEUED = String(TEST_MAX_QUEUED);
 	delete process.env.NARRAFORK_DB_WORKER;
 	await resetDbWorkerPoolForTest();
 	setDbWorkerSpecifiersForTest([join(directory, "private-worker-entry.ts")]);
@@ -242,6 +246,8 @@ afterEach(async () => {
 		setDbWorkerSpecifiersForTest(null);
 		if (previousConcurrency === undefined) delete process.env.NARRAFORK_DB_WORKER_CONCURRENCY;
 		else process.env.NARRAFORK_DB_WORKER_CONCURRENCY = previousConcurrency;
+		if (previousMaxQueued === undefined) delete process.env.NARRAFORK_DB_WORKER_MAX_QUEUED;
+		else process.env.NARRAFORK_DB_WORKER_MAX_QUEUED = previousMaxQueued;
 		if (previousSqlDiagnostics === undefined) delete process.env.NF_DB_WORKER_SQL_DIAGNOSTICS;
 		else process.env.NF_DB_WORKER_SQL_DIAGNOSTICS = previousSqlDiagnostics;
 		if (previousWorker === undefined) delete process.env.NARRAFORK_DB_WORKER;
@@ -251,6 +257,24 @@ afterEach(async () => {
 });
 
 describe("main read reservations and deadlines", () => {
+	test.each([
+		[4, 4],
+		[6, 6],
+		[64, 8],
+	])("%d CPUs default to %d readers with one reserved", async (cpuCount, expected) => {
+		const cpu = spyOn(os, "cpus").mockReturnValue(
+			Array.from({ length: cpuCount }, () => os.cpus()[0]) as ReturnType<typeof os.cpus>,
+		);
+		try {
+			delete process.env.NARRAFORK_DB_WORKER_CONCURRENCY;
+			const reloaded = (await import(
+				`../pool.ts?cpus=${cpuCount}-${now}`
+			)) as typeof import("../pool");
+			expect(reloaded.getConfiguredConcurrency()).toBe(expected);
+		} finally {
+			cpu.mockRestore();
+		}
+	});
 	test("single-CPU default is two while an explicit single main slot is unavailable", async () => {
 		const cpu = spyOn(os, "cpus").mockReturnValue([]);
 		try {
@@ -497,7 +521,7 @@ describe("main read reservations and deadlines", () => {
 			await flushUntil(() => legacy.owners.size === 1);
 			expect(legacy.runtimeVersion).toBe(2);
 			expect(legacy.requests).toBe(oldRequests);
-			expect(replacement.runtimeVersion).toBe(3);
+			expect(replacement.runtimeVersion).toBe(4);
 			expect(replacement.owners.size).toBe(0);
 			expect(replacement.pool).toBeUndefined();
 			expect(spawn).not.toHaveBeenCalled();
@@ -518,7 +542,7 @@ describe("main read reservations and deadlines", () => {
 		}
 	});
 	test.each([
-		1, 2,
+		1, 2, 3,
 	])("runtimeVersion %i upgrade waits for the previous owner's real exit", async (version) => {
 		const first = start();
 		await flushUntil(() => Boolean(workers[0]?.current));
@@ -537,7 +561,7 @@ describe("main read reservations and deadlines", () => {
 			await flushUntil(() => previousOwner.terminated);
 			expect(spawn).toHaveBeenCalledTimes(1);
 			expect(state.runtimeVersion).toBe(version);
-			expect(state.replacement.runtimeVersion).toBe(3);
+			expect(state.replacement.runtimeVersion).toBe(4);
 			expect(state.replacement.pool).toBeUndefined();
 			const retiredBarrier = state.upgrade;
 			state.upgrade = undefined;
@@ -776,7 +800,7 @@ describe("bounded pool pressure diagnostics", () => {
 		start(select());
 		await flushUntil(() => getDbWorkerPoolStats().busy === 4);
 		now += 20;
-		for (let index = 0; index < (DB_READ_QUEUE_MAX_TASKS * 3) / 4; index++)
+		for (let index = 0; index < (TEST_MAX_QUEUED * 3) / 4; index++)
 			start(select(), { diagnosticSource: index % 2 === 0 ? "auth.session" : secret });
 		await flushUntil(() => getDbWorkerPoolStats().queued === 48);
 		now += 5;
@@ -835,14 +859,14 @@ describe("bounded pool pressure diagnostics", () => {
 
 	test("active log hard cap, rate limiting and suppression preserve pool budgets", async () => {
 		process.env.NARRAFORK_DB_WORKER_CONCURRENCY = "16";
-		await fillActive(12);
+		await fillActive(15);
 		await fillQueue();
 		const before = getDbWorkerPoolStats();
 		if (!before.main) throw new Error("Expected an instantiated main pool");
 		for (let index = 0; index < 8; index++) await reject();
 		expect(pressureRecords()).toHaveLength(5);
 		for (const record of pressureRecords()) {
-			expect(record).toMatchObject({ activeTotal: 12, activeMaxEntries: 8, activeTruncated: true });
+			expect(record).toMatchObject({ activeTotal: 15, activeMaxEntries: 8, activeTruncated: true });
 			expect(record.activeTasks).toHaveLength(8);
 			expect(record.queuedTasks).toHaveLength(32);
 		}
@@ -1037,7 +1061,7 @@ describe("bounded pool pressure diagnostics", () => {
 					queued: 32,
 					queuedBytes: 123,
 					incomingBytes: 10,
-					maxQueued: DB_READ_QUEUE_MAX_TASKS,
+					maxQueued: TEST_MAX_QUEUED,
 					maxQueuedBytes: DB_READ_QUEUE_MAX_BYTES,
 					workers: 4,
 					busy: 4,

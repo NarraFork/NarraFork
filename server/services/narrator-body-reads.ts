@@ -21,6 +21,7 @@ import { narratorMessages } from "../db/schema";
 import { blockBodies, boundedBodyText } from "../lib/narrator-bodies";
 import { assembledBodyLengthSql } from "../lib/narrator-body-length";
 import { blockReadsEnabled } from "./narrator-block-scans";
+import { decodeRelationalToolOutputs } from "./tool-call-output";
 
 /** The envelope columns the expression reads: `narratorMessages`, or a relational alias of it. */
 interface EnvelopeColumns {
@@ -164,6 +165,8 @@ export function bodyColumns(columns?: Record<string, boolean>): object {
 export function fillBodies<T extends { id: string; contentJson: unknown }>(rows: T[]): T[] {
 	for (const row of rows) {
 		const record = row as Record<string, unknown>;
+		// A message read with its `toolCalls` (toolCallRowQueryOptions) gets their results decoded.
+		if (Array.isArray(record.toolCalls)) decodeRelationalToolOutputs(record.toolCalls);
 		if (!Object.hasOwn(record, STORED_BODY)) continue;
 		const stored = record[STORED_BODY];
 		delete record[STORED_BODY];

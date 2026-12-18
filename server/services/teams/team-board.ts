@@ -74,6 +74,7 @@ import {
 import { readQuery } from "../../db/worker-read";
 import { ValidationError } from "../../lib/errors";
 import { canManageNarratorAcl, type NarratorPrincipal } from "../narrator-acl";
+import { messageCountOf } from "../narrator-runtime-counters";
 import { shouldHidePendingPermission } from "../pending-permission-visibility";
 import { readTeamMembers } from "./team-members";
 import { loadTeamForAccess } from "./team-service";
@@ -360,7 +361,7 @@ export async function readTeamPageSummary(
 		.limit(TEAM_HELD_WORKTREES_LIMIT + 1)
 		.all().length;
 	const conversation = db
-		.select({ messageCount: narrators.messageCount, stopReason: narrators.lastStopReason })
+		.select({ messageCount: messageCountOf(narrators), stopReason: narrators.lastStopReason })
 		.from(narrators)
 		.where(eq(narrators.id, teamId))
 		.limit(1)
@@ -588,7 +589,7 @@ export async function readTeamCards(
 				db
 					.select({
 						id: narrators.id,
-						messageCount: narrators.messageCount,
+						messageCount: messageCountOf(narrators),
 						stopReason: narrators.lastStopReason,
 						// The newest event: one `(team_id, created_at, id)` index probe per team. The outer
 						// column is qualified by hand: a one-table select renders bare column names.

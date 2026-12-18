@@ -276,8 +276,19 @@ export function CreateNarratorModalBody({
 			disabledReason: disabled ? t("executionDeviceProjectReadOnly") : undefined,
 		};
 	});
-	const projectDeviceBlocked =
-		sourceProjectReadOnly && isRemoteDevice && selectedDevice?.scope === "project";
+	// Never infer a device's scope from an unresolved list or submit a stale device
+	// after a failed refresh. Keep the inherited selection until the user changes it.
+	function deviceError() {
+		if (!isRemoteDevice) return;
+		if (workspaceDevicesQuery.error) return t("executionDeviceLoadFailed");
+		if (!workspaceDevicesQuery.data) return t("executionDeviceLoading");
+		if (!selectedDevice) return t("executionDeviceMissing");
+		if (!selectedDevice.online) return t("executionDeviceOfflineHint");
+		if (sourceProjectReadOnly && selectedDevice.scope === "project") {
+			return t("executionDeviceProjectReadOnlyHint");
+		}
+	}
+	const executionDeviceError = deviceError();
 	const [selectedModel, setSelectedModel] = useState("");
 	// The switch starts as a placeholder for "follow agent.defaultStartInPlanMode".
 	// `startInPlanModeTouched` records an immediate user flip so a late-arriving
@@ -389,13 +400,10 @@ export function CreateNarratorModalBody({
 		// The prop is authoritative on this commit. `deviceId` can still be local when
 		// a mounted dialog has just been handed a remote target, and the state update
 		// from the effect above is not visible yet.
-		if (requestedCreationDevice(initialDeviceId) !== LOCAL_DEVICE || isRemoteDevice) {
-			// The instance's default project directory is a path on THIS server; pre-filling
-			// it into a remote session would create it in a directory that does not exist
-			// there. Re-arm the prefill so switching back to local still adopts it.
-			prefilledForOpenRef.current = false;
-			return;
-		}
+		if (!opened) prefilledForOpenRef.current = false;
+		// Switching devices does not start a new open. Re-arming here would overwrite
+		// an intentionally cleared local directory when returning from a remote device.
+		if (requestedCreationDevice(initialDeviceId) !== LOCAL_DEVICE || isRemoteDevice) return;
 		const decision = resolveCwdPrefill({
 			opened,
 			alreadyPrefilled: prefilledForOpenRef.current,
@@ -520,8 +528,14 @@ export function CreateNarratorModalBody({
 		setCwd(device?.defaultCwd?.trim() ?? "");
 	};
 
+	const createDisabled =
+		createNarrator.isPending ||
+		directoryRequired ||
+		executionDeviceError !== undefined ||
+		(makeNamed && handleLength(handle.trim()) < MIN_HANDLE_LENGTH) ||
+		(bot && !sessionTitle.trim());
 	const handleCreate = () => {
-		if (projectDeviceBlocked) return;
+		if (createDisabled) return;
 		// Explicit boolean whenever the switch means something (user flipped it, or
 		// the instance default is showing on it). Omitting `false` would let the
 		// server's `input.startInPlanMode ?? defaultStartInPlanMode` re-impose the
@@ -714,7 +728,7 @@ export function CreateNarratorModalBody({
 					local: t("executionDeviceLocal"),
 					offline: t("executionDeviceOffline"),
 				})}
-				error={projectDeviceBlocked ? t("executionDeviceProjectReadOnlyHint") : undefined}
+				error={executionDeviceError}
 				value={deviceId}
 				onChange={(value) => handleDeviceChange(value ?? LOCAL_DEVICE)}
 				allowDeselect={false}
@@ -1016,12 +1030,7 @@ export function CreateNarratorModalBody({
 						<Button
 							onClick={() => void handleCreate()}
 							loading={createNarrator.isPending}
-							disabled={
-								directoryRequired ||
-								projectDeviceBlocked ||
-								(makeNamed && handleLength(handle.trim()) < MIN_HANDLE_LENGTH) ||
-								(bot && !sessionTitle.trim())
-							}
+							disabled={createDisabled}
 						>
 							{t("createNarrator")}
 						</Button>

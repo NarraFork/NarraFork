@@ -1,4 +1,5 @@
 import { SQL } from "bun";
+import { toolOutputBytesSql, toolOutputSql } from "../tool-output-sql";
 import {
 	DisplayJsonAllocationBudget,
 	storedDisplayAllocationBudget,
@@ -28,14 +29,20 @@ function selection(alias: string, descriptors: readonly DisplayColumn[]): string
 		.map(({ column, field, json }) =>
 			field === "hasComposerDocument"
 				? `(${alias}."${column}" IS NOT NULL) AS "${field}"`
-				: `${alias}."${column}"${json ? "::text" : ""} AS "${field}"`,
+				: field === "outputJson"
+					? `(${toolOutputSql(alias)})::text AS "${field}"`
+					: `${alias}."${column}"${json ? "::text" : ""} AS "${field}"`,
 		)
 		.join(", ");
 }
 function storedBytes(alias: string, columns: readonly string[]): string {
 	return columns
 		.map((column) =>
-			column === "composer_document" ? "1" : `coalesce(octet_length(${alias}."${column}"::text),0)`,
+			column === "composer_document"
+				? "1"
+				: column === "output_json"
+					? `coalesce(${toolOutputBytesSql(alias, (c) => `octet_length(${c}::text)`)},0)`
+					: `coalesce(octet_length(${alias}."${column}"::text),0)`,
 		)
 		.join(" + ");
 }
