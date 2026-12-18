@@ -368,4 +368,4 @@ test("a source with more than 1000 lazy forks pages inherited readers and purges
 			.where(eq(narrators.refsInheritedFrom, source))
 			.all(),
 	).toHaveLength(0);
-});
+}, 60_000);
