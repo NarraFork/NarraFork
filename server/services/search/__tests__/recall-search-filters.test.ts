@@ -409,6 +409,23 @@ for (const blockOnly of [false, true]) {
 				expect(ids(await store.searchRecallMessages(newest))).toEqual(["a-user", "b-user"]);
 			});
 
+			test("a hidden narrator never exposes a window cursor", async () => {
+				const bounded = createSqliteSearchStore(
+					async (sql, params) =>
+						sqlite.prepare<Record<string, unknown>, typeof params>(sql).all(...params),
+					{
+						blockOnly: () => blockOnly,
+						scopedRecallLimits: { candidates: 1, substringScan: 1, rankDocs: 1 },
+					},
+				);
+				const rows = await bounded.searchRecallMessages(
+					q({ narratorId: "hidden", sort: "newest", limit: 1 }),
+				);
+				expect(rows).toHaveLength(0);
+				expect(rows.scanTruncated).toBe(true);
+				expect(rows.nextCursor).toBeUndefined();
+			});
+
 			test("time-sorted cursor pages equal-timestamp rows across window boundaries", async () => {
 				const bounded = createSqliteSearchStore(
 					async (sql, params) =>

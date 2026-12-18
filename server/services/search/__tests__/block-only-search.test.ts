@@ -22,7 +22,7 @@ mock.module("../../../db", () => ({
 	activeDatabaseBackend: "sqlite",
 }));
 
-const { ensureFts } = await import("../../../db/fts");
+const { ensureFts, replaceBlockIndexText } = await import("../../../db/fts");
 ensureFts(sqlite, { skipUncleanShutdownRebuild: true });
 
 // narrator-service must be imported before narrator-persistence (pre-existing cycle).
@@ -396,6 +396,64 @@ describe("scoped Recall over the block index", () => {
 			cursor = rows.nextCursor;
 		}
 		expect(seen).toEqual([...ids].sort());
+	});
+
+	test("mixed block and legacy candidates cut at the earlier truncated boundary", async () => {
+		sqlite.run(
+			"INSERT INTO narrators (id, title, created_at, updated_at) VALUES ('n4', 'Mixed', ?, ?)",
+			[NOW, NOW],
+		);
+		const mixed = [
+			["mx1", "body", "2026-10-05T00:00:03.000Z", 2, ["mx1-b0", "mx1-b1"]],
+			["mx2", "body", "2026-10-05T00:00:02.000Z", 2, ["mx2-b0"]],
+			["mxlegacy", "mixedneedle legacy", "2026-10-05T00:00:01.000Z", 1, []],
+		] as const;
+		for (const [seq, [id, text, at, bodyFormat, blocks]] of mixed.entries()) {
+			sqlite.run(
+				`INSERT INTO narrator_messages (id, narrator_id, role, content_json, content_text, created_at, body_format)
+				 VALUES (?, 'n4', 'user', '[]', ?, ?, ?)`,
+				[id, text, at, bodyFormat],
+			);
+			sqlite.run(
+				"INSERT INTO narrator_message_refs (id, narrator_id, message_id, seq) VALUES (?, 'n4', ?, ?)",
+				[`r-${id}`, id, seq + 1],
+			);
+			for (const [ordinal, blockId] of blocks.entries()) {
+				sqlite.run(
+					`INSERT INTO narrator_blocks (id, message_id, ordinal, kind, payload, created_at)
+					 VALUES (?, ?, ?, 'output', ?, ?)`,
+					[blockId, id, ordinal, JSON.stringify({ text: "mixedneedle block" }), at],
+				);
+				replaceBlockIndexText(sqlite, blockId, "mixedneedle block");
+			}
+		}
+		const bounded = createSqliteSearchStore(
+			async (sql, params) =>
+				sqlite.prepare<Record<string, unknown>, typeof params>(sql).all(...params),
+			{
+				blockOnly: () => true,
+				scopedRecallLimits: { candidates: 2, substringScan: 2, rankDocs: 1 },
+			},
+		);
+		const seen: string[] = [];
+		let cursor: { createdAt: string; id: string } | undefined;
+		for (let page = 0; page < 6; page++) {
+			const rows = await bounded.searchRecallMessages({
+				text: "mixedneedle",
+				strategy: "index",
+				sort: "newest",
+				limit: 3,
+				narratorId: "n4",
+				previewChars: 200,
+				...(cursor ? { cursor } : {}),
+			});
+			seen.push(...rows.map((row) => row.messageId));
+			const last = rows.at(-1);
+			if (rows.length === 3 && last) cursor = { createdAt: last.createdAt, id: last.messageId };
+			else if (rows.scanTruncated && rows.nextCursor) cursor = rows.nextCursor;
+			else break;
+		}
+		expect(seen).toEqual(["mx1", "mx2", "mxlegacy"]);
 	});
 
 	test("substring scans apply filters and cursor inside the scan window", async () => {
