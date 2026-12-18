@@ -254,3 +254,87 @@ test("a deleted lazy fork is purged before the deleted source a live fork still 
 			.all(),
 	).toHaveLength(5);
 });
+
+test("a session with more children than one read deletes: forks detach and subagents go with it", async () => {
+	const parent = addNarrator();
+	const subagents = [
+		addNarrator({
+			type: "subagent",
+			variant: "subagent:general",
+			parentNarratorId: parent,
+			aclRootNarratorId: parent,
+			policySourceNarratorId: parent,
+		}),
+		addNarrator({
+			type: "subagent",
+			variant: "subagent:explore",
+			parentNarratorId: parent,
+			aclRootNarratorId: parent,
+			policySourceNarratorId: parent,
+		}),
+	];
+	const forkIds = Array.from({ length: 1001 }, () => generateId());
+	const insertFork = sqlite.query(
+		"INSERT INTO narrators (id, owner_user_id, cwd, parent_narrator_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+	);
+	sqlite.transaction(() => {
+		for (const id of forkIds) insertFork.run(id, owner, home, parent, now, now);
+	})();
+
+	// The old single read rejected more than 1000 children outright.
+	await narratorService.remove(parent);
+
+	const rows = db
+		.select({
+			id: narrators.id,
+			deletedAt: narrators.deletedAt,
+			parent: narrators.parentNarratorId,
+		})
+		.from(narrators)
+		.all();
+	expect(rows.find((row) => row.id === parent)?.deletedAt).toBeString();
+	for (const sub of subagents) expect(rows.find((row) => row.id === sub)?.deletedAt).toBeString();
+	const forkIdSet = new Set(forkIds);
+	const forks = rows.filter((row) => forkIdSet.has(row.id));
+	expect(forks).toHaveLength(1001);
+	for (const fork of forks) expect(fork).toMatchObject({ deletedAt: null, parent: null });
+
+	const purged = await drainNarratorPurge();
+	expect(new Set(purged.slice(0, -1))).toEqual(new Set(subagents));
+	expect(purged.at(-1)).toBe(parent);
+	expect(db.select({ id: narrators.id }).from(narrators).all()).toHaveLength(1001);
+});
+
+test("deleting a policy source skips tombstoned dependents and pages live ones", async () => {
+	const source = addNarrator();
+	const tombstonedIds = Array.from({ length: 1001 }, () => generateId());
+	const liveIds = Array.from({ length: 250 }, () => generateId());
+	const insertDependent = sqlite.query(
+		"INSERT INTO narrators (id, owner_user_id, cwd, policy_source_narrator_id, deleted_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+	);
+	sqlite.transaction(() => {
+		for (const id of tombstonedIds) insertDependent.run(id, owner, home, source, now, now, now);
+		for (const id of liveIds) insertDependent.run(id, owner, home, source, null, now, now);
+	})();
+
+	await narratorService.remove(source);
+
+	const rows = db
+		.select({
+			id: narrators.id,
+			deletedAt: narrators.deletedAt,
+			policySource: narrators.policySourceNarratorId,
+		})
+		.from(narrators)
+		.all();
+	for (const id of liveIds) {
+		expect(rows.find((row) => row.id === id)).toMatchObject({
+			deletedAt: null,
+			policySource: null,
+		});
+	}
+	// Tombstoned dependents keep their link until the source's row is purged (FK SET NULL).
+	for (const id of tombstonedIds) {
+		expect(rows.find((row) => row.id === id)?.policySource).toBe(source);
+	}
+});
