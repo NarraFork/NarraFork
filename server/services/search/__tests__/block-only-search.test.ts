@@ -22,7 +22,7 @@ mock.module("../../../db", () => ({
 	activeDatabaseBackend: "sqlite",
 }));
 
-const { ensureFts } = await import("../../../db/fts");
+const { ensureFts, replaceBlockIndexText } = await import("../../../db/fts");
 ensureFts(sqlite, { skipUncleanShutdownRebuild: true });
 
 // narrator-service must be imported before narrator-persistence (pre-existing cycle).
@@ -290,5 +290,236 @@ describe("scoped Recall over the block index", () => {
 		const short = await recall("on", {}, bounded);
 		expect(short.scanTruncated).toBe(true);
 		expect((await recall("on")).scanTruncated).toBeUndefined();
+	});
+
+	test("a time-sorted cursor pages through the candidate window", async () => {
+		const zA = (await narratorStore.appendInput("n1", "zebra alpha")).id;
+		const zB = (await narratorStore.appendInput("n1", "zebra beta")).id;
+		const zC = (await narratorStore.appendInput("n1", "zebra gamma")).id;
+		for (const [id, at] of [
+			[zA, "2026-10-02T00:00:01.000Z"],
+			[zB, "2026-10-02T00:00:02.000Z"],
+			[zC, "2026-10-02T00:00:03.000Z"],
+		] as const)
+			sqlite.run("UPDATE narrator_messages SET created_at = ? WHERE id = ?", [at, id]);
+		blockSync.flushChangedEnvelopes();
+		await blockIndex.drainBlockIndexQueue(async (params) =>
+			runBlockIndexQueueSlice(sqlite, params),
+		);
+		const bounded = createSqliteSearchStore(
+			async (sql, params) =>
+				sqlite.prepare<Record<string, unknown>, typeof params>(sql).all(...params),
+			{
+				blockOnly: () => true,
+				scopedRecallLimits: { candidates: 1, substringScan: 2, rankDocs: 1 },
+			},
+		);
+		const newest = (extra: Partial<Parameters<typeof store.searchRecallMessages>[0]> = {}) =>
+			recall("zebra", { sort: "newest", cursorPaging: true, limit: 10, ...extra }, bounded);
+		const p1 = await newest();
+		expect(p1.map((row) => row.messageId)).toEqual([zC]);
+		expect(p1.scanTruncated).toBe(true);
+		expect(p1.nextCursor).toEqual({ createdAt: "2026-10-02T00:00:03.000Z", id: zC });
+		const p2 = await newest({ cursor: p1.nextCursor });
+		expect(p2.map((row) => row.messageId)).toEqual([zB]);
+		expect(p2.nextCursor).toEqual({ createdAt: "2026-10-02T00:00:02.000Z", id: zB });
+		const p3 = await newest({ cursor: p2.nextCursor });
+		expect(p3.map((row) => row.messageId)).toEqual([zA]);
+		const done = await newest({ cursor: p3.nextCursor });
+		expect(done).toHaveLength(0);
+		expect(done.scanTruncated).toBeUndefined();
+		expect(done.nextCursor).toBeUndefined();
+
+		const oldest = await recall(
+			"zebra",
+			{ sort: "oldest", cursorPaging: true, limit: 10 },
+			bounded,
+		);
+		expect(oldest.map((row) => row.messageId)).toEqual([zA]);
+		const oldestNext = await recall(
+			"zebra",
+			{ sort: "oldest", cursorPaging: true, limit: 10, cursor: oldest.nextCursor },
+			bounded,
+		);
+		expect(oldestNext.map((row) => row.messageId)).toEqual([zB]);
+
+		const global = await store.searchRecallMessages({
+			text: "zebra",
+			strategy: "index",
+			sort: "newest",
+			limit: 2,
+			narratorId: null,
+			previewChars: 200,
+		});
+		expect(global.map((row) => row.messageId)).toEqual([zC, zB]);
+		const globalNext = await store.searchRecallMessages({
+			text: "zebra",
+			strategy: "index",
+			sort: "newest",
+			limit: 2,
+			narratorId: null,
+			previewChars: 200,
+			cursor: { createdAt: global[1].createdAt, id: global[1].messageId },
+		});
+		expect(globalNext.map((row) => row.messageId)).toEqual([zA]);
+	});
+
+	test("time-sorted cursors page equal-timestamp rows without skipping", async () => {
+		const ids = [
+			(await narratorStore.appendInput("n1", "yak alpha")).id,
+			(await narratorStore.appendInput("n1", "yak beta")).id,
+			(await narratorStore.appendInput("n1", "yak gamma")).id,
+		];
+		for (const id of ids)
+			sqlite.run("UPDATE narrator_messages SET created_at = ? WHERE id = ?", [
+				"2026-10-04T00:00:00.000Z",
+				id,
+			]);
+		blockSync.flushChangedEnvelopes();
+		await blockIndex.drainBlockIndexQueue(async (params) =>
+			runBlockIndexQueueSlice(sqlite, params),
+		);
+		const bounded = createSqliteSearchStore(
+			async (sql, params) =>
+				sqlite.prepare<Record<string, unknown>, typeof params>(sql).all(...params),
+			{
+				blockOnly: () => true,
+				scopedRecallLimits: { candidates: 1, substringScan: 2, rankDocs: 1 },
+			},
+		);
+		const seen: string[] = [];
+		let cursor: { createdAt: string; id: string } | undefined;
+		for (let page = 0; page < 10; page++) {
+			const rows = await recall(
+				"yak",
+				{ sort: "newest", cursorPaging: true, limit: 1, ...(cursor ? { cursor } : {}) },
+				bounded,
+			);
+			seen.push(...rows.map((row) => row.messageId));
+			if (!rows.nextCursor) break;
+			cursor = rows.nextCursor;
+		}
+		expect(seen).toEqual([...ids].sort());
+	});
+
+	test("mixed block and legacy candidates cut at the earlier truncated boundary", async () => {
+		sqlite.run(
+			"INSERT INTO narrators (id, title, created_at, updated_at) VALUES ('n4', 'Mixed', ?, ?)",
+			[NOW, NOW],
+		);
+		const mixed = [
+			["mx1", "body", "2026-10-05T00:00:03.000Z", 2, ["mx1-b0", "mx1-b1"]],
+			["mx2", "body", "2026-10-05T00:00:02.000Z", 2, ["mx2-b0"]],
+			["mxlegacy", "mixedneedle legacy", "2026-10-05T00:00:01.000Z", 1, []],
+		] as const;
+		for (const [seq, [id, text, at, bodyFormat, blocks]] of mixed.entries()) {
+			sqlite.run(
+				`INSERT INTO narrator_messages (id, narrator_id, role, content_json, content_text, created_at, body_format)
+				 VALUES (?, 'n4', 'user', '[]', ?, ?, ?)`,
+				[id, text, at, bodyFormat],
+			);
+			sqlite.run(
+				"INSERT INTO narrator_message_refs (id, narrator_id, message_id, seq) VALUES (?, 'n4', ?, ?)",
+				[`r-${id}`, id, seq + 1],
+			);
+			for (const [ordinal, blockId] of blocks.entries()) {
+				sqlite.run(
+					`INSERT INTO narrator_blocks (id, message_id, ordinal, kind, payload, created_at)
+					 VALUES (?, ?, ?, 'output', ?, ?)`,
+					[blockId, id, ordinal, JSON.stringify({ text: "mixedneedle block" }), at],
+				);
+				replaceBlockIndexText(sqlite, blockId, "mixedneedle block");
+			}
+		}
+		const bounded = createSqliteSearchStore(
+			async (sql, params) =>
+				sqlite.prepare<Record<string, unknown>, typeof params>(sql).all(...params),
+			{
+				blockOnly: () => true,
+				scopedRecallLimits: { candidates: 2, substringScan: 2, rankDocs: 1 },
+			},
+		);
+		const seen: string[] = [];
+		let cursor: { createdAt: string; id: string } | undefined;
+		for (let page = 0; page < 6; page++) {
+			const rows = await bounded.searchRecallMessages({
+				text: "mixedneedle",
+				strategy: "index",
+				sort: "newest",
+				cursorPaging: true,
+				limit: 3,
+				narratorId: "n4",
+				previewChars: 200,
+				...(cursor ? { cursor } : {}),
+			});
+			seen.push(...rows.map((row) => row.messageId));
+			const last = rows.at(-1);
+			if (rows.length === 3 && last) cursor = { createdAt: last.createdAt, id: last.messageId };
+			else if (rows.scanTruncated && rows.nextCursor) cursor = rows.nextCursor;
+			else break;
+		}
+		expect(seen).toEqual(["mx1", "mx2", "mxlegacy"]);
+		const merged = await bounded.searchRecallMessages({
+			text: "mixedneedle",
+			strategy: "index",
+			sort: "newest",
+			limit: 3,
+			narratorId: "n4",
+			previewChars: 200,
+		});
+		expect(merged.map((row) => row.messageId)).toEqual(["mx1", "mx2", "mxlegacy"]);
+		expect(merged.scanTruncated).toBe(true);
+		expect(merged.nextCursor).toBeUndefined();
+	});
+
+	test("substring scans apply filters and cursor inside the scan window", async () => {
+		sqlite.run(
+			"INSERT INTO narrators (id, title, created_at, updated_at) VALUES ('n3', 'Substr', ?, ?)",
+			[NOW, NOW],
+		);
+		for (const [id, text, at, ref, seq] of [
+			["s1", "qq one", "2026-10-03T00:00:01.000Z", "r1", 1],
+			["s2", "qq two", "2026-10-03T00:00:02.000Z", "r2", 2],
+			["s3", "qq three", "2026-10-03T00:00:03.000Z", "r3", 3],
+		] as const) {
+			sqlite.run(
+				`INSERT INTO narrator_messages (id, narrator_id, role, content_json, content_text, created_at)
+				 VALUES (?, 'n3', 'user', '[]', ?, ?)`,
+				[id, text, at],
+			);
+			sqlite.run(
+				"INSERT INTO narrator_message_refs (id, narrator_id, message_id, seq) VALUES (?, 'n3', ?, ?)",
+				[ref, id, seq],
+			);
+		}
+		const bounded = createSqliteSearchStore(
+			async (sql, params) =>
+				sqlite.prepare<Record<string, unknown>, typeof params>(sql).all(...params),
+			{
+				blockOnly: () => true,
+				scopedRecallLimits: { candidates: 1, substringScan: 2, rankDocs: 1 },
+			},
+		);
+		const scan = (extra: Partial<Parameters<typeof store.searchRecallMessages>[0]> = {}) =>
+			bounded.searchRecallMessages({
+				text: "qq",
+				strategy: "substring",
+				sort: "newest",
+				cursorPaging: true,
+				limit: 10,
+				narratorId: "n3",
+				previewChars: 200,
+				...extra,
+			});
+		const first = await scan();
+		expect(first.map((row) => row.messageId)).toEqual(["s3", "s2"]);
+		expect(first.scanTruncated).toBe(true);
+		expect(first.nextCursor).toEqual({ createdAt: "2026-10-03T00:00:02.000Z", id: "s2" });
+		const second = await scan({ cursor: first.nextCursor });
+		expect(second.map((row) => row.messageId)).toEqual(["s1"]);
+		expect(second.scanTruncated).toBeUndefined();
+		expect(second.nextCursor).toBeUndefined();
+		const filtered = await scan({ createdTo: "2026-10-03T00:00:01.500Z" });
+		expect(filtered.map((row) => row.messageId)).toEqual(["s1"]);
 	});
 });

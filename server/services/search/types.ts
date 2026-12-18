@@ -268,6 +268,14 @@ export interface TimelineSearchQuery {
 }
 
 /**
+ * A keyset position in a Recall search's time order: resume strictly after it.
+ */
+export interface RecallSearchCursor {
+	createdAt: string;
+	id: string;
+}
+
+/**
  * Recall's message search.
  *
  * `narratorId: null` means "across every narrator", which is a wider capability the tool
@@ -287,6 +295,11 @@ export interface RecallSearchQuery {
 	strategy: SearchStrategy;
 	limit: number;
 	narratorId: string | null;
+	/** Caller offers a nextCursor for this page (single query and target, time sort):
+	 * windows cut at the earliest truncated source boundary and return its edge. */
+	cursorPaging?: boolean;
+	/** Continue strictly after this keyset; only combined with a time sort (newest/oldest). */
+	cursor?: RecallSearchCursor;
 	createdFrom?: string;
 	createdTo?: string;
 	/** Characters of body text the substring path returns as its excerpt. */
@@ -476,11 +489,14 @@ export interface RecallMessageRow {
  * Recall's search rows. `scanTruncated` says a scoped search reached its examination bound
  * (index candidates, or refs on the substring path), so matches beyond it were not seen;
  * `unranked` says a relevance sort fell back to newest first because a term is too common
- * index-wide to rank cheaply.
+ * index-wide to rank cheaply. On a time sort, `nextCursor` is the last examined position
+ * in that same order (returned whenever the window was reached, whether or not the page
+ * filled); a filled page's caller continues from its own last returned row instead.
  */
 export type RecallMessageResult = RecallMessageRow[] & {
 	scanTruncated?: boolean;
 	unranked?: boolean;
+	nextCursor?: RecallSearchCursor;
 };
 
 export interface KnowledgeSearchRow {
