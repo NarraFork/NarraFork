@@ -188,8 +188,6 @@ function startupEntry(readiness: DatabaseReaderReadiness) {
 		databaseReaderReadiness: readiness,
 		httpLifecycle: { accepting: true },
 		activeDatabaseBackend: "sqlite",
-		startupShutdownState: {},
-		scheduleBackgroundIntegrityCheck: () => calls.push("integrity"),
 		startHeartbeat: () => calls.push("heartbeat"),
 		initDeviceConnectionService: () => calls.push("devices"),
 		initDeviceTransferService: () => calls.push("transfers"),
@@ -662,7 +660,7 @@ describe("production reader admission entrypoints", () => {
 		expect(startup.calls).toEqual([]);
 		controlled.probe.resolve();
 		await pending;
-		expect(startup.calls).toEqual(["integrity", "heartbeat", "devices", "transfers", "modeltrace"]);
+		expect(startup.calls).toEqual(["heartbeat", "devices", "transfers", "modeltrace"]);
 		expect(startup.logger.warn).not.toHaveBeenCalled();
 		const failed = gate();
 		const failedStartup = startupEntry(failed.readiness);

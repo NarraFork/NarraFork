@@ -39,7 +39,7 @@ keywords:
   - unranked
   - sender_kinds
 status: draft
-verified_at: d44b3e166c586b2a32257ffe95ae247cdb4bb889
+verified_at: d206ac78e22b2d6a69dd75ec58fe3499b62e87d8
 ---
 # 全文搜索
 
@@ -50,7 +50,7 @@ verified_at: d44b3e166c586b2a32257ffe95ae247cdb4bb889
 ## 关键规则
 - SQLite 索引表：`narrator_blocks_fts`、`narrator_messages_fts`、`narrators_fts`、`knowledge_entries_fts`、`knowledge_drafts_fts`、`outline_blocks_fts`（`fts.ts:FTS_INDEX_TABLES`）；都是外部内容表 + 触发器同步，tokenizer 为 `trigram`；旧的非 trigram 表在 `ensureFts` 里被检出并重建。
 - 块索引文本每块最多 `BLOCK_INDEX_MAX_CHARS`（256K 字符）。块索引的重写完成后，`narrator_messages_fts` 被退役（`isEnvelopeIndexRetired`），搜索只读块索引。
-- 启动时 `ensureFts` 不读索引来判断好坏；只有 `NARRAFORK_DB_FULL_INTEGRITY_CHECK=1` 或 `NARRAFORK_FTS_FULL_REBUILD=1` 才在非干净关闭后全量重建。后台完整性检查发现的坏索引经 `repairFtsTables` 重建（`ftsIndexFindings`）。
+- 启动时 `ensureFts` 不读索引来判断好坏；仅明确设置 `NARRAFORK_FTS_FULL_REBUILD=1` 才会因非正常关闭全量重建。管理员手动完整性检查发现的坏索引经 `repairFtsTables` 定向重建（`ftsIndexFindings`）。
 - trigram 至少 3 个字符才能用索引（`search/query.ts:INDEX_MIN_QUERY_CHARS`），含 CJK；更短的查询走 `LIKE` 子串路径。查询文本由调用方 `sanitizeQuery` 清洗，后端不自行清洗。
 - 权限闸门必须在查询内部应用（端口文档约定）；知识库命中是例外，返回后由 `knowledgeService.filterReadable` 过滤。
 - 端口方法全是异步。SQLite 实现通过读 worker 执行（`search/sqlite-worker-runner.ts`），单次超时 30s（`SEARCH_QUERY_TIMEOUT_MS`）、并发上限 32（`SEARCH_MAX_OUTSTANDING`）。各情形的错误：

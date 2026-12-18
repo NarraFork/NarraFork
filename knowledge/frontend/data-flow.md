@@ -47,7 +47,7 @@ keywords:
   - 重连
   - 订阅粒度
 status: draft
-verified_at: 50bd27e74bc7ca2cdc82a08cec80d3247b222b8e
+verified_at: 362366a43d835ef9d6e21eeda4e8bb716c82e41e
 ---
 # 数据获取与实时同步
 
@@ -57,6 +57,7 @@ verified_at: 50bd27e74bc7ca2cdc82a08cec80d3247b222b8e
 - 会话令牌存在 `localStorage["narrafork_token"]`，`frontend/lib/api/client.ts:getToken/setToken/clearToken` 读写；`request<T>` 自动加 `Authorization: Bearer`，非 2xx 抛 `ApiError`（带 `status`、`data`），401 且服务端判定会话失效、当前 token 仍等于该请求实际发送的 token 时才清令牌（`clearTokenIfSessionInvalid`）；`authorizedFetch` 用 Response WeakMap 保存实际凭据，迟到旧会话 401 不注销新会话。令牌变化通过 `onTokenChange` 通知（VS Code 宿主桥依赖它）。`endSession` 先本地清令牌，再带 `keepalive` 发 `POST /api/auth/logout`（3s 超时，失败忽略）。
 - 所有 HTTP/WS 出口走 `business-transport.ts:businessTransport`（`request` / `upload` / `openSocket`）。原生实现用 `fetch`/XHR/`WebSocket`；远程访问构建（`frontend/vite.remote.config.ts` 的 `remoteModuleBoundaries`，映射表在 `frontend/build/remote-boundaries.ts`）把它整个换成 `frontend/remote/business-transport.ts`，因此业务代码不应直接调 `fetch`/`new WebSocket`。
 - `frontend/lib/api/index.ts:api` 是各领域对象（`projectsApi`、`narratorsApi`、`gitApi`、`knowledgeApi`…）展开合并而成的单一入口，hooks 里统一写 `api.xxx()`。路径经 `apiUrl` 加挂载前缀，不要手写 `/api`。
+- [完整性检查](../data/storage.md)的 `DatabaseIntegrityCard` 通过 `lib/api/misc.ts` 发起一次短请求，后续只轮询状态。取消状态请求不会取消服务器任务，取消任务须另发带任务 ID 的请求。
 - `lib/query-client.ts:queryClient`：`staleTime` 5s、`gcTime` 2min、查询重试 1 次；mutation 默认 `onError` 弹全局错误 toast，mutation 自己渲染错误时设 `meta.suppressErrorToast`；自带 `onError` 的乐观更新需手动调 `reportMutationError` 才会出 toast。
 - `lib/ws.ts:buildWsUrl`：开发态直连 Vite 端口时绕过 Vite 的 WS 代理直接连后端端口；否则按页面 origin + 挂载前缀拼地址。`safeCloseWs` 处理 CONNECTING 状态下关闭的告警。
 - `narrator-ws-manager.ts:narratorWSManager` 是进程内单例：全站只有一条 `/ws/narrator`，按叙述者引用计数订阅，订阅粒度 `list | panel | messages | activity`（一个叙述者只有所有句柄都是 `activity` 时才停在最轻级别），再把消息按 `narratorIds`/`types`/`typePrefixes` 分发给监听器。断线重连指数退避 1s→30s；`online`/`offline` 事件维护 `networkOffline`，离线时自动重连暂停，但每次退避定时器到点前会再问一次 `navigator.onLine`，漏掉 `online` 事件也不会卡在离线；横幅和面板上的手动重连走 `reconnect({ manual: true })`，忽略浏览器的离线判断直接开新套接字；页面隐藏 ≥60s 回来强制重连；握手超时 `CONNECT_TIMEOUT_MS`=30s，还在握手（CONNECTING）的套接字不会因为 `online` 或回到前台被提前关掉，只在超时或浏览器丢弃页面连接时才换（Chromium 按渲染进程把握手完成前关掉的连接记为失败、给之后的握手加延迟，刷新保留进程、关标签页才清零；以前 10s 超时加这些事件中途掐断，慢服务器上会越掐越慢）；`reconnect()` 本身（换凭据、手动重连、套接字已断）仍会换掉在握手的套接字；重连时带 catch-up 游标（`@shared/narrator-catch-up`），用来补拉断线期间的消息（补拉流程未核实：游标类型和按叙述者的记录存在，服务端回放路径没追）。聊天房间订阅每帧最多 `CHAT_ROOM_SUBSCRIBE_BATCH_SIZE`=50 个。

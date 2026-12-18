@@ -18,7 +18,7 @@
  *   2. open the connection    — with the PRAGMA set the main-thread rules depend on
  *   3. consume the marker     — BEFORE any startup mutation, so a crash during steps 4-8 cannot
  *                               leave a stale "was clean" claim for the next boot
- *   4. act on a queued repair — a cheap marker read; the scan already happened in an earlier probe
+ *   4. report a repair marker — only an explicit repair startup may run offline recovery
  *   5. migrations             — awaited before column patching
  *   6. column patching        — ALTER TABLE for databases from older builds
  *   7. data backfills         — supplied by the caller (see {@link SqliteLifecycleOptions})
@@ -164,18 +164,10 @@ export function createSqliteLifecycle(options: SqliteLifecycleOptions = {}): Sql
 	}
 
 	/**
-	 * Act on a repair an EARLIER probe already confirmed was needed.
-	 *
-	 * Startup never scans: `PRAGMA quick_check` / `integrity_check` read every page and `bun:sqlite`
-	 * is synchronous, so a scan here blocked the main thread before `Bun.serve()` bound the port
-	 * (measured: 77s on a 5.3 GB file) — strictly worse than the corruption it guarded against,
-	 * since WAL + `synchronous=NORMAL` already makes committed data crash-safe. All this does is
-	 * read a small marker file.
-	 *
-	 * The attempt budget is what keeps one unrepairable database from becoming a permanently
-	 * unbootable server: each attempt costs a full `integrity_check`, up to three synchronous
-	 * `sqlite3` invocations AND a copy of the whole file. Once spent, the marker flips to `manual`,
-	 * the server boots normally, and the background probe keeps reporting the real state.
+	 * Normal startup reads only a small marker, never scans or repairs the database. A finding
+	 * (including one from an older build) is evidence of corruption, not permission to repair.
+	 * An operator must opt into offline recovery on a real startup: each attempt can block port
+	 * binding for a full `integrity_check`, `sqlite3 .recover` and a copy of the whole file.
 	 */
 	function runPendingRepair(isHotReload: boolean): DatabaseRepairOutcome {
 		const dbPath = getDbPath();
@@ -183,8 +175,13 @@ export function createSqliteLifecycle(options: SqliteLifecycleOptions = {}): Sql
 		if (!pendingRepair) return { kind: "not_flagged" };
 		if (isHotReload) return { kind: "skipped", reason: "hot_reload" };
 
+		if (pendingRepair.state === "unknown") {
+			// An unreadable marker is not proof of corruption; its budget is treated as spent.
+			logger.warn("Unreadable database integrity marker — run a manual integrity check");
+			return { kind: "skipped", reason: "budget_spent" };
+		}
 		if (!shouldAttemptAutomaticRepair(pendingRepair)) {
-			logger.error("Database is flagged as corrupt and automatic repair is no longer attempted", {
+			logger.error("Database is flagged as corrupt and requires manual recovery", {
 				state: pendingRepair.state,
 				attempts: pendingRepair.attempts,
 				maxAttempts: MAX_AUTOMATIC_REPAIR_ATTEMPTS,
@@ -193,6 +190,16 @@ export function createSqliteLifecycle(options: SqliteLifecycleOptions = {}): Sql
 				hint: `sqlite3 "${dbPath}" ".recover" | sqlite3 "${dbPath}.manual"`,
 			});
 			return { kind: "skipped", reason: "budget_spent" };
+		}
+
+		if (process.env.NARRAFORK_DB_REPAIR !== "1") {
+			logger.error("Database is flagged as corrupt — offline repair was not requested", {
+				mode: pendingRepair.mode,
+				detectedAt: pendingRepair.detectedAt,
+				details: pendingRepair.details,
+				hint: "Back up the database and restart with NARRAFORK_DB_REPAIR=1 to attempt offline recovery.",
+			});
+			return { kind: "skipped", reason: "not_requested" };
 		}
 
 		logger.error("Database was flagged as corrupt by a previous integrity check — repairing now", {
@@ -244,8 +251,8 @@ export function createSqliteLifecycle(options: SqliteLifecycleOptions = {}): Sql
 			});
 			return { kind: "failed", abandoned: true };
 		}
-		// Budget remains: keep the marker pending so the next startup tries once more.
-		logger.error("Automatic recovery failed — one more attempt will run on the next startup", {
+		// Keep the marker pending, but a retry still requires an explicit repair startup.
+		logger.error("Offline recovery failed — restart with NARRAFORK_DB_REPAIR=1 to retry", {
 			attempts: attempted.attempts,
 			maxAttempts: MAX_AUTOMATIC_REPAIR_ATTEMPTS,
 			hint: `sqlite3 "${dbPath}" ".recover" | sqlite3 "${dbPath}.manual"`,
@@ -295,7 +302,7 @@ export function createSqliteLifecycle(options: SqliteLifecycleOptions = {}): Sql
 		await options.applyDataBackfills?.(connection());
 
 		// FTS5 virtual tables and triggers — managed outside Drizzle (which cannot express FTS5).
-		// Indexes the background check found corrupt are rebuilt here; startup reads no index to
+		// Indexes the manual check found corrupt are rebuilt here; startup reads no index to
 		// find out. The marker goes only once the rebuild has run, so a killed rebuild retries.
 		const ftsRepair = isHotReload ? null : readPendingFtsRepair();
 		ensureFts(connection(), {
@@ -321,7 +328,7 @@ export function createSqliteLifecycle(options: SqliteLifecycleOptions = {}): Sql
 		// Guarantee the instance lock is released on process exit. Deliberately NOT the clean-shutdown
 		// marker: this handler also fires after a crash, a forced process.exit(), or a degraded
 		// graceful shutdown, and the marker asserts "teardown fully completed". Writing it here would
-		// let the next startup skip verification even when the database was left in an unknown state.
+		// let the next startup skip unclean-shutdown handling even if the database state is unknown.
 		if (hotOnce(HOT_EXIT_HANDLER_KEY)) {
 			process.on("exit", () => {
 				abandonWithoutCleanMarker();

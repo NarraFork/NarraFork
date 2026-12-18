@@ -6,9 +6,8 @@
  * for its whole duration (measured: 77s on a 5.3 GB file). The probe therefore runs in a read-only
  * subprocess (`integrity-probe-worker.ts`), which can neither write nor take the write lock.
  *
- * This module deliberately describes the probe instead of running it: the schedule, the timeout, the
- * output cap and the verdict bookkeeping stay in `integrity-check.ts`, which is where the
- * hot-reload-safe state and the pending-repair marker already live.
+ * Manual admission, cancellation, the output cap and verdict bookkeeping stay in
+ * `integrity-check.ts` with the hot-reload-safe owner. There is no scan deadline.
  *
  * The reason this is a capability at all: on a server-managed engine the honest answer is
  * `notApplicable` — that engine verifies itself on its own schedule and an operator owns the backup
@@ -32,5 +31,5 @@ export function createSqliteVerification(): DatabaseVerificationPort {
 	};
 }
 
-/** The single instance the startup path uses. Stateless, so sharing it is free. */
+/** Shared by manual checks. The capability itself is stateless. */
 export const sqliteVerificationPort: DatabaseVerificationPort = createSqliteVerification();

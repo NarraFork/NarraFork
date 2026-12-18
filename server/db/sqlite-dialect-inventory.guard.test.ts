@@ -410,6 +410,10 @@ const SQLITE_ONLY_MODULES: ReadonlyMap<string, string> = new Map([
 	["server/db/migrate-narrator-drafts.ts", "one-time SQLite data migration"],
 	["server/db/integrity-probe-worker.ts", "read-only `PRAGMA integrity_check` subprocess"],
 	[
+		"server/db/integrity-protocol.ts",
+		"SQLite integrity probe verdicts and corruption result codes",
+	],
+	[
 		"server/db/wal-checkpointer.ts",
 		"owns the background WAL checkpointer thread and the main connection's `wal_autocheckpoint`",
 	],
@@ -496,6 +500,7 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/services/resource-protection-index.ts": ["driver", "handle"],
 	"server/db/integrity-check.ts": ["connectionModule", "sqliteCli"],
 	"server/db/integrity-probe-worker.ts": ["driver", "pragma"],
+	"server/db/integrity-protocol.ts": ["errorCode"],
 	// WAL checkpoints off the main thread: the supervisor, its thread, and the polling policy.
 	"server/db/wal-checkpointer.ts": ["driver", "pragma"],
 	"server/db/wal-checkpointer-worker.ts": ["driver", "connectionModule", "pragma"],

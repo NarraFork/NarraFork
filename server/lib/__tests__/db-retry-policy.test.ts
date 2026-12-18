@@ -244,6 +244,26 @@ describe("withDbRetry lock budget", () => {
 		}
 	});
 
+	test.each([
+		"SQLITE_CORRUPT",
+		"SQLITE_NOTADB",
+	])("%s alerts without retrying or exposing the query", async (code) => {
+		const logs = quietLogs();
+		const failure = drizzleWrapped(Object.assign(new Error("sensitive"), { code }));
+		try {
+			await expect(
+				withDbRetry(async () => {
+					throw failure;
+				}),
+			).rejects.toBe(failure);
+			expect(logs.error).toHaveBeenCalledTimes(1);
+			expect(logs.error.mock.calls[0][0]).toContain("manual integrity check");
+			expect(logs.error.mock.calls[0][1]).toMatchObject({ code });
+			expect(JSON.stringify(logs.error.mock.calls)).not.toContain("sensitive");
+		} finally {
+			logs.restore();
+		}
+	});
 	test("a wrapped non-lock failure is thrown at once, unchanged", async () => {
 		const logs = quietLogs();
 		const { clock, state } = fakeClock();

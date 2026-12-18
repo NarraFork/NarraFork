@@ -14,7 +14,7 @@ test("legacy HMR kill-only probe is retained and cannot claim a confirmed clean 
 		configurable: true,
 		writable: true,
 	});
-	const { cancelBackgroundIntegrityCheck, scheduleBackgroundIntegrityCheck } = await import(
+	const { cancelBackgroundIntegrityCheck, startDatabaseIntegrityCheck } = await import(
 		"./integrity-check"
 	);
 	await expect(cancelBackgroundIntegrityCheck({ permanent: true })).rejects.toThrow(
@@ -22,9 +22,7 @@ test("legacy HMR kill-only probe is retained and cannot claim a confirmed clean 
 	);
 	expect(kills).toBe(1);
 	expect(state.running.has(legacy)).toBe(true);
-	expect(scheduleBackgroundIntegrityCheck({ wasClean: false, isHotReload: false })).toBe(
-		"already_scheduled",
-	);
+	expect(startDatabaseIntegrityCheck("quick").status).toBe("unavailable");
 });
 
 test.each([
@@ -44,7 +42,7 @@ let creates = 0;
 Bun.spawn = () => { creates++; throw new Error("must not start"); };
 try {
  const owner = await import(${JSON.stringify(new URL("./integrity-check.ts", import.meta.url).href)});
- assert.equal(owner.scheduleBackgroundIntegrityCheck({ wasClean: false, isHotReload: false }), "restart_required");
+ assert.equal(owner.startDatabaseIntegrityCheck("quick").status, "unavailable");
  const report = await owner.runIntegrityProbe("quick");
  assert.equal(report.status, "unavailable");
  assert.equal(report.details, "integrity probe owner requires a cold restart");
