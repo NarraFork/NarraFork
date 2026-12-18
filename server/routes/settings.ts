@@ -374,8 +374,11 @@ const retryRuleFields = z.object({
 	keyword: z.string().max(2048).optional(),
 	note: z.string().max(200).optional(),
 });
-const retryRuleSchema = retryRuleFields
-	.extend({ id: z.string().min(1), enabled: z.boolean().optional() })
+const retryRuleInput = retryRuleFields.extend({
+	id: z.string().min(1),
+	enabled: z.boolean().optional(),
+});
+const retryRuleSchema = retryRuleInput
 	.transform((rule) => {
 		// Only error cards carry display prefixes. Output rules match literal reply text.
 		if (rule.match === "output") {
@@ -391,6 +394,50 @@ const retryRuleSchema = retryRuleFields
 		message:
 			"Output rules require a keyword; error rules require at least one of domain, statusCode, or keyword",
 	});
+
+// The settings form resends every rule even when editing unrelated fields. Old POSTs
+// had no length or count cap. Grandfather exact error-rule copies only, once per
+// saved occurrence; an over-limit list can shrink but cannot acquire new entries.
+const patchRetryRuleInput = retryRuleInput.extend({
+	domain: z.string().optional(),
+	keyword: z.string().optional(),
+});
+type RetryRuleInput = z.input<typeof retryRuleInput>;
+const retryRuleKeys = Object.keys(retryRuleInput.shape) as (keyof RetryRuleInput)[];
+function retryRuleIdentity(rule: RetryRuleInput) {
+	return JSON.stringify(retryRuleKeys.map((key) => rule[key]));
+}
+const patchRetryRulesSchema = z.array(patchRetryRuleInput).transform((rules, ctx) => {
+	const saved = settings.agent.customRetryRules ?? [];
+	const overLimit = rules.length > MAX_RETRY_RULES;
+	if (overLimit && rules.length > saved.length) {
+		ctx.addIssue({ code: "custom", message: `At most ${MAX_RETRY_RULES} retry rules are allowed` });
+		return z.NEVER;
+	}
+	const remaining = new Map<string, number>();
+	for (const rule of saved) {
+		const key = retryRuleIdentity(rule);
+		remaining.set(key, (remaining.get(key) ?? 0) + 1);
+	}
+	return rules.map((rule, index) => {
+		const key = retryRuleIdentity(rule);
+		const count = remaining.get(key) ?? 0;
+		if (count > 0) {
+			remaining.set(key, count - 1);
+			if (rule.match !== "output") return rule;
+		} else if (overLimit) {
+			ctx.addIssue({
+				code: "custom",
+				message: `At most ${MAX_RETRY_RULES} retry rules are allowed`,
+			});
+			return z.NEVER;
+		}
+		const parsed = retryRuleSchema.safeParse(rule);
+		if (parsed.success) return parsed.data;
+		ctx.addIssue({ code: "custom", path: [index], message: parsed.error.issues[0].message });
+		return z.NEVER;
+	});
+});
 
 export const updateSettingsSchema = z
 	.object({
@@ -604,7 +651,7 @@ export const updateSettingsSchema = z
 				behaviorFenceAttachTasks: z.boolean(),
 				retryBackoffCeilMs: z.number().int().min(1000).max(300000),
 				firstTokenTimeoutMs: z.number().int().min(0).max(600000),
-				customRetryRules: z.array(retryRuleSchema).max(MAX_RETRY_RULES).optional(),
+				customRetryRules: patchRetryRulesSchema.optional(),
 				// Windows are edited through the model catalog now. A page loaded before the
 				// upgrade still sends its old map; reject it rather than drop its edits silently.
 				modelContextWindows: z.unknown().refine(() => false, {
