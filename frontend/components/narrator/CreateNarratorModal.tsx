@@ -110,6 +110,16 @@ export interface CreateNarratorModalProps {
 	/** Explicit project membership; a directory alone never implies a project. */
 	contextProjectId?: string;
 	/**
+	 * Source session's effective project, for entry points that inherit a device.
+	 *
+	 * Used to list project-scoped devices and read their directories; submitted as
+	 * `deviceProjectId` only when the chosen device is project-scoped, so a session
+	 * created from the sidebar keeps its existing visibility default.
+	 */
+	sourceProjectId?: string;
+	/** Whether the source project allows creating on its project-scoped devices. */
+	sourceProjectCanWrite?: boolean;
+	/**
 	 * 侧栏文件夹 id：从这个文件夹里新建会话时传入。
 	 *
 	 * 会话自身不写 git 身份 pick，运行时按「会话 → 文件夹 → 全局」解析，所以这里只需
@@ -209,6 +219,8 @@ export function CreateNarratorModalBody({
 	initialCwd,
 	initialDeviceId,
 	contextProjectId,
+	sourceProjectId,
+	sourceProjectCanWrite,
 	gitIdentityFolderId,
 	onTeamCreated,
 }: CreateNarratorModalProps) {
@@ -240,13 +252,45 @@ export function CreateNarratorModalBody({
 	// state that is still local there would write this server's default directory
 	// into a remote session.
 	const [deviceId, setDeviceId] = useState<string>(requestedCreationDevice(initialDeviceId));
+	// What was last entered for each device during this open, so switching away and back
+	// restores it instead of silently replacing it with the target device's default.
+	const rememberedCwdsRef = useRef<Record<string, string>>({});
 	const [remoteBrowserOpen, setRemoteBrowserOpen] = useState(false);
-	const workspaceDevicesQuery = useWorkspaceDevices(contextProjectId ?? null, opened);
+	const deviceProjectId = contextProjectId ?? sourceProjectId ?? null;
+	const workspaceDevicesQuery = useWorkspaceDevices(deviceProjectId, opened, {
+		revalidateOnOpen: true,
+	});
 	const remoteDevices = (workspaceDevicesQuery.data?.devices ?? []).filter(
 		(device) => device.id !== LOCAL_DEVICE,
 	);
 	const selectedDevice = remoteDevices.find((device) => device.id === deviceId);
 	const isRemoteDevice = deviceId !== LOCAL_DEVICE;
+	// A read-only source project cannot create sessions on its project-scoped devices.
+	// Keep the choices visible but disabled, and explain why the inherited device cannot
+	// be used instead of silently switching the session to another machine.
+	const sourceProjectReadOnly =
+		contextProjectId == null && sourceProjectId != null && sourceProjectCanWrite === false;
+	const remoteDeviceOptions = remoteDevices.map((device) => {
+		const disabled = sourceProjectReadOnly && device.scope === "project";
+		return {
+			...device,
+			disabled,
+			disabledReason: disabled ? t("executionDeviceProjectReadOnly") : undefined,
+		};
+	});
+	// Never infer a device's scope from an unresolved list or submit a stale device
+	// after a failed refresh. Keep the inherited selection until the user changes it.
+	function deviceError() {
+		if (!isRemoteDevice) return;
+		if (workspaceDevicesQuery.error) return t("executionDeviceLoadFailed");
+		if (!workspaceDevicesQuery.data) return t("executionDeviceLoading");
+		if (!selectedDevice) return t("executionDeviceMissing");
+		if (!selectedDevice.online) return t("executionDeviceOfflineHint");
+		if (sourceProjectReadOnly && selectedDevice.scope === "project") {
+			return t("executionDeviceProjectReadOnlyHint");
+		}
+	}
+	const executionDeviceError = deviceError();
 	const [selectedModel, setSelectedModel] = useState("");
 	// The switch starts as a placeholder for "follow agent.defaultStartInPlanMode".
 	// `startInPlanModeTouched` records an immediate user flip so a late-arriving
@@ -336,6 +380,7 @@ export function CreateNarratorModalBody({
 	useEffect(() => {
 		if (!opened) return;
 		const nextDeviceId = requestedCreationDevice(initialDeviceId);
+		rememberedCwdsRef.current = initialCwd ? { [nextDeviceId]: initialCwd } : {};
 		setDeviceId(nextDeviceId);
 		if (initialCwd) {
 			setCwd(initialCwd);
@@ -357,13 +402,10 @@ export function CreateNarratorModalBody({
 		// The prop is authoritative on this commit. `deviceId` can still be local when
 		// a mounted dialog has just been handed a remote target, and the state update
 		// from the effect above is not visible yet.
-		if (requestedCreationDevice(initialDeviceId) !== LOCAL_DEVICE || isRemoteDevice) {
-			// The instance's default project directory is a path on THIS server; pre-filling
-			// it into a remote session would create it in a directory that does not exist
-			// there. Re-arm the prefill so switching back to local still adopts it.
-			prefilledForOpenRef.current = false;
-			return;
-		}
+		if (!opened) prefilledForOpenRef.current = false;
+		// Switching devices does not start a new open. Re-arming here would overwrite
+		// an intentionally cleared local directory when returning from a remote device.
+		if (requestedCreationDevice(initialDeviceId) !== LOCAL_DEVICE || isRemoteDevice) return;
 		const decision = resolveCwdPrefill({
 			opened,
 			alreadyPrefilled: prefilledForOpenRef.current,
@@ -425,6 +467,17 @@ export function CreateNarratorModalBody({
 	const isFavorited = favorites?.some((f: any) => f.path === cwd);
 	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
 	const activeFav = activeId ? favorites?.find((f: any) => f.id === activeId) : null;
+	const favoriteToggle = cwd ? (
+		isFavorited ? (
+			<IconStarFilled size={16} style={{ color: "var(--mantine-color-yellow-5)" }} />
+		) : (
+			<Tooltip label={t("addToFavorites")}>
+				<ActionIcon variant="subtle" size="sm" onClick={() => addFavorite.mutate({ path: cwd })}>
+					<IconStar size={16} />
+				</ActionIcon>
+			</Tooltip>
+		)
+	) : null;
 
 	const handleDragStart = useCallback((event: DragStartEvent) => {
 		setActiveId(event.active.id as string);
@@ -454,23 +507,37 @@ export function CreateNarratorModalBody({
 	}, []);
 
 	/**
-	 * Switching the execution device resets the directory field.
-	 *
-	 * A local path does not exist on another machine and a remote path does not exist
-	 * here, so carrying the value across the switch would pre-fill a directory the
-	 * create request must then reject.
+	 * Switching the execution device swaps the directory field to that device's own
+	 * value: what was last entered for it in this dialog, else its default. A path
+	 * from another machine must not carry over, but switching back restores a filled
+	 * directory instead of replacing it with the target device's default.
 	 */
 	const handleDeviceChange = (nextDeviceId: string) => {
+		if (nextDeviceId === deviceId) return;
+		setPromptEditorOpen(false);
+		rememberedCwdsRef.current[deviceId] = cwd;
 		setDeviceId(nextDeviceId);
+		const remembered = rememberedCwdsRef.current[nextDeviceId];
+		if (remembered !== undefined) {
+			setCwd(remembered);
+			return;
+		}
 		if (nextDeviceId === LOCAL_DEVICE) {
-			setCwd(initialCwd ?? defaultProjectDir ?? "");
+			setCwd(defaultProjectDir ?? "");
 			return;
 		}
 		const device = remoteDevices.find((entry) => entry.id === nextDeviceId);
 		setCwd(device?.defaultCwd?.trim() ?? "");
 	};
 
+	const createDisabled =
+		createNarrator.isPending ||
+		directoryRequired ||
+		executionDeviceError !== undefined ||
+		(makeNamed && handleLength(handle.trim()) < MIN_HANDLE_LENGTH) ||
+		(bot && !sessionTitle.trim());
 	const handleCreate = () => {
+		if (createDisabled) return;
 		// Explicit boolean whenever the switch means something (user flipped it, or
 		// the instance default is showing on it). Omitting `false` would let the
 		// server's `input.startInPlanMode ?? defaultStartInPlanMode` re-impose the
@@ -479,11 +546,18 @@ export function CreateNarratorModalBody({
 			userTouched: startInPlanModeTouched,
 			settingsKnown: planModeSettingsKnown,
 		});
+		// A project-scoped device is authorized through its project, but that must not
+		// make a sidebar session project-visible: deviceProjectId scopes only the device.
+		const createDeviceProjectId =
+			!contextProjectId && isRemoteDevice && selectedDevice?.scope === "project"
+				? sourceProjectId
+				: undefined;
 		createNarrator.mutate(
 			{
 				...(cwd ? { cwd } : {}),
 				...(isRemoteDevice ? { deviceId } : {}),
 				...(contextProjectId ? { contextProjectId } : {}),
+				...(createDeviceProjectId ? { deviceProjectId: createDeviceProjectId } : {}),
 				model: selectedModel || FOLLOW_DEFAULT_MODEL,
 				...(sendPlanMode ? { startInPlanMode } : {}),
 				// 自定义标题留空时不传，服务端沿用「首条消息后自动命名」的原逻辑。
@@ -530,6 +604,7 @@ export function CreateNarratorModalBody({
 	};
 
 	const resetForm = useCallback(() => {
+		rememberedCwdsRef.current = {};
 		setCwd("");
 		setDeviceId(LOCAL_DEVICE);
 		setRemoteBrowserOpen(false);
@@ -607,19 +682,55 @@ export function CreateNarratorModalBody({
 		</DndContext>
 	) : null;
 
+	const favoritesSection = favorites?.length ? (
+		// Wide: favorites fills the rest of the column. Narrow: fixed height + drag-to-resize.
+		<Stack gap="xs" style={isWide ? { flex: 1, minHeight: 0 } : undefined}>
+			<Text size="xs" fw={500} c="dimmed">
+				{t("favoriteDirectories")}
+			</Text>
+			<div
+				style={
+					isWide
+						? { flex: 1, minHeight: 0, overflowY: "auto" }
+						: { height: favListHeight, overflowY: "auto" }
+				}
+			>
+				{favoritesDnd}
+			</div>
+			{!isWide && (
+				// Drag handle: resize the favorites list height (narrow layout only).
+				<button
+					type="button"
+					aria-label={t("resizeFavorites")}
+					title={t("resizeFavorites")}
+					onMouseDown={startFavResize}
+					style={{
+						height: 6,
+						padding: 0,
+						border: "none",
+						cursor: "ns-resize",
+						borderRadius: 3,
+						background: "var(--mantine-color-default-border)",
+						alignSelf: "stretch",
+					}}
+				/>
+			)}
+		</Stack>
+	) : null;
+
 	const directorySection = (
 		<>
 			{/* Device first: it decides what the directory below even means. Local keeps the
-			    existing picker + favorites; a remote device gets a plain absolute-path field
-			    with the device's own directory browser, because a local path list would be
-			    meaningless there. */}
+			    existing picker; a remote device gets a plain absolute-path field with the
+			    device's own directory browser. Favorites are path shortcuts either way. */}
 			<Select
 				label={t("executionDevice")}
 				description={t("executionDeviceHint")}
-				data={deviceSelectData(remoteDevices, {
+				data={deviceSelectData(remoteDeviceOptions, {
 					local: t("executionDeviceLocal"),
 					offline: t("executionDeviceOffline"),
 				})}
+				error={executionDeviceError}
 				value={deviceId}
 				onChange={(value) => handleDeviceChange(value ?? LOCAL_DEVICE)}
 				allowDeselect={false}
@@ -636,6 +747,8 @@ export function CreateNarratorModalBody({
 						})}
 						placeholder={selectedDevice?.defaultCwd ?? t("workingDirectoryPlaceholder")}
 						leftSection={<IconFolder size={16} />}
+						rightSection={favoriteToggle}
+						rightSectionPointerEvents="auto"
 						value={cwd}
 						onChange={(event) => setCwd(event.currentTarget.value)}
 						error={directoryRequired ? t("workingDirectoryRemoteRequired") : undefined}
@@ -661,79 +774,27 @@ export function CreateNarratorModalBody({
 					</Group>
 				</Stack>
 			) : (
-				<>
-					{/* DirectoryPicker's inner TextInput carries style={{flex:1}} (for horizontal layouts).
-				    Wrap it so that flex:1 cannot stretch it vertically inside the flex-column left pane. */}
-					<div style={{ flexShrink: 0 }}>
-						<DirectoryPicker
-							label={t("workingDirectory")}
-							description={directoryRequired ? undefined : t("workingDirectoryHint")}
-							error={directoryRequired ? t("workingDirectoryRequired") : undefined}
-							placeholder={defaultProjectDir || undefined}
-							leftSection={<IconFolder size={16} />}
-							value={cwd}
-							onChange={setCwd}
-							rightSectionExtra={
-								cwd ? (
-									isFavorited ? (
-										<IconStarFilled size={16} style={{ color: "var(--mantine-color-yellow-5)" }} />
-									) : (
-										<Tooltip label={t("addToFavorites")}>
-											<ActionIcon
-												variant="subtle"
-												size="sm"
-												onClick={() => addFavorite.mutate({ path: cwd })}
-											>
-												<IconStar size={16} />
-											</ActionIcon>
-										</Tooltip>
-									)
-								) : null
-							}
-						/>
-					</div>
-
-					{favorites?.length ? (
-						// Wide: favorites fills the rest of the column. Narrow: fixed height + drag-to-resize.
-						<Stack gap="xs" style={isWide ? { flex: 1, minHeight: 0 } : undefined}>
-							<Text size="xs" fw={500} c="dimmed">
-								{t("favoriteDirectories")}
-							</Text>
-							<div
-								style={
-									isWide
-										? { flex: 1, minHeight: 0, overflowY: "auto" }
-										: { height: favListHeight, overflowY: "auto" }
-								}
-							>
-								{favoritesDnd}
-							</div>
-							{!isWide && (
-								// Drag handle: resize the favorites list height (narrow layout only).
-								<button
-									type="button"
-									aria-label={t("resizeFavorites")}
-									title={t("resizeFavorites")}
-									onMouseDown={startFavResize}
-									style={{
-										height: 6,
-										padding: 0,
-										border: "none",
-										cursor: "ns-resize",
-										borderRadius: 3,
-										background: "var(--mantine-color-default-border)",
-										alignSelf: "stretch",
-									}}
-								/>
-							)}
-						</Stack>
-					) : null}
-				</>
+				/* DirectoryPicker's inner TextInput carries style={{flex:1}} (for horizontal layouts).
+				   Wrap it so that flex:1 cannot stretch it vertically inside the flex-column left pane. */
+				<div style={{ flexShrink: 0 }}>
+					<DirectoryPicker
+						label={t("workingDirectory")}
+						description={directoryRequired ? undefined : t("workingDirectoryHint")}
+						error={directoryRequired ? t("workingDirectoryRequired") : undefined}
+						placeholder={defaultProjectDir || undefined}
+						leftSection={<IconFolder size={16} />}
+						value={cwd}
+						onChange={setCwd}
+						rightSectionExtra={favoriteToggle}
+					/>
+				</div>
 			)}
+
+			{favoritesSection}
 		</>
 	);
 
-	const projectPromptSection = (
+	const projectPromptSection = isRemoteDevice ? null : (
 		<Stack gap={6}>
 			<Button variant="light" disabled={!cwd.trim()} onClick={() => setPromptEditorOpen(true)}>
 				{t("projectPromptOpen")}
@@ -971,18 +1032,14 @@ export function CreateNarratorModalBody({
 						<Button
 							onClick={() => void handleCreate()}
 							loading={createNarrator.isPending}
-							disabled={
-								directoryRequired ||
-								(makeNamed && handleLength(handle.trim()) < MIN_HANDLE_LENGTH) ||
-								(bot && !sessionTitle.trim())
-							}
+							disabled={createDisabled}
 						>
 							{t("createNarrator")}
 						</Button>
 					</Group>
 				</>
 			)}
-			{promptEditorOpen && cwd.trim() ? (
+			{promptEditorOpen && !isRemoteDevice && cwd.trim() ? (
 				<ProjectPromptModal cwd={cwd} onClose={() => setPromptEditorOpen(false)} />
 			) : null}
 			{isRemoteDevice ? (
@@ -996,10 +1053,10 @@ export function CreateNarratorModalBody({
 					listDirectory={(path, opts) =>
 						api.browseWorkspaceDirectory(deviceId, path, {
 							showHidden: opts.showHidden,
-							projectId: contextProjectId,
+							projectId: deviceProjectId,
 						})
 					}
-					queryKey={["workspaceDeviceBrowse", deviceId, contextProjectId ?? null]}
+					queryKey={["workspaceDeviceBrowse", deviceId, deviceProjectId]}
 					onSelect={(path) => {
 						setCwd(path);
 						setRemoteBrowserOpen(false);

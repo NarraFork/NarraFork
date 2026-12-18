@@ -768,6 +768,7 @@ export function useCreateNarrator() {
 	return useMutation({
 		mutationFn: (data: {
 			contextProjectId?: string;
+			deviceProjectId?: string;
 			type?: string;
 			model?: string;
 			systemPrompt?: string;

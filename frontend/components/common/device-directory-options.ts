@@ -21,6 +21,10 @@ export type DeviceOption = {
 	name: string;
 	online: boolean;
 	defaultCwd?: string | null;
+	/** Extra caller-imposed disable (e.g. a read-only project's devices), separate from going offline. */
+	disabled?: boolean;
+	/** Label suffix explaining `disabled`. */
+	disabledReason?: string | null;
 };
 
 /**
@@ -39,10 +43,14 @@ export function deviceSelectData(
 		{ value: LOCAL_DEVICE, label: labels.local },
 		...devices
 			.filter((device) => device.id !== LOCAL_DEVICE)
-			.map((device) => ({
-				value: device.id,
-				label: device.online ? device.name : `${device.name} · ${labels.offline}`,
-				disabled: !device.online,
-			})),
+			.map((device) => {
+				const disabled = !device.online || device.disabled === true;
+				const suffix = !device.online ? labels.offline : (device.disabledReason ?? null);
+				return {
+					value: device.id,
+					label: suffix ? `${device.name} · ${suffix}` : device.name,
+					disabled,
+				};
+			}),
 	];
 }

@@ -55,7 +55,7 @@ keywords:
   - QueuedMessagesPanel
   - PendingAgentMessagesPanel
 status: draft
-verified_at: df0a34b374a557e59bcbd7c5193049267ef0a25c
+verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
 ---
 # 输入框与交互
 
@@ -105,6 +105,8 @@ verified_at: df0a34b374a557e59bcbd7c5193049267ef0a25c
 - `interaction/use-narrator-send.ts`：发送/排队/控制命令；`use-queued-message-actions.ts`：队列增删改与重排。
 - `interaction/use-status-bar-props.tsx`、`use-permission-mode-control.ts`、`use-fast-mode-control.tsx`、`use-model-selection.ts`：状态栏各控件。
 - `NarratorInteractionArea.tsx`：区域装配；`CreateNarratorModal.tsx`：新建叙述者表单（预加载见 `CreateNarratorLazyModal.tsx`），顶部「会话 / 以团队开始」切换，团队一侧见[团队与成员](../../collaboration/teams/records.md)。
+
+- 新建表单在一次打开期间按设备记住目录（含主动清空），远程设备可以用收藏目录，但不显示本机项目提示词编辑器。设备列表未返回、加载失败、设备缺失或离线时禁止远程创建。侧栏来源项目只读时不能使用项目设备；可写时选中项目设备才传 `deviceProjectId`，全局设备不传。见 `CreateNarratorModal.execution-device.test.tsx`。
 
 ## 改它时
 - 改草稿格式要同步 `INPUT_DRAFT_STORAGE_VERSION` 与旧 key 清理（`cleanupLegacyNarratorInputStorage`）。

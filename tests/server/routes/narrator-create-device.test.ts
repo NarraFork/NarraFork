@@ -166,6 +166,54 @@ describe("creating a session on an execution device", () => {
 		});
 	});
 
+	test("a project-scoped device persists its project scope and stays private", async () => {
+		const { settings } = await import("@server/lib/settings");
+		settings.agent.defaultNarratorVisibility = "auto";
+		settings.agent.defaultNarratorWriteAudience = "auto";
+		const { getNarratorExecutionDeviceState } = await import("@server/services/narrator-session");
+		stubDevices([windowsDevice]);
+		const response = await app(owner).request("/api/narrators", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({
+				title: "device project auth",
+				deviceId: WINDOWS_DEVICE,
+				cwd: "C:\\work",
+				deviceProjectId: projectId,
+			}),
+		});
+		expect(response.status, await response.clone().text()).toBe(201);
+		const created = (await response.json()) as { id: string };
+		const row = await db.query.narrators.findFirst({ where: eq(narrators.id, created.id) });
+		expect(row?.defaultDeviceId).toBe(WINDOWS_DEVICE);
+		expect(row?.cwd).toBe("C:\\work");
+		expect(row?.contextProjectId).toBe(projectId);
+		expect(row?.visibility).toBe("private");
+		expect(row?.writeAudience).toBe("owner");
+		// Runtime device resolution reads the persisted project, so the saved device is
+		// still authorized after creation.
+		const deviceState = await getNarratorExecutionDeviceState(created.id);
+		expect(deviceState.defaultDeviceId).toBe(WINDOWS_DEVICE);
+		expect(deviceState.devices.some((device) => device.id === WINDOWS_DEVICE)).toBe(true);
+	});
+
+	test("deviceProjectId still requires project write access", async () => {
+		stubDevices([windowsDevice]);
+		const response = await app(owner).request("/api/narrators", {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({
+				deviceId: WINDOWS_DEVICE,
+				cwd: "C:\\work",
+				deviceProjectId: generateId(),
+			}),
+		});
+		expect(response.status).toBe(404);
+		expect(await db.query.narrators.findFirst({ where: eq(narrators.ownerUserId, owner) })).toBe(
+			undefined,
+		);
+	});
+
 	test("a remote creation without a directory is refused instead of using the device default", async () => {
 		stubDevices([windowsDevice]);
 		const response = await app(owner).request("/api/narrators", {

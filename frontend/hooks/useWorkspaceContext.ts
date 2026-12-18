@@ -212,12 +212,16 @@ export function workspaceDirectoryRequiredDeviceId(error: unknown): string | nul
  * Separate from the per-narrator list because creation needs it before the narrator
  * exists; the server authorizes it against the caller's own device visibility.
  */
-export function useWorkspaceDevices(projectId?: string | null, enabled = true) {
+export function useWorkspaceDevices(
+	projectId?: string | null,
+	enabled = true,
+	{ revalidateOnOpen = false } = {},
+) {
 	return useQuery({
 		queryKey: workspaceDevicesKey(projectId),
 		queryFn: () => api.getWorkspaceDevices(projectId),
 		enabled,
-		// Device connectivity changes slowly; the picker is opened on demand.
-		staleTime: 15_000,
+		// Creation must see reconnects on both a fresh mount and enabled: false → true.
+		staleTime: revalidateOnOpen ? 0 : 15_000,
 	});
 }
