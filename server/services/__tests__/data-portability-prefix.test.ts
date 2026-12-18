@@ -404,6 +404,38 @@ test("old packages without output_cleared derive the flag from the cleared marke
 	]);
 });
 
+test("an imported cleared marker sets output_cleared even when the archive's flag is false", async () => {
+	narrator();
+	message("call", 1, { type: "text", text: "tool calls" }, false, "assistant");
+	const marker = JSON.stringify(clearedToolOutput(oldTime));
+	const tool = (id: string, output: string) => {
+		sqlite.run(
+			"INSERT INTO narrator_tool_calls (id, narrator_id, message_id, tool_use_id, tool_name, status, input_json, created_at) VALUES (?, 'owner', 'call', ?, 'Bash', 'success', ?, ?)",
+			[id, `use-${id}`, JSON.stringify({ command: "kept for replay" }), oldTime],
+		);
+		sqlite.run("INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES (?, ?)", [
+			id,
+			output,
+		]);
+	};
+	tool("cleared", marker);
+	tool("live", JSON.stringify({ text: "ordinary output" }));
+	const bytes = await archive();
+	await clearData("sessions");
+	const preview = await previewImport(bytes, "stale-flag.zip");
+	const incoming = new Database(preview.snapshotPath);
+	// An archive written before an older version had flagged every cleared row.
+	incoming.run("UPDATE narrator_tool_calls SET output_cleared = 0");
+	incoming.close();
+	await applyImport(preview.token, { include: selection, conflictDefault: "skip" });
+	expect(
+		sqlite.query("SELECT id, output_cleared AS cleared FROM narrator_tool_calls ORDER BY id").all(),
+	).toEqual([
+		{ id: "cleared", cleared: 1 },
+		{ id: "live", cleared: 0 },
+	]);
+});
+
 test("clearing sessions releases roots but does not synchronously erase shared snapshots or requests", async () => {
 	await seedPrefix(true);
 	sqlite.run("INSERT INTO api_requests (id, created_at) VALUES ('keep-request', ?)", [oldTime]);

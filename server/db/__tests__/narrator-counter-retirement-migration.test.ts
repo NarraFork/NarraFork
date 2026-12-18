@@ -245,6 +245,55 @@ for (const holes of [
 }
 
 /**
+ * A hash hole on a database that has not reached contract v9 yet: the release replays an older
+ * install (v6 from 0279, v7 from 0282) before the migration that drops
+ * `narrator_tool_calls.output_json`. Those triggers name the column too, so that migration has to
+ * drop every superseded trigger in front of the drop, or SQLite refuses it and the server cannot
+ * start.
+ */
+for (const holes of [["0282"], ["0279"], ["0279", "0281", "0282"]] as const) {
+	test(`a v8 database with a hash hole at ${holes.join(", ")} still drops the legacy tool results`, () => {
+		const journal = readJournal();
+		const drop = migrationIndex(
+			journal.entries,
+			/ALTER TABLE `narrator_tool_calls` DROP COLUMN `output_json`/,
+		);
+		expect(drop).toBeGreaterThan(0);
+		const database = new Database(":memory:");
+		databases.push(database);
+		applyPendingMigrationsByHash(
+			database,
+			migrationsFolder(journal.entries.slice(0, drop), journal),
+		);
+		for (const prefix of holes) {
+			const entry = journal.entries.find((candidate) => candidate.tag.startsWith(`${prefix}_`));
+			if (!entry) throw new Error(`No migration ${prefix}`);
+			database.run("DELETE FROM __drizzle_migrations WHERE created_at = ?", [entry.when]);
+		}
+
+		applyPendingMigrationsByHash(database, migrationsFolder(journal.entries, journal));
+
+		expect(
+			database
+				.query<{ name: string }, []>("PRAGMA table_info(narrator_tool_calls)")
+				.all()
+				.map((row) => row.name),
+		).not.toContain("output_json");
+		const triggers = database
+			.query<{ name: string }, []>(
+				"SELECT name FROM sqlite_schema WHERE type = 'trigger' AND name LIKE 'model_history_%'",
+			)
+			.all()
+			.map((row) => row.name);
+		expect(triggers.length).toBeGreaterThan(0);
+		expect(triggers.every((name) => name.startsWith("model_history_v9_"))).toBe(true);
+		expect(
+			database.query("SELECT installed_version AS v FROM model_history_revision_contracts").all(),
+		).toEqual([{ v: MODEL_HISTORY_REVISION_CONTRACT }]);
+	});
+}
+
+/**
  * A source-built database whose local migration retired `narrators.model_history_revision`
  * before the counters. The release's counter backfill also reads the revision (to seed new side
  * rows), so it fails on the missing column; the runner copies the counters with 0 as the seed

@@ -1264,7 +1264,7 @@ test("the real trigger-only migration replaces v7 with a clean v8 install", () =
 	}
 });
 
-test("dropping narrator_tool_calls.output_json needs the side copy and the v8 trigger drops in front", () => {
+test("dropping narrator_tool_calls.output_json needs the side copy and every superseded trigger drop in front", () => {
 	const read = (path: string) => readFileSync(resolve(import.meta.dir, "../../..", path), "utf8");
 	const journal = JSON.parse(read("drizzle/meta/_journal.json")) as {
 		entries: { idx: number; tag: string }[];
@@ -1283,7 +1283,12 @@ test("dropping narrator_tool_calls.output_json needs the side copy and the v8 tr
 	const after = snapshot(target.idx);
 	const sql = read(`drizzle/${target.tag}.sql`);
 	const prefix = narratorCounterRetirementPrefix(before, after, "sqlite");
-	expect(prefix.startsWith("DROP TRIGGER IF EXISTS model_history_v8_")).toBe(true);
+	// Every superseded contract's triggers go first: a hash hole can replay v6 or v7 on a v8
+	// database in the same batch, and their triggers name the column too.
+	expect(prefix.startsWith("DROP TRIGGER IF EXISTS model_history_v1_")).toBe(true);
+	const head = prefix.slice(0, prefix.indexOf("INSERT INTO `narrator_tool_outputs`"));
+	for (const version of [6, 7, 8])
+		expect(head).toContain(`DROP TRIGGER IF EXISTS model_history_v${version}_tool_update;`);
 	expect(prefix).toContain("INSERT INTO `narrator_tool_outputs`");
 	expect(prefix).toContain("ON CONFLICT (`tool_call_id`) DO NOTHING;");
 	expect(prefix).toContain("SET output_cleared = TRUE");

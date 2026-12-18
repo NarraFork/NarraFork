@@ -1,3 +1,283 @@
+DROP TRIGGER IF EXISTS model_history_v1_message_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v1_message_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v1_message_delete;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v1_tool_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v1_tool_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v1_tool_delete;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v1_ref_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v1_ref_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v1_ref_delete;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v1_sender;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v1_narrator;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v2_message_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v2_message_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v2_message_delete;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v2_tool_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v2_tool_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v2_tool_delete;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v2_ref_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v2_ref_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v2_ref_delete;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v2_block_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v2_block_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v2_block_delete;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v2_tool_phase_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v2_tool_phase_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v2_sync_message_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v2_sync_message_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v2_sync_tool_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v2_sync_tool_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v2_sender;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v2_narrator;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v3_message_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v3_message_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v3_message_delete;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v3_tool_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v3_tool_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v3_tool_delete;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v3_ref_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v3_ref_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v3_ref_delete;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v3_block_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v3_block_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v3_block_delete;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v3_tool_phase_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v3_tool_phase_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v3_sync_message_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v3_sync_message_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v3_sync_tool_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v3_sync_tool_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v3_sender;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v3_narrator;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v4_message_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v4_message_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v4_message_delete;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v4_tool_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v4_tool_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v4_tool_delete;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v4_ref_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v4_ref_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v4_ref_delete;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v4_block_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v4_block_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v4_block_delete;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v4_tool_phase_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v4_tool_phase_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v4_sync_message_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v4_sync_message_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v4_sync_tool_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v4_sync_tool_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v4_sender;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v4_narrator;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v5_message_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v5_message_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v5_message_delete;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v5_tool_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v5_tool_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v5_tool_delete;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v5_ref_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v5_ref_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v5_ref_delete;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v5_block_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v5_block_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v5_block_delete;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v5_tool_phase_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v5_tool_phase_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v5_sync_message_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v5_sync_message_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v5_sync_tool_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v5_sync_tool_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v5_sender;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v5_narrator;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v5_summary_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v5_summary_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v5_summary_delete;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v6_message_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v6_message_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v6_message_delete;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v6_tool_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v6_tool_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v6_tool_delete;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v6_ref_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v6_ref_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v6_ref_delete;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v6_block_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v6_block_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v6_block_delete;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v6_tool_phase_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v6_tool_phase_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v6_sync_message_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v6_sync_message_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v6_sync_tool_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v6_sync_tool_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v6_sender;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v6_narrator;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v6_summary_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v6_summary_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v6_summary_delete;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v7_message_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v7_message_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v7_message_delete;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v7_tool_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v7_tool_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v7_tool_delete;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v7_ref_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v7_ref_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v7_ref_delete;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v7_block_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v7_block_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v7_block_delete;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v7_tool_phase_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v7_tool_phase_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v7_sync_message_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v7_sync_message_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v7_sync_tool_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v7_sync_tool_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v7_sender;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v7_narrator;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v7_summary_insert;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v7_summary_update;
+--> statement-breakpoint
+DROP TRIGGER IF EXISTS model_history_v7_summary_delete;
+--> statement-breakpoint
 DROP TRIGGER IF EXISTS model_history_v8_message_insert;
 --> statement-breakpoint
 DROP TRIGGER IF EXISTS model_history_v8_message_update;

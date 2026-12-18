@@ -405,6 +405,25 @@ function envelopeOwner(messageId: string): string {
  * (patchState), which keeps the block rows in sync itself and changes only reader-only
  * fields of `content_json`. Its body-column change neither bumps nor queues a sync.
  */
+/**
+ * The SQLite trigger names of every contract older than `version` (v1 to v`version - 1`), in the
+ * order a block-contract install drops them.
+ */
+export function supersededModelHistorySqliteTriggers(
+	version: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9,
+): string[] {
+	return [
+		...V1_SQLITE_TRIGGERS,
+		...(version >= 3 ? MODEL_HISTORY_V2_SQLITE_TRIGGERS : []),
+		...(version >= 4 ? MODEL_HISTORY_V3_SQLITE_TRIGGERS : []),
+		...(version >= 5 ? MODEL_HISTORY_V4_SQLITE_TRIGGERS : []),
+		...(version >= 6 ? MODEL_HISTORY_V5_SQLITE_TRIGGERS : []),
+		...(version >= 7 ? MODEL_HISTORY_V6_SQLITE_TRIGGERS : []),
+		...(version >= 8 ? MODEL_HISTORY_V7_SQLITE_TRIGGERS : []),
+		...(version >= 9 ? MODEL_HISTORY_V8_SQLITE_TRIGGERS : []),
+	];
+}
+
 function renderBlockContract(
 	dialect: "sqlite" | "postgres",
 	version: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9,
@@ -437,16 +456,9 @@ function renderBlockContract(
 	const blockBump = (messageIds: string[]) =>
 		`UPDATE narrator_messages SET body_revision = body_revision + 1 WHERE id IN (${messageIds.join(", ")});\n${holders(messageIds, messageIds.map(envelopeOwner))}`;
 	if (dialect === "sqlite") {
-		const statements = [
-			...V1_SQLITE_TRIGGERS,
-			...(version >= 3 ? MODEL_HISTORY_V2_SQLITE_TRIGGERS : []),
-			...(version >= 4 ? MODEL_HISTORY_V3_SQLITE_TRIGGERS : []),
-			...(version >= 5 ? MODEL_HISTORY_V4_SQLITE_TRIGGERS : []),
-			...(version >= 6 ? MODEL_HISTORY_V5_SQLITE_TRIGGERS : []),
-			...(version >= 7 ? MODEL_HISTORY_V6_SQLITE_TRIGGERS : []),
-			...(version >= 8 ? MODEL_HISTORY_V7_SQLITE_TRIGGERS : []),
-			...(version >= 9 ? MODEL_HISTORY_V8_SQLITE_TRIGGERS : []),
-		].map((trigger) => `DROP TRIGGER IF EXISTS ${trigger};`);
+		const statements = supersededModelHistorySqliteTriggers(version).map(
+			(trigger) => `DROP TRIGGER IF EXISTS ${trigger};`,
+		);
 		const trigger = (name: string, event: string, table: string, body: string, condition = "") => {
 			statements.push(
 				`CREATE TRIGGER ${name} ${event} ON ${table}${condition ? ` WHEN ${condition}` : ""} BEGIN\n${body}\nEND;`,

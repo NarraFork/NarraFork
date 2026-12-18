@@ -898,6 +898,12 @@ const DERIVED_IMPORT_COLUMNS: Record<string, Record<string, { sql: string; requi
  * The ledger has no such column, so `copyTable` leaves it behind: the result of each call this
  * import added (rowid above `baseline`) goes to its side row here. A call that was already
  * local keeps its own result.
+ *
+ * Readers trust `output_cleared` alone (they no longer probe the result), so every added call
+ * whose result is a cleared-output marker gets the flag here, whatever the archive said: an
+ * archive written while an older version was still flagging its cleared rows, or edited by hand,
+ * can carry the marker with a false flag, and the tool detail would then show the input that
+ * cleanup kept back.
  */
 function copyImportedToolOutputs(attachName: string, baseline: number): void {
 	if (!tableColumns(attachName, "narrator_tool_calls").includes("output_json")) return;
@@ -907,6 +913,13 @@ function copyImportedToolOutputs(attachName: string, baseline: number): void {
 		 JOIN main.narrator_tool_calls m ON m.id = s.id
 		 WHERE m.rowid > ? AND s.output_json IS NOT NULL
 		 ON CONFLICT (tool_call_id) DO NOTHING`,
+		[baseline],
+	);
+	sqlite.run(
+		`UPDATE main.narrator_tool_calls SET output_cleared = TRUE
+		 WHERE rowid > ? AND output_cleared = FALSE AND EXISTS (
+			SELECT 1 FROM main.narrator_tool_outputs o
+			WHERE o.tool_call_id = narrator_tool_calls.id AND ${legacyClearedToolOutputSql("o.output_json")})`,
 		[baseline],
 	);
 }

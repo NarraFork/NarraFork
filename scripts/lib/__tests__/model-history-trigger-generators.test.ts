@@ -241,7 +241,16 @@ test("real SQLite Kit through the official wrapper publishes fields and triggers
 	writeSchema(root, "sqlite", "toolOutputsOnly");
 	await generateSqliteMigrations(["--name", "model_tool_outputs_only"], { root });
 	const toolOutputsOnly = readFileSync(join(folder, "0011_model_tool_outputs_only.sql"), "utf8");
-	expect(toolOutputsOnly.startsWith("DROP TRIGGER IF EXISTS model_history_v8_")).toBe(true);
+	// Every superseded contract's triggers (a hash hole can replay v6 or v7) go before the copy.
+	const toolOutputsHead = toolOutputsOnly.slice(
+		0,
+		toolOutputsOnly.indexOf("INSERT INTO `narrator_tool_outputs`"),
+	);
+	expect(toolOutputsHead.startsWith("DROP TRIGGER IF EXISTS model_history_v1_")).toBe(true);
+	for (const version of [6, 7, 8])
+		expect(toolOutputsHead).toContain(
+			`DROP TRIGGER IF EXISTS model_history_v${version}_tool_update;`,
+		);
 	expect(toolOutputsOnly).toContain("INSERT INTO `narrator_tool_outputs`");
 	expect(toolOutputsOnly).toContain("ALTER TABLE `narrator_tool_calls` DROP COLUMN `output_json`;");
 	expect(

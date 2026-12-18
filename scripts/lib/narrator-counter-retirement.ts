@@ -19,7 +19,8 @@
  * column goes every result still on it gets a side row (a side row that exists is what readers
  * see, so it is kept), and every legacy cleared-output marker sets `output_cleared` (readers
  * probed the legacy column for it until v9). Both dialects drop the v8 triggers first: they name
- * the column (PostgreSQL ties `UPDATE OF output_json` triggers to it), and the generated v9
+ * the column (PostgreSQL ties `UPDATE OF output_json` triggers to it); SQLite drops every older
+ * contract's too, since a hash hole can replay one in the same batch. The generated v9
  * install, at the end of the same migration, puts the triggers back.
  *
  * Drizzle emits schema DDL only, so the generators put these statements in front of the
@@ -29,7 +30,7 @@
 import {
 	MODEL_HISTORY_V8_PG_TRIGGERS,
 	renderModelHistoryReinstallSqlV6,
-	renderModelHistoryReinstallSqlV8,
+	supersededModelHistorySqliteTriggers,
 } from "../../server/services/agent-runtime/model-history-revision-sql";
 import type { MigrationDialect } from "./generated-model-history-triggers";
 
@@ -99,7 +100,12 @@ export function toolOutputRetirementStatements(
 					`DROP TRIGGER IF EXISTS ${trigger} ON ${table};`,
 					`DROP FUNCTION IF EXISTS ${trigger}();`,
 				])
-			: renderModelHistoryReinstallSqlV8("sqlite").before.split("\n--> statement-breakpoint\n");
+			: // Every superseded contract, not only v8: a hash hole can replay an older install
+				// (v6 from 0279, v7 from 0282) on a v8 database in the same batch, and its triggers
+				// name the column too (and v6's the retired narrators revision).
+				supersededModelHistorySqliteTriggers(9).map(
+					(trigger) => `DROP TRIGGER IF EXISTS ${trigger};`,
+				);
 	return [
 		...drops,
 		dialect === "postgres" ? POSTGRES_TOOL_OUTPUT_COPY : SQLITE_TOOL_OUTPUT_COPY,
