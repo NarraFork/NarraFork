@@ -1243,6 +1243,9 @@ export function applyPendingMigrationsByHash(
 	// leftovers in small committed batches (each frees its pages for the next), then apply the
 	// rest: its copy finds nothing left. A restart part-way resumes the move.
 	applyMigrationBatch(sqlite, migrationsFolder, drainBefore);
+	// A hash-hole replay in that batch can leave an older contract whose triggers name dropped
+	// columns; put v8 back before anything writes through them (the callback's backfills too).
+	prepareLegacyToolOutputDrain(sqlite);
 	beforeLongMove?.();
 	drainLegacyToolOutputs(sqlite);
 	applyMigrationBatch(sqlite, migrationsFolder);
@@ -1285,18 +1288,12 @@ const DRAIN_SHARD_BYTES = 8 * 1024 * 1024;
 const DRAIN_PROGRESS_LOG_MS = 5_000;
 
 /**
- * Moves every result left on `narrator_tool_calls.output_json` into `narrator_tool_outputs`, in
- * batches bounded by rows and bytes, each committed on its own: the side row first (an existing
- * one wins, as it does for readers), then the legacy value is nulled and a cleared marker sets
- * `output_cleared`. Each commit frees the moved values' pages, which the next batch reuses, so
- * the database grows by about one batch instead of by every result at once. The contract v8
- * triggers see no visible change (the side row holds what readers already saw), so nothing is
- * bumped or queued; a hash-hole replay that left an older contract gets v8 back first, since
- * those triggers name columns this move changes. Interrupted, it starts over on the next run
- * and finds the moved calls already null. Skipped, with the bulk copy of the drop migration as
- * the fallback, when the schema is not the one v8 runs on.
+ * Whether the schema is the one the batched tool-result move runs on (contract v8: results on
+ * the side table or the legacy column, revision on the runtime row). When it is but a hash-hole
+ * replay left an older contract, whose triggers name columns that are gone or that the move
+ * changes, v8 is put back first. Idempotent.
  */
-export function drainLegacyToolOutputs(sqlite: Database): { moved: number; bytes: number } | null {
+function prepareLegacyToolOutputDrain(sqlite: Database): boolean {
 	if (
 		!tableExists(sqlite, "narrator_tool_outputs") ||
 		!columnExists(sqlite, "narrator_tool_calls", "output_json") ||
@@ -1306,7 +1303,7 @@ export function drainLegacyToolOutputs(sqlite: Database): { moved: number; bytes
 		columnExists(sqlite, "narrators", "model_history_revision")
 	) {
 		logger.warn("Legacy tool results left for the drop migration to copy: unexpected schema");
-		return null;
+		return false;
 	}
 	if (
 		!isModelHistoryContractInstalled(
@@ -1333,6 +1330,23 @@ export function drainLegacyToolOutputs(sqlite: Database): { moved: number; bytes
 		})();
 		logger.warn("Restored the v8 model-history contract before moving legacy tool results");
 	}
+	return true;
+}
+
+/**
+ * Moves every result left on `narrator_tool_calls.output_json` into `narrator_tool_outputs`, in
+ * batches bounded by rows and bytes, each committed on its own: the side row first (an existing
+ * one wins, as it does for readers), then the legacy value is nulled and a cleared marker sets
+ * `output_cleared`. Each commit frees the moved values' pages, which the next batch reuses, so
+ * the database grows by about one batch instead of by every result at once. The contract v8
+ * triggers see no visible change (the side row holds what readers already saw), so nothing is
+ * bumped or queued; a hash-hole replay that left an older contract gets v8 back first, since
+ * those triggers name columns this move changes. Interrupted, it starts over on the next run
+ * and finds the moved calls already null. Skipped, with the bulk copy of the drop migration as
+ * the fallback, when the schema is not the one v8 runs on.
+ */
+export function drainLegacyToolOutputs(sqlite: Database): { moved: number; bytes: number } | null {
+	if (!prepareLegacyToolOutputDrain(sqlite)) return null;
 	const highWater =
 		(
 			sqlite.prepare("SELECT max(rowid) AS max FROM narrator_tool_calls").get() as {
@@ -2382,12 +2396,12 @@ export async function runMigrations(sqlite: Database): Promise<{
 	// standalone `db:migrate` process and server startup: whichever adds the column first
 	// performs the backfill; the other sees the column already present and skips it. They run
 	// once the columns they fill have committed: before the batched tool-result move when there
-	// is one (see applyPendingMigrationsByHash), otherwise after every migration.
+	// is one (see applyPendingMigrationsByHash, which puts the v8 contract back first), otherwise
+	// after every migration and the spec-table repair.
 	let settled = false;
 	const settleCommittedSchema = () => {
 		if (settled) return;
 		settled = true;
-		repairMissingSpecTables(sqlite);
 		if (!hadMfaEnabledColumn) {
 			backfillMfaEnabled(sqlite);
 		}
@@ -2425,6 +2439,10 @@ export async function runMigrations(sqlite: Database): Promise<{
 		if (completeDeferredLegacyRequestRetirement(sqlite)) {
 			logger.info("Completed deferred legacy request storage cleanup");
 		}
+		// After the final batch only: its table rebuilds rename tables, which SQLite refuses while
+		// a trigger names a column that is gone, as a hash-hole replay can leave until the batch
+		// that drops the legacy tool-result column installs the current contract.
+		repairMissingSpecTables(sqlite);
 		settleCommittedSchema();
 		return { source: resolved.source, folder: resolved.folder };
 	} finally {

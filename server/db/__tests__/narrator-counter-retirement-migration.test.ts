@@ -289,8 +289,22 @@ for (const holes of [["0282"], ["0279"], ["0279", "0281", "0282"]] as const) {
 			database.run("DELETE FROM __drizzle_migrations WHERE created_at = ?", [entry.when]);
 		}
 		seedToolCalls(database, [["legacy", '"old result"']]);
+		const modelHistoryTriggers = () =>
+			database
+				.query<{ name: string }, []>(
+					"SELECT name FROM sqlite_schema WHERE type = 'trigger' AND name LIKE 'model_history_%'",
+				)
+				.all()
+				.map((row) => row.name);
 
-		applyPendingMigrationsByHash(database, migrationsFolder(journal.entries, journal));
+		// Startup's backfills write narrators through these triggers: v8 is back before they run.
+		let hookTriggers: string[] = [];
+		applyPendingMigrationsByHash(database, migrationsFolder(journal.entries, journal), () => {
+			hookTriggers = modelHistoryTriggers();
+			database.run("UPDATE narrators SET title = 'backfilled' WHERE id = 'n'");
+		});
+		expect(hookTriggers.length).toBeGreaterThan(0);
+		expect(hookTriggers.every((name) => name.startsWith("model_history_v8_"))).toBe(true);
 
 		// The replayed older triggers name columns the batched move changes: v8 comes back first.
 		expect(database.query("SELECT output_json AS o FROM narrator_tool_outputs").all()).toEqual([
@@ -303,12 +317,7 @@ for (const holes of [["0282"], ["0279"], ["0279", "0281", "0282"]] as const) {
 				.all()
 				.map((row) => row.name),
 		).not.toContain("output_json");
-		const triggers = database
-			.query<{ name: string }, []>(
-				"SELECT name FROM sqlite_schema WHERE type = 'trigger' AND name LIKE 'model_history_%'",
-			)
-			.all()
-			.map((row) => row.name);
+		const triggers = modelHistoryTriggers();
 		expect(triggers.length).toBeGreaterThan(0);
 		expect(triggers.every((name) => name.startsWith("model_history_v9_"))).toBe(true);
 		expect(
