@@ -16,12 +16,12 @@ import { generateId } from "../lib/id";
 import { getNarraforkHome } from "../lib/narrafork-home";
 import { safeSpawn } from "../lib/spawn";
 import { getDeviceConnectionGeneration } from "../services/device-connection-service";
-import { createRemoteBackend } from "../services/device-remote-backend";
 import {
 	getEditorDocumentService,
 	resetEditorDocumentServiceForTests,
 } from "../services/editor-document-runtime";
 import { editorFileSubscriptions } from "../services/editor-file-subscription";
+import { createExecutorBackend } from "../services/executor-backend";
 import { handleNarratorWS, type NarratorClientMessage } from "../websocket/narrator-ws";
 import { resolveWSData, type WSData } from "../websocket/ws-handler";
 import { createEditorDocumentRoutes } from "./editor-documents";
@@ -463,7 +463,7 @@ test.each([
 		if (device === "remote") {
 			const before = getDeviceConnectionGeneration(fixture.deviceId);
 			if (before === null) throw new Error("Fixture device disconnected unexpectedly");
-			const stale = createRemoteBackend(fixture.deviceId, {
+			const stale = createExecutorBackend(fixture.deviceId, {
 				connectionGeneration: before,
 				defaultCwd: workspace,
 				platform: { os: "linux", arch: "amd64" },

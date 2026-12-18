@@ -51,6 +51,9 @@ describe("platform credential files", () => {
 		"narrafork.db-wal",
 		"narrafork.db-shm",
 		"narrafork.db.bak",
+		// The prefix snapshot store next to it holds frozen system prompts and tool definitions.
+		"narrafork-prefix-snapshots.db",
+		"narrafork-prefix-snapshots.db-wal",
 	])("refuses %s", (name) => {
 		expect(isSecretPlatformPath(join(HOME, name), HOME)).toBe(true);
 	});

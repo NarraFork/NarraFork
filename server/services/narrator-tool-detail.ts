@@ -28,8 +28,10 @@ export function toolDetailSelectionRequired(): AppError {
 	);
 }
 
+// The ledger's `legacyOutputJson` is read as the effective result (`outputJson`): the worker
+// projects `output_json` from narrator_tool_outputs first, the ledger column second.
 const columns = Object.entries(getTableColumns(narratorToolCalls)).map(([key, column]) => ({
-	key,
+	key: key === "legacyOutputJson" ? "outputJson" : key,
 	name: column.name,
 	type: column.dataType,
 	virtual: Boolean(column.generated),

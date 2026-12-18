@@ -954,7 +954,11 @@ export class CodexManager {
 
 	// ==================== Credential Selection ====================
 
-	async acquireContext(sessionKey?: string): Promise<CallContext> {
+	/**
+	 * @param seedSessionKey another session whose account to start from when `sessionKey` has
+	 * none yet (read only; see ChatParams.stickySessionSeed).
+	 */
+	async acquireContext(sessionKey?: string, seedSessionKey?: string): Promise<CallContext> {
 		this.reviveQuotaResetCredentials();
 		this.applyCachedQuotaStates();
 		this.pruneSessionAffinity();
@@ -962,7 +966,11 @@ export class CodexManager {
 		const triedIds = new Set<string>();
 		// Priority mode deliberately follows priority instead of session affinity.
 		const stickyEnabled = this.loadBalancingMode !== "priority" && !!sessionKey;
-		const stickyId = stickyEnabled && sessionKey ? this.sessionAffinity.get(sessionKey) : undefined;
+		const stickyId =
+			stickyEnabled && sessionKey
+				? (this.sessionAffinity.get(sessionKey) ??
+					(seedSessionKey ? this.sessionAffinity.get(seedSessionKey) : undefined))
+				: undefined;
 
 		while (triedIds.size < total) {
 			const entry = this.selectEntry(triedIds, stickyId);
@@ -1153,7 +1161,7 @@ export class CodexManager {
 
 		const promise = (async () => {
 			const { codexProxy } = await import("./codex-network");
-			const proxy = codexProxy(entry);
+			const proxy = codexProxy(entry, "https://auth.openai.com");
 			const key: AgentIdentityKey = { runtimeId, privateKey };
 			const taskId = await registerAgentIdentityTask(key, proxy);
 			entry.taskId = taskId;
@@ -1206,7 +1214,7 @@ export class CodexManager {
 
 		const promise = (async () => {
 			const { codexProxy } = await import("./codex-network");
-			const proxy = codexProxy(cred);
+			const proxy = codexProxy(cred, "https://auth.openai.com");
 			const tokens = await refreshCodexToken(refreshToken, proxy);
 			return {
 				...cred,
@@ -1868,7 +1876,7 @@ export class CodexManager {
 		localCallbackServer: boolean;
 	}> {
 		const { codexProxy } = await import("./codex-network");
-		const proxy = codexProxy();
+		const proxy = codexProxy(undefined, "https://auth.openai.com");
 		const generation = ++this.browserAuthGeneration;
 		const { authorizeUrl, tokenPromise, localCallbackServer } = await startBrowserOAuth(proxy);
 
@@ -1927,7 +1935,7 @@ export class CodexManager {
 		this.cancelDeviceAuth();
 
 		const { codexProxy } = await import("./codex-network");
-		const proxy = codexProxy();
+		const proxy = codexProxy(undefined, "https://auth.openai.com");
 		const { deviceAuthId, userCode, verificationUrl, interval } = await startDeviceCodeFlow(proxy);
 
 		const abortController = new AbortController();
@@ -2135,7 +2143,7 @@ export class CodexManager {
 			const authorization = buildAgentAssertion({ runtimeId, privateKey, taskId });
 
 			const { codexProxy } = await import("./codex-network");
-			const proxy = codexProxy(entry);
+			const proxy = codexProxy(entry, "https://chatgpt.com");
 			// `authorization` overrides the Authorization header entirely, so the
 			// accessToken positional arg is unused for Agent Identity — pass "".
 			return { accessToken: "", accountId: entry.accountId, proxy, authorization };
@@ -2170,7 +2178,7 @@ export class CodexManager {
 		}
 
 		const { codexProxy } = await import("./codex-network");
-		const proxy = codexProxy(entry);
+		const proxy = codexProxy(entry, "https://chatgpt.com");
 
 		if (!entry.accessToken) {
 			throw new Error("Access token not available");

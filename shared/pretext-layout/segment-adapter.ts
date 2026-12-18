@@ -25,7 +25,11 @@ import {
 	limitCommunicationPreview,
 	shouldShowCommunicationBubble,
 } from "../communication-tool";
-import { type FileReference, fileReferenceDisplay } from "../file-reference";
+import {
+	type FileReference,
+	type FileReferenceContext,
+	fileReferenceDisplay,
+} from "../file-reference";
 import { normalizeFileReferenceContext } from "../file-reference-context";
 import { knowledgeExcerpt } from "../knowledge-excerpt";
 import { isSubagentModelInheritance } from "../model-inheritance";
@@ -62,6 +66,7 @@ import {
 	subagentResultText,
 } from "../subagent-result-text";
 import { type FileChangeTiming, resolveToolDisplayDurationMs } from "../tool-display-duration";
+import { formatProgressDuration } from "../tool-progress";
 
 type ToolTimingRecord = Partial<
 	Record<
@@ -610,6 +615,17 @@ export type AdapterSegment =
 
 export type AdapterActivityInput =
 	| {
+			/**
+			 * Assistant text written before a finished round's final reply, folded into
+			 * that round at L1 (see render-units' `foldFinishedRounds`).
+			 */
+			kind: "text";
+			msg: AdapterMessage;
+			blockIndex: number;
+			/** Raw block text; the row renders the block itself (citations projected). */
+			text: string;
+	  }
+	| {
 			kind: "auxiliary";
 			msg: AdapterMessage;
 			blockIndex: number;
@@ -697,7 +713,23 @@ export interface AdapterTraceRowIdentity {
 	toolDetailRef?: AdapterToolDetailRef;
 }
 
+/**
+ * Where a folded assistant-text row's body came from (L1 round fold only).
+ *
+ * Render-only and height-neutral. The body is the same Markdown a standalone text
+ * row renders, so it needs the same two scopes: the owning message id, which a
+ * quote taken from the body anchors to, and the file-reference context captured
+ * with the block, which its relative file links resolve against. Missing
+ * provenance is an explicit null, never the live narrator's current workspace.
+ */
+export interface AdapterTraceTextSource {
+	messageId?: string;
+	fileReferenceContext: FileReferenceContext | null;
+}
+
 interface AdapterTraceItem {
+	/** Folded assistant text only — see `AdapterTraceTextSource`. */
+	textSource?: AdapterTraceTextSource;
 	contentRole?: "auxiliary";
 	sourceStatus?: string | null;
 	title: string;
@@ -833,6 +865,11 @@ interface AdapterTraceItem {
 	pinnedOpen?: boolean;
 }
 
+export interface AdapterRoundFold {
+	/** From the round's opening message to its last one, when both are stamped. */
+	durationMs?: number;
+}
+
 export type AdapterRenderUnit =
 	| { kind: "segment"; seg: AdapterSegment }
 	| {
@@ -840,6 +877,8 @@ export type AdapterRenderUnit =
 			key: string;
 			items: AdapterActivityInput[];
 			sourceMessages: AdapterMessage[];
+			/** The L1 fold of one finished round; absent on every other unit. */
+			roundFold?: AdapterRoundFold;
 	  }
 	/**
 	 * A ready-made element supplied by an opt-in host transform (the team page's chips and
@@ -966,26 +1005,6 @@ function adapterTextExpanded(
 
 export interface AdapterContext {
 	lod: RenderLod;
-	/**
-	 * 这个会话是子代理。
-	 *
-	 * 只为一件事而存在：给「父代理派发任务」的 user 消息打上 `roundStart` 标记。
-	 * 那条消息的呈现形态有三种（用户气泡 / 注入气泡 / 来源卡），下游无法从形态
-	 * 反推它是不是一轮的开始；形态是展示决策，会随投影策略变化，而切轮判据必须
-	 * 稳定。所以判据在产生 spec 的这一层写死。
-	 */
-	isSubagent?: boolean;
-	/**
-	 * 保持每张工具卡独立（不折成 `tool-run-count` 汇总行）。
-	 *
-	 * 整轮折叠开启时由调用方置真。两层折叠会互相吃掉内容：低 LOD 先把一批工具调用
-	 * 压成一条「工具调用 ×N」，整轮折叠再把这批的**汇总行**收进 pill —— 于是读者
-	 * 点开 pill 看到的是一条没有明细的计数行，这一轮的工具过程等于消失。
-	 *
-	 * 置真后每张卡都是独立元素，既进得了折叠区间、也保留自己的展开身份。
-	 * 代价只在点开 pill 的那一刻：折叠着的时候仍是一行常量高度。
-	 */
-	keepToolCards?: boolean;
 	/** Explicit opt-in; absent/false preserves the historical projection. */
 	compactAuxiliaryContent?: boolean;
 	/** Actual question lifecycle from the existing async-question slot, never tool success alone. */
@@ -1918,28 +1937,6 @@ function adaptMessage(
 	visibleBlockIndices: number[] | undefined,
 	ctx: AdapterContext,
 ): ElementSpec[] {
-	const specs = adaptMessageSpecs(msg, visibleBlockIndices, ctx);
-	// 子代理的「用户」消息就是父代理派发的任务 —— 它是一轮的开始。
-	//
-	// 这条消息的呈现形态并不固定（用户气泡 / 注入气泡 / 来源卡，取决于 origin、
-	// 有没有结构化 injection 块、以及投影策略），所以下游没法靠 `kind` 反推。
-	// 形态是展示决策，切轮判据必须稳定，于是把答案写在这一层：谁产生 spec，谁
-	// 知道自己是不是子代理、这是不是一条 user 消息。
-	//
-	// 只标注，不改任何展示字段 —— measure 与 render 都不读这个键。
-	if (ctx.isSubagent === true && msg.role === "user") {
-		for (const spec of specs) {
-			spec.data = { ...(spec.data as Record<string, unknown> | undefined), roundStart: true };
-		}
-	}
-	return specs;
-}
-
-function adaptMessageSpecs(
-	msg: AdapterMessage,
-	visibleBlockIndices: number[] | undefined,
-	ctx: AdapterContext,
-): ElementSpec[] {
 	const specs: ElementSpec[] = [];
 	const blocks = messageBody(msg);
 	const indices = visibleBlockIndices ?? blocks.map((_, i) => i);
@@ -2474,7 +2471,6 @@ function adaptMessageSpecs(
 				// Only these existing bodies seal on late mount; a new post-catch-up
 				// text lane still gets its ordinary live first-chunk animation.
 				const snapshotBody = streamingMessage && typeof block._streamAnimSnapshotEpoch === "number";
-				const liveMarkdown = isLiveStreamingBlock(streamingMessage, msg, bi);
 				const lifecycleId = contentBlockLifecycleId(block);
 				specs.push({
 					kind,
@@ -2484,10 +2480,7 @@ function adaptMessageSpecs(
 
 					// Missing provenance retains the legacy shape. The render boundary maps
 					// it to explicit null, never inheriting the live narrator's current cwd.
-					...(fileReferenceContext ||
-					typeof block.revision === "number" ||
-					snapshotBody ||
-					liveMarkdown
+					...(fileReferenceContext || typeof block.revision === "number" || snapshotBody
 						? {
 								opts: {
 									...(snapshotBody ? { sealOnMount: true } : {}),
@@ -2495,7 +2488,9 @@ function adaptMessageSpecs(
 									...(typeof block.revision === "number"
 										? { contentRevision: block.revision }
 										: {}),
-									...(liveMarkdown ? { streamingContent: true } : {}),
+									...(isLiveStreamingBlock(streamingMessage, msg, bi)
+										? { streamingContent: true }
+										: {}),
 								},
 							}
 						: {}),
@@ -2643,6 +2638,11 @@ const SYSTEM_LABEL_FALLBACKS: Record<string, string> = {
 	toolCallsCount: "{count}",
 	activityTraceLabel: "Activity",
 	activityTraceCount: "{reasoning} reasoning · {tools} tools",
+	roundFoldLabel: "Process",
+	roundFoldReasoning: "{count} reasoning",
+	roundFoldTools: "{count} tools",
+	roundFoldText: "{count} messages",
+	roundFoldFailures: "{count} failed",
 	reasoningCount: "{count} reasoning steps",
 	toolGeneric: "Tool",
 	compacting: "Compacting context…",
@@ -2742,6 +2742,7 @@ const SYSTEM_LABEL_FALLBACKS: Record<string, string> = {
 	sidecarSourceBrokenCall: "Invalid tool call",
 	sidecarSourceContinuePrompt: "Continue",
 	sidecarSourceWorkspaceChanged: "Workspace changed",
+	sidecarSourceContextUpdate: "Context updated",
 	// Periodic task-digest subtitle: carries the cadence ("every N tool calls") so a
 	// routine digest reads differently from a turn-end continuation in the header.
 	cadenceEveryNTools: "every {n} tool calls",
@@ -4479,9 +4480,7 @@ function adaptToolItemFull(
 			!isActiveToolItem(item) &&
 			(item.isSubagent
 				? ctx.lod === 1
-				: // L1/L2 cards only reach here under `keepToolCards` (round folding); like L3,
-					// the measure layer ignores `opened` there, so the click must write the override.
-					ctx.lod <= 3 || (ctx.lod === 4 && !isRecentToolItem(item, ctx))),
+				: ctx.lod === 3 || (ctx.lod === 4 && !isRecentToolItem(item, ctx))),
 	};
 	if (item.isSubagent && !isCommunication) {
 		const data = buildSubagentCardData(item, ctx);
@@ -5648,9 +5647,7 @@ function toolTraceItem(
 function adaptToolRun(items: AdapterToolItem[], ctx: AdapterContext): ElementSpec[] {
 	const isSoleSubagent =
 		items.filter((item) => item.isSubagent && !isCommunicationTool(item.tc)).length === 1;
-	// `keepToolCards` 让低 LOD 也逐张出卡片 —— 整轮折叠要求这批调用保持可寻址、
-	// 可展开（见该字段的说明）。其余情况沿用历史投影：L≥3 逐张，L≤2 折成计数行。
-	if (ctx.lod >= 3 || ctx.keepToolCards === true) {
+	if (ctx.lod >= 3) {
 		const compact = ctx.compactAuxiliaryContent;
 		return items.map((item, index) => {
 			// A bubble breaks the surrounding tool frame as well as the low-LOD fold.
@@ -5827,6 +5824,8 @@ function adaptActivityItems(
 	textBodyPreferences: Record<string, TextBodyPreference>;
 	reasoningCount: number;
 	toolCount: number;
+	/** Folded assistant-text rows (L1 round fold only). */
+	textCount: number;
 	/** Indices (into `traceItems`) of the rows drilled open for a live permission form. */
 	pinnedRowIndices: number[];
 	/**
@@ -5837,6 +5836,7 @@ function adaptActivityItems(
 } {
 	let reasoningCount = 0;
 	let toolCount = 0;
+	let textCount = 0;
 	const traceItems: AdapterTraceItem[] = [];
 	const textBodyPreferences: Record<string, TextBodyPreference> = {};
 	// ⚠️ Expansion is decided per ROW KEY, and the index is recorded as the row is
@@ -5865,6 +5865,39 @@ function adaptActivityItems(
 	const consumedReasoningBlocks = new Set<number>();
 	const pinnedRowIndices: number[] = [];
 	for (const [itemIndex, item] of items.entries()) {
+		if (item.kind === "text") {
+			// Text the narrator wrote between tool calls of a finished round. It reads like
+			// a reasoning step: its first line as the title, the whole text as a markdown
+			// body the reader can open. Finished rounds hold no live content, so the
+			// message id is final and safe to key on.
+			textCount++;
+			const rowKey = `text-${item.msg.id ?? "msg"}-b${item.blockIndex}`;
+			const block = messageBody(item.msg)[item.blockIndex] as AdapterContentBlock | undefined;
+			const bodyLifecycleId = contentBlockLifecycleId(block);
+			// The standalone row's body, not the raw string: citations projected into
+			// Markdown links exactly as `markdownData` does for the L2+ text row.
+			const bodyText = block ? markdownData(block) || item.text : item.text;
+			if (bodyLifecycleId) {
+				textBodyPreferences[rowKey] = {
+					specKey: textExpansionStateKey(traceKey, bodyLifecycleId),
+				};
+			}
+			const expanded = ctx.isRowExpanded?.(traceKey, rowKey) ?? false;
+			if (expanded) expandedIndices.push(traceItems.length);
+			traceItems.push({
+				title: assistantTextRowTitle(item.text),
+				hasIcon: true,
+				iconColor: "blue",
+				key: rowKey,
+				unitId: rowKey,
+				bodyText,
+				textSource: {
+					...(item.msg.id ? { messageId: item.msg.id } : {}),
+					fileReferenceContext: normalizeFileReferenceContext(block?.fileReferenceContext),
+				},
+			});
+			continue;
+		}
 		if (item.kind === "auxiliary") {
 			const rowKey = auxiliaryContentKey(item.msg, item.blockIndex);
 			const data = buildAuxiliaryContentData(item, { labels: ctx.labels });
@@ -6097,8 +6130,46 @@ function adaptActivityItems(
 		textBodyPreferences,
 		reasoningCount,
 		toolCount,
+		textCount,
 		expandedIndices,
 		pinnedRowIndices,
+	};
+}
+
+/** First readable line of a folded text row, without its markdown markers. */
+function assistantTextRowTitle(text: string): string {
+	const firstLine = text.split("\n").find((line) => line.trim().length > 0) ?? "";
+	const plain = firstLine
+		.trim()
+		.replace(/^(#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)/, "")
+		.replace(/(\*\*|__|`)/g, "")
+		.trim();
+	return truncateTitle(plain);
+}
+
+/**
+ * Header count of a finished round's fold: only the kinds the round actually has,
+ * then how long the round took. Failures are returned apart, so the renderer can
+ * paint them red.
+ */
+function roundFoldHeader(
+	ctx: AdapterContext,
+	counts: { reasoning: number; tools: number; text: number; failures: number },
+	roundFold: AdapterRoundFold,
+): { count: string; failure?: string } {
+	const parts: string[] = [];
+	const part = (key: string, n: number) => {
+		if (n > 0) parts.push(formatSysLabel(ctx, key, { count: String(n) }));
+	};
+	part("roundFoldReasoning", counts.reasoning);
+	part("roundFoldTools", counts.tools);
+	part("roundFoldText", counts.text);
+	if (roundFold.durationMs != null) parts.push(formatProgressDuration(roundFold.durationMs / 1000));
+	return {
+		count: parts.join(" · "),
+		...(counts.failures > 0
+			? { failure: formatSysLabel(ctx, "roundFoldFailures", { count: String(counts.failures) }) }
+			: {}),
 	};
 }
 
@@ -6139,6 +6210,7 @@ export function adaptActivityUnit(
 	items: AdapterActivityInput[],
 	key: string,
 	ctx: AdapterContext,
+	roundFold?: AdapterRoundFold,
 ): ElementSpec {
 	const activity = adaptActivityItems(items, ctx, key);
 	// A row drilled open for a live permission form must be ON SCREEN, or the request
@@ -6163,6 +6235,21 @@ export function adaptActivityUnit(
 			: sysLabel(ctx, "activityTraceCount")
 					.replace(/\{reasoning\}/g, String(activity.reasoningCount))
 					.replace(/\{tools\}/g, String(activity.toolCount));
+	// A finished round's fold (L1) names what the whole round did instead of the
+	// generic activity counts, and folds whatever its recency, because a round only
+	// finishes when the reader sends the next message.
+	const roundHeader = roundFold
+		? roundFoldHeader(
+				ctx,
+				{
+					reasoning: activity.reasoningCount,
+					tools: activity.toolCount,
+					text: activity.textCount,
+					failures: failureCount,
+				},
+				roundFold,
+			)
+		: null;
 	return {
 		kind: "activity-trace",
 		key,
@@ -6171,18 +6258,23 @@ export function adaptActivityUnit(
 			: {}),
 		data: {
 			items: activity.traceItems,
-			headerLabel: sysLabel(ctx, "activityTraceLabel"),
-			headerCount:
-				ctx.compactAuxiliaryContent && failureCount > 0
+			headerLabel: sysLabel(ctx, roundHeader ? "roundFoldLabel" : "activityTraceLabel"),
+			headerCount: roundHeader
+				? roundHeader.count
+				: ctx.compactAuxiliaryContent && failureCount > 0
 					? `${countLabel} · ${failureCount} ${sysLabel(ctx, "status_fail")}`
 					: countLabel,
+			...(roundHeader?.failure ? { headerFailure: roundHeader.failure } : {}),
 			...(ctx.compactAuxiliaryContent ? { auxiliaryCount, failureCount } : {}),
 		},
 		opts: {
 			// L1 folds history behind the header but keeps the current run's rows on
 			// screen, so live activity stays readable at the simplest level.
 			collapsed:
-				ctx.lod === 1 && !hasPinnedRow && !hasOpenedRow && !isRecentActivityUnit(items, ctx),
+				ctx.lod === 1 &&
+				!hasPinnedRow &&
+				!hasOpenedRow &&
+				(roundFold !== undefined || !isRecentActivityUnit(items, ctx)),
 			itemsOpened: ctx.isExpanded?.(key) ?? false,
 			showEarlier: pinnedRowHidden || openedRowHidden || (ctx.showEarlier?.(key) ?? false),
 			// Derived while the rows were emitted, never resolved a second time — see
@@ -6269,7 +6361,7 @@ export function adaptRenderUnits(
 	for (const unit of units) {
 		const unitFirstIndex = out.length;
 		if (unit.kind === "activity") {
-			out.push(adaptActivityUnit(unit.items, unit.key, ctx));
+			out.push(adaptActivityUnit(unit.items, unit.key, ctx, unit.roundFold));
 			previousCard = undefined;
 		} else if (unit.kind === "element") {
 			out.push(unit.spec);

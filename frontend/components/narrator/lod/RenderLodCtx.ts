@@ -10,14 +10,12 @@ import { createContext, useContext } from "react";
  *  L4 (default): only the most recent two assistant run-segments expanded; earlier collapsed to headers
  *  L3: all tool cards collapsed to headers
  *  L2: reasoning and completed tool calls merge into a visible activity trace; full text
- *  L1 (simplest): the merged activity trace starts collapsed; long assistant text is clamped
+ *  L1 (simplest): the merged activity trace starts collapsed; long assistant text is clamped;
+ *      each finished round folds everything before its final reply, the text between
+ *      tool calls included, into one row (`trace/render-units.ts` foldFinishedRounds)
  *
- * Round folding is NOT a step on this scale. It used to have its own top level (a
- * sixth, "all expanded" step) which made the control read as six notches against
- * upstream's five, and left the reader unable to fold at L5 or unfold at L1.
- * It is now an independent switch (`narrafork_round_folding`) that works at every
- * level, because "do I want to see the process of finished rounds" is a different
- * question from "how much detail do I want inside each row".
+ * The scale has exactly five steps, matching upstream. A sixth "all rounds
+ * expanded" step was tried and removed (see `useNarratorLod.ts` schema v4).
  *
  * Reasoning is level-INDEPENDENT in shape: a structured reasoning run is always a
  * step trace whose rows expand to that step's markdown on click (at L1/L2 those

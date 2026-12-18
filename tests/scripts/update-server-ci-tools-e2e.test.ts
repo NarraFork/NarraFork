@@ -10,17 +10,17 @@ import {
 	publishHelperReleasePlan,
 } from "../../scripts/lib/helper-release-control";
 import {
+	EXECUTOR_MANIFEST_FILENAME,
+	EXECUTOR_PLATFORMS,
+	executorPublishedFilename,
+} from "../../shared/executor";
+import {
 	getHelperAssetName,
 	HELPER_MANIFEST_FILENAME,
 	HELPER_PLATFORMS,
 	HELPER_TOOL_VERSIONS,
 	HELPER_TOOLS,
 } from "../../shared/helper-distribution";
-import {
-	EXECUTOR_MANIFEST_FILENAME,
-	EXECUTOR_PLATFORMS,
-	executorPublishedFilename,
-} from "../../shared/remote-executor";
 
 const temporary: string[] = [];
 afterEach(async () => {

@@ -76,6 +76,8 @@ import {
 	toIntegrationDeviceSummary,
 } from "./integration-resource-service";
 import { blockReadsEnabled } from "./narrator-block-scans";
+import type { LegacyNarratorBlobKey } from "./narrator-context-blobs";
+import { messageVersionOf } from "./narrator-runtime-counters";
 import {
 	createPreparedNarratorInTransaction,
 	// Reached through `narratorService` rather than by importing `narrator-messages`
@@ -99,6 +101,7 @@ import {
 	requireOwnedExternalDevice,
 	requireOwnedExternalNarrator,
 } from "./oauth-resource-access";
+import { toolOutputBytes, toolOutputJson } from "./tool-call-output";
 
 export const EXTERNAL_MESSAGE_MAX_PAGE_LIMIT = 50;
 export const EXTERNAL_MESSAGE_TEXT_MAX_BYTES = 64 * 1024;
@@ -568,7 +571,9 @@ function externalMessageUsage(row: {
 	return Object.keys(usage).length > 0 ? usage : undefined;
 }
 
-function toExternalNarratorDto(row: typeof narrators.$inferSelect): ExternalNarratorDto {
+function toExternalNarratorDto(
+	row: Omit<typeof narrators.$inferSelect, LegacyNarratorBlobKey>,
+): ExternalNarratorDto {
 	return {
 		id: row.id,
 		title: row.title,
@@ -1347,7 +1352,7 @@ export const externalReasoningScan = {
 	findUnscannableReasoningMessages,
 } as const;
 
-const CLEARED_EXTERNAL_TOOL_SQL = sql.raw(clearedToolOutputSql("narrator_tool_calls.output_json"));
+const CLEARED_EXTERNAL_TOOL_SQL = sql.raw(clearedToolOutputSql("narrator_tool_calls"));
 
 /** SQL projection of the whitelisted short input keys; never selects `input_json`. */
 function externalToolTargetSql(): SQL<string | null> {
@@ -1396,9 +1401,7 @@ async function loadExternalToolRows(
 			>`CASE WHEN ${CLEARED_EXTERNAL_TOOL_SQL} THEN NULL ELSE octet_length(${narratorToolCalls.inputJson}) END`.as(
 				"input_bytes",
 			),
-			outputBytes: sql<number | null>`octet_length(${narratorToolCalls.outputJson})`.as(
-				"output_bytes",
-			),
+			outputBytes: sql<number | null>`${toolOutputBytes}`.as("output_bytes"),
 			inputSummaryJson: externalToolTargetSql().as("input_summary"),
 			// A bounded payload read, gated by the same octet_length guard the
 			// projection budget assumes. NULL here means "too large to inline",
@@ -1413,7 +1416,7 @@ async function loadExternalToolRows(
 			outputJson: wantPayloads
 				? sql<
 						string | null
-					>`CASE WHEN octet_length(${narratorToolCalls.outputJson}) <= ${EXTERNAL_TOOL_PAYLOAD_SELECT_MAX_BYTES} THEN ${narratorToolCalls.outputJson} END`.as(
+					>`CASE WHEN ${toolOutputBytes} <= ${EXTERNAL_TOOL_PAYLOAD_SELECT_MAX_BYTES} THEN ${toolOutputJson} END`.as(
 						"output_payload",
 					)
 				: sql<string | null>`NULL`.as("output_payload"),
@@ -1521,7 +1524,7 @@ export interface ExternalMessagePage {
 	items: ExternalNarratorMessageDto[] | ExternalMessageNode[];
 	/** Cursor for the next page in the requested direction. */
 	nextCursor: string | null;
-	/** `narrators.message_version`; lets a client skip an unchanged re-read. */
+	/** The message sync token (`narrator_runtime.message_version`); lets a client skip an unchanged re-read. */
 	documentRevision: number;
 	/** Tier actually served. */
 	detail: ExternalMessageDetail;
@@ -1610,7 +1613,8 @@ export async function listExternalNarratorMessages(
 
 	const narratorMeta = await db.query.narrators.findFirst({
 		where: eq(narrators.id, narratorId),
-		columns: { messageVersion: true },
+		columns: { id: true },
+		extras: (n) => ({ messageVersion: messageVersionOf(n).as("nrt_message_version") }),
 	});
 	if (!narratorMeta) throw new NotFoundError("Narrator", narratorId);
 	const envelope = {

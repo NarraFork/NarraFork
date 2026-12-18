@@ -19,6 +19,7 @@ import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
 import type { OutlinePlanDecisionResponse } from "@shared/outline-api";
 import type { NarratorCurrentTaskResponse } from "@shared/outline-task-board";
 import type { TeamPersonDecisionEventKind } from "@shared/project-teams";
+import type { ReasoningEffort } from "@shared/reasoning-effort";
 import {
 	MAX_EDIT_IMAGES_PER_MESSAGE,
 	MAX_EDIT_TEXT_FILES_PER_MESSAGE,
@@ -42,6 +43,7 @@ import {
 	ne,
 	notInArray,
 	or,
+	type SQL,
 	type SQLWrapper,
 	sql,
 } from "drizzle-orm";
@@ -143,9 +145,11 @@ import { readMessageLanguagePreferences } from "../lib/message-language-read";
 import { buildRuntimeModelSummary } from "../lib/model-runtime";
 import {
 	getAuthorizedNarrator,
+	getAuthorizedNarratorGate,
 	narratorPrincipalOf,
 	requireAccessToNarratorRow,
 	requireNarratorAccess,
+	requireNarratorGateAccess,
 	requireOwningNarratorAccess,
 } from "../lib/narrator-access";
 import { resolveNarratorAudiences } from "../lib/narrator-audiences";
@@ -164,11 +168,15 @@ import {
 } from "../lib/narrator-custom-traits";
 import {
 	addTrait,
+	askInPassingPromptCacheKey,
+	codexLineageFromTraits,
 	hasTrait,
 	parseSubstatus,
 	parseTraits,
 	redactInternalTraits,
 	removeTrait,
+	withCodexLineageTrait,
+	withPromptCacheKeyTrait,
 } from "../lib/narrator-utils";
 import { isPermissionMode, PERMISSION_MODES } from "../lib/permission-modes";
 import { buildPlanFileRelPath } from "../lib/plan-file-path";
@@ -319,6 +327,7 @@ import {
 	liveCompactProgress,
 	subscribeLiveCompactProgress,
 } from "../services/compact-live-state";
+import { readContextUpdateDetail } from "../services/context-update-detail";
 import { dependencyService } from "../services/dependency-service";
 import {
 	browseRemoteDirectory,
@@ -390,6 +399,12 @@ import {
 } from "../services/narrator-buffer";
 import { queueLiveCompactModel } from "../services/narrator-compact";
 import { readCommittedComposerDocument } from "../services/narrator-composer-document";
+import {
+	type LegacyNarratorBlobKey,
+	type NarratorContextBlobs,
+	type NarratorRecord,
+	narratorContextBlobExtras,
+} from "../services/narrator-context-blobs";
 import { getNarratorContextComposition } from "../services/narrator-context-composition";
 import {
 	getNarratorDraft,
@@ -444,6 +459,7 @@ import {
 	resolveLazyLineage,
 } from "../services/narrator-refs-backfill";
 import { listNarratorRounds } from "../services/narrator-rounds";
+import { bumpMessageVersionSync, messageCountOf } from "../services/narrator-runtime-counters";
 import { previewNarratorScopedForToolUses } from "../services/narrator-scoped-revert";
 import {
 	handleBashCommand,
@@ -565,6 +581,7 @@ import {
 } from "../services/teams/coordinator-drive-access";
 import { readDecisionTarget, recordTeamPersonDecision } from "../services/teams/team-decisions";
 import { personActor, runAsTeamStatusActor } from "../services/teams/team-records";
+import { toolCallRowQueryOptions } from "../services/tool-call-output";
 import { getToolEditPreview } from "../services/tool-edit-preview";
 import {
 	parseHistoricalWriteDocumentReference,
@@ -1017,7 +1034,7 @@ function unarchiveAsCaller(c: Context, id: string) {
 }
 
 narratorRoutes.use("/:id/buffer/:mid/edit", async (c, next) => {
-	await requireNarratorAccess(c, c.req.param("id"), "write");
+	await requireNarratorGateAccess(c, c.req.param("id"), "write");
 	// Refused before any lease work; the general gate below repeats it.
 	await assertCanDriveTeamCoordinator(c.req.param("id"), narratorPrincipalOf(c));
 	if (c.req.method === "DELETE") return next();
@@ -1037,7 +1054,7 @@ narratorRoutes.use("/:id/buffer/:mid", async (c, next) => {
 	if (c.req.method !== "PATCH") return next();
 	const id = c.req.param("id");
 	const messageId = c.req.param("mid");
-	await requireNarratorAccess(c, id, "write");
+	await requireNarratorGateAccess(c, id, "write");
 	await assertCanDriveTeamCoordinator(id, narratorPrincipalOf(c));
 	const rawToken = c.req.header("X-Buffer-Edit-Token");
 	const parsed =
@@ -1316,7 +1333,7 @@ narratorRoutes.use("/:id/*", async (c, next) => {
 		c.req.method === "GET" || READ_ONLY_WRITE_SUBPATHS.has(subPath)
 			? ("read" as const)
 			: ("write" as const);
-	await requireNarratorAccess(c, id, need);
+	await requireNarratorGateAccess(c, id, need);
 	if (
 		need === "write" &&
 		!COORDINATOR_UNGATED_WRITE_SUBPATHS.has(subPath) &&
@@ -1386,7 +1403,7 @@ narratorRoutes.get("/:id/submissions/:clientSubmissionId", async (c) => {
 narratorRoutes.route("/:id/file-references", fileReferenceRoutes);
 narratorRoutes.route("/:id/request-recordings", requestRecordingRoutes);
 
-// The /:id/* middleware above enforces requireNarratorAccess(..., "read").
+// The /:id/* middleware above enforces requireNarratorGateAccess(..., "read").
 narratorRoutes.get("/:id/context-composition", async (c) => {
 	return c.json(await getNarratorContextComposition(c.req.param("id"), c.req.raw.signal));
 });
@@ -1528,7 +1545,7 @@ function publicNarratorResponse<
 		substatus?: unknown;
 		askInPassingGroupId?: unknown;
 		archivedWithNarratorId?: unknown;
-	},
+	} & NarratorContextBlobs & { [K in LegacyNarratorBlobKey]?: never },
 >(narrator: T, hasDraft = false) {
 	const {
 		askInPassingGroupId: _group,
@@ -1553,8 +1570,15 @@ function publicTraitsResponse(traits: unknown): string[] {
 }
 
 const ASK_IN_PASSING_CHILD_ROWS_PER_PARENT = 20;
-const { runtimeRegistrationJson: _runtimeRegistration, ...narratorListColumns } =
-	getTableColumns(narrators);
+const {
+	runtimeRegistrationJson: _runtimeRegistration,
+	legacySystemPrompt: _legacySystemPrompt,
+	legacyContextUsageSnapshotJson: _legacyUsageSnapshot,
+	legacyContextCharCacheJson: _legacyCharCache,
+	legacyContextSummary: _legacySummary,
+	...narratorRowListColumns
+} = getTableColumns(narrators);
+const narratorListColumns = { ...narratorRowListColumns, ...narratorContextBlobExtras() };
 
 function askInPassingGroupMatches(
 	table: Record<"askInPassingGroupId" | "parentNarratorId", Column>,
@@ -1638,10 +1662,7 @@ async function askInPassingChildrenByParent(
 	archived: boolean,
 	signal: AbortSignal,
 ) {
-	const byParent = new Map<
-		string,
-		Omit<typeof narrators.$inferSelect, "runtimeRegistrationJson">[]
-	>();
+	const byParent = new Map<string, Omit<NarratorRecord, "runtimeRegistrationJson">[]>();
 	if (!parentIds.length) return byParent;
 	const host = aliasedTable(narrators, "ask_host");
 	const rows = await readQuery(
@@ -1695,8 +1716,8 @@ narratorRoutes.get("/", async (c) => {
 	//
 	// The visibility predicate is pushed into SQL rather than applied to the fetched
 	// page: filtering afterwards would break `LIMIT limit + 1` as the "hasMore"
-	// signal and make `totalCount` count narrators the caller cannot see. Returns
-	// undefined for admins, which `and(...)` treats as no extra restriction.
+	// signal. Returns undefined for admins, which `and(...)` treats as no extra
+	// restriction.
 	const principal = narratorPrincipalOf(c);
 	// Only the session lists render child rows. Filtered requests must match each row independently.
 	const grouped =
@@ -1759,7 +1780,7 @@ narratorRoutes.get("/", async (c) => {
 		const viewedIds = getNarratorIdsWithPresence();
 		if (viewedIds.size === 0) {
 			// No narrators have viewers — return empty result
-			return c.json({ items: [], hasMore: false, nextCursor: null, totalCount: 0 });
+			return c.json({ items: [], hasMore: false, nextCursor: null });
 		}
 		conditions.push(sql`${narrators.id} IN ${[...viewedIds]}`);
 	}
@@ -1772,14 +1793,16 @@ narratorRoutes.get("/", async (c) => {
 	// per-page counts computed after pagination. An approximate ordering with exact
 	// displayed numbers is the right trade here — the alternative is a correlated
 	// count(*) per candidate row, measured at 40ms per list request.
-	const sortColumnMap: Record<string, Column> = {
+	// The count lives on `narrator_runtime` (one primary-key probe per candidate row).
+	const sortColumnMap: Record<string, Column | SQL> = {
 		updatedAt: narrators.updatedAt,
 		createdAt: narrators.createdAt,
 		title: narrators.title,
-		messageCount: narrators.messageCount,
+		messageCount: messageCountOf(narrators),
 	};
 	const sortBy = rawSortBy in sortColumnMap ? rawSortBy : "updatedAt";
-	const column = sortColumnMap[sortBy];
+	// Every sort key is compared as an SQL expression (the count is a subquery).
+	const column = sql`${sortColumnMap[sortBy]}`;
 	const orderFn = sortOrder === "asc" ? asc : desc;
 	const cmpFn = sortOrder === "asc" ? gt : lt;
 
@@ -1801,23 +1824,17 @@ narratorRoutes.get("/", async (c) => {
 
 	const whereClause = cursorWhere ? and(baseWhere, cursorWhere) : baseWhere;
 
-	const [list, countResult] = await Promise.all([
-		readQuery(
-			db
-				.select(narratorListColumns)
-				.from(narrators)
-				.where(whereClause)
-				.orderBy(orderFn(column), orderFn(narrators.id))
-				.limit(limit + 1),
-			{ ...readOptions, diagnosticSource: "narrators.list.page", maxRows: limit + 1 },
-		),
-		readQuery(db.select({ count: sql<number>`count(*)` }).from(narrators).where(baseWhere), {
-			...readOptions,
-			diagnosticSource: "narrators.list.total",
-			maxRows: 1,
-		}),
-	]);
-	const totalCount = countResult[0]?.count ?? 0;
+	// One page plus one row decides `hasMore`. No total: a `count(*)` with the permission
+	// EXISTS walked every visible primary session on each list request, and no client shows it.
+	const list = await readQuery(
+		db
+			.select(narratorListColumns)
+			.from(narrators)
+			.where(whereClause)
+			.orderBy(orderFn(column), orderFn(narrators.id))
+			.limit(limit + 1),
+		{ ...readOptions, diagnosticSource: "narrators.list.page", maxRows: limit + 1 },
+	);
 
 	const hasMore = list.length > limit;
 	const rawItems = hasMore ? list.slice(0, limit) : list;
@@ -1956,7 +1973,7 @@ narratorRoutes.get("/", async (c) => {
 		}),
 	}));
 
-	return c.json({ items, hasMore, nextCursor, totalCount });
+	return c.json({ items, hasMore, nextCursor });
 });
 
 /**
@@ -2409,7 +2426,7 @@ narratorRoutes.get("/:id", async (c) => {
 					.then((result) => result.inheritance)
 					.catch(() => undefined)
 			: undefined;
-	await requireNarratorAccess(c, id, "read");
+	await requireNarratorGateAccess(c, id, "read");
 	const elapsedMs = Math.round(performance.now() - started);
 	if (elapsedMs >= 250)
 		logger.warn("Slow narrator detail hydration", { narratorId: id, elapsedMs, messageCount });
@@ -2440,7 +2457,7 @@ narratorRoutes.get("/:id", async (c) => {
 narratorRoutes.get("/:id/git/summary", async (c) => {
 	const id = c.req.param("id");
 	const narrator =
-		getAuthorizedNarrator(c, id, "read") ?? (await requireNarratorAccess(c, id, "read"));
+		getAuthorizedNarratorGate(c, id, "read") ?? (await requireNarratorGateAccess(c, id, "read"));
 	const summary = await getNarratorGitSummary(
 		id,
 		narrator.workspaceRevision,
@@ -2450,7 +2467,7 @@ narratorRoutes.get("/:id/git/summary", async (c) => {
 		if (c.req.raw.signal.aborted) throw catalogError("GIT_REQUEST_CANCELLED");
 		throw error;
 	});
-	await requireNarratorAccess(c, id, "read");
+	await requireNarratorGateAccess(c, id, "read");
 	return c.json(summary);
 });
 
@@ -2462,7 +2479,7 @@ narratorRoutes.get("/:id/git/summary", async (c) => {
  */
 narratorRoutes.get("/:id/tasks/current", async (c) => {
 	const id = c.req.param("id");
-	getAuthorizedNarrator(c, id, "read") ?? (await requireNarratorAccess(c, id, "read"));
+	getAuthorizedNarratorGate(c, id, "read") ?? (await requireNarratorGateAccess(c, id, "read"));
 	const source = await taskSourceForNarrator(id);
 	// One read of the tasks; an unreadable source shows nothing rather than failing the bar.
 	const view = await source.statusBar(c.get("user").sub).catch(() => null);
@@ -2490,7 +2507,7 @@ narratorRoutes.get("/:id/panel-state", async (c) => {
 		},
 		{ signal: c.req.raw.signal },
 	);
-	await requireNarratorAccess(c, id, "read");
+	await requireNarratorGateAccess(c, id, "read");
 	return c.json(result);
 });
 
@@ -2557,6 +2574,7 @@ narratorRoutes.put("/:id/draft", async (c) => {
 		parsed.data.sourceId,
 		parsed.data.fileReferences,
 		parsed.data.composerDocument,
+		parsed.data.baseRevision,
 	);
 
 	broadcastToUser(userId, {
@@ -2570,6 +2588,7 @@ narratorRoutes.put("/:id/draft", async (c) => {
 		updatedAt: update.updatedAt,
 		updatedBy: update.updatedBy,
 		sourceId: update.sourceId,
+		continues: update.continues,
 	});
 	await syncNarratorDraftToRecentTabs(userId, id, {
 		promote: !update.previousHasDraft && update.hasDraft,
@@ -2610,6 +2629,7 @@ narratorRoutes.post("/:id/draft/restore", async (c) => {
 		updatedAt: update.updatedAt,
 		updatedBy: update.updatedBy,
 		sourceId: update.sourceId,
+		continues: update.continues,
 	});
 	await syncNarratorDraftToRecentTabs(userId, id, {
 		promote: !update.previousHasDraft && update.hasDraft,
@@ -3398,6 +3418,9 @@ narratorRoutes.post("/:id/messages", async (c) => {
 					narrator.dangerReflectionOverride,
 				),
 				questionReflectionOverride: normalizeBooleanOverride(narrator.questionReflectionOverride),
+				compactUsePrimaryModelOverride: normalizeBooleanOverride(
+					narrator.compactUsePrimaryModelOverride,
+				),
 				autoContinuationOverride: normalizeAutoContinuationOverride(
 					narrator.autoContinuationOverride,
 				),
@@ -4617,7 +4640,7 @@ narratorRoutes.get("/:id/pretext-document", async (c) => {
 	// (rebuilding unpinned pages on drift). A second comparison here only reopened a
 	// window in which any unrelated write on a live narrator turned a good page into
 	// a 409, so this read is just the existence check.
-	await requireNarratorAccess(c, id, "read");
+	await requireNarratorGateAccess(c, id, "read");
 	const narratorMeta = await readQueryFirst(
 		db.query.narrators.findMany({ limit: 1, where: eq(narrators.id, id), columns: { id: true } }),
 		narratorSurfaceReadOptions({ signal: c.req.raw.signal }),
@@ -4854,7 +4877,7 @@ narratorRoutes.get("/:id/tool-calls/:toolUseId/file-edit-preview", async (c) => 
 	const preview = await getToolEditPreview(row, c.req.raw.signal);
 	// Blob/git IO yields: a revoked narrator ACL or message ref must not leak a
 	// response that was authorized before that asynchronous read began.
-	await requireNarratorAccess(c, c.req.param("id"), "read");
+	await requireNarratorGateAccess(c, c.req.param("id"), "read");
 	await narratorService.getToolCallPreviewMetadata(c.req.param("id"), row.toolUseId, {
 		toolCallId: row.id,
 		messageId: row.messageId,
@@ -4867,7 +4890,7 @@ narratorRoutes.get("/:id/tool-calls/:toolUseId/file-edit-preview", async (c) => 
 // repeat, so callers may pin the actual tool row or containing message.
 narratorRoutes.get("/:id/tool-calls/:toolUseId/input-document", async (c) => {
 	const narratorId = c.req.param("id");
-	await requireNarratorAccess(c, narratorId, "read");
+	await requireNarratorGateAccess(c, narratorId, "read");
 	const reference = parseHistoricalWriteDocumentReference(c.req.query());
 	const ref = await toolInputStreamSource.ensureWriteDocumentSource(
 		narratorId,
@@ -4875,7 +4898,7 @@ narratorRoutes.get("/:id/tool-calls/:toolUseId/input-document", async (c) => {
 		reference,
 		c.req.raw.signal,
 	);
-	await requireNarratorAccess(c, narratorId, "read");
+	await requireNarratorGateAccess(c, narratorId, "read");
 	c.header("Cache-Control", "no-store");
 	return c.json(ref);
 });
@@ -4891,7 +4914,7 @@ narratorRoutes.get("/:id/text-documents/:refId", async (c) => {
 		c.req.raw.signal,
 	);
 	// The existing /:id/* gate applies first; re-check ACL after async disk reads.
-	await requireNarratorAccess(c, narratorId, "read");
+	await requireNarratorGateAccess(c, narratorId, "read");
 	c.header("Cache-Control", "no-store");
 	return c.json(range);
 });
@@ -4926,7 +4949,7 @@ narratorRoutes.get("/:id/compact/:messageId/live", async (c) => {
 	const thinkingOffset = parseOffset("thinkingOffset");
 	const streamVersion =
 		c.req.query("streamVersion") === undefined ? undefined : parseOffset("streamVersion");
-	await requireNarratorAccess(c, narratorId, "read");
+	await requireNarratorGateAccess(c, narratorId, "read");
 	if (liveCompactProgress.get(messageId)?.narratorId !== narratorId) {
 		return c.json({ error: "Compact is no longer running", code: "COMPACT_NOT_RUNNING" }, 409);
 	}
@@ -5021,9 +5044,21 @@ narratorRoutes.get("/:id/compact/:messageId", async (c) => {
 	const detail = await narratorService
 		.readCompactSummaryDetail(narratorId, messageId, signal)
 		.finally(async () => {
-			if (!signal.aborted) await requireNarratorAccess(c, narratorId, "read");
+			if (!signal.aborted) await requireNarratorGateAccess(c, narratorId, "read");
 		});
 	return c.json(detail);
+});
+
+// What a host `context_update` row told the model: its snapshot's text, for the inspector.
+narratorRoutes.get("/:id/context-updates/:messageId", async (c) => {
+	const narratorId = c.req.param("id");
+	const signal = c.req.raw.signal;
+	try {
+		return c.json(await readContextUpdateDetail(narratorId, c.req.param("messageId"), signal));
+	} finally {
+		// Rechecked after the read, as for the compact detail: access may have changed.
+		if (!signal.aborted) await requireNarratorGateAccess(c, narratorId, "read");
+	}
 });
 
 export function buildRetryFailedCompactResponse(
@@ -5396,7 +5431,7 @@ narratorRoutes.delete("/:id/error-messages/:messageId", async (c) => {
 narratorRoutes.patch("/:id/compact/:messageId", async (c) => {
 	const narratorId = c.req.param("id");
 	const messageId = c.req.param("messageId");
-	const { summary } = await c.req.json();
+	const { summary } = await c.req.json<{ summary?: unknown }>();
 	if (!summary || typeof summary !== "string") throw new ValidationError("summary is required");
 	// A summary shared with a fork is copied on write, so the edit may land on a new row:
 	// re-measure that row, never the original the fork still owns.
@@ -5419,7 +5454,9 @@ narratorRoutes.post("/:id/compact", async (c) => {
 	await narratorService.getById(narratorId, undefined, { signal: c.req.raw.signal });
 	const userId = c.get("user").sub;
 	const locale = await getUserLanguage(userId);
-	const body = await c.req.json().catch(() => ({}));
+	const body: { beforeMessageId?: string | null } = await c.req
+		.json<{ beforeMessageId?: string | null }>()
+		.catch(() => ({}));
 	const beforeMessageId = body.beforeMessageId ?? undefined;
 
 	if (isCompactInProgress(narratorId)) {
@@ -5455,7 +5492,9 @@ narratorRoutes.post("/:id/compact/cancel", async (c) => {
 narratorRoutes.post("/:id/clear-context", async (c) => {
 	const narratorId = c.req.param("id");
 	await narratorService.getById(narratorId, undefined, { signal: c.req.raw.signal });
-	const body = await c.req.json().catch(() => ({}));
+	const body: { beforeMessageId?: string | null } = await c.req
+		.json<{ beforeMessageId?: string | null }>()
+		.catch(() => ({}));
 	const beforeMessageId = body.beforeMessageId ?? undefined;
 	const msg = beforeMessageId
 		? await narratorService.clearContextBefore(narratorId, beforeMessageId)
@@ -5477,7 +5516,7 @@ narratorRoutes.post("/:id/clear-context", async (c) => {
 narratorRoutes.post("/:id/plan", async (c) => {
 	const narratorId = c.req.param("id");
 	await narratorService.getById(narratorId, undefined, { signal: c.req.raw.signal });
-	const { content } = await c.req.json();
+	const { content } = await c.req.json<{ content?: unknown }>();
 	if (!content || typeof content !== "string") throw new ValidationError("content is required");
 	const msg = await narratorService.persistPlanMessage(narratorId, content);
 	return c.json(msg);
@@ -5514,7 +5553,7 @@ narratorRoutes.get("/:id/segment-compact/:messageId", async (c) => {
 	const detail = await narratorService
 		.readSegmentCompactSummaryDetail(narratorId, messageId, signal)
 		.finally(async () => {
-			if (!signal.aborted) await requireNarratorAccess(c, narratorId, "read");
+			if (!signal.aborted) await requireNarratorGateAccess(c, narratorId, "read");
 		});
 	return c.json(detail);
 });
@@ -5855,7 +5894,7 @@ narratorRoutes.patch("/:id/model", async (c) => {
 // Update permission mode
 narratorRoutes.patch("/:id/permission-mode", async (c) => {
 	const id = c.req.param("id");
-	const { permissionMode } = await c.req.json();
+	const { permissionMode } = await c.req.json<{ permissionMode?: unknown }>();
 	if (!isPermissionMode(permissionMode)) {
 		throw new ValidationError(`permissionMode must be one of: ${PERMISSION_MODES.join(", ")}`);
 	}
@@ -5992,7 +6031,7 @@ narratorRoutes.post("/:id/plan-mode/enter", async (c) => {
 		await db.query.narratorMessages.findFirst({
 			where: eq(narratorMessages.id, msg.id),
 			...bodyColumns(),
-			with: { toolCalls: true },
+			with: { toolCalls: toolCallRowQueryOptions() },
 		}),
 	);
 	if (fullMsg) {
@@ -6091,8 +6130,15 @@ narratorRoutes.post("/:id/plan-mode/exit", async (c) => {
 // Update reasoning effort
 narratorRoutes.patch("/:id/reasoning-effort", async (c) => {
 	const id = c.req.param("id");
-	const { reasoningEffort } = await c.req.json();
-	const validEfforts = ["none", "low", "medium", "high", "xhigh", "max"];
+	const { reasoningEffort } = await c.req.json<{ reasoningEffort?: ReasoningEffort | null }>();
+	const validEfforts: readonly ReasoningEffort[] = [
+		"none",
+		"low",
+		"medium",
+		"high",
+		"xhigh",
+		"max",
+	];
 	if (
 		reasoningEffort !== null &&
 		reasoningEffort !== undefined &&
@@ -6101,7 +6147,7 @@ narratorRoutes.patch("/:id/reasoning-effort", async (c) => {
 		throw new ValidationError(`reasoningEffort must be one of: ${validEfforts.join(", ")} or null`);
 	}
 	await narratorService.getById(id, undefined, { signal: c.req.raw.signal }); // ensure exists
-	await narratorService.updateReasoningEffort(id, reasoningEffort);
+	await narratorService.updateReasoningEffort(id, reasoningEffort ?? null);
 	updateNarratorReasoningEffort(id, reasoningEffort ?? null);
 	return c.json({ ok: true });
 });
@@ -6136,7 +6182,7 @@ narratorRoutes.patch("/:id/fast-mode", async (c) => {
 // Update relaxed plan toggle
 narratorRoutes.patch("/:id/relaxed-plan", async (c) => {
 	const id = c.req.param("id");
-	const { relaxedPlan } = await c.req.json();
+	const { relaxedPlan } = await c.req.json<{ relaxedPlan?: unknown }>();
 	if (typeof relaxedPlan !== "boolean") {
 		throw new ValidationError("relaxedPlan must be a boolean");
 	}
@@ -6162,6 +6208,7 @@ narratorRoutes.patch("/:id/reflection-overrides", async (c) => {
 		planReflectionAutoApproveOverride?: BooleanOverride;
 		dangerReflectionOverride?: DangerReflectionOverride;
 		questionReflectionOverride?: BooleanOverride;
+		compactUsePrimaryModelOverride?: BooleanOverride;
 		autoContinuationOverride?: AutoContinuationOverride;
 		tasksReminderIntervalOverride?: number | null;
 	} = {};
@@ -6175,6 +6222,12 @@ narratorRoutes.patch("/:id/reflection-overrides", async (c) => {
 		updates.questionReflectionOverride = parseBooleanOverride(
 			input.questionReflectionOverride,
 			"questionReflectionOverride",
+		);
+	}
+	if (Object.hasOwn(input, "compactUsePrimaryModelOverride")) {
+		updates.compactUsePrimaryModelOverride = parseBooleanOverride(
+			input.compactUsePrimaryModelOverride,
+			"compactUsePrimaryModelOverride",
 		);
 	}
 	if (Object.hasOwn(input, "dangerReflectionOverride")) {
@@ -6210,6 +6263,7 @@ narratorRoutes.patch("/:id/reflection-overrides", async (c) => {
 	if (
 		!updates.planReflectionAutoApproveOverride &&
 		!updates.questionReflectionOverride &&
+		!updates.compactUsePrimaryModelOverride &&
 		!updates.dangerReflectionOverride &&
 		!updates.autoContinuationOverride &&
 		!Object.hasOwn(updates, "tasksReminderIntervalOverride")
@@ -6579,9 +6633,8 @@ narratorRoutes.post("/:id/ask-in-passing/start", async (c) => {
 		});
 
 		// Single seq authority (narrator-refs/seq-store.ts): the shift consumes one
-		// top-of-history slot; the primitive owns both the shift and, once
-		// `narrators.next_seq` exists, the counter claim that serializes it against
-		// concurrent appends on the narrators row.
+		// top-of-history slot; the primitive owns both the shift and the
+		// `narrator_runtime.next_seq` claim that serializes it against concurrent appends.
 		// The async membership check above can predate another insertion. Resolve
 		// the source again inside the same transaction as the shift/version claim.
 		const currentRef = tx.query.narratorMessageRefs
@@ -6606,14 +6659,9 @@ narratorRoutes.post("/:id/ask-in-passing/start", async (c) => {
 			})
 			.run();
 
-		const version = tx
-			.update(narrators)
-			.set({ messageVersion: sql`${narrators.messageVersion} + 1` })
-			.where(eq(narrators.id, id))
-			.returning({ value: narrators.messageVersion })
-			.get();
+		const version = bumpMessageVersionSync(tx, id);
 
-		return { ...insertedMsg, seq: insertSeq, askInsertVersion: version?.value };
+		return { ...insertedMsg, seq: insertSeq, askInsertVersion: version };
 	});
 
 	// Broadcast so the UI updates in real-time
@@ -6659,7 +6707,13 @@ narratorRoutes.post("/:id/ask-in-passing", async (c) => {
 	const title = question.replace(/\n.*/s, "").slice(0, 80);
 
 	const source = await db.query.narrators.findFirst({
-		columns: { isAskInPassing: true, askInPassingGroupId: true, parentNarratorId: true },
+		columns: {
+			isAskInPassing: true,
+			askInPassingGroupId: true,
+			parentNarratorId: true,
+			traits: true,
+			apiConversationId: true,
+		},
 		where: eq(narrators.id, id),
 	});
 	const groupId = source?.isAskInPassing
@@ -6677,8 +6731,26 @@ narratorRoutes.post("/:id/ask-in-passing", async (c) => {
 		specCarryover: "clear",
 	});
 
-	// Lock to readOnly + mark as ask-in-passing (user can "promote" later to unlock)
-	const aipTraits = addTrait(parseTraits(newNarrator.traits), "ask-in-passing");
+	// Lock to readOnly + mark as ask-in-passing (user can "promote" later to unlock).
+	// The aside's request repeats the source's prefix, which is cached under the source's
+	// prompt cache key; sending its own fresh key would route it to a cache that never saw
+	// that prefix. Routing headers share the host session, while its thread and body identity
+	// stay independent (see the fork's apiConversationId and the side lineage below).
+	const sourcePromptCacheKey = source ? askInPassingPromptCacheKey(source) : null;
+	const sourceCodexSessionId = source
+		? (codexLineageFromTraits(source.traits)?.sessionId ?? sourcePromptCacheKey)
+		: null;
+	const aipTraits = withCodexLineageTrait(
+		withPromptCacheKeyTrait(
+			addTrait(parseTraits(newNarrator.traits), "ask-in-passing"),
+			sourcePromptCacheKey,
+		),
+		{
+			kind: "side",
+			...(sourceCodexSessionId ? { sessionId: sourceCodexSessionId } : {}),
+			...(source?.apiConversationId ? { forkedFromThreadId: source.apiConversationId } : {}),
+		},
+	);
 	await db
 		.update(narrators)
 		.set({
@@ -6719,10 +6791,7 @@ narratorRoutes.post("/:id/ask-in-passing", async (c) => {
 			set: { contentText: resolvedContentText, contextCharsJson: { segments: [] } },
 		});
 
-		tx.update(narrators)
-			.set({ messageVersion: sql`${narrators.messageVersion} + 1` })
-			.where(eq(narrators.id, id))
-			.run();
+		bumpMessageVersionSync(tx, id);
 
 		return {
 			...pendingMsg,
@@ -6779,10 +6848,7 @@ narratorRoutes.delete("/:id/ask-in-passing/:messageId", async (c) => {
 			tx.delete(narratorMessages).where(eq(narratorMessages.id, messageId)).run();
 		}
 
-		tx.update(narrators)
-			.set({ messageVersion: sql`${narrators.messageVersion} + 1` })
-			.where(eq(narrators.id, narratorId))
-			.run();
+		bumpMessageVersionSync(tx, narratorId);
 	});
 
 	// Broadcast deletion
@@ -7024,7 +7090,10 @@ narratorRoutes.post("/:id/promote", async (c) => {
 
 	await narratorTraitsLock.acquire(id, async () => {
 		const current = await narratorService.getById(id, undefined, { signal: c.req.raw.signal });
-		const unlockedTraits = removeTrait(parseTraits(current.traits), "ask-in-passing");
+		const unlockedTraits = withCodexLineageTrait(
+			withPromptCacheKeyTrait(removeTrait(parseTraits(current.traits), "ask-in-passing"), null),
+			null,
+		);
 		await db
 			.update(narrators)
 			.set({
@@ -7177,7 +7246,7 @@ narratorRoutes.post("/:id/questions/:questionId/supplement", async (c) => {
 	const userId = c.get("user").sub;
 	const locale = (await getUserLanguage(userId)) as Locale;
 	// Last await before deciding: the gate ran before the body arrived.
-	await requireNarratorAccess(c, narratorId, "write");
+	await requireNarratorGateAccess(c, narratorId, "write");
 	const result = await supplementAsyncQuestion(questionId, {
 		signal: c.req.raw.signal,
 		narratorId,
@@ -7221,7 +7290,7 @@ narratorRoutes.post("/:id/questions/:questionId/answer", async (c) => {
 
 	const locale = (await getUserLanguage(userId)) as Locale;
 	// Last await before deciding: the gate ran before the body arrived.
-	await requireNarratorAccess(c, narratorId, "write");
+	await requireNarratorGateAccess(c, narratorId, "write");
 	const result = await answerAsyncQuestion(questionId, {
 		signal: c.req.raw.signal,
 		narratorId,
@@ -7259,7 +7328,7 @@ narratorRoutes.post("/:id/questions/:questionId/dismiss", async (c) => {
 
 	const locale = (await getUserLanguage(userId)) as Locale;
 	// Last await before deciding (the gate ran before the request was read).
-	await requireNarratorAccess(c, narratorId, "write");
+	await requireNarratorGateAccess(c, narratorId, "write");
 	const result = await dismissAsyncQuestion(questionId, {
 		userId,
 		locale,
@@ -7297,7 +7366,7 @@ narratorRoutes.post("/:id/questions/:questionId/ignore", async (c) => {
 
 	const locale = (await getUserLanguage(userId)) as Locale;
 	// Last await before deciding (the gate ran before the request was read).
-	await requireNarratorAccess(c, narratorId, "write");
+	await requireNarratorGateAccess(c, narratorId, "write");
 	const result = await ignoreAsyncQuestion(questionId, {
 		userId,
 		locale,
@@ -7338,7 +7407,7 @@ async function prepareDecision(c: Context, requestId: string) {
 narratorRoutes.post("/permissions/:requestId/approve", async (c) => {
 	const requestId = c.req.param("requestId");
 	const userId = c.get("user").sub;
-	const body = await c.req.json().catch(() => ({}));
+	const body = await c.req.json<Record<string, unknown>>().catch(() => ({}));
 	const parsed = permissionDecisionSchema.safeParse({ decision: "allow", ...body });
 	const { target, assertStillAllowed } = await prepareDecision(c, requestId);
 	const resolved = await resolvePermissionOrDangerReflection(requestId, "allow", {
@@ -7366,7 +7435,7 @@ narratorRoutes.post("/permissions/:requestId/approve", async (c) => {
 narratorRoutes.post("/permissions/:requestId/deny", async (c) => {
 	const requestId = c.req.param("requestId");
 	const userId = c.get("user").sub;
-	const body = await c.req.json().catch(() => ({}));
+	const body = await c.req.json<Record<string, unknown>>().catch(() => ({}));
 	const parsed = permissionDecisionSchema.safeParse({ decision: "deny", ...body });
 	const { target, assertStillAllowed } = await prepareDecision(c, requestId);
 	const resolved = await resolvePermissionOrDangerReflection(requestId, "deny", {
@@ -7514,7 +7583,7 @@ narratorRoutes.post("/permissions/:requestId/disarm-question-reflection", async 
 // question back to the user to answer.
 narratorRoutes.post("/permissions/:requestId/stop-question-reflection", async (c) => {
 	const requestId = c.req.param("requestId");
-	const body = await c.req.json().catch(() => ({}));
+	const body: { reason?: unknown } = await c.req.json<{ reason?: unknown }>().catch(() => ({}));
 	const reason = typeof body.reason === "string" ? body.reason : undefined;
 	const stopped = await takeOverQuestionReflection(requestId, reason);
 	if (!stopped) return c.json({ error: "Question reflection request not found" }, 404);
@@ -7524,7 +7593,7 @@ narratorRoutes.post("/permissions/:requestId/stop-question-reflection", async (c
 // Stop automatic danger reflection but leave the tool permission pending for user decision
 narratorRoutes.post("/permissions/:requestId/stop-reflection", async (c) => {
 	const requestId = c.req.param("requestId");
-	const body = await c.req.json().catch(() => ({}));
+	const body: { reason?: unknown } = await c.req.json<{ reason?: unknown }>().catch(() => ({}));
 	const reason = typeof body.reason === "string" ? body.reason : undefined;
 	const stopped = await stopDangerReflectionLoop(requestId, reason);
 	if (!stopped) return c.json({ error: "Danger reflection request not found" }, 404);
@@ -7534,7 +7603,7 @@ narratorRoutes.post("/permissions/:requestId/stop-reflection", async (c) => {
 // Stop automatic plan reflection and fall back to the normal ExitPlanMode approval request
 narratorRoutes.post("/permissions/:requestId/stop-plan-reflection", async (c) => {
 	const requestId = c.req.param("requestId");
-	const body = await c.req.json().catch(() => ({}));
+	const body: { reason?: unknown } = await c.req.json<{ reason?: unknown }>().catch(() => ({}));
 	const reason = typeof body.reason === "string" ? body.reason : undefined;
 	const stopped = await takeOverExitPlanReflection(requestId, reason);
 	if (!stopped) return c.json({ error: "Plan reflection request not found" }, 404);
@@ -7544,7 +7613,7 @@ narratorRoutes.post("/permissions/:requestId/stop-plan-reflection", async (c) =>
 // Stop automatic task reflection and leave the protected-task change pending for user decision
 narratorRoutes.post("/permissions/:requestId/stop-task-reflection", async (c) => {
 	const requestId = c.req.param("requestId");
-	const body = await c.req.json().catch(() => ({}));
+	const body: { reason?: unknown } = await c.req.json<{ reason?: unknown }>().catch(() => ({}));
 	const reason = typeof body.reason === "string" ? body.reason : undefined;
 	const stopped = await takeOverTaskReflection(requestId, reason);
 	if (!stopped) return c.json({ error: "Task reflection request not found" }, 404);
@@ -8118,7 +8187,7 @@ narratorRoutes.get("/:id/permission-file-preview", async (c) => {
 narratorRoutes.get("/:id/message-tasks", async (c) => {
 	const id = c.req.param("id");
 	// Reserved collection segments skip the router's generic /:id/* gate.
-	if (!getAuthorizedNarrator(c, id, "read")) await requireNarratorAccess(c, id, "read");
+	if (!getAuthorizedNarratorGate(c, id, "read")) await requireNarratorGateAccess(c, id, "read");
 	const { listAgentMessageTasks } = await import("../services/agent-message-task-view");
 	c.header("Cache-Control", "private, no-store");
 	return c.json(await listAgentMessageTasks(id, c.req.query("cursor"), c.req.raw.signal));

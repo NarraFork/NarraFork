@@ -241,6 +241,57 @@ describe("store writes read the rows", () => {
 		expect(assembled(marker.id)).toEqual(done?.contentJson as unknown[]);
 	});
 
+	test("a compact's context occupancy is a state write, not a body change", async () => {
+		await narratorStore.appendInput("n1", "before the compact");
+		const marker = await narratorPersistence.persistCompactingMessage("n1");
+		const revisions = () =>
+			sqlite
+				.prepare(
+					`SELECT m.body_revision AS body, m.state_revision AS state,
+					COALESCE((SELECT model_history_revision FROM narrator_runtime
+						WHERE narrator_id = n.id), 0) AS history
+					FROM narrator_messages m JOIN narrators n ON n.id = m.narrator_id WHERE m.id = ?`,
+				)
+				.get(marker.id) as { body: number; state: number; history: number };
+		const before = revisions();
+		const marked = await narratorPersistence.setCompactContextPercent("n1", marker.id, {
+			before: 72,
+			after: 18,
+		});
+		expect(marked?.contentJson).toEqual([
+			expect.objectContaining({
+				type: "compact",
+				contextPercentBefore: 72,
+				contextPercentAfter: 18,
+			}),
+		]);
+		expect(marked?.seq).toBe(marker.seq);
+		expect(revisions()).toEqual({ ...before, state: before.state + 1 });
+		expect(
+			sqlite
+				.prepare("SELECT count(*) AS n FROM narrator_block_sync_queue WHERE message_id = ?")
+				.get(marker.id),
+		).toEqual({ n: 0 });
+		const row = sqlite
+			.prepare("SELECT payload, state FROM narrator_blocks WHERE message_id = ?")
+			.get(marker.id) as { payload: string; state: string };
+		expect(JSON.parse(row.payload).raw[0]).not.toHaveProperty("contextPercentBefore");
+		expect(JSON.parse(row.state).raw[0]).toMatchObject({
+			contextPercentBefore: 72,
+			contextPercentAfter: 18,
+		});
+		// Writing the same numbers again changes nothing and still answers with the marker.
+		const again = await narratorPersistence.setCompactContextPercent("n1", marker.id, {
+			after: 18,
+		});
+		expect(again?.id).toBe(marker.id);
+		expect(revisions()).toEqual({ ...before, state: before.state + 1 });
+		// Another narrator's marker is not this narrator's to label.
+		expect(
+			await narratorPersistence.setCompactContextPercent("n2", marker.id, { after: 5 }),
+		).toBeNull();
+	});
+
 	test("a finalize whose marker moved on loses the compare-and-set", async () => {
 		await narratorStore.appendInput("n1", "before the compact");
 		const marker = await narratorPersistence.persistCompactingMessage("n1");

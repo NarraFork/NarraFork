@@ -44,6 +44,12 @@ const loaders: { [K in SyncDomainReadTaskKind]: () => Promise<DomainReadModule<K
 	recallToolCallPage: async () => ({
 		read: (await import("./recall-reader")).readRecallToolCallPage,
 	}),
+	recallToolCallList: async () => ({
+		read: (await import("./recall-reader")).readRecallToolCallList,
+	}),
+	recallOverview: async () => ({
+		read: (await import("./recall-reader")).readRecallOverview,
+	}),
 	editorOperationEvidence: async () => ({
 		read: (await import("./file-read-snapshots")).readEditorOperationEvidence,
 	}),
@@ -169,7 +175,7 @@ export async function runDomainReadStream(
 			try {
 				sqlite.close(true);
 			} catch {
-				/* The one-shot owner still waits for native exit. */
+				/* This failure retires the owner; the caller still waits for native exit. */
 			}
 			throw new DbReadError(
 				"DB_READ_SNAPSHOT_CLEANUP_FAILED",

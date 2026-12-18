@@ -14,7 +14,15 @@ export const DB_INTEGRITY_PATH_ENV = "NARRAFORK_DB_INTEGRITY_PATH";
 /** Env var selecting `quick_check` (default) or the authoritative `integrity_check`. */
 export const DB_INTEGRITY_MODE_ENV = "NARRAFORK_DB_INTEGRITY_MODE";
 
-export type IntegrityProbeMode = "quick" | "full";
+export type IntegrityProbeMode = import("@shared/database-integrity").DatabaseIntegrityMode;
+
+/** A lock, I/O failure or interruption is not evidence of a malformed database. */
+export function isIntegrityCorruption(error: unknown): boolean {
+	const code = (error as { code?: unknown } | null)?.code;
+	return (
+		typeof code === "string" && (code === "SQLITE_NOTADB" || /^SQLITE_CORRUPT(?:_|$)/.test(code))
+	);
+}
 
 export type IntegrityProbeStatus =
 	/** The check ran and the database is healthy. */

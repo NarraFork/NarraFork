@@ -15,6 +15,7 @@ import type { ToolExecutionTarget } from "../../lib/agent/types";
 import { generateId } from "../../lib/id";
 import { settings } from "../../lib/settings";
 import { getDefaultLocalFileChangeRuntime } from "../file-change-runtime";
+import { messageVersionOf } from "../narrator-runtime-counters";
 import {
 	allowRetainedFileHistoryForTests,
 	retainFileHistoryForTests,
@@ -23,6 +24,7 @@ import {
 // Import the service first: persistence and the service have a pre-existing cycle.
 // Dynamic imports preserve this order when Biome sorts the static imports.
 const { narratorService } = await import("../narrator-service");
+const { drainNarratorPurge } = await import("../narrator-purge");
 const { narratorPersistence } = await import("../narrator-persistence");
 const { readEnvelopeBody } = await import("../narrator-body-writes");
 const { claimNarratorRuntime, isNarratorRuntimeBusy } = await import("../narrator-session-state");
@@ -112,7 +114,7 @@ function forkMessageId(forkId: string): string {
 
 function version(id: string): number {
 	const row = db
-		.select({ version: narrators.messageVersion })
+		.select({ version: messageVersionOf(narrators) })
 		.from(narrators)
 		.where(eq(narrators.id, id))
 		.get();
@@ -274,6 +276,8 @@ describe("live fork history rollback through real services", () => {
 			releaseSource?.();
 			releaseSource = undefined;
 			await narratorService.remove(parentId);
+			// The delete tombstones; the purge job removes the rows.
+			await drainNarratorPurge();
 			expect(
 				db
 					.select({ origin: narratorToolCalls.executionOriginToolCallId })

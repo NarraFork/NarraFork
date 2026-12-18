@@ -284,7 +284,9 @@ describe("question lifecycle closure", () => {
 			{ id: "fork-prefix-ref", narratorId: OTHER_NARRATOR_ID, messageId: MESSAGE_ID, seq: 1 },
 		]);
 		sqlite
-			.query("UPDATE narrators SET next_seq = 2 WHERE id IN (?, ?)")
+			.query(
+				"INSERT INTO narrator_runtime (narrator_id, next_seq) VALUES (?, 2), (?, 2) ON CONFLICT(narrator_id) DO UPDATE SET next_seq = 2",
+			)
 			.run(NARRATOR_ID, OTHER_NARRATOR_ID);
 		const { record } = await createAsyncQuestion({
 			narratorId: NARRATOR_ID,

@@ -1,17 +1,18 @@
 /** Immutable, source-bound remote executor distribution. */
+
+import {
+	EXECUTOR_MANIFEST_FILENAME,
+	type ExecutorManifest,
+	type ExecutorPlatform,
+	executorCachedFilename,
+} from "../../shared/executor";
+import { parseExecutorManifest } from "../../shared/executor-manifest";
 import {
 	HELPER_BINARY_MAX_BYTES,
 	type HelperSource,
 	helperSourceIdentity,
 	parseExecutorReleaseManifest,
 } from "../../shared/helper-distribution";
-import {
-	EXECUTOR_MANIFEST_FILENAME,
-	type ExecutorManifest,
-	type ExecutorPlatform,
-	executorCachedFilename,
-} from "../../shared/remote-executor";
-import { parseExecutorManifest } from "../../shared/remote-executor-manifest";
 import { DEVICE_PROTOCOL_VERSION } from "./agent/execution/rpc-types";
 import { downloadHelperBinary } from "./helper-binaries";
 import {

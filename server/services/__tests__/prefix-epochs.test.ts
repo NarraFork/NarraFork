@@ -3,7 +3,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
-import { contextUpdateOf, renderContextUpdate } from "@shared/prefix-context";
+import {
+	CONTEXT_UPDATE_DETAIL_MAX_CHARS,
+	contextUpdateOf,
+	renderContextUpdate,
+} from "@shared/prefix-context";
 import { serializeWorkspaceContext } from "@shared/workspace-context";
 import { eq } from "drizzle-orm";
 import { z } from "zod/v4";
@@ -32,10 +36,12 @@ import { workspaceContextService } from "../workspace-context-service";
 // The normal test preload supplies an isolated on-disk SQLite database. Do not
 // replace the DB module: the history/snapshot workers must see the same database.
 const { narratorService } = await import("../narrator-service");
+const { drainNarratorPurge } = await import("../narrator-purge");
 const { loadContextUpdate, PrefixContextChangedError, reconcileEpoch } = await import(
 	"../narrator-epochs"
 );
 const { narratorStore } = await import("../narrator-store");
+const { readContextUpdateDetail } = await import("../context-update-detail");
 const { narratorPersistence } = await import("../narrator-persistence");
 const { buildRuntimeHistory } = await import("../agent-runtime/history");
 const originalProviders = settings.anthropicProviders;
@@ -327,6 +333,25 @@ describe("unified prefix epochs with real SQLite history", () => {
 				?.contentText?.includes(content),
 		).toBe(true);
 		expect(changed.systemPrompt).toBe(baseline.systemPrompt);
+		// The inspector gets the text the model got, from the snapshot, cut for the reader.
+		const detail = await readContextUpdateDetail(
+			narratorId,
+			persisted.message.id,
+			new AbortController().signal,
+		);
+		expect(detail.keys).toEqual(["instructions.project"]);
+		expect(detail.truncated).toBe(true);
+		expect(detail.text).toBe(
+			renderContextUpdate([{ key: "instructions.project", value: content }]).slice(
+				0,
+				CONTEXT_UPDATE_DETAIL_MAX_CHARS,
+			),
+		);
+		// Only through a narrator whose history holds the row.
+		const other = await fixture();
+		await expect(
+			readContextUpdateDetail(other.narratorId, persisted.message.id, new AbortController().signal),
+		).rejects.toThrow();
 	});
 
 	test("registry revisions, elapsed cache age and empty managed sets never rotate the baseline", async () => {
@@ -427,6 +452,27 @@ describe("unified prefix epochs with real SQLite history", () => {
 				?.filter((tool) => tool.name === optionalTool.name)
 				.map((tool) => tool.description),
 		).toEqual(["Optional original"]);
+	});
+
+	test("a tool whose server is reconnecting is not reported unloaded", async () => {
+		const { narratorId, input } = await fixture();
+		const loaded = { ...input, current: [optionalTool.name] };
+		await reconcileEpoch(loaded);
+		const notices = async () =>
+			(await history(narratorId))
+				.map((message) => message.contentText ?? "")
+				.filter((text) => text.startsWith("tool_"));
+		const before = await notices();
+		// A restart dropped the server: the tool left the registry but is coming back.
+		const gone = { ...input, current: [] as string[], candidates: [baseTool] };
+		await reconcileEpoch({ ...gone, reconnecting: (name: string) => name === optionalTool.name });
+		expect(await notices()).toEqual(before);
+		// Back within the grace: nothing happened as far as the model is concerned.
+		await reconcileEpoch(loaded);
+		expect(await notices()).toEqual(before);
+		// Still gone once the grace is over: now the unload is real and reported.
+		await reconcileEpoch({ ...gone, reconnecting: () => false });
+		expect(await notices()).toEqual([...before, `tool_unloaded: ${optionalTool.name}`]);
 	});
 
 	test("model switches and successful compact establish new baselines and absorb updates", async () => {
@@ -643,6 +689,8 @@ describe("unified prefix epochs with real SQLite history", () => {
 			(await history(narratorId)).map((row) => row.id),
 		);
 		await narratorService.remove(narratorId);
+		// The delete tombstones; the purge job removes the rows.
+		await drainNarratorPurge();
 		const now = Date.now() + 2 * 24 * 60 * 60 * 1000;
 		for (let step = 0; ; step++) {
 			expect(step).toBeLessThan(1000);

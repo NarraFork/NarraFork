@@ -220,6 +220,8 @@ describe("narrator worktree protection and storage cleanup", () => {
 			signal(),
 		);
 		expect(created.outcome).toBe("created");
+		// The receipt must report the registered spelling, never Git's path alias.
+		expect(created.worktree?.path).toBe(prepared.destinationPath);
 		await dirty(prepared.destinationPath);
 		expect(
 			db.select({ cwd: narrators.cwd }).from(narrators).where(eq(narrators.id, narratorId)).get()

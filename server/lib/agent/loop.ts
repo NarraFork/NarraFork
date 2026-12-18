@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { ContextCharCache } from "@shared/context-composition";
 import type { ContextInputCharacters, ContextUsageSnapshot } from "@shared/context-usage";
 import { GEN_UI_STREAM_FIELDS } from "@shared/gen-ui-tool-policy";
@@ -66,6 +68,11 @@ import { StreamStaleError } from "../stream-timeout";
 import { buildUsageDataFromSnapshot } from "../usage-tracking";
 import { abortableSleep } from "./abortable-sleep";
 import { analyzeShellCommand } from "./bash-analyze";
+import {
+	type CachedPrefixForkAnchor,
+	noteCachedPrefixAnchorUsage,
+	rememberCachedPrefixAnchor,
+} from "./cached-prefix-fork";
 import { CODEX_REBUILD_HISTORY_RETRY_CODE, isCodexRebuildHistoryRetryError } from "./codex-errors";
 import { diagnosticsFromError, normalizeApiRequestDiagnostics } from "./error-diagnostics";
 import {
@@ -81,9 +88,14 @@ import {
 import { localPathSemantics } from "./execution/path-semantics";
 import { buildAdapterHistory, historyTail } from "./history-build";
 import { countInputCharacters } from "./input-characters";
-import { LoopTranscript, type TranscriptImage } from "./loop-transcript";
+import {
+	LoopTranscript,
+	type TranscriptImage,
+	type TranscriptToolResult,
+	withGatedStep,
+	withOpenCallSettled,
+} from "./loop-transcript";
 import { isMalformedRequestBodyError, summarizeRequestBody } from "./malformed-request";
-import { rememberModelTraceRequest } from "./modeltrace-request";
 import { assertNativeMediaPayload, splitNativeMediaReferences } from "./native-media";
 import { type ContentLane, OutputContentAccumulator } from "./output-content";
 import {
@@ -174,6 +186,7 @@ import type {
 	AgentToolUse,
 	ApiRequestDiagnostics,
 	ContentBlock,
+	DangerTextDecision,
 	PermissionResult,
 	ResolvedToolDefinition,
 	ToolDefinition,
@@ -613,6 +626,7 @@ const RELAXED_PLAN_READ_ONLY_TOOLS = new Set([
 	"Watch",
 	"Stop",
 	"ShareFile",
+	"ContextBrief",
 	"ContextAsk",
 	"LearningGuide",
 	"StartPipeline",
@@ -998,6 +1012,21 @@ function buildDangerReflectionLevelGuidance(
 
 type DangerReflectionPermission = Extract<PermissionResult, { behavior: "dangerReflection" }>;
 
+/**
+ * The result a reflection reads for a call of the step it reviews that has none yet. The
+ * gated call is the one the reflection's prompt asks about; it has not run.
+ */
+export function gatedCallPlaceholder(gated: boolean, locale: Locale): string {
+	if (locale === "zh-CN") {
+		return gated
+			? "尚未执行：这个调用已暂停，等待下面的检查。"
+			: "尚无结果：下面的检查开始时，这个调用还没有完成。";
+	}
+	return gated
+		? "Not run: this call is paused for the review below."
+		: "No result yet: this call had not finished when the review below started.";
+}
+
 export function buildDangerReflectionPrompt(
 	pause: DangerReflectionPermission,
 	toolName: string,
@@ -1005,21 +1034,28 @@ export function buildDangerReflectionPrompt(
 	locale: Locale,
 ): string {
 	const reflectionLevel = pause.reflectionLevel ?? "standard";
-	const basePrompt = getPrompt("dangerReflection", locale)
-		.replaceAll("{requestId}", () => pause.requestId)
-		.replaceAll("{toolName}", () => toolName)
-		.replaceAll("{inputJson}", () => JSON.stringify(input, null, 2))
-		.replaceAll("{severity}", () => pause.danger.severity)
-		.replaceAll("{reflectionLevel}", () =>
-			formatDangerReflectionLevelForPrompt(reflectionLevel, locale),
-		)
-		.replaceAll("{levelGuidance}", () =>
-			buildDangerReflectionLevelGuidance(reflectionLevel, locale),
-		)
-		.replaceAll("{summary}", () => pause.danger.summary)
-		.replaceAll("{detailsSection}", () => formatDangerDetails(pause.danger.details, locale))
-		.replaceAll("{consequencesList}", () => bulletList(pause.danger.consequences))
-		.replaceAll("{alternativesList}", () => bulletList(pause.danger.saferAlternatives));
+	const fields: Record<string, string> = {
+		requestId: pause.requestId,
+		toolName,
+		inputJson: JSON.stringify(input, null, 2),
+		severity: pause.danger.severity,
+		reflectionLevel: formatDangerReflectionLevelForPrompt(reflectionLevel, locale),
+		levelGuidance: buildDangerReflectionLevelGuidance(reflectionLevel, locale),
+		summary: pause.danger.summary,
+		detailsSection: formatDangerDetails(pause.danger.details, locale),
+		consequencesList: bulletList(pause.danger.consequences),
+		alternativesList: bulletList(pause.danger.saferAlternatives),
+		decisionRules: getPrompt(
+			pause.purpose === "permissionRuleRequest"
+				? "dangerReflectionRuleDecision"
+				: "dangerReflectionDecision",
+			locale,
+		),
+	};
+	// 只展开模板本身，不能二次替换待审命令中的占位符。
+	const basePrompt = getPrompt("dangerReflection", locale).replace(/\{(\w+)\}/g, (match, key) =>
+		Object.hasOwn(fields, key) ? fields[key] : match,
+	);
 	const appendPrompt = pause.appendPrompt?.trim();
 	if (!appendPrompt) return basePrompt;
 	// Appended last, after the level guidance and the mandatory tool-call contract, so caller
@@ -1141,7 +1177,7 @@ export interface ReflectionLoopObservation {
 	/** True only after a successful tool result from this gate's allowlist. */
 	decisionSucceeded?: boolean;
 	/** Valid danger fallback parsed from one response, never accumulated display text. */
-	dangerTextDecision?: NonNullable<ReturnType<typeof parseDangerReflectionTextFallback>>;
+	dangerTextDecision?: DangerTextDecision;
 	errors: string[];
 	invalidStates: string[];
 	/** Transient retries the nested loop performed before settling. */
@@ -1194,10 +1230,16 @@ export function buildReflectionFallbackMessage(
 		cause = zh
 			? "检查助手调用了不允许的工具或使用了无效参数"
 			: "the reviewer used a disallowed tool or invalid arguments";
-	} else {
+	} else if (failureSummary?.includes("without calling a decision tool")) {
 		cause = zh
-			? "检查助手未能在最多两轮回复内给出有效决策"
-			: "the reviewer did not produce a valid decision within at most two responses";
+			? "检查助手返回了文字，但未调用决策工具，也未给出有效决策"
+			: "the reviewer replied without calling a decision tool or providing a valid decision";
+	} else if (failureSummary?.includes("empty response")) {
+		cause = zh ? "检查助手返回了空回复" : "the reviewer returned an empty response";
+	} else if (failureSummary?.startsWith("no decision after")) {
+		cause = zh ? "重试之后仍未形成有效决策" : "no valid decision formed after retrying";
+	} else {
+		cause = zh ? "检查助手未产生可用的决策" : "the reviewer produced no usable decision";
 	}
 	const next =
 		gateLabel === "ExitPlanMode reflection"
@@ -1361,6 +1403,50 @@ const requestToolSnapshots = new WeakMap<
 	}
 >();
 
+function dangerReflectionGate(config: AgentConfig) {
+	const loop = config.reflectionLoop;
+	if (
+		loop?.context.kind !== "dangerReflection" ||
+		!loop.context.requestId ||
+		loop.allowedTools.length !== DANGER_REFLECTION_TOOLS.size ||
+		![...DANGER_REFLECTION_TOOLS].every((tool) => loop.allowedTools.includes(tool))
+	)
+		return undefined;
+	return { requestId: loop.context.requestId, locale: (config.locale as Locale) ?? "en" };
+}
+
+// 供应商可能同时上报分片和整包。通用去重只看调用编号，须先排除同号的矛盾证据。
+function hasDangerDecisionConflict(
+	event: ParsedStreamEvent,
+	known: ReadonlyMap<string, { name?: string }>,
+	completed: AgentToolUse | undefined,
+	lastStopReason: string | undefined,
+): boolean {
+	const { stopReason, toolUses, toolUseChunk: chunk } = event;
+	if (stopReason && lastStopReason && stopReason.toLowerCase() !== lastStopReason.toLowerCase())
+		return true;
+	if (!chunk && !toolUses?.length) return false;
+	const call = completed ?? toolUses?.[0];
+	const id = call?.toolUseId ?? chunk?.toolUseId;
+	if (!id?.trim()) return true;
+	const name = known.get(id)?.name || call?.name;
+	for (const tool of toolUses ?? []) {
+		if (tool.toolUseId !== id || tool.name !== name) return true;
+		if (!isDeepStrictEqual(tool.input, call?.input)) return true;
+	}
+	if (!chunk) return false;
+	if (chunk.toolUseId !== id || (name && chunk.name && name !== chunk.name)) return true;
+	// 已完成的调用只接受不带新参数的通知，或可独立核对的相同快照。
+	const raw = chunk.finalInput ?? chunk.input;
+	if (!call || raw == null) return false;
+	if (!chunk.stop) return true;
+	try {
+		return !isDeepStrictEqual(JSON.parse(raw), call.input);
+	} catch {
+		return true;
+	}
+}
+
 function buildReflectionCorrectionPrompt(config: AgentConfig): string {
 	const tools = config.reflectionLoop?.allowedTools.join(", ") ?? "";
 	// An outline plan's review (PR 8b): its comments go to the user, nothing back to the planner.
@@ -1374,6 +1460,19 @@ function buildReflectionCorrectionPrompt(config: AgentConfig): string {
 	return config.locale === "zh-CN"
 		? `检查尚未形成有效决策。你最多有${budget}决策机会；如仍有下一轮，请根据工具结果纠正工具或参数，且只调用一个当前允许的决策工具：${tools}。不要执行原操作，也不要直接修改文件；通过决策返回具体反馈，由主助手处理。不要要求主助手调用反思专用工具。`
 		: `The check has not produced a valid decision. You have at most ${strict ? "one decision response" : "two decision responses"}; if another remains, correct the tool or arguments using its result and call exactly one currently allowed decision tool: ${tools}. Do not execute the original operation or edit files; return concrete feedback through the decision for the main assistant to act on. Do not ask the main assistant to call reflection-only tools.`;
+}
+
+function createReflectionObservation(): ReflectionLoopObservation {
+	return {
+		assistantMessages: 0,
+		assistantText: "",
+		assistantTextPreview: "",
+		toolCalls: [],
+		toolResults: [],
+		errors: [],
+		invalidStates: [],
+		retries: 0,
+	};
 }
 export async function runReflectionLoop(
 	options: ReflectionLoopRunOptions,
@@ -1389,18 +1488,10 @@ export async function runReflectionLoop(
 		onProgress,
 	} = options;
 	const allowedTools = new Set(reflectionLoop.allowedTools);
+	const strictRule = reflectionLoop.context.purpose === "permissionRuleRequest";
 	const progress = createThrottledProgressReporter(onProgress);
 	const pendingApiRequests = new Map<string, ApiRequestHandle>();
-	const observed: ReflectionLoopObservation = {
-		assistantMessages: 0,
-		assistantText: "",
-		assistantTextPreview: "",
-		toolCalls: [],
-		toolResults: [],
-		errors: [],
-		invalidStates: [],
-		retries: 0,
-	};
+	const observed = createReflectionObservation();
 	// The nested loop runs on its own signal. `abortController` belongs to the gate: it
 	// fires when the gate's decision settles, whoever made it. When this reflection made
 	// the decision itself — its decision tool ran mid-stream, while the provider was still
@@ -1432,8 +1523,17 @@ export async function runReflectionLoop(
 	try {
 		const reflectionConfig: AgentConfig = {
 			...parentConfig,
+			// An active parent already consumed its first-request reset. A standalone
+			// recovery reflection without a shared turn keeps its own initial reset.
+			resetUpstreamSessionOnFirstRequest: parentConfig.codexHttpTurn
+				? false
+				: parentConfig.resetUpstreamSessionOnFirstRequest,
 			signal: loopAbort.signal,
-			maxTurns: Number.isFinite(maxTurns) ? Math.max(1, Math.min(2, Math.floor(maxTurns))) : 2,
+			maxTurns: strictRule
+				? 1
+				: Number.isFinite(maxTurns)
+					? Math.max(1, Math.min(2, Math.floor(maxTurns)))
+					: 2,
 			reflectionLoop,
 			// The parent's system prompt is inherited: the projected request starts as the parent's did.
 			getRuntimeSettingsOverride: undefined,
@@ -1443,6 +1543,10 @@ export async function runReflectionLoop(
 			onToolsCharacters: undefined,
 			// Auxiliary decision tools are not the original filesystem execution attempt.
 			onToolExecutionFinalAuthorization: undefined,
+			// 危险决策会直接解除暂停，必须等流结束才能排除截断和冲突的后续调用。
+			deferEagerToolsForSafeStop:
+				reflectionLoop.context.kind === "dangerReflection" ||
+				parentConfig.deferEagerToolsForSafeStop,
 			// Reflection is an auxiliary call: follow the user's retry policy but
 			// hard-cap attempts (e.g. don't inherit an infinite/-1 or oversized
 			// maxTransientRetries from the parent primary loop).
@@ -1461,7 +1565,9 @@ export async function runReflectionLoop(
 			getAfterToolsInjections: undefined,
 			onCompletedToolCount: undefined,
 			silentToolCallThreshold: -1,
-			shouldStop: () => observed.decisionSucceeded === true,
+			shouldStop: () =>
+				observed.decisionSucceeded === true ||
+				reflectionLoop.context.isCurrentDangerPause?.() === false,
 			shouldYieldToInput: undefined,
 			guidanceSignal: undefined,
 			urgentGuidanceSignal: undefined,
@@ -1514,23 +1620,24 @@ export async function runReflectionLoop(
 				progress.addOutput(event.text);
 				continue;
 			}
+			if (
+				event.type === "done" &&
+				event.dangerTextDecision &&
+				!loopAbort.signal.aborted &&
+				!observed.decisionSucceeded &&
+				!observed.errors.length &&
+				!observed.invalidStates.length &&
+				pendingApiRequests.size === 0
+			) {
+				observed.dangerTextDecision = event.dangerTextDecision;
+			}
 			if (event.type === "assistant_message") {
 				observed.assistantMessages++;
 				if (event.text) {
 					observed.assistantText = `${observed.assistantText}${event.text}`.slice(0, 4000);
-					if (
-						reflectionLoop.context.kind === "dangerReflection" &&
-						reflectionLoop.context.purpose !== "permissionRuleRequest"
-					) {
-						const textDecision = parseDangerReflectionTextFallback(event.text);
-						if (textDecision) observed.dangerTextDecision = textDecision;
-					}
 				}
 				if (!observed.assistantTextPreview && event.text) {
 					observed.assistantTextPreview = event.text.slice(0, 500);
-				}
-				for (const toolUse of event.toolUses) {
-					observed.toolCalls.push(toolUse.name);
 				}
 			} else if (event.type === "tool_call") {
 				observed.toolCalls.push(event.toolName);
@@ -1561,21 +1668,27 @@ export async function runReflectionLoop(
 					delayMs: event.delayMs,
 					message: event.message,
 				});
-			} else if (event.type === "error") {
-				observed.errors.push(event.message);
+			} else if (
+				event.type === "error" ||
+				event.type === "resumable_error" ||
+				event.type === "retryable_error" ||
+				event.type === "context_length_exceeded" ||
+				event.type === "model_unavailable" ||
+				event.type === "payment_required" ||
+				event.type === "silent_disconnect"
+			) {
+				const message = event.type === "silent_disconnect" ? "Silent disconnect" : event.message;
+				observed.errors.push(message);
 				logger.warn(`${label} ended with error`, {
 					narratorId: parentConfig.narratorId,
 					kind: reflectionLoop.context.kind,
 					requestId: reflectionLoop.context.requestId,
 					retries: observed.retries,
-					message: event.message,
+					message,
 				});
 			}
 		}
-		if (
-			reflectionLoop.context.purpose === "permissionRuleRequest" &&
-			(loopAbort.signal.aborted || pendingApiRequests.size > 0)
-		)
+		if (strictRule && (loopAbort.signal.aborted || pendingApiRequests.size > 0))
 			observed.errors.push(
 				"Permission rule reflection did not finish its provider request normally",
 			);
@@ -1605,6 +1718,7 @@ async function runDangerReflectionLoop(
 	pause: DangerReflectionPermission,
 	toolUse: AgentToolUse,
 	reflectionAbort: AbortController,
+	isCurrentDangerPause: () => boolean,
 ): Promise<ReflectionLoopObservation> {
 	const locale = (parentConfig.locale as Locale) ?? "en";
 	const { broadcastDangerReflectionProgress } = await import(
@@ -1614,11 +1728,14 @@ async function runDangerReflectionLoop(
 		parentConfig,
 		rows,
 		prompt: buildDangerReflectionPrompt(pause, toolUse.name, pause.input, locale),
-		onProgress: (snapshot) => broadcastDangerReflectionProgress(pause.requestId, snapshot),
+		onProgress: (snapshot) => {
+			if (isCurrentDangerPause()) broadcastDangerReflectionProgress(pause.requestId, snapshot);
+		},
 		reflectionLoop: {
 			allowedTools: [...DANGER_REFLECTION_TOOLS],
 			context: {
 				kind: "dangerReflection",
+				isCurrentDangerPause,
 				purpose: pause.purpose,
 				requestId: pause.requestId,
 				toolUseId: toolUse.toolUseId,
@@ -1629,9 +1746,6 @@ async function runDangerReflectionLoop(
 			},
 		},
 		abortController: reflectionAbort,
-		// Permission-rule approvals require a single clean decision; preserve that
-		// stricter security contract rather than accepting a corrected approval.
-		maxTurns: pause.purpose === "permissionRuleRequest" ? 1 : 2,
 		label: "Danger reflection loop",
 	});
 }
@@ -1701,68 +1815,31 @@ async function runTaskReflectionLoop(
 	});
 }
 
-function parseDangerReflectionTextFallback(
-	text: string,
-): { action: "confirm"; reflection?: string } | { action: "cancel"; reason?: string } | null {
-	// Keep fallback JSON parsing bounded, independently of accumulated display text.
-	const match = text.slice(0, 4000).match(/<DangerDecision>\s*([\s\S]*?)\s*<\/DangerDecision>/i);
+function parseDangerReflectionTextFallback(text: string): DangerTextDecision | null {
+	// 不截取前缀：被截掉的部分可能是否定语或第二个决策。
+	if (text.length > 4000) return null;
+	const match = text.trim().match(/^<DangerDecision>([\s\S]+)<\/DangerDecision>$/);
 	if (!match) return null;
 	try {
-		const parsed = JSON.parse(match[1]) as {
-			action?: unknown;
-			reflection?: unknown;
-			reason?: unknown;
-		};
-		if (parsed.action === "confirm") {
-			return {
-				action: "confirm",
-				reflection: typeof parsed.reflection === "string" ? parsed.reflection : undefined,
-			};
-		}
-		if (parsed.action === "cancel") {
-			return {
-				action: "cancel",
-				reason: typeof parsed.reason === "string" ? parsed.reason : undefined,
-			};
-		}
+		const json = match[1];
+		const parsed = JSON.parse(json);
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+		// JSON.parse 会覆盖同名键；剔除字符串后必须恰好只有两个字段分隔符。
+		if (json.replace(/"(?:[^"\\]|\\.)*"/g, "").split(":").length !== 3) return null;
+		const { action } = parsed;
+		if (action !== "confirm" && action !== "cancel") return null;
+		const field = action === "confirm" ? "reflection" : "reason";
+		const detail = parsed[field];
+		if (
+			typeof detail !== "string" ||
+			!detail.trim() ||
+			/^(?:\.{3}|…)$/.test(detail.trim()) ||
+			/<\/?DangerDecision>/i.test(detail)
+		)
+			return null;
+		return action === "confirm" ? { action, reflection: detail } : { action, reason: detail };
 	} catch {
 		return null;
-	}
-	return null;
-}
-
-async function setDangerReflectionAbortController(
-	requestId: string,
-	reflectionAbortController: AbortController,
-): Promise<void> {
-	const { pendingDangerReflections } = await import("@server/services/narrator-session-state");
-	const pending = pendingDangerReflections.get(requestId);
-	if (pending) pending.reflectionAbortController = reflectionAbortController;
-}
-
-async function isDangerReflectionWaitingForUser(requestId: string): Promise<boolean> {
-	const { pendingDangerReflections } = await import("@server/services/narrator-session-state");
-	return pendingDangerReflections.get(requestId)?.reflectionStoppedByUser === true;
-}
-
-/**
- * Drop the in-memory pause entry for a decided gate.
- *
- * A user takeover (`reflectionStoppedByUser`) deliberately keeps the entry alive: the decision
- * moved to the user and `resolvePermissionOrDangerReflection` still needs to find it.
- */
-async function discardDangerReflectionRuntimeState(requestId: string): Promise<void> {
-	try {
-		const { pendingDangerReflections } = await import("@server/services/narrator-session-state");
-		const pending = pendingDangerReflections.get(requestId);
-		if (!pending || pending.reflectionStoppedByUser) return;
-		pending.cleanup();
-		pendingDangerReflections.delete(requestId);
-	} catch (err) {
-		logger.warn("Failed to discard danger reflection runtime state", {
-			requestId,
-			err: String(err),
-		});
 	}
 }
 
@@ -1772,137 +1849,112 @@ export async function resolveDangerReflectionDecision(
 	pause: DangerReflectionPermission,
 	toolUse: AgentToolUse,
 ): Promise<PermissionResult> {
+	const { pendingDangerReflections } = await import("@server/services/narrator-session-state");
+	const { requestId } = pause;
+	const pending = pendingDangerReflections.get(requestId);
+	const failureMessage = (summary?: string) =>
+		buildReflectionFallbackMessage("Danger reflection", summary, (config.locale as Locale) ?? "en");
+	// 暂停已消失时只采纳已落定的原决定，不能等待不存在的请求或结算同号的新请求。
+	const settledOrDeny = (message = failureMessage()) =>
+		Promise.race<PermissionResult>([pause.decision, { behavior: "deny", message }]);
+	if (
+		!pending ||
+		pending.narratorId !== config.narratorId ||
+		pending.toolUseId !== toolUse.toolUseId ||
+		pending.fingerprint !== pause.fingerprint
+	)
+		return settledOrDeny();
+	if (pending.reflectionStoppedByUser) return pause.decision;
 	const reflectionAbort = new AbortController();
-	await setDangerReflectionAbortController(pause.requestId, reflectionAbort);
-	let reflectionDone = false;
-	// The `.catch()` must sit HERE, at the source, not on the race arm below.
-	//
-	// A bare `reflectionPromise.then(onFulfilled)` propagates a rejection straight into
-	// `Promise.race`, so a throwing reflection loop (an unresolvable model id reaching
-	// `resolveProviderAndModel`, a failed dynamic import, a SQLite error while recording the
-	// auxiliary request) rejected this whole function and SKIPPED the fallback below. Nothing
-	// then resolved `pause.decision`, nothing wrote the tool row, and nothing removed the
-	// `pendingDangerReflections` entry — the gate stayed `pending`/`running` forever, showing a
-	// "still reflecting" card that survived reloads because the backend really was stuck.
-	//
-	// Converting the rejection to a fulfilment keeps the fallback path reachable, which is what
-	// cancels the gate and converges the row. The plan and task gates already do exactly this.
-	const reflectionPromise = runDangerReflectionLoop(config, rows, pause, toolUse, reflectionAbort)
-		.catch((err) => {
-			const crashMessage = extractErrorMessage(err);
-			logger.warn("Danger reflection loop ended unexpectedly", {
-				narratorId: config.narratorId,
-				requestId: pause.requestId,
-				err: crashMessage,
-			});
-			// Preserve the crash as a normal observation so the fallback below can name it.
-			// Returning bare `undefined` here is what made every crash surface as the generic
-			// "did not call DangerConfirm or DangerCancel".
-			const crashed: ReflectionLoopObservation = {
-				assistantMessages: 0,
-				assistantText: "",
-				assistantTextPreview: "",
-				toolCalls: [],
-				toolResults: [],
-				errors: [crashMessage],
-				invalidStates: [],
-				retries: 0,
-			};
-			crashed.failureSummary = summarizeReflectionFailure(crashed, { threw: true });
-			return crashed;
-		})
-		.finally(() => {
-			reflectionDone = true;
+	pending.reflectionAbortController = reflectionAbort;
+	const isCurrentDangerPause = () =>
+		pendingDangerReflections.get(requestId) === pending &&
+		pending.reflectionAbortController === reflectionAbort &&
+		!pending.reflectionStoppedByUser;
+
+	// 异常也要走失败结算，否则父工具和检查卡片会一直挂起。
+	const reflectionPromise = runDangerReflectionLoop(
+		config,
+		rows,
+		pause,
+		toolUse,
+		reflectionAbort,
+		isCurrentDangerPause,
+	).catch((err) => {
+		const crashMessage = extractErrorMessage(err);
+		logger.warn("Danger reflection loop ended unexpectedly", {
+			narratorId: config.narratorId,
+			requestId: pause.requestId,
+			err: crashMessage,
 		});
-	if (pause.purpose === "permissionRuleRequest") {
-		// Confirm is only a candidate in this domain. Await clean provider/loop completion
-		// before letting the permission service persist approval and consume the receipt.
-		const observed = await reflectionPromise;
+		const crashed = createReflectionObservation();
+		crashed.errors.push(crashMessage);
+		crashed.failureSummary = summarizeReflectionFailure(crashed, { threw: true });
+		return crashed;
+	});
+	try {
+		// 先选出胜者，再做有副作用的兜底。规则申请的确认只是候选，必须等待完整审查。
+		const strictRule = pause.purpose === "permissionRuleRequest";
+		const observed = strictRule
+			? await reflectionPromise
+			: await Promise.race([
+					pause.decision.finally(() => reflectionAbort.abort()),
+					reflectionPromise,
+				]);
+		if ("behavior" in observed) return observed;
+		const {
+			cancelDangerReflection,
+			confirmDangerReflection,
+			completePermissionRuleRequestReflection,
+		} = await import("@server/services/narrator-permission");
+		if (pending.reflectionStoppedByUser) return pause.decision;
+		if (!isCurrentDangerPause()) return settledOrDeny();
 		const completedNormally =
 			!config.signal.aborted &&
 			!reflectionAbort.signal.aborted &&
 			observed.errors.length === 0 &&
 			observed.invalidStates.length === 0;
-		const validToolDecision =
-			observed.toolResults.filter(
-				(result) => result.toolName === "DangerConfirm" && !result.isError,
-			).length === 1 &&
-			!observed.toolResults.some((result) => result.isError || result.toolName === "DangerCancel");
-		const { completePermissionRuleRequestReflection, cancelDangerReflection } = await import(
-			"@server/services/narrator-permission"
-		);
-		const completed = await completePermissionRuleRequestReflection(pause.requestId, {
-			completedNormally,
-			validToolDecision,
-			usedTextFallback: false,
-		});
-		if (!completed && !(await isDangerReflectionWaitingForUser(pause.requestId))) {
-			await cancelDangerReflection(
-				pause.requestId,
-				"Permission rule reflection did not complete with a valid tool decision",
-				undefined,
-				{ failed: true },
-			);
-		}
-		const decision = await pause.decision;
-		await discardDangerReflectionRuntimeState(pause.requestId);
-		return decision;
-	}
-	const decision = await Promise.race([
-		pause.decision.finally(() => reflectionAbort.abort()),
-		reflectionPromise.then(async (observed) => {
-			if (await isDangerReflectionWaitingForUser(pause.requestId)) {
-				return pause.decision;
-			}
-
-			const textFallback = observed.dangerTextDecision;
-			if (textFallback) {
-				const { cancelDangerReflection, confirmDangerReflection } = await import(
-					"@server/services/narrator-permission"
-				);
-				const resolved =
-					textFallback.action === "confirm"
-						? await confirmDangerReflection(pause.requestId, textFallback.reflection)
-						: await cancelDangerReflection(pause.requestId, textFallback.reason);
-				if (resolved) return pause.decision;
-			}
-
-			// Name the actual cause. The gate is being denied either way, but "provider error
-			// after 3 retries: 520 Web server is returning an unknown error" tells the user to
-			// retry, whereas "the model replied without calling a decision tool" tells them the
-			// model misbehaved — the old single generic sentence told them neither.
-			const fallbackMessage = buildReflectionFallbackMessage(
-				"Danger reflection",
-				observed.failureSummary,
-				(config.locale as Locale) ?? "en",
-			);
-			const { cancelDangerReflection } = await import("@server/services/narrator-permission");
-			const cancelled = await cancelDangerReflection(pause.requestId, fallbackMessage, undefined, {
-				failed: true,
+		if (strictRule) {
+			const validToolDecision =
+				observed.assistantMessages === 1 &&
+				observed.toolCalls.length === 1 &&
+				observed.toolResults.length === 1 &&
+				observed.toolResults[0].toolName === "DangerConfirm" &&
+				!observed.toolResults[0].isError;
+			const completed = await completePermissionRuleRequestReflection(requestId, {
+				completedNormally,
+				validToolDecision,
+				usedTextFallback: false,
 			});
-			if (cancelled) return pause.decision;
-
-			// If the cancellation path could not find the pending request, do not leave the
-			// parent narrator waiting on an unresolved decision. Prefer an already-settled
-			// decision (e.g. the user resolved it at the same time); otherwise fail closed.
-			const alreadySettled = await Promise.race<PermissionResult | null>([
-				pause.decision,
-				Promise.resolve(null),
-			]);
-			const fallbackDecision: PermissionResult = { behavior: "deny", message: fallbackMessage };
-			return alreadySettled ?? fallbackDecision;
-		}),
-	]);
-	if (!reflectionDone) {
-		reflectionPromise.catch((err) => {
-			logger.warn("Danger reflection loop cleanup failed", { err: String(err) });
-		});
+			if (completed) return await pause.decision;
+		} else if (completedNormally && observed.dangerTextDecision) {
+			const decision = observed.dangerTextDecision;
+			const resolved =
+				decision.action === "confirm"
+					? await confirmDangerReflection(requestId, decision.reflection)
+					: await cancelDangerReflection(requestId, decision.reason);
+			if (resolved) return await pause.decision;
+		}
+		const message = failureMessage(observed.failureSummary);
+		if (
+			isCurrentDangerPause() &&
+			(await cancelDangerReflection(requestId, message, undefined, { failed: true }))
+		)
+			return await pause.decision;
+		return pending.reflectionStoppedByUser ? pause.decision : settledOrDeny(message);
+	} finally {
+		if (isCurrentDangerPause()) {
+			try {
+				pending.cleanup();
+				if (isCurrentDangerPause()) pendingDangerReflections.delete(requestId);
+			} catch (err) {
+				logger.warn("Failed to discard danger reflection runtime state", {
+					requestId,
+					err: String(err),
+				});
+			}
+		}
 	}
-	// Whichever arm won, this gate is decided. A surviving runtime entry would keep the
-	// narrator tagged "reflecting" and let a later takeover act on a resolved gate, so drop
-	// it unconditionally — every resolve path is idempotent about an already-removed entry.
-	await discardDangerReflectionRuntimeState(pause.requestId);
-	return decision;
 }
 
 interface ExitPlanReflectionGateResult {
@@ -2330,7 +2382,7 @@ type PlanReflectionOverrideLoader = (
 
 /**
  * Test seam for the ExitPlanMode reflection gate's decision-time DB reload.
- * Production always uses narratorService.getById; tests inject a loader to pin
+ * Production reads the one column with narratorService.getColumns; tests inject a loader to pin
  * the "pass-start snapshot vs live override" split without a real database.
  */
 let planReflectionOverrideLoader: PlanReflectionOverrideLoader | null = null;
@@ -2349,7 +2401,7 @@ async function loadLivePlanReflectionAutoApproveOverride(
 		planReflectionOverrideLoader ??
 		(async (id) => {
 			const { narratorService } = await import("../../services/narrator-service");
-			return narratorService.getById(id);
+			return narratorService.getColumns(id, { planReflectionAutoApproveOverride: true });
 		});
 	try {
 		const row = await loader(narratorId);
@@ -2713,9 +2765,20 @@ interface ExecuteToolAfterReflectionsOptions {
 export async function executePersistedToolAfterReflections(
 	tu: AgentToolUse,
 	config: AgentConfig,
-	rows: readonly DbMessage[],
+	storedRows: readonly DbMessage[],
 	options: Parameters<typeof executeTool>[2] & { recoveryGate?: PersistedRecoveryGate } = {},
 ): Promise<ToolExecResult> {
+	// Recovery bypasses agentLoop, so establish the same per-invocation turn identity
+	// before any reflection or Agent delegation can observe the recovered config.
+	const turnId = config.turnId ?? randomUUID();
+	const rootTurnId = config.rootTurnId ?? config.codexLineage?.rootTurnId ?? turnId;
+	// The stored call is still open, and open calls never reach the model: answer it with
+	// the gate's placeholder so a reflection on it sees the call it reviews.
+	const rows = withOpenCallSettled(
+		storedRows,
+		tu.toolUseId,
+		gatedCallPlaceholder(true, (config.locale as Locale) ?? "en"),
+	);
 	if (options.recoveryGate?.executionStartedAt) {
 		return {
 			output: "Recovery refused: tool execution already started",
@@ -2737,6 +2800,8 @@ export async function executePersistedToolAfterReflections(
 	const originalPermissionHandler = config.permissionHandler;
 	const recoveredConfig: AgentConfig = {
 		...config,
+		turnId,
+		rootTurnId,
 		toolExecutionBindings: new WeakMap(),
 		permissionHandler: async (name, input, toolUseId, permissionOptions) => {
 			if (options.recoveryGate && permissionOptions) {
@@ -2856,7 +2921,7 @@ async function executeToolAfterReflections(
 				preAdmissionComplete,
 				...(preFrozenExecution && { preFrozenTarget: preFrozenExecution.target }),
 			});
-			return config.reflectionLoop && result.isError
+			return config.reflectionLoop && result.isError && !dangerReflectionGate(config)
 				? { ...result, output: `${result.output}\n\n${buildReflectionCorrectionPrompt(config)}` }
 				: result;
 		};
@@ -3090,6 +3155,15 @@ async function* agentLoopInMetadataSnapshot(
 	images?: Array<{ format: string; base64: string }>,
 	media?: readonly (MediaRef | NativeMediaInput)[],
 ): AsyncGenerator<AgentEvent> {
+	// One identity for the whole loop invocation: retries, tool follow-ups and nested
+	// reflections all reuse it. Mutating the config is deliberate — runReflectionLoop
+	// spreads this same object so an in-turn review cannot accidentally open a new turn.
+	const turnId = config.turnId ?? randomUUID();
+	config.turnId = turnId;
+	const codexHttpTurn = config.codexHttpTurn ?? {};
+	config.codexHttpTurn = codexHttpTurn;
+	const rootTurnId = config.rootTurnId ?? turnId;
+	config.rootTurnId = rootTurnId;
 	const guidanceSignal =
 		config.guidanceSignal && config.urgentGuidanceSignal
 			? AbortSignal.any([config.guidanceSignal, config.urgentGuidanceSignal])
@@ -3118,6 +3192,7 @@ async function* agentLoopInMetadataSnapshot(
 		searchScope?.remainingTurns ?? Number.POSITIVE_INFINITY,
 	);
 	const locale = (config.locale as Locale) ?? "en";
+	const dangerReflection = dangerReflectionGate(config);
 
 	// Durable refs are the transcript's authority. Direct low-level byte inputs are
 	// validated and persisted once, never copied into rows or diagnostic events.
@@ -3141,6 +3216,26 @@ async function* agentLoopInMetadataSnapshot(
 	 */
 	const requestRows = (): DbMessage[] =>
 		transcript.withInput(uncommittedInput.text, uncommittedInput.images, uncommittedInput.media);
+	/**
+	 * The step the model is answering with, from its first call until it joins the
+	 * transcript (only once its tools have run). A reflection gating one of its calls
+	 * must see the step that made the call: without it the reviewer reads a conversation
+	 * in which the call never happened, and may refuse it as untraceable.
+	 */
+	let openStep:
+		| {
+				content: () => ContentBlock[];
+				result: (toolUseId: string) => TranscriptToolResult | undefined;
+		  }
+		| undefined;
+	/** The rows a gate on `toolUseId` starts from: the request's rows, then the open step. */
+	const gateRows = (toolUseId: string): DbMessage[] => {
+		const rows = requestRows();
+		if (!openStep) return rows;
+		return withGatedStep(rows, openStep.content(), openStep.result, (id) =>
+			gatedCallPlaceholder(id === toolUseId, locale),
+		);
+	};
 
 	// Permission checks must be serialized even when tools themselves are parallel-safe.
 	// This prevents concurrent permission prompts / danger reflection loops from racing each other.
@@ -3151,7 +3246,7 @@ async function* agentLoopInMetadataSnapshot(
 			const result = await originalPermissionHandler(toolName, input, toolUseId, options);
 			if (result.behavior !== "dangerReflection") return result;
 
-			return resolveDangerReflectionDecision(config, requestRows(), result, {
+			return resolveDangerReflectionDecision(config, gateRows(toolUseId), result, {
 				toolUseId,
 				name: toolName,
 				input: result.input,
@@ -3670,6 +3765,8 @@ async function* agentLoopInMetadataSnapshot(
 		replayedInjectionMessageIds = new Set(replacement.replayedInjectionMessageIds ?? []);
 		if (replacement.systemPrompt != null) {
 			config.systemPrompt = replacement.systemPrompt;
+			// The summary travels with the prompt it was rendered into; unknown otherwise.
+			config.contextSummary = replacement.contextSummary;
 		}
 		hostHistory = withSystemPrompt(replacement.history);
 		transcript.replace(replacement.rows);
@@ -3874,6 +3971,13 @@ async function* agentLoopInMetadataSnapshot(
 				}
 			}
 
+			// 纯文本、空答和工具失败共用同一条末轮提醒，不依赖工具结果能否回放。
+			if (!isFirstTurn && dangerReflection) {
+				nextTurnContent = getPrompt("dangerReflectionCorrection", locale).replace(
+					"{requestId}",
+					() => dangerReflection.requestId,
+				);
+			}
 			const baseContent = isFirstTurn ? userText : nextTurnContent;
 			const currentInputParts = pendingInputParts.splice(0);
 			let content = combinePendingInput(baseContent, currentInputParts);
@@ -4078,7 +4182,7 @@ async function* agentLoopInMetadataSnapshot(
 				const agentReceipt = tu.name === "Agent" ? Promise.withResolvers<void>() : undefined;
 				if (agentReceipt) agentReceipts.set(tu, agentReceipt.resolve);
 				const execution = settleToolExecutionResult(
-					executeToolAfterReflections(tu, invocationConfig, requestRows(), locale, {
+					executeToolAfterReflections(tu, invocationConfig, gateRows(tu.toolUseId), locale, {
 						executeOptions: { agentReceiptSettlement: agentReceipt?.promise },
 					}).then(withDurableToolMedia),
 				);
@@ -4263,12 +4367,30 @@ async function* agentLoopInMetadataSnapshot(
 						(block): ContentBlock => ({ type: "redacted_thinking", ...block }),
 					),
 				]);
+			// Gates on this step's calls read the step as it stands when they start.
+			openStep = {
+				content: () => orderedAssistantContent(toolUses),
+				result: (toolUseId) => {
+					const settled = settledResults.get(toolUseId);
+					return (
+						settled && {
+							output: settled.output,
+							isError: settled.isError,
+							broken: settled.broken,
+							images: settled.images,
+							imageRefs: settled.imageRefs,
+							mediaRefs: settled.mediaRefs,
+						}
+					);
+				},
+			};
 			// Track whether the provider reported usage data during this turn
 			let receivedUsage = false;
 			// Per-attempt evidence for the empty-response guard (reset on every retry).
 			let streamEventCount = 0;
 			let contentlessEventCount = 0;
 			let lastStopReason: string | undefined;
+			let dangerDecisionConflict = false;
 			const namelessToolUseIds = new Set<string>();
 
 			/**
@@ -4425,6 +4547,8 @@ async function* agentLoopInMetadataSnapshot(
 			let requestContextPercent: number | undefined;
 			let upstreamContextPercent: number | undefined;
 			let requestRawContextWindow: number | undefined;
+			/** This attempt's cached-prefix anchor, annotated with the usage it reports. */
+			let requestCachedPrefixAnchor: CachedPrefixForkAnchor | undefined;
 			let inputCharacters: ContextInputCharacters | null = null;
 			let inputComposition: ContextCharCache | null = null;
 			let contextSnapshot: ContextUsageSnapshot | undefined;
@@ -5140,6 +5264,7 @@ async function* agentLoopInMetadataSnapshot(
 				streamEventCount = 0;
 				contentlessEventCount = 0;
 				lastStopReason = undefined;
+				dangerDecisionConflict = false;
 				namelessToolUseIds.clear();
 				sawMeaningfulResponse = false;
 				sawErrorEvent = false;
@@ -5482,8 +5607,18 @@ async function* agentLoopInMetadataSnapshot(
 						}
 						consumeSearchExecutionTurn();
 					}
+					// The persisted conversation this request carries: forks that also read what
+					// was persisted after it (compaction) start from the next message.
+					const requestHostRow = config.reflectionLoop ? null : transcript.lastHostRow();
+					const requestContextSummary = config.contextSummary;
 					const requestParams: import("./provider").ChatParams = {
+						...(dangerReflection && { dangerReflection }),
 						conversationId: config.conversationId,
+						...(config.promptCacheKey ? { promptCacheKey: config.promptCacheKey } : {}),
+						turnId,
+						codexHttpTurn,
+						rootTurnId,
+						...(config.codexLineage ? { codexLineage: config.codexLineage } : {}),
 						content: requestContent,
 						model: effectiveModel,
 						cwd: config.cwd,
@@ -5493,6 +5628,7 @@ async function* agentLoopInMetadataSnapshot(
 						toolLoadingStrategy,
 						signal: attemptAbort.signal,
 						stickySessionKey: config.narratorId,
+						...(config.stickySessionSeed ? { stickySessionSeed: config.stickySessionSeed } : {}),
 						reasoningEffort: config.reasoningEffort,
 						serviceTier: requestServiceTier,
 						metadata: config.metadata,
@@ -5501,13 +5637,20 @@ async function* agentLoopInMetadataSnapshot(
 						resetUpstreamSession,
 						onRequestStart: (info) => {
 							if (!config.reflectionLoop) {
-								rememberModelTraceRequest(
+								requestCachedPrefixAnchor = rememberCachedPrefixAnchor(
 									config.narratorId,
 									provider,
 									requestParams,
 									effectiveProvider,
 									info?.credentialId,
 									info?.validateDiagnosticCredential,
+									{
+										lastMessageId: requestHostRow?.id ?? null,
+										...(requestHostRow?.seq !== undefined
+											? { lastMessageSeq: requestHostRow.seq }
+											: {}),
+										contextSummary: requestContextSummary,
+									},
 								);
 							}
 							markRequestStarted(info);
@@ -5572,6 +5715,14 @@ async function* agentLoopInMetadataSnapshot(
 						// Stop dispatch before yielding/awaiting error publication. A finishing
 						// tool must not release more queued work while failure handling runs.
 						if (parsed.invalidState || parsed.silentDisconnect) streamExecutionOpen = false;
+						if (dangerReflection) {
+							dangerDecisionConflict ||= hasDangerDecisionConflict(
+								parsed,
+								toolOrderIdentities,
+								toolUses[0],
+								lastStopReason,
+							);
+						}
 						// Make every identity in this provider event visible before ANY yield.
 						// Completed calls and an earlier unfinished chunk may arrive together.
 						// Pre-register only a bounded ordering window. Admission below checks
@@ -6203,6 +6354,12 @@ async function* agentLoopInMetadataSnapshot(
 							const contextWindow =
 								parsed.usage.contextWindow ??
 								getModelContextWindow(effectiveModel, effectiveProvider);
+							if (requestCachedPrefixAnchor) {
+								noteCachedPrefixAnchorUsage(config.narratorId, requestCachedPrefixAnchor, {
+									promptTokens: parsed.usage.promptTokens,
+									contextWindow: contextWindow ?? undefined,
+								});
+							}
 							// Guard: only emit context_usage when promptTokens > 0.
 							// Some Anthropic-compatible APIs (e.g. Xiaomi Mimo) send
 							// { input_tokens: 0, output_tokens: 0 } in message_start and
@@ -7312,7 +7469,7 @@ async function* agentLoopInMetadataSnapshot(
 						return;
 					}
 					commitInput();
-					nextTurnContent = buildReflectionCorrectionPrompt(config);
+					if (!dangerReflection) nextTurnContent = buildReflectionCorrectionPrompt(config);
 					yield { type: "turn_complete", turnIndex };
 					quietFinishAllowed = false;
 					turnIndex++;
@@ -7876,6 +8033,19 @@ async function* agentLoopInMetadataSnapshot(
 				return;
 			}
 
+			const stopReason = lastStopReason?.toLowerCase();
+			const completeDecision =
+				dangerReflection &&
+				!dangerDecisionConflict &&
+				!pendingResumableError &&
+				completionLimitMessage == null &&
+				toolOrderIdentities.size === toolUses.length &&
+				webSearchAccum.size === 0 &&
+				imageGenAccum.size === 0 &&
+				(!stopReason ||
+					QUIET_STOP_REASONS.has(stopReason) ||
+					(toolUses.length === 1 &&
+						/^(tool_use|tool_calls|function_call|requires_action)$/.test(stopReason)));
 			// Yield the complete assistant message on every successful turn. Event consumers
 			// rely on this to finalize persistence, broadcast the message, run hooks, and update titles.
 			yield {
@@ -7929,6 +8099,18 @@ async function* agentLoopInMetadataSnapshot(
 				return;
 			}
 
+			if (
+				dangerReflection &&
+				toolUses.some(({ name }) => DANGER_REFLECTION_TOOLS.has(name)) &&
+				(!completeDecision || toolUses.length !== 1 || /<\/?DangerDecision>/i.test(assistantText))
+			) {
+				yield pendingResumableError ?? {
+					type: "invalid_state",
+					reason: "invalid_danger_decision",
+					message: "Danger reflection requires one complete, unambiguous decision.",
+				};
+				return;
+			}
 			if (hasOrphanedToolUses) {
 				queueLoopNotice("broken_call", { toolNames: orphanedToolNames.join(", ") });
 				if (toolUses.length === 0) {
@@ -7943,21 +8125,24 @@ async function* agentLoopInMetadataSnapshot(
 				}
 			}
 
-			// A prose-only reflection gets one internal correction, never instructions
-			// addressed to the main assistant. Keep valid danger fallback tags terminal.
+			// 只有完整、无工具的最终回复可以结算文本决策；中间轮次不能留下授权。
 			if (
 				toolUses.length === 0 &&
-				config.reflectionLoop &&
-				turnIndex + 1 < maxTurns &&
-				!(
-					config.reflectionLoop.context.kind === "dangerReflection" &&
-					config.reflectionLoop.context.purpose !== "permissionRuleRequest" &&
-					parseDangerReflectionTextFallback(assistantText)
-				)
+				completeDecision &&
+				config.reflectionLoop?.context.purpose !== "permissionRuleRequest" &&
+				!finalizedText.strippedMarkers &&
+				turnCitations.length === 0
 			) {
+				const dangerTextDecision = parseDangerReflectionTextFallback(assistantText);
+				if (dangerTextDecision) {
+					yield { type: "done", dangerTextDecision };
+					return;
+				}
+			}
+			if (toolUses.length === 0 && config.reflectionLoop && turnIndex + 1 < maxTurns) {
 				commitInput();
 				if (assistantText) transcript.appendStep([{ type: "text", text: assistantText }]);
-				nextTurnContent = buildReflectionCorrectionPrompt(config);
+				if (!dangerReflection) nextTurnContent = buildReflectionCorrectionPrompt(config);
 				yield { type: "turn_complete", turnIndex };
 				quietFinishAllowed = false;
 				turnIndex++;
@@ -8234,6 +8419,7 @@ async function* agentLoopInMetadataSnapshot(
 			// The step joins the transcript as the host stores it: every call with its result,
 			// a broken one marked so that every projection leaves it out.
 			transcript.appendStep(orderedAssistantContent(toolUses));
+			openStep = undefined;
 			for (const tu of toolUses) {
 				const result = stepResults.get(tu.toolUseId);
 				if (!result) continue;

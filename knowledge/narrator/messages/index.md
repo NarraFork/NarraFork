@@ -14,7 +14,7 @@ keywords:
   - narratorStore
   - 消息存储
 status: draft
-verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
+verified_at: bf66df2e4d42b6b057f6fff9a7f808ea47782eae
 ---
 # 消息存储
 
@@ -31,6 +31,7 @@ verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
 - 工具调用行通过 `messageId`/`blockId` 与信封、块关联，详情接口另读。
 - 截断：`deleteMessagesAfter` / 范围删除（`narrator-messages.ts:deleteMessageRange`）删某条之后的全部引用；`keepMessageIds` 让范围里指定的行留下（重试用它保留宿主写的非回合行，见[中断与恢复](../recovery.md)），调用方负责给有界的 id 集合。
 - 压缩点：`isCompact=1` 的最大 `seq`，后续上下文只从该点之后加载，见 [上下文与压缩](../context.md)。
+- 重连追赶：`getMessagesAfter` 只补发锚点之后（`seq` 更大）的行。客户端离线期间在锚点之下插入的行（压缩标记按边界经 `claimShiftInsertSlot` 插入并顺延后续 `seq`）无法这样补发，`hasRowInsertedBelowAnchor` 查“锚点之后写入、却排在锚点之下”的可见顶层行，有就返回 `hitLimit`，WS 改发 `full_reload`（测试 `narrator-catch-up-inserted-row.test.ts`）。
 
 ## 读哪个子节点
 - `seq` 怎么分配、游标分页、压缩点、展示页读取、消息数、回合行、时间线、导出、消息来源 → [消息与引用](refs-paging.md)。

@@ -44,8 +44,43 @@ import { getRuntimePublicationService } from "./publication";
 
 export type { RunResult } from "./ownership";
 
+/**
+ * The entry point that asked for a run, written on its "Run started" log line so a turn that
+ * began with no visible input can be traced to what started it. A label only: nothing branches
+ * on it.
+ */
+export type RunEntry =
+	/** A message a person sent. */
+	| "message"
+	/** A message a person queued while the session was busy. */
+	| "queued_message"
+	/** Continue a person asked for. */
+	| "continue"
+	/** The system continuing a run after an interruption (generic recovery). */
+	| "recovery"
+	/** Restart recovery mounting a run that was in flight at shutdown. */
+	| "restart_recovery"
+	/** Update recovery mounting a run that was in flight before an update. */
+	| "update_recovery"
+	/** A tool call run again by a person, continuing with its result. */
+	| "tool_reexecution"
+	| "retry"
+	| "edit"
+	/** A Dynamic Spec or outline task continuation (`/goal`, the board, a hand-over). */
+	| "spec_continuation"
+	/** An idle session woken for injected rows (`schedule: "wakeIfIdle"`, a delivery retry). */
+	| "injection"
+	/** An idle session woken by the answer to its asynchronous question. */
+	| "question_answer"
+	/** An idle session woken by queued inbox work (Send, a background result). */
+	| "inbox_wake"
+	/** A delegated session's first run. */
+	| "subagent_start";
+
 export interface StartNarratorRunRequest {
 	narratorId: string;
+	/** Who asked for this run, for the log only (see {@link RunEntry}). */
+	entry?: RunEntry;
 	locale: Locale;
 	text: string;
 	images?: ImageRef[];
@@ -279,9 +314,24 @@ export async function startNarratorRun(req: StartNarratorRunRequest): Promise<Ru
 		return { run, completion };
 	});
 	if (!launch) {
+		logger.debug("Run not started", {
+			narratorId: id,
+			entry: req.entry ?? "unspecified",
+			reason: notStartedReason,
+		});
 		const idle = Promise.resolve(notStarted);
 		return { started: false, notStartedReason, terminal: idle, completion: idle };
 	}
+	// One line per started turn, naming the entry point: a turn with no visible input (a wake
+	// after a restart) is otherwise impossible to trace back to what started it.
+	logger.info("Run started", {
+		narratorId: id,
+		entry: req.entry ?? "unspecified",
+		logicalRunId: launch.run.logicalRunId ?? req.resumeRunId,
+		...(req.inboxWake ? { inboxWake: true } : {}),
+		...(req.recovered ? { recovered: true } : {}),
+		...(req.text ? {} : { emptyText: true }),
+	});
 	return {
 		started: true,
 		logicalRunId: launch.run.logicalRunId,

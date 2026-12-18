@@ -36,6 +36,7 @@ import { narratorProjectIdColumn } from "@server/services/narrator-project";
 import { clearedToolOutputSql } from "@shared/narrator-blocks/retention";
 import { and, desc, eq, gte, isNotNull, lte, or, type SQL, sql } from "drizzle-orm";
 import { summarizeSubagentToolCall } from "./subagent-activity";
+import { toolOutputJson } from "./tool-call-output";
 
 /** Longest free-text / model needle we compare per row. */
 const TEXT_FILTER_MAX_LENGTH = 128;
@@ -64,7 +65,7 @@ const FACET_WINDOW_ROWS = 20_000;
 
 /** Bounded, JSON-safe extraction of one small input field. Mirrors subagent-activity. */
 const SUMMARY_FIELD_MAX_LENGTH = 160;
-const CLEARED_TOOL_SQL = sql.raw(clearedToolOutputSql("narrator_tool_calls.output_json"));
+const CLEARED_TOOL_SQL = sql.raw(clearedToolOutputSql("narrator_tool_calls"));
 
 function boundedJsonText(path: string) {
 	return sql<string | null>`CASE
@@ -419,7 +420,7 @@ export class ExecutionLogService {
 					sql`CASE WHEN ${CLEARED_TOOL_SQL} THEN NULL ELSE ${narratorToolCalls.inputJson} END`.mapWith(
 						narratorToolCalls.inputJson,
 					),
-				outputJson: narratorToolCalls.outputJson,
+				outputJson: toolOutputJson,
 				permissionDenyMessage: narratorToolCalls.permissionDenyMessage,
 				permissionDecisionReason: narratorToolCalls.permissionDecisionReason,
 				isFileHistoryCheckpoint: narratorToolCalls.isFileHistoryCheckpoint,
@@ -662,7 +663,7 @@ export class ExecutionLogService {
 			if (filters.searchPayload) {
 				branches.push(
 					sql`CASE WHEN ${CLEARED_TOOL_SQL} THEN FALSE ELSE ${narratorToolCalls.inputJson} LIKE ${like} ESCAPE '\\' END`,
-					sql`${narratorToolCalls.outputJson} LIKE ${like} ESCAPE '\\'`,
+					sql`${toolOutputJson} LIKE ${like} ESCAPE '\\'`,
 				);
 				// The window bound is what keeps the payload LIKE from reading the whole
 				// table; it must be a plain `startedAt` predicate to stay indexable.

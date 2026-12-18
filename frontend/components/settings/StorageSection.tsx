@@ -94,6 +94,12 @@ function getDatabaseBreakdown(category?: StorageCategoryResult): DatabaseStorage
 	return details as DatabaseStorageBreakdown;
 }
 
+/** The prefix snapshot store file set beside the main database; 0 from servers that predate it. */
+function prefixSnapshotStoreBytes(details: DatabaseStorageBreakdown | null): number {
+	const store = details?.prefixSnapshotStore;
+	return store ? store.mainBytes + store.walBytes + store.shmBytes : 0;
+}
+
 function isNarratorSample(
 	sample: DatabaseCleanupPreviewResult["samples"][number],
 ): sample is DatabaseCleanupNarratorSample {
@@ -745,11 +751,16 @@ export function StorageSection({ refreshToken = 0 }: { refreshToken?: number }) 
 			case "database": {
 				const details = getDatabaseBreakdown(cat);
 				if (!details) return null;
-				return t("storageDatabaseFiles", {
+				const files = t("storageDatabaseFiles", {
 					main: formatBytes(details.mainBytes),
 					wal: formatBytes(details.walBytes),
 					shm: formatBytes(details.shmBytes),
 				});
+				const storeBytes = prefixSnapshotStoreBytes(details);
+				if (storeBytes <= 0) return files;
+				return `${files} · ${t("storageDatabasePrefixSnapshotStore", {
+					size: formatBytes(storeBytes),
+				})}`;
 			}
 			case "uploads": {
 				const dirs = t("storageNarratorDirs", { count: Number(d.narratorDirs ?? 0) });
@@ -830,6 +841,7 @@ export function StorageSection({ refreshToken = 0 }: { refreshToken?: number }) 
 		databaseDetails?.categories?.filter((category) => category.totalBytes > 0) ?? [];
 	const databaseTopTables =
 		databaseDetails?.topTables?.filter((table) => table.totalBytes > 0) ?? [];
+	const databasePrefixSnapshotStoreBytes = prefixSnapshotStoreBytes(databaseDetails);
 	const databaseRows = databaseDetails
 		? [
 				{
@@ -1325,6 +1337,28 @@ export function StorageSection({ refreshToken = 0 }: { refreshToken?: number }) 
 																		</Group>
 																	</Paper>
 																))}
+																{databasePrefixSnapshotStoreBytes > 0 && (
+																	<Paper p="xs" radius="sm" bg={NESTED_ROW_BG} withBorder>
+																		<Group
+																			justify="space-between"
+																			align="flex-start"
+																			gap="xs"
+																			wrap="nowrap"
+																		>
+																			<div style={{ flex: 1, minWidth: 0 }}>
+																				<Text size="sm" fw={500}>
+																					{t("storageDatabaseUsagePrefixSnapshotStore")}
+																				</Text>
+																				<Text size="xs" c="dimmed">
+																					{t("storageDatabaseUsagePrefixSnapshotStoreStats")}
+																				</Text>
+																			</div>
+																			<Badge variant="light" color="blue">
+																				{formatBytes(databasePrefixSnapshotStoreBytes)}
+																			</Badge>
+																		</Group>
+																	</Paper>
+																)}
 															</Stack>
 															{databaseTopTables.length > 0 && (
 																<Text size="xs" c="dimmed">

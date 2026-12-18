@@ -96,6 +96,7 @@ import {
 } from "../recovery-observation";
 import { trackCommunicationWork } from "./async-work";
 import { MAILBOX_LIMITS as L } from "./limits";
+import { isPassiveTaskNotice } from "./mailbox-shared";
 import type { NoticeKind, RuntimeDb, RuntimeTx } from "./mailbox-types";
 import {
 	type ArchivedOrphanBackgroundClaim,
@@ -128,6 +129,7 @@ import {
 	PublicationStateError,
 	publicationDedupeKey,
 	publicationEventFromDedupeKey,
+	publicationOutboxEventWhere,
 	type RunPublicationStatus,
 } from "./publication-outbox";
 import {
@@ -431,7 +433,7 @@ export function createRuntimePublicationService(database: RuntimeDb) {
 					})
 					.where(
 						and(
-							eq(runtimePublicationOutbox.dedupeKey, publicationDedupeKey(publication, "terminal")),
+							publicationOutboxEventWhere(publication, ["terminal"]),
 							eq(runtimePublicationOutbox.state, "reserved"),
 						),
 					)
@@ -561,7 +563,7 @@ export function createRuntimePublicationService(database: RuntimeDb) {
 		const source = tx
 			.select({ resultRef: runtimePublicationOutbox.resultRef })
 			.from(runtimePublicationOutbox)
-			.where(eq(runtimePublicationOutbox.dedupeKey, publicationDedupeKey(run, "terminal")))
+			.where(publicationOutboxEventWhere(run, ["terminal"]))
 			.get();
 		const consumed = tx
 			.select({ sourceResultRef: runtimeAwaitedTerminalConsumptions.sourceResultRef })
@@ -745,15 +747,21 @@ export function createRuntimePublicationService(database: RuntimeDb) {
 	}
 
 	function pendingSourceQuery(run: PublicationRun) {
-		const keys = (
-			["started", "completed", "failed", "timed_out", "cancelled", "terminal"] as const
-		).map((event) => publicationDedupeKey(run, event));
-		return sql`SELECT EXISTS (SELECT 1 FROM ${runtimePublicationOutbox} WHERE ${inArray(runtimePublicationOutbox.dedupeKey, keys)}) OR EXISTS (SELECT 1 FROM ${narratorBufferedMessages} WHERE ${and(eq(narratorBufferedMessages.narratorId, run.recipientId), inArray(narratorBufferedMessages.dedupeKey, keys), ne(narratorBufferedMessages.state, "cancelled"), or(ne(narratorBufferedMessages.state, "materialized"), isNull(narratorBufferedMessages.adoptedAt)))}) AS pending`;
+		const events = [
+			"started",
+			"completed",
+			"failed",
+			"timed_out",
+			"cancelled",
+			"terminal",
+		] as const;
+		const keys = events.map((event) => publicationDedupeKey(run, event));
+		return sql`SELECT EXISTS (SELECT 1 FROM ${runtimePublicationOutbox} WHERE ${publicationOutboxEventWhere(run, events)}) OR EXISTS (SELECT 1 FROM ${narratorBufferedMessages} WHERE ${and(eq(narratorBufferedMessages.narratorId, run.recipientId), inArray(narratorBufferedMessages.dedupeKey, keys), ne(narratorBufferedMessages.state, "cancelled"), or(ne(narratorBufferedMessages.state, "materialized"), isNull(narratorBufferedMessages.adoptedAt)))}) AS pending`;
 	}
 
 	async function notifyTransfer(recipientId: string, deliveryId?: string) {
 		if (!wake || !deliveryId) return;
-		let event: string | undefined;
+		let metadata: { eventKind?: string; passive?: boolean } | undefined;
 		try {
 			const row = await readQueryFirst(
 				database
@@ -763,14 +771,15 @@ export function createRuntimePublicationService(database: RuntimeDb) {
 					.limit(1),
 				{ executionPolicy: "worker-required", maxRows: 1 },
 			);
-			event = row?.metadataJson
-				? (JSON.parse(row.metadataJson) as { eventKind?: string }).eventKind
+			metadata = row?.metadataJson
+				? (JSON.parse(row.metadataJson) as { eventKind?: string; passive?: boolean })
 				: undefined;
 		} catch (error) {
 			logger.warn("Publication wake metadata unavailable", { recipientId, error: String(error) });
 		}
-		// Restart/cancel notices are observable on the next pass, not permission to spend a turn.
-		if (event === "started" || event === "cancelled") return;
+		// Start, cancel and restart-settled notices are observable on the next pass, not
+		// permission to spend a turn.
+		if (isPassiveTaskNotice(metadata)) return;
 		try {
 			void trackCommunicationWork(
 				Promise.resolve(wake(recipientId)).catch((error) =>
@@ -2178,11 +2187,12 @@ function createPgPublicationService(queue: RuntimeQueuePort): AsyncRuntimePublic
 		const handler = pgPublicationRegistrations.wake;
 		if (!handler || !deliveryId) return;
 		const row = await queue.mailbox.getByDelivery(deliveryId);
-		const event = row?.metadataJson
-			? (JSON.parse(row.metadataJson) as { eventKind?: string }).eventKind
+		const metadata = row?.metadataJson
+			? (JSON.parse(row.metadataJson) as { eventKind?: string; passive?: boolean })
 			: undefined;
-		// Restart/cancel notices are observable on the next pass, not permission to spend a turn.
-		if (event === "started" || event === "cancelled") return;
+		// Start, cancel and restart-settled notices are observable on the next pass, not
+		// permission to spend a turn.
+		if (isPassiveTaskNotice(metadata)) return;
 		try {
 			void trackCommunicationWork(
 				Promise.resolve(handler(recipientId)).catch((error) =>

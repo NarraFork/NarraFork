@@ -11,7 +11,8 @@ import { parseCodexSession } from "@shared/session-interchange/codex/parse";
 import type { InterchangeSession } from "@shared/session-interchange/model";
 import { clearedToolOutput, historyClearedText } from "@shared/storage-retention";
 import { eq } from "drizzle-orm";
-import { db } from "../../db";
+import { setStoredToolOutput } from "../../../tests/tool-output";
+import { db, sqlite } from "../../db";
 import { narratorMessages, narratorToolCalls, users } from "../../db/schema";
 import { settings } from "../../lib/settings";
 // Loaded before the modules under test: the narrator service graph has an import
@@ -276,9 +277,15 @@ describe("exportNarratorSession", () => {
 						file_path: "/private/retained-session-secret",
 						content: "retained-session-secret",
 					},
-					outputJson: clearedToolOutput("2026-07-17T12:00:00.000Z"),
+					outputCleared: true,
 				})
 				.where(eq(narratorToolCalls.id, tool.id));
+			// Retention writes the cleared marker as the call's result, where results now live.
+			setStoredToolOutput(
+				sqlite,
+				tool.id,
+				JSON.stringify(clearedToolOutput("2026-07-17T12:00:00.000Z")),
+			);
 		}
 		// Legacy calls may exist only in the ledger, without a content tool_use block.
 		const [oldMessage] = await db

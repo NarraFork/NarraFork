@@ -336,17 +336,18 @@ describe("HTML worker admission and ownership", () => {
 		expect(injected.exited.size).toBe(2);
 	});
 
-	test("duplicate ready messages do not dispatch again and each result closes its one-shot thread", async () => {
-		const f = await fixture("one-shot.html", "unused");
+	test("duplicate ready messages do not dispatch again and a clean result keeps its pooled thread", async () => {
+		const f = await fixture("pooled.html", "unused");
 		const injected = htmlWorkerFixture(
 			'parentPort.postMessage({ ready: true }); parentPort.postMessage({ html: "<p>native</p>" });',
 		);
 		for (let n = 0; n < 2; n++) {
 			const html = await renderShareHtml(f.path, new AbortController().signal);
 			expect(html).toBe("<p>native</p>");
-			expect(injected.exited.size).toBe(n + 1);
+			// A successful preview returns its thread to the pool instead of closing it.
+			expect(injected.exited.size).toBe(0);
 		}
-		expect(injected.spy).toHaveBeenCalledTimes(2);
+		expect(injected.spy).toHaveBeenCalledTimes(1);
 		expect(injected.dispatched).toBe(2);
 	});
 

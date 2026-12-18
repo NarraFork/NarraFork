@@ -2,12 +2,11 @@
  * narrator-rounds.ts — 「一轮」的共享类型与非负约束。
  *
  * 一轮（round）= 一条真人用户消息，到下一个真人用户消息之前的所有内容。
- * 两个消费者必须用同一份定义，否则导航轨列出的轮与折叠切出的轮会漂移：
- *   - 后端 `GET /api/narrators/:id/rounds`（导航轨的索引）；
- *   - 前端 `vlist/round-group.ts`（整轮折叠的切点）。
+ * 后端 `GET /api/narrators/:id/rounds`（导航轨的索引）按这份定义切轮；
+ * 前端 `trace/render-units.ts:isRoundHeadMessage` 保证轮首在低 LOD 下仍是独立的行，
+ * 导航轨才能跳到它。两边判据必须逐条对应。
  *
- * 这里只放类型与常量；两边的判定逻辑各在自己的运行时里实现
- * （SQL 用 WHERE，前端用纯函数），但判据必须逐条对应。
+ * 这里只放类型与常量；判定逻辑各在自己的运行时里实现（SQL 用 WHERE，前端用纯函数）。
  */
 
 /**
@@ -71,6 +70,52 @@ export type NarratorRoundCompaction = {
 	/** `true` = 清空上下文（没有摘要）；`false` = 压缩成摘要。 */
 	cleared: boolean;
 };
+
+/**
+ * 摘要卡里用户原话保留多少字。
+ *
+ * 索引（{@link ROUND_USER_TEXT_MAX_CHARS}）只够认出「是哪一轮」，要随首屏一起下发，
+ * 所以保持短；摘要卡要四五行原话，按轨道窗口经 WebSocket 另取（`round_previews_request`）。
+ */
+export const ROUND_PREVIEW_USER_TEXT_MAX_CHARS = 200;
+
+/** 摘要卡里回复缩略保留多少字（摘要卡给它五行，240 字刚好填满）。 */
+export const ROUND_PREVIEW_REPLY_MAX_CHARS = 240;
+
+/** 一次 `round_previews_request` 最多覆盖多少轮（轨道一屏最多几十根，留足余量）。 */
+export const ROUND_PREVIEW_WINDOW_MAX_ROUNDS = 64;
+
+/** 摘要卡用的长文本；与 {@link NarratorRound} 同一 `seq` / `messageId`。 */
+export type NarratorRoundPreview = {
+	seq: number;
+	messageId: string;
+	/** 用户原话开头（已折叠空白，最多 {@link ROUND_PREVIEW_USER_TEXT_MAX_CHARS} 字）。 */
+	userText: string;
+	/** 回复开头（最多 {@link ROUND_PREVIEW_REPLY_MAX_CHARS} 字）；还没回复 → 不存在。 */
+	replyPreview?: string;
+};
+
+/**
+ * 客户端 → 服务端：取 `[fromSeq, toSeq]` 内各轮的摘要卡长文本。
+ * 范围按轮首 `seq` 算，最多 {@link ROUND_PREVIEW_WINDOW_MAX_ROUNDS} 轮（从 `toSeq` 往前数）。
+ */
+export type RoundPreviewsRequest = {
+	type: "round_previews_request";
+	narratorId: string;
+	requestId: string;
+	fromSeq: number;
+	toSeq: number;
+};
+
+/** 服务端 → 客户端：`round_previews_request` 的应答（按 `requestId` 对应）。 */
+export type RoundPreviewsServerMessage =
+	| {
+			type: "round_previews";
+			narratorId: string;
+			requestId: string;
+			previews: NarratorRoundPreview[];
+	  }
+	| { type: "round_previews_error"; narratorId: string; requestId: string };
 
 /** 单页最多返回多少条压缩边界（SQL 侧 LIMIT，防异常会话刷爆响应）。 */
 export const ROUND_COMPACTIONS_MAX_PER_PAGE = 500;

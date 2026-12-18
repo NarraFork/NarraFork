@@ -117,6 +117,9 @@ export function withSurfaceTabMenu(Tab: FunctionComponent<IDockviewPanelHeaderPr
 							</Menu.Target>
 						</Portal>
 						<Menu.Dropdown
+							// Dockview 8 closes the tab overflow list on any window pointerdown outside it,
+							// which unmounts this tab and its portaled menu before the click lands.
+							onPointerDown={(event) => event.stopPropagation()}
 							onMouseDown={(event) => event.stopPropagation()}
 							onClick={(event) => event.stopPropagation()}
 						>

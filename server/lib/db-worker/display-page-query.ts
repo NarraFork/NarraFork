@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { blockBodies, bodyBytesSql, bodySql } from "../narrator-bodies";
+import { blobLength, toolOutputBytesSql, toolOutputSql } from "../tool-output-sql";
 import {
 	DisplayJsonAllocationBudget,
 	storedDisplayAllocationBudget,
@@ -57,7 +58,7 @@ export const DISPLAY_MESSAGE_COLUMNS = [
 
 export const DISPLAY_TOOL_COLUMNS = columns(
 	`id narratorId messageId toolUseId toolName modelRevision inputJson outputJson inputChars outputChars
-	executionDeviceId executionCwd executionPathFlavor resolvedFilePath canonicalFilePath runtimeGeneration
+	outputCleared executionDeviceId executionCwd executionPathFlavor resolvedFilePath canonicalFilePath runtimeGeneration
 	executionTargetsJson deviceSelectionSource status durationMs streamStartedAt streamCompletedAt
 	permissionStartedAt executionStartedAt completedAt startedAt errorMessage permissionDecidedBy
 	permissionDecidedAt permissionDenyMessage permissionDecisionReason permissionSuggestions isBackground
@@ -67,7 +68,7 @@ export const DISPLAY_TOOL_COLUMNS = columns(
 	cacheCreationCost cacheReadCost totalCost costStatus costMissingFields provider model resultMessageId
 	blockId isInternal createdAt`,
 	"inputJson outputJson executionTargetsJson permissionSuggestions ownedPathsJson costMissingFields",
-	"isBackground isFileHistoryCheckpoint isInternal",
+	"outputCleared isBackground isFileHistoryCheckpoint isInternal",
 );
 
 const CREATOR_COLUMNS = columns("id username avatarColor avatarImageId", "");
@@ -81,6 +82,7 @@ function selection(
 	return descriptors
 		.map(({ column, field }) => {
 			if (field === "contentJson" && fromBlocks) return `${bodySql(alias, true)} AS "${field}"`;
+			if (field === "outputJson") return `${toolOutputSql(alias)} AS "${field}"`;
 			return `${field === "hasComposerDocument" ? `(${alias}."${column}" IS NOT NULL)` : `${alias}."${column}"`} AS "${field}"`;
 		})
 		.join(", ");
@@ -95,6 +97,7 @@ function storedBytes(
 		.map(({ column, field }) => {
 			if (field === "hasComposerDocument") return "1";
 			if (field === "contentJson" && fromBlocks) return `coalesce(${bodyBytesSql(alias, true)}, 0)`;
+			if (field === "outputJson") return `coalesce(${toolOutputBytesSql(alias, blobLength)}, 0)`;
 			return `coalesce(length(CAST(${alias}."${column}" AS BLOB)), 0)`;
 		})
 		.join(" + ");

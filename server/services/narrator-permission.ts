@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { isParentSelector } from "@shared/communication-tool";
 import { matchCustomDangerRule } from "@shared/custom-danger-rules";
 import { isGenUiReadAction } from "@shared/gen-ui-tool-policy";
@@ -280,6 +281,36 @@ async function refreshPermissionContextCharacters(
 		throw error;
 	});
 	queueContextCharacterRefresh(narratorId, row?.messageId);
+}
+
+/** Ledger-only keys a provider embeds in a call's recorded input (see narrator-persistence). */
+const RECORDED_ONLY_INPUT_KEYS = ["__geminiThoughtSignature", "__geminiThoughtSignatureSource"];
+
+/**
+ * The input columns a permission state write sets: none while the call's ledger row already
+ * records this input (ignoring ledger-only provider metadata, which is kept). Setting it again
+ * would serialize a possibly large Write/Edit payload and rewrite it unchanged, and queue a
+ * context-character refresh for nothing. The comparison is against the stored row, not the
+ * handler's argument: a tool may ask again for the same call with a different payload.
+ */
+async function changedInputColumns(toolCallId: string, input: Record<string, unknown>) {
+	const row = await readQueryFirst(
+		db.query.narratorToolCalls.findMany({
+			limit: 1,
+			where: eq(narratorToolCalls.id, toolCallId),
+			columns: { inputJson: true },
+		}),
+		{ ...narratorSurfaceReadOptions({ timeoutMs: 30_000 }), maxRows: 1 },
+	);
+	const stored = row?.inputJson;
+	if (stored && typeof stored === "object" && !Array.isArray(stored)) {
+		const recorded = { ...(stored as Record<string, unknown>) };
+		for (const key of RECORDED_ONLY_INPUT_KEYS) {
+			if (!(key in input)) delete recorded[key];
+		}
+		if (isDeepStrictEqual(recorded, input)) return null;
+	}
+	return { inputJson: input, inputChars: measureSerializedCharacters(input) };
 }
 
 export function isInsideWorktree(cwd: string, filePath: string): boolean {
@@ -1299,10 +1330,11 @@ export function resolvePermissionDecision(
 	if (effectiveMode === "bypassPermissions") return "allow";
 	if (effectiveMode === "dontAsk") return "deny";
 
-	// Recall: self-scoped reads are always safe (read-only on own conversation).
+	// Recall: self-scoped reads and listing own subagents are always safe (read-only).
 	// Cross-narrator reads (all_narrators) require approval outside bypass mode.
 	if (toolName === "Recall") {
 		if (input.all_narrators !== true) return "allow";
+		if (input.action === "list_conversations" && input.scope === "subagents") return "allow";
 		return "ask";
 	}
 
@@ -1465,6 +1497,9 @@ const ALWAYS_ALLOW_TOOLS = [
 	"PackList",
 	"PackActivate",
 	"PackDeactivate",
+	// ToolSearch only discovers and loads schemas of already-authorized optional tools;
+	// invoking any loaded tool still passes through the session's normal permission checks.
+	"ToolSearch",
 ];
 
 const ACCEPT_EDITS_AUTO_ALLOW = [
@@ -1487,6 +1522,7 @@ const READ_ONLY_TOOLS = [
 	"Glob",
 	"StructView",
 	"ShareFile",
+	"ContextBrief",
 	"ContextAsk",
 	"Watch",
 	"KnowledgeSearch",
@@ -3489,11 +3525,13 @@ function classifyShellDanger(
 	return null;
 }
 
+const CUSTOM_DANGER_ORIGIN = "这条判定来自设置里的自定义危险反思规则。";
+
 /**
  * 设置里的自定义危险反思规则命中判定。
  *
  * 与内置判定并列、不替代它：命中后由 `moreSevereDanger` 取更严重的一条，所以自定义规则
- * 只能让判定更严。匹配文本对 Bash 是每条子命令，其余工具是工具名。
+ * 只能让判定更严。正则只在本地匹配，反思详情只记录命中的命令或工具名。
  */
 function classifyCustomDanger(
 	toolName: string,
@@ -3510,11 +3548,27 @@ function classifyCustomDanger(
 	if (!hit) return null;
 	return danger(
 		hit.rule.prompt,
-		["这条判定来自设置里的自定义危险反思规则。", "是否暂停仍由整体反思级别决定。"],
+		[CUSTOM_DANGER_ORIGIN, "是否暂停仍由整体反思级别决定。"],
 		[],
-		[`规则: ${hit.rule.pattern}`, `命中: ${hit.text}`],
+		[`命中: ${hit.text}`],
 		hit.rule.severity,
 	);
+}
+
+/** 旧版把正则和命中项放在详情开头，恢复时只移除这对记录里的正则。 */
+function stripLegacyCustomDangerPattern(info: DangerInfo): DangerInfo {
+	const { details } = info;
+	if (info.consequences?.[0] !== CUSTOM_DANGER_ORIGIN || !Array.isArray(details)) return info;
+	const [rule, hit] = details;
+	if (
+		typeof rule === "string" &&
+		rule.startsWith("规则: ") &&
+		typeof hit === "string" &&
+		hit.startsWith("命中: ")
+	) {
+		return { ...info, details: details.slice(1) };
+	}
+	return info;
 }
 
 /**
@@ -4885,19 +4939,19 @@ async function validateOrRepairAskUserQuestionInput(
 			toolUseId,
 			message,
 		});
+		const inputColumns = await changedInputColumns(permissionToolCallId, input);
 		await db
 			.update(narratorToolCalls)
 			.set({
 				status: "fail",
-				inputJson: input,
-				inputChars: measureSerializedCharacters(input),
+				...inputColumns,
 				errorMessage: message,
 				permissionDecidedBy: "auto",
 				permissionDecidedAt: new Date().toISOString(),
 				permissionDecisionReason: "invalid_ask_user_question_input",
 			})
 			.where(and(eq(narratorToolCalls.id, permissionToolCallId)));
-		await refreshPermissionContextCharacters(narratorId, permissionToolCallId);
+		if (inputColumns) await refreshPermissionContextCharacters(narratorId, permissionToolCallId);
 		return { deny: { behavior: "deny", message, rawMessage: true } };
 	};
 
@@ -6722,18 +6776,18 @@ export async function handlePermission(
 			summary: danger.summary,
 		});
 
+		const inputColumns = await changedInputColumns(requestId, effectiveInput);
 		await db
 			.update(narratorToolCalls)
 			.set({
 				status: "pending",
-				inputJson: effectiveInput,
-				inputChars: measureSerializedCharacters(effectiveInput),
+				...inputColumns,
 				permissionStartedAt: now,
 				permissionDecisionReason: `Danger reflection: ${danger.summary}`,
 				permissionSuggestions: suggestions,
 			})
 			.where(eq(narratorToolCalls.id, requestId));
-		await refreshPermissionContextCharacters(narratorId, requestId);
+		if (inputColumns) await refreshPermissionContextCharacters(narratorId, requestId);
 		await narratorService.updateStatus(narratorId, "waiting", {
 			substatus: ["reflecting"],
 		});
@@ -6831,10 +6885,14 @@ export async function handlePermission(
 		) {
 			return { behavior: "deny", message: "Invalid persisted danger reflection" };
 		}
-		const pause = await startDangerReflectionPause(restoredDanger, restoredReflection.fingerprint, {
-			skipConfirmationCache: true,
-			planModeSoftDeny: restoredReflection.planModeSoftDeny === true,
-		});
+		const pause = await startDangerReflectionPause(
+			stripLegacyCustomDangerPattern(restoredDanger),
+			restoredReflection.fingerprint,
+			{
+				skipConfirmationCache: true,
+				planModeSoftDeny: restoredReflection.planModeSoftDeny === true,
+			},
+		);
 		if (pause?.behavior === "dangerReflection" && restoredReflection.status === "awaiting_user") {
 			await stopDangerReflectionLoop(pause.requestId, "Restored user-owned danger reflection");
 			options?.onAwaitingUserDecision?.();
@@ -7113,17 +7171,17 @@ export async function handlePermission(
 		decisionReason = getToolMessage("planModeSoftDenyAskReason", locale);
 	}
 
+	const inputColumns = await changedInputColumns(toolCallId, effectiveInput);
 	await db
 		.update(narratorToolCalls)
 		.set({
 			status: "pending",
-			inputJson: effectiveInput,
-			inputChars: measureSerializedCharacters(effectiveInput),
+			...inputColumns,
 			permissionStartedAt: new Date().toISOString(),
 			...(decisionReason ? { permissionDecisionReason: decisionReason } : {}),
 		})
 		.where(eq(narratorToolCalls.id, toolCallId));
-	await refreshPermissionContextCharacters(narratorId, toolCallId);
+	if (inputColumns) await refreshPermissionContextCharacters(narratorId, toolCallId);
 	const pendingExecutionTarget = snapshotExecutionTarget(initialExecutionTarget);
 	if (isRoutedPermissionTool(toolName) && !pendingExecutionTarget) {
 		return {
@@ -7344,6 +7402,7 @@ async function handlePermissionRuleRequest(args: {
 	}
 	const id = binding.toolCallId;
 	const input = prepared.input as Record<string, unknown>;
+	const inputColumns = await changedInputColumns(id, input);
 	const routing = permissionRoutingIdentity(narratorId, wsTarget, parentToolUseId);
 	const risk: DangerInfo = {
 		severity: "high",
@@ -7364,8 +7423,7 @@ async function handlePermissionRuleRequest(args: {
 			.update(narratorToolCalls)
 			.set({
 				status: "pending",
-				inputJson: input,
-				inputChars: measureSerializedCharacters(input),
+				...inputColumns,
 				permissionStartedAt: new Date().toISOString(),
 				permissionDecisionReason: `Permission rule request: ${input.reason}`,
 				permissionSuggestions: [
@@ -7382,7 +7440,7 @@ async function handlePermissionRuleRequest(args: {
 				],
 			})
 			.where(eq(narratorToolCalls.id, id));
-		await refreshPermissionContextCharacters(narratorId, id);
+		if (inputColumns) await refreshPermissionContextCharacters(narratorId, id);
 	} catch (error) {
 		failPermissionRuleRequest(prepared.requestId, String(error));
 		return { behavior: "deny", message: "Permission rule request persistence failed" };
@@ -8298,6 +8356,7 @@ async function abortPersistedDangerReflectionWithoutRuntime(
 			toolUseId: toolCall.toolUseId,
 			decision,
 			reason: resolvedReason,
+			...(decision === "deny" && existingReflection.status === "failed" ? { failed: true } : {}),
 		});
 	};
 
@@ -8336,7 +8395,7 @@ async function abortPersistedDangerReflectionWithoutRuntime(
 	// reflection as resolved while an old browser tab still has a running notice.
 	broadcastResolved(
 		dangerReflectionDecisionFromStatus(existingReflection.status),
-		reason?.trim() || existingReflection.reason,
+		existingReflection.reason || reason?.trim(),
 	);
 	return true;
 }
@@ -8512,6 +8571,7 @@ export async function cancelDangerReflection(
 			toolUseId: pause.toolUseId,
 			decision: "deny",
 			reason: reason ?? "Permission rule reflection cancelled",
+			...(options.failed ? { failed: true } : {}),
 		});
 		return true;
 	}

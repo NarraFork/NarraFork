@@ -351,7 +351,7 @@ P2 的子项相互独立，可按 a → b → c → d 顺序并行开发、逐�
 
 - `GET /entries` 分页模式新增 `level`（有效密级：条目自身，为空取集合 `defaultLevel`，SQL 侧 `OR` + 集合 `IN` 子查询）、`status`（`active` / `archived`，SQL 侧）、`sort`（`updated` 默认 / `title`；带 `q` 时另有 `relevance` 默认）。新端口方法 `listEntriesOrdered`（SQLite 与 PostgreSQL 两份实现，同一投影、同一顺序）；`tag` 与 ACL 仍为后过滤，沿用 `ENTRY_PAGE_MAX_SCAN_ROWS` 扫描预算与"短页 + 续游标"语义。
 - **游标设计**：`updated` 仍为 base64url(`[updatedAt, id]`)，旧游标继续有效；`title` 为 base64url(`["title", title, id]`)，keyset 谓词 `title > t OR (title = t AND id > i)`，与 `ORDER BY title, id` 同一列排序规则（SQLite 二进制、PG 数据库排序规则），重复标题由 `id` 决胜。游标与排序绑定：拿 `updated` 游标请求 `sort=title`（或反之）返回 400，不会静默返回错页。标题游标携带标题本身，游标上限由 512 提到 4096 字符。
-- **未加索引**：按标题排序在集合内走 `idx_ke_collection` 过滤后排序，全量按标题排序是整表 top-N——与 P0 起全量按时间排序的现状相同，返回行数由扫描预算限界。补 `(collection_id, title, id)` 索引需要 SQLite + PG 两条迁移，与并行分支的迁移编号冲突风险大于收益，记为后续项（KNOWLEDGE_BASE.md §4.2 已注明）。
+- **未加索引**：按标题排序在集合内走以 `collection_id` 开头的索引过滤后排序，全量按标题排序是整表 top-N——与 P0 起全量按时间排序的现状相同，返回行数由扫描预算限界。补 `(collection_id, title, id)` 索引需要 SQLite + PG 两条迁移，与并行分支的迁移编号冲突风险大于收益，记为后续项（KNOWLEDGE_BASE.md §4.2 已注明）。
 - 分页行注解：`ownerUsername`、`myPersonalEntryId`、`myPersonalEntryBehindMain`，每页两次 `IN` 批量查询（`listUsernamesByIds`、`listActivePersonalEntriesForEntries`，后者走 `idx_kd_entry_author`）。检索（`q`）行补齐 `ownerUserId` / `classificationLevel` 用一次 ACL 投影批量查询；检索行没有 revision id，"落后 main"只在非检索列表上标出。
 - `GET /entries/:id` 增加 `ownerUsername`、`currentVersion`（最新 revision 元数据，`LIMIT 1`、不含正文）与能力位 `canManageLinks`；`GET /entries/:id/links` 每行增加 `canRemove`：
 

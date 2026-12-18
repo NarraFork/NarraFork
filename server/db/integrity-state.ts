@@ -1,26 +1,15 @@
 /**
  * Persistent "this database needs repair" marker.
  *
- * The integrity probe runs in the background, AFTER the server is already serving requests, so a
- * corruption finding can no longer be acted on inline: `recoverWithCli` closes the database and
- * swaps files on disk, which is unsafe while sessions are live. Instead the finding is written here
- * and the repair runs on the next startup, before any request is accepted.
+ * A manual integrity check records corruption here rather than repairing a live database:
+ * `recoverWithCli` closes the connection and swaps files on disk. Store the marker outside
+ * the database because the latter may be unreadable. A later manual check can clear it.
  *
- * Stored as a small file (not a table) on purpose — the database it describes may be unreadable.
- *
- * State machine (the `state` field), because "flagged" and "still worth auto-repairing" are NOT
- * the same thing:
- *
- *   pending  A probe confirmed corruption and automatic repair is still owed. Startup attempts the
- *            repair (bounded by {@link MAX_AUTOMATIC_REPAIR_ATTEMPTS}); the background probe is
- *            skipped because a repair is already queued and another verdict changes nothing.
- *   manual   Automatic repair is given up (attempt budget spent). Startup does NOT scan or repair —
- *            it logs an actionable hint and serves normally, because every retry cost minutes of
- *            blocked startup plus a near-database-sized backup on disk. The background probe DOES
- *            still run, so a database repaired by hand is detected and the marker cleared.
- *   unknown  The marker file was unreadable (truncated by a kill mid-write, hand-edited, …). We
- *            cannot claim corruption, but we must not silently drop a possible finding either:
- *            no automatic repair, and the background probe decides.
+ * Normal startup only reports the finding, regardless of state:
+ *   pending  Confirmed corruption. Offline recovery is available only on an explicit
+ *            NARRAFORK_DB_REPAIR=1 startup and within {@link MAX_AUTOMATIC_REPAIR_ATTEMPTS}.
+ *   manual   Recovery budget spent or unknown. Requires repair by hand.
+ *   unknown  Unreadable marker. Not evidence of corruption; never attempt recovery.
  *
  * Attempts are persisted BEFORE each repair attempt so a crash or a CLI timeout during recovery
  * still consumes budget. Without that, a repair that reliably times out retried forever.
@@ -77,10 +66,9 @@ function statePath(): string {
 }
 
 function normalizeState(value: unknown): DatabaseRepairState {
-	// Legacy markers (written before the state machine existed) carry no state field and always
-	// meant "repair on next startup".
-	if (value === "manual" || value === "unknown" || value === "pending") return value;
-	return "pending";
+	// Legacy markers lack a state field. Unrecognised states must not grant repair eligibility.
+	if (value === undefined || value === "pending") return "pending";
+	return value === "manual" ? "manual" : "unknown";
 }
 
 function normalizeAttempts(value: unknown): number {
@@ -106,13 +94,20 @@ export function readPendingDatabaseRepair(): PendingDatabaseRepair | null {
 	if (!existsSync(path)) return null;
 	try {
 		const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<PendingDatabaseRepair>;
-		if (!parsed || typeof parsed !== "object") return null;
-		// Legacy format (mode/details/detectedAt only) reads back as attempts=0, state=pending.
+		// Only a real legacy finding may default to pending. A partial object or bad counter
+		// must not turn into a fresh repair budget, even during an explicit repair startup.
+		if (
+			(parsed?.mode !== "quick" && parsed?.mode !== "full") ||
+			typeof parsed.details !== "string" ||
+			typeof parsed.detectedAt !== "string" ||
+			(parsed.attempts !== undefined &&
+				(!Number.isSafeInteger(parsed.attempts) || parsed.attempts < 0))
+		) {
+			throw new Error("Invalid integrity marker");
+		}
 		return normalize(parsed as PendingDatabaseRepairInput);
 	} catch {
-		// A malformed marker still means "something flagged this database", but it is not evidence of
-		// corruption either — so it becomes `unknown`: no blocking auto-repair, background probe
-		// decides, and the next write replaces it with a well-formed record.
+		// A malformed marker is not evidence of corruption. Ask for a new manual check.
 		return {
 			mode: "quick",
 			details: "unreadable integrity marker",
@@ -156,7 +151,7 @@ function removeMarker(path: string): void {
 	try {
 		unlinkSync(path);
 	} catch {
-		// Best effort: a stale marker only costs one extra repair on the next boot.
+		// Best effort: startup may see a stale finding if removal fails.
 	}
 }
 
@@ -164,18 +159,9 @@ export function clearPendingDatabaseRepair(): void {
 	removeMarker(statePath());
 }
 
-/** Startup may only run the blocking recovery while the finding is pending and budget remains. */
+/** Marker eligibility only. Startup must separately require the operator's explicit opt-in. */
 export function shouldAttemptAutomaticRepair(repair: PendingDatabaseRepair): boolean {
 	return repair.state === "pending" && repair.attempts < MAX_AUTOMATIC_REPAIR_ATTEMPTS;
-}
-
-/**
- * Only a queued automatic repair suppresses the background probe. `manual` and `unknown` markers
- * must keep verifying, otherwise a hand-repaired database stays flagged forever and a real
- * corruption can never be re-confirmed.
- */
-export function shouldSkipBackgroundProbe(repair: PendingDatabaseRepair | null): boolean {
-	return repair?.state === "pending";
 }
 
 /** Consume one attempt from the budget. Persisted before the repair runs, so crashes still count. */
@@ -201,9 +187,9 @@ export function abandonAutomaticRepair(repair: PendingDatabaseRepair): {
 }
 
 export type CorruptionRecordAction =
-	/** Marker written (or replaced) — a repair is now queued for the next startup. */
+	/** Marker written (or replaced) — the finding is persisted, not a request to repair. */
 	| "recorded"
-	/** Existing marker left untouched: the finding is already queued or already given up on. */
+	/** Existing marker left untouched: the finding is already pending or requires manual repair. */
 	| "kept"
 	/** Nothing could be persisted. The caller must still log the finding. */
 	| "failed";
@@ -220,14 +206,16 @@ export function recordCorruptionFinding(
 ): { action: CorruptionRecordAction; state: DatabaseRepairState; error?: string } {
 	const existing = readPendingDatabaseRepair();
 	if (existing && (existing.state === "pending" || existing.state === "manual")) {
+		// Preserve the strongest evidence across manual rechecks without renewing the budget.
+		if (existing.mode === "quick" && finding.mode === "full") {
+			const write = writePendingDatabaseRepair({ ...existing, ...finding });
+			if (!write.ok) return { action: "failed", state: existing.state, error: write.error };
+			return { action: "recorded", state: existing.state };
+		}
 		return { action: "kept", state: existing.state };
 	}
-	// An `unknown` marker is SYNTHESIZED by readPendingDatabaseRepair when the file cannot be
-	// parsed, so its attempts field is always 0 and carries no information about how much budget
-	// the real record had consumed. Recording over it as `pending`/attempts=0 would hand a
-	// database that had already exhausted its budget a fresh round of minutes-long blocking
-	// repairs — the very loop this state machine exists to end. Treat an unreadable marker as
-	// "budget unknown, therefore spent": flag it for a human instead of re-arming automation.
+	// An unreadable or unrecognised marker cannot tell us how much budget was spent.
+	// Treat it as exhausted rather than granting a fresh round of recovery attempts.
 	if (existing?.state === "unknown") {
 		const write = writePendingDatabaseRepair({
 			...finding,
@@ -247,7 +235,7 @@ export function recordCorruptionFinding(
 }
 
 /**
- * Search indexes a background check found corrupt, rebuilt on the next startup.
+ * Search indexes a manual check found corrupt, rebuilt on the next startup.
  *
  * Apart from the database marker on purpose: an index is rebuilt from the rows it indexes (the
  * block index is emptied and refilled by a background job), which needs no recovery budget,

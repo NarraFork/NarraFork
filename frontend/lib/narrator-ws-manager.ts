@@ -208,7 +208,16 @@ const RECONNECT_BASE_DELAY_MS = 1000;
 const RECONNECT_MAX_DELAY_MS = 30_000;
 const DISCONNECTED_THRESHOLD = 3;
 const CLIENT_PING_TIMEOUT_MS = 60_000;
-const CONNECT_TIMEOUT_MS = 10_000;
+/**
+ * How long a handshake may stay pending before we give up on it.
+ *
+ * Chromium counts every socket closed before its handshake finishes as a failure,
+ * per renderer process, and delays later handshakes from that process by up to 5s
+ * more. A reload keeps the process, so the penalty outlives a refresh; only closing
+ * the tab clears it. A short deadline on a slow server therefore feeds itself, so
+ * keep it generous and never abort a pending handshake for anything weaker.
+ */
+export const CONNECT_TIMEOUT_MS = 30_000;
 /** Server close code for "the session token that opened this socket expired". */
 const SESSION_EXPIRED_CLOSE_CODE = 4001;
 /** Server close code for graceful shutdown ("Going Away") — the common case is a restart. */
@@ -375,6 +384,9 @@ export function decideNarratorForegroundRecovery(opts: {
 	socketDiscarded?: boolean;
 }): NarratorForegroundRecoveryAction {
 	if (opts.socketDiscarded) return "reconnect";
+	// A pending handshake is left to its own deadline: closing it would count as a
+	// failed handshake against this tab (see CONNECT_TIMEOUT_MS).
+	if (opts.socketState === "connecting") return "none";
 	if (opts.hiddenElapsedMs >= VISIBILITY_RECONNECT_THRESHOLD_MS) return "reconnect";
 	if (opts.socketState === "missing" || opts.socketState === "closed") {
 		return opts.hasPendingReconnect ? "none" : "reconnect";
@@ -1463,7 +1475,6 @@ export class NarratorWSManager {
 		for (const entry of this.listeners.values()) entry.statusRevisions.delete(narratorId);
 	}
 
-	/** Force a reconnect (e.g. from the UI reconnect button). */
 	/** Opaque credential identity: equal credential values reuse the same private identity. */
 	getCredentialIdentity(): number | undefined {
 		const token = getToken();
@@ -1489,7 +1500,15 @@ export class NarratorWSManager {
 	getConnectionAuthGeneration(): number | undefined {
 		return this._connected && this.ws ? this.connectionAuthGeneration : undefined;
 	}
-	reconnect(): void {
+	/**
+	 * Force a reconnect (token change, network back, foreground recovery).
+	 *
+	 * `manual` is the user's own request (the connection banner's button): it opens a
+	 * socket even when the browser claims to be offline. `navigator.onLine` is only a
+	 * hint, and some webviews and network setups report `false` while the server is
+	 * reachable; honouring it here made the button do nothing at all.
+	 */
+	reconnect(opts?: { manual?: boolean }): void {
 		this.pendingDispatchQueue = [];
 		this._clearConnectTimeout();
 		clearTimeout(this.reconnectTimer);
@@ -1513,15 +1532,15 @@ export class NarratorWSManager {
 		this.reconnectAttempts = 0;
 		// A manual/foreground reconnect should recover even if an earlier offline
 		// event was observed but its matching online event was missed.
-		this.networkOffline = this._browserReportsOffline();
-		this._doConnect();
+		this.networkOffline = opts?.manual ? false : this._browserReportsOffline();
+		this._doConnect(opts?.manual === true);
 	}
 
 	// -----------------------------------------------------------------------
 	// Internal
 	// -----------------------------------------------------------------------
 
-	private _doConnect(): void {
+	private _doConnect(ignoreOffline = false): void {
 		if (this.cancelled) return;
 		this.reconnectTimer = undefined;
 		this._clearSyncProbe();
@@ -1534,7 +1553,7 @@ export class NarratorWSManager {
 			this.ws = null;
 			safeCloseWs(staleWs);
 		}
-		if (this._isNetworkOffline()) {
+		if (!ignoreOffline && this._isNetworkOffline()) {
 			this.networkOffline = true;
 			this._setConnected(false, false, true);
 			// Do not rely solely on the browser's `online` event. Some browsers and
@@ -1782,6 +1801,11 @@ export class NarratorWSManager {
 		this.reconnectAttempts++;
 		this.reconnectTimer = setTimeout(() => {
 			this.reconnectTimer = undefined;
+			// Re-check the browser instead of trusting the flag an earlier `offline`
+			// event left behind. When the matching `online` event is missed, the
+			// sticky flag kept every probe from opening a socket, so the manager never
+			// recovered by itself and the banner stayed up.
+			if (!this._browserReportsOffline()) this.networkOffline = false;
 			this._doConnect();
 		}, delay);
 	}
@@ -1837,7 +1861,7 @@ export class NarratorWSManager {
 		setWSStatus(WS_STATUS_ID, {
 			label: "Narrator",
 			connected: this._connected || !this._disconnected,
-			reconnect: () => this.reconnect(),
+			reconnect: () => this.reconnect({ manual: true }),
 		});
 	}
 
@@ -1944,8 +1968,13 @@ export class NarratorWSManager {
 	private _handleNetworkOnline(): void {
 		if (this.cancelled) return;
 		this.networkOffline = false;
-		// Never trust the old readyState after a network transition. A clean socket
-		// guarantees _restoreSubscriptions() runs and catch-up snapshots are requested.
+		// A handshake still in flight already runs on the network that just came back,
+		// and closing it would count as a failed handshake against this tab (see
+		// CONNECT_TIMEOUT_MS). Its own deadline still applies.
+		if (this.ws?.readyState === 0) return;
+		// Never trust the old readyState of an open socket after a network transition.
+		// A clean socket guarantees _restoreSubscriptions() runs and catch-up snapshots
+		// are requested.
 		this.reconnect();
 	}
 

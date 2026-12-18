@@ -24,7 +24,7 @@ keywords:
   - 发布槽位
   - source_after
 status: draft
-verified_at: 2f55df0b3
+verified_at: 009e34c8aefe678428a09efc39aae18795fd504e
 ---
 # 输出发布
 
@@ -32,11 +32,14 @@ verified_at: 2f55df0b3
 
 ## 关键规则
 - 身份：`PublicationRun = {producerKind(agent|bash), taskId, logicalRunId, recipientId}`；去重键为 `["publication", 种类, taskId, logicalRunId, 事件, 接收方]`（`publication-key.ts`）。事件为 started/completed/failed/timed_out/cancelled。
+- outbox 行的 `dedupe_key` 每次写入都由行自己的五列推出（插入时生成，`commitIntent` 把 `event_kind` 与 `dedupe_key` 一起改），但这一列没有索引、表也不清理。所以按运行查 outbox 一律用这五列走唯一索引 `idx_runtime_outbox_event`：SQLite 用 `publication-outbox.ts:publicationOutboxEventWhere`（`startRun` 写 `source_after`、`persistResult` 读结果起点、`hasPendingSource` 探测），PG 用 `postgres-runtime-publication.ts` 里的 `outboxEventWhere`；收件箱 `narrator_buffered_messages` 仍按 `(narrator_id, dedupe_key)` 查，那里有索引。测试 `agent-runtime-publication-outbox.test.ts` 断言查询计划用了该索引。
 - 槽位：启动时 `reserveRunSlots` 预留 `terminal`（有 started 通知则再加 `started`）；终态提交时占用预留槽并删掉 started 槽。没有可用的预留槽时：接收方仍存在则抛 `Publication requires a startup reservation`；接收方已删除（非 started 事件）则按 `duplicate` 处理。
 - 槽位上限：每接收方 1000、全局 10000；超出返回 `full`，`reserve` 抛 `Task publication capacity is full`。
 - 提交结果：`committed`；`duplicate`（收件箱已有同键、槽位已不是 reserved、终态已被 Await 消费，或接收方已删除）。
 - 已被 Await 消费的终态：删除 outbox 中的终态行，把收件箱里同键通知置 `cancelled`，原因为 `Terminal result consumed by Await`；回执主键是四元组（种类、任务、运行、接收方）。该取消是良性跳过，其他 claim 错误照常失败（`mailbox-shared.ts:isAwaitedTerminalConsumption`）。
+- 被动标记：outbox 列 `passive`（默认 false，SQLite 迁移 0277、PG 0094），由 `PublicationIntent.passive` 写入；转移时写进通知元数据 `passive: true`，`notifyTransfer` 与开始/取消通知一样不唤醒。只有重启结算的失败带它（`background-task-service.ts` 的重启扫描、`resumeDeferredWatches`，PG 的 `recoverStaleTask` 对 bash 行）：那是环境事件，不是叙述者需要立刻处理的结果，唤醒闲置叙述者只会白花一轮。持久服务在重启期间自己退出的通知仍唤醒（真实结果）。
 - 转移（`transferNext`）：取接收方同种类 pending 中 `arrivalSeq` 最小者；接收方已删除则置 failed（`Recipient permanently deleted`）；收件箱通知容量满返回 `full`；否则写入 `task_notice` 并删 outbox 行。
+- 接收方已删除的行（failed、pending，以及生产者也已不在的 reserved/started）没有别的删除路径（`collectFailed`、`failRecipient` 没有调用方），由 SQLite 的后台保留作业在闲置 1 天后清掉（见[只增表的保留清理](../../data/table-retention.md)）。
 - 投递调度（`schedule`）：定时器每次处理一页（100 行），有进展且重试次数 < 5 则继续，退避 `min(50·2^retry, 1000)` ms；失败只记警告并重试。
 - 结果快照：终态文本存为消息 `publication-result:<logicalRunId>`（`disp` 角色），预览上限 12000 字符、64KB；`sourceResultRef` 指向实际助手消息或 `background_task:...`；读取按精确运行，不读 actor 的最新结果。解码体积上限 128KB，输出 12000 字符并附截断标记（`publication-result.ts`）。
 - 原子写：SQLite 段必须同步，返回 Promise 会回滚并抛错；唯一约束冲突统一成 `WriteConflictError`，PG 的 40001/40P01/55P03 原样抛出由整段重试处理（`runtime-write.ts`）。
@@ -54,6 +57,7 @@ SQLite 段以 `BEGIN IMMEDIATE` 开启：段内先读再写，DEFERRED 时首次
 ## 改它时
 - 发布操作两个后端各一份：`publication.ts` 与 `postgres-runtime-publication.ts`，事务内原语来自 `postgres-runtime-queue.ts`；改规则要两边同步。
 - 新增事件种类要同时改 `PublicationEvent`、`publicationEvent()`、`commitIntent` 的校验与 `publicationEventFromDedupeKey`。
+- 不要按 `dedupe_key` 查 outbox（全表扫描）；要么用上面的五列条件，要么先加索引（需要迁移）。改写 outbox 行的 `event_kind` 时必须同时改 `dedupe_key`，否则五列查询与去重键不再一致。
 - `publication.ts`、`publication-outbox.ts`、`publication-reader.ts` 登记在 `server/db/sqlite-dialect-inventory.guard.test.ts`，新增方言用法须同步。
 
 ## 相关

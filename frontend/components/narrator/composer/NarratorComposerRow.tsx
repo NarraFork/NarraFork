@@ -35,7 +35,7 @@ export interface NarratorComposerRowProps {
 
 	// File handling
 	onFileInputChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
-	onComposerPasteImages: (files: File[]) => void;
+	onComposerPasteImages: (files: File[], imagePasteText?: readonly string[]) => void;
 	attachedImages?: File[];
 	attachedTextFiles?: File[];
 	attachedMedia?: File[];

@@ -1,20 +1,29 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { notifications } from "@mantine/notifications";
-import { type ComposerDocument, composerDocumentText } from "@shared/composer-document";
+import {
+	type ComposerDocument,
+	composerDocumentText,
+	legacyComposerDocumentText,
+} from "@shared/composer-document";
+import { MAX_NARRATOR_DRAFT_CHARS } from "@shared/narrator-limits";
 import type { SavedRecording } from "@shared/request-recording";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createInstance, type TFunction } from "i18next";
 import { parseHTML } from "linkedom";
-import { act } from "react";
+import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
 import { I18nextProvider } from "react-i18next";
 import { useNarratorCommands } from "../../../hooks/useCommands";
 import { api, type BufferMessageSummary } from "../../../lib/api";
+import { ApiError } from "../../../lib/api/client";
+import { SubmissionOutcomeUnknown } from "../../../lib/narrator-submission";
 import type { CommandItem } from "../composer/CommandPopover";
 import { getComposerAssetId, loadDraftImageAttachments } from "../composer/draft-image-attachments";
 import type { NarratorComposerHandle } from "../composer/NarratorComposer";
 import {
 	snapshotComposerFiles,
+	submissionUnknownMessage,
 	type UseNarratorSendOptions,
 	type UseNarratorSendResult,
 	useNarratorSend,
@@ -61,6 +70,7 @@ beforeEach(() => {
 		captureAttachmentInsertion: mock(() => undefined),
 		insertAcceptedFiles: mock(() => false),
 		getDocument: () => undefined,
+		hasPendingAttachmentLayout: () => false,
 		hasMissingAssets: () => false,
 		getFileReferences: () => [reference],
 		isTextEmpty: () => false,
@@ -171,6 +181,56 @@ describe("submission receipt integration", () => {
 		await act(async () => actions.handleSend());
 		expect(send.mock.calls[2]?.[10]?.clientSubmissionId).not.toBe(id);
 	});
+	test("send-as-new after a changed draft uses files attached while the notice stayed open", async () => {
+		send.mockRejectedValueOnce(new Error("response lost"));
+		receipt.mockRejectedValue(
+			Object.assign(new Error("absent"), {
+				status: 404,
+				data: { status: "not_found", dedupeWindowMs: 604800000 },
+			}),
+		);
+		const composer = options.composerRef.current as NarratorComposerHandle;
+		composer.getFileReferences = () => [];
+		await render();
+		await act(async () => actions.handleSend());
+		const id = send.mock.calls[0]?.[10]?.clientSubmissionId;
+		composer.getText = () => "edited";
+		await act(async () => actions.handleSend());
+		expect(send).toHaveBeenCalledTimes(1);
+		const notice = notify.mock.calls.at(-1)?.[0] as {
+			message: { props: { children: unknown[] } };
+		};
+		const button = notice.message.props.children.at(-1) as { props: { onClick: () => void } };
+		// The user attaches a file before pressing the notice's button.
+		const note = new File(["note"], "note.txt", { type: "text/plain" });
+		const asset = {
+			id: getComposerAssetId(note),
+			kind: "textFile" as const,
+			name: note.name,
+			size: note.size,
+			mimeType: note.type,
+		};
+		const doc: ComposerDocument = {
+			version: 1,
+			assets: [asset],
+			paragraphs: [
+				{
+					children: [
+						{ type: "text", text: "edited " },
+						{ type: "attachment", id: "note-node", assetId: asset.id },
+					],
+				},
+			],
+		};
+		const projection = composerDocumentText(doc);
+		composer.getDocument = () => doc;
+		composer.getText = () => projection.text;
+		await render({ attachedTextFiles: [note] });
+		await act(async () => button.props.onClick());
+		expect(send).toHaveBeenCalledTimes(2);
+		expect(send.mock.calls[1]?.[10]?.clientSubmissionId).not.toBe(id);
+		expect(send.mock.calls[1]?.[3]).toEqual([note]);
+	});
 });
 
 describe("structured send snapshots", () => {
@@ -212,6 +272,31 @@ describe("structured send snapshots", () => {
 		});
 		return { doc, projection, images, textFiles };
 	}
+	test("send reprojects an over-budget draft with both image positions and shifted reference ranges", async () => {
+		const { images, doc } = richDraft();
+		const asset = doc.assets[0];
+		doc.assets = [asset];
+		doc.paragraphs[0].children = [
+			{ type: "attachment", id: "first", assetId: asset.id },
+			{ type: "attachment", id: "copy", assetId: asset.id },
+			{ type: "fileReference", id: "file-node", reference },
+			{ type: "text", text: "x".repeat(MAX_NARRATOR_DRAFT_CHARS - 32) },
+		];
+		const draft = legacyComposerDocumentText(doc);
+		const projection = composerDocumentText(doc);
+		expect(draft.text.length).toBeLessThanOrEqual(MAX_NARRATOR_DRAFT_CHARS);
+		expect(projection.text.length).toBeGreaterThan(MAX_NARRATOR_DRAFT_CHARS);
+		Object.assign(options.composerRef.current ?? {}, {
+			getText: () => draft.text,
+			getFileReferences: () => draft.fileReferences,
+		});
+		await render({ attachedImages: [images[1]] });
+		await act(async () => actions.handleSend());
+		expect(send.mock.calls[0]?.[1]).toBe(projection.text);
+		expect(send.mock.calls[0]?.[2]).toEqual([images[1]]);
+		expect(send.mock.calls[0]?.[7]).toEqual(projection.fileReferences);
+		expect(send.mock.calls[0]?.[10]?.composerDocument).toEqual(doc);
+	});
 	function mediaDraft(mediaOnly = false) {
 		const media = [
 			new File([new Uint8Array([0, 128, 255])], "voice.wav", { type: "audio/wav" }),
@@ -378,6 +463,20 @@ describe("structured send snapshots", () => {
 		await render();
 		await act(async () => actions.handleSend());
 		expect(send).not.toHaveBeenCalled();
+	});
+	test("queue actions recheck unresolved attachment layout without a panel rerender", async () => {
+		let pending = true;
+		Object.assign(options.composerRef.current ?? {}, { hasPendingAttachmentLayout: () => pending });
+		await render();
+		await act(async () => actions.handleSendWithModeRef.current("interrupt"));
+		expect(send).not.toHaveBeenCalled();
+		expect(options.clearAttachedFilesAndDraft).not.toHaveBeenCalled();
+		expect(notify).toHaveBeenCalledWith(
+			expect.objectContaining({ message: "composerRestoringAssets" }),
+		);
+		pending = false;
+		await act(async () => actions.handleSendWithModeRef.current("interrupt"));
+		expect(send).toHaveBeenCalledTimes(1);
 	});
 	test("forwarding preserves layout and never uploads the operator's staged files", async () => {
 		const { doc, projection, images, textFiles } = richDraft();
@@ -1382,11 +1481,14 @@ describe("new narrator attachments", () => {
 		expect(options.clearAttachedFilesAndDraft).not.toHaveBeenCalled();
 		expect(options.navigateToNarrator).not.toHaveBeenCalled();
 		expect(notify).toHaveBeenCalledWith(
-			expect.objectContaining({
-				title: "sendFailed",
-				message: failure === "send" ? "submissionReceipt_unknown" : `fixture ${failure} failed`,
-				color: "red",
-			}),
+			expect.objectContaining({ title: "sendFailed", color: "red" }),
+		);
+		const shown = notify.mock.calls.at(-1)?.[0] as { message: ReactNode };
+		// An unknown outcome names the failure behind it instead of hiding it.
+		expect(renderToStaticMarkup(<section>{shown.message}</section>)).toBe(
+			failure === "send"
+				? '<section><div>submissionReceipt_unknown<div style="margin-top:4px">submissionReceipt_cause</div></div></section>'
+				: `<section>fixture ${failure} failed</section>`,
 		);
 		expect(options.sendingRef.current).toBe(false);
 	});
@@ -1605,9 +1707,31 @@ describe("send ownership across narrator switches", () => {
 			expect(getDraft.mock.calls[0]?.[0]).toBe("n");
 			expect(putDraft).toHaveBeenCalledTimes(1);
 			expect(putDraft.mock.calls[0]?.slice(0, 2)).toEqual(["n", ""]);
+			// It continues the revision it read, so open views follow without a conflict offer.
+			expect(putDraft.mock.calls[0]?.[5]).toBe(4);
 			// The stale request must not touch the narrator now on screen.
 			expect(queue.map((entry) => entry.id)).toEqual(["existing"]);
 			expect(options.composerRef.current?.clearTextAndDraft).not.toHaveBeenCalled();
+		});
+
+		test("a cleared draft with references does not claim to continue the send", async () => {
+			getDraft.mockImplementation(async () => ({
+				...draftState(serverText, 4),
+				fileReferences: [
+					{ id: "added-later", deviceId: "device", path: "/work/a.ts", label: "a.ts" },
+				],
+			}));
+			const { request, pending } = await sendThenSwitch("delivered-refs");
+			await act(async () => {
+				request.resolve({ buffered: true, id: "accepted" });
+				await pending;
+			});
+			await act(async () => {
+				await Promise.resolve();
+			});
+			expect(putDraft).toHaveBeenCalledTimes(1);
+			// Only text was compared: open views keep offering what may have been added.
+			expect(putDraft.mock.calls[0]?.[5]).toBeUndefined();
 		});
 
 		test("a draft edited since the send is kept", async () => {
@@ -1849,5 +1973,24 @@ describe("forwarding never borrows the composer draft", () => {
 		expect(options.clearAttachedFilesAndDraft).not.toHaveBeenCalled();
 		expect(actions.isSending).toBe(false);
 		expect(options.sendingRef.current).toBe(false);
+	});
+});
+
+describe("submission outcome notice", () => {
+	const t = ((key: string, opts?: { cause?: string; defaultValue?: string }) =>
+		key === "submissionReceipt_cause"
+			? `cause=${opts?.cause}`
+			: (opts?.defaultValue ?? key)) as unknown as TFunction;
+	test("names the server's error behind an unknown outcome", () => {
+		const cause = new ApiError("Bad gateway", 502, { error: "Bad gateway" });
+		const message = submissionUnknownMessage(new SubmissionOutcomeUnknown("unknown", { cause }), t);
+		expect(renderToStaticMarkup(<section>{message}</section>)).toBe(
+			'<section><div>submissionReceipt_unknown<div style="margin-top:4px">cause=Bad gateway</div></div></section>',
+		);
+	});
+	test("stays a plain sentence when nothing more is known", () => {
+		expect(submissionUnknownMessage(new SubmissionOutcomeUnknown(), t)).toBe(
+			"submissionReceipt_unknown",
+		);
 	});
 });

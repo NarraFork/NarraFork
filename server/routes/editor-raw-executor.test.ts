@@ -17,9 +17,9 @@ import {
 	initDeviceConnectionService,
 	isDeviceOnline,
 } from "../services/device-connection-service";
-import { RemoteBackend } from "../services/device-remote-backend";
 import { hashDeviceToken } from "../services/device-service";
 import { EditorDocumentService } from "../services/editor-document-service";
+import { ExecutorBackend } from "../services/executor-backend";
 import { createEditorDocumentRoutes } from "./editor-documents";
 
 async function waitFor(check: () => boolean, ms = 10000) {
@@ -56,7 +56,7 @@ test("real executor process -> authenticated WS RPC -> authorized raw service; n
 		const realHome = dirname(testEnvironment.realNarraforkHome);
 		const build = await safeSpawn({
 			cmd: ["go", "build", "-o", binary, "./cmd/narrafork-executor"],
-			cwd: resolve(import.meta.dir, "../../remote-executor"),
+			cwd: resolve(import.meta.dir, "../../executor"),
 			env: {
 				...process.env,
 				GOCACHE: join(realHome, ".cache/go-build"),
@@ -247,7 +247,7 @@ test("real executor process -> authenticated WS RPC -> authorized raw service; n
 		await waitFor(
 			() => isDeviceOnline(deviceId) && getDeviceConnectionGeneration(deviceId) !== generation,
 		);
-		const old = new RemoteBackend(deviceId, {
+		const old = new ExecutorBackend(deviceId, {
 			connectionGeneration: generation,
 			defaultCwd: remoteRoot,
 			platform: { os: "linux", arch: "amd64" },

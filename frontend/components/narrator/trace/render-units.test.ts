@@ -945,14 +945,14 @@ describe("groupRenderUnits (L1/L2 unified activity fold)", () => {
 	});
 });
 
-// ── 整轮折叠：轮首不能被吸进 activity 单元 ──────────────────────────────────
+// ── 轮首不能被吸进 activity 单元 ──────────────────────────────────
 
-describe("轮首保持独立 segment（整轮折叠前提）", () => {
+describe("轮首保持独立 segment（导航轨跳转前提）", () => {
 	/**
 	 * 子代理派发任务的那条 user 消息带一个结构化 `system_injection` 块。
 	 * `compactAuxiliaryContent` 会把它视作 auxiliary 内容 —— 于是一条**用户消息**
-	 * 被拆成 activity 的一部分，顶层 spec 序列里再也没有轮首，整轮折叠与导航轨
-	 * 同时失效（实测：LOD ≤2 的子代理会话里连气泡都消失了）。
+	 * 被拆成 activity 的一部分，顶层 spec 序列里再也没有轮首，导航轨
+	 * 跳不到它（实测：LOD ≤2 的子代理会话里连气泡都消失了）。
 	 */
 	const taskRow = (): NarratorMsg =>
 		rowWithElements(
@@ -1000,5 +1000,144 @@ describe("轮首保持独立 segment（整轮折叠前提）", () => {
 			{ compactAuxiliaryContent: true },
 		);
 		expect(units.map((unit) => unit.kind)).toEqual(["activity", "segment", "activity"]);
+	});
+});
+
+describe("L1 finished-round fold", () => {
+	function assistantText(messageId: string, text: string, createdAt: string): NarratorMsg {
+		return rowWithElements(
+			{
+				id: messageId,
+				narratorId: "narrator-1",
+				parentToolUseId: null,
+				role: "assistant",
+				contentText: null,
+				toolCalls: [],
+				createdAt,
+			},
+			[{ type: "text", text }],
+		) as NarratorMsg;
+	}
+	function userAt(messageId: string, createdAt: string): NarratorMsg {
+		return { ...userMessage(messageId), createdAt } as NarratorMsg;
+	}
+	function stepWithText(messageId: string, toolUseId: string): NarratorMsg {
+		return rowWithElements(
+			{
+				id: messageId,
+				narratorId: "narrator-1",
+				parentToolUseId: null,
+				role: "assistant",
+				contentText: null,
+				toolCalls: [{ id: `call-${toolUseId}`, toolUseId, toolName: "Read", status: "success" }],
+				createdAt: "2026-07-19T00:00:10.000Z",
+			},
+			[
+				{ type: "reasoning", text: "**Look**\n\nfirst" },
+				{ type: "text", text: "Let me check the file." },
+				{ type: "tool_use", id: toolUseId, name: "Read", input: { file_path: "a.ts" } },
+			],
+		) as NarratorMsg;
+	}
+	const messages = () => [
+		userAt("u1", "2026-07-19T00:00:00.000Z"),
+		stepWithText("a1", "t1"),
+		assistantText("a2", "All done.", "2026-07-19T00:01:05.000Z"),
+		userAt("u2", "2026-07-19T00:02:00.000Z"),
+		toolMessage("a3", "t3", "thinking"),
+		assistantText("a4", "Still going.", "2026-07-19T00:02:30.000Z"),
+	];
+	const shape = (units: ReturnType<typeof groupRenderUnits>) =>
+		units.map((unit) =>
+			unit.kind === "activity"
+				? `activity[${unit.items.map((item) => item.kind).join(",")}]${unit.roundFold ? "+round" : ""}`
+				: unit.seg.kind === "message"
+					? `msg:${unit.seg.msg.id}`
+					: "tool-run",
+		);
+
+	test("folds a finished round's process, text included, and keeps the latest round as is", () => {
+		const units = groupRenderUnits(segmentMessages(messages()), true, {
+			foldFinishedRounds: true,
+		});
+		expect(shape(units)).toEqual([
+			"msg:u1",
+			"activity[reasoning,text,tool]+round",
+			"msg:a2",
+			"msg:u2",
+			"activity[reasoning,tool]",
+			"msg:a4",
+		]);
+		const fold = units[1];
+		if (fold?.kind !== "activity") throw new Error("expected the round fold");
+		expect(fold.roundFold).toEqual({ durationMs: 65_000 });
+		const text = fold.items[1];
+		expect(text).toMatchObject({ kind: "text", text: "Let me check the file.", blockIndex: 1 });
+	});
+
+	test("L2 grouping (no round fold) leaves the text where it was", () => {
+		const units = groupRenderUnits(segmentMessages(messages()), true);
+		expect(shape(units)).toEqual([
+			"msg:u1",
+			"activity[reasoning]",
+			"msg:a1",
+			"activity[tool]",
+			"msg:a2",
+			"msg:u2",
+			"activity[reasoning,tool]",
+			"msg:a4",
+		]);
+	});
+
+	test("folds each text block as its own row", () => {
+		const twoBlocks = rowWithElements(
+			{
+				id: "a1",
+				narratorId: "narrator-1",
+				parentToolUseId: null,
+				role: "assistant",
+				contentText: null,
+				toolCalls: [{ id: "call-t1", toolUseId: "t1", toolName: "Read", status: "success" }],
+				createdAt: "2026-07-19T00:00:10.000Z",
+			},
+			[
+				{ type: "text", text: "First note." },
+				{ type: "text", text: "Second note." },
+				{ type: "tool_use", id: "t1", name: "Read", input: { file_path: "a.ts" } },
+			],
+		) as NarratorMsg;
+		const units = groupRenderUnits(
+			segmentMessages([
+				userAt("u1", "2026-07-19T00:00:00.000Z"),
+				twoBlocks,
+				assistantText("a2", "All done.", "2026-07-19T00:01:05.000Z"),
+				userAt("u2", "2026-07-19T00:02:00.000Z"),
+			]),
+			true,
+			{ foldFinishedRounds: true },
+		);
+		const fold = units.find((unit) => unit.kind === "activity");
+		if (fold?.kind !== "activity") throw new Error("expected the round fold");
+		expect(
+			fold.items
+				.filter((item) => item.kind === "text")
+				.map((item) => [item.blockIndex, item.kind === "text" ? item.text : ""]),
+		).toEqual([
+			[0, "First note."],
+			[1, "Second note."],
+		]);
+	});
+
+	test("a round whose only reply is its final text folds nothing", () => {
+		const units = groupRenderUnits(
+			segmentMessages([
+				userAt("u1", "2026-07-19T00:00:00.000Z"),
+				assistantText("a1", "Hello.", "2026-07-19T00:00:02.000Z"),
+				userAt("u2", "2026-07-19T00:00:05.000Z"),
+			]),
+			true,
+			{ foldFinishedRounds: true },
+		);
+		expect(shape(units)).toEqual(["msg:u1", "msg:a1", "msg:u2"]);
 	});
 });

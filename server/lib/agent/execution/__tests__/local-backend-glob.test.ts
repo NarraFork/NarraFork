@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WorkerHandle } from "../../../worker-runtime/lifecycle";
-import { LocalBackend } from "../local-backend";
+import { LocalBackend, retireIdleLocalGlobWorkersForTests } from "../local-backend";
 
 async function eventually(predicate: () => boolean) {
 	const end = Date.now() + 1000;
@@ -19,7 +19,9 @@ function tempRoot() {
 	roots.push(root);
 	return root;
 }
-afterEach(() => {
+afterEach(async () => {
+	// Scans reuse a pooled thread; each test starts without a warm one.
+	await retireIdleLocalGlobWorkersForTests();
 	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
@@ -123,6 +125,30 @@ describe("local glob worker budgets", () => {
 		});
 		expect([...result]).toEqual([]);
 		expect(result.truncated).toBe(false);
+	});
+	test("a clean scan returns its thread for the next one; a failed scan retires it", async () => {
+		const root = tempRoot();
+		writeFileSync(join(root, "file.ts"), "");
+		const create = spyOn(WorkerHandle, "bunThread");
+		try {
+			const backend = new LocalBackend();
+			expect([...(await backend.glob("**/*", { cwd: root }))]).toEqual(["file.ts"]);
+			expect([...(await backend.glob("**/*.ts", { cwd: root, query: "fi" }))]).toEqual(["file.ts"]);
+			expect(create).toHaveBeenCalledTimes(1);
+			const warm = create.mock.results[0]?.value as WorkerHandle<Worker>;
+			// A missing cwd makes the scanner reply with an error: that thread is retired. Not
+			// `expect(...).rejects`: bun test waits for that in a nested event loop that does not
+			// deliver a reply from an already-running (pooled) worker.
+			const scan = backend.glob("**/*", { cwd: join(root, "missing") });
+			const failed = await scan.catch((error: unknown) => error);
+			expect(failed).toBeInstanceOf(Error);
+			expect(String(failed)).toContain("ENOENT");
+			expect(typeof (await warm.exited)).toBe("number");
+			expect([...(await backend.glob("**/*", { cwd: root }))]).toEqual(["file.ts"]);
+			expect(create).toHaveBeenCalledTimes(2);
+		} finally {
+			create.mockRestore();
+		}
 	});
 	test("abort terminates its worker and a later request works normally", async () => {
 		const root = tempRoot();

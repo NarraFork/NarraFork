@@ -10,13 +10,20 @@
  */
 
 import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
+import {
+	ROUND_PREVIEW_REPLY_MAX_CHARS,
+	ROUND_PREVIEW_USER_TEXT_MAX_CHARS,
+	ROUND_PREVIEW_WINDOW_MAX_ROUNDS,
+	ROUND_REPLY_PREVIEW_MAX_CHARS,
+	ROUND_USER_TEXT_MAX_CHARS,
+} from "@shared/narrator-rounds";
 import { cleanDb, getTestDb } from "../../../tests/setup";
 
 const { db, sqlite } = getTestDb();
 const realDbModule = { ...(await import("../../db")) };
 mock.module("../../db", () => ({ ...realDbModule, db, sqlite }));
 
-const { listNarratorRounds } = await import("../narrator-rounds");
+const { listNarratorRounds, listNarratorRoundPreviews } = await import("../narrator-rounds");
 const { narratorMessages, narratorMessageRefs, narrators } = await import("../../db/schema");
 const { generateId } = await import("../../lib/id");
 
@@ -123,6 +130,50 @@ describe("listNarratorRounds", () => {
 			tokens: 1200,
 		});
 		expect(rounds[1]).toMatchObject({ seq: 4, userText: "再加测试" });
+	});
+
+	test("索引和悬停预览优先显示用户正文，纯引用或超长引用退回标签，不泄露锚点", async () => {
+		const quote = `> [quote] 录制实际数据量 @@m:abcd\n> ${"引用".repeat(120)}\n>\n> 下一行\n\n`;
+		const cases = [
+			[`${quote}请修复  预览`, "请修复 预览"],
+			[`之前\n${quote}之后`, "之前 之后"],
+			[`${quote}> [quote] 第二处 @@t:tool1\n> 第二段\n\n检查这里`, "检查这里"],
+			[quote, "录制实际数据量"],
+			[`> [quote] 片段 @@t:tool1\n> ${"字".repeat(2000)}\n\n结尾`, "片段"],
+			["> 普通 Markdown 引用\n\n原文", "> 普通 Markdown 引用 原文"],
+			["> [quote] 字面量\n不是引用", "> [quote] 字面量 不是引用"],
+		];
+		for (const [i, [text]] of cases.entries()) {
+			insertMessage({ seq: i + 1, role: "user", text, createdAt: NOW });
+		}
+		const { rounds } = await listNarratorRounds(NARRATOR, { limit: 20 });
+		const previews = await listNarratorRoundPreviews(NARRATOR, { fromSeq: 1, toSeq: cases.length });
+		for (const rows of [rounds, previews]) {
+			expect(rows.map((row) => row.userText)).toEqual(cases.map(([, expected]) => expected));
+		}
+	});
+
+	test("第二个引用头被截断时保留首个标签，完整的字面量标题仍显示", async () => {
+		const first = "> [quote] First @@m:first1\n> ";
+		const second = "> [quote] Second @@m:second1";
+		for (const [i, limit] of [
+			ROUND_USER_TEXT_MAX_CHARS,
+			ROUND_PREVIEW_USER_TEXT_MAX_CHARS,
+		].entries()) {
+			const filler = "字".repeat(limit + 1024 - first.length - second.length - 2);
+			const prefix = `${first}${filler}\n\n${second}`;
+			insertMessage({
+				role: "user",
+				seq: i + 1,
+				createdAt: NOW,
+				text: `${prefix}\n> 第二段\n\n请比较`,
+			});
+			insertMessage({ role: "user", seq: i + 3, createdAt: NOW, text: prefix });
+		}
+		const { rounds } = await listNarratorRounds(NARRATOR, { limit: 10 });
+		const previews = await listNarratorRoundPreviews(NARRATOR, { fromSeq: 1, toSeq: 4 });
+		expect(rounds.map((row) => row.userText)).toEqual(["First", "First", second, "First"]);
+		expect(previews.map((row) => row.userText)).toEqual(["请比较", "First", second, second]);
 	});
 
 	test("⚠️ origin=system 的 role=user 不切轮", async () => {
@@ -262,8 +313,8 @@ describe("listNarratorRounds", () => {
 		expect(rounds[0]!).not.toHaveProperty("tokens");
 	});
 
-	test("用户原话在 SQL/JS 侧截断到 80 字并加省略号", async () => {
-		const long = "字".repeat(200);
+	test("用户原话在 SQL/JS 侧截断到 ROUND_USER_TEXT_MAX_CHARS 字并加省略号", async () => {
+		const long = "字".repeat(ROUND_USER_TEXT_MAX_CHARS + 100);
 		insertMessage({
 			role: "user",
 			origin: "user",
@@ -272,8 +323,8 @@ describe("listNarratorRounds", () => {
 			seq: 1,
 		});
 		const { rounds } = await listNarratorRounds(NARRATOR, { limit: 50 });
-		// 80 字 + 省略号
-		expect(Array.from(rounds[0]!.userText)).toHaveLength(81);
+		// 上限字数 + 省略号
+		expect(Array.from(rounds[0]!.userText)).toHaveLength(ROUND_USER_TEXT_MAX_CHARS + 1);
 		expect(rounds[0]!.userText.endsWith("…")).toBe(true);
 	});
 
@@ -303,7 +354,7 @@ describe("listNarratorRounds", () => {
 	});
 
 	test("回复缩略在 SQL 侧截断，且没回复时字段不存在", async () => {
-		const long = "答".repeat(400);
+		const long = "答".repeat(ROUND_REPLY_PREVIEW_MAX_CHARS + 200);
 		insertMessage({
 			role: "user",
 			origin: "user",
@@ -319,15 +370,15 @@ describe("listNarratorRounds", () => {
 		});
 		const { rounds } = await listNarratorRounds(NARRATOR, { limit: 50 });
 		// 截断到 ROUND_REPLY_PREVIEW_MAX_CHARS 字，不回传整段正文。回复缩略有它自己的
-		// 上限（120），不能再被套用户原话的 80 字上限 —— 否则截到 80 又加一个省略号。
+		// 上限，不能再被套用户原话的上限 —— 否则截到原话上限又加一个省略号。
 		const preview = rounds[0]!.replyPreview ?? "";
-		expect(Array.from(preview).length).toBe(121);
+		expect(Array.from(preview).length).toBe(ROUND_REPLY_PREVIEW_MAX_CHARS + 1);
 		expect(preview.endsWith("…")).toBe(true);
 		expect(preview.startsWith("答")).toBe(true);
 	});
 
-	test("回复缩略：折白后不足 120 字不加省略号", async () => {
-		// 100 个非空白字符 + 末尾换行 —— 折叠后 100 字，没到 120 上限，不能出省略号。
+	test("回复缩略：折白后不足上限不加省略号", async () => {
+		// 100 个非空白字符 + 末尾换行 —— 折叠后 100 字，没到上限，不能出省略号。
 		const text = `${"答".repeat(100)}\n\n\n`;
 		insertMessage({
 			role: "user",
@@ -663,5 +714,83 @@ describe("listNarratorRounds", () => {
 		const snippet = routeSource.slice(Math.max(0, blockIdx - 400), blockIdx + 120);
 		expect(snippet).toContain("timeoutMs: 1_500");
 		expect(snippet).toContain("if (c.req.raw.signal.aborted) throw error;");
+	});
+});
+
+describe("listNarratorRoundPreviews", () => {
+	test("摘要卡长文本比索引长，索引仍是短文本", async () => {
+		insertMessage({
+			role: "user",
+			origin: "user",
+			text: "问".repeat(ROUND_PREVIEW_USER_TEXT_MAX_CHARS + 50),
+			createdAt: "2026-01-01T00:00:00.000Z",
+			seq: 1,
+		});
+		insertMessage({
+			role: "assistant",
+			text: "答".repeat(ROUND_PREVIEW_REPLY_MAX_CHARS + 50),
+			createdAt: "2026-01-01T00:00:05.000Z",
+			seq: 2,
+		});
+
+		const { rounds } = await listNarratorRounds(NARRATOR, { limit: 50 });
+		expect(Array.from(rounds[0]!.userText)).toHaveLength(ROUND_USER_TEXT_MAX_CHARS + 1);
+		expect(Array.from(rounds[0]!.replyPreview ?? "")).toHaveLength(
+			ROUND_REPLY_PREVIEW_MAX_CHARS + 1,
+		);
+
+		const previews = await listNarratorRoundPreviews(NARRATOR, { fromSeq: 1, toSeq: 1 });
+		expect(previews).toHaveLength(1);
+		expect(previews[0]!.seq).toBe(1);
+		expect(previews[0]!.messageId).toBe(rounds[0]!.messageId);
+		expect(Array.from(previews[0]!.userText)).toHaveLength(ROUND_PREVIEW_USER_TEXT_MAX_CHARS + 1);
+		expect(previews[0]!.userText.endsWith("…")).toBe(true);
+		expect(Array.from(previews[0]!.replyPreview ?? "")).toHaveLength(
+			ROUND_PREVIEW_REPLY_MAX_CHARS + 1,
+		);
+		// 预览对象只带文本，不带用时 / token。
+		expect(previews[0]!).not.toHaveProperty("tokens");
+		expect(previews[0]!).not.toHaveProperty("startedAt");
+	});
+
+	test("只取 [fromSeq, toSeq] 内的轮首，且回复不会越过下一轮", async () => {
+		for (let i = 0; i < 5; i++) {
+			insertMessage({
+				role: "user",
+				origin: "user",
+				text: `第${i}轮`,
+				createdAt: `2026-01-01T00:0${i}:00.000Z`,
+				seq: i * 10 + 1,
+			});
+			insertMessage({
+				role: "assistant",
+				text: `回复${i}`,
+				createdAt: `2026-01-01T00:0${i}:05.000Z`,
+				seq: i * 10 + 2,
+			});
+		}
+		const previews = await listNarratorRoundPreviews(NARRATOR, { fromSeq: 11, toSeq: 31 });
+		expect(previews.map((p) => p.seq)).toEqual([11, 21, 31]);
+		expect(previews.map((p) => p.userText)).toEqual(["第1轮", "第2轮", "第3轮"]);
+		expect(previews.map((p) => p.replyPreview)).toEqual(["回复1", "回复2", "回复3"]);
+	});
+
+	test("范围倒置 → 空；超过窗口上限只留靠近 toSeq 的那些", async () => {
+		expect(await listNarratorRoundPreviews(NARRATOR, { fromSeq: 5, toSeq: 1 })).toEqual([]);
+
+		const total = ROUND_PREVIEW_WINDOW_MAX_ROUNDS + 6;
+		for (let i = 1; i <= total; i++) {
+			insertMessage({
+				role: "user",
+				origin: "user",
+				text: `轮${i}`,
+				createdAt: NOW,
+				seq: i,
+			});
+		}
+		const previews = await listNarratorRoundPreviews(NARRATOR, { fromSeq: 1, toSeq: total });
+		expect(previews).toHaveLength(ROUND_PREVIEW_WINDOW_MAX_ROUNDS);
+		expect(previews[0]!.seq).toBe(total - ROUND_PREVIEW_WINDOW_MAX_ROUNDS + 1);
+		expect(previews[previews.length - 1]!.seq).toBe(total);
 	});
 });

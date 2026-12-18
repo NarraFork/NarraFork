@@ -79,7 +79,7 @@ keywords:
   - KaTeX 几何
   - shared-core.guard
 status: draft
-verified_at: 992f23f0410429e007e9eb023156a10d8aa7c00b
+verified_at: 3682bce78f1b2b7edd83f785e1b609942587910b
 ---
 # 前端排版引擎
 
@@ -89,6 +89,7 @@ verified_at: 992f23f0410429e007e9eb023156a10d8aa7c00b
 - 纯度：`shared-core.guard.test.ts` 枚举目录下全部非测试 `.ts`（新增模块默认被覆盖），禁止 import `react`/`react-dom`/`@mantine`/`@frontend`（含动态 import），禁止调用 `getBoundingClientRect`/`offsetHeight`/`offsetWidth`/`createElement`，剔除注释行后禁止出现 `document.` 与 `window.`。浏览器侧的东西（字体代际、KaTeX 运行时、字形宽度解析器）只能由前端通过 setter 注入，例如 `prepared-markdown-cache.ts:setPreparedFontRevision`、`typography.ts:setTypography`。
 - 三层：解析层 `parse-markdown.ts` 把 Markdown 变成宽度无关的 `PreparedBlock[]`（`prepared-block.ts`，带 pretext 预备句柄）；测量层按内容宽度和 `RenderLod`（1–5，默认 4）求高度（`pretext-metrics.ts` 调 pretext 的行统计）；布局层 `index.ts:buildPretextLayoutIndex` 把条目高度累加成前缀和。`engine.ts:buildPretextEngineLayout` 是注入式接缝：`prepare` 不碰宽度，`measure` 返回有限且非负的高度，`contentWidth` 非有限正数或高度非法直接抛错；`golden.ts` 与 `server/services/__tests__/pretext-layout-golden.test.ts` 在 Bun 里验证同一份固定输入得到同一几何。
 - 清单与索引（`index.ts`）：`itemKey` 重复抛错；条目可带 `gapAfter` 覆盖统一的 `itemGap`，最后一项后的间距总被丢弃；索引提供按偏移二分、按 `itemKey`、按源 seq、按源消息 id 的查找；`captureAnchor`/`restoreAnchor` 在布局重建（例如 LOD 切换）后把锚点恢复到屏幕上的同一位置，贴底时记为 `bottom` 锚点；`checksumPretextLayoutItems` 是 FNV 校验和。`vlist-virtualization.ts` 与 `layout-pipeline.ts:computePretextVListLayout` 是纯管线：段 → 适配 → 逐条测量 → 布局 → 可见窗口。
+- 辅助内容（`auxiliary-content.ts`）：压缩模式下把后台通知、任务提醒、代理消息等系统注入，以及宿主的上下文更新行（`context_update`，会显示「当前任务」提醒的除外，`task-notice.ts:hasContextUpdateTaskNotice`），投影成 `auxiliary-content` 条目（L3+）或活动轨迹行（L1/L2），两处同一个键（`auxiliaryContentKey`）。
 - 条目种类词汇表在 `element-kinds.ts:VListElementKind`；前端 `vlist/registry.ts` 的 `VLIST_REGISTRY: Record<VListElementKind, …>` 要求每个种类都有测量项，漏一个会编译失败。`segment-adapter.ts`（约 6300 行）把消息与内容块映射成这些种类的测量输入，`tool-detail.ts`（约 4400 行）把工具调用归类成详情区高度数据。渲染单元 `AdapterRenderUnit` 除 `segment`/`activity` 外还有 `element`：宿主（目前只有协调者会话页的团队模式）直接交来一个现成的 `ElementSpec`，`adaptRenderUnits` 原样放入并标为单元起点；默认构建从不产出它。
 - 排版是测量输入而不是样式：`typography.ts` 里字号、字距、行高、段距四个旋钮有范围（`TYPOGRAPHY_RANGE`：字号 70–180、字距 -5–25、行高 60–185、段距 50–250，单位百分比），改值会递增 `getTypographyRevision()`，该代际进入准备缓存键、布局版本和文档版本；`pretext-fonts.ts` 的 `export const` 只是 100% 基线，测量代码必须在测量时读 `typographyMetrics()`。该范围同时被服务端校验器 `server/lib/validators/settings.ts` 复用，所以改范围就是改接口契约。字体串必须与实际 CSS 一致（`SANS_FAMILY` 写死了 UI 字体栈，因为 canvas 不解析 CSS 变量）。
 - 缓存：`prepared-markdown-cache.ts` 键含数学运行时修订、字体代际、排版代际和源码范围标志；单条文本超过 256 KiB 不进缓存，总量超过 4 MiB 整体清空；字体代际变化清空全部（宽度已烘焙进去）。`reasoning-segments-cache.ts` 给增长中的推理文本做增量解析。

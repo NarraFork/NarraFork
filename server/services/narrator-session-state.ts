@@ -2,8 +2,10 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { EventEmitter } from "node:events";
 import type { FileReferenceSnapshot } from "@shared/file-reference";
 import type { DangerInfo, PermissionResult, ReasoningEffort } from "../lib/agent";
+import { forgetCachedPrefixAnchor } from "../lib/agent/cached-prefix-fork";
 import type { PendingPlanReflectionRunner } from "../lib/agent/pending-plan-reflection";
 import { AsyncMutex } from "../lib/async-mutex";
+import { withDbReadScope } from "../lib/db-worker/read-scope";
 import { AppError, NotFoundError } from "../lib/errors";
 import { eventBus } from "../lib/event-bus";
 import { hotSafe } from "../lib/hot-safe";
@@ -539,11 +541,18 @@ export const knowledgeInjectionCycleStates = hotSafe<Map<string, KnowledgeInject
  * Callers that explicitly cleared persisted identity must opt into moving the
  * teardown CAS baseline. Existing compact writers clear the stored id, so their
  * callers pass persistedIdentityCleared while preserving the live conversation key.
+ *
+ * Always forgets the narrator's cached-prefix anchor (`cached-prefix-fork.ts`), also
+ * for an inactive narrator: this is the single invalidation point for history changes.
  */
 export function resetActiveUpstreamSession(
 	narratorId: string,
 	options: { persistedIdentityCleared?: boolean } = {},
 ): boolean {
+	// Every caller changed the history the last request was built from (compact, plan
+	// compact, revert, undo, clear context). The cached request prefix no longer matches
+	// it, active or not, so cached-prefix forks must wait for the next request.
+	forgetCachedPrefixAnchor(narratorId);
 	const active = activeNarrators.get(narratorId);
 	if (!active?.alive) return false;
 	active._resetUpstreamSessionOnNextRequest = true;
@@ -1044,9 +1053,11 @@ export function withNarratorWorkAdmission<T>(
 		// Keep reentrant start mutex tokens, not another narrator's work lease. Reentry
 		// still checks the target's own gate before touching its history.
 		const starts = new Map(parent?.starts);
+		// One team shares one read scope, so its bursts queue fairly against other teams.
+		const scoped = () => withDbReadScope(`narrator:${rootId}`, fn);
 		return admissionContext.run({ work, starts }, async () => {
 			try {
-				const result = await fn();
+				const result = await scoped();
 				const terminal = until?.(result);
 				if (terminal) void terminal.then(lease.release, lease.release);
 				else lease.release();

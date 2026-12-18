@@ -2,11 +2,34 @@ import type { ModelTraceResultBlock } from "@shared/modeltrace-result";
 
 export const MODELTRACE_MAX_TEXT_LENGTH = 10_000;
 export const MODELTRACE_RESULT_LIMIT = 5;
+/**
+ * A degraded or rerouted model can keep listing numbers far past the requested ~300.
+ * Sampling stops and the sample fails once a reply holds more numbers than this.
+ */
+export const MODELTRACE_MAX_NUMBERS = 1000;
 export type ModelTraceOutput = { text: string; expected_count: number };
 export type Ranking = Required<Pick<ModelTraceResultBlock, "decision" | "results">> & {
 	acceptedSampleIndexes?: number[];
 };
 export type WorkerReply = { type: "ranked"; ranking: Ranking } | { type: "unavailable" };
+
+/**
+ * Counts numbers (runs of ASCII digits, like the detector's `\d+`) across streamed
+ * chunks. A number split between two chunks counts once.
+ */
+export function createNumberCounter(): (chunk: string) => number {
+	let count = 0;
+	let inDigits = false;
+	return (chunk) => {
+		for (let index = 0; index < chunk.length; index++) {
+			const code = chunk.charCodeAt(index);
+			const digit = code >= 48 && code <= 57;
+			if (digit && !inDigits) count++;
+			inDigits = digit;
+		}
+		return count;
+	};
+}
 
 export function validOutputs(outputs: ModelTraceOutput[]): boolean {
 	return (

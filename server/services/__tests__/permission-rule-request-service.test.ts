@@ -13,7 +13,7 @@ import * as schema from "../../db/schema";
 import * as workerReads from "../../db/worker-read";
 import type { ExecutionBackend } from "../../lib/agent/execution/backend";
 import { localBackend } from "../../lib/agent/execution/registry";
-import type { ProviderAdapter } from "../../lib/agent/provider";
+import type { AgentToolUse, ProviderAdapter } from "../../lib/agent/provider";
 import type { AgentConfig, ToolCallBinding } from "../../lib/agent/types";
 import {
 	assertDbReadersReady,
@@ -206,7 +206,17 @@ const { isPermissionRuleAutoApproveMutation, narraforkAdminTool } = await import
 const { dangerConfirmTool, dangerCancelTool } = await import(
 	"../../lib/agent/tools/danger-reflection"
 );
-let reflectionScenario: "confirm" | "text" | "throw" | "cancel" | "confirmError" = "confirm";
+const invalidReflections = [
+	"text",
+	"throw",
+	"cancel",
+	"confirmError",
+	"truncated",
+	"disconnect",
+	"conflict",
+	"sameIdConflict",
+] as const;
+let reflectionScenario: "confirm" | (typeof invalidReflections)[number] = "confirm";
 const providerModule = { ...(await import("../../lib/agent/provider")) };
 const fakeProvider: ProviderAdapter = {
 	formatTools: (tools) => tools,
@@ -216,18 +226,30 @@ const fakeProvider: ProviderAdapter = {
 		params.onRequestStart?.();
 		if (reflectionScenario === "throw") throw new Error("strict provider exploded");
 		if (reflectionScenario === "text") {
-			yield { text: "<DangerConfirm> I confirm this operation. </DangerConfirm>" };
+			yield {
+				text: '<DangerDecision>{"action":"confirm","reflection":"Requested by user"}</DangerDecision>',
+			};
 			return;
 		}
-		yield {
-			toolUses: [
-				{
-					name: reflectionScenario === "cancel" ? "DangerCancel" : "DangerConfirm",
-					toolUseId: "real-strict-confirm",
-					input: { confirm: true, reflection: "Single scoped rule needed for the task" },
-				},
-			],
-		};
+		const toolUseId = "real-strict-confirm";
+		const toolUses: AgentToolUse[] = [
+			{
+				name: reflectionScenario === "cancel" ? "DangerCancel" : "DangerConfirm",
+				toolUseId,
+				input: { confirm: true, reflection: "Single scoped rule needed for the task" },
+			},
+		];
+		if (reflectionScenario === "conflict" || reflectionScenario === "sameIdConflict") {
+			toolUses.push({
+				name: "DangerCancel",
+				toolUseId: reflectionScenario === "sameIdConflict" ? toolUseId : "conflicting-decision",
+				input: { reason: "Uncertain" },
+			});
+		}
+		yield { toolUses };
+		if (reflectionScenario === "truncated")
+			yield { invalidState: { reason: "max_tokens", message: "output truncated" } };
+		if (reflectionScenario === "disconnect") yield { silentDisconnect: true };
 	},
 	generate: async () => "",
 	generateWithMeta: async () => ({ text: "" }),
@@ -747,7 +769,7 @@ afterEach(() => {
 afterAll(async () => {
 	await closeReadDatabase(sqlite.filename);
 	mock.restore();
-	sqlite.close();
+	sqlite.close(true);
 	rmSync(workerFixtureDirectory, { recursive: true, force: true });
 });
 
@@ -1731,7 +1753,7 @@ describe("attempt-bound permission requests", () => {
 			expect(count()).toBe(1);
 			expect(JSON.parse(result.output).status).toBe("applied");
 		});
-	for (const scenario of ["text", "throw", "cancel", "confirmError"] as const)
+	for (const scenario of invalidReflections)
 		test(`real strict loop ${scenario} cannot apply a rule`, async () => {
 			reflectionScenario = scenario;
 			settings.agent.permissionRuleAutoApprove = true;

@@ -10,9 +10,9 @@
  *     sync would write it, for the main thread to write (P3c).
  *   - `blockIndexQueueSlice` computes the index text of the blocks the sync queued
  *     (`narrator_block_index_queue`), for the main thread to write.
- *   - `blockProjectionSlice` serves the admin-started projection jobs (P3b): `clear` names
- *     the envelopes whose rows assemble to their `content_json`, so the main thread can drop
- *     it; `restore` assembles rows-only envelopes' projections for it to write back.
+ *   - `blockProjectionSlice` serves the projection jobs (P3b): `clear` names the envelopes
+ *     whose rows assemble to their `content_json`, so the main thread can drop it; `restore`
+ *     assembles rows-only envelopes' projections for it to write back.
  *
  * Each slice stops at whichever limit comes first: envelope count, source bytes, or time.
  * Like every worker module, this must not import `server/db/index.ts`.
@@ -29,7 +29,8 @@ import {
 } from "@shared/narrator-blocks/plan";
 import { assembleContent, inAssembledOrder } from "@shared/narrator-blocks/storage";
 import type { EnvelopeRole } from "@shared/narrator-blocks/types";
-import { keepsProjection } from "../narrator-bodies";
+import { keepsProjection, rowsOnlyColumn } from "../narrator-bodies";
+import { toolOutputSql } from "../tool-output-sql";
 
 export interface BlockSliceLimits {
 	afterRowid: number;
@@ -157,6 +158,8 @@ export interface ProjectionEnvelope {
 	json?: string;
 	/** `restore`: `rowsSignature` of the rows it was assembled from. */
 	rows?: string;
+	/** `clear`: what its column keeps once rows-only (`rowsOnlyColumn`); `[]` when absent. */
+	column?: string;
 }
 
 export interface BlockProjectionSliceResult {
@@ -250,7 +253,7 @@ function ledgerOf(db: Database, messageId: string): PlanLedgerRow[] {
 	return db
 		.query(
 			`SELECT tool_use_id AS toolUseId, tool_name AS toolName, input_json AS inputJson,
-				output_json AS outputJson, status
+				${toolOutputSql()} AS outputJson, status
 			 FROM narrator_tool_calls WHERE message_id = ? AND is_internal = 0
 			 ORDER BY tool_use_id, execution_attempt, created_at, id`,
 		)
@@ -368,8 +371,23 @@ export function runBlockVerifySlice(
 type ProjectionVisit = { envelope?: ProjectionEnvelope; mismatched?: string };
 
 /**
- * `clear`: an envelope whose projection can go — an array that is not a compact marker,
- * not waiting on its sync, whose rows assemble to it exactly. A mismatch is named instead.
+ * Whether an envelope's stored column may give way to its rows (P3b): `drop` for an array
+ * that is not a retention fence (`keepsProjection`) and that its rows assemble to exactly,
+ * `mismatch` when they do not, `keep` otherwise. Asked by the clear job, and by the sync
+ * queue right after it built an envelope's rows from its column.
+ */
+export function projectionVerdict(
+	db: Database,
+	messageId: string,
+	stored: unknown,
+): "drop" | "keep" | "mismatch" {
+	if (!Array.isArray(stored) || keepsProjection(stored)) return "keep";
+	return assemblesTo(db, messageId, stored) ? "drop" : "mismatch";
+}
+
+/**
+ * `clear`: an envelope whose projection can go (`projectionVerdict`), not waiting on its
+ * sync. A mismatch is named instead.
  */
 function clearable(db: Database, rowid: number): ProjectionVisit {
 	const row = db
@@ -389,10 +407,12 @@ function clearable(db: Database, rowid: number): ProjectionVisit {
 	// A queued envelope's rows are about to be rebuilt; a later run sees it settled.
 	if (row.queued) return {};
 	const stored = parseStored(row.contentJson);
-	if (!Array.isArray(stored) || keepsProjection(stored)) return {};
-	if (!assemblesTo(db, row.id, stored)) return { mismatched: row.id };
+	const verdict = projectionVerdict(db, row.id, stored);
+	if (verdict === "mismatch") return { mismatched: row.id };
+	if (verdict === "keep") return {};
 	const { id, bodyRevision, stateRevision } = row;
-	return { envelope: { id, bodyRevision, stateRevision } };
+	const column = JSON.stringify(rowsOnlyColumn(stored as unknown[]));
+	return { envelope: { id, bodyRevision, stateRevision, column } };
 }
 
 /**

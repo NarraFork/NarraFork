@@ -19,6 +19,7 @@ import { eventBus } from "../../lib/event-bus";
 import { upsertEncodedTrait } from "../../lib/narrator-custom-traits";
 import { RUNTIME_POLICY_TRAIT_PREFIX } from "../../lib/runtime-policy-trait";
 import { delegationRegistration } from "../../lib/validators/runtime-registration";
+import { hasWakeEligibleInboxWork } from "../agent-runtime/inbox";
 import { MAILBOX_LIMITS } from "../agent-runtime/limits";
 import { createMailboxStore } from "../agent-runtime/mailbox";
 import {
@@ -952,21 +953,27 @@ describe("lifecycle watches are re-attached after a restart", () => {
 		expect(await resumeSurvivingBashWatch(id)).toBe(false);
 	});
 
-	test("a Bash watch whose target did not survive the restart ends with a waking interruption", async () => {
+	test("a Bash watch whose target did not survive the restart leaves a passive interruption", async () => {
 		await bashTask();
 		const id = watchId(await watchTool.execute({ type: "bash", id: BASH }, context()));
 		await restart();
-		// Shutdown cancelled the ordinary command; its cancelled notice never wakes the
-		// watcher, so the watch must still report the interruption itself.
+		// Shutdown cancelled the ordinary command; the watch still reports the
+		// interruption itself, so the watcher learns of it on its next run.
 		expect(task(BASH)?.status).toBe("cancelled");
 		expect(task(id)?.status).toBe("failed");
 		expect(task(id)?.output).toMatch(/interrupted.*server restart/i);
 		wakes.length = 0;
-		const texts = (await notices()).map((notice) => notice.text ?? "");
-		// The watch publishes its own failed notice, which wakes the watcher.
+		const rows = await notices();
 		const alias = task(id)?.alias ?? id;
-		expect(texts.some((text) => text.includes(`(ID: ${alias}) failed`))).toBe(true);
-		expect(wakes).toContain(PARENT);
+		const interruption = rows.find((notice) => notice.text?.includes(`(ID: ${alias}) failed`));
+		expect(interruption).toBeDefined();
+		expect(JSON.parse(interruption?.metadataJson ?? "{}")).toMatchObject({
+			eventKind: "failed",
+			passive: true,
+		});
+		// A server bounce is no reason to start the idle watcher's next run.
+		expect(wakes).not.toContain(PARENT);
+		expect(await hasWakeEligibleInboxWork(PARENT)).toBe(false);
 	});
 
 	test("a Bash watch of a still-running target is re-attached and completes once", async () => {

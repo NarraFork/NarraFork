@@ -100,7 +100,7 @@ function seed(database: typeof db) {
 				errorMessage: i % 2 ? "failure" : null,
 				isBackground: i % 2 === 0,
 				inputJson: { description: "test command", command: "echo hello" },
-				outputJson: { text: i % 2 ? "needle" : "other" },
+				legacyOutputJson: { text: i % 2 ? "needle" : "other" },
 				model: "test-model",
 				createdAt: time,
 				executionStartedAt: new Date(Date.parse(time) + Math.floor(i / 2) * 1000).toISOString(),

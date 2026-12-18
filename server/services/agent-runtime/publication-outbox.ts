@@ -251,6 +251,12 @@ export interface PublicationIntent extends PublicationRun {
 	/** Pointer into the producer's durable result storage, not the result JSON. */
 	resultRef: string;
 	summary: string;
+	/**
+	 * Deliver without wake authority: the recipient reads the notice on its next run, but
+	 * the notice never starts one. Restart recovery uses it for commands the server bounce
+	 * settled as failed, which are environment events, not results the model is waiting on.
+	 */
+	passive?: boolean;
 }
 export { publicationDedupeKey } from "./publication-key";
 /** Inverse of the event slot in publicationDedupeKey, for delivered mailbox receipts. */
@@ -276,6 +282,24 @@ function runWhere(run: PublicationRun) {
 		eq(outbox.taskId, run.taskId),
 		eq(outbox.logicalRunId, run.logicalRunId),
 		eq(outbox.recipientId, run.recipientId),
+	);
+}
+/**
+ * The outbox rows a dedupe-key lookup would find, addressed through `idx_runtime_outbox_event`.
+ * Every write keeps `dedupe_key` equal to publicationDedupeKey(row's own five columns) — the
+ * inserts derive it and commitIntent rewrites event_kind and dedupe_key together — so this
+ * matches exactly the same rows. `dedupe_key` has no index and the table is never pruned:
+ * an `eq(dedupeKey, …)` lookup inside a run start/end write transaction is a full scan.
+ */
+export function publicationOutboxEventWhere(
+	run: PublicationRun,
+	eventKinds: ReadonlyArray<PublicationEvent | "terminal">,
+) {
+	return and(
+		runWhere(run),
+		eventKinds.length === 1
+			? eq(outbox.eventKind, eventKinds[0])
+			: inArray(outbox.eventKind, [...eventKinds]),
 	);
 }
 function assertRun(run: PublicationRun) {
@@ -1119,6 +1143,7 @@ export function createPublicationOutbox(db: RuntimeDb, options: PublicationOutbo
 				resultRef: intent.resultRef,
 				summary: intent.summary,
 				dedupeKey,
+				passive: intent.passive === true,
 				updatedAt: new Date().toISOString(),
 			})
 			.where(and(eq(outbox.id, slot.id), eq(outbox.state, "reserved")))
@@ -1191,6 +1216,7 @@ export function createPublicationOutbox(db: RuntimeDb, options: PublicationOutbo
 							logicalRunId: row.logicalRunId,
 							eventKind: row.eventKind,
 							resultRef: row.resultRef,
+							...(row.passive ? { passive: true } : {}),
 						},
 						L.publicationBytes,
 					);

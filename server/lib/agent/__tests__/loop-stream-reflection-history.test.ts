@@ -1,6 +1,7 @@
 import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test";
 import { outputToText } from "@shared/agent-protocol/tool-output";
 import { z } from "zod/v4";
+import { OpenAIProvider } from "../openai-provider";
 import type { ChatParams, DbMessage, ProviderAdapter } from "../provider";
 import { toolRegistry } from "../tool-registry";
 import type { AgentConfig, AgentEvent, PermissionResult } from "../types";
@@ -106,6 +107,7 @@ const provider: ProviderAdapter = {
 		// The real wrapper constructs the reflection prompt; only parent inputs are scripted.
 		const input = lastInput(params.history);
 		if (input !== undefined && input !== USER_TEXT && input !== INJECTION) {
+			expect(params.dangerReflection).toEqual({ requestId: REQUEST_ID, locale: "en" });
 			reflectionHistories.push(clone(params.history));
 			parentHistoryAtReflection = clone(targetHistory ?? []);
 			streamFinishedAtReflection = targetStreamFinished;
@@ -210,13 +212,17 @@ beforeEach(() => {
 	pendingDangerReflections.clear();
 });
 
-function run(images?: Array<{ format: string; base64: string }>) {
+function run(
+	images?: Array<{ format: string; base64: string }>,
+	resetUpstreamSessionOnFirstRequest = false,
+) {
 	const controller = new AbortController();
 	const events: AgentEvent[] = [];
 	let injectionDelivered = false;
 	const config: AgentConfig = {
 		narratorId: NARRATOR_ID,
 		conversationId: "conv-stream-reflection-history",
+		resetUpstreamSessionOnFirstRequest,
 		model: "test:model",
 		provider: "test",
 		cwd: "/tmp",
@@ -297,6 +303,88 @@ function expectCancelled(events: AgentEvent[]) {
 }
 
 describe("streaming danger reflection history", () => {
+	test("the reflection and parent continuation keep the first HTTP route after an initial reset", async () => {
+		mode = "first";
+		const routes: Array<string | null> = [];
+		const resets: Array<boolean | undefined> = [];
+		const http = new OpenAIProvider(
+			{
+				id: "codex",
+				name: "Codex",
+				prefix: "codex",
+				apiMode: "codex",
+				baseUrl: "https://codex.invalid",
+				apiKey: "fixture",
+				defaultModel: "gpt-5.5",
+			},
+			undefined,
+			{
+				fetch: async (_input, init) => {
+					routes.push(new Headers(init?.headers).get("x-codex-turn-state"));
+					const item = {
+						type: "function_call",
+						call_id: "tu-danger",
+						name: "Bash",
+						arguments: JSON.stringify({ command: "fake danger" }),
+					};
+					const events =
+						routes.length === 1
+							? [
+									{
+										type: "response.output_item.added",
+										output_index: 0,
+										item: { ...item, arguments: "" },
+									},
+									{
+										type: "response.function_call_arguments.delta",
+										output_index: 0,
+										delta: item.arguments,
+									},
+									{ type: "response.output_item.done", output_index: 0, item },
+								]
+							: [{ type: "response.output_text.delta", delta: "done" }];
+					const response = [
+						...events,
+						{ type: "response.completed", response: { output: routes.length === 1 ? [item] : [] } },
+					];
+					return new Response(
+						response.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""),
+						{
+							headers: {
+								"content-type": "text/event-stream",
+								"x-codex-turn-state": routes.length === 1 ? "route-A" : "route-B",
+							},
+						},
+					);
+				},
+			},
+		);
+		const original = provider.chat;
+		provider.chat = async function* (params) {
+			resets.push(params.resetUpstreamSession);
+			const reflection = lastInput(params.history)?.includes("Fake danger requiring reflection");
+			for await (const event of http.chat({
+				...params,
+				tools: [],
+				history: [],
+				content: "continue",
+			})) {
+				if (reflection) throw new Error(FAILURE);
+				yield event;
+			}
+		};
+		const state = run(undefined, true);
+		try {
+			await waitFor(state.done);
+			expect(cancellations).toHaveLength(1);
+			expect(resets).toEqual([true, false, false]);
+			expect(routes).toEqual([null, "route-A", "route-A"]);
+		} finally {
+			state.controller.abort();
+			provider.chat = original;
+		}
+	});
+
 	for (const testMode of ["first", "second", "late"] as const) {
 		test(`${testMode}: reflection receives the current input exactly once without mutating the active request`, async () => {
 			mode = testMode;
@@ -334,9 +422,28 @@ describe("streaming danger reflection history", () => {
 				expect(snapshot.at(-1)).toEqual(currentTurn);
 				const inputs = JSON.stringify(snapshot).split(mode === "second" ? INJECTION : USER_TEXT);
 				expect(inputs).toHaveLength(2);
-				expect(reflectionHistory).toHaveLength(snapshot.length + 1);
+				// Then the step that made the gated call, its result a placeholder (it has not
+				// run), so the reviewer sees the call it is asked about in the conversation.
+				expect(reflectionHistory).toHaveLength(snapshot.length + 3);
+				expect(reflectionHistory.slice(snapshot.length, snapshot.length + 2)).toEqual([
+					{ role: "assistant", content: "", toolUses: ["tu-danger"] },
+					{
+						role: "tool",
+						results: [
+							{
+								toolUseId: "tu-danger",
+								output: "Not run: this call is paused for the review below.",
+								isError: false,
+							},
+						],
+					},
+				]);
 				expect(lastInput(reflectionHistory)).toContain("Fake danger requiring reflection");
+				expect(lastInput(reflectionHistory)).toContain(
+					"The call under review is the Bash call in the latest assistant response above",
+				);
 				expect(parentCalls[targetIndex].content).toBe("");
+				expect(parentCalls[targetIndex].dangerReflection).toBeUndefined();
 				if (mode === "second") {
 					expect(snapshot.at(-2)).toEqual({
 						role: "tool",

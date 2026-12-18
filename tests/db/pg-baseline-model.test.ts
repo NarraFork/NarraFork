@@ -33,6 +33,7 @@ import {
 	parseCatalog,
 	parseDeparseOutput,
 	psqlProxyCallback,
+	quietMigrationScript,
 	replacesConstraintsOnly,
 	type Snapshot,
 	type SnapshotColumn,
@@ -840,6 +841,13 @@ describe("migration script assembly", () => {
 				.split(";")
 				.filter((s) => s.trim()).length,
 		).toBe(3);
+	});
+
+	it("turns off NOTICE output ahead of the same statements", () => {
+		const queries = ["DROP TRIGGER IF EXISTS t ON a;", "INSERT INTO m VALUES ('h')"];
+		expect(quietMigrationScript(queries)).toBe(
+			`SET client_min_messages = warning;\n${migrationScript(queries)}`,
+		);
 	});
 });
 

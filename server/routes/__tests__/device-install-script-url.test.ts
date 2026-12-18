@@ -15,7 +15,7 @@ import {
 	EXECUTOR_MANIFEST_FILENAME,
 	EXECUTOR_PLATFORMS,
 	executorPublishedFilename,
-} from "@shared/remote-executor";
+} from "@shared/executor";
 import { inArray } from "drizzle-orm";
 import { Hono } from "hono";
 import { db } from "../../db";

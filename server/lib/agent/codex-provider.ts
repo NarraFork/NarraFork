@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { NativeMediaInput } from "@shared/media-attachments";
 import { reportInputCharacters } from "./input-characters";
 import { rejectNativeMedia, storedMessageMedia } from "./native-media";
@@ -19,10 +20,20 @@ import { isUnauthorizedCodexUsageError } from "../codex-usage";
 import { logger } from "../logger";
 import { isNativeSearchChannelFirstEnabled } from "../search/native";
 import { parseModelId, settings } from "../settings";
-import { getHttpCodexUserAgent, resolveClientFingerprint } from "../user-agent";
-import { CodexRebuildHistoryRetryError } from "./codex-errors";
-import { applyCodexStableRequestFields, createCodexRequestIdentity } from "./codex-request";
 import {
+	getHttpCodexUserAgent,
+	originatorForUserAgentMode,
+	resolveClientFingerprint,
+} from "../user-agent";
+import { CodexRebuildHistoryRetryError } from "./codex-errors";
+import {
+	applyCodexIdentityHeaders,
+	applyCodexStableRequestFields,
+	type CodexRequestIdentity,
+	createCodexRequestIdentity,
+} from "./codex-request";
+import {
+	buildCodexResponsesWebSocketUrl,
 	type CodexResponsesRequestBody,
 	CodexWebSocketFallbackError,
 	CodexWebSocketRetryableError,
@@ -39,6 +50,7 @@ import {
 	type OAIMessage,
 	OpenAIProvider,
 	type ResponsesFunctionCallOutputMessage,
+	requestPromptCacheKey,
 	resolveCodexRequestReasoningEffort,
 	stampReasoningSource,
 	withCodexNativeTools,
@@ -122,6 +134,23 @@ function resolveCodexProviderFingerprint(conversationId: string, credential?: Co
 	});
 }
 
+function codexRequestIdentityForProvider(
+	params: ChatParams,
+	credential?: CodexCredential,
+): CodexRequestIdentity {
+	const conversationId = diagnosticTransportIdentity(params);
+	return createCodexRequestIdentity(conversationId, codexInstallationId(credential), {
+		turnId: params.turnId,
+		rootTurnId: params.rootTurnId,
+		sessionId: params.codexSessionId,
+		lineage: params.codexLineage,
+		promptCacheKey: params.promptCacheKey,
+		originator:
+			resolveCodexProviderFingerprint(conversationId, credential).headers.originator ??
+			originatorForUserAgentMode(codexFingerprintConfig(credential).userAgentMode),
+	});
+}
+
 export interface CodexProviderOptions {
 	/** Use WebSocket instead of HTTP for streaming (experimental) */
 	useWebSocket?: boolean;
@@ -156,7 +185,7 @@ export class CodexProvider implements ProviderAdapter {
 	}
 
 	/** Get or acquire a valid credential context. */
-	private async getContext(sessionKey?: string): Promise<CallContext> {
+	private async getContext(sessionKey?: string, seedSessionKey?: string): Promise<CallContext> {
 		// Agent Identity assertions are time-stamped and must be rebuilt per request,
 		// so never reuse a cached context for them.
 		if (this.context?.token && this.context.credential.authMode !== "agent_identity") {
@@ -169,7 +198,7 @@ export class CodexProvider implements ProviderAdapter {
 				}
 			}
 		}
-		this.context = await this.manager.acquireContext(sessionKey);
+		this.context = await this.manager.acquireContext(sessionKey, seedSessionKey);
 		this.contextSessionKey = sessionKey;
 		return this.context;
 	}
@@ -189,7 +218,20 @@ export class CodexProvider implements ProviderAdapter {
 		// resolved string is passed to OpenAIProvider so it covers both HTTP
 		// (via pfetch precedence) and the WebSocket path, never falling back to
 		// the global policy and losing either override.
-		const proxy = codexProxy(ctx.credential);
+		const proxy = codexProxy(ctx.credential, CODEX_BASE_URL);
+		// A fresh timestamp/signature is not a new upstream task. Bind routing to
+		// the pool's identity, including key rotation, without forwarding private key material.
+		const { authMode, agentRuntimeId, taskId, agentPrivateKey } = ctx.credential;
+		const agentIdentityScope =
+			authMode === "agent_identity" &&
+			agentRuntimeId &&
+			taskId &&
+			agentPrivateKey &&
+			ctx.authorization.startsWith("AgentAssertion ")
+				? createHash("sha256")
+						.update(JSON.stringify([ctx.id, agentRuntimeId, taskId, agentPrivateKey]))
+						.digest("hex")
+				: undefined;
 
 		return new OpenAIProvider(
 			{
@@ -203,12 +245,15 @@ export class CodexProvider implements ProviderAdapter {
 				defaultModel: "gpt-5.5",
 				apiMode: "codex",
 				codexAccountId: ctx.credential.accountId,
+				codexCredentialId: ctx.id,
 				codexWebSearch: this.useWebSearch,
 				codexImageGeneration: this.useImageGeneration,
 				...codexFingerprintConfig(ctx.credential),
 				codexInstallationId: codexInstallationId(ctx.credential),
 			},
 			proxy,
+			undefined,
+			agentIdentityScope,
 		);
 	}
 
@@ -514,7 +559,7 @@ export class CodexProvider implements ProviderAdapter {
 		let lastError: unknown;
 
 		while (attempt < maxAttempts) {
-			const ctx = await this.getContext(params.stickySessionKey);
+			const ctx = await this.getContext(params.stickySessionKey, params.stickySessionSeed);
 			this.refreshUsageOnUse(ctx.id);
 			const provider = this.createProvider(ctx);
 			const chatParams: ChatParams = {
@@ -593,7 +638,7 @@ export class CodexProvider implements ProviderAdapter {
 		}
 		const ctx = anchorCredential
 			? await this.manager.acquireDiagnosticContext(anchorCredential)
-			: await this.manager.acquireContext(params.stickySessionKey);
+			: await this.manager.acquireContext(params.stickySessionKey, params.stickySessionSeed);
 		const fork = params.diagnosticFork;
 		const validateBeforeDispatch = fork
 			? () => {
@@ -618,6 +663,8 @@ export class CodexProvider implements ProviderAdapter {
 		const request = this.buildResponsesWebSocketRequest(params, ctx.credential);
 		const conversationId = diagnosticTransportIdentity(params);
 		const fingerprint = resolveCodexProviderFingerprint(conversationId, ctx.credential);
+		const codexIdentity = codexRequestIdentityForProvider(params, ctx.credential);
+		applyCodexIdentityHeaders(fingerprint.headers, codexIdentity);
 		const sessionKey = params.transportSessionKey ?? conversationId;
 		await reportInputCharacters(params, request);
 		params.onRequestStart?.({ credentialId: ctx.id });
@@ -626,7 +673,7 @@ export class CodexProvider implements ProviderAdapter {
 			apiKey: ctx.token,
 			authorization: ctx.authorization,
 			accountId: ctx.credential.accountId,
-			proxy: codexProxy(ctx.credential),
+			proxy: codexProxy(ctx.credential, buildCodexResponsesWebSocketUrl(CODEX_BASE_URL)),
 			sessionKey,
 			conversationId,
 			narratorId: sessionKey,
@@ -639,6 +686,7 @@ export class CodexProvider implements ProviderAdapter {
 			validateBeforeDispatch,
 			userAgent: fingerprint.userAgent,
 			extraHeaders: fingerprint.headers,
+			turnMetadata: codexIdentity.turnMetadata,
 			requestDump: params.requestDump,
 		}))
 			yield { ...stampReasoningSource(event, "codex"), credentialId: ctx.id };
@@ -651,7 +699,7 @@ export class CodexProvider implements ProviderAdapter {
 		let lastError: unknown;
 
 		while (attempt < maxAttempts) {
-			const ctx = await this.getContext(params.stickySessionKey);
+			const ctx = await this.getContext(params.stickySessionKey, params.stickySessionSeed);
 			this.refreshUsageOnUse(ctx.id);
 			const provider = this.createProvider(ctx);
 			const chatParams: ChatParams = {
@@ -664,6 +712,8 @@ export class CodexProvider implements ProviderAdapter {
 			try {
 				const request = this.buildResponsesWebSocketRequest(params, ctx.credential);
 				const fingerprint = resolveCodexProviderFingerprint(params.conversationId, ctx.credential);
+				const codexIdentity = codexRequestIdentityForProvider(params, ctx.credential);
+				applyCodexIdentityHeaders(fingerprint.headers, codexIdentity);
 
 				await reportInputCharacters(params, request);
 				params.onRequestStart?.({
@@ -676,7 +726,7 @@ export class CodexProvider implements ProviderAdapter {
 					apiKey: ctx.token,
 					authorization: ctx.authorization,
 					accountId: ctx.credential.accountId,
-					proxy: codexProxy(ctx.credential),
+					proxy: codexProxy(ctx.credential, buildCodexResponsesWebSocketUrl(CODEX_BASE_URL)),
 					sessionKey:
 						params.transportSessionKey ?? params.stickySessionKey ?? params.conversationId,
 					conversationId: params.conversationId,
@@ -688,6 +738,7 @@ export class CodexProvider implements ProviderAdapter {
 					resetSessionBeforeRequest: params.resetUpstreamSession,
 					userAgent: fingerprint.userAgent,
 					extraHeaders: fingerprint.headers,
+					turnMetadata: codexIdentity.turnMetadata,
 					requestDump: params.requestDump,
 				})) {
 					hasStreamedEvents ||= shouldTreatCodexStreamEventAsYielded(event);
@@ -889,6 +940,7 @@ export class CodexProvider implements ProviderAdapter {
 					currentSource: "codex",
 				},
 				"codex",
+				params.dangerReflection,
 			),
 			stream: true,
 			store: false,
@@ -905,10 +957,7 @@ export class CodexProvider implements ProviderAdapter {
 		request.tools = tools;
 
 		applyCodexStableRequestFields(request, {
-			identity: createCodexRequestIdentity(
-				diagnosticTransportIdentity(params),
-				codexInstallationId(credential),
-			),
+			identity: codexRequestIdentityForProvider(params, credential),
 			reasoningEffort: resolveCodexRequestReasoningEffort(params.model, params.reasoningEffort),
 		});
 		if (params.serviceTier) {
@@ -917,7 +966,7 @@ export class CodexProvider implements ProviderAdapter {
 
 		applyOpenAIModelMetadata(request, params.model, "codex", params.maxOutputTokens);
 		appendDiagnosticOpenAIInput(request, params, true);
-		if (params.diagnosticFork) request.prompt_cache_key = params.conversationId;
+		if (params.diagnosticFork) request.prompt_cache_key = requestPromptCacheKey(params, true);
 		return request;
 	}
 

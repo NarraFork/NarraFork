@@ -9,6 +9,11 @@ import { IndependentMirrorError } from "../../scripts/lib/update-server-main-mir
 import { prepareUpdateServerToolsMirror } from "../../scripts/lib/update-server-tools-mirror";
 import { mirrorPublishedGitHubRelease } from "../../scripts/mirror-update-server";
 import {
+	EXECUTOR_MANIFEST_FILENAME,
+	EXECUTOR_PLATFORMS,
+	executorPublishedFilename,
+} from "../../shared/executor";
+import {
 	getHelperAssetName,
 	HELPER_MANIFEST_FILENAME,
 	HELPER_PLATFORMS,
@@ -16,11 +21,6 @@ import {
 	HELPER_TOOL_VERSIONS,
 	HELPER_TOOLS,
 } from "../../shared/helper-distribution";
-import {
-	EXECUTOR_MANIFEST_FILENAME,
-	EXECUTOR_PLATFORMS,
-	executorPublishedFilename,
-} from "../../shared/remote-executor";
 import {
 	REMOTE_PEER_MANIFEST_FILENAME,
 	REMOTE_PEER_PLATFORMS,

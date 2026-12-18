@@ -74,6 +74,10 @@ import { runAtomicWrite } from "./agent-runtime/runtime-write";
 import { BackgroundBashLifecycle } from "./background-bash-lifecycle";
 import { discardBackgroundBashResult, prepareBackgroundBashResult } from "./background-bash-result";
 import { backgroundOccupancyStore } from "./background-occupancy-store";
+import {
+	CONTEXT_BRIEF_COMMAND_PREFIX,
+	CONTEXT_BRIEF_RESTART_NOTICE,
+} from "./context-brief-constants";
 import { TRANSFER_RESTART_PAUSE_NOTICE } from "./device-transfer-task-store";
 import {
 	observeAgentTask,
@@ -1458,6 +1462,7 @@ class BackgroundTaskService {
 		deferPublication = false,
 		expectedRun?: PublicationRun,
 		expectedRestartTask?: RestartTaskObservation,
+		passive = false,
 	): Promise<BackgroundTaskRecord | undefined> {
 		if (!expectedRestartTask && resolveRuntimeQueueBackend() !== "postgres") {
 			const current = await readQueryFirst(
@@ -1490,6 +1495,7 @@ class BackgroundTaskService {
 				deferPublication,
 				expectedRun,
 				expectedRestartTask,
+				passive,
 			);
 			if (!task) await this.discardUnpublishedBashOutput(taskId, prepared?.outputPath);
 			return task;
@@ -1505,6 +1511,7 @@ class BackgroundTaskService {
 		deferPublication = false,
 		expectedRun?: PublicationRun,
 		expectedRestartTask?: RestartTaskObservation,
+		passive = false,
 	): Promise<BackgroundTaskRecord | undefined> {
 		if (resolveRuntimeQueueBackend() === "postgres") {
 			// B4 fix: use the named PG composite — CAS update + publication commit
@@ -1526,6 +1533,7 @@ class BackgroundTaskService {
 				eventKind: eventKind as Exclude<PublicationEvent, "started">,
 				deferPublication,
 				expectedRun,
+				...(passive ? { passive: true } : {}),
 			});
 			if (task) pub.schedule();
 			// The composite returns partial fields; cast to BackgroundTaskRecord
@@ -1545,6 +1553,7 @@ class BackgroundTaskService {
 			deferPublication,
 			expectedRun,
 			expectedRestartTask,
+			passive,
 		);
 	}
 
@@ -1559,6 +1568,7 @@ class BackgroundTaskService {
 		deferPublication = false,
 		expectedRun?: PublicationRun,
 		expectedRestartTask?: RestartTaskObservation,
+		passive = false,
 	) {
 		const task = runAtomicWrite(db, "background-task.commitTerminalTask", (tx) => {
 			if (expectedRestartTask) assertRestartTask(tx, expectedRestartTask);
@@ -1640,6 +1650,7 @@ class BackgroundTaskService {
 					eventKind,
 					resultRef,
 					summary: `[System] Background ${task.type} "${task.title ?? task.alias ?? task.id}" (ID: ${task.alias ?? task.id}) ${task.status}. Use TeamStatus({ action: "get_task", target_id: "${task.alias ?? task.id}" }) to read the stored result.`,
+					...(passive ? { passive: true } : {}),
 				},
 				tx,
 			);
@@ -1701,6 +1712,8 @@ class BackgroundTaskService {
 			deferPublication?: boolean;
 			expectedRun?: PublicationRun;
 			expectedRestartTask?: RestartTaskObservation;
+			/** Deliver the failure without waking the parent (see `PublicationIntent.passive`). */
+			passive?: boolean;
 		},
 	): Promise<boolean> {
 		if (!this.canStartTerminal(taskId, expectedAbortController)) return Promise.resolve(false);
@@ -1823,6 +1836,7 @@ class BackgroundTaskService {
 			deferPublication?: boolean;
 			expectedRun?: PublicationRun;
 			expectedRestartTask?: RestartTaskObservation;
+			passive?: boolean;
 		},
 	): Promise<boolean> {
 		if (!this.ownsAbortController(taskId, expectedAbortController)) return false;
@@ -1847,6 +1861,7 @@ class BackgroundTaskService {
 			publicationOptions?.deferPublication,
 			publicationOptions?.expectedRun,
 			publicationOptions?.expectedRestartTask,
+			publicationOptions?.passive,
 		);
 
 		if (!task) {
@@ -4446,13 +4461,14 @@ class BackgroundTaskService {
 	 * `protectedTaskIds` (from `background_agent` continuations), because a subagent CAN
 	 * be resumed from persisted state.
 	 *
-	 * ## Why this cancels rather than delivering a completion
+	 * ## Why the notice never wakes the parent
 	 *
-	 * A restart is an environment event, not a result the model asked for, so this
-	 * deliberately does NOT push an injection — it mirrors `markCancelled`, which also
-	 * only emits and broadcasts. The row reaching a terminal state is what unblocks
-	 * `Await` (via the `cancelled` event) and what makes the row reapable; the parent's
-	 * timeline is not owed a bubble for a server bounce.
+	 * A restart is an environment event, not a result the model asked for. A bash or
+	 * Watch row it settles as failed still publishes its notice, so the parent learns on
+	 * its next run that the command's outcome is unknown, but the notice is `passive`:
+	 * it never starts a run of an idle parent by itself (see `isPassiveTaskNotice`).
+	 * An agent row only records its status, as `markCancelled` would. The row reaching a
+	 * terminal state is what makes it reapable.
 	 */
 	async recoverStaleTasksAfterRestart(
 		protectedTaskIds: ReadonlySet<string> = new Set(),
@@ -4499,6 +4515,9 @@ class BackgroundTaskService {
 			try {
 				await this.markFailed(task.id, TERMINAL_WATCH_RESTART_NOTICE, undefined, undefined, {
 					expectedRestartTask: task,
+					// The restart ended this watch: the parent reads that on its next run, but a
+					// server bounce is no reason to start one.
+					passive: true,
 				});
 			} catch (error) {
 				// Left running: the next restart's recovery ends it.
@@ -4763,12 +4782,18 @@ class BackgroundTaskService {
 						task.command.startsWith(WATCH_COMMAND_PREFIX));
 				const status =
 					task.type === "agent" ? (agentOutcomes.get(task.id) ?? "cancelled") : "failed";
+				const isContextBrief =
+					task.type === "bash" &&
+					typeof task.command === "string" &&
+					task.command.startsWith(CONTEXT_BRIEF_COMMAND_PREFIX);
 				const text =
 					task.type === "agent"
 						? ""
 						: isObservation
 							? TERMINAL_WATCH_RESTART_NOTICE
-							: "Execution outcome unknown after restart; the command was not rerun.";
+							: isContextBrief
+								? CONTEXT_BRIEF_RESTART_NOTICE
+								: "Execution outcome unknown after restart; the command was not rerun.";
 
 				// PG path: one named terminal-transition composite owns the CAS and intent.
 				// Never touch the SQLite Drizzle handle on this branch: a successful task update
@@ -4884,6 +4909,9 @@ class BackgroundTaskService {
 									eventKind: status,
 									resultRef: runtimePublication.persistResult(run, text, tx),
 									summary: text,
+									// An environment event, not a result: the parent reads it on its
+									// next run, but the restart never starts one.
+									passive: true,
 								},
 								tx,
 							);

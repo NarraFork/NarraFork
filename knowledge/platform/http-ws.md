@@ -40,7 +40,7 @@ keywords:
   - /api/health
   - 503 Retry-After
 status: draft
-verified_at: 83e2424661337667518a244a4073b2b666e9d915
+verified_at: bf66df2e4d42b6b057f6fff9a7f808ea47782eae
 ---
 # HTTP 路由与 WebSocket
 
@@ -58,7 +58,8 @@ verified_at: 83e2424661337667518a244a4073b2b666e9d915
 - 分发入口还有三道门：关闭中返回 503（`Retry-After: 1`）；需要数据库读池的路径（`requiresDatabaseReaders`）在读池不可用时 503，详见 [Worker 隔离](workers.md)；同一批路径在读池就绪后还要等 `startupReadiness.barrier`（叙述者续接恢复到达终态，失败也放行，让修复路由可达）。`/api/health` 例外：永远直接答，并把恢复状态和读池状态并入负载（`http-dispatcher.ts`）。
 - 其他 WebSocket 能力复用叙述者通道：`narrator-ws.ts` 里分派 `editor-file-ws`、`git-workspace-ws`、`outline-page-ws`、`outline-live-ws` 的消息和订阅释放，不是各自独立的路径；外部 OAuth 叙述者通道 `/ws/external/v1/narrators` 用一次性 ticket 升级，并复核令牌的 `narrator.read`、`event.subscribe` 范围与来源 Origin（`http-dispatcher.ts`）。
 - 升级后 `wsHandlers` 按 `channel` 分派到 `narrator-ws.ts`、`terminal-ws.ts` 等；叙述者通道是订阅模型（`subscribe`/`unsubscribe`，拒绝时回 `subscribe_denied`）。
-- 状态投影：`narrator-status-version.ts` 定义固定小列（状态/子状态、回合开始/更新时间、错误与可重试标记、联动归档 id），不广播完整叙述者。SQLite `updateStatus/compareAndSetStatus/writeSubstatus` 在同步 `UPDATE RETURNING` 成功点分配版本，保留其已提交投影再广播；`substatus_change` 同样带完整主状态，避免新子状态压掉旧主状态后丢失最终主状态。归档、错误通知 dismiss、循环终态清理也复用该小列投影，不在异步副作用结束后回读最新状态冒充原事务。
+- 叙述者订阅与 `sync_check` 带 `messageVersion` 和 catch-up 游标：版本相同回 `sync_ok`；不同则按游标补发（`sendCatchUpForAnchor`），补发为空回 `sync_ok`，锚点失效、超过上限或锚点之下有离线期间插入的行（如压缩标记）回 `full_reload`。
+- 状态投影：`narrator-status-version.ts` 定义固定小列（状态/子状态、回合开始/更新时间、错误与可重试标记、联动归档 id），不广播完整叙述者。SQLite `updateStatus/compareAndSetStatus/writeSubstatus` 在同步 `UPDATE RETURNING` 成功点分配版本（`writeSubstatus` 是一条以 worker 读到的子状态为条件的 `UPDATE`，行已变则 `RuntimeReadConflictError` 重读，不在事务里先复读再写），保留其已提交投影再广播；`substatus_change` 同样带完整主状态，避免新子状态压掉旧主状态后丢失最终主状态。归档、错误通知 dismiss、循环终态清理也复用该小列投影，不在异步副作用结束后回读最新状态冒充原事务。
 - `updateStatus` 的 `keepIdleError`（需同时给 `substatus`，调用方在 `narrator-session.ts`）：读到会话已是 `idle` 且子状态含 `error` 时，只在事务里复核观测行（`assertNarratorRead`）后返回 `false`，不写库、不分配版本、不广播；并发变化让复核冲突而不是被覆盖（`narrator-persistence.ts:updateStatus`）。
 - 状态版本：一个进程级、热重载保留的 `statusEpoch` + 单调 `statusRevision`，无按会话增长的后端版本缓存；事务回滚留下 revision 空隙允许。panel 与 list 快照在同步读状态之前分配版本，不能等占用索引等异步读取完成后才编号，否则旧快照会冒充新状态；panel 取详情小列，list 仍只取轻量列。
 - 完整状态帧与 panel 快照经 `committedNarratorStatusPatch` 异步附可选精确 `messageCount`：用提交时内部 `messageVersion` 与 worker 单 SQL 计数快照版本对齐，同会话/同版本在途共享，错配或失败省略计数，不回退主线程或上界列。list 快照不加此计数；错误提示另行落库导致消息版本变化时，为该后续提交重新分配状态版本，不能提升原旧状态补丁。

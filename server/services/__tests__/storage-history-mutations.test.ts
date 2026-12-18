@@ -14,6 +14,8 @@ import { cleanDb, getTestDb } from "../../../tests/setup";
 import { openSchemaCopyAt } from "../../../tests/sqlite-schema-image";
 import * as relations from "../../db/relations";
 import * as schema from "../../db/schema";
+import { toolOutputSql } from "../../lib/tool-output-sql";
+import { messageVersionSql } from "../narrator-runtime-counters";
 
 const directory = mkdtempSync(join(tmpdir(), "nf-history-mutation-test-"));
 const databasePath = join(directory, "history.sqlite");
@@ -314,7 +316,7 @@ describe("retention payload references", () => {
 			const beforeBody = content(messageId);
 			const beforeCall = sqlite
 				.query(
-					"SELECT input_json AS input, output_json AS output FROM narrator_tool_calls WHERE id = ?",
+					`SELECT input_json AS input, ${toolOutputSql()} AS output FROM narrator_tool_calls WHERE id = ?`,
 				)
 				.get(id);
 			const prepared = Promise.withResolvers<void>();
@@ -348,7 +350,7 @@ describe("retention payload references", () => {
 			expect(
 				sqlite
 					.query(
-						"SELECT input_json AS input, output_json AS output FROM narrator_tool_calls WHERE id = ?",
+						`SELECT input_json AS input, ${toolOutputSql()} AS output FROM narrator_tool_calls WHERE id = ?`,
 					)
 					.get(id),
 			).toEqual(beforeCall);
@@ -442,7 +444,11 @@ describe("retention payload references", () => {
 		);
 		expect((await clear(id)).cleared).toBe(true);
 		expect(
-			sqlite.query("SELECT context_summary AS summary FROM narrators WHERE id = 'lazy'").get(),
+			sqlite
+				.query(
+					"SELECT COALESCE(b.context_summary, n.context_summary) AS summary FROM narrators n LEFT JOIN narrator_context_blobs b ON b.narrator_id = n.id WHERE n.id = 'lazy'",
+				)
+				.get(),
 		).toEqual({ summary: "[History cleared]" });
 		expect(
 			sqlite.query("SELECT 1 FROM narrator_message_refs WHERE narrator_id = 'lazy'").all(),
@@ -506,7 +512,9 @@ describe("atomic storage history retention", () => {
 			"UPDATE narrators SET refs_inherited_from = 'shared', refs_backfill_cursor = ? WHERE id = 'lazy'",
 			[seq + 1],
 		);
-		const before = sqlite.query("SELECT id, message_version AS v FROM narrators").all() as Array<{
+		const before = sqlite
+			.query(`SELECT id, ${messageVersionSql("narrators")} AS v FROM narrators`)
+			.all() as Array<{
 			id: string;
 			v: number;
 		}>;
@@ -518,7 +526,7 @@ describe("atomic storage history retention", () => {
 		for (const row of before) {
 			const n = sqlite
 				.query(
-					"SELECT message_version AS v, api_conversation_id AS api FROM narrators WHERE id = ?",
+					`SELECT ${messageVersionSql("narrators")} AS v, api_conversation_id AS api FROM narrators WHERE id = ?`,
 				)
 				.get(row.id) as { v: number; api: null };
 			expect(n.v).toBeGreaterThan(row.v);
@@ -538,7 +546,7 @@ describe("atomic storage history retention", () => {
 		expect((await clear(messageId)).cleared).toBe(true);
 		const call = sqlite
 			.query(
-				"SELECT input_json AS input, output_json AS output FROM narrator_tool_calls WHERE id = ?",
+				`SELECT input_json AS input, ${toolOutputSql()} AS output FROM narrator_tool_calls WHERE id = ?`,
 			)
 			.get(id) as { input: string; output: string };
 		expect(call.input).toContain("private-command");
@@ -578,10 +586,11 @@ describe("atomic storage history retention", () => {
 		expect((await clear(id, true)).cleared).toBe(true);
 		const call = sqlite
 			.query(
-				"SELECT tool_name AS name, status, input_json AS input, output_json AS output FROM narrator_tool_calls WHERE id = ?",
+				`SELECT tool_name AS name, status, input_json AS input, ${toolOutputSql()} AS output, output_cleared AS flagged FROM narrator_tool_calls WHERE id = ?`,
 			)
-			.get(id) as { name: string; status: string; input: null; output: string };
-		expect(call).toMatchObject({ name: "Bash", status: "success", input: null });
+			.get(id) as { name: string; status: string; input: null; output: string; flagged: number };
+		// The marker and its flag land in one statement; readers trust the flag alone.
+		expect(call).toMatchObject({ name: "Bash", status: "success", input: null, flagged: 1 });
 		expect(JSON.parse(call.output)).toEqual(clearedToolOutput(AT));
 		expect(JSON.stringify(content(messageId))).not.toContain("private-command");
 		const envelope = decodeLegacyContent({
@@ -764,7 +773,11 @@ describe("atomic storage history retention", () => {
 		});
 		expect(JSON.stringify(content(id))).not.toContain("private");
 		expect(
-			sqlite.query("SELECT context_summary AS summary FROM narrators WHERE id = 'owner'").get(),
+			sqlite
+				.query(
+					"SELECT COALESCE(b.context_summary, n.context_summary) AS summary FROM narrators n LEFT JOIN narrator_context_blobs b ON b.narrator_id = n.id WHERE n.id = 'owner'",
+				)
+				.get(),
 		).toEqual({ summary: "[History cleared]" });
 		await narratorMessageQueries.updateCompactSummary("owner", id, "new summary");
 		expect(JSON.stringify(content(id))).toContain("new summary");

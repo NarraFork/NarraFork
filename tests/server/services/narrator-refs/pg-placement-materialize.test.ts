@@ -51,6 +51,11 @@ import {
 	createPostgresNarratorMessageRefsPort,
 	persistPgMessageWithRef,
 } from "../../../../server/services/narrator-refs/postgres-store";
+import {
+	messageCountOf,
+	messageVersionOf,
+	nextSeqOf,
+} from "../../../../server/services/narrator-runtime-counters";
 import { type CommandResult, withPostgres } from "../../../db/pg-test-harness";
 import { migrationSql } from "../read/pg-parity-matrix";
 
@@ -156,9 +161,9 @@ async function journal(
 	const narratorState = async (id: string) => {
 		const [row] = await client.db
 			.select({
-				next: narrators.nextSeq,
-				count: narrators.messageCount,
-				version: narrators.messageVersion,
+				next: nextSeqOf(narrators),
+				count: messageCountOf(narrators),
+				version: messageVersionOf(narrators),
 				structure: narrators.messageStructureVersion,
 			})
 			.from(narrators)

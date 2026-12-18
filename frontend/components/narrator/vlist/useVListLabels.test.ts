@@ -85,9 +85,6 @@ const NO_LABELS_KINDS: Record<string, string> = {
 	// RenderSubagentRecovery declares no `labels` prop: its card text is composed by
 	// the adapter (ctx.labels) and its two buttons read the measured block data.
 	"subagent-recovery": "card text composed by the adapter (ctx.labels)",
-	// RenderRoundGroup receives its composed title via data and localizes button
-	// chrome directly with useTranslation("narrator").
-	"round-group": "composed title in data + renderer localizes chrome with useTranslation",
 	// Team page rows: the team mode provider words the chip and the divider (projects i18n).
 	"team-chip": "chip text composed by the team mode provider",
 	"team-event": "divider text composed by the team mode provider",
@@ -240,7 +237,14 @@ describe("adapter chrome keys — every fallback has an injected translation", (
 			"question_reflection",
 			"task_reflection",
 		] as const;
-		const statuses = ["running", "awaiting_user", "confirmed", "cancelled", "aborted"] as const;
+		const statuses = [
+			"running",
+			"awaiting_user",
+			"confirmed",
+			"cancelled",
+			"aborted",
+			"failed",
+		] as const;
 		for (const kind of kinds) {
 			for (const status of statuses) {
 				const key = `${reflectionTitleKeyPrefix(kind)}Reflection${reflectionTitleKeySuffix(status)}`;

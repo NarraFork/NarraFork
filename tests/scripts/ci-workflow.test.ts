@@ -246,12 +246,20 @@ describe("generic CI workflow", () => {
 		}
 	});
 
-	test("keeps local mirror selection in Bun config rather than lockfile tarball URLs", () => {
+	test("leaves the npm registry to the default so lockfiles carry no tarball URLs", () => {
+		// Dependabot runs bun install in a checkout of the repository, so a registry committed here
+		// would be written into bun.lock. A local mirror belongs in ~/.bunfig.toml or
+		// BUN_CONFIG_REGISTRY instead.
 		for (const directory of ["", "vscode-extension"]) {
-			const config = Bun.TOML.parse(
-				readFileSync(join(repository, directory, "bunfig.toml"), "utf8"),
-			) as { install: { registry: string } };
-			expect(config.install.registry).toBe("https://registry.npmmirror.com");
+			const bunfig = join(repository, directory, "bunfig.toml");
+			if (existsSync(bunfig)) {
+				const config = Bun.TOML.parse(readFileSync(bunfig, "utf8")) as {
+					install?: Record<string, unknown>;
+				};
+				expect(config.install?.registry, bunfig).toBeUndefined();
+			}
+			const npmrc = join(repository, directory, ".npmrc");
+			if (existsSync(npmrc)) expect(readFileSync(npmrc, "utf8"), npmrc).not.toMatch(/registry/);
 			expect(readFileSync(join(repository, directory, "bun.lock"), "utf8")).not.toMatch(
 				/https:\/\/registry\.(?:npmmirror\.com|npmjs\.org)\//,
 			);
@@ -379,7 +387,7 @@ describe("generic CI workflow", () => {
 
 	test("Linux executor Go tests install and verify real ripgrep before the unchanged full suite", () => {
 		const auxiliary = Bun.YAML.parse(
-			readFileSync(join(repository, ".github/workflows/remote-executor.yml"), "utf8"),
+			readFileSync(join(repository, ".github/workflows/executor.yml"), "utf8"),
 		) as Workflow;
 		const linux = auxiliary.jobs["executor-go"];
 		const install = linux.steps.find(
@@ -414,7 +422,7 @@ describe("generic CI workflow", () => {
 
 	test("executor dry-run uses the shared component pin instead of a fabricated CI version", () => {
 		const auxiliary = Bun.YAML.parse(
-			readFileSync(join(repository, ".github/workflows/remote-executor.yml"), "utf8"),
+			readFileSync(join(repository, ".github/workflows/executor.yml"), "utf8"),
 		) as Workflow;
 		const releaseChecks = Object.values(auxiliary.jobs).flatMap((value) =>
 			value.steps.filter((entry) => entry.name === "Verify executor release pipeline"),
@@ -426,7 +434,7 @@ describe("generic CI workflow", () => {
 
 	test("the executor Go job fails when the generated protocol is stale", () => {
 		const auxiliary = Bun.YAML.parse(
-			readFileSync(join(repository, ".github/workflows/remote-executor.yml"), "utf8"),
+			readFileSync(join(repository, ".github/workflows/executor.yml"), "utf8"),
 		) as Workflow;
 		const steps = auxiliary.jobs["executor-go"].steps;
 		const install = steps.findIndex(
@@ -452,7 +460,7 @@ describe("generic CI workflow", () => {
 	test("every auxiliary root typecheck prepares generated routes and extension types first", () => {
 		const checked: string[] = [];
 		for (const name of [
-			"remote-executor.yml",
+			"executor.yml",
 			"file-revert-cross-platform.yml",
 			"plugin-platform-acceptance.yml",
 		]) {
@@ -483,7 +491,7 @@ describe("generic CI workflow", () => {
 			}
 		}
 		expect(checked).toEqual([
-			"remote-executor.yml:integration-typescript",
+			"executor.yml:integration-typescript",
 			"file-revert-cross-platform.yml:file-revert",
 			"plugin-platform-acceptance.yml:contract-tests",
 		]);

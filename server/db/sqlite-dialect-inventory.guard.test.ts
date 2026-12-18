@@ -377,6 +377,10 @@ const SQLITE_ONLY_MODULES: ReadonlyMap<string, string> = new Map([
 		"the SQLite connection chokepoint itself (PRAGMA set + real-database test guard)",
 	],
 	[
+		"server/db/immediate-transactions.ts",
+		"makes `bun:sqlite` and Drizzle bun-sqlite transactions BEGIN IMMEDIATE, a SQLite write-lock rule a server-managed engine does not share",
+	],
+	[
 		"server/db/backend/sqlite-lifecycle.ts",
 		"the SQLite lifecycle adapter: instance lock over a local file, WAL, `application_id` marker, `sqlite3 .recover` — a second backend reports `notApplicable` instead of reimplementing it",
 	],
@@ -389,7 +393,10 @@ const SQLITE_ONLY_MODULES: ReadonlyMap<string, string> = new Map([
 		"server/db/legacy-request-storage.ts",
 		"finishes SQLite migration 0207's deferred column drops and clears its retained dumps",
 	],
-	["server/db/migrate.ts", "the `bun run db:migrate` entry point: opens the file and applies SQL"],
+	[
+		"server/db/offline-connection.ts",
+		"the writable connection of offline tools (`bun run db:migrate`, repair scripts): the instance lock over a local file, then `openDatabase`",
+	],
 	["server/db/ensure-columns.ts", "patches columns on SQLite databases from older versions"],
 	[
 		"server/db/alias-selector-backfill.ts",
@@ -402,6 +409,26 @@ const SQLITE_ONLY_MODULES: ReadonlyMap<string, string> = new Map([
 	["server/db/fts.ts", "FTS5 virtual tables and triggers, which Drizzle cannot express"],
 	["server/db/migrate-narrator-drafts.ts", "one-time SQLite data migration"],
 	["server/db/integrity-probe-worker.ts", "read-only `PRAGMA integrity_check` subprocess"],
+	[
+		"server/db/integrity-protocol.ts",
+		"SQLite integrity probe verdicts and corruption result codes",
+	],
+	[
+		"server/db/wal-checkpointer.ts",
+		"owns the background WAL checkpointer thread and the main connection's `wal_autocheckpoint`",
+	],
+	[
+		"server/db/wal-checkpointer-worker.ts",
+		"the background WAL checkpointer thread: its own main-database connection running `wal_checkpoint(PASSIVE)`",
+	],
+	[
+		"server/db/wal-checkpoint-subprocess.ts",
+		"emergency `wal_checkpoint(PASSIVE)` subprocess for when the checkpointer thread is down",
+	],
+	[
+		"server/db/wal-checkpoint-loop.ts",
+		"when to checkpoint the WAL: `PRAGMA data_version` polls and `wal_checkpoint(PASSIVE)`",
+	],
 	[
 		"server/db/snapshot-builder-worker.ts",
 		"固定表清单的快照构建子进程：ATTACH 源库后逐表 `INSERT … SELECT` 拷贝，再 `VACUUM` 压实；两者都是 SQLite 专属且 O(数据量) 的同步操作",
@@ -458,6 +485,7 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/db/backend/sqlite-lifecycle.ts": ["driver", "connectionModule", "sqliteCli"],
 	"server/db/backend/sqlite-maintenance.ts": ["driver", "pragma", "errorCode", "vacuum"],
 	"server/db/connection.ts": ["driver", "pragma"],
+	"server/db/immediate-transactions.ts": ["driver"],
 	"server/db/alias-selector-backfill.ts": ["driver"],
 	"server/db/data-backfills.ts": ["driver", "sqliteCatalog", "json1"],
 	"server/db/ensure-columns.ts": ["driver", "drizzleDialect", "pragma", "sqliteCatalog"],
@@ -472,8 +500,14 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/services/resource-protection-index.ts": ["driver", "handle"],
 	"server/db/integrity-check.ts": ["connectionModule", "sqliteCli"],
 	"server/db/integrity-probe-worker.ts": ["driver", "pragma"],
+	"server/db/integrity-protocol.ts": ["errorCode"],
+	// WAL checkpoints off the main thread: the supervisor, its thread, and the polling policy.
+	"server/db/wal-checkpointer.ts": ["driver", "pragma"],
+	"server/db/wal-checkpointer-worker.ts": ["driver", "connectionModule", "pragma"],
+	"server/db/wal-checkpoint-loop.ts": ["driver", "pragma"],
+	"server/db/wal-checkpoint-subprocess.ts": ["driver", "pragma"],
 	"server/db/migrate-narrator-drafts.ts": ["driver"],
-	"server/db/migrate.ts": ["connectionModule"],
+	"server/db/offline-connection.ts": ["connectionModule"],
 	// Deferred half of SQLite migration 0207; rowid batches clear dumps in one ordered pass.
 	"server/db/legacy-request-storage.ts": ["driver", "pragma", "sqliteCatalog", "rowid"],
 	"server/db/run-migrations.ts": [
@@ -495,7 +529,7 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	// Shared Recall authority SQL is compiled per backend; on SQLite the handle is
 	// only passed into the worker-required read bridge, never used for inline reads.
 	"server/services/search/recall-authority.ts": ["drizzleDialect", "handle"],
-	"server/lib/db-resilience.ts": ["driver", "sqliteCli", "pragma", "sqliteCatalog", "errorCode"],
+	"server/lib/db-resilience.ts": ["driver", "sqliteCli", "pragma", "sqliteCatalog"],
 	// Finite diagnostic categories still depend on the engine's error identity, never driver text.
 	"server/lib/db-worker/failure.ts": ["errorCode"],
 	"server/lib/db-worker/storage-scan-runner.ts": ["driver", "fts5"],
@@ -549,15 +583,18 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/services/agent-runtime/model-history-source.ts": ["driver"],
 	"server/services/agent-runtime/model-history-query.ts": ["driver"],
 	"server/services/agent-runtime/model-history-worker.ts": ["driver", "pragma"],
-	// Dual-backend snapshot worker: these capabilities belong to its SQLite branch.
+	// Dual-backend snapshot worker: these capabilities belong to its SQLite branch. The catalog
+	// probe finds the main database's old snapshot table while it drains into the separate store.
 	"server/services/narrator-prefix-snapshots-worker.ts": [
 		"driver",
 		"connectionModule",
 		"pragma",
 		"errorCode",
+		"sqliteCatalog",
 	],
 	// 固定表清单的构建同样放在独立进程：`INSERT … SELECT` 与 `VACUUM` 都是 O(数据量) 的同步操作。
-	"server/db/snapshot-builder-worker.ts": ["driver", "pragma", "vacuum"],
+	// 目录查询用来确认独立的前缀快照文件里有这张表。
+	"server/db/snapshot-builder-worker.ts": ["driver", "pragma", "vacuum", "sqliteCatalog"],
 	"server/services/narrator-display-page-reader.ts": ["driver"],
 	"server/lib/db-worker/display-page-query.ts": ["driver"],
 	"server/lib/db-worker/compact-summary-query.ts": ["driver"],
@@ -609,6 +646,9 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/services/integration-authority-service.ts": ["errorCode", "handle"],
 	"server/services/narrator-messages.ts": ["handle", "glob", "indexHint", "drizzleDialect"],
 	"server/services/narrator-panel-state.ts": ["json1"],
+	// The dashboard's grouped approval count aliases the tool-call table as getPendingPermissions
+	// does (narrator-messages.ts), with the SQLite builder's `alias`.
+	"server/services/pending-permission-count.ts": ["drizzleDialect"],
 	"server/services/subagent-nested.ts": ["json1"],
 	"server/services/narrator-persistence.ts": ["handle", "rowid", "indexHint"],
 	// Visible translation reads format-2 block history; PG envelopes are still legacy-format.
@@ -670,6 +710,8 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/services/narrator-export.ts": ["handle"],
 	"server/services/session-interchange/export.ts": ["handle"],
 	"server/services/narrator-turns.ts": ["handle", "sqliteCatalog"],
+	// The deleted-session purge shards its deletes on the native connection (SQLite-only).
+	"server/services/narrator-purge.ts": ["handle", "rowid"],
 	// Lazy refs must reject an ambient native transaction before any async page preparation.
 	"server/services/narrator-refs-backfill.ts": ["nativeClient", "blobFn"],
 	"server/services/narrator-service.ts": ["blobFn"],
@@ -733,6 +775,18 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/services/subagent-activity.ts": ["json1"],
 	// Only the SQLite branch pins the operation-id seek; PostgreSQL still uses Drizzle's table.
 	"server/services/subagent-file-changes.ts": ["drizzleDialect", "indexHint"],
+	// Retention runs only on SQLite; `alias` (self-join for child segments) is from sqlite-core.
+	"server/services/table-retention-maintenance.ts": ["drizzleDialect"],
+	// One-time sharded rowid walk that flags pre-column cleared tool outputs (SQLite-only).
+	"server/services/tool-output-cleared-backfill.ts": ["handle", "rowid"],
+	// One-time sharded rowid walk that moves legacy narrator blobs to their side table
+	// (SQLite-only; PostgreSQL moves them in its migration).
+	"server/services/narrator-context-blobs-backfill.ts": ["driver", "handle", "rowid"],
+	// One-time sharded rowid walk that moves legacy tool results to their side table
+	// (SQLite-only; PostgreSQL copies them in the migration that drops the column).
+	"server/services/tool-outputs-backfill.ts": ["driver", "handle", "rowid"],
+	// Side-table helpers: the `*Sync`/`*Native` executors are SQLite; `*Query` is portable.
+	"server/services/narrator-context-blobs.ts": ["driver", "drizzleDialect"],
 	"server/services/token-recalculation-sqlite.ts": ["driver"],
 	"server/lib/db-worker/knowledge-entry-query.ts": ["driver"],
 	"server/lib/db-worker/knowledge-entry-reader.ts": ["driver"],
@@ -823,6 +877,9 @@ function isExempt(posixPath: string): boolean {
 
 function collectSourceFiles(dir: string, out: string[] = []): string[] {
 	for (const entry of readdirSync(dir)) {
+		// Hidden entries hold no production code, and other tests create and delete
+		// dot-prefixed probes (compiled-worker tests) while this scan runs.
+		if (entry.startsWith(".")) continue;
 		const full = join(dir, entry);
 		if (statSync(full).isDirectory()) {
 			if (SKIP_DIR_NAMES.has(entry)) continue;

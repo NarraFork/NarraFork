@@ -230,12 +230,66 @@ describe("request-local narrator loading", () => {
 		expect((await app.request("/fresh")).status).toBe(404);
 	});
 
+	test("the /:id/* gate reads only access columns and a sharing change decides the next request", async () => {
+		narrator("n1");
+		sqlite
+			.prepare(
+				"UPDATE narrators SET system_prompt = 'wide prompt', context_summary = 'wide' WHERE id = 'n1'",
+			)
+			.run();
+		const summary = spyOn(gitSummaryModule, "getNarratorGitSummary").mockResolvedValue(null);
+		const app = new Hono();
+		app.onError((error) => Response.json({ error: error.message }, { status: 404 }));
+		app.use("*", async (c, next) => {
+			c.set("user", { sub: "viewer", role: "user", iat: 0, exp: Number.MAX_SAFE_INTEGER });
+			await next();
+		});
+		app.route("/api/narrators", narratorRoutes);
+		const queries = queryTrace(true);
+		expect((await app.request("/api/narrators/n1/git/summary")).status).toBe(200);
+		// The handler took the revision from the gate's snapshot.
+		expect(summary.mock.calls[0]?.[1]).toBe(0);
+		const narratorReads = queries.filter((query) => query.includes('from "narrators"'));
+		expect(narratorReads.length).toBeGreaterThan(0);
+		for (const query of narratorReads) {
+			expect(query).not.toContain("system_prompt");
+			expect(query).not.toContain("context_summary");
+			expect(query).not.toContain("context_usage_snapshot_json");
+		}
+		sqlite.prepare("UPDATE narrators SET owner_user_id = 'other' WHERE id = 'n1'").run();
+		expect((await app.request("/api/narrators/n1/git/summary")).status).toBe(404);
+	});
+
+	test("getColumns reads only the selected columns and sees a change on the next call", async () => {
+		narrator("n1");
+		const { narratorService } = await import("../narrator-service");
+		sqlite.prepare("UPDATE narrators SET permission_mode = 'readOnly' WHERE id = 'n1'").run();
+		const queries = queryTrace(true);
+		expect(await narratorService.getColumns("n1", { permissionMode: true })).toEqual({
+			id: "n1",
+			permissionMode: "readOnly",
+		});
+		sqlite.prepare("UPDATE narrators SET permission_mode = 'acceptEdits' WHERE id = 'n1'").run();
+		expect(await narratorService.getColumns("n1", { permissionMode: true })).toEqual({
+			id: "n1",
+			permissionMode: "acceptEdits",
+		});
+		const narratorReads = queries.filter((query) => query.includes('from "narrators"'));
+		expect(narratorReads).toHaveLength(2);
+		for (const query of narratorReads) expect(query).not.toContain("system_prompt");
+		expect(
+			await captureWorkerRejection(narratorService.getColumns("missing", { model: true })),
+		).toMatchObject({ statusCode: 404, code: "NOT_FOUND" });
+	});
+
 	test("exact refs cache keys by version, not insert-only counts, and eviction remains bounded", async () => {
 		narrator("n1");
 		message("one", 1, []);
 		message("two", 2, []);
 		sqlite
-			.prepare("UPDATE narrators SET message_count = 99, message_version = 7 WHERE id = 'n1'")
+			.prepare(
+				"INSERT INTO narrator_runtime (narrator_id, message_count, message_version) VALUES ('n1', 99, 7) ON CONFLICT(narrator_id) DO UPDATE SET message_count = 99, message_version = 7",
+			)
 			.run();
 		const queries = queryTrace();
 		const dispatch = spyOn(workerPool, "runReadTask");
@@ -244,7 +298,9 @@ describe("request-local narrator loading", () => {
 		expect(await countNarratorMessageRefs("n1", 7)).toBe(2);
 		expect(dispatch.mock.calls).toHaveLength(afterFirst);
 		sqlite.prepare("DELETE FROM narrator_message_refs WHERE id = 'ref-two'").run();
-		sqlite.prepare("UPDATE narrators SET message_version = 8 WHERE id = 'n1'").run();
+		sqlite
+			.prepare("UPDATE narrator_runtime SET message_version = 8 WHERE narrator_id = 'n1'")
+			.run();
 		expect(await countNarratorMessageRefs("n1", 8)).toBe(1);
 		for (let i = 0; i < 260; i++) {
 			narrator(`evict-${i}`);
@@ -435,7 +491,8 @@ describe("request-local narrator loading", () => {
 		expect(
 			queries.some(
 				(query) =>
-					query.includes('"runtime_registration_json"') && query.includes('"message_version"'),
+					query.includes('"runtime_registration_json"') &&
+					query.includes("nrt.message_version FROM narrator_runtime"),
 			),
 		).toBe(true);
 		expect(

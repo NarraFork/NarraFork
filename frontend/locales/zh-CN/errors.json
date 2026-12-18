@@ -56,6 +56,7 @@
 	"AUTH_REQUIRED": "请先登录",
 	"TOKEN_EXPIRED": "登录状态已过期，请重新登录。",
 	"DATABASE_READ_UNAVAILABLE": "数据库繁忙，请稍后重试。",
+	"DB_BUSY": "数据库繁忙，本次操作未能完成，请几秒后重试。",
 	"TOKEN_INVALID": "登录凭据已失效，请重新登录。",
 	"SESSION_REVOKED": "登录状态已被撤销，请重新登录。",
 	"SESSION_REQUIRED": "此操作需要直接登录，不能使用 API 令牌",

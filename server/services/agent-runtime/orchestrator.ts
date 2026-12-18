@@ -43,10 +43,12 @@ import type { ToolDefinition } from "../../lib/agent/types";
 import { buildAttachedFilesHint } from "../../lib/attached-files";
 import { normalizeBooleanOverride, resolveBooleanOverride } from "../../lib/boolean-override";
 import { queueContextCharacterRefresh } from "../../lib/context-characters";
+import { dbBusyErrorFrom } from "../../lib/db-busy";
 import { withDbRetry } from "../../lib/db-resilience";
 import { resolveInjectedDevices } from "../../lib/device-injection-trait";
 import { stallTimeBetween } from "../../lib/event-loop-monitor";
 import { logger } from "../../lib/logger";
+import { isMcpToolReconnecting } from "../../lib/mcp/tool-bridge";
 import {
 	historyPreparationFailure,
 	ModelHistoryPreparation,
@@ -60,6 +62,9 @@ import {
 	isBotNarrator,
 	isPlanModeTrait,
 	isTeamNarrator,
+	narratorCodexLineage,
+	narratorPromptCacheKey,
+	narratorStickySessionSeed,
 	redactDraftTraits,
 	userSendChannel,
 } from "../../lib/narrator-utils";
@@ -117,6 +122,7 @@ import {
 } from "../agent-runtime/inbox";
 import type { ExecutionOwner, RunControl } from "../agent-runtime/ownership";
 import { getRuntimeQueuePort } from "../agent-runtime/runtime-queue-port";
+import { isDeviceReconnecting } from "../device-connection-service";
 import { getAgentFileReferenceContext } from "../file-reference-context";
 import { getStatusSummaryCached, markStatusDirty, peekStatusSummary } from "../git-status-cache";
 import { classifyGitToolRefresh, GitToolRefreshQueue } from "../git-tool-refresh-policy";
@@ -133,7 +139,11 @@ import {
 	toBufferSummary,
 } from "../narrator-buffer";
 import { runCustomCompact, runPlanCompact } from "../narrator-compact";
-import { freezeNarratorContextComposition } from "../narrator-context-composition";
+import { writeNarratorContextBlobsSync } from "../narrator-context-blobs";
+import {
+	flushNarratorContextUsage,
+	freezeNarratorContextComposition,
+} from "../narrator-context-composition";
 import {
 	adoptPersistedConversationIdentity,
 	ensureConversationIdentityPersisted,
@@ -141,6 +151,7 @@ import {
 } from "../narrator-conversation-identity";
 import { currentCompactMessageId } from "../narrator-epochs";
 import {
+	CriticalEventPersistenceError,
 	clearStreamingSnapshot,
 	type EventHandlerContext,
 	type EventHooks,
@@ -368,6 +379,48 @@ export async function executeRuntimeRetry(
 		? { kind: "replay", keptPartial, resetUpstreamSession: true }
 		: { kind: "failed", error: transition.error };
 }
+
+/**
+ * What a pass reads of its narrator at its start: identity, model choice and the per-session
+ * overrides it resolves once per pass. Not the prompt or compaction summary (the prefix builder
+ * reads those per request) nor the usage snapshot, workspace context or other wide columns.
+ * Re-read every pass, so a settings change applies from the next one.
+ */
+export const PASS_NARRATOR_COLUMNS = {
+	type: true,
+	traits: true,
+	title: true,
+	parentNarratorId: true,
+	isAskInPassing: true,
+	askInPassingGroupId: true,
+	model: true,
+	reasoningEffort: true,
+	policySourceNarratorId: true,
+	runtimeRegistrationJson: true,
+	permissionMode: true,
+	previousPermissionMode: true,
+	relaxedPlan: true,
+	planReflectionAutoApproveOverride: true,
+	behaviorFenceIntervalOverride: true,
+	behaviorFenceAttachOverride: true,
+	tasksReminderIntervalOverride: true,
+} as const;
+
+/**
+ * What the prefix builder reads of its narrator before every provider request: the stored
+ * prompt and compaction summary, and what {@link runtimeBasePrompt}, `userSendChannel` and
+ * `teamBriefForSession` decide from. Fresh per request, so an edited prompt or a plan-mode
+ * change reaches the very next request.
+ */
+export const PREFIX_NARRATOR_COLUMNS = {
+	type: true,
+	traits: true,
+	aclRootNarratorId: true,
+	systemPrompt: true,
+	contextSummary: true,
+	permissionMode: true,
+	relaxedPlan: true,
+} as const;
 
 /**
  * The session’s stored base prompt plus communication and capability rules for its role.
@@ -968,8 +1021,15 @@ export async function runAgentLoopUnlocked(
 				const inboxInput = await drainAndPersistPendingInjections(active);
 				if (requireInboxInput) {
 					requireInboxInput = false;
-					// The last queued receipt may have been discarded after the wake probe.
-					if (!inboxInput) break;
+					// The last queued receipt may have been discarded after the wake probe, or a wake
+					// found nothing unread (an injected row another turn already answered).
+					if (!inboxInput) {
+						logger.info("Run stopped before its model request: no unread input", {
+							narratorId,
+							logicalRunId: run?.logicalRunId,
+						});
+						break;
+					}
 				}
 			}
 
@@ -988,7 +1048,7 @@ export async function runAgentLoopUnlocked(
 
 			// Rebuild system prompt each iteration so AGENTS.md/CLAUDE.md changes are picked up.
 			const modelVersionBeforeLoad = active._modelRefreshVersion;
-			const freshNarrator = await narratorService.getById(narratorId);
+			const freshNarrator = await narratorService.getColumns(narratorId, PASS_NARRATOR_COLUMNS);
 			isSubagent = freshNarrator.type === "subagent";
 			// A team coordinator (Project Teams P2): the team status is a history row written
 			// before this pass reads its history, at run start and after a compaction. Never in
@@ -1083,7 +1143,8 @@ export async function runAgentLoopUnlocked(
 						(!tool.isAvailable || tool.isAvailable()) &&
 						profileToolFilter(tool) &&
 						(!oauthRuntime || oauthRuntime.allowedTools.has(tool.name)) &&
-						!active._disabledTools.has(tool.name)
+						!active._disabledTools.has(tool.name) &&
+						!(active._narratorKind === "knowledge" && KNOWLEDGE_KIND_DENY_CORE.has(tool.name))
 					)
 						managedOptionalTools.add(tool.name);
 				}
@@ -1171,9 +1232,11 @@ export async function runAgentLoopUnlocked(
 					);
 				}
 				if (runtimePolicy.tools.builtin !== "all") return true;
+				if (active._narratorKind === "knowledge" && KNOWLEDGE_KIND_DENY_CORE.has(tool.name))
+					return false;
 				if (outlineEditCore && tool.name === OUTLINE_EDIT_TOOL) return true;
 				if (OPTIONAL_TOOLS.has(tool.name)) return managedOptionalTools.has(tool.name);
-				return active._narratorKind !== "knowledge" || !KNOWLEDGE_KIND_DENY_CORE.has(tool.name);
+				return true;
 			};
 			const toolLoadingInput = (identity: RequestModelIdentity) => ({
 				// Freeze one request's derivation; live active membership is only for execution.
@@ -1181,6 +1244,17 @@ export async function runAgentLoopUnlocked(
 				current: new Set(active._enabledOptionalTools),
 				candidates: toolCandidates.filter((tool) => requestToolAllowed(tool, identity)),
 				registryRevision: toolRegistryRevision,
+				// A restart drops MCP servers and devices for a moment. Their tools are not reported
+				// unloaded while they dial back; a real outage still produces the notice later.
+				reconnecting: (name: string) =>
+					name === "SwitchDevice" || name === "TransferFile"
+						? // The injected list is online-only; a dropped device is judged by the same
+							// visibility rules as if it were still connected.
+							resolveInjectedDevices(
+								turnAuthorizedDevices.map((device) => ({ ...device, online: true })),
+								turnTraits.deviceInjection,
+							).some((device) => isDeviceReconnecting(device.id))
+						: isMcpToolReconnecting(name),
 			});
 
 			// Historical transcript mounts are projected only for reading; keep the signed rows intact.
@@ -1275,7 +1349,7 @@ export async function runAgentLoopUnlocked(
 				active.abortController.signal.throwIfAborted();
 				// A compact racing this read is retried by the shared request preparer.
 				const compactMessageId = await currentCompactMessageId(narratorId);
-				const current = await narratorService.getById(narratorId);
+				const current = await narratorService.getColumns(narratorId, PREFIX_NARRATOR_COLUMNS);
 				const currentOAuth = await assertOAuthNarratorRuntimeActive(
 					narratorId,
 					active._currentUserId,
@@ -1351,6 +1425,26 @@ export async function runAgentLoopUnlocked(
 						});
 					}
 				}
+				const toolSearchAvailable =
+					(runtimePolicy.tools.builtin === "all" ||
+						runtimePolicy.tools.builtin.includes("ToolSearch")) &&
+					!active._disabledTools.has("ToolSearch") &&
+					(!currentOAuth || currentOAuth.allowedTools.has("ToolSearch"));
+				const toolCatalogHint = toolSearchAvailable
+					? await (await import("../tool-loading-service"))
+							.buildToolCatalogHint({
+								narratorId,
+								userId: actingUserId,
+								locale,
+							})
+							.catch((error: unknown) => {
+								logger.warn("Tool catalogue hint unavailable", {
+									narratorId,
+									error: error instanceof Error ? error.message : String(error),
+								});
+								return "";
+							})
+					: "";
 				const built = await buildSystemPrompt(
 					{
 						systemPrompt: currentOAuth
@@ -1429,6 +1523,7 @@ export async function runAgentLoopUnlocked(
 								: `Function WebSearch channel available: ${hasUsableFunctionSearchChannelFor(model.provider)}.`,
 							scheduledRecallHint,
 							pendingQuestionHint,
+							toolCatalogHint,
 						]
 							.filter(Boolean)
 							.join("\n\n"),
@@ -1438,6 +1533,8 @@ export async function runAgentLoopUnlocked(
 					...built,
 					compactMessageId,
 					summaryChars: built.usedCompactSummary ? (current.contextSummary?.length ?? 0) : 0,
+					// The summary this prompt was rendered with, recorded on cached-prefix anchors.
+					contextSummary: built.usedCompactSummary ? (current.contextSummary ?? null) : null,
 				};
 			};
 			historyPreparation.recordPhase("epoch");
@@ -1838,14 +1935,13 @@ export async function runAgentLoopUnlocked(
 				onAssistantMessageFinalized: () => runDeferredPlanApproval(active),
 				onClearCompactSummary: async () => {
 					if (!active._usedCompactSummary) return;
-					await db
-						.update(narrators)
-						.set({
-							contextSummary: null,
-							contextSummaryChars: 0,
-							updatedAt: new Date().toISOString(),
-						})
-						.where(eq(narrators.id, narratorId));
+					db.transaction((tx) => {
+						writeNarratorContextBlobsSync(tx, narratorId, { contextSummary: null });
+						tx.update(narrators)
+							.set({ contextSummaryChars: 0, updatedAt: new Date().toISOString() })
+							.where(eq(narrators.id, narratorId))
+							.run();
+					});
 					queueContextCharacterRefresh(narratorId);
 					active._usedCompactSummary = false;
 				},
@@ -1940,6 +2036,7 @@ export async function runAgentLoopUnlocked(
 			};
 
 			const resolvedReasoningEffort = active.reasoningEffort ?? undefined;
+			const codexLineage = narratorCodexLineage(freshNarrator);
 
 			// Restrictions come from the same strict per-pass resolution as the ceiling.
 			runState.stopHooks = runtimePolicy.capabilities.stopHooks;
@@ -1973,6 +2070,11 @@ export async function runAgentLoopUnlocked(
 				bot: isBotNarrator(freshNarrator.traits),
 				narratorId,
 				conversationId: active.conversationId,
+				// An ask-in-passing aside replays its host's prefix: route to the host's cache.
+				promptCacheKey: narratorPromptCacheKey(freshNarrator),
+				codexLineage,
+				rootTurnId: codexLineage?.rootTurnId,
+				stickySessionSeed: narratorStickySessionSeed(freshNarrator),
 				model: resolved.model,
 				provider: resolved.provider,
 				cwd: active.cwd,
@@ -2000,6 +2102,7 @@ export async function runAgentLoopUnlocked(
 							}
 						: undefined,
 				systemPrompt: active.systemPrompt ?? undefined,
+				contextSummary: prefixPrompt.contextSummary,
 				onToolsCharacters: (toolsChars) => storeRuntimeCharacters({ toolsChars }),
 				freezeContextComposition: (counts, requestId, startedAt, signal) =>
 					freezeNarratorContextComposition(
@@ -3552,7 +3655,13 @@ export async function runAgentLoopUnlocked(
 		if (active.abortController.signal.aborted) {
 			runState.wasInterrupted = true;
 		} else {
-			const errorMsg = serializeCatalogErrorMessage(err);
+			// Lock contention ends the run with the localized DB_BUSY catalog error rather than the
+			// driver text; a persistence-barrier error already carries that code itself.
+			const errorMsg = serializeCatalogErrorMessage(
+				err instanceof CriticalEventPersistenceError
+					? err
+					: (dbBusyErrorFrom(err, "agent_loop") ?? err),
+			);
 			logger.error("Narrator loop error", {
 				...historyPreparationFailure(err),
 				narratorId,
@@ -3565,7 +3674,7 @@ export async function runAgentLoopUnlocked(
 							substatus: ["error"],
 							errorMessage: errorMsg,
 						}),
-					{ label: "runAgentLoop.updateErrorStatus", maxRetries: 5 },
+					{ label: "runAgentLoop.updateErrorStatus" },
 				);
 			} catch (statusErr) {
 				logger.error("Failed to persist narrator error status", {
@@ -3579,6 +3688,14 @@ export async function runAgentLoopUnlocked(
 		}
 	} finally {
 		historyPreparation?.finish();
+		// A request that ended without reporting its end (abort, a throw out of the stream)
+		// left its usage snapshot held in memory; the run's end writes it.
+		await flushNarratorContextUsage(narratorId).catch((error: unknown) =>
+			logger.warn("Failed to write the held context usage snapshot", {
+				narratorId,
+				error: String(error),
+			}),
+		);
 		// The run ended: the session's claims go on the idle lease while it waits for its next
 		// turn, a subagent's pass to its root, and the unfinished team tasks of a run the system
 		// started that ended by itself are given back with a handoff. Detached work joins the

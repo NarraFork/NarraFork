@@ -6,6 +6,7 @@
 
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { cleanDb } from "../../../tests/setup";
+import { setStoredToolOutput } from "../../../tests/tool-output";
 import { getNarratorWorkerTestDb } from "./narrator-worker-fixture";
 
 const fixture = getNarratorWorkerTestDb();
@@ -448,9 +449,7 @@ describe("the index job", () => {
 			if (!raced) {
 				raced = true;
 				// Changed after the read: the store queues the block again.
-				sqlite.run("UPDATE narrator_tool_calls SET output_json = ? WHERE tool_use_id = 'c0'", [
-					JSON.stringify("greengage"),
-				]);
+				setStoredToolOutput(sqlite, calls[0].toolCallId ?? "", JSON.stringify("greengage"));
 				blockSync.flushChangedEnvelopes();
 			}
 			return slice;

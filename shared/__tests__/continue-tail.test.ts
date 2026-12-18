@@ -14,6 +14,7 @@
 
 import { describe, expect, test } from "bun:test";
 import {
+	isContextUpdateNoticeRow,
 	isInjectionTailRole,
 	isNonTurnHostRow,
 	isNonTurnInjectionRow,
@@ -96,5 +97,27 @@ describe("isRebaselineNoticeRow / isNonTurnHostRow", () => {
 		expect(isNonTurnHostRow("sys", [note("team_upgrade")])).toBe(true);
 		expect(isNonTurnHostRow("sys", [note("bg_agent")])).toBe(false);
 		expect(isNonTurnHostRow("user", [{ type: "text", text: "go" }])).toBe(false);
+	});
+});
+
+describe("isContextUpdateNoticeRow", () => {
+	const update = { type: "context_update", epochId: "epoch-1", changes: [], snapshotRef: "sha" };
+
+	test("a context-update notice is no turn: it announces a value the same request already sees", () => {
+		expect(isContextUpdateNoticeRow("sys", [update])).toBe(true);
+		expect(
+			isContextUpdateNoticeRow("sys", [{ type: "text", text: "Context updated: models" }, update]),
+		).toBe(true);
+		expect(
+			isNonTurnHostRow("sys", [{ type: "text", text: "Context updated: models" }, update]),
+		).toBe(true);
+	});
+
+	test("a real injection keeps the next turn", () => {
+		expect(
+			isContextUpdateNoticeRow("sys", [{ type: "system_injection", source: "bg_agent" }, update]),
+		).toBe(false);
+		expect(isContextUpdateNoticeRow("user", [update])).toBe(false);
+		expect(isContextUpdateNoticeRow("sys", [])).toBe(false);
 	});
 });

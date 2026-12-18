@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+	buildCodexProxyPatch,
 	buildProxyOverride,
 	buildUpdateProxyPatch,
 	buildWebToolProxyPatch,
@@ -33,6 +34,16 @@ describe("proxy helpers", () => {
 			expect(buildProxyOverride("custom", url)).toBeNull();
 		}
 	});
+	test("Codex proxy patches retain explicit inheritance through JSON", () => {
+		expect(JSON.parse(JSON.stringify(buildCodexProxyPatch()))).toEqual({
+			codex: { proxy: { mode: "default" } },
+		});
+		const proxy = { mode: "custom" as const, url: "http://127.0.0.1:7890" };
+		expect(JSON.parse(JSON.stringify(buildCodexProxyPatch(proxy)))).toEqual({
+			codex: { proxy },
+		});
+	});
+
 	test("web tool patches retain explicit inheritance through JSON without unrelated settings", () => {
 		expect(JSON.parse(JSON.stringify(buildWebToolProxyPatch("webFetch")))).toEqual({
 			agent: { webFetchPolicy: { proxy: { mode: "default" } } },

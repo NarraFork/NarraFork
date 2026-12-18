@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, test } from "bun:test";
-import { deriveCodexWindowId } from "../agent/codex-request";
+import { createCodexRequestIdentity, deriveCodexWindowId } from "../agent/codex-request";
 import { settings } from "../settings";
 import {
 	_bindClaudeCliVersionReader,
@@ -188,9 +188,56 @@ describe("resolveClientFingerprint", () => {
 		expect(headers["x-codex-installation-id"]).toBeUndefined();
 	});
 
+	test("request identity realigns managed headers after extraHeaders", () => {
+		const identity = createCodexRequestIdentity("child-thread", INSTALLATION_ID, {
+			turnId: "child-turn",
+			rootTurnId: "root-turn",
+			promptCacheKey: "root-session",
+			lineage: {
+				kind: "subagent",
+				parentThreadId: "parent-thread",
+				parentTurnId: "parent-turn",
+				agentName: "child",
+			},
+		});
+		const { headers } = resolveClientFingerprint({
+			mode: "codex",
+			fallback: getHttpUserAgent(),
+			installationId: INSTALLATION_ID,
+			conversationId: "child-thread",
+			identity,
+			extraHeaders: {
+				originator: "custom-originator",
+				"X-Extra": "keep",
+				"Session-Id": "wrong-session",
+				"THREAD-ID": "wrong-thread",
+				"X-Client-Request-Id": "wrong-request",
+				"X-Codex-Window-Id": "wrong-window",
+				"X-Codex-Parent-Thread-Id": "wrong-parent",
+				"X-OpenAI-Subagent": "wrong-subagent",
+				"X-Codex-Turn-Metadata": "wrong-metadata",
+			},
+		});
+
+		expect(headers["session-id"]).toBe("root-session");
+		expect(headers["thread-id"]).toBe("child-thread");
+		expect(headers["x-client-request-id"]).toBe("child-thread");
+		expect(headers["x-codex-window-id"]).toBe(deriveCodexWindowId("child-thread"));
+		expect(headers["x-codex-parent-thread-id"]).toBe("parent-thread");
+		expect(headers["x-openai-subagent"]).toBe("collab_spawn");
+		expect(headers["x-codex-turn-metadata"]).toBe(
+			identity.clientMetadata["x-codex-turn-metadata"] ?? "",
+		);
+		expect(headers.originator).toBe("custom-originator");
+		expect(headers["X-Extra"]).toBe("keep");
+		for (const key of Object.keys(headers)) {
+			expect(key).not.toMatch(/^(Session-Id|THREAD-ID|X-Client-Request-Id)$/);
+		}
+	});
+
 	/**
-	 * extraHeaders is merged last, so it is the only place that could put the lite
-	 * opt-in back on the wire. It is stripped case-insensitively because header
+	 * extraHeaders could otherwise put the lite opt-in back on the wire. It is
+	 * stripped case-insensitively because header
 	 * names are case-insensitive and an operator could type any casing.
 	 */
 	test("strips a responses-lite header supplied through extra headers", () => {

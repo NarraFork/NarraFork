@@ -728,6 +728,94 @@
 			"prevId": "9319aa82-d7c5-4052-bcae-ec6301dd9c5a",
 			"version": "7",
 			"snapshotDigest": "5269138b180443792f071438cc39c9be73b29d72aa163fe59aa52c610d9222ce"
+		},
+		{
+			"idx": 91,
+			"tag": "0091_add-compact-use-primary-model-override",
+			"id": "575dce34-91fd-48af-bcf3-bd2046c492a8",
+			"prevId": "cb83a7fa-2759-4fc6-bf3f-1821bac10ed6",
+			"version": "7",
+			"snapshotDigest": "d4b392d0a926306ff6424fffb0503f93e00f9c9aec443309e2e9073bdf5fef3e"
+		},
+		{
+			"idx": 92,
+			"tag": "0092_schema-prep",
+			"id": "b81c9133-4603-4023-8209-b1c3a639493d",
+			"prevId": "575dce34-91fd-48af-bcf3-bd2046c492a8",
+			"version": "7",
+			"snapshotDigest": "a59c576be4c494bcc61e9980bb45feefb608126dc1a1094b7732d7031b772322"
+		},
+		{
+			"idx": 93,
+			"tag": "0093_narrator-context-blobs",
+			"id": "23eeda32-e24a-4473-94b6-b7ed5a436e81",
+			"prevId": "b81c9133-4603-4023-8209-b1c3a639493d",
+			"version": "7",
+			"snapshotDigest": "9d892dc377758babe30201e5dca7b5150fa4114c58a174acd176c9fbb54769c4"
+		},
+		{
+			"idx": 94,
+			"tag": "0094_publication-passive-notice",
+			"id": "e216b676-3b90-404b-94fa-ad172f342856",
+			"prevId": "23eeda32-e24a-4473-94b6-b7ed5a436e81",
+			"version": "7",
+			"snapshotDigest": "ace3d019c2ec53623c6269f5f7a0fd4c09e340b5ea0ef523c2b1d26889bc4cc6"
+		},
+		{
+			"idx": 95,
+			"tag": "0095_narrator-context-summary",
+			"id": "335dc614-9e39-4d25-abbb-5b0b935341d6",
+			"prevId": "e216b676-3b90-404b-94fa-ad172f342856",
+			"version": "7",
+			"snapshotDigest": "d883ae7bfd91d960d0a16d7f93e9314a8801254e8b0a9cdccbfa259e352a5af6"
+		},
+		{
+			"idx": 96,
+			"tag": "0096_narrator-runtime",
+			"id": "a95da1bb-46af-4a34-acec-53f5c6743f00",
+			"prevId": "335dc614-9e39-4d25-abbb-5b0b935341d6",
+			"version": "7",
+			"snapshotDigest": "be23d4cc411ba364f142c4d4f94e2517109574dd1f88c691cc0fed4510c497a4"
+		},
+		{
+			"idx": 97,
+			"tag": "0097_narrator-runtime-counters",
+			"id": "a58fbd98-f94e-46fe-8841-f092c7656a52",
+			"prevId": "a95da1bb-46af-4a34-acec-53f5c6743f00",
+			"version": "7",
+			"snapshotDigest": "c337de65497d2d5a9c8f2f40b6b64a4661facdd78eeeddcb241cd4ef8a860e0e"
+		},
+		{
+			"idx": 98,
+			"tag": "0098_narrator-counter-columns",
+			"id": "918d2e40-231c-46d9-b751-86f17ccb5b56",
+			"prevId": "a58fbd98-f94e-46fe-8841-f092c7656a52",
+			"version": "7",
+			"snapshotDigest": "3f4c47524dea506c0f8d336c3b6c6cac8ef93460995e647197b6d10697322699"
+		},
+		{
+			"idx": 99,
+			"tag": "0099_narrator-model-history-revision",
+			"id": "920322a7-9ce8-43db-be48-0f79698dacde",
+			"prevId": "918d2e40-231c-46d9-b751-86f17ccb5b56",
+			"version": "7",
+			"snapshotDigest": "ee8374fc6c1b7c77462d93257616fe2172f2737697b7db314bacda7384606cf8"
+		},
+		{
+			"idx": 100,
+			"tag": "0100_tool-outputs",
+			"id": "a21f26d3-05a1-4f49-90bb-80e866ea7765",
+			"prevId": "920322a7-9ce8-43db-be48-0f79698dacde",
+			"version": "7",
+			"snapshotDigest": "1fb3e1c7b28b65b8b310c4369c35dcd38191f00a6b725e863c78a77021630d44"
+		},
+		{
+			"idx": 101,
+			"tag": "0101_tool-outputs-v8",
+			"id": "704b6f9e-7771-4251-9bbd-0b5899ce9e51",
+			"prevId": "a21f26d3-05a1-4f49-90bb-80e866ea7765",
+			"version": "7",
+			"snapshotDigest": "00b61a63e6e9d0563b347da647329bb5761add5e4edc81924fdb942b91ed591e"
 		}
 	]
 }

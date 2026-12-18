@@ -137,7 +137,7 @@ terminalRoutes.get("/:id/processes", async (c) => {
 });
 
 terminalRoutes.patch("/:id", async (c) => {
-	const body = await c.req.json();
+	const body = await c.req.json<Record<string, unknown> | null>();
 	const id = c.req.param("id");
 	await requireTerminalAccess(c, id, "write");
 

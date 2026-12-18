@@ -10,8 +10,13 @@ import { readRecallToolCallPagePg } from "../../lib/db-worker/recall-tool-page";
 import type {
 	RecallMessageInput,
 	RecallMessagePage,
+	RecallOverviewInput,
+	RecallOverviewResult,
+	RecallToolCallListInput,
+	RecallToolCallListResult,
 	RecallToolCallPageInput,
 } from "../../lib/recall-contract";
+import { toolOutputBytesSql, toolOutputSql } from "../../lib/tool-output-sql";
 import {
 	RECALL_DETAIL_BYTES,
 	type RecallConversationInput,
@@ -19,6 +24,8 @@ import {
 	type RecallToolCallDetailInput,
 	type RecallToolCallRow,
 	recallConversationQueries,
+	recallOverviewQueries,
+	recallToolCallListQueries,
 } from "./recall-reader";
 
 function executor(): PgExecutor {
@@ -56,7 +63,7 @@ export async function recallToolCallDetail(
 	const params = [input.toolCallId, input.narratorId];
 	const scope = "tc.tool_use_id = $1 AND ($2::text IS NULL OR tc.narrator_id = $2)";
 	const sizes = await pg.unsafe(
-		`SELECT coalesce(octet_length(tc.input_json::text),0) + coalesce(octet_length(tc.output_json::text),0) + coalesce(octet_length(tc.error_message),0) + 4096 AS bytes FROM narrator_tool_calls tc JOIN narrators n ON n.id = tc.narrator_id WHERE ${scope} LIMIT 1`,
+		`SELECT coalesce(octet_length(tc.input_json::text),0) + coalesce(${toolOutputBytesSql("tc", (c) => `octet_length(${c}::text)`)},0) + coalesce(octet_length(tc.error_message),0) + 4096 AS bytes FROM narrator_tool_calls tc JOIN narrators n ON n.id = tc.narrator_id WHERE ${scope} LIMIT 1`,
 		params,
 	);
 	check(signal, options);
@@ -64,7 +71,7 @@ export async function recallToolCallDetail(
 	if (Number(sizes[0].bytes) > RECALL_DETAIL_BYTES)
 		throw new DbReadError("DB_READ_BUDGET", "Recall detail exceeds its source budget");
 	const rows = await pg.unsafe(
-		`SELECT tc.tool_use_id, tc.tool_name, tc.status, tc.input_json, tc.output_json, tc.duration_ms, tc.error_message, tc.created_at, tc.narrator_id, n.title AS narrator_title FROM narrator_tool_calls tc JOIN narrators n ON n.id = tc.narrator_id WHERE ${scope} AND coalesce(octet_length(tc.input_json::text),0) + coalesce(octet_length(tc.output_json::text),0) + coalesce(octet_length(tc.error_message),0) + 4096 <= $3 LIMIT 1`,
+		`SELECT tc.tool_use_id, tc.tool_name, tc.status, tc.input_json, ${toolOutputSql("tc")} AS output_json, tc.duration_ms, tc.error_message, tc.created_at, tc.narrator_id, n.title AS narrator_title FROM narrator_tool_calls tc JOIN narrators n ON n.id = tc.narrator_id WHERE ${scope} AND coalesce(octet_length(tc.input_json::text),0) + coalesce(${toolOutputBytesSql("tc", (c) => `octet_length(${c}::text)`)},0) + coalesce(octet_length(tc.error_message),0) + 4096 <= $3 LIMIT 1`,
 		[...params, RECALL_DETAIL_BYTES],
 	);
 	check(signal, options);
@@ -156,4 +163,87 @@ export async function recallMessage(
 		return result;
 	}
 	return readRecallMessagePg(executor(), input, signal, deadline(options));
+}
+export async function recallToolCallList(
+	input: RecallToolCallListInput,
+	signal?: AbortSignal,
+	options: RecallReadOptions = {},
+): Promise<RecallToolCallListResult> {
+	signal ??= options.signal;
+	createDomainReadParams("recallToolCallList", input);
+	check(signal, options);
+	if (activeDatabaseBackend !== "postgres") {
+		const result = await readDomainTask(sqlite, "recallToolCallList", input, {
+			...options,
+			executionPolicy: "worker-required",
+			signal,
+		});
+		check(signal, options);
+		return result;
+	}
+	const pg = executor(),
+		deadlineAt = deadline(options);
+	const plan = recallToolCallListQueries(input, true);
+	let step = plan.next();
+	while (!step.done) {
+		check(signal, { deadlineAt });
+		const query = step.value;
+		const rows = query.sql.includes("recall_summary_input")
+			? await runRecallPgProjection<Record<string, unknown>[]>(
+					async (taskSignal, taskDeadline) => {
+						check(taskSignal, { deadlineAt: taskDeadline });
+						const fetched = await pg.unsafe(query.sql, query.params);
+						check(taskSignal, { deadlineAt: taskDeadline });
+						return { kind: "summaries", rows: fetched as Record<string, unknown>[] };
+					},
+					signal,
+					deadlineAt,
+				)
+			: await pg.unsafe(query.sql, query.params);
+		check(signal, { deadlineAt });
+		step = plan.next((rows ?? []) as Record<string, unknown>[]);
+	}
+	return step.value;
+}
+export async function recallOverview(
+	input: RecallOverviewInput,
+	signal?: AbortSignal,
+	options: RecallReadOptions = {},
+): Promise<RecallOverviewResult> {
+	signal ??= options.signal;
+	createDomainReadParams("recallOverview", input);
+	check(signal, options);
+	if (activeDatabaseBackend !== "postgres") {
+		const result = await readDomainTask(sqlite, "recallOverview", input, {
+			...options,
+			executionPolicy: "worker-required",
+			signal,
+		});
+		check(signal, options);
+		return result;
+	}
+	const pg = executor(),
+		deadlineAt = deadline(options);
+	const plan = recallOverviewQueries(input, true);
+	let step = plan.next();
+	while (!step.done) {
+		check(signal, { deadlineAt });
+		const query = step.value;
+		// Anchor inputs are parsed by the projection Worker, never on the main thread.
+		const rows = query.sql.includes("recall_summary_input")
+			? await runRecallPgProjection<Record<string, unknown>[]>(
+					async (taskSignal, taskDeadline) => {
+						check(taskSignal, { deadlineAt: taskDeadline });
+						const fetched = await pg.unsafe(query.sql, query.params);
+						check(taskSignal, { deadlineAt: taskDeadline });
+						return { kind: "summaries", rows: fetched as Record<string, unknown>[] };
+					},
+					signal,
+					deadlineAt,
+				)
+			: await pg.unsafe(query.sql, query.params);
+		check(signal, { deadlineAt });
+		step = plan.next((rows ?? []) as Record<string, unknown>[]);
+	}
+	return step.value;
 }

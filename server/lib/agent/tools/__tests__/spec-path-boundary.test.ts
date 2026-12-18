@@ -81,7 +81,7 @@ const { structViewTool } = await import("../struct-view/tool");
 const { structSedTool } = await import("../struct-sed/tool");
 const { grantBehaviorFenceEdit, hasBehaviorFenceEditGrant, clearBehaviorFenceEditGrant } =
 	await import("../behavior-fence-grant");
-const { setRemoteBackendResolver } = await import("../../execution/registry");
+const { setExecutorBackendResolver } = await import("../../execution/registry");
 const backendResolution = mock(() => {
 	throw new Error("Unexpected backend resolution");
 });
@@ -123,7 +123,7 @@ const invalid = [
 ];
 
 afterEach(() => {
-	setRemoteBackendResolver(null);
+	setExecutorBackendResolver(null);
 	clearBehaviorFenceEditGrant(ctx.narratorId);
 	for (const fn of [
 		scope,
@@ -143,7 +143,7 @@ afterEach(() => {
 describe("direct file tools reject reserved Spec spelling before any effect", () => {
 	for (const [tool, field] of tools) {
 		test(`${tool.name}: malformed paths never resolve, consume grants, access VFS or take a write scope`, async () => {
-			setRemoteBackendResolver(backendResolution);
+			setExecutorBackendResolver(backendResolution);
 			for (const path of invalid) {
 				const result = await tool.execute(
 					{
@@ -205,7 +205,7 @@ describe("direct file tools reject reserved Spec spelling before any effect", ()
 	});
 
 	test("valid Read/Write/Edit/Grep remain virtual even with a remote session", async () => {
-		setRemoteBackendResolver(backendResolution);
+		setExecutorBackendResolver(backendResolution);
 		const input = { file_path: "spec://notes.md" };
 		expect(
 			(await writeTool.execute({ ...input, content: "needle old text" }, ctx)).isError,

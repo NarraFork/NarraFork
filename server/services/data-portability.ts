@@ -61,10 +61,21 @@ import {
 	communicationWritePredicate,
 	currentCommunicationPrincipalTx,
 } from "@server/services/narrator-communication/access";
+import { resetNarratorContextBlobsBackfill } from "@server/services/narrator-context-blobs-backfill";
+import { scheduleNarratorPurge } from "@server/services/narrator-purge";
+import { clearNarratorSeqFloorHealed } from "@server/services/narrator-refs/seq-store";
+import {
+	messageCountSql,
+	messageVersionSql,
+	modelHistoryRevisionSql,
+	nextSeqSql,
+} from "@server/services/narrator-runtime-counters";
 import { resetSpecImportStateCache } from "@server/services/outline/spec-import/state";
 import { invalidateTaskBackend } from "@server/services/task-source/backend";
 import { forgetTeamSessions } from "@server/services/teams/team-session-memo";
+import { resetToolOutputsBackfill } from "@server/services/tool-outputs-backfill";
 import { addImportedRequestsToUsageDaily } from "@server/services/usage-daily";
+import { legacyClearedToolOutputSql } from "@shared/narrator-blocks/retention";
 import type { CommunicationImportReport } from "@shared/narrator-communication";
 import { COMMUNICATION_LIMITS } from "@shared/narrator-communication";
 import { identifyService } from "@shared/sourcing/identify";
@@ -425,12 +436,21 @@ export async function exportData(
 		if (needsSnapshot) {
 			// 只把导入需要的表复制进快照，且整段 O(数据量) 的工作放在子进程里，
 			// 不让 INSERT…SELECT / VACUUM 占住服务器的单一线程。
-			await buildSnapshotInSubprocess({
-				sourcePath: getDbPath(),
-				outputPath: snapshotPath,
-				requests: selection.requests,
-				sessions: selection.sessions,
-			});
+			// Sessions read the main database first and the prefix snapshot store after it;
+			// no collection may reclaim content between the two reads.
+			const releaseCollection = selection.sessions
+				? await (await import("./narrator-prefix-snapshots")).holdPrefixSnapshotCollection()
+				: undefined;
+			try {
+				await buildSnapshotInSubprocess({
+					sourcePath: getDbPath(),
+					outputPath: snapshotPath,
+					requests: selection.requests,
+					sessions: selection.sessions,
+				});
+			} finally {
+				releaseCollection?.();
+			}
 		}
 
 		const collected = selection.providers
@@ -693,9 +713,13 @@ async function buildImportPreview(zipPath: string, dir: string): Promise<ImportP
 				throw catalogError("IMPORT_TABLE_MISSING", { table });
 			}
 		}
+		// The archive carries the count as a `narrators` column, except one with no sessions.
+		const archiveCount = tableColumns(attachName, "narrators").includes("message_count")
+			? "i.message_count"
+			: "NULL";
 		const conflicts = sqlite
 			.prepare(
-				`SELECT i.id AS id, i.title AS title, i.message_count AS messageCount
+				`SELECT i.id AS id, i.title AS title, ${archiveCount} AS messageCount
 				   FROM ${attachName}.narrators i
 				   JOIN main.narrators m ON m.id = i.id`,
 			)
@@ -813,6 +837,7 @@ function tableColumns(schema: string, table: string): string[] {
 /** 导出包携带的表；其余表（projects/users/…）在目标库的存在性无法由导入保证。 */
 const IMPORTED_TABLES = [
 	"narrators",
+	"narrator_context_blobs",
 	"narrator_communication_nodes",
 	"narrator_communication_peers",
 	"agent_message_tasks",
@@ -857,6 +882,16 @@ function absentForeignKeyColumns(table: string): Record<string, string> {
 	}
 	return absent;
 }
+
+/**
+ * 旧快照缺、但能由同一行其它列推出的目标列：列 → (推导表达式, 依赖的源列)。
+ * 不推导就会落成列默认值，语义错（例如已清理的工具输出被当成未清理）。
+ */
+const DERIVED_IMPORT_COLUMNS: Record<string, Record<string, { sql: string; requires: string }>> = {
+	narrator_tool_calls: {
+		output_cleared: { sql: legacyClearedToolOutputSql('"output_json"'), requires: "output_json" },
+	},
+};
 
 /** 列值表达式：被引用行存在则保留原值，否则置 NULL（NULL 本身也走 ELSE）。 */
 function columnValue(name: string, absentFks?: Record<string, string>): string {
@@ -1047,14 +1082,19 @@ function copyTable(
 	},
 ): number {
 	const target = new Set(tableColumns("main", table));
-	const shared = tableColumns(attachName, table).filter((name) => target.has(name));
+	const source = tableColumns(attachName, table);
+	const shared = source.filter((name) => target.has(name));
 	if (shared.length === 0) return 0;
-	const cols = shared.map((name) => `"${name}"`).join(", ");
+	const derived = Object.entries(DERIVED_IMPORT_COLUMNS[table] ?? {}).filter(
+		([name, rule]) => target.has(name) && !source.includes(name) && source.includes(rule.requires),
+	);
+	const cols = [...shared, ...derived.map(([name]) => name)].map((name) => `"${name}"`).join(", ");
 	const absentFks = options?.nullAbsentFks ? absentForeignKeyColumns(table) : undefined;
 	const forcedNull = new Set(options?.forceNull ?? []);
-	const select = shared
-		.map((name) => (forcedNull.has(name) ? "NULL" : columnValue(name, absentFks)))
-		.join(", ");
+	const select = [
+		...shared.map((name) => (forcedNull.has(name) ? "NULL" : columnValue(name, absentFks))),
+		...derived.map(([, rule]) => rule.sql),
+	].join(", ");
 	const where = options?.where;
 	const excluded = options?.excludeNarrators ?? [];
 	const filters: string[] = [];
@@ -1308,6 +1348,58 @@ function restoreImportedCommunication(
 	}
 }
 
+type IncomingSessionStep = "insert" | "overwrite" | "skip";
+
+/**
+ * What the session step will do with each incoming narrator, judged against the destination's
+ * current rows: insert a new id, overwrite an existing one, or skip it (the conflict decision, or
+ * an importing user without write access to the existing session). Read-only. The ACL is
+ * evaluated for every colliding row up front, so an earlier overwrite cannot change the ACL root
+ * used to authorize a later subagent overwrite. An `insert` can still be rejected by another
+ * unique constraint when it runs.
+ */
+function planIncomingSessions(
+	attachName: string,
+	incomingIds: readonly string[],
+	options: ImportOptions,
+	principal: NarratorPrincipal | null,
+): Map<string, IncomingSessionStep> {
+	const writable =
+		principal && !principal.isAdmin ? communicationWritePredicate("n", principal) : null;
+	const writableBeforeImport = writable
+		? new Set(
+				(
+					sqlite
+						.prepare(`SELECT n.id FROM main.narrators n
+						 WHERE n.id IN (SELECT id FROM ${attachName}.narrators) AND (${writable.sql})`)
+						.all(...writable.params) as Array<{ id: string }>
+				).map(({ id }) => id),
+			)
+		: null;
+	const existing = new Set(
+		(
+			sqlite
+				.prepare(
+					`SELECT id FROM main.narrators WHERE id IN (SELECT id FROM ${attachName}.narrators)`,
+				)
+				.all() as Array<{ id: string }>
+		).map((row) => row.id),
+	);
+	const plan = new Map<string, IncomingSessionStep>();
+	for (const id of incomingIds) {
+		if (!existing.has(id)) {
+			plan.set(id, "insert");
+			continue;
+		}
+		const decision = options.conflictById?.[id] ?? options.conflictDefault ?? "skip";
+		const denied =
+			options.importingUserId !== undefined &&
+			(!principal || (writableBeforeImport !== null && !writableBeforeImport.has(id)));
+		plan.set(id, decision === "skip" || denied ? "skip" : "overwrite");
+	}
+	return plan;
+}
+
 /**
  * 按预览 token 执行导入：全程用 SQLite 原生 SQL 合并。
  *
@@ -1316,6 +1408,74 @@ function restoreImportedCommunication(
  * 跳过的会话连同它的消息、引用、工具调用、消息块，以及指向它的请求，一起不导入。
  * 整个数据合并在一个事务里完成。
  */
+/** A session's counters as readers saw them before an overwrite merged the archive's copy in. */
+interface LocalRuntimeCounters {
+	rev: number;
+	seq: number;
+	ver: number;
+	cnt: number;
+}
+
+/**
+ * Write the counters of the imported sessions to `narrator_runtime`, where they live: the
+ * `narrators` columns they started in are gone here, though an archive still carries them
+ * (`snapshot-builder-worker.ts` writes them back for older importers). A column the archive
+ * lacks reads as 0.
+ *
+ * A new session takes the archive's values. An overwritten one merges the archive's refs into
+ * its own history, so its counters come from both sides: the next seq clears every merged ref
+ * and both high-water marks, and the message version and model-history revision move past
+ * both, so sync tokens, cached counts and model sources see the merged history as new.
+ */
+function writeImportedRuntimeCounters(
+	attachName: string,
+	inserted: readonly string[],
+	local: ReadonlyMap<string, LocalRuntimeCounters>,
+): void {
+	if (inserted.length === 0 && local.size === 0) return;
+	const archive = new Set(tableColumns(attachName, "narrators"));
+	const incoming = (
+		column: "model_history_revision" | "next_seq" | "message_version" | "message_count",
+	) => (archive.has(column) ? `COALESCE(a.${column}, 0)` : "0");
+	const from = `FROM main.narrators n LEFT JOIN ${attachName}.narrators a ON a.id = n.id WHERE n.id = ?`;
+	// An archive's counter can trail its refs (one from before the counter existed reads 0).
+	const refsHigh = `COALESCE((SELECT MAX(r.seq) + 1
+				FROM main.narrator_message_refs r WHERE r.narrator_id = n.id), 0)`;
+	const conflict = `ON CONFLICT (narrator_id) DO UPDATE SET
+			model_history_revision = max(narrator_runtime.model_history_revision,
+				excluded.model_history_revision),
+			next_seq = excluded.next_seq,
+			message_version = excluded.message_version,
+			message_count = excluded.message_count`;
+	const insert = sqlite.prepare(
+		`INSERT INTO main.narrator_runtime
+			(narrator_id, model_history_revision, next_seq, message_version, message_count)
+		SELECT n.id, ${incoming("model_history_revision")}, max(${incoming("next_seq")}, ${refsHigh}),
+			${incoming("message_version")}, ${incoming("message_count")}
+		${from}
+		${conflict}`,
+	);
+	for (const id of inserted) insert.run(id);
+	const merge = sqlite.prepare(
+		`INSERT INTO main.narrator_runtime
+			(narrator_id, model_history_revision, next_seq, message_version, message_count)
+		SELECT n.id, max(?, ${incoming("model_history_revision")}) + 1,
+			max(?, ${incoming("next_seq")}, ${refsHigh}),
+			max(?, ${incoming("message_version")}) + 1, max(?, ${incoming("message_count")})
+		${from}
+		${conflict}`,
+	);
+	for (const [id, counters] of local) {
+		merge.run(
+			Number(counters.rev),
+			Number(counters.seq),
+			Number(counters.ver),
+			Number(counters.cnt),
+			id,
+		);
+	}
+}
+
 export async function applyImport(token: string, options: ImportOptions): Promise<ImportResult> {
 	const preview = getPreview(token);
 	const result: ImportResult = {
@@ -1364,10 +1524,39 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 	const attachName = `imp_${randomBytes(4).toString("hex")}`;
 	sqlite.run(`ATTACH DATABASE ? AS ${attachName}`, [preview.snapshotPath]);
 	try {
+		const archiveHasPrefixSnapshots =
+			{ ...ALL_DATA_KINDS, ...options.include }.sessions &&
+			tableColumns(attachName, "narrator_text_snapshots").includes("sha256");
+		let prefixSnapshotsMerged = false;
+		if (archiveHasPrefixSnapshots) {
+			// Prefix snapshots live in their own file (db/prefix-snapshot-store.ts), written only
+			// by the snapshot worker. Merge them there first, each with a fresh publication grace,
+			// so the messages committed below never reference content the store lacks. Rows a
+			// partly skipped or rolled-back import no longer needs are collected after that grace.
+			// When every incoming session is going to be skipped nothing will reference them, so
+			// the store is left alone; the transaction below then refuses to write any session.
+			const incoming = (
+				sqlite.prepare(`SELECT id FROM ${attachName}.narrators`).all() as Array<{ id: string }>
+			).map((row) => row.id);
+			const plan = planIncomingSessions(
+				attachName,
+				incoming,
+				options,
+				resolveCommunicationImportPrincipal(options.importingUserId),
+			);
+			if ([...plan.values()].some((step) => step !== "skip")) {
+				const { importPrefixSnapshotArchive } = await import("./narrator-prefix-snapshots");
+				await importPrefixSnapshotArchive(preview.snapshotPath);
+				prefixSnapshotsMerged = true;
+			}
+		}
 		// 覆盖列同样取交集（快照与主库可能列数不同）
 		const incomingNarratorColumns = tableColumns(attachName, "narrators");
+		// `deleted_at` is never overwritten: an import neither deletes a session the target keeps
+		// nor brings back one it deleted (that one is being purged). A new row keeps its own
+		// tombstone, and the purge job removes it like any other deleted session.
 		const narratorColumns = tableColumns("main", "narrators").filter(
-			(name) => name !== "id" && incomingNarratorColumns.includes(name),
+			(name) => name !== "id" && name !== "deleted_at" && incomingNarratorColumns.includes(name),
 		);
 		const absentNarratorFks = absentForeignKeyColumns("narrators");
 		const columnAssignments = narratorColumns
@@ -1377,6 +1566,7 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 			})
 			.join(", ");
 
+		let overwrittenIds: string[] = [];
 		const transaction = sqlite.transaction(() => {
 			const counts: ImportResult = {
 				requestsInserted: 0,
@@ -1426,32 +1616,24 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 			const rejected: string[] = [];
 			const skipped: string[] = [];
 			const touchedNarratorIds: string[] = [];
+			const localCounters = new Map<string, LocalRuntimeCounters>();
 			const principal = include.sessions
 				? resolveCommunicationImportPrincipal(options.importingUserId)
 				: null;
 			if (include.sessions) {
-				const writable =
-					principal && !principal.isAdmin ? communicationWritePredicate("n", principal) : null;
-				// Evaluate all colliding rows against the original ACL; an earlier overwrite must
-				// not change the ACL root used to authorize a later subagent overwrite.
-				const writableBeforeImport = writable
-					? new Set(
-							(
-								sqlite
-									.prepare(`SELECT n.id FROM main.narrators n
-									 WHERE n.id IN (SELECT id FROM ${attachName}.narrators) AND (${writable.sql})`)
-									.all(...writable.params) as Array<{ id: string }>
-							).map(({ id }) => id),
-						)
-					: null;
-				const existing = new Set(
-					(sqlite.prepare(`SELECT id FROM main.narrators`).all() as Array<{ id: string }>).map(
-						(row) => row.id,
-					),
-				);
+				const plan = planIncomingSessions(attachName, incomingIds, options, principal);
+				let withheld = 0;
 				for (const id of incomingIds) {
-					const decision = options.conflictById?.[id] ?? options.conflictDefault ?? "skip";
-					if (!existing.has(id)) {
+					let step = plan.get(id) ?? "skip";
+					// The archive's prefix snapshots were not merged because no session was going to
+					// be written. One that became writable since must not commit references to
+					// content the store does not have. Nothing awaits between that plan and this
+					// transaction when the merge is skipped, so this only keeps the invariant local.
+					if (archiveHasPrefixSnapshots && !prefixSnapshotsMerged && step !== "skip") {
+						step = "skip";
+						withheld += 1;
+					}
+					if (step === "insert") {
 						copyTable(attachName, "narrators", {
 							where: { column: "id", value: id },
 							nullAbsentFks: true,
@@ -1465,11 +1647,7 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 						}
 						continue;
 					}
-					if (
-						decision === "skip" ||
-						(options.importingUserId !== undefined &&
-							(!principal || (writableBeforeImport && !writableBeforeImport.has(id))))
-					) {
+					if (step === "skip") {
 						counts.sessionsSkipped += 1;
 						skipped.push(id);
 						continue;
@@ -1481,6 +1659,17 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 							| { task_backend: string | null }
 							| undefined
 					)?.task_backend;
+					// The counters a reader sees now, before the archive's values are merged in.
+					localCounters.set(
+						id,
+						sqlite
+							.prepare(
+								`SELECT ${modelHistoryRevisionSql("n")} AS rev, ${nextSeqSql("n")} AS seq,
+								${messageVersionSql("n")} AS ver, ${messageCountSql("n")} AS cnt
+								FROM main.narrators n WHERE n.id = ?`,
+							)
+							.get(id) as LocalRuntimeCounters,
+					);
 					sqlite.run(`UPDATE main.narrators SET ${columnAssignments} WHERE id = ?`, [id]);
 					// The Dynamic Spec import's state (outline P2 PR 12b2) is not exported: it relates
 					// this machine's spec rows to its outline content. Kept while the incoming row keeps
@@ -1502,6 +1691,11 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 					touchedNarratorIds.push(id);
 				}
 				counts.sessionsRejected = rejected.length;
+				if (withheld > 0) {
+					logger.warn("Import skipped sessions that became writable after its snapshot plan", {
+						count: withheld,
+					});
+				}
 				if (rejected.length > 0) {
 					logger.warn("Import skipped narrators blocked by unique constraints", {
 						count: rejected.length,
@@ -1513,6 +1707,25 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 			// 跳过或被唯一约束挡住的会话：子行和指向它的请求都不进来。
 			const excludedNarrators = [...rejected, ...skipped];
 
+			// The context blobs (system prompt, usage snapshot) follow the imported narrator row: a
+			// local side row would shadow the legacy columns just written, so it goes, and the
+			// archive's own side rows come in. An archive from before the side table has none; its
+			// values sit in the legacy `narrators` columns, which readers fall back to and the
+			// background split (`narrator-context-blobs-backfill.ts`) moves later.
+			if (include.sessions && touchedNarratorIds.length > 0) {
+				for (let offset = 0; offset < touchedNarratorIds.length; offset += SQL_PARAM_CHUNK) {
+					const chunk = touchedNarratorIds.slice(offset, offset + SQL_PARAM_CHUNK);
+					sqlite.run(
+						`DELETE FROM main.narrator_context_blobs WHERE narrator_id IN (${chunk
+							.map(() => "?")
+							.join(", ")})`,
+						chunk,
+					);
+				}
+				copyTable(attachName, "narrator_context_blobs", { excludeNarrators: excludedNarrators });
+				resetNarratorContextBlobsBackfill(sqlite);
+			}
+
 			// 2) 消息、引用、工具调用、消息块：按主键追加。
 			//    `body_rows_only = 1` 时正文只在块行里，漏掉块就等于丢了会话内容。
 			if (include.sessions) {
@@ -1521,10 +1734,18 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 					excludeNarrators: excludedNarrators,
 				});
 				copyTable(attachName, "narrator_message_refs", { excludeNarrators: excludedNarrators });
+				writeImportedRuntimeCounters(
+					attachName,
+					touchedNarratorIds.filter((id) => !localCounters.has(id)),
+					localCounters,
+				);
 				copyTable(attachName, "narrator_tool_calls", {
 					nullAbsentFks: true,
 					excludeNarrators: excludedNarrators,
 				});
+				// Archives carry each result on its call row: readers fall back to that legacy
+				// column, and the background move (`tool-outputs-backfill.ts`) walks again for it.
+				resetToolOutputsBackfill(sqlite);
 				copyTable(attachName, "narrator_blocks", { excludeNarrators: excludedNarrators });
 				copyTable(attachName, "recent_tab_archive_marks", {
 					excludeNarrators: excludedNarrators,
@@ -1537,22 +1758,7 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 				backfillNarratorAliasSelectors(sqlite, { ownTransaction: false });
 				copyTable(attachName, "folder_git_identity_bindings");
 				removeInvalidFolderIdentityBindings(baselines.get("folder_git_identity_bindings") ?? 0);
-				if (
-					counts.sessionsInserted + counts.sessionsOverwritten > 0 &&
-					tableColumns(attachName, "narrator_text_snapshots").includes("sha256")
-				) {
-					// Shared content store: copy complete manifests and their children without
-					// parsing potentially large JSON bodies on the application thread.
-					copyTable(attachName, "narrator_text_snapshots");
-					// A collector may already have marked roots before this import. Renew the
-					// publication grace in the SAME transaction, including reused orphan hashes;
-					// INSERT OR IGNORE alone would leave their old timestamps sweepable.
-					sqlite.run(
-						`UPDATE main.narrator_text_snapshots SET created_at = MAX(created_at, ?)
-						 WHERE sha256 IN (SELECT sha256 FROM ${attachName}.narrator_text_snapshots)`,
-						[new Date().toISOString()],
-					);
-				}
+				// Prefix snapshot rows were merged into their own store before this transaction.
 			}
 
 			// 3) 请求历史最后：它同时引用会话与消息，必须在两者就位后插入
@@ -1614,6 +1820,7 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 					}
 				}
 			}
+			overwrittenIds = [...localCounters.keys()];
 			return counts;
 		});
 		// 实例刚启动时后台维护任务（完整性检查、FTS 重建）可能短暂持有写锁。导入是低频
@@ -1622,8 +1829,13 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 		for (let attempt = 1; ; attempt += 1) {
 			try {
 				Object.assign(result, transaction());
+				// Overwritten sessions merged refs this process has not seen: their next claim
+				// re-checks the floor instead of trusting a heal from before the import.
+				if (overwrittenIds.length > 0) clearNarratorSeqFloorHealed(overwrittenIds);
 				if (result.sessionsInserted > 0 || result.sessionsOverwritten > 0) {
 					eventBus.emit({ type: "narrator:imported" });
+					// An archive keeps a deleted session that a kept one still reads; purge it here.
+					scheduleNarratorPurge();
 				}
 				break;
 			} catch (error) {
@@ -2080,6 +2292,8 @@ export async function clearData(target: ClearTarget): Promise<ClearResult> {
 				);
 				sqlite.run(`DELETE FROM agent_message_tasks`);
 				sqlite.run(`DELETE FROM narrator_message_refs`);
+				// Moved tool results; the ledger delete would cascade to them row by row.
+				sqlite.run(`DELETE FROM narrator_tool_outputs`);
 				sqlite.run(`DELETE FROM narrator_tool_calls`);
 				sqlite.run(`DELETE FROM narrator_messages`);
 				sqlite.run(`DELETE FROM recent_tab_archive_marks`);
@@ -2100,6 +2314,8 @@ export async function clearData(target: ClearTarget): Promise<ClearResult> {
 				// Exact peers first, then inheritance nodes; never reconnect children during clear.
 				sqlite.run(`DELETE FROM narrator_communication_peers`);
 				sqlite.run(`DELETE FROM narrator_communication_nodes`);
+				sqlite.run(`DELETE FROM narrator_context_blobs`);
+				sqlite.run(`DELETE FROM narrator_runtime`);
 				sqlite.run(`DELETE FROM narrators`);
 				deleted.sessions = Number(before.n);
 			}

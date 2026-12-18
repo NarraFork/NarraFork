@@ -15,6 +15,7 @@ import type {
 import type { StreamingEditOrigin } from "@shared/streaming-edit-origin";
 import type { ToolProgressPayload } from "@shared/tool-progress";
 import type { z } from "zod/v4";
+import type { CodexRequestLineage } from "./codex-request";
 import type { PathFlavor } from "./execution/backend";
 import { OUTLINE_ASK_TOOL, OUTLINE_EDIT_TOOL, OUTLINE_READ_TOOLS } from "./tools/outline-names";
 
@@ -58,11 +59,17 @@ export interface ReflectionLoopContext {
 	purpose?: "permissionRuleRequest";
 	/** Optional request/domain ID for the loop. */
 	requestId?: string;
+	/** 仅宿主持有：同一请求号重新挂起后，旧反思不再有决定权。 */
+	isCurrentDangerPause?: () => boolean;
 	/** Optional source toolUseId or target toolUseId that triggered the loop. */
 	toolUseId?: string;
 	/** Extra loop-specific data for reflection tools. */
 	data?: Record<string, unknown>;
 }
+
+export type DangerTextDecision =
+	| { action: "confirm"; reflection: string }
+	| { action: "cancel"; reason: string };
 
 export interface ReflectionLoopConfig {
 	/** Tools available inside this bounded reflection loop. */
@@ -127,6 +134,10 @@ export interface ToolContext {
 	guidanceSignal?: AbortSignal;
 	/** Provider prefix of the session driving this tool call (e.g. "anthropic"). */
 	provider?: string;
+	/** Current agent-loop turn, forwarded to trusted delegation tools. */
+	turnId?: string;
+	/** Root turn of the current delegation lineage, forwarded to trusted delegation tools. */
+	rootTurnId?: string;
 	/** Model ID of the session driving this tool call (may carry a provider prefix). */
 	model?: string;
 	/** Global default for Pipeline capture auto-cleanup; -1 disables it. */
@@ -863,7 +874,7 @@ export type AgentEvent =
 			diagnostics?: ApiRequestDiagnostics;
 	  }
 	| { type: "silent_disconnect" }
-	| { type: "done"; reason?: "reasoning_only_idle" };
+	| { type: "done"; reason?: "reasoning_only_idle"; dangerTextDecision?: DangerTextDecision };
 
 /** A fully-streamed content block within an assistant message. */
 export type ContentBlock =
@@ -1017,6 +1028,11 @@ export interface AgentHistoryReplacement {
 	rows: readonly import("./provider").DbMessage[];
 	mediaFallbackWarnings?: NativeMediaFallbackWarning[];
 	systemPrompt?: string;
+	/**
+	 * The compaction summary `systemPrompt` was rendered with (`null`: none). Read only
+	 * together with `systemPrompt`; omitted means the host does not know it.
+	 */
+	contextSummary?: string | null;
 	/** Persisted input rows the rebuilt history carries. */
 	replayedInjectionMessageIds?: readonly string[];
 	/** Loading state of the rebuilt history; the `tools` array is re-derived from it. */
@@ -1041,10 +1057,27 @@ export interface AgentConfig {
 		| Promise<import("@shared/context-composition").ContextCharCache | null>;
 	narratorId: string;
 	conversationId: string;
+	/** Sent as the request's prompt cache key in place of `conversationId` (see ChatParams). */
+	promptCacheKey?: string;
+	/** Generated once per agentLoop and reused by every request and nested reflection in that turn. */
+	turnId?: string;
+	/** Opaque HTTP turn lifetime inherited by nested reflections. */
+	codexHttpTurn?: object;
+	/** The root turn of a delegation chain; defaults to this loop's turnId. */
+	rootTurnId?: string;
+	/** Persisted Codex delegation/side-conversation lineage, if this narrator has one. */
+	codexLineage?: CodexRequestLineage;
+	/** See ChatParams.stickySessionSeed. */
+	stickySessionSeed?: string;
 	model: string;
 	provider: string;
 	cwd: string;
 	systemPrompt?: string;
+	/**
+	 * The compaction summary `systemPrompt` was rendered with (`null`: none; omitted:
+	 * unknown). Recorded on the cached-prefix anchor so forks can detect a stale prefix.
+	 */
+	contextSummary?: string | null;
 	/** Host telemetry for the actual provider-formatted tool payload; failures are non-fatal. */
 	onToolsCharacters?: (toolsChars: number) => void | Promise<void>;
 	locale?: string;

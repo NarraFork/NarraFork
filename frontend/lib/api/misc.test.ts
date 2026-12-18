@@ -92,6 +92,30 @@ describe("misc APIs", () => {
 		expect(urls[0]).toContain("/search/sessions/n%2F1/hits?q=kestrel&sort=time");
 	});
 
+	test("integrity status only reads; start sends the mode and cancel targets a specific check", async () => {
+		installEnvironment(new Response());
+		const calls: { path: string; options: RequestInit }[] = [];
+		Object.defineProperty(g, "fetch", {
+			value: async (path: string, options: RequestInit) => {
+				calls.push({ path, options });
+				return Response.json({ state: { status: "running" } });
+			},
+			configurable: true,
+		});
+		const signal = new AbortController().signal;
+		expect((await api.getDatabaseIntegrityStatus(signal)).state.status).toBe("running");
+		await api.startDatabaseIntegrityCheck("full");
+		await api.cancelDatabaseIntegrityCheck("job-1");
+		expect(calls[0].options.signal).toBe(signal);
+		expect(
+			calls.map(({ path, options: { method, body } }) => [path, method ?? "GET", body]),
+		).toEqual([
+			["/api/storage/database/integrity/status", "GET", undefined],
+			["/api/storage/database/integrity/start", "POST", JSON.stringify({ mode: "full" })],
+			["/api/storage/database/integrity/cancel", "POST", JSON.stringify({ id: "job-1" })],
+		]);
+	});
+
 	test("history cleanup API keeps target, exact cutoff and AbortSignal across its four endpoints", async () => {
 		installEnvironment(new Response());
 		const calls: { path: string; options: RequestInit }[] = [];

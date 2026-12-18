@@ -15,7 +15,7 @@ import {
 	TextInput,
 } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import type { ExecutorInstallTarget } from "@shared/remote-executor";
+import type { ExecutorInstallTarget } from "@shared/executor";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";

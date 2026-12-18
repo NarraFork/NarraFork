@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import type { DbReadTaskParams } from "../protocol";
-import { classifyReadTask, readSchedulingConfig } from "../scheduling";
+import { classifyReadTask, isLongReadTask, readSchedulingConfig } from "../scheduling";
 
 describe("frozen main read scheduling configuration", () => {
-	test("reserves a rounded quarter for every supported concurrency", () => {
+	test("reserves one reader and gives every other reader to ordinary reads", () => {
 		for (let concurrency = 2; concurrency <= 16; concurrency++) {
 			const config = readSchedulingConfig(concurrency, undefined);
-			expect(config.reservedCapacity).toBe(Math.max(1, Math.ceil(concurrency / 4)));
+			expect(config.reservedCapacity).toBe(1);
 			expect(config.normalCapacity).toBe(concurrency - config.reservedCapacity);
 			expect(Object.isFrozen(config)).toBe(true);
 		}
@@ -22,7 +22,17 @@ describe("frozen main read scheduling configuration", () => {
 			expect(config.normalMaxQueuedBytes).toBe(6 * 1024 * 1024);
 		}
 		for (const raw of [undefined, "", "  "])
-			expect(readSchedulingConfig(2, raw).maxQueued).toBe(64);
+			expect(readSchedulingConfig(2, raw).maxQueued).toBe(1024);
+	});
+	test("each scope may hold at most 256 waiting reads, never more than the whole queue", () => {
+		expect(readSchedulingConfig(4, undefined).maxQueuedPerScope).toBe(256);
+		expect(readSchedulingConfig(4, "64").maxQueuedPerScope).toBe(64);
+		expect(readSchedulingConfig(4, "0").maxQueuedPerScope).toBe(0);
+	});
+	test("long reads keep one ordinary reader free once there are two to share", () => {
+		const longCapacity = (concurrency: number) =>
+			readSchedulingConfig(concurrency, undefined).longCapacity;
+		expect([2, 3, 4, 8].map(longCapacity)).toEqual([1, 1, 2, 6]);
 	});
 	test("invalid queue configuration is rejected rather than coerced", () => {
 		for (const raw of [
@@ -68,5 +78,25 @@ describe("trusted read scheduling classification", () => {
 		expect(() => classifyReadTask({ kind: "storageScanContext" }, "auth-session")).toThrow(
 			"scheduling hint",
 		);
+	});
+});
+
+describe("long read lane classification", () => {
+	test("history pages, recall and streams are long; point SQL and storage scans are not", () => {
+		const long = [
+			{ kind: "displayPageMessages" },
+			{ kind: "selectChunks" },
+			{ kind: "domainRead", task: "recallOverview", input: {} },
+			{ kind: "domainRead", task: "composerDocument", input: {} },
+		];
+		const notLong = [
+			{ kind: "selectRows", sql: "SELECT 1", params: [], maxRows: 1 },
+			{ kind: "storageScanContext" },
+			{ kind: "storageScanTables", tableNames: [] },
+			{ kind: "domainRead", task: "readerProbe", input: null },
+			{ kind: "domainRead", task: "publicationTerminalResult", input: {} },
+		];
+		for (const params of long) expect(isLongReadTask(params as DbReadTaskParams)).toBe(true);
+		for (const params of notLong) expect(isLongReadTask(params as DbReadTaskParams)).toBe(false);
 	});
 });

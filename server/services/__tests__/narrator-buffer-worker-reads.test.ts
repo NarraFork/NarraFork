@@ -8,6 +8,7 @@ import {
 	narratorToolCalls,
 } from "../../db/schema";
 import * as pool from "../../lib/db-worker/pool";
+import { messageVersionOf } from "../narrator-runtime-counters";
 import { captureWorkerRejection, getNarratorWorkerTestDb } from "./narrator-worker-fixture";
 
 const fixture = getNarratorWorkerTestDb();
@@ -401,6 +402,29 @@ test.each([
 	gate.restore();
 });
 
+test("a substatus write is one UPDATE conditional on the substatus the Worker read", async () => {
+	db.update(narrators).set({ substatus: '["remove"]' }).where(eq(narrators.id, "actor")).run();
+	const prepare = sqlite.prepare.bind(sqlite);
+	const statements: string[] = [];
+	const probe = spyOn(sqlite, "prepare").mockImplementation(
+		(...args: Parameters<typeof sqlite.prepare>) => {
+			statements.push(args[0]);
+			return prepare(...args);
+		},
+	);
+	try {
+		expect(await persistence.addSubstatus("actor", "added")).toEqual(["remove", "added"]);
+	} finally {
+		probe.mockRestore();
+	}
+	const updates = statements.filter((sql) => /^update "narrators" set "substatus"/i.test(sql));
+	expect(updates).toHaveLength(1);
+	expect(updates[0]).toContain('"narrators"."substatus" = ?');
+	expect(db.select().from(narrators).where(eq(narrators.id, "actor")).get()?.substatus).toBe(
+		'["remove","added"]',
+	);
+});
+
 test("ordinary and missing-row substatus decisions retain their behavior", async () => {
 	expect(await persistence.addSubstatus("actor", "tag")).toContain("tag");
 	expect(await persistence.removeSubstatus("actor", "tag")).not.toContain("tag");
@@ -489,13 +513,21 @@ test("a reparented initiating tool cannot bump the stale parent's message versio
 	}
 	expect(await outcome).toMatchObject({ statusCode: 409, code: "RUNTIME_READ_CONFLICT" });
 	gate.restore();
-	expect(db.select().from(narrators).where(eq(narrators.id, "actor")).get()?.messageVersion).toBe(
-		0,
-	);
+	expect(
+		db
+			.select({ v: messageVersionOf(narrators) })
+			.from(narrators)
+			.where(eq(narrators.id, "actor"))
+			.get()?.v,
+	).toBe(0);
 	await bumpParentNarratorMessageVersion("wire");
-	expect(db.select().from(narrators).where(eq(narrators.id, "other")).get()?.messageVersion).toBe(
-		1,
-	);
+	expect(
+		db
+			.select({ v: messageVersionOf(narrators) })
+			.from(narrators)
+			.where(eq(narrators.id, "other"))
+			.get()?.v,
+	).toBe(1);
 	await bumpParentNarratorMessageVersion("missing");
 });
 

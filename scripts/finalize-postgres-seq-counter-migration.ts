@@ -58,11 +58,11 @@ export function seqCounterBackfillStatements(): string[] {
 	const nextSeq = manifest.tables
 		.find((table) => table.name === "narrators")
 		?.columns.find((column) => column.name === "next_seq");
+	// Later migrations moved the counter to narrator_runtime and dropped this column (0098);
+	// the 0001 block stays as published, so only a column that is still there is checked.
 	if (
-		!nextSeq ||
-		nextSeq.pgType !== "integer" ||
-		!nextSeq.notNull ||
-		nextSeq.defaultExpression !== "0"
+		nextSeq &&
+		(nextSeq.pgType !== "integer" || !nextSeq.notNull || nextSeq.defaultExpression !== "0")
 	) {
 		throw new Error(
 			"manifest narrators.next_seq is not `integer NOT NULL DEFAULT 0`; refusing to backfill an unexpected shape",

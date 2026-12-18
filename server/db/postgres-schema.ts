@@ -189,6 +189,7 @@ export const projects = pgTable(
 	},
 	(table) => [
 		uniqueIndex("uq_projects_root_key").on(table.rootKey).where(sql.raw('"root_key" IS NOT NULL')),
+		index("idx_projects_owner_user").on(table.ownerUserId),
 	],
 );
 
@@ -221,7 +222,6 @@ export const narrators = pgTable(
 		apiConversationId: text("api_conversation_id"),
 		logicalRunId: text("logical_run_id"),
 		inboxSequence: integer("inbox_sequence").notNull().default(0),
-		nextSeq: integer("next_seq").notNull().default(0),
 		forkMessageId: text("fork_message_id").references((): PgColumn => narratorMessages.id, {}),
 		type: text("type").notNull().default("primary"),
 		subagentType: text("subagent_type"),
@@ -241,16 +241,16 @@ export const narrators = pgTable(
 		),
 		originToolCallId: text("origin_tool_call_id"),
 		subagentOriginKind: text("subagent_origin_kind"),
-		contextSummary: text("context_summary"),
+		legacyContextSummary: text("context_summary"),
 		contextSummaryChars: integer("context_summary_chars").notNull().default(0),
 		contextSystemChars: integer("context_system_chars").notNull().default(0),
 		contextToolsChars: integer("context_tools_chars").notNull().default(0),
 		contextCharRevision: integer("context_char_revision").notNull().default(0),
-		contextUsageSnapshotJson: jsonText("context_usage_snapshot_json"),
-		contextCharCacheJson: jsonText("context_char_cache_json"),
+		legacyContextUsageSnapshotJson: jsonText("context_usage_snapshot_json"),
+		legacyContextCharCacheJson: jsonText("context_char_cache_json"),
 		model: text("model").default("claude-sonnet-4.5"),
 		pendingModelRestore: text("pending_model_restore"),
-		systemPrompt: text("system_prompt"),
+		legacySystemPrompt: text("system_prompt"),
 		permissionMode: text("permission_mode").default("default"),
 		previousPermissionMode: text("previous_permission_mode"),
 		planFileId: text("plan_file_id"),
@@ -263,6 +263,9 @@ export const narrators = pgTable(
 			.default("inherit"),
 		dangerReflectionOverride: text("danger_reflection_override").notNull().default("inherit"),
 		questionReflectionOverride: text("question_reflection_override").notNull().default("inherit"),
+		compactUsePrimaryModelOverride: text("compact_use_primary_model_override")
+			.notNull()
+			.default("inherit"),
 		autoContinuationOverride: text("auto_continuation_override").notNull().default("inherit"),
 		behaviorFenceIntervalOverride: integer("behavior_fence_interval_override"),
 		tasksReminderIntervalOverride: integer("tasks_reminder_interval_override"),
@@ -270,7 +273,6 @@ export const narrators = pgTable(
 			.notNull()
 			.default("inherit"),
 		taskBackend: text("task_backend").notNull().default("spec"),
-		messageCount: integer("message_count").default(0),
 		totalCostUsd: doublePrecision("total_cost_usd").default(0),
 		lastMessageAt: text("last_message_at"),
 		lastStopReason: text("last_stop_reason"),
@@ -298,8 +300,6 @@ export const narrators = pgTable(
 		backgroundCompletedAt: text("background_completed_at"),
 		isAskInPassing: boolean("is_ask_in_passing").notNull().default(false),
 		turnStartedAt: text("turn_started_at"),
-		messageVersion: integer("message_version").notNull().default(0),
-		modelHistoryRevision: integer("model_history_revision").notNull().default(0),
 		messageStructureVersion: integer("message_structure_version").notNull().default(0),
 		defaultDeviceId: text("default_device_id"),
 		oauthOwnerGrantId: text("oauth_owner_grant_id").references((): PgColumn => oauthGrants.id, {
@@ -327,6 +327,7 @@ export const narrators = pgTable(
 		),
 		createdAt: text("created_at").notNull(),
 		updatedAt: text("updated_at").notNull(),
+		deletedAt: text("deleted_at"),
 		insertSeq: bigint("insert_seq", { mode: "number" }).notNull().generatedByDefaultAsIdentity(),
 	},
 	(table) => [
@@ -357,7 +358,6 @@ export const narrators = pgTable(
 		uniqueIndex("idx_narrators_handle_fold").on(table.handleFold),
 		uniqueIndex("idx_narrators_modeltrace_key").on(table.modeltraceKey),
 		index("idx_narrators_context_project").on(table.contextProjectId),
-		index("idx_narrators_oauth_owner").on(table.oauthOwnerGrantId),
 		uniqueIndex("idx_narrators_oauth_provision").on(
 			table.oauthOwnerGrantId,
 			table.oauthProvisionKey,
@@ -382,6 +382,9 @@ export const narrators = pgTable(
 					"\"parent_narrator_id\" IS NOT NULL AND \"status\" IN ('idle', 'working', 'waiting')",
 				),
 			),
+		index("idx_narrators_deleted")
+			.on(table.deletedAt, table.id)
+			.where(sql.raw('"deleted_at" IS NOT NULL')),
 	],
 );
 
@@ -429,7 +432,6 @@ export const narratorGrants = pgTable(
 			table.principalId,
 		),
 		index("idx_narrator_grant_principal").on(table.principalType, table.principalId),
-		index("idx_narrator_grant_narrator").on(table.narratorId),
 		index("idx_narrator_grant_granted_by").on(table.grantedBy),
 	],
 );
@@ -545,7 +547,6 @@ export const remoteDevices = pgTable(
 		uniqueIndex("idx_remote_devices_slug").on(table.slug),
 		index("idx_remote_devices_status").on(table.status),
 		index("idx_remote_devices_project").on(table.projectId),
-		index("idx_remote_devices_oauth_owner").on(table.oauthOwnerGrantId),
 		uniqueIndex("idx_remote_devices_oauth_provision").on(
 			table.oauthOwnerGrantId,
 			table.oauthProvisionKey,
@@ -698,6 +699,28 @@ export const modelHistoryRevisionContracts = pgTable("model_history_revision_con
 	installedVersion: text("installed_version").notNull(),
 });
 
+export const narratorContextBlobs = pgTable("narrator_context_blobs", {
+	narratorId: text("narrator_id")
+		.primaryKey()
+		.notNull()
+		.references((): PgColumn => narrators.id, { onDelete: "cascade" }),
+	systemPrompt: text("system_prompt"),
+	contextUsageSnapshotJson: jsonText("context_usage_snapshot_json"),
+	contextCharCacheJson: jsonText("context_char_cache_json"),
+	contextSummary: text("context_summary"),
+});
+
+export const narratorRuntime = pgTable("narrator_runtime", {
+	narratorId: text("narrator_id")
+		.primaryKey()
+		.notNull()
+		.references((): PgColumn => narrators.id, { onDelete: "cascade" }),
+	modelHistoryRevision: integer("model_history_revision").notNull().default(0),
+	nextSeq: integer("next_seq"),
+	messageVersion: integer("message_version"),
+	messageCount: integer("message_count"),
+});
+
 export const narratorContextPins = pgTable(
 	"narrator_context_pins",
 	{
@@ -790,7 +813,6 @@ export const narratorMessages = pgTable(
 	(table) => [
 		index("idx_messages_narrator").on(table.narratorId, table.createdAt),
 		index("idx_messages_parent_tool_use_lookup").on(table.parentToolUseId, table.createdAt),
-		index("idx_messages_parent_tool_use").on(table.narratorId, table.parentToolUseId),
 		index("idx_messages_toplevel").on(table.narratorId, table.parentToolUseId, table.createdAt),
 		index("idx_messages_created_by").on(table.createdBy),
 		index("idx_messages_edited_by").on(table.editedBy),
@@ -844,9 +866,10 @@ export const narratorToolCalls = pgTable(
 		toolName: text("tool_name").notNull(),
 		modelRevision: integer("model_revision").notNull().default(0),
 		inputJson: jsonText("input_json"),
-		outputJson: jsonText("output_json"),
+		legacyOutputJson: jsonText("output_json"),
 		inputChars: integer("input_chars").notNull().default(0),
 		outputChars: integer("output_chars").notNull().default(0),
+		outputCleared: boolean("output_cleared").notNull().default(false),
 		executionDeviceId: text("execution_device_id"),
 		executionCwd: text("execution_cwd"),
 		executionPathFlavor: text("execution_path_flavor"),
@@ -949,6 +972,14 @@ export const narratorToolCalls = pgTable(
 		}).onDelete("set null"),
 	],
 );
+
+export const narratorToolOutputs = pgTable("narrator_tool_outputs", {
+	toolCallId: text("tool_call_id")
+		.primaryKey()
+		.notNull()
+		.references((): PgColumn => narratorToolCalls.id, { onDelete: "cascade" }),
+	outputJson: jsonText("output_json"),
+});
 
 export const narratorBlocks = pgTable(
 	"narrator_blocks",
@@ -1102,6 +1133,13 @@ export const narratorBlockBackfill = pgTable(
 		),
 	],
 );
+
+export const maintenanceJobs = pgTable("maintenance_jobs", {
+	job: text("job").primaryKey().notNull(),
+	cursor: integer("cursor").notNull().default(0),
+	complete: boolean("complete").notNull().default(false),
+	updatedAt: text("updated_at").notNull(),
+});
 
 export const narratorBlockDiagnostics = pgTable(
 	"narrator_block_diagnostics",
@@ -1413,7 +1451,6 @@ export const userPluginThemes = pgTable(
 	},
 	(table) => [
 		uniqueIndex("idx_user_plugin_themes_unique").on(table.userId, table.pluginId, table.themeId),
-		index("idx_user_plugin_themes_user").on(table.userId),
 	],
 );
 
@@ -1484,6 +1521,7 @@ export const narratorGitIdentityBindings = pgTable(
 	(table) => [
 		uniqueIndex("idx_narrator_git_identity_unique").on(table.narratorId, table.userId),
 		index("idx_narrator_git_identity_user").on(table.userId),
+		index("idx_narrator_git_identity_identity").on(table.identityId),
 		foreignKey({
 			name: "narrator_git_identity_bindings_identity_id_user_g_d1b761527c_fk",
 			columns: [table.identityId],
@@ -1555,7 +1593,10 @@ export const recentTabArchiveMarks = pgTable(
 		folderId: text("folder_id"),
 		archivedAt: text("archived_at").notNull(),
 	},
-	(table) => [uniqueIndex("idx_recent_tab_archive_mark").on(table.userId, table.narratorId)],
+	(table) => [
+		uniqueIndex("idx_recent_tab_archive_mark").on(table.userId, table.narratorId),
+		index("idx_recent_tab_archive_mark_narrator").on(table.narratorId),
+	],
 );
 
 export const folderGitIdentityBindings = pgTable(
@@ -1572,6 +1613,7 @@ export const folderGitIdentityBindings = pgTable(
 	(table) => [
 		uniqueIndex("idx_folder_git_identity_unique").on(table.folderId, table.userId),
 		index("idx_folder_git_identity_user").on(table.userId),
+		index("idx_folder_git_identity_identity").on(table.identityId),
 		foreignKey({
 			name: "folder_git_identity_bindings_identity_id_user_git_b105c2a3b2_fk",
 			columns: [table.identityId],
@@ -1906,7 +1948,6 @@ export const narratorFileSnapshots = pgTable(
 		createdAt: text("created_at").notNull(),
 	},
 	(table) => [
-		index("idx_file_snapshots_narrator").on(table.narratorId),
 		index("idx_file_snapshots_device").on(table.deviceId),
 		uniqueIndex("idx_file_snapshots_narrator_device_file").on(
 			table.narratorId,
@@ -2094,6 +2135,7 @@ export const volumeSnapshots = pgTable(
 	(table) => [
 		index("idx_volume_snapshots_project").on(table.projectId),
 		index("idx_volume_snapshots_source_resource").on(table.sourceWorktreeResourceId),
+		index("idx_volume_snapshots_created_by").on(table.createdBy),
 		foreignKey({
 			name: "volume_snapshots_source_worktree_resource_id_narr_7986881ef0_fk",
 			columns: [table.sourceWorktreeResourceId],
@@ -2116,6 +2158,7 @@ export const volumeSnapshotApplications = pgTable(
 	(table) => [
 		index("idx_snapshot_applications_snapshot").on(table.snapshotId),
 		index("idx_snapshot_applications_target_resource").on(table.targetWorktreeResourceId),
+		index("idx_snapshot_applications_applied_by").on(table.appliedBy),
 		foreignKey({
 			name: "volume_snapshot_applications_target_worktree_reso_e1d1ff4ffa_fk",
 			columns: [table.targetWorktreeResourceId],
@@ -2294,7 +2337,6 @@ export const credentialUsageTotals = pgTable(
 			table.credentialId,
 			table.model,
 		),
-		index("idx_credential_usage_totals_credential").on(table.provider, table.credentialId),
 	],
 );
 
@@ -2405,6 +2447,7 @@ export const runtimePublicationOutbox = pgTable(
 		deliveryId: text("delivery_id").notNull(),
 		dedupeKey: text("dedupe_key").notNull(),
 		lastError: text("last_error"),
+		passive: boolean("passive").notNull().default(false),
 		createdAt: text("created_at").notNull(),
 		updatedAt: text("updated_at").notNull(),
 	},
@@ -2422,7 +2465,6 @@ export const runtimePublicationOutbox = pgTable(
 			table.state,
 			table.arrivalSeq,
 		),
-		index("idx_runtime_outbox_recipient").on(table.recipientId),
 		index("idx_runtime_outbox_state").on(table.state, table.id),
 	],
 );
@@ -2671,6 +2713,7 @@ export const fileAttributions = pgTable(
 			table.changedAt,
 		),
 		index("idx_file_attr_narrator").on(table.narratorId),
+		index("idx_file_attr_user").on(table.userId).where(sql.raw('"user_id" IS NOT NULL')),
 		index("idx_file_attr_workspace").on(table.workspacePath, table.changedAt),
 		uniqueIndex("idx_file_attr_effect").on(table.effectId),
 		index("idx_file_attr_operation").on(table.operationId),
@@ -2775,7 +2818,10 @@ export const fileChangeScopeRecoveries = pgTable(
 		fencingTokenBefore: integer("fencing_token_before").notNull(),
 		createdAt: text("created_at").notNull(),
 	},
-	(table) => [index("idx_fc_scope_recovery_scope").on(table.scopeId, table.createdAt)],
+	(table) => [
+		index("idx_fc_scope_recovery_scope").on(table.scopeId, table.createdAt),
+		index("idx_fc_scope_recovery_user").on(table.recoveredByUserId),
+	],
 );
 
 export const fileChangeBlobs = pgTable(
@@ -2863,7 +2909,6 @@ export const fileChangeExecutionSegments = pgTable(
 	(table) => [
 		index("idx_fc_segment_source").on(table.sourceToolCallId, table.sourceExecutionAttempt),
 		index("idx_fc_segment_parent").on(table.parentSegmentId),
-		index("idx_fc_segment_narrator").on(table.narratorId),
 		index("idx_fc_segment_input").on(table.narratorId, table.sourceInputId),
 	],
 );
@@ -2927,6 +2972,8 @@ export const fileChangeOperations = pgTable(
 		index("idx_fc_operation_pending").on(table.settlement, table.updatedAt, table.id),
 		index("idx_fc_operation_task").on(table.backgroundTaskId, table.attempt),
 		index("idx_fc_operation_parent").on(table.parentOperationId),
+		index("idx_fc_operation_owner_user").on(table.ownerUserId),
+		index("idx_fc_operation_project").on(table.projectId),
 	],
 );
 
@@ -3082,6 +3129,7 @@ export const revertOperations = pgTable(
 		index("idx_revert_operation_plan_blob").on(table.planBlobDigest),
 		index("idx_revert_operation_selector_blob").on(table.selectorBlobDigest),
 		index("idx_revert_operation_history_blob").on(table.historyManifestBlobDigest),
+		index("idx_revert_operation_project").on(table.projectId),
 		foreignKey({
 			name: "revert_operations_selector_blob_digest_file_chang_8476af27cd_fk",
 			columns: [table.selectorBlobDigest],
@@ -3132,6 +3180,7 @@ export const revertOperationFiles = pgTable(
 		index("idx_revert_file_desired_blob").on(table.desiredBlobDigest),
 		index("idx_revert_file_observed_blob").on(table.observedAfterBlobDigest),
 		index("idx_revert_file_compensation_blob").on(table.compensationAfterBlobDigest),
+		index("idx_revert_file_scope").on(table.scopeId),
 		foreignKey({
 			name: "revert_operation_files_revert_operation_id_revert_a516141d33_fk",
 			columns: [table.revertOperationId],
@@ -3223,7 +3272,6 @@ export const knowledgeCollections = pgTable(
 	},
 	(table) => [
 		uniqueIndex("idx_kc_project_slug").on(table.projectId, table.slug),
-		index("idx_kc_project").on(table.projectId),
 		index("idx_kc_owner_user").on(table.ownerUserId),
 	],
 );
@@ -3255,7 +3303,6 @@ export const knowledgeEntries = pgTable(
 	},
 	(table) => [
 		uniqueIndex("idx_ke_collection_slug").on(table.collectionId, table.slug),
-		index("idx_ke_collection").on(table.collectionId),
 		index("idx_ke_status").on(table.status),
 		index("idx_ke_collection_updated").on(table.collectionId, table.updatedAt),
 		index("idx_ke_owner_user").on(table.ownerUserId),
@@ -3282,7 +3329,6 @@ export const knowledgeRevisions = pgTable(
 	},
 	(table) => [
 		uniqueIndex("idx_kr_entry_version").on(table.entryId, table.version),
-		index("idx_kr_entry").on(table.entryId),
 		index("idx_kr_author_user").on(table.authorUserId),
 	],
 );
@@ -3314,7 +3360,6 @@ export const knowledgeInjectionEvents = pgTable(
 			table.personalEntryId,
 		),
 		index("idx_kie_personal_entry").on(table.personalEntryId),
-		index("idx_kie_narrator_cycle").on(table.narratorId, table.compactSeq),
 		index("idx_kie_entry").on(table.entryId),
 		index("idx_kie_trigger_message").on(table.triggerMessageId),
 		index("idx_kie_trigger_tool_call").on(table.triggerToolCallId),
@@ -3372,7 +3417,6 @@ export const knowledgeDrafts = pgTable(
 	},
 	(table) => [
 		index("idx_kd_entry_author").on(table.entryId, table.authorUserId),
-		index("idx_kd_entry").on(table.entryId),
 		index("idx_kd_author").on(table.authorUserId),
 		index("idx_kd_target_collection").on(table.targetCollectionId),
 		foreignKey({
@@ -3418,9 +3462,6 @@ export const knowledgeSubmissions = pgTable(
 		createdAt: text("created_at").notNull(),
 	},
 	(table) => [
-		index("idx_ks_entry").on(table.entryId),
-		index("idx_ks_status").on(table.status),
-		index("idx_ks_submitter").on(table.submitterUserId),
 		index("idx_ks_entry_created").on(table.entryId, table.createdAt),
 		index("idx_ks_status_created").on(table.status, table.createdAt),
 		index("idx_ks_reviewer_user").on(table.reviewerUserId),
@@ -3558,7 +3599,6 @@ export const knowledgeEntryLinks = pgTable(
 			table.toEntryId,
 			table.linkType,
 		),
-		index("idx_kelink_from").on(table.fromEntryId),
 		index("idx_kelink_to").on(table.toEntryId),
 		index("idx_kelink_created_by_user").on(table.createdByUserId),
 		index("idx_kelink_to_revision").on(table.toRevisionId),
@@ -3592,7 +3632,6 @@ export const knowledgePacks = pgTable(
 	},
 	(table) => [
 		uniqueIndex("idx_kpack_project_slug").on(table.projectId, table.slug),
-		index("idx_kpack_project").on(table.projectId),
 		index("idx_kpack_entry").on(table.entryId),
 		index("idx_kpack_status").on(table.status),
 		index("idx_kpack_owner_user").on(table.ownerUserId),
@@ -3617,7 +3656,6 @@ export const knowledgePackActivations = pgTable(
 		releasedAt: text("released_at"),
 	},
 	(table) => [
-		index("idx_kpackact_narrator").on(table.narratorId),
 		index("idx_kpackact_pack").on(table.packId),
 		index("idx_kpackact_narrator_pack_status").on(table.narratorId, table.packId, table.status),
 	],
@@ -4116,7 +4154,6 @@ export const scheduledTasks = pgTable(
 		updatedAt: text("updated_at").notNull(),
 	},
 	(table) => [
-		index("idx_scheduled_tasks_enabled").on(table.enabled),
 		index("idx_scheduled_tasks_next_run").on(table.enabled, table.nextRunAt),
 		index("idx_scheduled_tasks_project").on(table.projectId),
 		index("idx_scheduled_tasks_created_by").on(table.createdBy),
@@ -4456,10 +4493,10 @@ export const oauthAuthorizationCodes = pgTable(
 	},
 	(table) => [
 		uniqueIndex("idx_oauth_authorization_codes_code_hash").on(table.codeHash),
-		index("idx_oauth_authorization_codes_client").on(table.clientId),
 		index("idx_oauth_authorization_codes_oauth_client").on(table.oauthClientId),
 		index("idx_oauth_authorization_codes_grant").on(table.grantId),
 		index("idx_oauth_authorization_codes_user").on(table.userId),
+		index("idx_oauth_authorization_codes_expires").on(table.expiresAt),
 	],
 );
 
@@ -4499,13 +4536,13 @@ export const oauthAccessTokens = pgTable(
 	(table) => [
 		uniqueIndex("idx_oauth_access_tokens_token_hash").on(table.tokenHash),
 		uniqueIndex("idx_oauth_access_tokens_refresh_hash").on(table.refreshTokenHash),
-		index("idx_oauth_access_tokens_client").on(table.clientId),
 		index("idx_oauth_access_tokens_oauth_client").on(table.oauthClientId),
 		index("idx_oauth_access_tokens_grant_revoked").on(table.grantId, table.revokedAt),
 		index("idx_oauth_access_tokens_refresh_family").on(table.refreshFamilyId, table.revokedAt),
 		uniqueIndex("idx_oauth_access_tokens_refresh_parent").on(table.refreshParentTokenId),
 		index("idx_oauth_access_tokens_user").on(table.userId),
 		index("idx_oauth_access_tokens_revoked_by_user").on(table.revokedByUserId),
+		index("idx_oauth_access_tokens_refresh_expires").on(table.refreshExpiresAt),
 	],
 );
 
@@ -4770,8 +4807,8 @@ export const teamWorkEvents = pgTable(
 );
 // biome-ignore format: coverage is parsed as strict JSON by parity tooling.
 export const POSTGRES_SCHEMA_COVERAGE = {
-  "tableCount": 153,
-  "columnCount": 1998,
+  "tableCount": 157,
+  "columnCount": 2014,
   "tables": [
     {
       "exportName": "permissionRuleRequests",
@@ -5627,6 +5664,13 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           ],
           "unique": true,
           "predicate": "\"root_key\" IS NOT NULL"
+        },
+        {
+          "name": "idx_projects_owner_user",
+          "columns": [
+            "ownerUserId"
+          ],
+          "unique": false
         }
       ],
       "checks": [],
@@ -5803,17 +5847,6 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "defaultExpression": "0"
         },
         {
-          "property": "nextSeq",
-          "name": "next_seq",
-          "kind": "integer",
-          "pgType": "integer",
-          "notNull": true,
-          "primary": false,
-          "unique": false,
-          "defaultValue": "0",
-          "defaultExpression": "0"
-        },
-        {
           "property": "forkMessageId",
           "name": "fork_message_id",
           "kind": "text",
@@ -5973,7 +6006,7 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false
         },
         {
-          "property": "contextSummary",
+          "property": "legacyContextSummary",
           "name": "context_summary",
           "kind": "text",
           "pgType": "text",
@@ -6026,7 +6059,7 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "defaultExpression": "0"
         },
         {
-          "property": "contextUsageSnapshotJson",
+          "property": "legacyContextUsageSnapshotJson",
           "name": "context_usage_snapshot_json",
           "kind": "text",
           "mode": "json",
@@ -6036,7 +6069,7 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false
         },
         {
-          "property": "contextCharCacheJson",
+          "property": "legacyContextCharCacheJson",
           "name": "context_char_cache_json",
           "kind": "text",
           "mode": "json",
@@ -6066,7 +6099,7 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false
         },
         {
-          "property": "systemPrompt",
+          "property": "legacySystemPrompt",
           "name": "system_prompt",
           "kind": "text",
           "pgType": "text",
@@ -6181,6 +6214,17 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "defaultExpression": "\"inherit\""
         },
         {
+          "property": "compactUsePrimaryModelOverride",
+          "name": "compact_use_primary_model_override",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false,
+          "defaultValue": "\"inherit\"",
+          "defaultExpression": "\"inherit\""
+        },
+        {
           "property": "autoContinuationOverride",
           "name": "auto_continuation_override",
           "kind": "text",
@@ -6230,17 +6274,6 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false,
           "defaultValue": "\"spec\"",
           "defaultExpression": "\"spec\""
-        },
-        {
-          "property": "messageCount",
-          "name": "message_count",
-          "kind": "integer",
-          "pgType": "integer",
-          "notNull": false,
-          "primary": false,
-          "unique": false,
-          "defaultValue": "0",
-          "defaultExpression": "0"
         },
         {
           "property": "totalCostUsd",
@@ -6502,28 +6535,6 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false
         },
         {
-          "property": "messageVersion",
-          "name": "message_version",
-          "kind": "integer",
-          "pgType": "integer",
-          "notNull": true,
-          "primary": false,
-          "unique": false,
-          "defaultValue": "0",
-          "defaultExpression": "0"
-        },
-        {
-          "property": "modelHistoryRevision",
-          "name": "model_history_revision",
-          "kind": "integer",
-          "pgType": "integer",
-          "notNull": true,
-          "primary": false,
-          "unique": false,
-          "defaultValue": "0",
-          "defaultExpression": "0"
-        },
-        {
           "property": "messageStructureVersion",
           "name": "message_structure_version",
           "kind": "integer",
@@ -6712,6 +6723,15 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false
         },
         {
+          "property": "deletedAt",
+          "name": "deleted_at",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        },
+        {
           "property": "insertSeq",
           "name": "insert_seq",
           "kind": "integer",
@@ -6853,13 +6873,6 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false
         },
         {
-          "name": "idx_narrators_oauth_owner",
-          "columns": [
-            "oauthOwnerGrantId"
-          ],
-          "unique": false
-        },
-        {
           "name": "idx_narrators_oauth_provision",
           "columns": [
             "oauthOwnerGrantId",
@@ -6919,6 +6932,15 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           ],
           "unique": false,
           "predicate": "\"parent_narrator_id\" IS NOT NULL AND \"status\" IN ('idle', 'working', 'waiting')"
+        },
+        {
+          "name": "idx_narrators_deleted",
+          "columns": [
+            "deletedAt",
+            "id"
+          ],
+          "unique": false,
+          "predicate": "\"deleted_at\" IS NOT NULL"
         }
       ],
       "checks": [],
@@ -7141,13 +7163,6 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "columns": [
             "principalType",
             "principalId"
-          ],
-          "unique": false
-        },
-        {
-          "name": "idx_narrator_grant_narrator",
-          "columns": [
-            "narratorId"
           ],
           "unique": false
         },
@@ -7810,13 +7825,6 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "name": "idx_remote_devices_project",
           "columns": [
             "projectId"
-          ],
-          "unique": false
-        },
-        {
-          "name": "idx_remote_devices_oauth_owner",
-          "columns": [
-            "oauthOwnerGrantId"
           ],
           "unique": false
         },
@@ -8637,6 +8645,138 @@ export const POSTGRES_SCHEMA_COVERAGE = {
       "primaryKeys": []
     },
     {
+      "exportName": "narratorContextBlobs",
+      "name": "narrator_context_blobs",
+      "columns": [
+        {
+          "property": "narratorId",
+          "name": "narrator_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": true,
+          "unique": false,
+          "references": {
+            "table": "narrators",
+            "column": "id",
+            "onDelete": "cascade",
+            "constraintName": "narrator_context_blobs_narrator_id_narrators_id_fk"
+          },
+          "emitAsTableConstraint": false
+        },
+        {
+          "property": "systemPrompt",
+          "name": "system_prompt",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "contextUsageSnapshotJson",
+          "name": "context_usage_snapshot_json",
+          "kind": "text",
+          "mode": "json",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "contextCharCacheJson",
+          "name": "context_char_cache_json",
+          "kind": "text",
+          "mode": "json",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "contextSummary",
+          "name": "context_summary",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        }
+      ],
+      "indexes": [],
+      "checks": [],
+      "checkDefinitions": [],
+      "foreignKeys": [],
+      "uniqueConstraints": [],
+      "primaryKeys": []
+    },
+    {
+      "exportName": "narratorRuntime",
+      "name": "narrator_runtime",
+      "columns": [
+        {
+          "property": "narratorId",
+          "name": "narrator_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": true,
+          "unique": false,
+          "references": {
+            "table": "narrators",
+            "column": "id",
+            "onDelete": "cascade",
+            "constraintName": "narrator_runtime_narrator_id_narrators_id_fk"
+          },
+          "emitAsTableConstraint": false
+        },
+        {
+          "property": "modelHistoryRevision",
+          "name": "model_history_revision",
+          "kind": "integer",
+          "pgType": "integer",
+          "notNull": true,
+          "primary": false,
+          "unique": false,
+          "defaultValue": "0",
+          "defaultExpression": "0"
+        },
+        {
+          "property": "nextSeq",
+          "name": "next_seq",
+          "kind": "integer",
+          "pgType": "integer",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "messageVersion",
+          "name": "message_version",
+          "kind": "integer",
+          "pgType": "integer",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "messageCount",
+          "name": "message_count",
+          "kind": "integer",
+          "pgType": "integer",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        }
+      ],
+      "indexes": [],
+      "checks": [],
+      "checkDefinitions": [],
+      "foreignKeys": [],
+      "uniqueConstraints": [],
+      "primaryKeys": []
+    },
+    {
       "exportName": "narratorContextPins",
       "name": "narrator_context_pins",
       "columns": [
@@ -9259,14 +9399,6 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false
         },
         {
-          "name": "idx_messages_parent_tool_use",
-          "columns": [
-            "narratorId",
-            "parentToolUseId"
-          ],
-          "unique": false
-        },
-        {
           "name": "idx_messages_toplevel",
           "columns": [
             "narratorId",
@@ -9549,7 +9681,7 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false
         },
         {
-          "property": "outputJson",
+          "property": "legacyOutputJson",
           "name": "output_json",
           "kind": "text",
           "mode": "json",
@@ -9579,6 +9711,18 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false,
           "defaultValue": "0",
           "defaultExpression": "0"
+        },
+        {
+          "property": "outputCleared",
+          "name": "output_cleared",
+          "kind": "integer",
+          "mode": "boolean",
+          "pgType": "boolean",
+          "notNull": true,
+          "primary": false,
+          "unique": false,
+          "defaultValue": "false",
+          "defaultExpression": "false"
         },
         {
           "property": "executionDeviceId",
@@ -10214,6 +10358,44 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false
         }
       ],
+      "checks": [],
+      "checkDefinitions": [],
+      "foreignKeys": [],
+      "uniqueConstraints": [],
+      "primaryKeys": []
+    },
+    {
+      "exportName": "narratorToolOutputs",
+      "name": "narrator_tool_outputs",
+      "columns": [
+        {
+          "property": "toolCallId",
+          "name": "tool_call_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": true,
+          "unique": false,
+          "references": {
+            "table": "narratorToolCalls",
+            "column": "id",
+            "onDelete": "cascade",
+            "constraintName": "narrator_tool_outputs_tool_call_id_narrator_tool_calls_id_fk"
+          },
+          "emitAsTableConstraint": false
+        },
+        {
+          "property": "outputJson",
+          "name": "output_json",
+          "kind": "text",
+          "mode": "json",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        }
+      ],
+      "indexes": [],
       "checks": [],
       "checkDefinitions": [],
       "foreignKeys": [],
@@ -10919,6 +11101,59 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "expression": "\"job\" in ('convert', 'verify', 'reindex', 'clear', 'restore')"
         }
       ],
+      "foreignKeys": [],
+      "uniqueConstraints": [],
+      "primaryKeys": []
+    },
+    {
+      "exportName": "maintenanceJobs",
+      "name": "maintenance_jobs",
+      "columns": [
+        {
+          "property": "job",
+          "name": "job",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": true,
+          "unique": false
+        },
+        {
+          "property": "cursor",
+          "name": "cursor",
+          "kind": "integer",
+          "pgType": "integer",
+          "notNull": true,
+          "primary": false,
+          "unique": false,
+          "defaultValue": "0",
+          "defaultExpression": "0"
+        },
+        {
+          "property": "complete",
+          "name": "complete",
+          "kind": "integer",
+          "mode": "boolean",
+          "pgType": "boolean",
+          "notNull": true,
+          "primary": false,
+          "unique": false,
+          "defaultValue": "false",
+          "defaultExpression": "false"
+        },
+        {
+          "property": "updatedAt",
+          "name": "updated_at",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        }
+      ],
+      "indexes": [],
+      "checks": [],
+      "checkDefinitions": [],
       "foreignKeys": [],
       "uniqueConstraints": [],
       "primaryKeys": []
@@ -12817,13 +13052,6 @@ export const POSTGRES_SCHEMA_COVERAGE = {
             "themeId"
           ],
           "unique": true
-        },
-        {
-          "name": "idx_user_plugin_themes_user",
-          "columns": [
-            "userId"
-          ],
-          "unique": false
         }
       ],
       "checks": [],
@@ -13243,6 +13471,13 @@ export const POSTGRES_SCHEMA_COVERAGE = {
             "userId"
           ],
           "unique": false
+        },
+        {
+          "name": "idx_narrator_git_identity_identity",
+          "columns": [
+            "identityId"
+          ],
+          "unique": false
         }
       ],
       "checks": [],
@@ -13627,6 +13862,13 @@ export const POSTGRES_SCHEMA_COVERAGE = {
             "narratorId"
           ],
           "unique": true
+        },
+        {
+          "name": "idx_recent_tab_archive_mark_narrator",
+          "columns": [
+            "narratorId"
+          ],
+          "unique": false
         }
       ],
       "checks": [],
@@ -13712,6 +13954,13 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "name": "idx_folder_git_identity_user",
           "columns": [
             "userId"
+          ],
+          "unique": false
+        },
+        {
+          "name": "idx_folder_git_identity_identity",
+          "columns": [
+            "identityId"
           ],
           "unique": false
         }
@@ -15538,13 +15787,6 @@ export const POSTGRES_SCHEMA_COVERAGE = {
       ],
       "indexes": [
         {
-          "name": "idx_file_snapshots_narrator",
-          "columns": [
-            "narratorId"
-          ],
-          "unique": false
-        },
-        {
           "name": "idx_file_snapshots_device",
           "columns": [
             "deviceId"
@@ -16502,6 +16744,13 @@ export const POSTGRES_SCHEMA_COVERAGE = {
             "sourceWorktreeResourceId"
           ],
           "unique": false
+        },
+        {
+          "name": "idx_volume_snapshots_created_by",
+          "columns": [
+            "createdBy"
+          ],
+          "unique": false
         }
       ],
       "checks": [],
@@ -16593,6 +16842,13 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "name": "idx_snapshot_applications_target_resource",
           "columns": [
             "targetWorktreeResourceId"
+          ],
+          "unique": false
+        },
+        {
+          "name": "idx_snapshot_applications_applied_by",
+          "columns": [
+            "appliedBy"
           ],
           "unique": false
         }
@@ -17757,14 +18013,6 @@ export const POSTGRES_SCHEMA_COVERAGE = {
             "model"
           ],
           "unique": true
-        },
-        {
-          "name": "idx_credential_usage_totals_credential",
-          "columns": [
-            "provider",
-            "credentialId"
-          ],
-          "unique": false
         }
       ],
       "checks": [],
@@ -18555,6 +18803,18 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false
         },
         {
+          "property": "passive",
+          "name": "passive",
+          "kind": "integer",
+          "mode": "boolean",
+          "pgType": "boolean",
+          "notNull": true,
+          "primary": false,
+          "unique": false,
+          "defaultValue": "false",
+          "defaultExpression": "false"
+        },
+        {
           "property": "createdAt",
           "name": "created_at",
           "kind": "text",
@@ -18592,13 +18852,6 @@ export const POSTGRES_SCHEMA_COVERAGE = {
             "producerKind",
             "state",
             "arrivalSeq"
-          ],
-          "unique": false
-        },
-        {
-          "name": "idx_runtime_outbox_recipient",
-          "columns": [
-            "recipientId"
           ],
           "unique": false
         },
@@ -20208,6 +20461,14 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false
         },
         {
+          "name": "idx_file_attr_user",
+          "columns": [
+            "userId"
+          ],
+          "unique": false,
+          "predicate": "\"user_id\" IS NOT NULL"
+        },
+        {
           "name": "idx_file_attr_workspace",
           "columns": [
             "workspacePath",
@@ -20862,6 +21123,13 @@ export const POSTGRES_SCHEMA_COVERAGE = {
             "createdAt"
           ],
           "unique": false
+        },
+        {
+          "name": "idx_fc_scope_recovery_user",
+          "columns": [
+            "recoveredByUserId"
+          ],
+          "unique": false
         }
       ],
       "checks": [],
@@ -21356,13 +21624,6 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": false
         },
         {
-          "name": "idx_fc_segment_narrator",
-          "columns": [
-            "narratorId"
-          ],
-          "unique": false
-        },
-        {
           "name": "idx_fc_segment_input",
           "columns": [
             "narratorId",
@@ -21824,6 +22085,20 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "name": "idx_fc_operation_parent",
           "columns": [
             "parentOperationId"
+          ],
+          "unique": false
+        },
+        {
+          "name": "idx_fc_operation_owner_user",
+          "columns": [
+            "ownerUserId"
+          ],
+          "unique": false
+        },
+        {
+          "name": "idx_fc_operation_project",
+          "columns": [
+            "projectId"
           ],
           "unique": false
         }
@@ -22740,6 +23015,13 @@ export const POSTGRES_SCHEMA_COVERAGE = {
             "historyManifestBlobDigest"
           ],
           "unique": false
+        },
+        {
+          "name": "idx_revert_operation_project",
+          "columns": [
+            "projectId"
+          ],
+          "unique": false
         }
       ],
       "checks": [],
@@ -23052,6 +23334,13 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "name": "idx_revert_file_compensation_blob",
           "columns": [
             "compensationAfterBlobDigest"
+          ],
+          "unique": false
+        },
+        {
+          "name": "idx_revert_file_scope",
+          "columns": [
+            "scopeId"
           ],
           "unique": false
         }
@@ -23448,13 +23737,6 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": true
         },
         {
-          "name": "idx_kc_project",
-          "columns": [
-            "projectId"
-          ],
-          "unique": false
-        },
-        {
           "name": "idx_kc_owner_user",
           "columns": [
             "ownerUserId"
@@ -23657,13 +23939,6 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": true
         },
         {
-          "name": "idx_ke_collection",
-          "columns": [
-            "collectionId"
-          ],
-          "unique": false
-        },
-        {
           "name": "idx_ke_status",
           "columns": [
             "status"
@@ -23811,13 +24086,6 @@ export const POSTGRES_SCHEMA_COVERAGE = {
             "version"
           ],
           "unique": true
-        },
-        {
-          "name": "idx_kr_entry",
-          "columns": [
-            "entryId"
-          ],
-          "unique": false
         },
         {
           "name": "idx_kr_author_user",
@@ -24002,14 +24270,6 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "name": "idx_kie_personal_entry",
           "columns": [
             "personalEntryId"
-          ],
-          "unique": false
-        },
-        {
-          "name": "idx_kie_narrator_cycle",
-          "columns": [
-            "narratorId",
-            "compactSeq"
           ],
           "unique": false
         },
@@ -24218,13 +24478,6 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "columns": [
             "entryId",
             "authorUserId"
-          ],
-          "unique": false
-        },
-        {
-          "name": "idx_kd_entry",
-          "columns": [
-            "entryId"
           ],
           "unique": false
         },
@@ -24476,27 +24729,6 @@ export const POSTGRES_SCHEMA_COVERAGE = {
         }
       ],
       "indexes": [
-        {
-          "name": "idx_ks_entry",
-          "columns": [
-            "entryId"
-          ],
-          "unique": false
-        },
-        {
-          "name": "idx_ks_status",
-          "columns": [
-            "status"
-          ],
-          "unique": false
-        },
-        {
-          "name": "idx_ks_submitter",
-          "columns": [
-            "submitterUserId"
-          ],
-          "unique": false
-        },
         {
           "name": "idx_ks_entry_created",
           "columns": [
@@ -25229,13 +25461,6 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": true
         },
         {
-          "name": "idx_kelink_from",
-          "columns": [
-            "fromEntryId"
-          ],
-          "unique": false
-        },
-        {
           "name": "idx_kelink_to",
           "columns": [
             "toEntryId"
@@ -25456,13 +25681,6 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": true
         },
         {
-          "name": "idx_kpack_project",
-          "columns": [
-            "projectId"
-          ],
-          "unique": false
-        },
-        {
           "name": "idx_kpack_entry",
           "columns": [
             "entryId"
@@ -25593,13 +25811,6 @@ export const POSTGRES_SCHEMA_COVERAGE = {
         }
       ],
       "indexes": [
-        {
-          "name": "idx_kpackact_narrator",
-          "columns": [
-            "narratorId"
-          ],
-          "unique": false
-        },
         {
           "name": "idx_kpackact_pack",
           "columns": [
@@ -28410,13 +28621,6 @@ export const POSTGRES_SCHEMA_COVERAGE = {
       ],
       "indexes": [
         {
-          "name": "idx_scheduled_tasks_enabled",
-          "columns": [
-            "enabled"
-          ],
-          "unique": false
-        },
-        {
           "name": "idx_scheduled_tasks_next_run",
           "columns": [
             "enabled",
@@ -30391,13 +30595,6 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": true
         },
         {
-          "name": "idx_oauth_authorization_codes_client",
-          "columns": [
-            "clientId"
-          ],
-          "unique": false
-        },
-        {
           "name": "idx_oauth_authorization_codes_oauth_client",
           "columns": [
             "oauthClientId"
@@ -30415,6 +30612,13 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "name": "idx_oauth_authorization_codes_user",
           "columns": [
             "userId"
+          ],
+          "unique": false
+        },
+        {
+          "name": "idx_oauth_authorization_codes_expires",
+          "columns": [
+            "expiresAt"
           ],
           "unique": false
         }
@@ -30684,13 +30888,6 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "unique": true
         },
         {
-          "name": "idx_oauth_access_tokens_client",
-          "columns": [
-            "clientId"
-          ],
-          "unique": false
-        },
-        {
           "name": "idx_oauth_access_tokens_oauth_client",
           "columns": [
             "oauthClientId"
@@ -30731,6 +30928,13 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "name": "idx_oauth_access_tokens_revoked_by_user",
           "columns": [
             "revokedByUserId"
+          ],
+          "unique": false
+        },
+        {
+          "name": "idx_oauth_access_tokens_refresh_expires",
+          "columns": [
+            "refreshExpiresAt"
           ],
           "unique": false
         }

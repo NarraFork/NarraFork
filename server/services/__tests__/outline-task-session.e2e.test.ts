@@ -1506,6 +1506,13 @@ describe("the whole loop: not finished, handed off, continued by the next sessio
 			]);
 		};
 		const wake = async (principal?: { version: 1; userId: string }) => {
+			// A wake follows a delivered row: one with nothing unread starts no model turn.
+			const { deliverInjection } = await import("../narrator-injection");
+			await deliverInjection(id, {
+				content: principal ? "The person answered your question." : "A background task finished.",
+				source: "test_wake",
+				schedule: "none",
+			});
 			let started = false;
 			// The previous run's finalizer may still hold the session for a moment after it is idle.
 			for (const deadline = Date.now() + 5_000; !started && Date.now() < deadline; ) {

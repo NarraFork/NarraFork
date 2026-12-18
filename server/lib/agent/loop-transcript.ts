@@ -50,7 +50,8 @@ export interface TranscriptToolResult {
 }
 
 let rowSequence = 0;
-const nextRowId = () => `loop-row-${++rowSequence}`;
+const LOOP_ROW_ID_PREFIX = "loop-row-";
+const nextRowId = () => `${LOOP_ROW_ID_PREFIX}${++rowSequence}`;
 
 function mediaType(format: string): string {
 	return format.includes("/") ? format : `image/${format === "jpg" ? "jpeg" : format}`;
@@ -113,6 +114,23 @@ export class LoopTranscript {
 		return text || images?.length || media?.length
 			? [...this.#rows, inputRow(text, images, media)]
 			: this.rows;
+	}
+
+	/**
+	 * The last row the host persisted (not one this transcript wrote itself), with its
+	 * `refs.seq` when the host row carried one. Rows carrying a seq are preferred, since
+	 * only stored rows have one. `null` when no host row is present.
+	 */
+	lastHostRow(): { id: string; seq?: number } | null {
+		let fallback: { id: string } | null = null;
+		for (let index = this.#rows.length - 1; index >= 0; index--) {
+			const row = this.#rows[index];
+			if (row.id.startsWith(LOOP_ROW_ID_PREFIX)) continue;
+			const seq = (row as { seq?: unknown }).seq;
+			if (typeof seq === "number" && Number.isFinite(seq)) return { id: row.id, seq };
+			fallback ??= { id: row.id };
+		}
+		return fallback;
 	}
 
 	/** Take over a host's rebuild: its rows are the conversation from here on. */
@@ -188,4 +206,56 @@ export class LoopTranscript {
 			return;
 		}
 	}
+}
+
+/**
+ * The rows a gate on one of a step's calls reads (a danger, plan or task reflection):
+ * the rows of the request that produced the step, then the step itself with every call
+ * in it settled. A loop writes its step only once the step's tools have run, so without
+ * this the reviewer would read a conversation in which the call it is asked about was
+ * never made, and could reasonably refuse a request it cannot trace.
+ *
+ * Calls that have a result carry it; the others carry `placeholder`, so every tool_use
+ * is answered and the reviewer's prompt can follow as the next input. The request still
+ * starts with the parent's bytes: the step only extends them.
+ */
+export function withGatedStep(
+	rows: readonly DbMessage[],
+	step: readonly ContentBlock[],
+	result: (toolUseId: string) => TranscriptToolResult | undefined,
+	placeholder: (toolUseId: string) => string,
+): DbMessage[] {
+	if (!step.some((block) => block.type === "tool_use")) return [...rows];
+	const transcript = new LoopTranscript(rows);
+	transcript.appendStep(step);
+	for (const block of step) {
+		if (block.type !== "tool_use") continue;
+		transcript.settleTool(
+			block.toolUseId,
+			result(block.toolUseId) ?? { output: placeholder(block.toolUseId) },
+		);
+	}
+	return transcript.rows;
+}
+
+/**
+ * Stored rows with one still-open call answered by `placeholder`, on a copy. A recovered
+ * gate (a call resumed after a restart) reads the host's rows, where the call it reviews
+ * is open; open calls never reach the model, so without this the reviewer would again
+ * read a conversation in which that call was never made. A settled call is left as it is.
+ */
+export function withOpenCallSettled(
+	rows: readonly DbMessage[],
+	toolUseId: string,
+	placeholder: string,
+): DbMessage[] {
+	for (let index = rows.length - 1; index >= 0; index--) {
+		const call = rows[index].toolCalls?.find((entry) => entry.toolUseId === toolUseId);
+		if (!call) continue;
+		if (call.status === "success" || call.status === "fail") return [...rows];
+		const transcript = new LoopTranscript(rows);
+		transcript.settleTool(toolUseId, { output: placeholder });
+		return transcript.rows;
+	}
+	return [...rows];
 }

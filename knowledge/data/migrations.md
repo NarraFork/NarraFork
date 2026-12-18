@@ -47,7 +47,7 @@ keywords:
   - __agg__
   - auto: 前缀
 status: draft
-verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
+verified_at: 549ee95ac50b4a8309d6a4cf86238bb2e01ba17c
 ---
 # 迁移（SQLite 与 PostgreSQL）
 
@@ -58,7 +58,7 @@ verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
 - PG：`bun run db:generate:pg --name <name>`、`db:check:pg`、`db:baseline:pg`、`db:resume:pg` 都走 `scripts/postgres-migrations.ts`，在隔离的 stage 目录里生成，再按 receipt → sql → snapshot → history → journal → legacy-cleanup 阶段发布（`postgres-migration-transaction.ts`，`Phase`）。中断后用 `resume` 按摘要校验续发。
 - PG 全量快照只有 `drizzle-postgres/meta/current_snapshot.json`；`_snapshot_history.json` 存小型谱系记录（idx、tag、id、prevId、snapshotDigest）。`baseline` 是结构快照收敛，不改写 SQL 和 journal。
 - PG schema 不要直接对正式目录跑裸 drizzle-kit；`drizzle.pg.config.ts` 指向隔离副本（`resolvePgSchemaPath` / `resolvePgStageOut`）。
-- 运行时：`server/db/migrate.ts` 按后端选择——PG 走 `runPostgresMigrationsOnce`，SQLite 走 `run-migrations.ts:runMigrations`。源码运行且 `./drizzle` 存在时读文件系统；编译后的二进制只用随构建内嵌的迁移数据（`server/generated/embedded-migrations-data`），没有有效内嵌数据则拒绝启动（`resolveMigrationsFolder`）。
+- 运行时：`server/db/migrate.ts` 按后端选择——PG 走 `runPostgresMigrationsOnce`，SQLite 走 `run-migrations.ts:runMigrations`。SQLite 分支经 `openOfflineDatabase` 打开主库：运行中的服务持有实例锁时以退出码 1 拒绝迁移，迁移期间自己持锁（`db/offline-connection.ts`）。源码运行且 `./drizzle` 存在时读文件系统；编译后的二进制只用随构建内嵌的迁移数据（`server/generated/embedded-migrations-data`），没有有效内嵌数据则拒绝启动（`resolveMigrationsFolder`）。
 - `run-migrations.ts` 还含大量针对历史库的修复和按 hash 补迁移逻辑（`applyPendingMigrationsByHash` 等），测试在 `run-migrations.test.ts`。
 - `scripts/check-sqlite-migration-assets.ts` 校验 SQLite 迁移资产（文件数、体积、journal 结构）。
 - 启动期数据回填（不是 drizzle 迁移）：`data-backfills.ts:applySqliteDataBackfills` 由 SQLite 生命周期适配器调用（`server/db/index.ts`），内容是叙述者 status/substatus 旧值折叠、trait、草稿隐私迁移等（草稿部分 `migrate-narrator-drafts.ts:migrateLegacyNarratorDraftTraits`），以及 `alias-selector-backfill.ts` 只给仍为 NULL 的 `narrators.title_slug` / `alias_selector` 补值。导入覆盖后的重算在 `recomputeNarratorAliasSelectors`，不在启动回填里。
@@ -70,6 +70,8 @@ verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
 - `migrate-role-to-disp.ts`（把 `role='system'` 改成 `disp`）和 `test-role-migration.ts` 是手动执行的一次性脚本，不在启动路径上；两者在 `narrator-body-access.guard.test.ts`、`narrator-history-writers.guard.test.ts` 里作为「一次性」例外登记。
 - 不改写已发布的 SQL 或 journal；回退已发布结构应追加补偿迁移（团队约定，见 CLAUDE.md，代码里由 receipt/摘要校验间接守护，具体拒绝条件未逐项核实）。
 
+- 只装触发器的迁移：`bun run db:generate --triggers-only --name <name>`、`bun run db:generate:pg --triggers-only --name <name>`。生成器把它转成 drizzle-kit 的 `--custom`，结构快照不变，再把 Drizzle 的空占位换成当前模型历史合同的完整安装 SQL（`generated-model-history-triggers.ts:modelHistoryContractOnlySql`）；只在前后两份快照都已有当前合同所需的表列、且文件仍是占位时才允许，SQLite 收尾脚本先装上一版合同再比对触发器目录，证明新合同能干净替换。已有迁移装过当前合同时（按合同写入 `model_history_revision_contracts` 的那行判断，`modelHistoryContractInstalled`），两个生成器都在 Drizzle 运行前拒绝，因为安装 SQL 用的是不带 IF NOT EXISTS 的 CREATE，重放第二次会失败。模型历史合同 v8（SQLite 0284、PG 0101）就是这样装的。
+
 ## 从哪读起
 - `scripts/generate-sqlite-migrations.ts`、`scripts/postgres-migrations.ts`：生成入口。
 - `server/db/run-migrations.ts`：运行时应用。
@@ -80,7 +82,9 @@ verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
 - 加迁移会让这些检查对新文件重新计算：`scripts/check-sqlite-migration-assets.ts`（CI static-checks 里跑，上限：4096 文件、总 128MiB、单 SQL 1MiB，测试 `tests/db/sqlite-migration-assets.test.ts`）、`tests/db/pg-*.test.ts`（PG 谱系与单基线，例如 `pg-metadata-assets.test.ts` 断言只留一份全量基线快照）、`server/db/run-migrations.test.ts`。
 - 编译后的二进制只用内嵌迁移数据：新增迁移文件由 `scripts/lib/build-materials.ts` 在构建时打进 `embedded-migrations-data.ts` / `embedded-postgres-migrations-data.ts`，无需另外登记。
 - 启动期数据回填写在 `data-backfills.ts`，必须幂等、每次启动都会跑、位置在迁移与 `ensureColumns` 之后、FTS 初始化之前（文件头注释的约束；挪动顺序会让索引建在错误内容上且不报错）；回填默认非致命，只有草稿迁移失败按 ERROR 记录。
-- `narrators.next_seq` 不在启动时修复（写路径首次占用时抬升下限），不要把全表扫描加回启动。
+- `narrator_runtime.next_seq` 不在启动时修复（写路径首次占用时抬升下限），不要把全表扫描加回启动。
+- 删 `narrators` 的 `next_seq`、`message_version`、`message_count` 的迁移（SQLite 0281、PG 0098）开头是生成器加的回填语句（`scripts/lib/narrator-counter-retirement.ts`：窄行已有值的保留，NULL 或缺行的取旧列），SQLite 收尾脚本只接受逐字节一致的这一条，缺了就拒绝生成；三列必须一起删。
+- 删 `narrators.model_history_revision` 的迁移（SQLite 0282、PG 0099，同时把模型历史合同升到 v7）开头同样由生成器加：先把非 0 旧值补进缺的窄行（`ON CONFLICT DO NOTHING`，已有窄行是 v6 触发器写的当前值），SQLite 再删全部 v6 触发器（SQLite 拒绝删除被触发器点名的列），然后才是 Drizzle 的 `DROP COLUMN`，末尾的 v7 安装把触发器装回。收尾脚本同样只接受逐字节一致的前缀；计数列和修订号不能在同一迁移里删。
 
 ## 相关
 - [表结构与 Drizzle](schema.md)

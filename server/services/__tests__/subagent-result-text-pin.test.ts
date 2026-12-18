@@ -192,7 +192,7 @@ async function launch(signal = new AbortController().signal) {
 
 const toolOutput = async (callId: string) =>
 	(await db.query.narratorToolCalls.findFirst({ where: eq(narratorToolCalls.id, callId) }))
-		?.outputJson;
+		?.legacyOutputJson;
 
 const receipt = (id: string, alias = "pin-run") =>
 	`<subagent_id>${alias}</subagent_id>\n\n[Pin run](nf-agent://open?id=${id})`;
@@ -210,7 +210,7 @@ describe("Agent receipt text", () => {
 			// Model the tool executor persisting the receipt it got from Agent.
 			await db
 				.update(narratorToolCalls)
-				.set({ status: "success", outputJson: output })
+				.set({ status: "success", legacyOutputJson: output })
 				.where(eq(narratorToolCalls.id, call.binding.toolCallId));
 		} finally {
 			gate.resolve();

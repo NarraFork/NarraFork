@@ -121,7 +121,7 @@ function callerCall(narratorId: string, toolUseId: string, toolCallId: string) {
 			toolUseId,
 			toolName: "Agent",
 			inputJson: {},
-			outputJson: "PENDING",
+			legacyOutputJson: "PENDING",
 			status: "running",
 			executionIdentityVersion: 1,
 			executionAttempt: 1,
@@ -210,7 +210,7 @@ function scriptPasses(
 }
 
 const toolOutput = (id = ORIGIN_ROW) =>
-	db.select().from(narratorToolCalls).where(eq(narratorToolCalls.id, id)).get()?.outputJson;
+	db.select().from(narratorToolCalls).where(eq(narratorToolCalls.id, id)).get()?.legacyOutputJson;
 const publicationRows = (logicalRunId: string | undefined) =>
 	db
 		.select()

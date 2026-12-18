@@ -35,7 +35,8 @@ const ROOT = join(import.meta.dir, "..", "..", "..");
 const DIRECT_WRITERS: Record<string, string> = {
 	// The persistence layer behind narrator-store, and the message query/edit layer.
 	"server/services/narrator-persistence.ts": "store implementation",
-	"server/services/narrator-block-sync.ts": "block rows: ledger block binding, body bytes",
+	"server/services/narrator-block-sync.ts":
+		"block rows: ledger block binding, body bytes, a step's flat text at its seal",
 	"server/services/narrator-body-writes.ts": "envelope bodies, their rows built from them",
 	"server/services/narrator-turns.ts": "the run's trigger envelope",
 	"server/services/narrator-block-targets.ts":
@@ -77,6 +78,12 @@ const DIRECT_WRITERS: Record<string, string> = {
 	"server/websocket/narrator-ws.ts": "question answer receipt",
 	// Session lifecycle, partial cleanup, refs and seq maintenance.
 	"server/services/narrator-service.ts": "fork refs, ownership transfer, purge",
+	"server/services/narrator-purge.ts": "background purge of deleted sessions",
+	"server/services/tool-output-cleared-backfill.ts": "one-time output_cleared flag backfill",
+	"server/services/tool-outputs-backfill.ts":
+		"background move of legacy results to narrator_tool_outputs; readers see the same value",
+	"server/services/tool-call-output.ts":
+		"a copied call's legacy result to its side row, inside the caller's COW/checkpoint transaction",
 	"server/services/narrator-session.ts": "partial cleanup, interrupted calls",
 	"server/services/narrator-refs-backfill.ts": "lazy fork ref backfill",
 	"server/services/narrator-refs/seq-store.ts": "ref seq shifting",

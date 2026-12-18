@@ -29,6 +29,10 @@ import {
 	yieldContextReader,
 } from "./context-composition-history";
 import { readContextSegments } from "./context-composition-projection";
+import {
+	narratorContextBlobSelectSql,
+	writeNarratorContextBlobsQuery,
+} from "./narrator-context-blobs";
 
 /** Post-compact transcripts are shown in one response. This only stops a runaway scan. */
 const SEGMENT_CAP = 4096;
@@ -77,13 +81,18 @@ export function createContextCharacterService(database: Database) {
 }
 
 export function createContextCharacterServiceFromQuery(query: ContextQuery) {
-	const metadata = (id: string) =>
-		query.get<Meta>(
-			`SELECT runtime_registration_json AS "registration", context_system_chars AS "systemChars",
-			 context_summary_chars AS "summaryChars", context_tools_chars AS "toolsChars",
-			 context_usage_snapshot_json AS "usage" FROM narrators WHERE id = ?`,
+	const usageBlob = narratorContextBlobSelectSql(["contextUsageSnapshotJson"]);
+	const metadata = async (id: string) => {
+		const row = await query.get<Omit<Meta, "usage"> & { contextUsageSnapshotJson: string | null }>(
+			`SELECT n.runtime_registration_json AS "registration", n.context_system_chars AS "systemChars",
+			 n.context_summary_chars AS "summaryChars", n.context_tools_chars AS "toolsChars",
+			 ${usageBlob.columns} FROM narrators n ${usageBlob.join} WHERE n.id = ?`,
 			[id],
 		);
+		if (!row) return null;
+		const { contextUsageSnapshotJson: usage, ...rest } = row;
+		return { ...rest, usage } satisfies Meta;
+	};
 
 	async function historySegments(
 		id: string,
@@ -113,10 +122,26 @@ export function createContextCharacterServiceFromQuery(query: ContextQuery) {
 	}
 
 	async function writeSnapshot(id: string, snapshot: ContextUsageSnapshot | null) {
-		await query.run("UPDATE narrators SET context_usage_snapshot_json = ? WHERE id = ?", [
-			snapshot ? JSON.stringify(snapshot) : null,
-			id,
-		]);
+		// The side row, not the wide `narrators` row (`narrator-context-blobs.ts`).
+		await writeNarratorContextBlobsQuery(query, id, { contextUsageSnapshotJson: snapshot });
+	}
+
+	/**
+	 * The newest usage snapshot of each narrator whose provider request is still running,
+	 * not yet written. A request used to write its ~16 KB snapshot onto the wide `narrators`
+	 * row two or three times (pin, provider usage, request end); now it is held here and
+	 * written once, when the request ends ({@link flush} from `storeFinal`) or, for a request
+	 * that never reports its end, when the run ends. A crash loses only this snapshot, a
+	 * cache the next request rebuilds. {@link get} reads it ahead of the column, so a reader
+	 * in this process never sees an older snapshot than before.
+	 */
+	const unwritten = new Map<string, ContextUsageSnapshot | null>();
+
+	async function flush(id: string) {
+		if (!unwritten.has(id)) return;
+		const snapshot = unwritten.get(id) ?? null;
+		unwritten.delete(id);
+		await writeSnapshot(id, snapshot);
 	}
 
 	async function publishPin(id: string, composition: ContextCharCache, segments: ContextSegment[]) {
@@ -148,10 +173,21 @@ export function createContextCharacterServiceFromQuery(query: ContextQuery) {
 		async cancel() {},
 		async dispose() {},
 		async settled() {},
+		/** Hold a request's newer usage snapshot; written by `storeFinalUsage` or `flushUsage`. */
 		async storeUsage(id: string, snapshot: ContextUsageSnapshot) {
 			const value = boundedContextSnapshot(snapshot);
 			if (!value) return;
-			await writeSnapshot(id, value);
+			unwritten.set(id, value);
+		},
+		/** A request's last usage snapshot: written now, with nothing held behind it. */
+		async storeFinalUsage(id: string, snapshot: ContextUsageSnapshot) {
+			const value = boundedContextSnapshot(snapshot);
+			if (value) unwritten.set(id, value);
+			await flush(id);
+		},
+		/** Write what a run left held (a request that ended without reporting its end). */
+		async flushUsage(id: string) {
+			await flush(id);
 		},
 		async storeRuntime(id: string, values: { systemChars?: number; toolsChars?: number }) {
 			const systemChars =
@@ -189,7 +225,7 @@ export function createContextCharacterServiceFromQuery(query: ContextQuery) {
 					inputCharacters: counts,
 					composition: null,
 				});
-				await writeSnapshot(id, snapshot);
+				unwritten.set(id, snapshot);
 				await query.run("DELETE FROM narrator_context_pins WHERE narrator_id = ?", [id]);
 				return null;
 			};
@@ -225,7 +261,7 @@ export function createContextCharacterServiceFromQuery(query: ContextQuery) {
 				});
 				if (!snapshot) return null;
 				await publishPin(id, composition, segments);
-				await writeSnapshot(id, snapshot);
+				unwritten.set(id, snapshot);
 				return composition;
 			}
 			if (
@@ -287,7 +323,7 @@ export function createContextCharacterServiceFromQuery(query: ContextQuery) {
 				});
 				if (!snapshot?.composition) return await unknown();
 				await publishPin(id, snapshot.composition, segments);
-				await writeSnapshot(id, snapshot);
+				unwritten.set(id, snapshot);
 				return snapshot.composition;
 			} finally {
 				stop();
@@ -298,7 +334,11 @@ export function createContextCharacterServiceFromQuery(query: ContextQuery) {
 			signal?.throwIfAborted();
 			const meta = await metadata(id);
 			if (!meta) throw new NotFoundError("Narrator", id);
-			const usage = parseContextSnapshot(meta.usage);
+			// A held snapshot is newer than the column; read it as the column would hold it.
+			const held = unwritten.get(id);
+			const usage = parseContextSnapshot(
+				unwritten.has(id) ? (held ? JSON.stringify(held) : null) : meta.usage,
+			);
 			const pinned = usage?.composition;
 			if (pinned) {
 				const row = await query.get<{ json: string }>(
@@ -380,11 +420,32 @@ export async function freezeNarratorContextComposition(
 	);
 }
 
-export async function storeNarratorContextUsage(
+/**
+ * Note a provider request's newer usage snapshot (its provider-reported usage). Held in
+ * memory and written with the request's last snapshot, so a request writes its
+ * `narrator_context_blobs` row once instead of on every report.
+ */
+export async function noteNarratorContextUsage(
 	narratorId: string,
 	snapshot: ContextUsageSnapshot,
 ): Promise<void> {
 	await (await currentService()).storeUsage(narratorId, snapshot);
+}
+
+/** Write a provider request's last usage snapshot: the one write the request makes. */
+export async function storeNarratorContextUsage(
+	narratorId: string,
+	snapshot: ContextUsageSnapshot,
+): Promise<void> {
+	await (await currentService()).storeFinalUsage(narratorId, snapshot);
+}
+
+/**
+ * Write the snapshot a run left held, for a request that ended without reporting its end
+ * (an abort or a throw out of the provider stream). Called when the run ends.
+ */
+export async function flushNarratorContextUsage(narratorId: string): Promise<void> {
+	await (await currentService()).flushUsage(narratorId);
 }
 
 export async function invalidateContextCharacterCache(

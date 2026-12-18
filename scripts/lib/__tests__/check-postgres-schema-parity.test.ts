@@ -523,8 +523,8 @@ describe("real schema parity", () => {
 		expect(validateCoverage(source, target)).toEqual([]);
 	});
 
-	test("covers 153 tables and 1998 columns", () => {
-		expect(target.tables.length).toBe(153);
+	test("covers 157 tables and 2014 columns", () => {
+		expect(target.tables.length).toBe(157);
 		// 1714 SQLite-derived columns include disk_outcome and the two editor recovery columns,
 		// plus the three PG-only insert_seq identity columns.
 		// The numeric context stats replace the 5-column page cache with pins (3) and stats (4).
@@ -585,7 +585,20 @@ describe("real schema parity", () => {
 		// Explicit message tasks add six columns without a second completion status.
 		// Write-time path locks add team_path_locks (6) and drop team_work_items.exclusive_key.
 		// The composer's long-paste threshold adds user_preferences.composer_paste_attachment_chars.
-		expect(target.tables.reduce((count, table) => count + table.columns.length, 0)).toBe(1998);
+		// Primary-model cached compaction adds narrators.compact_use_primary_model_override.
+		// Schema prep adds maintenance_jobs (4), narrators.deleted_at and
+		// narrator_tool_calls.output_cleared.
+		// The narrator blob split adds narrator_context_blobs (4); the old narrators columns stay
+		// (renamed legacy* in TypeScript only).
+		// Restart-settled notices add runtime_publication_outbox.passive.
+		// The summary move adds narrator_context_blobs.context_summary.
+		// The runtime split adds narrator_runtime (2); narrators.model_history_revision stays as the seed.
+		// The counters move adds narrator_runtime next_seq, message_version and message_count (3),
+		// and retiring them drops the same three columns from narrators.
+		// Contract v7 drops narrators.model_history_revision (1): the runtime row carries it alone.
+		// The tool results split adds narrator_tool_outputs (2); narrator_tool_calls.output_json stays
+		// (legacyOutputJson in TypeScript) until results have moved.
+		expect(target.tables.reduce((count, table) => count + table.columns.length, 0)).toBe(2014);
 		expect(
 			target.tables
 				.find((table) => table.name === "user_recent_tabs")
@@ -688,7 +701,7 @@ describe("real schema parity", () => {
 				?.columns.map((column) => column.property),
 		).toEqual(["id", "installedVersion"]);
 		for (const [tableName, property, name] of [
-			["narrators", "modelHistoryRevision", "model_history_revision"],
+			["narrator_runtime", "modelHistoryRevision", "model_history_revision"],
 			["narrator_messages", "bodyRevision", "body_revision"],
 			["narrator_tool_calls", "modelRevision", "model_revision"],
 		]) {
@@ -698,6 +711,12 @@ describe("real schema parity", () => {
 					?.columns.find((column) => column.property === property),
 			).toMatchObject({ name, pgType: "integer", notNull: true, defaultExpression: "0" });
 		}
+		// The revision lives on the runtime row alone (contract v7).
+		expect(
+			target.tables
+				.find((table) => table.name === "narrators")
+				?.columns.some((column) => column.name === "model_history_revision"),
+		).toBe(false);
 		expect(
 			target.tables
 				.find((table) => table.name === "user_git_identities")
@@ -713,13 +732,19 @@ describe("real schema parity", () => {
 				.find((table) => table.name === "background_tasks")
 				?.columns.find((column) => column.property === "backgroundKind"),
 		).toMatchObject({ name: "background_kind", notNull: true, defaultExpression: '"task"' });
-		for (const name of ["narrators", "api_requests"]) {
+		for (const name of ["narrator_context_blobs", "api_requests"]) {
 			expect(
 				target.tables
 					.find((table) => table.name === name)
 					?.columns.map((column) => column.property),
 			).toContain("contextUsageSnapshotJson");
 		}
+		// The split keeps the physical narrators column under its legacy TypeScript name.
+		expect(
+			target.tables
+				.find((table) => table.name === "narrators")
+				?.columns.find((column) => column.property === "legacyContextUsageSnapshotJson"),
+		).toMatchObject({ name: "context_usage_snapshot_json" });
 		expect(
 			target.tables
 				.find((table) => table.name === "narrator_worktree_resources")
@@ -848,13 +873,15 @@ describe("real schema parity", () => {
 			"narrator_tool_continuations.insert_seq:byDefault",
 			"narrators.insert_seq:byDefault",
 		]);
-		const nextSeq = target.tables
-			.find((table) => table.name === "narrators")
-			?.columns.find((column) => column.name === "next_seq");
-		expect(nextSeq).toMatchObject({
+		// The ref seq counter lives in narrator_runtime only (NULL reads 0).
+		const column = (table: string, name: string) =>
+			target.tables
+				.find((candidate) => candidate.name === table)
+				?.columns.find((candidate) => candidate.name === name);
+		expect(column("narrators", "next_seq")).toBeUndefined();
+		expect(column("narrator_runtime", "next_seq")).toMatchObject({
 			pgType: "integer",
-			notNull: true,
-			defaultExpression: "0",
+			notNull: false,
 		});
 	});
 

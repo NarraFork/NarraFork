@@ -44,14 +44,14 @@ keywords:
   - narrafork-test-
   - HTMLElement.prototype
 status: draft
-verified_at: d5149778b81995ac802b8e62a8a1660120713de6
+verified_at: b105ad3b0f5ba12563a527ba3cd8a8f8713eeb9b
 ---
 # 测试
 
 测试用 `bun:test`，文件与源码并排（`*.test.ts(x)`），跨模块的放 `tests/`（`tests/frontend`、`tests/server`、`tests/shared`、`tests/scripts`、`tests/db`、`tests/remote-access`）。
 
 ## 关键规则
-- `bun run test` = `bun test --isolate`（`package.json`）；`test:fast` 不隔离。CI 一律带 `--isolate`。`bunfig.toml` 里只有 `[test].preload = ["./tests/preload.ts"]`，隔离只能走命令行。单文件通过、混跑失败时先加 `--isolate` 复跑（`docs/TESTING.md` 称原因是共享模块级原型被测试改写；这一因果未核实，仓库内确有多处测试改 `HTMLElement.prototype`）。
+- `bun run test` = `bun test --isolate`（`package.json`）；`test:fast` 不隔离。CI 一律带 `--isolate`。`bunfig.toml` 里只有 `[test].preload = ["./tests/preload.ts"]`，隔离只能走命令行。`bunfig.toml`（根目录）不设 `[install].registry`，`vscode-extension/` 没有 bunfig：Dependabot 在仓库检出里跑 `bun install`，提交进来的镜像会被写进 `bun.lock`。本地要用 npmmirror 放 `~/.bunfig.toml` 或 `BUN_CONFIG_REGISTRY`；镜像生效时改依赖会把每条都写成镜像 tarball URL，改依赖时临时用 `BUN_CONFIG_REGISTRY=https://registry.npmjs.org`。`ci-workflow.test.ts` 断言两处都没有提交 registry、`bun.lock` 不含 npmmirror/npmjs tarball URL。单文件通过、混跑失败时先加 `--isolate` 复跑（`docs/TESTING.md` 称原因是共享模块级原型被测试改写；这一因果未核实，仓库内确有多处测试改 `HTMLElement.prototype`）。
 - `tests/preload.ts` 在每个测试进程里：创建临时 HOME/`NARRAFORK_HOME`（`narrafork-test-*`），拒绝指向真实 `~/.narrafork`，设置 `NARRAFORK_TEST=1`，从预迁移的 SQLite 模板播种数据库（`tests/sqlite-template.ts`），并在 `beforeEach/afterEach` 里把 `settings` 单例恢复到预载快照；预载时关掉 `requestEvidence.ringEnabled` 和 `workspace.localExecutor`（后者免得建本地终端的测试拉起真的本机执行器进程），需要的测试自己打开。`tests/preload-isolation.test.ts` 校验这件事，CI 先单独跑它。
 - CI（`.github/workflows/ci.yml`）：static-checks（含知识树检查 `bun scripts/knowledge.ts check`）、build（前端构建 + tsgo + 远程前端构建，产物上传）、tests 四分片（`matrix.shard: [1..4]`）、最后 CI Gate。分片入口 `bun scripts/run-ci-tests.ts --isolate --only-failures --shard=N/4 --parallel=2 --timings=… --update-timings --reporter=junit`；`run-ci-tests.ts:buildNativeTestCommand` 只接受这组固定参数；计时文件 `.github/test-timings.json` 仅作调度提示，bun 仍自行发现全部测试文件；它不会自动更新，缺提示的新文件不按耗时均衡，积累多了某个分片会明显变慢（曾只覆盖 3324 个文件里的 1993 个，最慢分片比最快的多一倍）。刷新：`bun scripts/refresh-test-timings.ts [--run <id>…]` 下载每次 CI 运行四个分片的 `ci-test-results-N` artifact（每片的 `ci-test-timings.json` 恰好是它跑过的文件），校验四片齐全、互不重叠、符合 runner 的校验和 512 KiB 上限后合并（`mergeShardTimings`），再按文件对跑过它的各次运行取平均（`averageRunTimings`），按路径排序写回；默认取推送到 main 的最近三次成功 CI（`event=push`，fork 上名为 main 的 PR 分支不算）。单次运行不够：曾有一次提示四片均为约 1290s，实际第 4 片因 runner 慢跑了 1953s。
 - 测试作业的系统依赖：zstd/podman/git/acl/python3 是 runner 镜像自带的，只在缺了才走 apt（依次换三个签名镜像源），不跑 `apt update`；ripgrep 从上游固定版本（14.1.1 musl）下载，按写死的 SHA-256 校验后装到 `/usr/local/bin`（原来每片都 apt update，常态十几秒、镜像慢时上百秒）。之后拉 `postgres:17-alpine` 镜像，并安装固定版本 Chrome（146.0.7680.31）到 `NF_TEST_CHROMIUM_PATH`；`tests/scripts/ci-workflow.test.ts` 本身断言工作流的权限、动作 pin、各步骤顺序。
@@ -63,6 +63,7 @@ verified_at: d5149778b81995ac802b8e62a8a1660120713de6
 - 文件数据库夹具关闭时先等待读 Worker 退出，再 `sqlite.close(true)` 立即释放准备语句；否则默认延迟关闭可让 Windows 的 WAL 文件保持占用。目录清理仍必须成功，不能用吞掉 `EBUSY` 来代替资源释放（`narrator-worker-fixture.ts`）。
 - 断言 Worker 读失败时先把 promise 结算完再交给 `expect`：Bun 的 `.rejects` 匹配器可能卡住复用的读 Worker，故用 `settleWorkerRead(...).result()`（`file-worker-database.ts`）或 `captureWorkerRejection` / `captureWorkerRejectionThrower`（`narrator-worker-fixture.ts`）。等待 Worker 读之后才发生的事件时，轮询必须让出宏任务（如 `setTimeout`），只 `await Promise.resolve()` 的循环会永远空转（`workspace-title.test.ts:modelCalled`）。
 - SQLite 方言守卫按具体源登记，而非放宽整个模块：单会话 Spec 的 JSON1 `json_extract/json_set` 已在 `sqlite-dialect-inventory.guard.test.ts` 为 `server/routes/user-preferences.ts` 精确登记 `handle/json1`。PG 的等价 JSON 点读/原位写仍待 port，不能为过测试退回拉取全部历史 layout map。
+- 完整性检查的 `SQLITE_CORRUPT` / `SQLITE_NOTADB` 判断集中在 `server/db/integrity-protocol.ts:isIntegrityCorruption`；方言清单为该模块登记 `errorCode`，检查进程和数据库重试告警复用同一判断。
 - Recall 授权查询的 SQLite 能力只在 `server/services/search/recall-authority.ts` 逐项登记 `drizzleDialect` / `handle`；读取经 `worker-required`，不得退回主线程。会话发现及实时授权另有 SQLite 与 PostgreSQL 契约测试（见[全文搜索](../data/search.md)）。
 - 数据库相关测试默认走 SQLite；PG 迁移基线有专门测试（`tests/db/pg-*.test.ts`）。
 

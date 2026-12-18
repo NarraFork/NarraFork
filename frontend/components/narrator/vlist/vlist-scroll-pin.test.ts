@@ -22,6 +22,7 @@ import { rowWithElements } from "@shared/narrator-blocks/message-blocks";
 import { resolveOlderHistoryAutoLoad } from "../history/older-history-auto-load";
 import { installCanvasStub } from "./measure/test-canvas-stub";
 import { sliceBracketedRegion } from "./source-slice";
+import { findFoldedTextJumpRow, openFoldedTextJumpRow } from "./vlist-round-fold-jump";
 
 beforeAll(() => {
 	installCanvasStub();
@@ -142,6 +143,11 @@ async function loadedTopHarness(itemCount = 40, narratorId = "loaded-top") {
 			events.push(`window:${top}`);
 		},
 		requestAnimationFrame: () => 1,
+		// No finished round folds text here, so the folded-text reveal finds nothing.
+		findFoldedTextJumpRow,
+		openFoldedTextJumpRow,
+		renderItemsRef: { current: [] },
+		setInteraction: () => {},
 	};
 	const writeCore = shellScrollCallback<(top: number, advance: boolean) => void>(
 		source,
@@ -391,9 +397,7 @@ describe("loaded-history scroll-to-top action", () => {
 				},
 				narratorId: "loaded-top",
 				dataSource: undefined,
-				onPromoteRound: () => {},
 				PAGE_PADDING: 16,
-				renderItemsRef: { current: [] },
 				t: (key: string) => key,
 			});
 			const pendingJump = jump({ domIds: ["missing"], targetIds: ["missing"] });
@@ -510,9 +514,7 @@ describe("loaded-history scroll-to-top action", () => {
 					messageIdFromTarget: (id: string) => id,
 					resolveJumpTargetSeq: async () => null,
 					dataSource: undefined,
-					onPromoteRound: () => {},
 					PAGE_PADDING: 16,
-					renderItemsRef: { current: [] },
 					t: (key: string) => key,
 				});
 				expect(await jump({ domIds: ["missing"], targetIds: ["missing"] })).toBe(false);
@@ -787,6 +789,7 @@ describe("loaded-history scroll-to-top action", () => {
 			reflectionTakeOverCacheRef: { current: new Map() },
 			permissionHeightReportersRef: { current: new Map() },
 			heightOverrideWidthsRef: { current: new Map() },
+			mermaidViewMemoryRef: { current: null },
 			resizeDirtyKeysRef: { current: new Set() },
 			useEffect: (callback: () => void) => callback(),
 		};

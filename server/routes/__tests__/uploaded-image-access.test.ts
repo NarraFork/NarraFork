@@ -45,6 +45,7 @@ await dbFixture.ready;
 const realDbModule = { ...(await import("../../db")) };
 mock.module("../../db", () => ({ ...realDbModule, db, sqlite }));
 const { narratorService } = await import("../../services/narrator-service");
+const { drainNarratorPurge } = await import("../../services/narrator-purge");
 const { narratorPersistence } = await import("../../services/narrator-persistence");
 const {
 	lastReferenceLookupStatsForTests,
@@ -132,7 +133,7 @@ function addToolImage(narratorId: string, messageId: string, image: ImageRef) {
 			toolUseId: generateId(),
 			status: "success",
 			createdAt: now,
-			outputJson: encodeToolOutput("inspected", {
+			legacyOutputJson: encodeToolOutput("inspected", {
 				images: [
 					{
 						imageId: image.imageId,
@@ -388,7 +389,7 @@ describe("forged references", () => {
 				toolUseId: generateId(),
 				status: "success",
 				createdAt: now,
-				outputJson: encodeToolOutput(text),
+				legacyOutputJson: encodeToolOutput(text),
 			})
 			.run();
 	}
@@ -401,7 +402,7 @@ describe("forged references", () => {
 		});
 		addTextToolOutput(attacker, forged);
 		const [call] = db
-			.select({ output: narratorToolCalls.outputJson })
+			.select({ output: narratorToolCalls.legacyOutputJson })
 			.from(narratorToolCalls)
 			.where(eq(narratorToolCalls.narratorId, attacker))
 			.all();
@@ -518,6 +519,8 @@ describe("other legitimate viewers", () => {
 		const forked = await narratorService.forkNarrator(source, null, { inheritMode: "full" });
 		await db.update(narrators).set({ ownerUserId: forkOwner }).where(eq(narrators.id, forked.id));
 		await narratorService.remove(source);
+		// The delete tombstones; the purge job removes the rows.
+		await drainNarratorPurge();
 		const [kept] = db
 			.select({ owner: narratorMessages.narratorId })
 			.from(narratorMessages)

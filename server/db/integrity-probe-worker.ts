@@ -17,6 +17,7 @@ import {
 	encodeIntegrityReport,
 	type IntegrityProbeMode,
 	type IntegrityProbeReport,
+	isIntegrityCorruption,
 	MAX_REPORT_DETAIL_CHARS,
 	MAX_REPORT_FINDINGS,
 } from "./integrity-protocol";
@@ -66,11 +67,10 @@ function runProbe(): IntegrityProbeReport {
 			durationMs: Date.now() - startedAt,
 		};
 	} catch (err) {
-		// A throw here means SQLite itself refused to read the file (malformed image, I/O error).
 		return {
-			status: "corrupt",
+			status: isIntegrityCorruption(err) ? "corrupt" : "unavailable",
 			mode,
-			details: err instanceof Error ? err.message : String(err),
+			details: (err instanceof Error ? err.message : String(err)).slice(0, MAX_REPORT_DETAIL_CHARS),
 			durationMs: Date.now() - startedAt,
 		};
 	} finally {

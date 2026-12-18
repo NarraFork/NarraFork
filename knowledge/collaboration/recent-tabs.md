@@ -69,7 +69,7 @@ keywords:
   - pendingApprovalCount
   - project_id
 status: draft
-verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
+verified_at: 03a55e0417483ce9e0030f716115938d007699a4
 ---
 # 最近标签页
 
@@ -101,12 +101,13 @@ verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
   - 项目标签的悬停卡片数据只在这条运行时路径上算（`recent-tab-projects.ts:enrichProjectTabs`，不在分页列表里）：读得了项目（`resolveProjectGate`）才给 `projectPath`（项目目录）、`activeSessionCount` / `waitingSessionCount`（链到该项目、此刻 `working`/`waiting`、本人读得了的 primary 会话，`narratorReadableWhere`）、`teamCount`（活跃且协调者读得了的团队）；读不了或已删的项目全为 null。上限：每次请求最多 20 个项目标签（`PROJECT_TAB_DETAIL_LIMIT`），两条连接查询经读 worker（`readQuery`，`worker-required`，5s 超时）各最多读 `PROJECT_TAB_ROW_CAP` + 1 = 201 行，只读正在运行的会话，不对项目历史做 `COUNT(*)`；碰到上限时 `projectCountsCapped`，卡片显示「N+」。卡片（`RecentTabDetailCard.tsx:ProjectTabDetails`）没有进行中的会话时写「没有进行中的会话」，等待数和团队数为 0 时不显示。测试 `recent-tab-projects.test.ts`（真实 ACL：别人的私有会话/团队不计，失去项目读权限后为空）、`recent-tab-project-coordinator.test.tsx`。
 - 关闭、清空、解散文件夹会生成撤销令牌，内存里每用户一份、30 秒过期、全局最多 1000 份；令牌只在版本未变时可还原，否则 409（`restoreRecentTabs`）。进程重启后令牌失效。
 - 被标记为 `hiddenFromLists` 的叙述者不会写入标签（`withoutHiddenNarratorTabs`）；归档前会记下它所在的文件夹，取消归档时放回，文件夹已不存在则回到顶部（`rememberArchivedTabPlacement`、`restoreArchivedTabPlacement`）。
-- 旧版把标签存在偏好 JSON 里；首次访问时在锁内迁移，启动后还会分批（每批 100 个用户）补迁，找人的函数都会先等这次补迁完成（`ensureMigratedLocked`、`ensureAllRecentTabsMigrated`）。写入同时维护一份最多 20 条的旧格式影子。
+- 旧版把标签存在偏好 JSON 里；首次访问时在锁内迁移，启动后还会分批（每批 100 个用户）补迁，找人的函数都会先等这次补迁完成（`ensureMigratedLocked`、`ensureAllRecentTabsMigrated`）。旧的 `user_preferences.recent_tabs` 列只在迁移时读一次，之后的写入不再回写它（列本身保留，未删）。
 - 作为接收人来源：`getRecentTabUserIdsForNarrator`（按用户 id 游标分批查，可带上限）、`...ByRecency`（按最近访问排序取前 N）、`getRecentTabUserIdsForTeamTrees`（团队协调者及其子代理）。用的是 `represented_narrator_id` 索引，所以子代理标签也算，团队标签不算。使用方：通知中心扇出、外部 IM 提醒、IM 网关的状态通知与 `/list`（读整表后滤掉团队标签，一行都不列）、项目成员变更与共享时的受影响用户（`project-membership.ts`、`narrator-sharing.ts`）。持有标签本身不是授权，各使用方仍要自己再判读权。
 
 - 数据导出只带一张相关表：`recent_tab_archive_marks`（归档时记下的文件夹位置，`snapshot-protocol.ts:SNAPSHOT_TABLES.sessions`）；`user_recent_tabs` 本身不导出。
 
 ## 前端
+- `RecentTabPinDivider` 的 `onBlur` 检查 `relatedTarget`：焦点仍在分隔线内时保留清空按钮，避免从「+」按 Tab 切换时提前卸载目标。焦点离开分隔线时才重置焦点状态。
 - `frontend/hooks/useRecentTabs.ts`（分页读、乐观更新、撤销提示、`user:recent_tabs_delta` 帧的合并）与 `useRecentTabsWS.ts`（订阅叙述者状态/标题等列表事件）；`recent-tabs-utils.ts`、`recent-tab-folders.ts`（把平铺列表按文件夹分组成渲染行；排布规则本身在 `shared/recent-tab-layout.ts`，前后端共用）。
 - 列表状态有独立的 `statusEpoch/statusRevision` 水位（`useRecentTabsWS.ts:acceptRecentTabsStatusVersion`）：同 epoch 拒绝更小 revision，相等可用；legacy/非法版本兼容且不改水位。轻量快照先过管理器只读 `isStatusVersionStale`，再过列表域水位，不推进完整状态水位；过期状态不妨碍同帧的独立标题/终端计数更新。完整 `substatus_change` 走 status 路径并标 `stateOnly`（对会话标签更新状态/favicon，但不新发声音/PWA），旧的仅标签帧保留稀疏语义。连接建立清本地水位与通知资格快照，取消关注某会话时移除两者（`useRecentTabsWS.test.ts`）。
 - 去哪：`recent-tabs-utils.ts:recentTabHref`（会话 `/narrators/:id`、项目 `/projects/:id`、团队 `/narrators/:id?team=open&project=:projectId`，即协调者的会话页并铺开团队列，`team-session-link.ts:teamSessionHref`），行的点击、键盘 Enter（行上的 `data-tab-href`，`navRowHref`，都经 `recentTabNavigation` 拆成路径与查询交给路由）和「在窗口中打开」（`recentTabWindowHref`：团队开完整应用的会话页，不是聊天窗口）都按它。团队标签保留自己的类型、计数和固定，只是去处变了。
@@ -115,6 +116,7 @@ verified_at: 8f9f537042640fe64ee8c964cc48cb5c63cecc42
 - 固定按钮：`PinToSidebarButton.tsx`（项目页标题旁、团队徽标弹层里；项目页的团队卡片不带固定按钮；团队只在活跃时给，见[团队面板与审批](teams/page.md)）。是否已置顶：标签在侧栏已载入的行里就直接用那一行（`recent-tab-page-pin.ts:loadedSidebarPin`，跟着侧栏即时变）；不在（可能排在第 50 行之后）就用 React Query 读 `GET /recent-tabs/state`（键 `recentTabStateQueryKey(scope, key)`，含已验证 userId、认证代际与访问代际，前缀为 `["user-preferences", "recent-tab-state"]`，60 秒内算新鲜）。它与分页列表共用当前访问作用域；换凭据或权限时失效旧作用域，旧请求结果不能覆盖新作用域。缓存仍在 `["user-preferences"]` 下，但不能为了确认身份或置顶状态加载完整偏好；按需读取轻量 UI 偏好，换账号不会看到上一个账号的置顶状态（测试见 `PinToSidebarButton.test.tsx` 的换账号用例），读到之前按钮禁用，免得把已置顶的再置顶一次（`resolvePagePin`）。这个读在三种时候被标为过期（`useRecentTabs.ts:invalidateRecentTabStates`）：任何 delta（本页的写入或别的客户端的 `user:recent_tabs_delta` 帧，都经 `applyRecentTabsDeltaAndFollowUp`）碰到该键；列表因缺口或重连从第一页重载（`refreshRecentTabsLoadedWindow` 的 `reset`、`refreshRecentTabsAfterReconnect`）；按钮自己点完。点了走 `useRecentTabs.ts:setRecentTabPinnedFromPage`（置顶 = 带 `pin: true` 的 upsert，取消 = 普通 unpin，标签留着），失败（含 409 `RECENT_TAB_REFUSED`）弹红色提示。测试 `PinToSidebarButton.test.tsx`。项目列表卡片没有菜单，没加。
 - 团队标签的图标：协调者的 `NarratorStatusIcon` 加团队角标（`RecentTabIcon.tsx:TeamTabIcon`，图标上不再带待批数）；成员有等待的事时，行尾是琥珀色数字 = 待批 + 可合并（`RecentTabs.tsx:TeamWaitingBadge`，与协调者会话页团队徽标的计数同一口径）；悬停卡片显示状态、待批数与「N 项可以合并」（`RecentTabDetailCard.tsx`）。测试 `recent-tab-project-coordinator.test.tsx`、`recent-tab-teams.test.ts`。
 - 协调者的会话标签和团队标签可能并排、同名：会话标签保持原样（它的 `represented_narrator_id` 决定通知收件人，不能去掉或合并），行标题后加一个暗色「协调者」小字（`RecentTabs.tsx:RecentTabTitle`，判定 `recent-tabs-utils.ts:isCoordinatorSessionTab` = `narrator` 类型且运行时补丁的 `teamSession` 为真；团队里只有协调者是 primary），悬停卡片多一行说明。`teamSession` 列入 `RECENT_TAB_RUNTIME_KEYS`，列表重取时沿用，标签不闪。
+- `RecentTabMenu.tsx:RecentTabPinDivider` 是置顶与未置顶之间的分隔线：右端在悬停（触屏常显）时显示「+」和（有可清空标签时）清空空闲会话按钮。「+」一直挂载在 DOM 与 Tab 顺序里，隐藏时只有 `opacity: 0` 与 `pointer-events: none`：分隔线悬停、触屏或键盘焦点（`onFocus`/`onBlur`）都会让它显现，Tab 到它后回车即可打开。「+」调用 `RecentTabs.tsx:handleNewNarrator`，以空目标（`setNewNarratorTarget({})`）打开新建会话弹窗，弹窗沿用默认工作目录，创建后走 `handleNewNarratorHereCreated` 加标签并跳到新会话；清空走 `clearTabs("inactive_narrators", activeTabKey)`。
 - `frontend/components/nav/RecentTabs.tsx` 是侧栏主体；拖拽模型 `recent-tab-drag-model.ts`/`recent-tab-drop-target.ts`/`useRecentTabsDrag.ts`，外部拖入 `useRecentTabExternalDrop.ts`，键盘导航 `recent-tab-keyboard-nav.ts`，触摸滑动 `useRowSwipe.tsx`（右滑关闭、左滑开菜单）。
 - 文件夹只有折叠/展开两种显示，是每台设备的状态，存 localStorage，不上服务器（`useFolderDisplay.ts`，缺省展开）。旧的「预览前 N 个」已去掉：`folderPreviewCount` 列和 PATCH 的 `previewCount` 只为兼容旧数据保留，前端不再读写。
 - 建文件夹有两条路：把会话拖到另一个松散会话上（合并），或会话菜单「移到文件夹…」（选已有文件夹，或 `POST /recent-tabs/folders` 不带 `sourceKey` 建单成员文件夹）。新建后弹出命名框，默认名取成员共同目录名（`defaultFolderTitle`）。关闭超过 3 个成员的文件夹先确认。

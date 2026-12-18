@@ -6,7 +6,7 @@
  * on the host. Phase 6-9 flags stay false until their handler and tests ship.
  *
  * The request/response types below are mirrored in
- * remote-executor/internal/rpc/editor_contracts.go and pinned by the shared
+ * executor/internal/rpc/editor_contracts.go and pinned by the shared
  * fixture editor-provider-contracts.golden.json (decoded strictly by Go and
  * type/enum-checked by TS). Raw read and durable write are individually negotiated;
  * watch remains unavailable until its handler and tests ship.
@@ -198,7 +198,7 @@ export interface EditorQueryResult {
 }
 
 /** A new writer must negotiate actual target-queue ownership, not legacy persistent fences. */
-export const EDITOR_TARGET_QUEUE_FEATURE = "editor.target-queue.v1";
+export { FEATURE_EDITOR_TARGET_QUEUE_V1 as EDITOR_TARGET_QUEUE_FEATURE } from "./executor-protocol/editor";
 
 // ── Phase 9: watch ───────────────────────────────────────────────────────────
 

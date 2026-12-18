@@ -101,6 +101,7 @@ export type NarratorServerMessage =
 	| import("@shared/git-workspace-events").GitWorkspaceServerMessage
 	| import("@shared/editor-file-events").EditorFileServerMessage
 	| import("@shared/outline-page-events").OutlinePageServerMessage
+	| import("@shared/narrator-rounds").RoundPreviewsServerMessage
 	/** No narrator identifiers or payloads; clients re-fetch their ACL-filtered inbox. */
 	| { type: "human_attention_changed" }
 	/** Delivered only to this account's sockets; clients refetch authorized preferences. */
@@ -582,6 +583,8 @@ export type NarratorServerMessage =
 			updatedAt: string | null;
 			updatedBy: string | null;
 			sourceId: string | null;
+			/** The writer had seen the revision it replaced (see NarratorDraftUpdate.continues). */
+			continues?: boolean;
 	  }
 	| { type: "relaxed_plan_changed"; narratorId: string; relaxedPlan: boolean }
 	| {
@@ -590,6 +593,7 @@ export type NarratorServerMessage =
 			planReflectionAutoApproveOverride?: "inherit" | "on" | "off";
 			dangerReflectionOverride?: "inherit" | "on" | "off" | "light" | "standard" | "strict";
 			questionReflectionOverride?: "inherit" | "on" | "off";
+			compactUsePrimaryModelOverride?: "inherit" | "on" | "off";
 	  }
 	| {
 			type: "behavior_fence_settings_changed";

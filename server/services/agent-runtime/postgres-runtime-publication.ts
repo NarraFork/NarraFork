@@ -90,6 +90,7 @@ import {
 } from "../narrator-refs/postgres-store";
 import { assertRecoveryFields, assertRecoveryRunAdmission } from "../recovery-observation";
 import { TERMINAL_WATCH_COMMAND_PREFIX, WATCH_COMMAND_PREFIX } from "../terminal-watch-constants";
+import { writeToolOutput } from "../tool-call-output";
 import { MAILBOX_LIMITS as L } from "./limits";
 import {
 	assertAgentStartFailureIdentity,
@@ -347,6 +348,8 @@ export interface PgTerminalTransitionInput {
 	readonly summary: string;
 	readonly eventKind: Exclude<PublicationEvent, "started">;
 	readonly deferPublication?: boolean;
+	/** Publish without wake authority (see `PublicationIntent.passive`). */
+	readonly passive?: boolean;
 	/** Observation-only CAS: release its own reservation without publishing or consuming the target. */
 	readonly silentObservation?: boolean;
 	/** Transfer callbacks must not settle a newer generation after resume. */
@@ -471,6 +474,34 @@ export interface PgRecoverStaleTaskInput {
 		readonly backgroundCompletedAt: string | null;
 		readonly lastMessageAt: string | null;
 	} | null;
+}
+
+const ALL_OUTBOX_EVENTS = [
+	"started",
+	"completed",
+	"failed",
+	"timed_out",
+	"cancelled",
+	"terminal",
+] as const;
+/**
+ * Outbox rows of one run and event, through `idx_runtime_outbox_event` — the same rows a
+ * `dedupe_key` lookup finds (every write keeps dedupe_key = publicationDedupeKey of the row's
+ * five columns), but `dedupe_key` has no index and the outbox is never pruned.
+ */
+function outboxEventWhere(
+	run: PublicationRun,
+	eventKinds: ReadonlyArray<PublicationEvent | "terminal">,
+) {
+	return and(
+		eq(outbox.producerKind, run.producerKind),
+		eq(outbox.taskId, run.taskId),
+		eq(outbox.logicalRunId, run.logicalRunId),
+		eq(outbox.recipientId, run.recipientId),
+		eventKinds.length === 1
+			? eq(outbox.eventKind, eventKinds[0])
+			: inArray(outbox.eventKind, [...eventKinds]),
+	);
 }
 
 /**
@@ -626,7 +657,7 @@ export function createPostgresRuntimePublication(
 		const source = await tx
 			.select({ resultRef: outbox.resultRef })
 			.from(outbox)
-			.where(eq(outbox.dedupeKey, publicationDedupeKey(run, "terminal")))
+			.where(outboxEventWhere(run, ["terminal"]))
 			.limit(1);
 		const consumed = await tx
 			.select({ sourceResultRef: consumptions.sourceResultRef })
@@ -1161,12 +1192,7 @@ export function createPostgresRuntimePublication(
 						.set({
 							resultRef: `source_after:${topSeq}`,
 						})
-						.where(
-							and(
-								eq(outbox.dedupeKey, publicationDedupeKey(publication, "terminal")),
-								eq(outbox.state, "reserved"),
-							),
-						);
+						.where(and(outboxEventWhere(publication, ["terminal"]), eq(outbox.state, "reserved")));
 				}
 				if (publication && input.taskRow) {
 					if (input.expectedTask?.row) {
@@ -1527,7 +1553,8 @@ export function createPostgresRuntimePublication(
 					const updated = await tx
 						.update(narratorToolCalls)
 						.set({
-							outputJson: conclusion.output,
+							legacyOutputJson: null,
+							outputCleared: false,
 							outputChars: conclusion.output.length,
 							status: conclusion.status,
 							resultMessageId: conclusion.resultMessageId,
@@ -1548,6 +1575,7 @@ export function createPostgresRuntimePublication(
 							),
 						)
 						.returning({ id: narratorToolCalls.id });
+					for (const row of updated) await writeToolOutput(tx, row.id, conclusion.output);
 					conclusionApplied = updated.length === 1;
 					if (updated.length !== 1 && !conclusion.onlyIfActive)
 						throw new Error("Detached terminal tool conclusion is stale");
@@ -1721,7 +1749,7 @@ export function createPostgresRuntimePublication(
 			const intent = await db
 				.select({ id: outbox.id })
 				.from(outbox)
-				.where(inArray(outbox.dedupeKey, keys))
+				.where(outboxEventWhere(run, ALL_OUTBOX_EVENTS))
 				.limit(1);
 			if (intent[0]) return true;
 			const delivered = await db
@@ -1974,6 +2002,7 @@ export function createPostgresRuntimePublication(
 					eventKind: input.eventKind,
 					resultRef: section.resultRef,
 					summary: summarize(input.summary),
+					...(input.passive ? { passive: true } : {}),
 				});
 				return task;
 			});
@@ -2123,6 +2152,9 @@ export function createPostgresRuntimePublication(
 					eventKind: input.eventKind,
 					resultRef: section.resultRef,
 					summary: summarize(input.text),
+					// A command the restart settled is an environment event: the parent reads it
+					// on its next run, but it never starts one.
+					...(task.type === "bash" ? { passive: true } : {}),
 				});
 				if (
 					task.type === "bash" &&
@@ -2352,7 +2384,7 @@ export function createPostgresRuntimePublication(
 					const intent = await tx
 						.select({ id: outbox.id })
 						.from(outbox)
-						.where(inArray(outbox.dedupeKey, keys))
+						.where(outboxEventWhere(run, ALL_OUTBOX_EVENTS))
 						.limit(1);
 					if (intent[0]) continue;
 					const delivered = await tx

@@ -1,3 +1,4 @@
+import { describeApiError } from "@frontend/lib/api-error";
 import { REMOTE_BUILD } from "@frontend/lib/build-target";
 import { notifications } from "@mantine/notifications";
 import {
@@ -215,6 +216,24 @@ interface ComposerSendRecord {
 const DELIVERED_SEND_DRAFT_SOURCE = "delivered-send";
 
 /**
+ * "Result unknown" plus the failure behind it (a cut connection, a gateway error, an
+ * unreadable receipt), so a send that keeps failing the same way says why.
+ */
+export function submissionUnknownMessage(
+	error: SubmissionOutcomeUnknown,
+	t: TFunction,
+): React.ReactNode {
+	if (error.cause === undefined) return t(error.message);
+	const cause = describeApiError(error.cause, t).message;
+	return createElement(
+		"div",
+		null,
+		t(error.message),
+		createElement("div", { style: { marginTop: 4 } }, t("submissionReceipt_cause", { cause })),
+	);
+}
+
+/**
  * Clear the stored draft of a send the server accepted after its composer was
  * switched away, but only while that draft still holds what was sent. Anything
  * typed since (here or on another device) is newer than the send and stays.
@@ -234,8 +253,23 @@ async function clearDeliveredDraft(record: ComposerSendRecord) {
 	try {
 		const draft = await api.getNarratorDraft(narratorId, AbortSignal.timeout(15_000));
 		if ((draft.hasDraft && draft.text.trim() !== sent) || typedSince()) return;
+		/*
+		 * Only text is compared with the send, so only a text-only draft is surely what
+		 * was sent: its clear claims to continue it (the base revision), and open views
+		 * follow without a "replaced by another tab or device" offer. A draft holding
+		 * references or attachments may carry ones added after the send, so its clear
+		 * claims nothing and those views keep offering it back.
+		 */
+		const textOnly = !draft.fileReferences?.length && !draft.composerDocument?.assets.length;
 		const cleared = draft.hasDraft
-			? await api.updateNarratorDraft(narratorId, "", DELIVERED_SEND_DRAFT_SOURCE, [])
+			? await api.updateNarratorDraft(
+					narratorId,
+					"",
+					DELIVERED_SEND_DRAFT_SOURCE,
+					[],
+					undefined,
+					textOnly ? draft.revision : undefined,
+				)
 			: draft;
 		if (typedSince()) return;
 		persistNarratorInputDraft(userId, narratorId, "", cleared.revision, cleared.updatedAt, [], {
@@ -772,6 +806,12 @@ export function useNarratorSend(options: UseNarratorSendOptions): UseNarratorSen
 	 */
 	const handleSendWithMode = async (mode: "turn" | "tool" | "interrupt") => {
 		if (!composerVisible || !isCurrentSendScope() || blockWhileIngesting()) return;
+		// IndexedDB can finish before the composer adopts the files. Accepting a text-only
+		// snapshot here would also clear those unsent files from the draft.
+		if (composerRef.current?.hasPendingAttachmentLayout?.()) {
+			notifications.show({ color: "yellow", message: t("composerRestoringAssets") });
+			return;
+		}
 		const composerText = composerRef.current?.getText() ?? "";
 		const liveDocument = composerRef.current?.getDocument?.();
 		const document = liveDocument ? parseComposerDocument(liveDocument) : undefined;
@@ -1090,7 +1130,11 @@ export function useNarratorSend(options: UseNarratorSendOptions): UseNarratorSen
 				retainDetachedFiles(sendRecord);
 				return;
 			}
-			if (err instanceof SubmissionOutcomeUnknown && err.reason === "expired") {
+			// Expired, or unconfirmed under other content: only the user may abandon the old ID.
+			if (
+				err instanceof SubmissionOutcomeUnknown &&
+				(err.reason === "expired" || err.reason === "changed")
+			) {
 				notifications.show({
 					title: t("sendFailed"),
 					color: "yellow",
@@ -1117,11 +1161,12 @@ export function useNarratorSend(options: UseNarratorSendOptions): UseNarratorSen
 								onClick: () => {
 									if (!isCurrentSendScope()) return;
 									if (
-										submissionReconciler.current?.startNewAfterExpiry(
+										submissionReconciler.current?.startNewSubmission(
 											JSON.stringify([userId, narratorId]),
 										)
 									)
-										void handleSendWithMode(mode);
+										// The live handler: files attached while this notice stayed open count.
+										void handleSendWithModeRef.current(mode);
 								},
 							},
 							t("submissionReceipt_sendNew"),
@@ -1141,10 +1186,8 @@ export function useNarratorSend(options: UseNarratorSendOptions): UseNarratorSen
 				title: t("sendFailed"),
 				message:
 					err instanceof SubmissionOutcomeUnknown
-						? t(err.message)
-						: err instanceof Error
-							? err.message
-							: String(err),
+						? submissionUnknownMessage(err, t)
+						: describeApiError(err, t, String(err)).message,
 				color: "red",
 			});
 		} finally {

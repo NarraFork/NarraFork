@@ -137,6 +137,7 @@ import {
 } from "./narrator-ws-types";
 import { releaseOutlineLive } from "./outline-live-ws";
 import { handleOutlinePageMessage, releaseOutlinePageSubscriptions } from "./outline-page-ws";
+import { handleRoundPreviewsRequest } from "./round-previews-ws";
 import type { WSData } from "./ws-handler";
 
 // Re-export the type so existing `import { NarratorServerMessage } from "../websocket/narrator-ws"` keeps working
@@ -200,6 +201,7 @@ export type NarratorClientMessage =
 	| import("@shared/editor-file-events").EditorFileClientMessage
 	| import("@shared/outline-page-events").OutlinePageClientMessage
 	| import("@shared/narrator-communication").CommunicationClientMessage
+	| import("@shared/narrator-rounds").RoundPreviewsRequest
 	| { type: "pong" }
 	| {
 			type: "subscribe";
@@ -1101,7 +1103,12 @@ const NARRATOR_FRAME_WRITE_TYPES = new Set([
 	// echoes a `timeout_updated` frame to its subscribers, so it is a write.
 	"update_timeout",
 ]);
-const NARRATOR_FRAME_READ_TYPES = new Set(["presence_join", "presence_leave"]);
+const NARRATOR_FRAME_READ_TYPES = new Set([
+	"presence_join",
+	"presence_leave",
+	// Round summary text is transcript content: same read gate as `GET /:id/rounds`.
+	"round_previews_request",
+]);
 
 /**
  * Frames that act on a narrator without naming it: the owner is found by looking the
@@ -2276,8 +2283,18 @@ export const handleNarratorWS = {
 				"chat_subscribe",
 				"chat_unsubscribe",
 			].includes(msg.type)
-		)
+		) {
+			// Summary-card text is not part of the share's projection; answer so the
+			// reader's card falls back to the index text instead of waiting out a timeout.
+			if (msg.type === "round_previews_request") {
+				safeSend(ws, {
+					type: "round_previews_error",
+					narratorId: msg.narratorId,
+					requestId: msg.requestId,
+				});
+			}
 			return;
+		}
 
 		// Update heartbeat timestamp on any valid message
 		ws.data.lastPongAt = Date.now();
@@ -2312,6 +2329,10 @@ export const handleNarratorWS = {
 			case "outline_page_subscribe":
 			case "outline_page_unsubscribe":
 				await handleOutlinePageMessage(ws, msg);
+				break;
+			case "round_previews_request":
+				// Not awaited: a slow read must not hold up later frames on this socket.
+				void handleRoundPreviewsRequest(ws, msg, (frame) => safeSend(ws, frame));
 				break;
 			case "pong":
 				// Heartbeat response — lastPongAt already updated above
@@ -2790,7 +2811,10 @@ export const handleNarratorWS = {
 					// connection is still subscribed and any structural change (delete /
 					// compact) already arrives via its own realtime broadcast. A truly
 					// unresolvable anchor still falls back to full_reload via the hitLimit
-					// path inside sendCatchUpForAnchor.
+					// path inside sendCatchUpForAnchor, and so does a row inserted below
+					// the anchor while this socket was gone (a compact marker placed at its
+					// boundary): its broadcast never reached this client, so
+					// getMessagesAfter reports hitLimit for it.
 					sendCatchUpForAnchor(ws, narratorId, catchUpAnchor, requestId).catch((err: unknown) =>
 						logger.warn("sync_check catch-up failed", { error: String(err) }),
 					);

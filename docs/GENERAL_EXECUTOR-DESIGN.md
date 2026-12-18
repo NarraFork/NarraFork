@@ -6,7 +6,7 @@
 
 ## 0. 摘要
 
-把现有 Go 远端执行器（`remote-executor/`）演进为**通用执行器**：本地和远端用同一个执行内核，只是接入方式不同。
+把现有 Go 远端执行器（`executor/`）演进为**通用执行器**：本地和远端用同一个执行内核，只是接入方式不同。
 
 已确认的四个决策：
 
@@ -23,10 +23,10 @@
 
 | 问题 | 位置 |
 |---|---|
-| 远端 PTY 生命周期绑定在一次 RPC 上：`exec.CommandContext(ctx)`，连接取消即杀进程 | `remote-executor/internal/handlers/pty_unix.go:40` |
-| PTY 注册表按连接隔离，重连拿到的是新表 | `remote-executor/internal/handlers/handlers.go:54-59`、`internal/transport/client.go:108-122` |
-| 命令执行同样绑定 RPC，并有超时 | `remote-executor/internal/handlers/exec.go:22-43` |
-| Windows PTY 只是占位，直接报不支持 | `remote-executor/internal/handlers/pty_windows.go` |
+| 远端 PTY 生命周期绑定在一次 RPC 上：`exec.CommandContext(ctx)`，连接取消即杀进程 | `executor/internal/handlers/pty_unix.go:40` |
+| PTY 注册表按连接隔离，重连拿到的是新表 | `executor/internal/handlers/handlers.go:54-59`、`internal/transport/client.go:108-122` |
+| 命令执行同样绑定 RPC，并有超时 | `executor/internal/handlers/exec.go:22-43` |
+| Windows PTY 只是占位，直接报不支持 | `executor/internal/handlers/pty_windows.go` |
 | 本地终端依赖 dtach 才能跨 NarraFork 重启；没有 dtach 时随进程结束 | `server/terminal/dtach-service.ts`、`server/services/terminal-service.ts` |
 | 本地终端输出只在 NarraFork 内存/快照里，停机期间的输出无法补看；带文本的 Watch 只能报中断 | `server/terminal/buffer-manager.ts`、`server/services/watch-restart.ts` |
 
@@ -136,7 +136,7 @@ Go 执行器（远端设备上的常驻服务 / 本地脱离进程）
 
 NarraFork 侧对应展示：缺口在终端里显示为一行提示（"有 N 字节输出未保留"），Watch 文本匹配遇到缺口时报告"观察有缺口"而不是"未匹配"。
 
-## 7. 磁盘格式（已实现，`remote-executor/internal/session/store.go`）
+## 7. 磁盘格式（已实现，`executor/internal/session/store.go`）
 
 ```text
 <stateDir>/<设备名>-<注册哈希>/sessions/<sessionId>/
@@ -187,13 +187,13 @@ NarraFork 侧对应展示：缺口在终端里显示为一行提示（"有 N 字
 ## 9. 分期
 
 **第一期：远端执行器的持久会话**
-1. ✅ 执行器端会话核心：进程级会话管理器、内存输出日志与序号、`session.*` 方法、`session.durable.v1` 特性、Go 单元与集成测试。旧方法不动。实现见 `remote-executor/internal/session/`、`remote-executor/internal/handlers/session*.go`；TS 侧协议类型已同步到 `server/lib/agent/execution/rpc-types.ts`。
+1. ✅ 执行器端会话核心：进程级会话管理器、内存输出日志与序号、`session.*` 方法、`session.durable.v1` 特性、Go 单元与集成测试。旧方法不动。实现见 `executor/internal/session/`、`executor/internal/handlers/session*.go`；TS 侧协议类型已同步到 `server/lib/agent/execution/rpc-types.ts`。
 2. ✅ NarraFork 远端终端改用会话协议：断线/重启后补齐输出；终端行记录会话 ID，续读位置随缓冲快照保存。
 3. ✅ 后台 Bash（`kind:"exec"`）走同一会话核心，替换 `exec.start` 的长 RPC：断线不中断，重启后重新附着。
 4. ✅ 日志落盘（§7）：执行器崩溃或重启后，会话输出与退出事实仍可读，运行中的会话报告 `lost`。
 5. ✅ 文本 Watch 跨 NarraFork 重启续接（§8 Watch）：起点随终端快照保存，重启后从起点重扫并继续匹配续读的输出。
 
-**第二期：本地模式**——拉起本地执行器，本地终端与后台 Bash 迁移，替代 dtach。后端以后会有更多部分迁到 Go，本期按"NarraFork↔Go 的通用通道"来做，不只服务执行器。已确认：
+**第二期：本地模式**——拉起本地执行器，本地终端与后台 Bash 迁移，替代 dtach。后端以后会有更多部分迁到 Go，本期按"NarraFork↔Go 的通用通道"来做，不只服务执行器。（之后的迁移怎么让 TS 与 Go 两份实现并存、逐项切换，见 [执行器的 Go 迁移过渡架构](EXECUTOR_TRANSITION-DESIGN.md)。）已确认：
 - 本地连接走新的 Unix socket 传输（不占 TCP 端口，不把本地执行器当成"设备"）。
 - 执行器从源码编译、嵌入 NarraFork 主二进制；开发模式只编当前平台，源码不变就用上次产物（Go 自带按包增量编译：冷编译约 10 秒，改一个文件约 0.4 秒）。
 - 可用时默认开启；不可用时最初回退 dtach，分片 8 起改为直连。
@@ -202,7 +202,7 @@ NarraFork 侧对应展示：缺口在终端里显示为一行提示（"有 N 字
 
 分片：
 0. ✅ executor 组件 pin 升到 0.9.9（远端设备的持久会话随该组件发布）。
-1. ✅ 协议单一来源：`shared/executor-protocol/`（Zod）→ TS 类型 `z.infer`，Go 类型由 `scripts/generate-executor-protocol.ts` 生成到 `remote-executor/internal/protocol/`，CI 检查是否过期；先迁 `session.*`。
+1. ✅ 协议单一来源：`shared/executor-protocol/`（Zod）→ TS 类型 `z.infer`，Go 类型由 `scripts/generate-executor-protocol.ts` 生成到 `executor/internal/protocol/`，CI 检查是否过期；先迁 `session.*`。
 2. ✅ 执行器支持 Unix socket：`--listen unix:/绝对路径`，目录须为本用户私有（0700），socket 0600；残留 socket 无人应答才替换，有人应答拒绝启动；之上仍是 direct 模式的 HTTP/WS 与 HMAC 握手。Bun 的 WebSocket 客户端用 `ws+unix://<socket>:/ws/device` 连接。
 3. 构建时交叉编译并嵌入主程序；运行时按摘要解压校验。
    - 3a ✅ 程序来源：`server/lib/local-executor/`——编译后的二进制从生成模块 `embedded-executor` 取出并按 SHA-256 校验；源码运行只为当前平台 `go build`，按源码摘要缓存，源码不变直接复用（实测首次约 6 秒，之后约 6 毫秒）；`bun run start` 的本地运行时有 Go 时嵌入宿主构建。
@@ -220,7 +220,7 @@ NarraFork 侧对应展示：缺口在终端里显示为一行提示（"有 N 字
 8. ✅ 移除 dtach：新本地终端只走本机执行器会话或直连 PTY（不跨重启），dtach 不再是依赖（检测、安装、设置向导都去掉），管理页不能再"恢复并连入"孤儿 socket，启动时不再按 socket 复活已退出的行。更早版本建的 dtach 终端不自动杀掉（里面可能跑着 NarraFork 自己），照常重新接上、查进程、关闭，直到结束；`terminals.dtach_socket` 列保留给它们。
 
 **第三期：Windows ConPTY**——用 `golang.org/x/sys/windows` 薄封装 `CreatePseudoConsole`，进程与 Job 由执行器持有。
-1. ✅ 执行器侧（`remote-executor/internal/winproc/`）：PTY 会话跑在 ConPTY 上，exec 会话 stdin 为 NUL、stdout/stderr 共用一个管道；进程挂起创建、放进自己的 Job 再恢复，kill 与超时停整个 Job，执行器异常退出时 Job 随最后一个句柄结束（kill-on-close，自然退出后清掉），自然退出不杀剩下的后代；Windows 执行器因此声明 `pty`、`session.durable.v1`、`session.exec.v1`、`session.exec.exact.v1`（与磁盘记录）。旧 `pty.open` 也改走 ConPTY。NarraFork 侧仍拒绝 Windows 设备的交互终端。
+1. ✅ 执行器侧（`executor/internal/winproc/`）：PTY 会话跑在 ConPTY 上，exec 会话 stdin 为 NUL、stdout/stderr 共用一个管道；进程挂起创建、放进自己的 Job 再恢复，kill 与超时停整个 Job，执行器异常退出时 Job 随最后一个句柄结束（kill-on-close，自然退出后清掉），自然退出不杀剩下的后代；Windows 执行器因此声明 `pty`、`session.durable.v1`、`session.exec.v1`、`session.exec.exact.v1`（与磁盘记录）。旧 `pty.open` 也改走 ConPTY。NarraFork 侧仍拒绝 Windows 设备的交互终端。
 2. ✅ 本机执行器在 Windows 上的连接与脱离：执行器监听自己挑的回环端口（`--listen 127.0.0.1:0`），把地址和 pid 写进 `listen.json`（`--listen-file`），NarraFork 读它拨号，仍用 HMAC 握手；经执行器的 `detach` 子命令拉起（无控制台、独立进程组、`CREATE_BREAKAWAY_FROM_JOB` 离开 NarraFork 的 Job，Job 不许脱离时退回不脱离并警告）。supervisor 与程序构建在 Windows 上可用，集成测试在 Windows 原生任务里跑。
 3. ✅ 启用：去掉按平台的开关，Windows 上新的本地终端与后台命令走本机执行器、启动时重连、本地运行时与发布构建都嵌入 Windows 执行器。原地升级 Windows 不支持，执行器保持原程序直到退出（第四期）。
 

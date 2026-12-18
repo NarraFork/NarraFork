@@ -43,6 +43,7 @@ import {
 	users,
 } from "../db/schema";
 import { readQueryFirst } from "../db/worker-read";
+import { forgetCachedPrefixAnchor } from "../lib/agent/cached-prefix-fork";
 import { isModelPlanReference } from "../lib/agent/strip-plan-body";
 import type { EpochRecord } from "../lib/agent/tool-loading";
 import type {
@@ -83,13 +84,19 @@ import { getExecutionOwner } from "./agent-runtime/ownership";
 import type { PgMaterializer } from "./agent-runtime/postgres-runtime-queue";
 import { RuntimeReadConflictError } from "./agent-runtime/read-conflict";
 import { backgroundOccupancyStore } from "./background-occupancy-store";
+import { touchNarratorActivitySync } from "./narrator-activity-touch";
 import {
 	CLEARED_TOOL_OUTPUT_SQL,
 	contentByAttempt,
+	deferStepText,
+	defersStepText,
 	flushQueuedSince,
+	isEnvelopeQueued,
 	newEnvelopeColumns,
 	patchEnvelopeState,
+	patchReasoningState,
 	type SyncMode,
+	sealEnvelopeNow,
 	syncEnvelopeNow,
 	syncQueueMark,
 } from "./narrator-block-sync";
@@ -101,6 +108,7 @@ import {
 	updateEnvelope,
 	writeEnvelopeBody,
 } from "./narrator-body-writes";
+import { writeNarratorContextBlobsSync } from "./narrator-context-blobs";
 import { enrichToolUseBlocks, truncateToolIO } from "./narrator-messages";
 import type { RefMessage, RefMessageInput } from "./narrator-refs/port";
 import {
@@ -121,6 +129,13 @@ import {
 	ensureRefsCoverMessage,
 	prepareLazyChildrenForHistoryRewrite,
 } from "./narrator-refs-backfill";
+import {
+	bumpMessageVersionSync,
+	bumpMessageVersionsSync,
+	bumpMessageVersionsWhereSync,
+	plus,
+	writeRuntimeCountersSync,
+} from "./narrator-runtime-counters";
 import { assertNarratorNotReverting, withNarratorWorkAdmission } from "./narrator-session-state";
 import {
 	type CommittedNarratorStatus as CommittedStatus,
@@ -136,6 +151,13 @@ import {
 	type RestartNarrator,
 	type RestartRecoveryObservation,
 } from "./recovery-observation";
+import {
+	copyToolOutputsSync,
+	decodeRelationalToolOutputs,
+	ledgerRowWithOutput,
+	toolCallRowQueryOptions,
+	writeToolOutputSync,
+} from "./tool-call-output";
 
 // ── Internal helpers ───────────────────────────────────────────────────────
 
@@ -304,13 +326,8 @@ export function updateRecipientMessageRef(
 		.limit(100)
 		.all();
 	for (const parent of parents) if (parent.id) ids.add(parent.id);
-	tx.update(narrators)
-		.set({
-			messageVersion: sql`${narrators.messageVersion} + 1`,
-			updatedAt: new Date().toISOString(),
-		})
-		.where(inArray(narrators.id, [...ids]))
-		.run();
+	bumpMessageVersionsSync(tx, [...ids]);
+	touchNarratorActivitySync(tx, [...ids]);
 }
 
 /** Preserve negative dedupe before removing recipient refs, in the caller's real transaction. */
@@ -619,19 +636,22 @@ export function cowEnvelopeTx(
 	insertEnvelope(tx, copy, {
 		copyOf: original.id,
 		rows: () => {
-			if (input.toolCalls.length)
+			if (input.toolCalls.length) {
+				const copies = input.toolCalls.map((call) => ({ from: call.id, to: generateId() }));
 				tx.insert(narratorToolCalls)
 					.values(
-						input.toolCalls.map((call) => ({
+						input.toolCalls.map((call, index) => ({
 							...call,
 							executionOriginToolCallId: call.executionOriginToolCallId ?? call.id,
-							id: generateId(),
+							id: copies[index].to,
 							narratorId: ref.narratorId,
 							messageId: id,
 							createdAt: now,
 						})),
 					)
 					.run();
+				copyToolOutputsSync(tx, copies);
+			}
 		},
 	});
 	tx.update(narratorMessageRefs)
@@ -1151,13 +1171,8 @@ async function bumpNarratorMessageVersions(
 ): Promise<void> {
 	const ids = [...new Set([...narratorIds].filter((id): id is string => !!id))];
 	if (ids.length === 0) return;
-	await db
-		.update(narrators)
-		.set({
-			messageVersion: sql`${narrators.messageVersion} + 1`,
-			updatedAt: new Date().toISOString(),
-		})
-		.where(inArray(narrators.id, ids));
+	bumpMessageVersionsSync(db, ids);
+	touchNarratorActivitySync(db, ids);
 }
 
 export async function bumpParentNarratorMessageVersion(
@@ -1185,13 +1200,8 @@ export async function bumpParentNarratorMessageVersion(
 			current.toolUseId !== parentToolUseId
 		)
 			throw new RuntimeReadConflictError();
-		tx.update(narrators)
-			.set({
-				messageVersion: sql`${narrators.messageVersion} + 1`,
-				updatedAt: new Date().toISOString(),
-			})
-			.where(eq(narrators.id, parentToolCall.narratorId))
-			.run();
+		bumpMessageVersionSync(tx, parentToolCall.narratorId);
+		touchNarratorActivitySync(tx, [parentToolCall.narratorId]);
 	});
 }
 
@@ -1224,7 +1234,7 @@ async function insertMessageRef(
 					.run();
 				initializeRefSeqFloor(tx, narratorId);
 			}),
-		{ label: "insertMessageRef", maxRetries: 5 },
+		{ label: "insertMessageRef" },
 	);
 }
 
@@ -1273,13 +1283,12 @@ function appendMessageRefSync(
 	// Deletions are handled by the read path instead of by matching decrements: refs
 	// are removed from ~30 scattered call sites, so the counter is treated as a fast
 	// upper bound that self-corrects when read. See narrator-message-count.ts.
-	tx.update(narrators)
-		.set({
-			...(bumpMessageVersion ? { messageVersion: sql`${narrators.messageVersion} + 1` } : {}),
-			messageCount: sql`COALESCE(${narrators.messageCount}, 0) + 1`,
-		})
-		.where(eq(narrators.id, narratorId))
-		.run();
+	// Both live on the narrow `narrator_runtime` row: an append no longer rewrites `narrators`.
+	writeRuntimeCountersSync(
+		tx,
+		narratorId,
+		bumpMessageVersion ? [plus("message_version"), plus("message_count")] : [plus("message_count")],
+	);
 
 	return seq;
 }
@@ -1296,7 +1305,7 @@ async function appendMessageRef(
 			dbTransactionWithSeqFloor(narratorId, (tx) =>
 				appendMessageRefSync(tx, narratorId, messageId, isCompact),
 			),
-		{ label: "appendMessageRef", maxRetries: 5 },
+		{ label: "appendMessageRef" },
 	);
 }
 
@@ -1354,31 +1363,38 @@ function persistenceReadOptions(options: PersistenceReadOptions = {}) {
 	};
 }
 
+/**
+ * Write a substatus computed from `observed`, the substatus the caller read (off the main
+ * thread). One conditional UPDATE: it applies only while the row still holds exactly that
+ * substatus, so a concurrent change is a {@link RuntimeReadConflictError} rather than being
+ * overwritten, with no second read inside the write transaction. A narrator that did not
+ * exist when read is not written.
+ */
 async function writeSubstatus(
 	narratorId: string,
 	substatus: string[],
+	observed: { substatus: string } | undefined,
 	now = new Date().toISOString(),
-	observed?: NarratorRead,
 ) {
+	if (!observed) return undefined;
 	// Retry on transient SQLite locks so a busy DB never leaves a stale substatus
 	// tag (e.g. "reflecting"/"reasoning") stuck on the narrator forever.
 	const committed = await withDbRetry(
 		async () =>
 			db.transaction((tx) => {
-				assertNarratorRead(tx, narratorId, observed);
-				return versionNarratorStatusCommit(
-					tx
-						.update(narrators)
-						.set({
-							substatus: JSON.stringify(substatus),
-							updatedAt: sql`case when ${narrators.updatedAt} > ${now} then ${narrators.updatedAt} else ${now} end`,
-						})
-						.where(eq(narrators.id, narratorId))
-						.returning(statusPatchColumns)
-						.get(),
-				);
+				const row = tx
+					.update(narrators)
+					.set({
+						substatus: JSON.stringify(substatus),
+						updatedAt: sql`case when ${narrators.updatedAt} > ${now} then ${narrators.updatedAt} else ${now} end`,
+					})
+					.where(and(eq(narrators.id, narratorId), eq(narrators.substatus, observed.substatus)))
+					.returning(statusPatchColumns)
+					.get();
+				if (!row) throw new RuntimeReadConflictError();
+				return versionNarratorStatusCommit(row);
 			}),
-		{ label: "writeSubstatus", maxRetries: 5 },
+		{ label: "writeSubstatus" },
 	);
 	if (committed) backgroundOccupancyStore.refreshNarrator(narratorId);
 	return committed;
@@ -1579,9 +1595,9 @@ export async function recoverStaleCompactingMessages(
 							if (!compactBlock || !hasRetryHistory) {
 								for (const ref of refs) {
 									deleteRecipientMessageRefs(tx).where(eq(narratorMessageRefs.id, ref.id)).run();
+									bumpMessageVersionSync(tx, ref.narratorId);
 									tx.update(narrators)
 										.set({
-											messageVersion: sql`${narrators.messageVersion} + 1`,
 											updatedAt: now,
 										})
 										.where(eq(narrators.id, ref.narratorId))
@@ -1627,9 +1643,9 @@ export async function recoverStaleCompactingMessages(
 									.set({ isCompact: 0 })
 									.where(eq(narratorMessageRefs.id, ref.id))
 									.run();
+								bumpMessageVersionSync(tx, ref.narratorId);
 								tx.update(narrators)
 									.set({
-										messageVersion: sql`${narrators.messageVersion} + 1`,
 										updatedAt: now,
 									})
 									.where(eq(narrators.id, ref.narratorId))
@@ -1650,7 +1666,7 @@ export async function recoverStaleCompactingMessages(
 							}
 							return "preserved" as const;
 						}),
-					{ label: "recoverStaleCompactingMessage", maxRetries: 5 },
+					{ label: "recoverStaleCompactingMessage" },
 				);
 				if (action !== "skipped")
 					for (const id of affectedNarrators) queueContextCharacterRefresh(id);
@@ -1962,7 +1978,7 @@ async function appendPersistedMessage(
 				},
 				{ behavior: "immediate" },
 			),
-		{ label: "appendPersistedMessage", maxRetries: 5 },
+		{ label: "appendPersistedMessage" },
 	);
 	if (message.role !== "disp") queueContextCharacterRefresh(message.narratorId, message.id);
 	return created;
@@ -2153,7 +2169,7 @@ const sqliteNarratorPersistence = {
 					return { ...created, seq };
 				});
 			},
-			{ label: "persistUserMessage", maxRetries: 5 },
+			{ label: "persistUserMessage" },
 		);
 		queueContextCharacterRefresh(narratorId, msgWithSeq.id);
 
@@ -2286,7 +2302,7 @@ const sqliteNarratorPersistence = {
 					);
 					return { ...created, seq };
 				}),
-			{ label: "persistSystemMessage", maxRetries: 5 },
+			{ label: "persistSystemMessage" },
 		);
 		queueContextCharacterRefresh(narratorId, msg.id);
 		if (placement?.messageId || placement?.mailboxClaim) {
@@ -2512,9 +2528,9 @@ const sqliteNarratorPersistence = {
 						})
 						.run();
 
+					bumpMessageVersionSync(tx, narratorId);
 					tx.update(narrators)
 						.set({
-							messageVersion: sql`${narrators.messageVersion} + 1`,
 							updatedAt: createdAt,
 						})
 						.where(eq(narrators.id, narratorId))
@@ -2522,7 +2538,7 @@ const sqliteNarratorPersistence = {
 
 					return { ...msg, seq };
 				}),
-			{ label: "persistCompactingMessage", maxRetries: 5 },
+			{ label: "persistCompactingMessage" },
 		);
 	},
 
@@ -2546,19 +2562,17 @@ const sqliteNarratorPersistence = {
 			typeof patch.after === "number" && Number.isFinite(patch.after) ? patch.after : undefined;
 		if (before == null && after == null) return null;
 		return db.transaction((tx) => {
-			const msg = fillBody(
-				tx.query.narratorMessages
-					.findFirst({
-						...bodyColumns({ id: true, contentJson: true }),
-						where: and(
-							eq(narratorMessages.id, messageId),
-							eq(narratorMessages.narratorId, narratorId),
-							eq(narratorMessages.role, "system"),
-						),
-					})
-					.sync(),
-			);
-			if (!msg) return null;
+			const owned = tx.query.narratorMessages
+				.findFirst({
+					where: and(
+						eq(narratorMessages.id, messageId),
+						eq(narratorMessages.narratorId, narratorId),
+						eq(narratorMessages.role, "system"),
+					),
+					columns: { id: true },
+				})
+				.sync();
+			if (!owned) return null;
 			const ref = tx.query.narratorMessageRefs
 				.findFirst({
 					where: and(
@@ -2570,20 +2584,22 @@ const sqliteNarratorPersistence = {
 				.sync();
 			if (!ref) return null;
 
-			const blocks = Array.isArray(msg.contentJson) ? msg.contentJson : [];
-			const index = blocks.findIndex((block) => parseCompactMessageBlock(block) != null);
-			if (index < 0) return null;
-			const nextBlocks = [...blocks];
-			nextBlocks[index] = {
-				...(blocks[index] as Record<string, unknown>),
-				...(before != null ? { contextPercentBefore: before } : {}),
-				...(after != null ? { contextPercentAfter: after } : {}),
-			};
-			const written = writeEnvelopeBody(tx, messageId, nextBlocks, {
-				set: { contextCharsJson: measureMessageCharacters("system", nextBlocks) },
-				where: eq(narratorMessages.narratorId, narratorId),
+			// The percents are compact state (`STATE_KEYS.compact`): a state-only write, so no
+			// model-history revision, no sync queue entry and no re-planned body (§5.4). A
+			// history-protected marker is declined, as a body write declines it.
+			let marker = false;
+			patchEnvelopeState(messageId, (blocks) => {
+				const index = blocks.findIndex((block) => parseCompactMessageBlock(block) != null);
+				if (index < 0) return null;
+				marker = true;
+				blocks[index] = {
+					...(blocks[index] as Record<string, unknown>),
+					...(before != null ? { contextPercentBefore: before } : {}),
+					...(after != null ? { contextPercentAfter: after } : {}),
+				};
+				return blocks;
 			});
-			if (!written) return null;
+			if (!marker) return null;
 			const updated = readEnvelope(tx, messageId);
 			return updated ? { ...updated, seq: ref.seq } : null;
 		});
@@ -2665,9 +2681,9 @@ const sqliteNarratorPersistence = {
 							.sync(),
 					);
 					if (!updated) throw new NotFoundError("Message", messageId);
+					bumpMessageVersionSync(tx, narratorId);
 					tx.update(narrators)
 						.set({
-							messageVersion: sql`${narrators.messageVersion} + 1`,
 							updatedAt: now,
 						})
 						.where(eq(narrators.id, narratorId))
@@ -2681,7 +2697,7 @@ const sqliteNarratorPersistence = {
 						...(replacedMessageId ? { oldMessageId: replacedMessageId, replacedMessageId } : {}),
 					};
 				}),
-			{ label: "prepareFailedCompactRetry", maxRetries: 5 },
+			{ label: "prepareFailedCompactRetry" },
 		);
 	},
 
@@ -2713,13 +2729,15 @@ const sqliteNarratorPersistence = {
 					isCompact: 1,
 				})
 				.run();
+			writeNarratorContextBlobsSync(tx, narratorId, {
+				contextUsageSnapshotJson: null,
+				contextSummary: content,
+			});
+			bumpMessageVersionSync(tx, narratorId);
 			tx.update(narrators)
 				.set({
-					contextSummary: content,
 					contextSummaryChars: measureSummaryCharacters(content),
 					apiConversationId: null,
-					contextUsageSnapshotJson: null,
-					messageVersion: sql`${narrators.messageVersion} + 1`,
 					updatedAt: now,
 				})
 				.where(eq(narrators.id, narratorId))
@@ -2756,13 +2774,15 @@ const sqliteNarratorPersistence = {
 					isCompact: 1,
 				})
 				.run();
+			writeNarratorContextBlobsSync(tx, narratorId, {
+				contextUsageSnapshotJson: null,
+				contextSummary: null,
+			});
+			bumpMessageVersionSync(tx, narratorId);
 			tx.update(narrators)
 				.set({
-					contextSummary: null,
 					contextSummaryChars: 0,
 					apiConversationId: null,
-					contextUsageSnapshotJson: null,
-					messageVersion: sql`${narrators.messageVersion} + 1`,
 					updatedAt: now,
 				})
 				.where(eq(narrators.id, narratorId))
@@ -2859,11 +2879,11 @@ const sqliteNarratorPersistence = {
 						isCompact: 1,
 					})
 					.run();
+				writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
+				bumpMessageVersionSync(tx, narratorId);
 				tx.update(narrators)
 					.set({
 						apiConversationId: null,
-						contextUsageSnapshotJson: null,
-						messageVersion: sql`${narrators.messageVersion} + 1`,
 						updatedAt: now,
 					})
 					.where(eq(narrators.id, narratorId))
@@ -3040,17 +3060,20 @@ const sqliteNarratorPersistence = {
 				.where(eq(narratorMessageRefs.id, copied.ref.id))
 				.run();
 
+			if (status === "compacted")
+				writeNarratorContextBlobsSync(tx, narratorId, {
+					contextUsageSnapshotJson: null,
+					contextSummary: summary,
+				});
+			bumpMessageVersionSync(tx, narratorId);
 			tx.update(narrators)
 				.set({
 					...(status === "compacted"
 						? {
-								contextSummary: summary,
 								contextSummaryChars: measureSummaryCharacters(summary),
 								apiConversationId: null,
-								contextUsageSnapshotJson: null,
 							}
 						: {}),
-					messageVersion: sql`${narrators.messageVersion} + 1`,
 					updatedAt: now,
 				})
 				.where(eq(narrators.id, narratorId))
@@ -3313,12 +3336,20 @@ const sqliteNarratorPersistence = {
 							tx.query.narratorMessages
 								.findFirst({
 									where: eq(narratorMessages.id, messageId),
-									...bodyColumns({ id: true, contentJson: true, parentToolUseId: true }),
+									...bodyColumns({
+										id: true,
+										contentJson: true,
+										parentToolUseId: true,
+										bodyFormat: true,
+									}),
 								})
 								.sync(),
 						);
 						if (!existing) throw new NotFoundError("Assistant message", messageId);
 						if (isHistoryProtectedContent(existing.contentJson)) return undefined;
+						// Rows a sync queued before this write may lag the body read above; only rows
+						// known to stand for it may be synced for the changed item alone.
+						const rowsCurrent = !isEnvelopeQueued(messageId);
 						if (block.type === "tool_use") {
 							const adopted = sqlite
 								.query<
@@ -3450,21 +3481,29 @@ const sqliteNarratorPersistence = {
 						// One item changed: its block row (and the tool's ledger binding) follows.
 						const stamp = { attemptId: options?.attemptId };
 						if (content !== current) {
+							// A block-format step's flat text and character segments are written once,
+							// at its seal (P3f): a checkpoint rewrites neither.
+							const deferred = defersStepText(existing.bodyFormat);
 							const textParts: string[] = [];
-							for (const entry of content)
-								if (entry.type === "text" && typeof entry.text === "string")
-									textParts.push(entry.text);
-							const contentText = textParts.join("\n");
-							writeEnvelopeBody(tx, messageId, content, {
-								set: {
-									contextCharsJson: measureMessageCharacters("assistant", content),
-									contentText: contentText || null,
-								},
+							if (!deferred)
+								for (const entry of content)
+									if (entry.type === "text" && typeof entry.text === "string")
+										textParts.push(entry.text);
+							const set = deferred
+								? undefined
+								: {
+										contextCharsJson: measureMessageCharacters("assistant", content),
+										contentText: textParts.join("\n") || null,
+									};
+							const written = writeEnvelopeBody(tx, messageId, content, {
+								set,
 								mode: "streaming",
 								stamp,
 								rows: writeLedgerRow,
+								previous: rowsCurrent ? current : undefined,
 							});
-							contentChanged = true;
+							if (written && deferred) deferStepText(messageId);
+							contentChanged = !deferred;
 						} else {
 							writeLedgerRow();
 							syncEnvelopeNow(messageId, "streaming", stamp);
@@ -3474,7 +3513,7 @@ const sqliteNarratorPersistence = {
 					},
 					{ behavior: "immediate" },
 				),
-			{ label: "appendBlockToMessage", maxRetries: 5 },
+			{ label: "appendBlockToMessage" },
 		);
 		// A rolled-back or retried attempt never announces; the committed one does once.
 		if (contentChanged)
@@ -3508,7 +3547,7 @@ const sqliteNarratorPersistence = {
 				await db.query.narratorMessages.findFirst({
 					where: eq(narratorMessages.id, messageId),
 					...bodyColumns(),
-					with: { toolCalls: true },
+					with: { toolCalls: toolCallRowQueryOptions() },
 				}),
 			);
 			if (!published) throw new NotFoundError("Assistant message", messageId);
@@ -3546,6 +3585,15 @@ const sqliteNarratorPersistence = {
 		expected?: { id?: string; text: string },
 	) {
 		// A translation is block state: no body revision (§5.4).
+		const apply = (block: Record<string, unknown>): boolean => {
+			if (expected && block.text !== expected.text) return false;
+			if (block.translatedText === translatedText) return false;
+			block.translatedText = translatedText;
+			return true;
+		};
+		// An item named by its id is patched on its own block (P3f).
+		const patched = expected?.id ? patchReasoningState(messageId, expected.id, apply) : undefined;
+		if (patched !== undefined) return patched;
 		return patchEnvelopeState(messageId, (content) => {
 			const index = expected?.id
 				? content.findIndex(
@@ -3556,10 +3604,7 @@ const sqliteNarratorPersistence = {
 				: reasoningIndex;
 			const block = content[index] as Record<string, unknown> | undefined;
 			if (!block || block.type !== "reasoning") return null;
-			if (expected && block.text !== expected.text) return null;
-			if (block.translatedText === translatedText) return null;
-			block.translatedText = translatedText;
-			return content;
+			return apply(block) ? content : null;
 		});
 	},
 
@@ -3572,20 +3617,15 @@ const sqliteNarratorPersistence = {
 	): boolean {
 		if (!isReasoningTranslationId(elementId)) return false;
 		if (!getValidReasoningTranslationParts(source, part.generation, [part]).length) return false;
-		return patchEnvelopeState(messageId, (content) => {
-			const block = content.find(
-				(entry) =>
-					(entry as { type?: unknown; id?: unknown } | null)?.type === "reasoning" &&
-					(entry as { id?: unknown }).id === elementId,
-			) as (ReasoningTranslationFields & { text?: unknown; translatedText?: unknown }) | undefined;
+		type Reasoning = ReasoningTranslationFields & { text?: unknown; translatedText?: unknown };
+		const apply = (block: Reasoning): boolean => {
 			if (
-				!block ||
 				block.text !== source ||
 				block.translatedText ||
 				(block.translationGeneration !== undefined &&
 					block.translationGeneration !== part.generation)
 			)
-				return null;
+				return false;
 			const existing = getValidReasoningTranslationParts(
 				source,
 				part.generation,
@@ -3597,11 +3637,23 @@ const sqliteNarratorPersistence = {
 					(range) => range.id === part.id || (range.start < part.end && part.start < range.end),
 				)
 			)
-				return null;
+				return false;
 			block.translationGeneration = part.generation;
 			block.translationParts = [...existing, part].sort((a, b) => a.start - b.start);
-			return content;
-		});
+			return true;
+		};
+		// Patched on the item's own block (P3f), or through the whole body where that cannot be.
+		return (
+			patchReasoningState(messageId, elementId, (element) => apply(element as Reasoning)) ??
+			patchEnvelopeState(messageId, (content) => {
+				const block = content.find(
+					(entry) =>
+						(entry as { type?: unknown; id?: unknown } | null)?.type === "reasoning" &&
+						(entry as { id?: unknown }).id === elementId,
+				) as Reasoning | undefined;
+				return block && apply(block) ? content : null;
+			})
+		);
 	},
 
 	/**
@@ -3718,10 +3770,10 @@ const sqliteNarratorPersistence = {
 
 	async updateModel(narratorId: string, model: string) {
 		const now = new Date().toISOString();
-		await db
-			.update(narrators)
-			.set({ model, contextUsageSnapshotJson: null, updatedAt: now })
-			.where(eq(narrators.id, narratorId));
+		db.transaction((tx) => {
+			writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
+			tx.update(narrators).set({ model, updatedAt: now }).where(eq(narrators.id, narratorId)).run();
+		});
 	},
 
 	async updatePermissionMode(narratorId: string, permissionMode: PermissionMode) {
@@ -3810,6 +3862,7 @@ const sqliteNarratorPersistence = {
 			planReflectionAutoApproveOverride?: BooleanOverride;
 			dangerReflectionOverride?: DangerReflectionOverride;
 			questionReflectionOverride?: BooleanOverride;
+			compactUsePrimaryModelOverride?: BooleanOverride;
 			autoContinuationOverride?: AutoContinuationOverride;
 			tasksReminderIntervalOverride?: number | null;
 		},
@@ -3980,7 +4033,7 @@ const sqliteNarratorPersistence = {
 							.get();
 						return versionNarratorStatusCommit(committed);
 					}),
-				{ label: "updateStatus.write", maxRetries: 5 },
+				{ label: "updateStatus.write" },
 			);
 		};
 		if (requestedSubstatus !== undefined) {
@@ -4087,16 +4140,16 @@ const sqliteNarratorPersistence = {
 										isCompact: 0,
 									})
 									.run();
+								bumpMessageVersionSync(tx, narratorId);
 								return versionNarratorStatusCommit(
 									tx
-										.update(narrators)
-										.set({ messageVersion: sql`${narrators.messageVersion} + 1` })
+										.select(statusPatchColumns)
+										.from(narrators)
 										.where(eq(narrators.id, narratorId))
-										.returning(statusPatchColumns)
 										.get(),
 								);
 							}),
-						{ label: "persistErrorSystemMessage", maxRetries: 5 },
+						{ label: "persistErrorSystemMessage" },
 					);
 					// Broadcast only after the transaction has committed, so a
 					// visible error card always has a backing ref the user can
@@ -4146,6 +4199,7 @@ const sqliteNarratorPersistence = {
 			substatus?: string[];
 			errorMessage?: string;
 			diagnostics?: ApiRequestDiagnostics;
+			recoveryObservation?: RestartNarrator;
 		},
 	): Promise<boolean> {
 		// When transitioning to an active status without explicit substatus,
@@ -4190,6 +4244,11 @@ const sqliteNarratorPersistence = {
 				async () =>
 					db.transaction((tx) => {
 						if (requestedSubstatus !== undefined) assertNarratorRead(tx, narratorId, observed);
+						const recoveryObservation = options?.recoveryObservation;
+						if (recoveryObservation) {
+							if (recoveryObservation.id !== narratorId) throw new RuntimeReadConflictError();
+							assertRestartRecoveryObservation(tx, { narrator: recoveryObservation });
+						}
 						const committed = tx
 							.update(narrators)
 							.set({
@@ -4205,7 +4264,7 @@ const sqliteNarratorPersistence = {
 							.get();
 						return versionNarratorStatusCommit(committed);
 					}),
-				{ label: "compareAndSetStatus.write", maxRetries: 5 },
+				{ label: "compareAndSetStatus.write" },
 			);
 		};
 		const result =
@@ -4282,7 +4341,7 @@ const sqliteNarratorPersistence = {
 				options?.preserveTiming === false
 					? substatus
 					: preserveTurnTimingSubstatus(parseSubstatus(row?.substatus), substatus);
-			const committed = await writeSubstatus(narratorId, actualSubstatus, undefined, row);
+			const committed = await writeSubstatus(narratorId, actualSubstatus, row);
 			if (committed)
 				broadcastToNarrator(narratorId, {
 					type: "substatus_change",
@@ -4316,7 +4375,7 @@ const sqliteNarratorPersistence = {
 			const current = parseSubstatus(row?.substatus);
 			if (current.includes(tag)) return current;
 			const updated = [...current, tag];
-			const committed = await writeSubstatus(narratorId, updated, undefined, row);
+			const committed = await writeSubstatus(narratorId, updated, row);
 			if (committed)
 				broadcastToNarrator(narratorId, {
 					type: "substatus_change",
@@ -4351,7 +4410,7 @@ const sqliteNarratorPersistence = {
 			const current = parseSubstatus(row?.substatus);
 			if (!current.includes(tag)) return current;
 			const updated = current.filter((t) => t !== tag);
-			const committed = await writeSubstatus(narratorId, updated, undefined, row);
+			const committed = await writeSubstatus(narratorId, updated, row);
 			if (committed)
 				broadcastToNarrator(narratorId, {
 					type: "substatus_change",
@@ -4642,9 +4701,12 @@ const sqliteNarratorPersistence = {
 	/** Resume an unstarted attempt, or append a new attempt after isolating shared history. */
 	async prepareToolCallAttempt(narratorId: string, sourceToolCallId: string, resume = false) {
 		return toolAttemptCreationLock.acquire(narratorId, async () => {
-			const source = await db.query.narratorToolCalls.findFirst({
-				where: eq(narratorToolCalls.id, sourceToolCallId),
-			});
+			const source = decodeRelationalToolOutputs(
+				await db.query.narratorToolCalls.findFirst({
+					where: eq(narratorToolCalls.id, sourceToolCallId),
+					...toolCallRowQueryOptions(),
+				}),
+			);
 			if (!source) throw new NotFoundError("Tool call", sourceToolCallId);
 			const ref = await db.query.narratorMessageRefs.findFirst({
 				where: and(
@@ -4744,7 +4806,7 @@ const sqliteNarratorPersistence = {
 						.all();
 					// The new attempt reopens its tool block in the same commit.
 					flushQueuedSince(queueMark);
-					return created;
+					return ledgerRowWithOutput(created);
 				},
 				{ behavior: "immediate" },
 			);
@@ -5003,7 +5065,8 @@ const sqliteNarratorPersistence = {
 						const updated = tx
 							.update(narratorToolCalls)
 							.set({
-								outputJson: result.output ?? null,
+								legacyOutputJson: null,
+								outputCleared: false,
 								outputChars: measureSerializedCharacters(
 									result.output ?? result.errorMessage ?? null,
 								),
@@ -5049,6 +5112,7 @@ const sqliteNarratorPersistence = {
 						// A redirected or sanitized input is stored with the result it produced.
 						if (result.input !== undefined)
 							for (const row of updated) overwriteToolInputTx(tx, row.id, toolUseId, result.input);
+						for (const row of updated) writeToolOutputSync(tx, row.id, result.output ?? null);
 						result.onPersist?.(tx);
 						// The settled tool block (phase, binding, searchable result) commits with it.
 						flushQueuedSince(queueMark);
@@ -5075,19 +5139,15 @@ const sqliteNarratorPersistence = {
 									)
 								)`
 										: undefined;
-							tx.update(narrators)
-								.set({
-									messageVersion: sql`${narrators.messageVersion} + 1`,
-									updatedAt: new Date().toISOString(),
-								})
-								.where(or(inArray(narrators.id, ownerIds), parentCondition))
-								.run();
+							const versioned = or(inArray(narrators.id, ownerIds), parentCondition);
+							bumpMessageVersionsWhereSync(tx, versioned);
+							touchNarratorActivitySync(tx, versioned);
 						}
 						return updated;
 					},
 					{ behavior: "immediate" },
 				),
-			{ label: "updateToolCallResult", maxRetries: 5 },
+			{ label: "updateToolCallResult" },
 		);
 
 		// Announce the terminal state with bounded metadata only. External clients need to see
@@ -5148,10 +5208,11 @@ const sqliteNarratorPersistence = {
 		const affectedToolCalls = db.transaction((tx) => {
 			if (recoveryObservation) assertRestartRecoveryObservation(tx, recoveryObservation);
 			recoveryGuard?.(tx);
-			return tx
+			const rows = tx
 				.update(narratorToolCalls)
 				.set({
-					outputJson: result.output ?? null,
+					legacyOutputJson: null,
+					outputCleared: false,
 					outputChars: measureSerializedCharacters(result.output ?? result.errorMessage ?? null),
 					status: result.status,
 					errorMessage: result.errorMessage ?? null,
@@ -5176,10 +5237,13 @@ const sqliteNarratorPersistence = {
 				})
 				.where(condition)
 				.returning({
+					id: narratorToolCalls.id,
 					narratorId: narratorToolCalls.narratorId,
 					messageId: narratorToolCalls.messageId,
 				})
 				.all();
+			for (const row of rows) writeToolOutputSync(tx, row.id, result.output ?? null);
+			return rows;
 		});
 		if (affectedToolCalls.length === 0) return false;
 		const affectedNarratorIds = affectedToolCalls.map((tc) => tc.narratorId);
@@ -5199,9 +5263,12 @@ const sqliteNarratorPersistence = {
 	},
 
 	async getToolCallByToolUseId(toolUseId: string) {
-		return db.query.narratorToolCalls.findFirst({
-			where: eq(narratorToolCalls.toolUseId, toolUseId),
-		});
+		return decodeRelationalToolOutputs(
+			await db.query.narratorToolCalls.findFirst({
+				where: eq(narratorToolCalls.toolUseId, toolUseId),
+				...toolCallRowQueryOptions(),
+			}),
+		);
 	},
 
 	async copyOnWriteMessage(
@@ -5270,10 +5337,10 @@ const sqliteNarratorPersistence = {
 				const narrator = tx.query.narrators
 					.findFirst({ where: eq(narrators.id, recipientId), columns: { forkMessageId: true } })
 					.sync();
+				bumpMessageVersionSync(tx, recipientId);
 				tx.update(narrators)
 					.set({
 						...(narrator?.forkMessageId === messageId ? { forkMessageId: replacementId } : {}),
-						messageVersion: sql`${narrators.messageVersion} + 1`,
 						updatedAt: now,
 					})
 					.where(eq(narrators.id, recipientId))
@@ -5479,30 +5546,35 @@ const sqliteNarratorPersistence = {
 		// The step is complete: items it left incomplete are interrupted, not streaming.
 		// 这一步是 assistant_message 的封口写：一次 BUSY 会把整个 loop 判死，
 		// 与其它写路径一样交给带退避的 withDbRetry。
-		await withDbRetry(
+		// The seal also writes the flat text and segments the step's checkpoints left to it.
+		const settled = await withDbRetry(
 			async () =>
 				db.transaction(
 					(tx) => {
 						const queueMark = syncQueueMark();
-						updateEnvelope(tx, messageId, updates, { mode: "sealed" });
+						const narratorId = updateEnvelope(tx, messageId, updates, { mode: "sealed" });
 						flushQueuedSince(queueMark);
+						return narratorId;
 					},
 					{ behavior: "immediate" },
 				),
-			{ label: "patchStepMeta", maxRetries: 5 },
+			{ label: "patchStepMeta" },
 		);
+		if (settled) queueContextCharacterRefresh(settled, messageId);
 	},
 
 	/** Seal a step's blocks without changing its metadata (a kept partial after a stop). */
 	sealStepBlocks(messageId: string): void {
-		db.transaction(
+		const settled = db.transaction(
 			() => {
 				const queueMark = syncQueueMark();
-				syncEnvelopeNow(messageId, "sealed");
+				const narratorId = sealEnvelopeNow(messageId);
 				flushQueuedSince(queueMark);
+				return narratorId;
 			},
 			{ behavior: "immediate" },
 		);
+		if (settled) queueContextCharacterRefresh(settled, messageId);
 	},
 
 	/** Put a sealed step's tool_use blocks into the model's call order. */
@@ -5643,9 +5715,9 @@ const sqliteNarratorPersistence = {
 				)
 				.run();
 
+			bumpMessageVersionSync(tx, narratorId);
 			tx.update(narrators)
 				.set({
-					messageVersion: sql`${narrators.messageVersion} + 1`,
 					updatedAt: now,
 				})
 				.where(eq(narrators.id, narratorId))
@@ -5653,6 +5725,7 @@ const sqliteNarratorPersistence = {
 
 			return { refs, insertSeq };
 		});
+		forgetCachedPrefixAnchor(narratorId);
 
 		const msg = readEnvelope(db, id);
 		if (!msg) throw new NotFoundError("Message", id);
@@ -5683,7 +5756,7 @@ const sqliteNarratorPersistence = {
 			await db.query.narratorMessages.findMany({
 				where: inArray(narratorMessages.id, ids),
 				...bodyColumns(),
-				with: { toolCalls: true },
+				with: { toolCalls: toolCallRowQueryOptions() },
 			}),
 		);
 
@@ -5726,7 +5799,7 @@ const sqliteNarratorPersistence = {
 
 		const prefix = status === "failed" ? "[Segment Compact Failed]" : "[Segment Compact]";
 
-		return db.transaction((tx) => {
+		const result = db.transaction((tx) => {
 			const written = writeEnvelopeBody(tx, messageId, [block], {
 				set: {
 					contextCharsJson: measureMessageCharacters("user", [block]),
@@ -5750,11 +5823,11 @@ const sqliteNarratorPersistence = {
 					.run();
 			}
 
+			writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
+			bumpMessageVersionSync(tx, narratorId);
 			tx.update(narrators)
 				.set({
-					messageVersion: sql`${narrators.messageVersion} + 1`,
 					apiConversationId: null,
-					contextUsageSnapshotJson: null,
 					updatedAt: now,
 				})
 				.where(eq(narrators.id, narratorId))
@@ -5772,6 +5845,8 @@ const sqliteNarratorPersistence = {
 
 			return { ...updated, seq: ref?.seq };
 		});
+		if (result) forgetCachedPrefixAnchor(narratorId);
+		return result;
 	},
 
 	async getSegmentCompactHiddenMessages(narratorId: string, segmentCompactId: string) {
@@ -5796,7 +5871,7 @@ const sqliteNarratorPersistence = {
 			await db.query.narratorMessages.findMany({
 				where: inArray(narratorMessages.id, ids),
 				...bodyColumns(),
-				with: { toolCalls: true },
+				with: { toolCalls: toolCallRowQueryOptions() },
 			}),
 		);
 
@@ -5845,16 +5920,17 @@ const sqliteNarratorPersistence = {
 				.where(and(eq(narratorMessages.id, messageId), eq(narratorMessages.narratorId, narratorId)))
 				.run();
 
+			writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
+			bumpMessageVersionSync(tx, narratorId);
 			tx.update(narrators)
 				.set({
 					apiConversationId: null,
-					contextUsageSnapshotJson: null,
-					messageVersion: sql`${narrators.messageVersion} + 1`,
 					updatedAt: now,
 				})
 				.where(eq(narrators.id, narratorId))
 				.run();
 		});
+		forgetCachedPrefixAnchor(narratorId);
 	},
 
 	async getSegmentCompactSummary(narratorId: string, messageId: string) {
@@ -5904,11 +5980,13 @@ const sqliteNarratorPersistence = {
 				},
 			});
 
+			writeNarratorContextBlobsSync(tx, narratorId, { contextUsageSnapshotJson: null });
 			tx.update(narrators)
-				.set({ apiConversationId: null, contextUsageSnapshotJson: null, updatedAt: now })
+				.set({ apiConversationId: null, updatedAt: now })
 				.where(eq(narrators.id, narratorId))
 				.run();
 		});
+		forgetCachedPrefixAnchor(narratorId);
 	},
 };
 

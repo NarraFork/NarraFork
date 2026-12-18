@@ -34,11 +34,7 @@ export function markCleanShutdown(sqlite: Database): void {
 /**
  * Read the clean-shutdown marker WITHOUT resetting it.
  *
- * Must be called before {@link ensureFts}, which resets `application_id` to 0
- * after deciding whether to rebuild the FTS indexes. The value read here reflects
- * how the *previous* process exited: `wasClean === true` means the last run wrote
- * the clean marker on graceful shutdown (so the DB and FTS indexes are trustworthy
- * and the expensive startup integrity check can be skipped).
+ * Read it before startup consumes it. A clean shutdown is not a database health verdict.
  */
 export function readCleanShutdownState(sqlite: Database): { wasClean: boolean } {
 	const appId =
@@ -63,9 +59,7 @@ export function consumeCleanShutdownState(sqlite: Database): { wasClean: boolean
 
 /** Env flag: rebuild every FTS index after an unclean shutdown, before serving. An operator's
  * explicit choice of a slow startup; without it, startup reads no index (see `ensureFts`). */
-const FORCE_FULL_FTS_REBUILD =
-	process.env.NARRAFORK_DB_FULL_INTEGRITY_CHECK === "1" ||
-	process.env.NARRAFORK_FTS_FULL_REBUILD === "1";
+const FORCE_FULL_FTS_REBUILD = process.env.NARRAFORK_FTS_FULL_REBUILD === "1";
 
 /** The FTS indexes `ensureFts` manages: the ones it rebuilds when a check finds them broken. */
 export const FTS_INDEX_TABLES = [
@@ -127,6 +121,9 @@ function installVersionedTrigger(
 
 /** Bump when the envelope FTS update trigger's definition changes. */
 const NARRATOR_MESSAGES_FTS_UPDATE_VERSION = 2;
+
+/** Bump when the knowledge entry FTS update trigger's definition changes. */
+const KNOWLEDGE_ENTRIES_FTS_UPDATE_VERSION = 2;
 
 /** Characters of one block's text the block index keeps (tool results are capped earlier). */
 export const BLOCK_INDEX_MAX_CHARS = 256 * 1024;
@@ -431,7 +428,7 @@ export function ensureFts(
 		 */
 		wasClean?: boolean;
 		/**
-		 * Indexes an earlier background integrity check found corrupt (`ftsIndexFindings`), to
+		 * Indexes an earlier manual integrity check found corrupt (`ftsIndexFindings`), to
 		 * rebuild now. Startup itself reads no index to find out.
 		 */
 		repairFtsTables?: readonly string[];
@@ -759,14 +756,25 @@ export function ensureFts(
 				VALUES (NEW.rowid, NEW.title, NEW.current_content, NEW.current_keywords);
 			END
 		`);
-		sqlite.run(`
-			CREATE TRIGGER IF NOT EXISTS knowledge_entries_fts_update AFTER UPDATE ON knowledge_entries BEGIN
+		// v2: only a change to an indexed column re-indexes the entry. v1 fired on every column,
+		// so a classification, version bump or timestamp re-tokenized the whole current_content.
+		installVersionedTrigger(
+			sqlite,
+			"knowledge_entries_fts_update",
+			KNOWLEDGE_ENTRIES_FTS_UPDATE_VERSION,
+			(marker) => `
+			CREATE TRIGGER knowledge_entries_fts_update
+			AFTER UPDATE OF title, current_content, current_keywords ON knowledge_entries
+			WHEN OLD.title IS NOT NEW.title OR OLD.current_content IS NOT NEW.current_content
+				OR OLD.current_keywords IS NOT NEW.current_keywords BEGIN
+				${marker}
 				INSERT INTO knowledge_entries_fts(knowledge_entries_fts, rowid, title, current_content, current_keywords)
 				VALUES ('delete', OLD.rowid, OLD.title, OLD.current_content, OLD.current_keywords);
 				INSERT INTO knowledge_entries_fts(rowid, title, current_content, current_keywords)
 				VALUES (NEW.rowid, NEW.title, NEW.current_content, NEW.current_keywords);
 			END
-		`);
+		`,
+		);
 		sqlite.run(`
 			CREATE TRIGGER IF NOT EXISTS knowledge_entries_fts_delete AFTER DELETE ON knowledge_entries BEGIN
 				INSERT INTO knowledge_entries_fts(knowledge_entries_fts, rowid, title, current_content, current_keywords)
@@ -808,7 +816,7 @@ export function ensureFts(
 			END
 		`);
 		// entry title change → refresh de-normalized title on all its drafts. The subquery
-		// resolves rowids via idx_kd_entry (entry_id B-tree), then updates by rowid.
+		// resolves rowids via idx_kd_entry_author (entry_id-leading B-tree), then updates by rowid.
 		if (hasKnowledgeEntries) {
 			sqlite.run(`
 				CREATE TRIGGER IF NOT EXISTS knowledge_drafts_fts_entry_title AFTER UPDATE OF title ON knowledge_entries BEGIN
@@ -849,13 +857,13 @@ export function ensureFts(
 	// Three reasons, none of which reads an index to find out:
 	//   1) Migration (tokenizer change / dropped-and-recreated table): the index is empty or
 	//      built with the wrong tokenizer, so every index is rebuilt.
-	//   2) A background integrity check found an index corrupt (`repairFtsTables`): that index.
+	//   2) A manual integrity check found an index corrupt (`repairFtsTables`): that index.
 	//   3) An unclean shutdown with NARRAFORK_FTS_FULL_REBUILD=1: every index, by request.
 	// An unclean shutdown alone probes nothing. FTS5's 'integrity-check' reads the whole index
 	// (and, for external content, the whole content table) on the main thread before the server
 	// listens, and it needs the write lock, so it cannot move off this thread: on a 47 GB database
 	// the server sat unreachable in it. WAL commits an index change with the row it indexes, so a
-	// crash cannot split them; the background `quick_check` (integrity-check.ts) runs FTS5's own
+	// crash cannot split them; the manual `quick_check` (integrity-check.ts) runs FTS5's own
 	// check read-only in a subprocess and names any index it finds broken for the next startup.
 	const migrationForcedRebuild = ftsTablesRecreated.length > 0;
 	const forcedAfterCrash = uncleanShutdown && FORCE_FULL_FTS_REBUILD;

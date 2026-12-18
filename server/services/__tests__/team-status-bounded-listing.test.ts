@@ -640,7 +640,7 @@ describe("listTeamMembers", () => {
 		});
 		await db
 			.update(narrators)
-			.set({ systemPrompt: "x".repeat(50_000), contextSummary: "y".repeat(50_000) });
+			.set({ legacySystemPrompt: "x".repeat(50_000), legacyContextSummary: "y".repeat(50_000) });
 
 		const [member] = await narratorService.listTeamMembers(PARENT);
 

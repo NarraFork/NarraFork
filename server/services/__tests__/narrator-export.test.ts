@@ -17,7 +17,7 @@
 import { afterAll, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { TURN_RANGE_MAX_TURNS } from "@shared/export-turn-range";
 import { GEN_UI_PUBLIC_SUMMARY, GEN_UI_PUBLIC_SUMMARY_CODE } from "@shared/gen-ui-public";
-import { clearedToolOutput } from "@shared/storage-retention";
+import { clearedToolOutput, isClearedToolOutput } from "@shared/storage-retention";
 import { eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
 import { narratorMessageRefs, narratorMessages, narratorToolCalls } from "../../db/schema";
@@ -107,7 +107,8 @@ async function seedToolCall(params: {
 		toolUseId: params.toolUseId,
 		toolName: params.toolName ?? "Read",
 		inputJson: params.input ?? { file_path: "a.ts" },
-		outputJson: params.output ?? "ok",
+		legacyOutputJson: params.output ?? "ok",
+		outputCleared: isClearedToolOutput(params.output),
 		status: params.status ?? "success",
 		durationMs: 12,
 		createdAt: params.createdAt ?? now,

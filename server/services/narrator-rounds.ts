@@ -9,13 +9,13 @@
  * `narrator_message_refs.seq` 与 `narrator_messages.created_at` 两列都能进索引，
  * 一条聚合 SQL 就能同时拿到轮首、回复时间与用时。
  *
- * ⚠️ 三条判据必须与前端 `vlist/round-group.ts` 逐条对应（改一处就要改另一处）：
+ * ⚠️ 三条判据必须与前端 `trace/render-units.ts:isRoundHeadMessage` 对应（改一处就要改另一处）：
  *   1. `role = 'user'`；
  *   2. `origin IS NULL OR origin = 'user'` —— 排除自动续跑 / review 启动 / rebase prompt；
  *   3. `is_compact = 0` —— 排除压缩标记行本身（不把压缩标记当轮首）。
  *
  * ⚠️ 绝不 SELECT `content_json`：那是列表接口禁止读取的大字段。用户原话取
- * `content_text`（纯文本列）并在 SQL 侧就截断到 ROUND_USER_TEXT_MAX_CHARS。
+ * `content_text`（纯文本列）的有界前缀；含引用时多读一小段以提取正文，返回长度不变。
  *
  * ⚠️ 所有查询经 `readQuery` 走只读 worker 池，且回复扫描按 `seq DESC` 游标分批、
  * 带单次上限、总行数上限、超时与取消，避免大历史会话在 HTTP 主线程阻塞或 OOM。
@@ -24,10 +24,14 @@
 import type {
 	NarratorRound,
 	NarratorRoundCompaction,
+	NarratorRoundPreview,
 	NarratorRoundsPage,
 } from "@shared/narrator-rounds";
 import {
 	ROUND_COMPACTIONS_MAX_PER_PAGE,
+	ROUND_PREVIEW_REPLY_MAX_CHARS,
+	ROUND_PREVIEW_USER_TEXT_MAX_CHARS,
+	ROUND_PREVIEW_WINDOW_MAX_ROUNDS,
 	ROUND_REPLY_PREVIEW_MAX_CHARS,
 	ROUND_USER_TEXT_MAX_CHARS,
 } from "@shared/narrator-rounds";
@@ -38,17 +42,27 @@ import { readQuery } from "../db/worker-read";
 
 const ROUND_READ_TIMEOUT_MS = 10_000;
 const REPLY_BATCH_SIZE = 500;
+const QUOTE_PREFIX = "> [quote] ";
+const QUOTE_LOOKAHEAD = 1024;
 /** 单次索引请求最多扫描的 assistant 行数（硬上限，防超长工具轮拖垮 worker）。 */
 export const MAX_ROUND_REPLY_ROWS_SCANNED = 5_000;
 
 export interface ListNarratorRoundsOptions {
 	beforeSeq?: number;
+	/** 只取 `seq >= fromSeq` 的轮首（摘要卡按窗口取长文本时用）。 */
+	fromSeq?: number;
 	limit: number;
 	signal?: AbortSignal;
 	/** 单次索引请求总预算（ms）；首屏搭便车调用可传更小预算，避免拖慢会话打开。 */
 	timeoutMs?: number;
 	/** 测试用：覆盖单次请求允许扫描的 assistant 行数上限。 */
 	maxReplyRowsScanned?: number;
+	/** 用户原话截断字数；默认 {@link ROUND_USER_TEXT_MAX_CHARS}（索引用短文本）。 */
+	userTextMaxChars?: number;
+	/** 回复缩略截断字数；默认 {@link ROUND_REPLY_PREVIEW_MAX_CHARS}。 */
+	replyPreviewMaxChars?: number;
+	/** 是否顺带查压缩边界（默认 true；摘要卡长文本不需要）。 */
+	includeCompactions?: boolean;
 }
 
 /** 分批有界查询「轮首 + 该轮最后一条 assistant 的时间/缩略 + 累计 token」。 */
@@ -56,7 +70,12 @@ export async function listNarratorRounds(
 	narratorId: string,
 	options: ListNarratorRoundsOptions,
 ): Promise<NarratorRoundsPage> {
-	const { beforeSeq, limit, signal } = options;
+	const { beforeSeq, fromSeq, limit, signal } = options;
+	const userTextMaxChars = clampChars(options.userTextMaxChars, ROUND_USER_TEXT_MAX_CHARS);
+	const replyPreviewMaxChars = clampChars(
+		options.replyPreviewMaxChars,
+		ROUND_REPLY_PREVIEW_MAX_CHARS,
+	);
 	const maxReplyRows = Math.max(
 		1,
 		Math.trunc(options.maxReplyRowsScanned ?? MAX_ROUND_REPLY_ROWS_SCANNED),
@@ -114,8 +133,12 @@ export async function listNarratorRounds(
 			.select({
 				seq: narratorMessageRefs.seq,
 				messageId: narratorMessages.id,
+				// Only quote-bearing prefixes need room to reach the author's own words.
+				// Bound the lookahead even for multi-page quotes; never load the full message.
 				text: sql<string | null>`
-					substr(coalesce(${narratorMessages.contentText}, ''), 1, ${ROUND_USER_TEXT_MAX_CHARS})
+					case when substr(${narratorMessages.contentText}, 1, ${userTextMaxChars + QUOTE_PREFIX.length}) like ${`%${QUOTE_PREFIX}%`}
+					then substr(${narratorMessages.contentText}, 1, ${userTextMaxChars + QUOTE_LOOKAHEAD + 1})
+					else substr(${narratorMessages.contentText}, 1, ${userTextMaxChars}) end
 				`.as("round_text"),
 				createdAt: narratorMessages.createdAt,
 			})
@@ -130,6 +153,7 @@ export async function listNarratorRounds(
 					// 判据 3：排除压缩标记行本身。
 					eq(narratorMessageRefs.isCompact, 0),
 					typeof beforeSeq === "number" ? lt(narratorMessageRefs.seq, beforeSeq) : undefined,
+					typeof fromSeq === "number" ? gte(narratorMessageRefs.seq, fromSeq) : undefined,
 				),
 			)
 			// 取「最近的一页」：游标向前翻。
@@ -213,7 +237,7 @@ export async function listNarratorRounds(
 					 * 同一套做法。绝不读 `content_json`（列表接口禁止读大字段）。
 					 */
 					preview: sql<string | null>`
-						substr(coalesce(${narratorMessages.contentText}, ''), 1, ${ROUND_REPLY_PREVIEW_MAX_CHARS})
+						substr(coalesce(${narratorMessages.contentText}, ''), 1, ${replyPreviewMaxChars})
 					`.as("reply_preview"),
 					/**
 					 * token 用量取**整型列**，不碰 `turn_usage_json`。
@@ -251,7 +275,7 @@ export async function listNarratorRounds(
 			if (acc.repliedAt === null) acc.repliedAt = reply.createdAt;
 			if (typeof reply.tokens === "number" && reply.tokens > 0) acc.tokens += reply.tokens;
 			if (acc.replyPreview === null) {
-				const text = collapseWhitespace(reply.preview ?? "", ROUND_REPLY_PREVIEW_MAX_CHARS);
+				const text = collapseWhitespace(reply.preview ?? "", replyPreviewMaxChars);
 				if (text.length > 0) acc.replyPreview = text;
 			}
 		}
@@ -279,13 +303,17 @@ export async function listNarratorRounds(
 		return {
 			seq: row.seq,
 			messageId: row.messageId,
-			userText: collapseWhitespace(row.text ?? "", ROUND_USER_TEXT_MAX_CHARS),
+			userText: roundUserText(row.text ?? "", userTextMaxChars),
 			startedAt: toEpochMs(row.createdAt),
 			repliedAt: toEpochMs(acc.repliedAt),
 			...(acc.replyPreview ? { replyPreview: acc.replyPreview } : {}),
 			...(tokens !== undefined ? { tokens } : {}),
 		};
 	});
+
+	if (options.includeCompactions === false) {
+		return { rounds, hasMore, compactions: [] };
+	}
 
 	/**
 	 * 步骤四：本页范围内的压缩边界（`is_compact=1`，走 `idx_narrator_refs_compact_seq`）。
@@ -324,9 +352,84 @@ export async function listNarratorRounds(
 }
 
 /**
+ * 摘要卡长文本：取轮首 `seq` 落在 `[fromSeq, toSeq]` 内的各轮（最多
+ * {@link ROUND_PREVIEW_WINDOW_MAX_ROUNDS} 轮，超出时保留靠近 `toSeq` 的那些）。
+ *
+ * 与索引同一套判据与回复扫描，只是截断上限换成摘要卡的长度、且不查压缩边界。
+ * 索引随首屏下发、必须短；长文本只在用户悬停 / 拖动到某一屏时才按窗口取。
+ */
+export async function listNarratorRoundPreviews(
+	narratorId: string,
+	options: { fromSeq: number; toSeq: number; signal?: AbortSignal; timeoutMs?: number },
+): Promise<NarratorRoundPreview[]> {
+	const fromSeq = Math.trunc(options.fromSeq);
+	const toSeq = Math.trunc(options.toSeq);
+	if (!Number.isFinite(fromSeq) || !Number.isFinite(toSeq) || toSeq < fromSeq) return [];
+	const page = await listNarratorRounds(narratorId, {
+		fromSeq,
+		beforeSeq: toSeq + 1,
+		limit: ROUND_PREVIEW_WINDOW_MAX_ROUNDS,
+		signal: options.signal,
+		timeoutMs: options.timeoutMs,
+		userTextMaxChars: ROUND_PREVIEW_USER_TEXT_MAX_CHARS,
+		replyPreviewMaxChars: ROUND_PREVIEW_REPLY_MAX_CHARS,
+		includeCompactions: false,
+	});
+	return page.rounds.map((round) => ({
+		seq: round.seq,
+		messageId: round.messageId,
+		userText: round.userText,
+		...(round.replyPreview ? { replyPreview: round.replyPreview } : {}),
+	}));
+}
+
+function clampChars(value: number | undefined, fallback: number): number {
+	if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+	return Math.max(1, Math.min(1_000, Math.trunc(value)));
+}
+
+/** Recognize composer blocks before flattening lines. A bounded read may end inside a quote. */
+function roundUserText(text: string, maxChars: number): string {
+	if (!text.includes(QUOTE_PREFIX)) return collapseWhitespace(text, maxChars);
+	// Probe one Unicode character beyond the budget so a complete literal header
+	// stays literal, but a second quote cut off before its body cannot replace the first label.
+	const chars = Array.from(text);
+	const truncated = chars.length > maxChars + QUOTE_LOOKAHEAD;
+	if (truncated) chars.pop();
+	const lines = (truncated ? chars.join("") : text).split(/\r?\n/);
+	const body: string[] = [];
+	let fallback = "";
+	for (let i = 0; i < lines.length; i++) {
+		const line = lines[i];
+		if (
+			truncated &&
+			fallback &&
+			line &&
+			(line.startsWith(QUOTE_PREFIX) || QUOTE_PREFIX.startsWith(line)) &&
+			(i === lines.length - 1 || (i === lines.length - 2 && !lines[i + 1]))
+		)
+			break;
+		if (line.startsWith(QUOTE_PREFIX) && lines[i + 1]?.startsWith(">")) {
+			let end = i + 1;
+			while (lines[end]?.startsWith(">") && !lines[end].startsWith(QUOTE_PREFIX)) end++;
+			if (end > i + 1 && (!lines[end] || lines[end].startsWith(QUOTE_PREFIX))) {
+				fallback ||= line
+					.slice(QUOTE_PREFIX.length)
+					.replace(/ @@[mt]:[A-Za-z0-9_-]{4,}$/, "")
+					.trim();
+				i = end - 1;
+				continue;
+			}
+		}
+		body.push(line);
+	}
+	return collapseWhitespace(body.join("\n").trim() || fallback, maxChars);
+}
+
+/**
  * 空白折叠并截断 —— 导航轨只显示一行，换行会把条目撑高。
  *
- * `text` 已经被 SQL 的 `substr` 截到 `maxChars` 字，所以这里
+ * 普通文本已经被 SQL 的 `substr` 截到 `maxChars` 字，带引用的预读片段则可能更长，因此
  * 不能再靠「长度超过上限才加省略号」来判断是否截过：截断后长度恰好等于上限，
  * 那个条件永远为假，省略号就永远不出现。判据因此改成「是否已经顶到上限」——
  * 恰好等于上限就意味着原文可能更长（也可能正好等长，多一个省略号无害），

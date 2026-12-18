@@ -3,7 +3,7 @@
  * executor devices.
  *
  * Phase 1 covers persistence + auth-token lifecycle. The live connection
- * manager (WebSocket sessions, RPC dispatch, RemoteBackend wiring) is layered
+ * manager (WebSocket sessions, RPC dispatch, ExecutorBackend wiring) is layered
  * on in phase 2 via device-connection-service.ts, which imports these helpers.
  */
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";

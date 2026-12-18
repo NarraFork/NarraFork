@@ -1,31 +1,53 @@
 import { Database } from "bun:sqlite";
 import { afterAll, beforeEach, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { clearedToolOutput } from "@shared/storage-retention";
 import { sqlite } from "../../db";
+import { prefixSnapshotStorePath } from "../../db/prefix-snapshot-store";
 import { latestToolLoadingEpoch } from "../../lib/agent/tool-loading";
 import { queryModelHistory, sqliteHistoryQuery } from "../agent-runtime/model-history-query";
 import { applyImport, clearData, exportData, previewImport } from "../data-portability";
 import { PrefixSnapshotCollector } from "../narrator-prefix-snapshot-gc";
 import {
+	cleanupPrefixSnapshots,
 	closePrefixSnapshotStore,
+	drainLegacyPrefixSnapshots,
 	getPrefixJson,
+	getPrefixText,
+	holdPrefixSnapshotCollection,
 	putPrefixJson,
 	putPrefixText,
 	putPrefixToolDefinitions,
 } from "../narrator-prefix-snapshots";
+import { openPrefixSnapshotStoreSqlite } from "../narrator-prefix-snapshots-worker";
 import { attachPrefixHistorySource, loadPrefixState } from "../narrator-prefix-state";
 
 const selection = { sessions: true, requests: false, providers: false };
 const oldTime = "2000-01-01T00:00:00.000Z";
+// Snapshot rows live in their own file; this handle sees it as `main` and the application
+// database as `app`, exactly like the snapshot worker's connection.
+const store = openPrefixSnapshotStoreSqlite(
+	prefixSnapshotStorePath(sqlite.filename),
+	sqlite.filename,
+);
+store.run("PRAGMA busy_timeout = 5000");
 const count = (table: string) =>
-	(sqlite.query(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n;
+	(
+		(table === "narrator_text_snapshots" ? store : sqlite)
+			.query(`SELECT count(*) AS n FROM ${table}`)
+			.get() as { n: number }
+	).n;
 
 beforeEach(async () => {
 	await closePrefixSnapshotStore();
 	await clearData("all");
 	sqlite.run("DELETE FROM narrator_text_snapshots");
+	store.run("DELETE FROM narrator_text_snapshots");
 });
-afterAll(closePrefixSnapshotStore);
+afterAll(async () => {
+	await closePrefixSnapshotStore();
+	store.close();
+});
 
 function narrator(id = "owner", context: unknown = { locale: "zh-CN", replyInUserLanguage: true }) {
 	sqlite.run(
@@ -87,7 +109,7 @@ async function seedPrefix(rowsOnly = false) {
 	);
 	message("tool", 3, { type: "tool_loaded", definitionSnapshotRef: addition }, rowsOnly, "user");
 	await closePrefixSnapshotStore();
-	sqlite.run("UPDATE narrator_text_snapshots SET created_at = ?", [oldTime]);
+	store.run("UPDATE narrator_text_snapshots SET created_at = ?", [oldTime]);
 	return prefix;
 }
 async function archive() {
@@ -115,7 +137,8 @@ async function recover() {
 function collector() {
 	return new PrefixSnapshotCollector(
 		async <T>(statement: string, params: Array<string | number>) =>
-			sqlite.query(statement).all(...params) as T[],
+			store.query(statement).all(...params) as T[],
+		{ legacyTable: "app.narrator_text_snapshots" },
 	);
 }
 async function collect(gc = collector(), now = Date.now() + 2 * 86_400_000) {
@@ -134,7 +157,7 @@ for (const rowsOnly of [false, true]) {
 		// Clearing sessions intentionally leaves shared content for GC. Remove it only in
 		// this isolated test database to model a genuinely empty destination.
 		expect(count("narrator_text_snapshots")).toBe(total);
-		sqlite.run("DELETE FROM narrator_text_snapshots");
+		store.run("DELETE FROM narrator_text_snapshots");
 		const preview = await previewImport(bytes, "prefix.zip");
 		expect((await applyImport(preview.token, { include: selection })).sessionsInserted).toBe(1);
 		expect(count("narrator_text_snapshots")).toBe(total);
@@ -155,13 +178,13 @@ test("import renews new snapshots AND reused old orphan hashes after GC mark, be
 	const total = count("narrator_text_snapshots");
 	const bytes = await archive();
 	await clearData("sessions");
-	const reused = sqlite.query("SELECT sha256 FROM narrator_text_snapshots LIMIT 1").get() as {
+	const reused = store.query("SELECT sha256 FROM narrator_text_snapshots LIMIT 1").get() as {
 		sha256: string;
 	};
-	sqlite.run("DELETE FROM narrator_text_snapshots WHERE sha256 <> ?", [reused.sha256]);
+	store.run("DELETE FROM narrator_text_snapshots WHERE sha256 <> ?", [reused.sha256]);
 	const unrelated = await putPrefixText("unrelated old orphan");
 	await closePrefixSnapshotStore();
-	sqlite.run("UPDATE narrator_text_snapshots SET created_at = ?", [oldTime]);
+	store.run("UPDATE narrator_text_snapshots SET created_at = ?", [oldTime]);
 	const gc = collector();
 	const now = Date.now();
 	for (let i = 0; i < 100; i++) {
@@ -173,51 +196,96 @@ test("import renews new snapshots AND reused old orphan hashes after GC mark, be
 	await collect(gc, now);
 	expect(count("narrator_text_snapshots")).toBe(total);
 	expect(
-		sqlite.query("SELECT 1 FROM narrator_text_snapshots WHERE sha256 = ?").get(unrelated),
+		store.query("SELECT 1 FROM narrator_text_snapshots WHERE sha256 = ?").get(unrelated),
 	).toBeNull();
-	const renewed = sqlite
+	const renewed = store
 		.query("SELECT created_at FROM narrator_text_snapshots WHERE sha256 = ?")
 		.get(reused.sha256) as { created_at: string };
 	expect(renewed.created_at >= new Date(now).toISOString()).toBe(true);
 	await recover();
 });
 
-test("snapshot publication failure rolls back session roots, contents and renewed leases together", async () => {
+test("snapshot publication failure writes no session roots and leaves the store as it was", async () => {
 	await seedPrefix();
 	const bytes = await archive();
 	await clearData("sessions");
-	const reused = sqlite.query("SELECT sha256 FROM narrator_text_snapshots LIMIT 1").get() as {
+	const reused = store.query("SELECT sha256 FROM narrator_text_snapshots LIMIT 1").get() as {
 		sha256: string;
 	};
-	sqlite.run("DELETE FROM narrator_text_snapshots WHERE sha256 <> ?", [reused.sha256]);
+	store.run("DELETE FROM narrator_text_snapshots WHERE sha256 <> ?", [reused.sha256]);
 	const preview = await previewImport(bytes, "prefix.zip");
-	sqlite.run(`CREATE TEMP TRIGGER fail_snapshot_publication BEFORE UPDATE ON narrator_text_snapshots
+	// The merge runs in the snapshot worker's connection, so the failure is a file trigger.
+	store.run(`CREATE TRIGGER fail_snapshot_publication BEFORE INSERT ON narrator_text_snapshots
 		BEGIN SELECT RAISE(ABORT, 'snapshot publication failed'); END`);
 	try {
 		await expect(applyImport(preview.token, { include: selection })).rejects.toThrow(
-			"snapshot publication failed",
+			"Prefix snapshot worker failed",
 		);
 	} finally {
-		sqlite.run("DROP TRIGGER fail_snapshot_publication");
+		store.run("DROP TRIGGER fail_snapshot_publication");
 	}
 	expect(count("narrators")).toBe(0);
 	expect(count("narrator_messages")).toBe(0);
 	expect(count("narrator_message_refs")).toBe(0);
 	expect(count("narrator_text_snapshots")).toBe(1);
-	expect(sqlite.query("SELECT created_at FROM narrator_text_snapshots").get()).toEqual({
+	expect(store.query("SELECT created_at FROM narrator_text_snapshots").get()).toEqual({
 		created_at: oldTime,
 	});
 });
 
-test("all-skip and requests-only imports leave snapshot storage untouched", async () => {
+test("requests-only imports leave snapshot storage untouched", async () => {
 	await seedPrefix();
 	const bytes = await archive();
-	sqlite.run("DELETE FROM narrator_text_snapshots");
-	for (const include of [selection, { sessions: false, requests: true, providers: false }]) {
-		const preview = await previewImport(bytes, "prefix.zip");
-		await applyImport(preview.token, { include, conflictDefault: "skip" });
-		expect(count("narrator_text_snapshots")).toBe(0);
-	}
+	store.run("DELETE FROM narrator_text_snapshots");
+	const preview = await previewImport(bytes, "prefix.zip");
+	await applyImport(preview.token, {
+		include: { sessions: false, requests: true, providers: false },
+		conflictDefault: "skip",
+	});
+	expect(count("narrator_text_snapshots")).toBe(0);
+});
+
+test("an all-skip session import leaves the snapshot store untouched", async () => {
+	await seedPrefix();
+	const total = count("narrator_text_snapshots");
+	const bytes = await archive();
+	await clearData("sessions");
+	store.run("DELETE FROM narrator_text_snapshots");
+	narrator();
+	let preview = await previewImport(bytes, "prefix.zip");
+	const result = await applyImport(preview.token, { include: selection, conflictDefault: "skip" });
+	expect(result.sessionsSkipped).toBe(1);
+	expect(result.sessionsInserted + result.sessionsOverwritten).toBe(0);
+	// Every session was skipped, so nothing references the archive's content: no merge.
+	expect(count("narrator_text_snapshots")).toBe(0);
+	expect(count("narrator_messages")).toBe(0);
+	// The same archive with an overwrite does write the session, so its content comes first.
+	preview = await previewImport(bytes, "prefix.zip");
+	const overwritten = await applyImport(preview.token, {
+		include: selection,
+		conflictDefault: "overwrite",
+	});
+	expect(overwritten.sessionsOverwritten).toBe(1);
+	expect(count("narrator_text_snapshots")).toBe(total);
+	await recover();
+});
+
+test("a session the importing user may not overwrite does not pull snapshots in", async () => {
+	await seedPrefix();
+	const bytes = await archive();
+	await clearData("sessions");
+	store.run("DELETE FROM narrator_text_snapshots");
+	narrator();
+	const preview = await previewImport(bytes, "prefix.zip");
+	// An importing user that no longer exists resolves to no principal: every existing
+	// session is skipped whatever the conflict decision says.
+	const result = await applyImport(preview.token, {
+		include: selection,
+		conflictDefault: "overwrite",
+		importingUserId: "missing-user",
+	});
+	expect(result.sessionsSkipped).toBe(1);
+	expect(count("narrator_text_snapshots")).toBe(0);
 });
 
 test("partial import keeps skipped sessions intact and copies the complete shared content store", async () => {
@@ -227,14 +295,14 @@ test("partial import keeps skipped sessions intact and copies the complete share
 	await closePrefixSnapshotStore();
 	const bytes = await archive();
 	await clearData("sessions");
-	sqlite.run("DELETE FROM narrator_text_snapshots");
+	store.run("DELETE FROM narrator_text_snapshots");
 	narrator("skip", { locale: "en", replyInUserLanguage: false });
 	const preview = await previewImport(bytes, "prefix.zip");
 	const result = await applyImport(preview.token, { include: selection, conflictDefault: "skip" });
 	expect(result.sessionsInserted).toBe(1);
 	expect(result.sessionsSkipped).toBe(1);
 	expect(
-		sqlite.query("SELECT 1 FROM narrator_text_snapshots WHERE sha256 = ?").get(shared),
+		store.query("SELECT 1 FROM narrator_text_snapshots WHERE sha256 = ?").get(shared),
 	).not.toBeNull();
 	expect(replyContext("skip")).toEqual({ locale: "en", replyInUserLanguage: false });
 	await recover();
@@ -302,6 +370,35 @@ test("old packages without snapshots/new narrator columns use defaults and prese
 	}
 });
 
+test("old packages without output_cleared derive the flag from the cleared marker", async () => {
+	narrator();
+	message("call", 1, { type: "text", text: "tool calls" }, false, "assistant");
+	const marker = JSON.stringify(clearedToolOutput(oldTime));
+	const tool = (id: string, output: string) =>
+		sqlite.run(
+			"INSERT INTO narrator_tool_calls (id, narrator_id, message_id, tool_use_id, tool_name, output_json, status, created_at) VALUES (?, 'owner', 'call', ?, 'Bash', ?, 'success', ?)",
+			[id, `use-${id}`, output, oldTime],
+		);
+	tool("cleared", marker);
+	tool("live", JSON.stringify({ text: "ordinary output" }));
+	// Starts like the marker but is far larger than anything retention writes.
+	tool("lookalike", `${marker.slice(0, -2)}${"x".repeat(1024)}"}`);
+	const bytes = await archive();
+	await clearData("sessions");
+	const preview = await previewImport(bytes, "legacy-cleared.zip");
+	const incoming = new Database(preview.snapshotPath);
+	incoming.run("ALTER TABLE narrator_tool_calls DROP COLUMN output_cleared");
+	incoming.close();
+	await applyImport(preview.token, { include: selection, conflictDefault: "skip" });
+	expect(
+		sqlite.query("SELECT id, output_cleared AS cleared FROM narrator_tool_calls ORDER BY id").all(),
+	).toEqual([
+		{ id: "cleared", cleared: 1 },
+		{ id: "live", cleared: 0 },
+		{ id: "lookalike", cleared: 0 },
+	]);
+});
+
 test("clearing sessions releases roots but does not synchronously erase shared snapshots or requests", async () => {
 	await seedPrefix(true);
 	sqlite.run("INSERT INTO api_requests (id, created_at) VALUES ('keep-request', ?)", [oldTime]);
@@ -314,5 +411,130 @@ test("clearing sessions releases roots but does not synchronously erase shared s
 	// Orphan manifests conservatively protect children for one additional pass.
 	await collect();
 	await collect();
+	expect(count("narrator_text_snapshots")).toBe(0);
+});
+
+// An older database keeps its snapshot rows in the main file until maintenance moves them.
+function legacyRow(text: string, createdAt = oldTime): string {
+	const hash = new Bun.CryptoHasher("sha256").update(text).digest("hex");
+	sqlite.run(
+		"INSERT INTO narrator_text_snapshots (sha256, text, byte_size, created_at) VALUES (?, ?, ?, ?)",
+		[hash, text, Buffer.byteLength(text), createdAt],
+	);
+	return hash;
+}
+const legacyCount = () =>
+	(sqlite.query("SELECT count(*) AS n FROM narrator_text_snapshots").get() as { n: number }).n;
+
+test("new snapshot writes land in the separate store, not the main database", async () => {
+	const hash = await putPrefixText("written after the split");
+	await closePrefixSnapshotStore();
+	expect(legacyCount()).toBe(0);
+	expect(
+		store.query("SELECT text FROM narrator_text_snapshots WHERE sha256 = ?").get(hash),
+	).toEqual({ text: "written after the split" });
+});
+
+test("rows still in the main database are read through and copied on first use", async () => {
+	const hash = legacyRow("old prompt section");
+	expect(await getPrefixText(hash)).toBe("old prompt section");
+	await closePrefixSnapshotStore();
+	expect(
+		store.query("SELECT created_at FROM narrator_text_snapshots WHERE sha256 = ?").get(hash),
+	).toEqual({ created_at: oldTime });
+	// The main thread deletes old rows only through the drain.
+	expect(legacyCount()).toBe(1);
+});
+
+test("the drain moves every old row into the store and empties the main table", async () => {
+	const hashes = Array.from({ length: 70 }, (_, index) => legacyRow(`old row ${index}`));
+	let moved = 0;
+	for (let slice = 0; slice < 10; slice++) {
+		const count = await drainLegacyPrefixSnapshots();
+		if (!count) break;
+		moved += count;
+	}
+	expect(moved).toBe(70);
+	expect(legacyCount()).toBe(0);
+	await closePrefixSnapshotStore();
+	expect(count("narrator_text_snapshots")).toBe(70);
+	expect(
+		store
+			.query("SELECT DISTINCT created_at FROM narrator_text_snapshots WHERE sha256 IN (?, ?)")
+			.all(hashes[0], hashes[69]),
+	).toEqual([{ created_at: oldTime }]);
+});
+
+test("the collector sweeps nothing while old rows remain in the main database", async () => {
+	const orphan = await putPrefixText("unreferenced store row");
+	await closePrefixSnapshotStore();
+	store.run("UPDATE narrator_text_snapshots SET created_at = ?", [oldTime]);
+	legacyRow("not drained yet");
+	await collect();
+	expect(
+		store.query("SELECT 1 AS kept FROM narrator_text_snapshots WHERE sha256 = ?").get(orphan),
+	).toEqual({ kept: 1 });
+	while (await drainLegacyPrefixSnapshots()) {}
+	await closePrefixSnapshotStore();
+	await collect();
+	expect(count("narrator_text_snapshots")).toBe(0);
+});
+
+test("an export taken mid-drain carries rows from both files once", async () => {
+	await seedPrefix();
+	const stored = count("narrator_text_snapshots");
+	const old = legacyRow("still in the main file");
+	// A row present in both files, as during a drain slice, is exported once.
+	const both = store
+		.query("SELECT sha256, text, byte_size, created_at FROM narrator_text_snapshots LIMIT 1")
+		.get() as { sha256: string; text: string; byte_size: number; created_at: string };
+	sqlite.run(
+		"INSERT INTO narrator_text_snapshots (sha256, text, byte_size, created_at) VALUES (?, ?, ?, ?)",
+		[both.sha256, both.text, both.byte_size, both.created_at],
+	);
+	const preview = await previewImport(await archive(), "prefix.zip");
+	const incoming = new Database(preview.snapshotPath, { readonly: true });
+	try {
+		expect(incoming.query("SELECT count(*) AS n FROM narrator_text_snapshots").get()).toEqual({
+			n: stored + 1,
+		});
+		expect(
+			incoming.query("SELECT count(DISTINCT sha256) AS n FROM narrator_text_snapshots").get(),
+		).toEqual({ n: stored + 1 });
+		expect(
+			incoming.query("SELECT 1 AS present FROM narrator_text_snapshots WHERE sha256 = ?").get(old),
+		).toEqual({ present: 1 });
+	} finally {
+		incoming.close();
+	}
+});
+
+test("a collection hold keeps sweeps out until it is released", async () => {
+	await putPrefixText("held orphan");
+	store.run("UPDATE narrator_text_snapshots SET created_at = ?", [oldTime]);
+	const release = await holdPrefixSnapshotCollection();
+	try {
+		for (let step = 0; step < 50; step += 1) {
+			const result = await cleanupPrefixSnapshots();
+			expect(result).toEqual({ phase: "done", visited: 0, deleted: 0 });
+		}
+		expect(count("narrator_text_snapshots")).toBe(1);
+	} finally {
+		release();
+		release();
+	}
+	for (let step = 0; step < 50; step += 1)
+		if ((await cleanupPrefixSnapshots()).phase === "done") break;
+	expect(count("narrator_text_snapshots")).toBe(0);
+});
+
+test("a session export releases its collection hold once the copy is done", async () => {
+	await putPrefixText("export orphan");
+	store.run("UPDATE narrator_text_snapshots SET created_at = ?", [oldTime]);
+	const { zipPath } = await exportData(selection);
+	expect(zipPath).toBeTruthy();
+	// A hold left open would stop collection for good.
+	for (let step = 0; step < 50; step += 1)
+		if ((await cleanupPrefixSnapshots()).phase === "done") break;
 	expect(count("narrator_text_snapshots")).toBe(0);
 });

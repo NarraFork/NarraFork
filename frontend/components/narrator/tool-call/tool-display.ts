@@ -139,7 +139,7 @@ const DRAWIO_TOOLS = new Set(["Drawio"]);
  * nor AskUserQuestion's option cards, so the generic JSON dump made a collapsed
  * row read `ContextAsk · ContextAsk` and an expanded one show raw arguments.
  */
-const CONTEXT_ASK_TOOLS = new Set(["ContextAsk"]);
+const CONTEXT_ASK_TOOLS = new Set(["ContextBrief", "ContextAsk"]);
 const KNOWLEDGE_TOOLS = new Set([
 	"KnowledgeSearch",
 	"KnowledgeRead",

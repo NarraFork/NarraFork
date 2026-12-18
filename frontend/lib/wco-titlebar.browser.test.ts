@@ -119,7 +119,7 @@ test.skipIf(!executablePath)(
 	async () => {
 		const css = await Bun.file(new URL("../styles/wco.css", import.meta.url)).text();
 		const dockCss = await Bun.file(
-			import.meta.resolve("dockview-core/dist/styles/dockview.css").replace("file://", ""),
+			import.meta.resolve("dockview-react/dist/styles/dockview.css").replace("file://", ""),
 		).text();
 		const browser = await puppeteer.launch({
 			executablePath,

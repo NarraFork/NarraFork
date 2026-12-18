@@ -61,6 +61,7 @@ import {
 	iterateNarratorTranscript,
 	resolveTranscriptScope,
 } from "../narrator-export";
+import { type NarratorToolCallRow, toolOutputJson } from "../tool-call-output";
 /**
  * Ceiling on the characters one export may hold in memory, subagents included.
  *
@@ -114,7 +115,7 @@ export interface SessionExportResult {
 
 // ── Reading ────────────────────────────────────────────────────────────────
 
-const CLEARED_SESSION_TOOL_SQL = sql.raw(clearedToolOutputSql("narrator_tool_calls.output_json"));
+const CLEARED_SESSION_TOOL_SQL = sql.raw(clearedToolOutputSql("narrator_tool_calls"));
 
 /** The message columns the conversion reads; never the large or derived ones. */
 const MESSAGE_COLUMNS = {
@@ -130,7 +131,7 @@ type MessageRow = Pick<
 	keyof typeof MESSAGE_COLUMNS | "contentJson"
 >;
 type ToolRow = Pick<
-	typeof narratorToolCalls.$inferSelect,
+	NarratorToolCallRow,
 	| "messageId"
 	| "toolUseId"
 	| "toolName"
@@ -427,7 +428,7 @@ async function loadTools(messageIds: string[]): Promise<Map<string, ToolRow[]>> 
 				sql`CASE WHEN ${CLEARED_SESSION_TOOL_SQL} THEN NULL ELSE ${narratorToolCalls.inputJson} END`.mapWith(
 					narratorToolCalls.inputJson,
 				),
-			outputJson: narratorToolCalls.outputJson,
+			outputJson: toolOutputJson,
 			status: narratorToolCalls.status,
 			errorMessage: narratorToolCalls.errorMessage,
 			completedAt: narratorToolCalls.completedAt,

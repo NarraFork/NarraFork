@@ -108,7 +108,8 @@ function fixture() {
 			{
 				toolUseId: "cleared",
 				inputJson: { description: "deleted" },
-				outputJson: clearedToolOutput(now),
+				legacyOutputJson: clearedToolOutput(now),
+				outputCleared: true,
 			},
 			{ toolUseId: "checkpoint", isFileHistoryCheckpoint: true },
 			{ toolUseId: "not-a-member", messageId: hiddenMessage },

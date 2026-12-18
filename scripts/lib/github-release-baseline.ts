@@ -134,7 +134,8 @@ export async function selectGitHubBaselines(
 	for (const release of candidates) {
 		options.signal?.throwIfAborted();
 		const version = release.tagName.slice(1);
-		const isStable = releaseChannel(version) === "stable" && !release.prerelease;
+		// Historical releases can be promoted without changing their patch version.
+		const isStable = !release.prerelease;
 		const needed = CI_RELEASE_TARGETS.filter(
 			({ platform }) =>
 				!nearest.has(platform) || (plan.channel === "stable" && isStable && !stable.has(platform)),

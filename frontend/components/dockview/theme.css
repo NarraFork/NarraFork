@@ -3,7 +3,7 @@
  * indigo dark theme used across the app. Apply via the `dockview-theme-narrafork`
  * class on the DockviewReact container.
  *
- * Variable reference: node_modules/dockview-core/dist/styles/dockview.css
+ * Variable reference: node_modules/dockview-react/dist/styles/dockview.css
  * We intentionally drive everything from Mantine CSS variables so light/dark
  * color scheme switching stays consistent with the rest of the app.
  */

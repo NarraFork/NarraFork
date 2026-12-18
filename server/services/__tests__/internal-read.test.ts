@@ -9,6 +9,7 @@ import {
 	narratorToolCalls,
 } from "../../db/schema";
 import type { AgentConfig, ToolContext } from "../../lib/agent/types";
+import { decodeRelationalToolOutputs, toolCallRowQueryOptions } from "../tool-call-output";
 
 const { db, sqlite, dispose } = getFileTestDb();
 const realDb = { ...(await import("../../db")) };
@@ -71,7 +72,12 @@ async function run(cfg = config()) {
 	});
 }
 async function childRow() {
-	return db.query.narratorToolCalls.findFirst({ where: eq(narratorToolCalls.toolName, "Read") });
+	return decodeRelationalToolOutputs(
+		await db.query.narratorToolCalls.findFirst({
+			...toolCallRowQueryOptions(),
+			where: eq(narratorToolCalls.toolName, "Read"),
+		}),
+	);
 }
 beforeEach(async () => {
 	cleanDb(sqlite);

@@ -10,8 +10,13 @@ import { AppError, NotFoundError, ValidationError } from "../lib/errors";
 import { eventBus } from "../lib/event-bus";
 import { hotSafe } from "../lib/hot-safe";
 import { generateId } from "../lib/id";
-import { localExecutorEndpointWithin } from "../lib/local-executor/availability";
 import { LOCAL_EXECUTOR_ENDPOINT_ID } from "../lib/local-executor/endpoint";
+import {
+	executorRouteChoice,
+	LocalExecutorRouteUnavailableError,
+	localExecutorEndpointFor,
+	recordExecutorFallback,
+} from "../lib/local-executor/routes";
 import { logger } from "../lib/logger";
 import { envWithAmbientProxy } from "../lib/net/proxy-env";
 import { getHome, IS_WINDOWS } from "../lib/platform";
@@ -860,6 +865,13 @@ async function createTerminal(opts: CreateTerminalOptions) {
 		durableRemote = deviceHasFeature(capabilities, SESSION_DURABLE_FEATURE);
 	}
 
+	// Remote terminals run on a device PTY. Local ones run in a session of the local
+	// executor (they outlive this process); without it, in a direct PTY (they don't).
+	// Routed before any side effect: a terminal set to run only there may be refused.
+	const useRemote = !!deviceId;
+	const localEndpoint =
+		useRemote || opts.avoidLocalExecutor ? null : await localExecutorEndpointFor("terminal");
+
 	// All remote authorization/capability checks above must finish before any terminal side effect.
 	const id = generateId();
 	const now = new Date().toISOString();
@@ -868,13 +880,6 @@ async function createTerminal(opts: CreateTerminalOptions) {
 	let runtime: TerminalRuntime | undefined;
 	const buffer = createBufferManager(id, cols, rows, () => runtime);
 	buffer.startPeriodicFlush();
-	// Remote terminals run on a device PTY. Local ones run in a session of the local
-	// executor (they outlive this process); without it, in a direct PTY (they don't).
-	const useRemote = !!deviceId;
-	const localEndpoint =
-		useRemote || opts.avoidLocalExecutor
-			? null
-			: await localExecutorEndpointWithin([SESSION_DURABLE_FEATURE]);
 	const sessionEndpoint = useRemote ? (durableRemote ? deviceId : null) : localEndpoint;
 	const executorSessionId = sessionEndpoint ? terminalSessionId(id) : null;
 
@@ -960,8 +965,17 @@ async function createTerminal(opts: CreateTerminalOptions) {
 			if (error instanceof RemoteSessionOpenUnknownError && sessionEndpoint && executorSessionId)
 				await stopExecutorSession(sessionEndpoint, executorSessionId);
 			if (!useRemote && localEndpoint) {
+				const detail = error instanceof Error ? error.message : String(error);
+				// Set to run only on the executor (workspace.executorRoutes): no direct PTY.
+				if (executorRouteChoice("terminal") === "executor")
+					throw new LocalExecutorRouteUnavailableError("terminal", "refused", detail);
+				recordExecutorFallback(
+					"terminal",
+					error instanceof RemoteSessionOpenUnknownError ? "timeout" : "refused",
+					detail,
+				);
 				logger.warn("Local executor terminal failed to start; using a direct PTY", {
-					error: error instanceof Error ? error.message : String(error),
+					error: detail,
 				});
 				return createTerminal({ ...opts, avoidLocalExecutor: true });
 			}

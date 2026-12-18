@@ -14,6 +14,11 @@ import {
 } from "../../scripts/lib/helper-release";
 import { publishHelperReleasePlan } from "../../scripts/lib/helper-release-control";
 import {
+	EXECUTOR_MANIFEST_FILENAME,
+	EXECUTOR_PLATFORMS,
+	executorPublishedFilename,
+} from "../../shared/executor";
+import {
 	getHelperAssetName,
 	HELPER_MANIFEST_FILENAME,
 	HELPER_PLATFORMS,
@@ -21,11 +26,6 @@ import {
 	HELPER_TOOL_VERSIONS,
 	HELPER_TOOLS,
 } from "../../shared/helper-distribution";
-import {
-	EXECUTOR_MANIFEST_FILENAME,
-	EXECUTOR_PLATFORMS,
-	executorPublishedFilename,
-} from "../../shared/remote-executor";
 
 const repository = "ForkOwner/fork-repo";
 const commit = "a".repeat(40);

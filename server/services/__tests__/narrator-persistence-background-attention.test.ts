@@ -13,7 +13,13 @@
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
-import { backgroundTasks, narratorMessages, narrators, users } from "../../db/schema";
+import {
+	backgroundTasks,
+	narratorMessages,
+	narratorRuntime,
+	narrators,
+	users,
+} from "../../db/schema";
 import type { NarraForkEvent } from "../../lib/event-bus";
 import { getNarratorWorkerTestDb } from "./narrator-worker-fixture";
 
@@ -178,7 +184,6 @@ describe("committed status patches", () => {
 			db.update(narrators)
 				.set({
 					updatedAt: future,
-					messageCount: 17,
 					errorMessage: "stale error",
 					errorRetryable: true,
 					archivedWithNarratorId: NARRATOR_ID,
@@ -186,6 +191,10 @@ describe("committed status patches", () => {
 					model: "keep-model",
 				})
 				.where(eq(narrators.id, NARRATOR_ID))
+				.run();
+			db.insert(narratorRuntime)
+				.values({ narratorId: NARRATOR_ID, messageCount: 17 })
+				.onConflictDoUpdate({ target: narratorRuntime.narratorId, set: { messageCount: 17 } })
 				.run();
 			if (writer === "updateStatus")
 				await narratorPersistence.updateStatus(NARRATOR_ID, "idle", { substatus: [] });

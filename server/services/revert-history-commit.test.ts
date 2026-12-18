@@ -15,6 +15,7 @@ import type { RuntimeDb } from "./agent-runtime/mailbox-types";
 import { createFileChangeIdentity, fileChangeIdentityKey } from "./file-change-identity";
 import type { NarratorAclRow, NarratorPrincipal } from "./narrator-acl";
 import { reconcileQuestionHistoryInTransaction } from "./narrator-question-history";
+import { messageVersionSql, plus, runtimeCounterUpsertText } from "./narrator-runtime-counters";
 import {
 	closeRevertRewriteWorkers,
 	type PreparedRevertHistory,
@@ -154,13 +155,13 @@ function narrator(
 			id,
 			ownerUserId,
 			title: id,
-			messageVersion: 7,
 			apiConversationId: "upstream",
 			createdAt: time,
 			updatedAt: time,
 			...extra,
 		})
 		.run();
+	db.insert(schema.narratorRuntime).values({ narratorId: id, messageVersion: 7 }).run();
 }
 function message(
 	seq: number,
@@ -217,7 +218,7 @@ function tool(
 			executionPathFlavor: "posix",
 			runtimeGeneration: 1,
 			inputJson: { file_path: "/repo/x" },
-			outputJson: { ok: true },
+			legacyOutputJson: { ok: true },
 			createdAt: time,
 			...extra,
 		})
@@ -236,8 +237,12 @@ function withTools(seq = 1, names = ["a", "b"], narratorId = "root") {
 	const tools = names.map((name) => tool(id, name, "Read", { narratorId }));
 	return { messageId: id, tools };
 }
+/** The message version lives on narrator_runtime (seeded from the legacy column). */
+function bumpVersion(id: string, by = 1) {
+	sqlite.query(runtimeCounterUpsertText([plus("message_version", by)])).run(id);
+}
 function version(id = "root") {
-	return scalar("SELECT message_version AS n FROM narrators WHERE id=?", id);
+	return scalar(`SELECT ${messageVersionSql("narrators")} AS n FROM narrators WHERE id=?`, id);
 }
 function body(id: string) {
 	return query<{ content_json: string }>(
@@ -1022,6 +1027,48 @@ describe("fixed selector history application", () => {
 		expect(next.operations.map((row) => row.id)).toEqual([op]);
 		expect(next.evidenceComplete).toBe(true);
 	});
+
+	test("a COW copy carries a result moved to narrator_tool_outputs; a side row added after preparation is stale", async () => {
+		const target = withTools(1, ["a", "keep"]);
+		ref(target.messageId, "fork", 1, { isCompact: 1 });
+		ref(target.messageId, "other", 1);
+		const [removed, kept] = target.tools;
+		sqlite.query("UPDATE narrator_tool_calls SET output_json=NULL WHERE id=?").run(kept);
+		sqlite
+			.query("INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES (?, ?)")
+			.run(kept, '{"moved":true}');
+		const token = await prepare({ kind: "tool_calls", toolCallIds: [removed] }, "fork");
+		const result = apply(token);
+		const clonedId = result.replacements[0].messageId;
+		const copies = query<{ id: string; output: string | null }>(
+			"SELECT tc.id, o.output_json AS output FROM narrator_tool_calls tc LEFT JOIN narrator_tool_outputs o ON o.tool_call_id=tc.id WHERE tc.message_id=?",
+			clonedId,
+		);
+		expect(copies).toHaveLength(1);
+		expect(copies[0].id).not.toBe(kept);
+		expect(copies[0].output).toBe('{"moved":true}');
+		expect(
+			query<{ output_json: string }>(
+				"SELECT output_json FROM narrator_tool_outputs WHERE tool_call_id=?",
+				kept,
+			),
+		).toEqual([{ output_json: '{"moved":true}' }]);
+
+		const next = withTools(2, ["a", "keep"]);
+		ref(next.messageId, "fork", 2, { isCompact: 1 });
+		ref(next.messageId, "other", 2);
+		const stale = await prepare({ kind: "tool_calls", toolCallIds: [next.tools[0]] }, "fork");
+		sqlite
+			.query("INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES (?, ?)")
+			.run(next.tools[1], '{"late":true}');
+		let error: unknown;
+		try {
+			apply(stale);
+		} catch (caught) {
+			error = caught;
+		}
+		expect(error).toMatchObject({ code: "REVERT_HISTORY_STALE" });
+	});
 	test("retained block byte spelling and JSON numeric semantics survive worker rewrite", async () => {
 		const retained =
 			'{ "type":"text", "text":"a,]\\"b", "n":9007199254740993, "z":-0, "escaped":"\\u0061" }';
@@ -1489,20 +1536,14 @@ describe("drift, ACL and capability/transaction boundaries", () => {
 		const target = withTools();
 		const fixedSelection = await select({ kind: "tool_calls", toolCallIds: [target.tools[0]] });
 		const unrelated = message(20, [{ type: "text", text: "unrelated" }]);
-		sqlite
-			.query(
-				"UPDATE narrators SET message_version=message_version+1,status='working' WHERE id='root'",
-			)
-			.run();
+		bumpVersion("root");
+		sqlite.query("UPDATE narrators SET status='working' WHERE id='root'").run();
 		let changedDuringPrepare = false;
 		onAuthorize = () => {
 			if (changedDuringPrepare) return;
 			changedDuringPrepare = true;
-			sqlite
-				.query(
-					"UPDATE narrators SET message_version=message_version+1,status='idle' WHERE id='root'",
-				)
-				.run();
+			bumpVersion("root");
+			sqlite.query("UPDATE narrators SET status='idle' WHERE id='root'").run();
 		};
 		apply(await service.prepare({ principal, fixedSelection }));
 		expect(body(unrelated)).toBeDefined();
@@ -1514,11 +1555,8 @@ describe("drift, ACL and capability/transaction boundaries", () => {
 		const target = withTools();
 		const fixedSelection = await select({ kind: "tool_calls", toolCallIds: [target.tools[0]] });
 		const mutation = mutateAfterRead(
-			(text) => text.includes("SELECT id,message_version,fork_message_id FROM narrators"),
-			() =>
-				sqlite
-					.query("UPDATE narrators SET message_version=message_version+1 WHERE id='root'")
-					.run(),
+			(text) => text.includes("n.fork_message_id FROM narrators n"),
+			() => bumpVersion("root"),
 		);
 		try {
 			const token = await service.prepare({ principal, fixedSelection });
@@ -1533,7 +1571,7 @@ describe("drift, ACL and capability/transaction boundaries", () => {
 	test("prepare-to-apply version CAS still rejects even unrelated semantic writes atomically", async () => {
 		const target = withTools();
 		const token = await prepare({ kind: "tool_calls", toolCallIds: [target.tools[0]] });
-		sqlite.query("UPDATE narrators SET message_version=message_version+1 WHERE id='root'").run();
+		bumpVersion("root");
 		expect(() => apply(token)).toThrow("Selected message history changed");
 		expect(body(target.messageId)).toBeDefined();
 		expect(count("narrator_tool_calls")).toBe(2);
@@ -1634,9 +1672,12 @@ describe("drift, ACL and capability/transaction boundaries", () => {
 			.run(time);
 		fileDb
 			.query(
-				"INSERT INTO narrators(id,owner_user_id,message_version,created_at,updated_at) VALUES('root','alice',7,?,?)",
+				"INSERT INTO narrators(id,owner_user_id,created_at,updated_at) VALUES('root','alice',?,?)",
 			)
 			.run(time, time);
+		fileDb
+			.query("INSERT INTO narrator_runtime(narrator_id,message_version) VALUES('root',7)")
+			.run();
 		fileDb
 			.query(
 				"INSERT INTO narrator_messages(id,narrator_id,role,content_json,created_at) VALUES('m','root','assistant','[]',?)",
@@ -2191,11 +2232,8 @@ describe("materialized Send recipient receipts", () => {
 		narrator("sender");
 		const send = materializeSend();
 		const token = await prepare();
-		sqlite
-			.query(
-				"UPDATE narrators SET title='renamed',message_version=message_version+5 WHERE id='sender'",
-			)
-			.run();
+		sqlite.query("UPDATE narrators SET title='renamed' WHERE id='sender'").run();
+		bumpVersion("sender", 5);
 		apply(token);
 		expect(receipt(send.id)?.receipt_disposition).toBe("recipient_deleted");
 		expect(version("sender")).toBe(13);
@@ -2943,7 +2981,8 @@ describe("bounded preparation and synchronous atomic commit", () => {
 		}
 		// 451 history checks + 32 fixed (owner,ref) recipient-receipt membership batches.
 		expect(checks).toBeLessThanOrEqual(483);
-		expect(mutations).toBe(2001);
+		// 1000 refs + 1000 messages + the narrator row + its narrator_runtime version bump.
+		expect(mutations).toBe(2002);
 		expect(directCounts).toBe(mutations);
 		expect(count("narrator_messages")).toBe(0);
 		expect(count("narrator_message_refs")).toBe(0);

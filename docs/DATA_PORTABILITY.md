@@ -45,7 +45,7 @@
 | 显式消息任务 `agent_message_tasks` | 随会话导出；源消息和回单都用接收方原始消息 ID，不依赖消息行或收件箱存活。只有两个参与会话都在本次导入成功且导入者对两端都有写权限时才恢复，不重发消息，也不建立通信权限。本地有回单时永不替换；相同源 ID 的未完成任务仅在两端、原文和创建时间全匹配且回单未被占用时补回单。旧包缺表时保留本地记录。清空会话（不是清空请求）时一并删除。 |
 | 引用 / 工具调用 | `INSERT OR IGNORE` |
 | 消息块 `narrator_blocks` | `INSERT OR IGNORE`。`body_rows_only = 1` 时正文只在块行里，旧包没有这张表时跳过 |
-| 文本快照 `narrator_text_snapshots` | 会话导出携带完整共享内容库（含 prefix contract、parts、context updates、tools manifest 及其 children）。至少一个会话新增或覆盖时，按 hash `INSERT OR IGNORE` 合并**整包**内容，不按单个会话精确过滤；全跳过或只导入请求时不搬运。旧包缺表时跳过。引用与内容同事务导入，并刷新包内 hash 的 GC 宽限时间（含已有 hash 复用），防止并发 mark/sweep 删掉刚导入的引用 |
+| 文本快照 `narrator_text_snapshots` | 会话导出携带完整共享内容库（含 prefix contract、parts、context updates、tools manifest 及其 children）。SQLite 下这些行存在主库旁的 `narrafork-prefix-snapshots.db`，导出时与主库里尚未迁走的旧行合进同一张表，归档格式不变。导入了会话类别就按 hash 合并**整包**内容，不按单个会话精确过滤；只导入请求时不搬运，旧包缺表时跳过。合并由快照 worker 在会话事务**之前**写进独立文件，并刷新包内全部 hash 的 GC 宽限时间（含已有 hash 复用），所以提交的引用不会指向缺失内容；会话全被跳过或事务回滚时多出的行过宽限期后由 GC 回收 |
 | 文件夹 Git 身份绑定 `folder_git_identity_bindings` | 随会话数据按主键 `INSERT OR IGNORE` 合并；旧包缺表时跳过。目标库必须已有对应用户和身份，缺失引用的入站绑定会被跳过；身份的 `user_id` 还必须与绑定一致，避免跨用户串联。用户与身份本体不在快照里 |
 | 供应商 | 追加：重名加「-副本」（重复再加编号），`prefix` 冲突自动编号；`codex`/`tokendance`/`commandCode` 单例平台本地为空则导入、已配置则跳过 |
 | 供应商 Key | 包里有密文且勾选了供应商时必须给口令，否则报 `IMPORT_PASSPHRASE_REQUIRED`；只导请求或会话时不需要。① 在导入事务**之前**解密（scrypt 是异步的，事务是同步的），口令错误报 `BUNDLE_PASSPHRASE`，什么都不写。② 把每个供应商的第一个 Key 放回导入的配置里，所以"同 apiKey + 同 baseUrl 视为同一供应商"的去重照常成立，保存设置时第一个 Key 经投影写进 Key 存储。③ 事务**提交成功之后**，给新加入的自定义 API 供应商写入其余的 Key（按导入后的本地 id，前缀改名后同样正确），并补上第一个 Key 的标签、开关和网络身份。与本地供应商合并的、被跳过的保留本地 Key，不覆盖。Key 存储是事务之外的文件，单个 Key 写入失败只记日志，结果里 `keysFailed` 计数，其余照常写入 |

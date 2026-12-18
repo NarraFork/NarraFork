@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { BashAnalysis } from "../../lib/agent/bash-analyze";
+import { buildDangerReflectionPrompt } from "../../lib/agent/loop";
 import { settings } from "../../lib/settings";
 import { classifyBuiltinDanger, classifyDanger } from "../narrator-permission";
 
@@ -35,22 +36,42 @@ function setRules(rules: Array<Record<string, unknown>>) {
 }
 
 describe("自定义危险反思规则接入 classifyDanger", () => {
-	test("命中规则时产出对应等级，提示就是反思标题", () => {
+	test("正则只用于匹配，反思保留等级、提示和命中的子命令", () => {
+		const pattern = "^git (commit|push).*$";
 		setRules([
 			{
 				id: "r1",
-				pattern: "^git (commit|push).*$",
+				pattern,
 				severity: "medium",
 				prompt: "反思当前分支是否合理",
 				enabled: true,
 			},
 		]);
 
-		const danger = classifyDanger("Bash", { command: "git push" }, "/tmp", analysis(["git push"]));
+		const input = { command: "git status && git push" };
+		const danger = classifyDanger("Bash", input, "/tmp", analysis(["git status", "git push"]));
+		if (!danger) throw new Error("未命中自定义规则");
+		expect(danger.severity).toBe("medium");
+		expect(danger.summary).toBe("反思当前分支是否合理");
+		expect(danger.details).toEqual(["命中: git push"]);
 
-		expect(danger?.severity).toBe("medium");
-		expect(danger?.summary).toBe("反思当前分支是否合理");
-		expect(danger?.details?.some((line) => line.includes("^git (commit|push).*$"))).toBe(true);
+		const prompt = buildDangerReflectionPrompt(
+			{
+				behavior: "dangerReflection",
+				requestId: "test-request",
+				fingerprint: "test-fingerprint",
+				danger,
+				input,
+				decision: new Promise(() => {}),
+			},
+			"Bash",
+			input,
+			"zh-CN",
+		);
+		expect(prompt).not.toContain(pattern);
+		expect(prompt).toContain(input.command);
+		expect(prompt).toContain(danger.summary);
+		expect(prompt).toContain("命中: git push");
 	});
 
 	test("内置判定更严重时保留内置结论", () => {
@@ -187,9 +208,9 @@ describe("自定义危险反思规则接入 classifyDanger", () => {
 		expect(builtin?.severity).toBe("high");
 		expect(danger?.severity).toBe("critical");
 		expect(danger?.summary).toBe("确认写入目标");
+		expect(danger?.details).toEqual(["命中: Write", ...(builtin?.details ?? [])]);
 		for (const line of builtin?.consequences ?? []) expect(danger?.consequences).toContain(line);
 		for (const line of builtin?.saferAlternatives ?? [])
 			expect(danger?.saferAlternatives).toContain(line);
-		for (const line of builtin?.details ?? []) expect(danger?.details).toContain(line);
 	});
 });

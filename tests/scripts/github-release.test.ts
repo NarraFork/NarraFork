@@ -153,12 +153,15 @@ describe("bounded component GitHub transport", () => {
 });
 
 describe("CI stable latest rollback guard", () => {
-	test("refuses older stable before creating a draft", async () => {
+	test.each([
+		"v1.10.0",
+		"v1.2.20",
+	])("refuses older stable before creating a draft when %s is public stable", async (tag) => {
 		const { options } = fixture("1.2.0");
 		const gh = fakeGitHub(options);
 		const run = (args: string[]) =>
 			args.includes("[.[] | {tag_name, draft, prerelease}]")
-				? JSON.stringify([{ tag_name: "v1.10.0", draft: false, prerelease: false }])
+				? JSON.stringify([{ tag_name: tag, draft: false, prerelease: false }])
 				: gh.run(args);
 		await expect(
 			publishGitHubRelease({ ...options, run, preventStableLatestRollback: true }),

@@ -4,6 +4,11 @@ import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	EXECUTOR_MANIFEST_FILENAME,
+	EXECUTOR_PLATFORMS,
+	executorPublishedFilename,
+} from "../../../shared/executor";
+import {
 	getHelperAssetName,
 	HELPER_CATALOG_VERSION,
 	HELPER_MANIFEST_FILENAME,
@@ -13,11 +18,6 @@ import {
 	HELPER_TOOLS,
 } from "../../../shared/helper-distribution";
 import type { MirrorAssetDescriptor } from "../../../shared/independent-update-mirror";
-import {
-	EXECUTOR_MANIFEST_FILENAME,
-	EXECUTOR_PLATFORMS,
-	executorPublishedFilename,
-} from "../../../shared/remote-executor";
 import {
 	REMOTE_PEER_LICENSE_FILES,
 	REMOTE_PEER_MANIFEST_FILENAME,

@@ -41,6 +41,7 @@ import {
 import { bodyColumns, fillBodies } from "./narrator-body-reads";
 import { insertEnvelope, insertEnvelopeQueued } from "./narrator-body-writes";
 import { ensureCommunicationNodeTx } from "./narrator-communication/store";
+import { insertNarratorContextBlobsSync, narratorRecordFromRow } from "./narrator-context-blobs";
 import {
 	claimNextRefSeq,
 	initializeRefSeqFloor,
@@ -123,6 +124,7 @@ const EXTRACT_SOURCE_COLUMNS = {
 	planReflectionAutoApproveOverride: narrators.planReflectionAutoApproveOverride,
 	dangerReflectionOverride: narrators.dangerReflectionOverride,
 	questionReflectionOverride: narrators.questionReflectionOverride,
+	compactUsePrimaryModelOverride: narrators.compactUsePrimaryModelOverride,
 	autoContinuationOverride: narrators.autoContinuationOverride,
 	behaviorFenceIntervalOverride: narrators.behaviorFenceIntervalOverride,
 	behaviorFenceAttachOverride: narrators.behaviorFenceAttachOverride,
@@ -295,8 +297,6 @@ export async function extractSubagentToPrimary(
 							traits: ["standalone", "extracted-from-subagent"],
 							model: storedModel,
 							replyContext,
-							// Never inherit the subagent system prompt — primary control plane.
-							systemPrompt: null,
 							// Do not inherit explore/plan readOnly lockdown.
 							permissionMode: "default",
 							reasoningEffort: source.reasoningEffort ?? null,
@@ -311,6 +311,7 @@ export async function extractSubagentToPrimary(
 								source.planReflectionAutoApproveOverride ?? "inherit",
 							dangerReflectionOverride: source.dangerReflectionOverride ?? "inherit",
 							questionReflectionOverride: source.questionReflectionOverride ?? "inherit",
+							compactUsePrimaryModelOverride: source.compactUsePrimaryModelOverride ?? "inherit",
 							autoContinuationOverride: source.autoContinuationOverride ?? "inherit",
 							behaviorFenceIntervalOverride: source.behaviorFenceIntervalOverride ?? null,
 							behaviorFenceAttachOverride: source.behaviorFenceAttachOverride ?? "inherit",
@@ -329,7 +330,6 @@ export async function extractSubagentToPrimary(
 							writeAudience: audiences.writeAudience,
 							inheritMode,
 							apiConversationId: null,
-							contextSummary,
 							contextSummaryChars: measureSummaryCharacters(contextSummary),
 							contextSystemChars: 0,
 							contextToolsChars: 0,
@@ -344,6 +344,11 @@ export async function extractSubagentToPrimary(
 						})
 						.returning()
 						.get();
+					// Never inherit the subagent system prompt — primary control plane.
+					const blobs = insertNarratorContextBlobsSync(tx, id, {
+						systemPrompt: null,
+						contextSummary,
+					});
 					ensureCommunicationNodeTx(tx, id, null);
 
 					if (inheritMode === "full") {
@@ -443,7 +448,7 @@ export async function extractSubagentToPrimary(
 
 					initializeRefSeqFloor(tx, id);
 					flushQueuedSince(queueMark);
-					return created;
+					return narratorRecordFromRow(created, blobs);
 				},
 				{ behavior: "immediate" },
 			),

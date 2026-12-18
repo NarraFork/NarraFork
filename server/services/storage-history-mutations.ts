@@ -23,6 +23,11 @@ import { logger } from "../lib/logger";
 import { broadcastToNarrator } from "../websocket/narrator-ws";
 import { CLEARED_TOOL_OUTPUT_SQL, isEnvelopeHistoryCleared } from "./narrator-block-sync";
 import { writeEnvelopeBody } from "./narrator-body-writes";
+import { writeNarratorContextBlobsNative } from "./narrator-context-blobs";
+import {
+	BUMP_MESSAGE_VERSION_SQL,
+	BUMP_MODEL_HISTORY_REVISION_SQL,
+} from "./narrator-runtime-counters";
 import { withIdleNarratorCleanupAdmission } from "./narrator-session-state";
 import { toolInputStreamSource } from "./tool-input-stream-source";
 
@@ -104,10 +109,18 @@ function clearToolElement(value: unknown, toolUseId: string): unknown {
 
 function invalidate(ids: string[], clearedAt: string): void {
 	const statement = database.sqlite.prepare(`UPDATE narrators SET
-		message_version = message_version + 1, model_history_revision = model_history_revision + 1,
-		api_conversation_id = NULL, context_usage_snapshot_json = NULL,
-		context_char_cache_json = NULL, updated_at = ? WHERE id = ?`);
-	for (const id of ids) statement.run(clearedAt, id);
+		api_conversation_id = NULL, updated_at = ? WHERE id = ?`);
+	const bump = database.sqlite.prepare(BUMP_MODEL_HISTORY_REVISION_SQL);
+	const bumpVersion = database.sqlite.prepare(BUMP_MESSAGE_VERSION_SQL);
+	for (const id of ids) {
+		statement.run(clearedAt, id);
+		bumpVersion.run(id);
+		bump.run(id);
+		writeNarratorContextBlobsNative(database.sqlite, id, {
+			contextUsageSnapshotJson: null,
+			contextCharCacheJson: null,
+		});
+	}
 }
 
 /** A worker snapshot is always rechecked inside the short write transaction. */
@@ -242,8 +255,10 @@ export async function clearStorageHistoryCandidate(input: {
 					if (compact && first.type === "compact") {
 						// Resolve the latest *effective* boundary, including refs the lazy holder
 						// still borrows. A newer local compact must keep its unrelated summary.
-						const clearSummary =
-							database.sqlite.prepare(`WITH RECURSIVE lenders(id, ceiling, depth) AS (
+						const holdsBoundary = database.sqlite.prepare<
+							{ held: number },
+							[string, string]
+						>(`WITH RECURSIVE lenders(id, ceiling, depth) AS (
 							SELECT ?, 9223372036854775807, 0 UNION ALL
 							SELECT n.refs_inherited_from, min(l.ceiling, n.refs_backfill_cursor), l.depth + 1
 							FROM narrators n JOIN lenders l ON n.id = l.id
@@ -254,16 +269,18 @@ export async function clearStorageHistoryCandidate(input: {
 							(SELECT r.seq FROM narrator_message_refs r WHERE r.narrator_id = l.id
 							 AND r.seq < l.ceiling AND r.is_compact = 1 ORDER BY r.seq DESC LIMIT 1) AS seq
 							FROM lenders l)
-						UPDATE narrators SET context_summary = ?, context_summary_chars = ? WHERE id = ? AND
+						SELECT 1 AS held WHERE
 							(SELECT message_id FROM boundaries ORDER BY seq DESC LIMIT 1) = ?`);
-						for (const id of currentIds)
-							clearSummary.run(
-								id,
-								historyClearedText(clearedAt).text,
-								historyClearedText(clearedAt).text.length,
-								id,
-								messageId,
-							);
+						const clearedSummary = historyClearedText(clearedAt).text;
+						for (const id of currentIds) {
+							if (!holdsBoundary.get(id, messageId)) continue;
+							writeNarratorContextBlobsNative(database.sqlite, id, {
+								contextSummary: clearedSummary,
+							});
+							database.sqlite
+								.query("UPDATE narrators SET context_summary_chars = ? WHERE id = ?")
+								.run(clearedSummary.length, id);
+						}
 					}
 				} else {
 					const call = database.sqlite
@@ -305,15 +322,20 @@ export async function clearStorageHistoryCandidate(input: {
 					if (input.canClear?.() === false) return RETAINED;
 					clearedAttempt = call.attempt;
 					const output = clearedToolOutput(clearedAt);
+					// The cleared marker is the call's result now: it goes where results live,
+					// and the ledger column is left empty.
 					database.sqlite
-						.query(`UPDATE narrator_tool_calls SET input_json = CASE WHEN ? THEN input_json ELSE NULL END, output_json = ?,
-					input_chars = 0, output_chars = ?, error_message = NULL WHERE id = ?`)
+						.query(`UPDATE narrator_tool_calls SET input_json = CASE WHEN ? THEN input_json ELSE NULL END, output_json = NULL,
+					output_cleared = TRUE, input_chars = 0, output_chars = ?, error_message = NULL WHERE id = ?`)
 						.run(
 							retainsStorageReplayInput(call.toolName) ? 1 : 0,
-							JSON.stringify(output),
 							output._text.length,
 							candidate.id,
 						);
+					database.sqlite
+						.query(`INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES (?, ?)
+					ON CONFLICT (tool_call_id) DO UPDATE SET output_json = excluded.output_json`)
+						.run(candidate.id, JSON.stringify(output));
 					if (adopted?.id === candidate.id && !isHistoryClearedContent(body.content)) {
 						const content = body.content.map((raw) => clearToolElement(raw, call.toolUseId));
 						// Do not call whole-envelope sync: it would read unrelated tool outputs on

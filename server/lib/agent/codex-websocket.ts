@@ -31,7 +31,7 @@ import {
 } from "./openai-provider";
 import type { ParsedStreamEvent } from "./provider";
 import { type ApiRequestDumpCollector, sanitizeHeaders } from "./request-dump";
-import { createRequestBodyEncoder, stringifyRequestBody } from "./request-json";
+import { createRequestBodyEncoder } from "./request-json";
 
 const RESPONSES_WS_BETA_HEADER = "responses_websockets=2026-02-06";
 const TURN_STATE_HEADER = "x-codex-turn-state";
@@ -151,10 +151,14 @@ interface CompletedSignatureSnapshot {
 
 interface CachedSession {
 	connection: ReusableWebSocketConnection | null;
+	/** Canonical identity of the headers used by the currently open connection. */
+	handshakeIdentity: string | null;
 	disabled: boolean;
 	lastRequest: RequestSignatureSnapshot | null;
 	lastCompleted: CompletedSignatureSnapshot | null;
 	turnState: string | null;
+	/** Unlike the socket's handshakeIdentity, this survives same-turn reconnects. */
+	turnStateOwner?: { turnId: string | null; handshakeIdentity: string };
 	busy: boolean;
 	lastUsedAt: number;
 }
@@ -265,36 +269,75 @@ export class CodexWebSocketRetryableError extends Error {
 const sessionCache = new Map<string, CachedSession>();
 let sessionCleanupTimer: ReturnType<typeof setInterval> | null = null;
 
-/** Hash exact JSON code units in bounded slices; retain no caller-owned objects in the session. */
-async function jsonSignature(text: string, signal?: AbortSignal): Promise<string> {
+/**
+ * Hash exact JSON code units in bounded slices; retain no caller-owned objects in the
+ * session. `parts` are hashed as one concatenated text without building it.
+ */
+async function jsonSignature(
+	parts: string | readonly string[],
+	signal?: AbortSignal,
+): Promise<string> {
 	const hash = createHash("sha256");
 	const sliceChars = 64 * 1024;
-	for (let offset = 0; offset < text.length; offset += sliceChars) {
-		signal?.throwIfAborted();
-		// UTF-16 preserves split surrogate code units without replacement-character collisions.
-		hash.update(text.slice(offset, offset + sliceChars), "utf16le");
-		if (offset > 0 && offset % (8 * sliceChars) === 0) {
-			await new Promise<void>((resolve) => setImmediate(resolve));
+	let sinceYield = 0;
+	for (const text of typeof parts === "string" ? [parts] : parts) {
+		for (let offset = 0; offset < text.length; offset += sliceChars) {
+			signal?.throwIfAborted();
+			const slice = text.slice(offset, offset + sliceChars);
+			// UTF-16 preserves split surrogate code units without replacement-character collisions.
+			hash.update(slice, "utf16le");
+			sinceYield += slice.length;
+			if (sinceYield >= 8 * sliceChars) {
+				sinceYield = 0;
+				await new Promise<void>((resolve) => setImmediate(resolve));
+			}
 		}
 	}
 	signal?.throwIfAborted();
 	return hash.digest("hex");
 }
 
-async function itemSignature(value: unknown, signal?: AbortSignal): Promise<string> {
-	return jsonSignature(await stringifyRequestBody({ item: value }, signal), signal);
-}
+/**
+ * Signatures of item texts already hashed, keyed by item object. A hit needs the same
+ * JSON text (pointer-equal when the encoder reused the fragment), so it can never
+ * return the signature of different bytes.
+ */
+const itemSignatureMemo = new WeakMap<object, { text: string; signature: string }>();
 
-async function inputSignatures(input: readonly unknown[], signal?: AbortSignal): Promise<string[]> {
+/** Signature of `{"item":<json>}`, hashed from the encoder's per-item fragments. */
+async function inputSignatures(
+	input: readonly unknown[],
+	signal?: AbortSignal,
+	encode = createRequestBodyEncoder(),
+): Promise<string[]> {
+	const texts = await encode.items(input, signal);
 	const signatures: string[] = [];
 	for (let index = 0; index < input.length; index++) {
 		if (index > 0 && index % 64 === 0) {
 			await new Promise<void>((resolve) => setImmediate(resolve));
 		}
 		signal?.throwIfAborted();
-		signatures.push(await itemSignature(input[index], signal));
+		const item = input[index];
+		const text = texts[index];
+		const owner = item !== null && typeof item === "object" ? item : undefined;
+		const known = owner && itemSignatureMemo.get(owner);
+		if (known && text !== undefined && known.text === text) {
+			signatures.push(known.signature);
+			continue;
+		}
+		// An item JSON omits (undefined, function, symbol) leaves `{}`, as before.
+		const signature = await jsonSignature(
+			text === undefined ? "{}" : ['{"item":', text, "}"],
+			signal,
+		);
+		if (owner && text !== undefined) itemSignatureMemo.set(owner, { text, signature });
+		signatures.push(signature);
 	}
 	return signatures;
+}
+
+async function itemSignature(value: unknown, signal?: AbortSignal): Promise<string> {
+	return (await inputSignatures([value], signal))[0];
 }
 
 async function snapshotRequest(
@@ -304,7 +347,7 @@ async function snapshotRequest(
 ): Promise<RequestSignatureSnapshot> {
 	return {
 		properties: await jsonSignature(await encode(requestWithoutInput(request), signal), signal),
-		input: await inputSignatures(request.input, signal),
+		input: await inputSignatures(request.input, signal, encode),
 	};
 }
 
@@ -558,6 +601,7 @@ export async function clearCodexResponsesWebSocketSessions(): Promise<void> {
 function createSessionState(): CachedSession {
 	return {
 		connection: null,
+		handshakeIdentity: null,
 		disabled: false,
 		lastRequest: null,
 		lastCompleted: null,
@@ -609,10 +653,10 @@ function isOfficialChatGPTDomain(baseUrl: string): boolean {
  * Exported for tests: a typo or a wrong conditional here only shows up as a
  * silent fallback to HTTP, which is hard to diagnose from logs.
  *
- * Depends only on `options` — nothing session- or turn-scoped reaches the
- * handshake, matching codex-rs's `build_websocket_headers`, which takes no turn
- * state either. Anything learned mid-turn (the turn-state token) must travel in
- * the request body instead; see {@link applyTurnStateToRequest}.
+ * Depends only on `options` — no response-learned turn state reaches the
+ * handshake, matching codex-rs's `build_websocket_headers`. Anything learned
+ * mid-turn (the turn-state token) must travel in the request body instead; see
+ * {@link applyTurnStateToRequest}.
  *
  * See docs/codex-websocket.md for the documented header contract.
  */
@@ -647,22 +691,48 @@ export function buildHandshakeHeaders(
 	// instead (see applyTurnStateToRequest). codex-rs makes the same split: its
 	// build_websocket_headers passes `/*turn_state*/ None` and puts the token in the
 	// websocket client_metadata, while the HTTP path sends it as a request header.
-	if (options.turnMetadata) {
-		headers[TURN_METADATA_HEADER] = options.turnMetadata;
-	}
 	// Client fingerprint (originator, session-id/thread-id, window id,
-	// user-configured headers) applied last so it overrides built-in defaults such as
-	// originator. The session-id/thread-id pair (matching the real Codex CLI's hyphenated
+	// user-configured headers) overrides built-in defaults such as originator. The
+	// session-id/thread-id pair (matching the real Codex CLI's hyphenated
 	// header names) is supplied here rather than hardcoded above.
 	//
 	// `"User-Agent"` matches the casing written above, so an operator UA override
 	// replaces that key rather than adding a second differently-cased one that the
 	// handshake would send alongside it.
 	mergeExtraHeaders(headers, options.extraHeaders, "User-Agent");
-	// extraHeaders is merged last, so it is also the one place that could put the
-	// lite opt-in back on the wire. Strip it for the same reason it is not set above.
+	// The explicit turn blob belongs to the same identity as response.create's
+	// client_metadata. Reapply it after extras so a differently-cased or stale
+	// extraHeader cannot split the body/header pair. Other managed ids are already
+	// projected into extraHeaders by the provider's applyCodexIdentityHeaders call.
+	if (options.turnMetadata) {
+		for (const key of Object.keys(headers)) {
+			if (key.toLowerCase() === TURN_METADATA_HEADER) delete headers[key];
+		}
+		headers[TURN_METADATA_HEADER] = options.turnMetadata;
+	}
+	// extraHeaders can also re-introduce the lite opt-in. Strip it for the same
+	// reason it is not set above.
 	stripResponsesLiteHeader(headers);
 	return headers;
+}
+
+function removeHandshakeHeader(headers: Record<string, string>, lowerCaseName: string): void {
+	for (const key of Object.keys(headers)) {
+		if (key.toLowerCase() === lowerCaseName) delete headers[key];
+	}
+}
+
+/** Header names are case-insensitive; entry order and casing are not connection identity. */
+function handshakeHeadersIdentity(headers: Record<string, string>): string {
+	const normalized = Object.entries(headers).map(
+		([name, value]) => [name.toLowerCase(), value] as const,
+	);
+	normalized.sort(([leftName, leftValue], [rightName, rightValue]) => {
+		if (leftName !== rightName) return leftName < rightName ? -1 : 1;
+		if (leftValue === rightValue) return 0;
+		return leftValue < rightValue ? -1 : 1;
+	});
+	return JSON.stringify(normalized);
 }
 
 /**
@@ -867,6 +937,7 @@ async function closeSessionConnection(session: CachedSession): Promise<void> {
 		await session.connection.close();
 		session.connection = null;
 	}
+	session.handshakeIdentity = null;
 }
 
 async function resetSession(session: CachedSession, disable = false): Promise<void> {
@@ -874,6 +945,7 @@ async function resetSession(session: CachedSession, disable = false): Promise<vo
 	session.lastRequest = null;
 	session.lastCompleted = null;
 	session.turnState = null;
+	session.turnStateOwner = undefined;
 	session.disabled = disable;
 }
 
@@ -1165,14 +1237,26 @@ class ReusableWebSocketConnection {
 async function ensureConnection(
 	session: CachedSession,
 	options: StreamCodexResponsesWebSocketOptions,
-	handshakeHeaders?: Record<string, string>,
+	handshakeHeaders: Record<string, string>,
 ): Promise<ReusableWebSocketConnection> {
 	if (options.signal.aborted) {
 		throw createCodexWebSocketAbortError();
 	}
 	options.validateBeforeDispatch?.();
+	const currentHandshakeIdentity = handshakeHeadersIdentity(handshakeHeaders);
+	const rawTurnId = asRecord(options.request.client_metadata)?.turn_id;
+	const turnId = typeof rawTurnId === "string" ? rawTurnId : null;
+	// A new turn may reuse the socket and response chain, but not the routing token.
+	if (
+		session.turnStateOwner?.turnId !== turnId ||
+		session.turnStateOwner.handshakeIdentity !== currentHandshakeIdentity
+	) {
+		session.turnState = null;
+		session.turnStateOwner = { turnId, handshakeIdentity: currentHandshakeIdentity };
+	}
 	if (
 		session.connection?.isOpen() &&
+		session.handshakeIdentity === currentHandshakeIdentity &&
 		!session.connection.isExpiring() &&
 		!session.connection.hasPendingFrames()
 	) {
@@ -1199,7 +1283,7 @@ async function ensureConnection(
 	const url = buildCodexResponsesWebSocketUrl(options.baseUrl);
 	const connection = new ReusableWebSocketConnection(
 		url,
-		handshakeHeaders ?? buildHandshakeHeaders(options),
+		handshakeHeaders,
 		options.proxy,
 		(response) => {
 			connection.handshakeMeta = {
@@ -1226,6 +1310,7 @@ async function ensureConnection(
 		throw createCodexWebSocketAbortError();
 	}
 	session.connection = connection;
+	session.handshakeIdentity = currentHandshakeIdentity;
 	logger.info("Codex Responses WebSocket connected", {
 		sessionKey: options.sessionKey,
 		credentialId: options.credentialId,
@@ -1290,6 +1375,11 @@ export async function* streamCodexResponsesWebSocket(
 		let previousResponseRetries = 0;
 		let hasYieldedEvents = false;
 		const handshakeHeaders = buildHandshakeHeaders(options);
+		// The upgrade is immutable for the socket's lifetime. Turn metadata belongs in
+		// each response.create body, where later turns can replace it without reusing a
+		// stale handshake value. Keep buildHandshakeHeaders' explicit helper behavior,
+		// but never put this per-turn field on the production transport's upgrade.
+		removeHandshakeHeader(handshakeHeaders, TURN_METADATA_HEADER);
 		let requestReported = false;
 		const beginAttempt = () =>
 			options.requestDump?.beginResponseAttempt({

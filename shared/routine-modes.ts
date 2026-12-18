@@ -60,6 +60,8 @@ export type ResolvedRoutineModeConfig<T extends RoutineModeConfig> = Omit<
 export interface ToolRoutineModeSubject {
 	id: string;
 	defaultEnabled?: boolean;
+	/** Mode used when no configuration layer states one; omitted means `manual`. */
+	defaultMode?: ToolRoutineMode;
 }
 
 /** Parse an untrusted value into a mode, or null when it is not one. */
@@ -109,6 +111,7 @@ export function resolveToolRoutineMode(
 ): ToolRoutineMode {
 	return (
 		resolveToolRoutineModeInLayer(routine, config) ??
+		routine.defaultMode ??
 		(routine.defaultEnabled ? "resident" : "manual")
 	);
 }

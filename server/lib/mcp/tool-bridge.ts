@@ -1,8 +1,13 @@
 import { hasRenderableProgress, type ToolProgressPayload } from "@shared/tool-progress";
 import { z } from "zod/v4";
-import { normalizeToolName, sanitizeToolNameSegment } from "../agent/tool-name";
+import {
+	MAX_TOOL_NAME_LENGTH,
+	normalizeToolName,
+	sanitizeToolNameSegment,
+} from "../agent/tool-name";
 import { toolRegistry } from "../agent/tool-registry";
 import type { ToolContext, ToolDefinition, ToolResult } from "../agent/types";
+import { settings } from "../settings";
 import { type McpDirectoryEntry, mcpManager } from "./manager";
 
 /** Same gap a file transfer uses between live bars. Kept local so that tool stays untouched. */
@@ -252,7 +257,54 @@ export async function prepareMcpTools(tools: readonly McpDirectoryEntry[]): Prom
 		// overwrite its changes or partially publish a directory based on an obsolete registry.
 		if (toolRegistry.revision !== revision) return false;
 		for (const name of removed) toolRegistry.unregister(name);
-		for (const definition of changed) toolRegistry.register(definition);
+		for (const definition of changed) {
+			toolRegistry.register(definition);
+			const serverId = definition.metadata?.mcpServerId;
+			if (typeof serverId === "string") registeredServerOf.set(definition.name, serverId);
+		}
 		return true;
 	};
+}
+
+/** The server each MCP tool name was last registered for in this process. */
+const registeredServerOf = new Map<string, string>();
+
+/**
+ * The configured server an MCP tool name belongs to, also when its server is down and the
+ * registry no longer holds it. After a restart no name has been registered yet, so the
+ * name's `mcp__<server>__` prefix is matched against the configured servers (longest wins).
+ */
+export function mcpServerIdOfToolName(name: string): string | undefined {
+	if (!name.startsWith("mcp__")) return undefined;
+	const registered = registeredServerOf.get(name);
+	if (registered) return registered;
+	const servers = Array.isArray(settings.mcpServers) ? settings.mcpServers : [];
+	let match: { id: string; length: number } | undefined;
+	for (const server of servers) {
+		const prefix = `mcp__${sanitizeToolNameSegment(server.name).toLowerCase()}__`;
+		if (name.startsWith(prefix) && (!match || prefix.length > match.length))
+			match = { id: server.id, length: prefix.length };
+	}
+	if (match || name.length < MAX_TOOL_NAME_LENGTH) return match?.id;
+	// A name at the length budget may have been shortened into its own server prefix
+	// (`normalizeToolName` keeps the head and appends `_<7-char digest>`). Take the server only
+	// when exactly one configured prefix starts with the kept head.
+	const head = name.slice(0, MAX_TOOL_NAME_LENGTH - SHORTENED_NAME_SUFFIX_LENGTH);
+	const owners = servers.filter((server) =>
+		`mcp__${sanitizeToolNameSegment(server.name).toLowerCase()}__`.startsWith(head),
+	);
+	return owners.length === 1 ? owners[0].id : undefined;
+}
+
+/** `_` plus the 7-character digest `normalizeToolName` appends to a shortened name. */
+const SHORTENED_NAME_SUFFIX_LENGTH = 8;
+
+/**
+ * Whether an MCP tool is missing only because its server is reconnecting (after a NarraFork
+ * restart or a dropped connection). Such a tool stays declared and is not reported as
+ * unloaded; a call meanwhile fails with a reconnecting error.
+ */
+export function isMcpToolReconnecting(name: string, now = Date.now()): boolean {
+	const serverId = mcpServerIdOfToolName(name);
+	return !!serverId && mcpManager.isServerReconnecting(serverId, now);
 }

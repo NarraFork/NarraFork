@@ -428,9 +428,9 @@ describe("main.ts wiring (source-level; main.ts binds ports and cannot be import
 		expect(dispatcherSource).toContain("database: { backend: activeDatabaseBackend }");
 	});
 
-	test("the SQLite-only integrity probe is gated off the PostgreSQL backend", () => {
-		expect(mainSource).toMatch(
-			/if \(activeDatabaseBackend === "sqlite"\) \{\s*scheduleBackgroundIntegrityCheck\(startupShutdownState\);/,
+	test("startup does not request SQLite verification on any backend", () => {
+		expect(mainSource).not.toMatch(
+			/(?:scheduleBackgroundIntegrityCheck|startDatabaseIntegrityCheck|runIntegrityProbe)\s*\(/,
 		);
 	});
 

@@ -1,9 +1,9 @@
+import { EXECUTOR_INSTALL_TARGETS } from "@shared/executor";
 import {
 	isAbsoluteExecutorPath,
 	MAX_EXECUTOR_PATH_LENGTH,
 	MAX_EXECUTOR_PATH_RULES,
 } from "@shared/executor-path-rules";
-import { EXECUTOR_INSTALL_TARGETS } from "@shared/remote-executor";
 import { z } from "zod";
 import { isSecureDirectDeviceUrl } from "../device-url";
 

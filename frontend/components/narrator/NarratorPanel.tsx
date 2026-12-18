@@ -179,6 +179,7 @@ import { DropOverlay } from "./interaction/DropOverlay";
 import { isFastModeSubagent } from "./interaction/fast-mode-state";
 import { buildMobileToolbarActions } from "./interaction/mobile-toolbar-actions";
 import { returnFromModelTrace } from "./interaction/model-trace-return";
+import { ReflectionSwitchMenuControl } from "./interaction/ReflectionSwitchMenuControl";
 import {
 	normalizeBooleanOverride,
 	normalizeDangerReflectionLevel,
@@ -585,6 +586,16 @@ function NarratorPanelBody({
 	const dangerReflectionGlobal = dangerReflectionGlobalLevel !== "off";
 	const planReflectionAutoApproveGlobal = settingsData?.agent?.planReflectionAutoApprove ?? false;
 	const questionReflectionGlobal = settingsData?.agent?.questionReflectionEnabled ?? false;
+	const compactUsePrimaryModelGlobal = settingsData?.agent?.compactUsePrimaryModel ?? false;
+	const compactUsePrimaryModelOverride = normalizeBooleanOverride(
+		narrator?.compactUsePrimaryModelOverride,
+	);
+	const compactUsePrimaryModelEffective =
+		compactUsePrimaryModelOverride === "on"
+			? true
+			: compactUsePrimaryModelOverride === "off"
+				? false
+				: compactUsePrimaryModelGlobal;
 	const reflectionSettingsDisabled =
 		!settingsData || updateSettingsMutation.isPending || reflectionOverridesMutation.isPending;
 	const contextThresholdSettings = useMemo<ContextManagementDraft>(() => {
@@ -971,9 +982,6 @@ function NarratorPanelBody({
 	// Holding Alt reveals the indicator only while the Alt gesture is enabled: with
 	// it off, Alt is not an LOD modifier at all, so it must not summon LOD UI.
 	const [lodAltGesture] = useLocalPref("narrafork_lod_alt_gesture");
-	// 整轮折叠开关：与档位正交，所以在浮层里单独一行而不是作为一档。
-	// 这里是它唯一的写入点之一（另一处是设置页），两处共享同一个偏好键。
-	const [roundFolding, setRoundFolding] = useLocalPref("narrafork_round_folding");
 	const lodIndicatorPinned = useLodIndicatorTrigger(
 		messageAreaRef,
 		!isWorkspacePreview && lodAltGesture,
@@ -2849,6 +2857,42 @@ function NarratorPanelBody({
 			>
 				{t("thresholdSettings")}
 			</Menu.Item>
+			<ReflectionSwitchMenuControl
+				visible={true}
+				label={t("compactUsePrimaryModelShort")}
+				override={compactUsePrimaryModelOverride}
+				effective={compactUsePrimaryModelEffective}
+				globalDefault={compactUsePrimaryModelGlobal}
+				disabled={reflectionSettingsDisabled}
+				onChange={(value) => {
+					reflectionOverridesMutation.mutate({
+						id: narratorId,
+						compactUsePrimaryModelOverride: value,
+					});
+				}}
+				onFollowDefault={() => {
+					reflectionOverridesMutation.mutate({
+						id: narratorId,
+						compactUsePrimaryModelOverride: "inherit",
+					});
+				}}
+				onSetAsDefault={() => {
+					void updateSettingsMutation
+						.mutateAsync({
+							agent: { compactUsePrimaryModel: compactUsePrimaryModelEffective },
+						})
+						.then(
+							() => {
+								reflectionOverridesMutation.mutate({
+									id: narratorId,
+									compactUsePrimaryModelOverride: "inherit",
+								});
+							},
+							() => {},
+						);
+				}}
+				t={t}
+			/>
 			<Menu.Divider />
 			{hasContextData && (
 				<Menu.Label>{t("contextUsagePercent", { percent: contextPercent.toFixed(1) })}</Menu.Label>
@@ -3282,8 +3326,6 @@ function NarratorPanelBody({
 													onSetAsDefault={setAsDefault}
 													onSelectLod={handleSelectLod}
 													pinned={lodIndicatorPinned}
-													roundFolding={roundFolding}
-													onToggleRoundFolding={isWorkspacePreview ? undefined : setRoundFolding}
 												/>
 											</EditingMessageCtx.Provider>
 										</LatestTodosToolUseIdCtx.Provider>

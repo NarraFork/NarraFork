@@ -8,6 +8,11 @@ import {
 	MAX_CUSTOM_DANGER_RULES,
 } from "@shared/custom-danger-rules";
 import {
+	type ExecutorRoutesResponse,
+	executorRouteSettingsSchema,
+	mergeExecutorRouteSettings,
+} from "@shared/executor-routes";
+import {
 	noProxyRulesSchema,
 	proxyOverrideSchema,
 	proxyUrlSchema as webFetchProxyUrlSchema,
@@ -22,6 +27,7 @@ import { stripErrorDisplayPrefix } from "@shared/retry-rule-keyword";
 import { updateSettingsKey } from "@shared/update-settings";
 import { Hono } from "hono";
 import { z } from "zod";
+import { activeDatabaseBackend } from "../db";
 import { agentGenerateWithMetaResolved } from "../lib/agent";
 import { serializeDiagnosticError } from "../lib/agent/diagnostic-fetch";
 import { listProviderReadiness, resolveProviderAndModel } from "../lib/agent/provider";
@@ -40,6 +46,7 @@ import {
 import { ValidationError } from "../lib/errors";
 import { generateShortId } from "../lib/id";
 import { purgeKimiUsageCache, refreshAllKimiUsages } from "../lib/kimi-usage-cache";
+import { executorRouteStatuses } from "../lib/local-executor/routes";
 import { logger } from "../lib/logger";
 import { redactDiagnosticText } from "../lib/net/diagnostic-redaction";
 import { getLanAddresses } from "../lib/net/lan-addresses";
@@ -83,6 +90,7 @@ import {
 	storageRetentionPatchSchema,
 	stripLegacyRequestDumpKeys,
 	stripObsoleteSettingsKeys,
+	tableRetentionPatchSchema,
 } from "../lib/settings";
 import { buildRuntimeSettings } from "../lib/settings/runtime";
 import { isSensitiveHeaderName } from "../lib/settings/search-header-secrets";
@@ -119,6 +127,7 @@ import {
 	commitProviderPrefixMigration,
 	planProviderPrefixNarratorMigration,
 } from "../services/provider-prefix-migration-service";
+import { tableRetentionDefaults } from "../services/table-retention-policy";
 import { getTokenDanceConnection } from "../services/tokendance-service";
 import { closeAllExternalNarratorConnections } from "../websocket/oauth-connection-registry";
 import { closeVNetConnections } from "../websocket/vnet-ws";
@@ -605,6 +614,7 @@ export const updateSettingsSchema = z
 				autoCompactKeepPairs: z.number().int().min(1).max(25).optional(),
 				compactMaxRetries: z.number().int().min(-1),
 				queueDuringCompaction: z.boolean().optional(),
+				compactUsePrimaryModel: z.boolean().optional(),
 				browserProxy: proxyOverrideSchema,
 				notificationPolicy: z.object({ allowSend: z.boolean().optional() }).optional(),
 				webFetchPolicy: z
@@ -673,8 +683,13 @@ export const updateSettingsSchema = z
 			.partial()
 			.optional(),
 		storageRetention: storageRetentionPatchSchema.optional(),
+		tableRetention: tableRetentionPatchSchema.optional(),
 		workspace: z
-			.object({ treeSnapshotsEnabled: z.boolean(), localExecutor: z.boolean() })
+			.object({
+				treeSnapshotsEnabled: z.boolean(),
+				localExecutor: z.boolean(),
+				executorRoutes: executorRouteSettingsSchema,
+			})
 			.partial()
 			.optional(),
 		outline: z.object({ enabled: z.boolean() }).partial().optional(),
@@ -1090,6 +1105,10 @@ async function buildSettingsResponse(
 		speech: redactSpeechSettings(source.speech),
 		search: maskSearchSettings(source.search),
 		clientFingerprint: normalizeClientFingerprintForResponse(source.clientFingerprint),
+		// Background table cleanup windows at their defaults, for the reset/"default" hints.
+		tableRetentionDefaults: tableRetentionDefaults(),
+		// The cleanup job runs on SQLite only, so on PostgreSQL the windows are stored but unused.
+		tableRetentionActive: activeDatabaseBackend === "sqlite",
 		// The built-in CLI version, so the settings page can show what an empty
 		// `clientFingerprint.claudeCliVersion` falls back to.
 		defaultClaudeCliVersion: DEFAULT_CLAUDE_CLI_VERSION,
@@ -1351,6 +1370,15 @@ settingsRoutes.get("/", async (c) => {
 settingsRoutes.get("/runtime", (c) =>
 	c.json(buildRuntimeSettings(settings, c.get("user").role === "admin")),
 );
+
+// Where each local capability runs (workspace.executorRoutes) and how often it fell back.
+settingsRoutes.get("/executor-routes", requireAdmin, (c) => {
+	const response: ExecutorRoutesResponse = {
+		localExecutor: settings.workspace?.localExecutor !== false,
+		routes: executorRouteStatuses(),
+	};
+	return c.json(response);
+});
 
 settingsRoutes.get("/context-thresholds", (c) => {
 	const model = c.req.query("model") ?? "";
@@ -1907,6 +1935,22 @@ settingsRoutes.patch("/", requireAdmin, async (c) => {
 								...oauthPatch.externalWebSocket,
 							}
 						: current.oauth?.externalWebSocket,
+				};
+			} else if (key === "workspace" && val && typeof val === "object") {
+				// Each executor route is its own setting: a patch names the ones it changes,
+				// so two admins editing different routes never undo each other.
+				const patch = val as NonNullable<typeof current.workspace>;
+				merged.workspace = {
+					...current.workspace,
+					...patch,
+					...(patch.executorRoutes
+						? {
+								executorRoutes: mergeExecutorRouteSettings(
+									current.workspace?.executorRoutes,
+									patch.executorRoutes,
+								),
+							}
+						: {}),
 				};
 			} else if (val && typeof val === "object" && !Array.isArray(val)) {
 				// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure

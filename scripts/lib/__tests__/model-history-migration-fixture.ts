@@ -148,3 +148,61 @@ export function modelHistoryStateSnapshot(): ResourceMigrationSnapshot {
 	};
 	return snapshot;
 }
+
+/** The v4 contract's schema: the state schema plus the session tombstone. */
+export function modelHistoryTombstoneSnapshot(): ResourceMigrationSnapshot {
+	const snapshot = modelHistoryStateSnapshot();
+	snapshot.tables.narrators.columns.deleted_at = { name: "deleted_at", type: "text" };
+	return snapshot;
+}
+
+/** The v5 contract's schema: the tombstone schema plus the summary on its side row. */
+export function modelHistorySummarySnapshot(): ResourceMigrationSnapshot {
+	const snapshot = modelHistoryTombstoneSnapshot();
+	snapshot.tables.narrator_context_blobs = {
+		columns: {
+			narrator_id: { name: "narrator_id", type: "text", primaryKey: true },
+			context_summary: { name: "context_summary", type: "text" },
+		},
+		foreignKeys: {},
+	};
+	return snapshot;
+}
+
+/** The v6 contract's schema: the summary schema plus the narrow runtime-counter row. */
+export function modelHistoryRuntimeSnapshot(): ResourceMigrationSnapshot {
+	const snapshot = modelHistorySummarySnapshot();
+	snapshot.tables.narrator_runtime = {
+		columns: {
+			narrator_id: { name: "narrator_id", type: "text", primaryKey: true },
+			model_history_revision: {
+				name: "model_history_revision",
+				type: "integer",
+				notNull: true,
+				default: 0,
+			},
+		},
+		foreignKeys: {},
+	};
+	return snapshot;
+}
+
+/** The v7 contract's schema: the revision lives only on the narrow runtime row. */
+export function modelHistoryRuntimeOnlySnapshot(): ResourceMigrationSnapshot {
+	const snapshot = modelHistoryRuntimeSnapshot();
+	delete snapshot.tables.narrators.columns.model_history_revision;
+	return snapshot;
+}
+
+/** The v8 contract's schema: tool results in their side row beside the ledger. */
+export function modelHistoryToolOutputSnapshot(): ResourceMigrationSnapshot {
+	const snapshot = modelHistoryRuntimeOnlySnapshot();
+	snapshot.tables.narrator_tool_outputs = {
+		columns: {
+			tool_call_id: { name: "tool_call_id", type: "text", primaryKey: true },
+			output_json: { name: "output_json", type: "text" },
+		},
+		foreignKeys: {},
+	};
+	return snapshot;
+}

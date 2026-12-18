@@ -42,8 +42,15 @@ import {
 	readPostgresModelHistorySignature,
 	readSqliteModelHistorySignature,
 } from "./model-history-revision";
+import { MODEL_HISTORY_REVISION_CONTRACT } from "./model-history-revision-sql";
 
-export const MODEL_HISTORY_MAX_QUEUE = 32;
+/**
+ * Count safety net only: each waiting read already reserves its expected source bytes against
+ * the 64 MiB budget and waits on its caller's signal. 32 refused ordinary bursts of agent steps.
+ */
+export const MODEL_HISTORY_MAX_QUEUE = 256;
+/** A warm thread (and its read-only connection) outlives one step, never an idle minute. */
+export const MODEL_HISTORY_WORKER_IDLE_MS = 60_000;
 const GLOBAL_CACHE_BYTES = 64 * 1024 * 1024;
 const CACHE_ENTRY_BYTES = 1024;
 
@@ -121,6 +128,9 @@ const state = hotSafe("narrator.modelHistorySource.v2", () => ({
 	hits: 0,
 	signatureReads: 0,
 	lastCounters: null as Readonly<ModelHistoryCounters> | null,
+	evaluated: false,
+	/** The contract the newest evaluation trusts; an older pool closure must not hold its own. */
+	contract: MODEL_HISTORY_REVISION_CONTRACT,
 }));
 // The old client cleared counters before observing exit and retained no handles.
 // Zero legacy counters therefore cannot prove cleanup. Only this one-time owner
@@ -140,6 +150,30 @@ function checkLegacyHistory(): void {
 // Re-evaluation may change source ownership/types; keep admission state, never old source objects.
 state.cache.clear();
 state.cache = new ModelHistorySourceCache();
+// Bun --hot re-evaluates this module in a live process and keeps the pool, but a pooled thread
+// keeps running the code it loaded. Those threads finish their reads and stop; every later read
+// gets a thread loaded now, checked against the contract this evaluation trusts.
+// A fresh state starts at `false`; state carried over from code older than this flag has none,
+// and is a reload too.
+state.contract = MODEL_HISTORY_REVISION_CONTRACT;
+if (state.evaluated !== false) retireLoadedWorkers(state.pool);
+state.evaluated = true;
+
+/**
+ * A pool built by code older than `retireAll` (a process started before it existed) keeps its
+ * own methods and readiness check across reloads: stop its idle threads, and only a restart
+ * gives it the contract check. Never throw while this module evaluates.
+ */
+function retireLoadedWorkers(
+	pool: Partial<Pick<WorkerPool<unknown, unknown>, "retireAll" | "retireIdle">>,
+) {
+	try {
+		const retiring = typeof pool.retireAll === "function" ? pool.retireAll() : pool.retireIdle?.();
+		void retiring?.catch(() => {});
+	} catch {
+		// Reload must go on; the old threads still stop when they idle out.
+	}
+}
 
 /**
  * Whether block-format bodies are read from their rows: with `narratorBlocks.read`, or while
@@ -164,6 +198,10 @@ export function modelHistorySourceStats() {
 		cacheBytes: state.cache.retainedBytes,
 		workers: state.pool.stats.active,
 		queued: state.pool.stats.queued,
+		/** Live threads, idle ones included; `workers` counts only running reads. */
+		threads: state.pool.stats.workers,
+		created: state.pool.stats.created,
+		reused: state.pool.stats.reused,
 		lastCounters: state.lastCounters,
 	};
 }
@@ -304,7 +342,11 @@ function createHistoryPool(): WorkerPool<HistoryRead, HistoryReadResult> {
 		concurrency: 2,
 		maxQueued: MODEL_HISTORY_MAX_QUEUE,
 		maxQueuedBytes: 64 * 1024 * 1024,
-		reuse: false,
+		// Every agent step after the first misses the source cache (each write bumps the
+		// revision), so a one-shot thread per read meant one spawn + DB open per step. A thread
+		// that finished cleanly serves the next read; any failed or cancelled read retires it.
+		reuse: true,
+		idleTimeoutMs: MODEL_HISTORY_WORKER_IDLE_MS,
 		async create(context) {
 			checkWorkerEnabled();
 			const progress = state.progress.get(context.requestId);
@@ -321,9 +363,20 @@ function createHistoryPool(): WorkerPool<HistoryRead, HistoryReadResult> {
 							if ((message as { type?: string })?.type !== "ready")
 								throw new Error("Missing ready handshake");
 							assertWorkerBuildId((message as { buildId?: string }).buildId);
+							// A source run has no build id, and a new thread loads whatever is on disk
+							// now: after a `git pull` that can be a newer contract than this process
+							// migrated to and trusts. Its signatures would never agree with ours.
+							if ((message as { contract?: unknown }).contract !== state.contract)
+								throw new AppError(
+									"Model history worker code differs from the running server; restart the server",
+									503,
+									"MODEL_HISTORY_WORKER_CODE_CHANGED",
+								);
 							checkWorkerEnabled();
 							return true;
 						} catch (error) {
+							if (error instanceof AppError && error.code === "MODEL_HISTORY_WORKER_CODE_CHANGED")
+								throw error;
 							logHistoryWorkerFailure("ready", error);
 							throw new AppError(
 								"Model history worker readiness validation failed",
@@ -355,21 +408,37 @@ function createHistoryPool(): WorkerPool<HistoryRead, HistoryReadResult> {
 				);
 			}
 			const { worker, handle } = connected;
+			// An idle pooled thread must not keep the process alive; a running read holds a ref.
+			// Bun Workers support ref/unref; the DOM Worker type does not declare them.
+			const refs = worker as unknown as { ref(): void; unref(): void };
+			refs.unref();
+			let failed = false;
 			return {
 				get closed() {
-					return handle.closed;
+					return failed || handle.closed;
 				},
 				close: () => handle.close(),
-				run: ({ backend, narratorId, options, versioned, progress, previous }, task) =>
-					streamHistory(
-						worker,
-						backend,
-						narratorId,
-						{ ...options, signal: task.signal },
-						versioned,
-						progress,
-						previous,
-					),
+				run: async ({ backend, narratorId, options, versioned, progress, previous }, task) => {
+					refs.ref();
+					try {
+						return await streamHistory(
+							worker,
+							backend,
+							narratorId,
+							{ ...options, signal: task.signal },
+							versioned,
+							progress,
+							previous,
+						);
+					} catch (error) {
+						// The thread may still be waiting for an ACK or hold a half-read snapshot:
+						// only a read that reached `done` returns it to the pool.
+						failed = true;
+						throw error;
+					} finally {
+						refs.unref();
+					}
+				},
 			};
 		},
 	});
@@ -779,7 +848,9 @@ export async function loadModelHistorySource(
 		return backend.backend === "sqlite"
 			? await withDbRetry(read, {
 					label: "model_history_read",
-					maxRetries: 3,
+					// A cap on top of the time budget: this read runs on a worker that may be
+					// restarting, so three tries are enough before the user sees DB_BUSY.
+					maxAttempts: 3,
 					signal: options.signal,
 					retryLegacyMessages: false,
 				})

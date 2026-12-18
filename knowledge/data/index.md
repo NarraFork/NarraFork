@@ -19,7 +19,7 @@ keywords:
   - server/db/index.ts
   - db 句柄
 status: draft
-verified_at: cf135939ebf92132d5a03bc18cf391d612c36614
+verified_at: d206ac78e22b2d6a69dd75ec58fe3499b62e87d8
 ---
 # 数据与存储
 
@@ -35,3 +35,4 @@ verified_at: cf135939ebf92132d5a03bc18cf391d612c36614
 - [全文搜索](search.md)：FTS5 trigram、触发器同步、搜索服务。
 - [数据导入导出](portability.md)：SNAPSHOT_TABLES、导入合并的表、schema 变更时的兼容要求。
 - [存储管理与清理](storage.md)：存储统计、数据库清理、VACUUM 维护窗口。
+- [只增表的保留清理](table-retention.md)：审计日志、过期 OAuth 凭证、定时任务运行记录和已删会话遗留行的后台分片删除。

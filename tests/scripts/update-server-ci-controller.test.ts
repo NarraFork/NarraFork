@@ -6,8 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CiReleasePlan } from "../../scripts/lib/ci-release-types";
 import type { HelperReleasePlan } from "../../scripts/lib/helper-release-control";
+import { EXECUTOR_MANIFEST_FILENAME } from "../../shared/executor";
 import { HELPER_MANIFEST_FILENAME } from "../../shared/helper-distribution";
-import { EXECUTOR_MANIFEST_FILENAME } from "../../shared/remote-executor";
 
 const originalPlan = await import("../../scripts/lib/ci-release-plan");
 const originalGithub = await import("../../scripts/lib/github-release");
@@ -21,6 +21,7 @@ const unexpectedArchiveDownload = mock(
 const commit = "a".repeat(40);
 const digest = createHash("sha256").update("fixture").digest("hex");
 const file = { name: "fixture.metadata.json", size: 7, sha256: digest };
+const binaryName = "narrafork-1.2.1-linux-x64";
 const plan: CiReleasePlan = {
 	schemaVersion: 1,
 	repository: "Example/Fork",
@@ -84,7 +85,7 @@ const gh = mock(async (args: string[]) => {
 			assets: [
 				{
 					id: 101,
-					name,
+					name: indexRepairMode ? binaryName : name,
 					size: 7,
 					digest: `sha256:${corruptReadback ? "b".repeat(64) : digest}`,
 					state: "uploaded",
@@ -93,7 +94,7 @@ const gh = mock(async (args: string[]) => {
 					? [
 							{
 								id: 102,
-								name: "sidecar.metadata.json",
+								name: `${binaryName}.metadata.json`,
 								size: 7,
 								digest: `sha256:${digest}`,
 								state: "uploaded",
@@ -144,14 +145,28 @@ mock.module("../../scripts/lib/update-index", () => ({
 	},
 }));
 mock.module("../../scripts/lib/update-index-github", () => ({
+	prepareGitHubPromotion: async () => {
+		throw new Error("Unexpected promotion");
+	},
+	executeGitHubPromotion: async () => {
+		throw new Error("Unexpected promotion");
+	},
 	preparePublishedUpdateIndexRelease: async () => {
 		indexRepairMode = true;
 		return {
 			release: {
+				version: plan.version,
+				tag: plan.tag,
+				commit,
+				publishedAt: "2026-01-01T00:00:00Z",
+				prerelease: false,
 				files: [
 					{
 						...file,
-						metadata: { name: "sidecar.metadata.json", size: 7, sha256: digest },
+						name: binaryName,
+						platform: "linux-x64",
+						sha512: Buffer.alloc(64).toString("base64"),
+						metadata: { name: `${binaryName}.metadata.json`, size: 7, sha256: digest },
 						patches: [],
 					},
 				],

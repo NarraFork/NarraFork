@@ -883,3 +883,55 @@ test("historical lookup of a foreign archived id matches a missing session", asy
 	);
 	expect(String(foreign.output)).not.toContain("Secret Title");
 });
+
+test("one candidate batch sees every kind of occupancy and skips each to the first free name", async () => {
+	// build: a title slug; build-2: an alias selector; build-3: a live task; build-4: the newest
+	// task of an addressable owner; build-5: a task id. An archived owner's newest task does not
+	// hold build-6, so the probe batch (build-2 … build-33) settles on it.
+	seedMember({ id: "slug-holder", title: "Build", titleSlug: "build" });
+	seedMember({
+		id: "selector-holder",
+		aliasSelector: "build-2",
+		traits: ["subagent-alias:build-2"],
+	});
+	seedMember({ id: "task-owner" });
+	seedMember({ id: "gone-owner", status: "archived" });
+	seedMember({ id: "newcomer" });
+	const task = (values: {
+		id: string;
+		alias: string | null;
+		status: "running" | "completed";
+		owner: string;
+		createdAt?: string;
+	}) =>
+		db
+			.insert(backgroundTasks)
+			.values({
+				id: values.id,
+				parentNarratorId: PARENT,
+				type: "agent",
+				status: values.status,
+				alias: values.alias,
+				subagentNarratorId: values.owner,
+				startedAt: NOW,
+				completedAt: values.status === "completed" ? NOW : null,
+				createdAt: values.createdAt ?? NOW,
+				updatedAt: NOW,
+			})
+			.run();
+	task({ id: "live-task", alias: "build-3", status: "running", owner: "gone-owner" });
+	task({
+		id: "older-archived",
+		alias: "build-4",
+		status: "completed",
+		owner: "gone-owner",
+		createdAt: "2025-12-01T00:00:00.000Z",
+	});
+	task({ id: "newest-addressable", alias: "build-4", status: "completed", owner: "task-owner" });
+	task({ id: "build-5", alias: null, status: "completed", owner: "task-owner" });
+	task({ id: "archived-only", alias: "build-6", status: "completed", owner: "gone-owner" });
+
+	expect((await aliases.registerAndPersistSubagentAlias(PARENT, "newcomer", "build")).alias).toBe(
+		"build-6",
+	);
+});

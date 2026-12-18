@@ -183,7 +183,12 @@ import { createPostgresRuntimeQueue } from "./postgres-runtime-queue";
 				).toEqual([]);
 
 				// The startup wake page lists only queued actionable task notices, id-paged.
-				const enqueue = (narratorId: string, sourceKey: string, eventKind: string) =>
+				const enqueue = (
+					narratorId: string,
+					sourceKey: string,
+					eventKind: string,
+					passive?: boolean,
+				) =>
 					queue.mailbox.enqueue({
 						kind: "task_notice",
 						noticeKind: "bash",
@@ -191,12 +196,20 @@ import { createPostgresRuntimeQueue } from "./postgres-runtime-queue";
 						sourceKey,
 						text: eventKind,
 						projectedByteSize: eventKind.length,
-						metadata: { producerKind: "bash", taskId: sourceKey, logicalRunId: "r", eventKind },
+						metadata: {
+							producerKind: "bash",
+							taskId: sourceKey,
+							logicalRunId: "r",
+							eventKind,
+							...(passive ? { passive } : {}),
+						},
 					});
 				await enqueue("parent", "n-1", "completed");
 				await enqueue("parent", "n-2", "failed");
 				await enqueue("other", "n-3", "started");
 				await enqueue("other", "n-4", "cancelled");
+				// A restart-settled failure is read on the next run but never wakes.
+				await enqueue("other", "n-5", "failed", true);
 				const first = await queue.mailbox.listQueuedTaskNoticeRecipients({ limit: 1 });
 				expect(first.recipientIds).toEqual(["parent"]);
 				expect(first.nextAfterId).toBeDefined();
@@ -205,7 +218,9 @@ import { createPostgresRuntimeQueue } from "./postgres-runtime-queue";
 					limit: 10,
 				});
 				expect(second).toEqual({ recipientIds: ["parent"] });
-				expect(await db.select().from(mailbox)).toHaveLength(4);
+				expect(await queue.mailbox.hasActionableTaskNotice("parent")).toBe(true);
+				expect(await queue.mailbox.hasActionableTaskNotice("other")).toBe(false);
+				expect(await db.select().from(mailbox)).toHaveLength(5);
 				return "passed";
 			} catch (error) {
 				callbackError = error;

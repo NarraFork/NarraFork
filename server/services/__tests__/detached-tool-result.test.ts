@@ -8,7 +8,11 @@ import {
 	narratorToolCalls,
 } from "../../db/schema";
 import type { AgentEvent } from "../../lib/agent/types";
+import { DbBusyError } from "../../lib/db-busy";
+import { DEFAULT_DB_RETRY_POLICY, setDbRetryDefaultsForTests } from "../../lib/db-resilience";
 import { eventBus } from "../../lib/event-bus";
+import { messageVersionOf } from "../narrator-runtime-counters";
+import { decodeRelationalToolOutputs, toolCallRowQueryOptions } from "../tool-call-output";
 
 const { db, sqlite } = getTestDb();
 const realDb = { ...(await import("../../db")) };
@@ -85,10 +89,15 @@ function result(narratorId = "owner", override: Partial<ResultEvent> = {}): Resu
 	};
 }
 function row(id = "row-owner") {
-	return db.query.narratorToolCalls.findFirst({ where: eq(narratorToolCalls.id, id) });
+	return db.query.narratorToolCalls
+		.findFirst({ where: eq(narratorToolCalls.id, id), ...toolCallRowQueryOptions() })
+		.then(decodeRelationalToolOutputs);
 }
 function owner(id = "owner") {
-	return db.query.narrators.findFirst({ where: eq(narrators.id, id) });
+	return db.query.narrators.findFirst({
+		where: eq(narrators.id, id),
+		extras: (n) => ({ messageVersion: messageVersionOf(n).as("nrt_message_version") }),
+	});
 }
 function context(narratorId = "owner"): EventHandlerContext {
 	return {
@@ -225,15 +234,34 @@ describe("detached tool result durable settlement", () => {
 		});
 		const update = spyOn(narratorPersistence, "updateToolCallResult");
 		toolChanges.length = 0;
+		// Waits advance a fake clock, so the whole retry budget passes without real time.
+		let clockMs = 0;
+		setDbRetryDefaultsForTests({
+			clock: {
+				now: () => clockMs,
+				sleep: async (ms) => {
+					clockMs += ms;
+				},
+				random: () => 0,
+			},
+		});
 		try {
-			await expect(persistDetachedToolResult("owner", result())).rejects.toBe(failure);
+			const outcome = await persistDetachedToolResult("owner", result()).catch(
+				(error: unknown) => error,
+			);
+			// The budget ran out: a typed DB_BUSY with the driver error kept as its cause.
+			expect(outcome).toBeInstanceOf(DbBusyError);
+			expect((outcome as DbBusyError).cause).toBe(failure);
+			expect(clockMs).toBeLessThanOrEqual(DEFAULT_DB_RETRY_POLICY.budgetMs);
 			expect(update).toHaveBeenCalledTimes(1);
-			expect(transaction).toHaveBeenCalledTimes(5);
+			expect(transaction).toHaveBeenCalledTimes((outcome as DbBusyError).attempts);
+			expect(transaction.mock.calls.length).toBeGreaterThan(5);
 			expect(await row()).toMatchObject({ status: "running", outputJson: null });
 			expect((await owner())?.messageVersion).toBe(0);
 			expect(toolChanges).toEqual([]);
 			expect(frames).toEqual([]);
 		} finally {
+			setDbRetryDefaultsForTests(null);
 			transaction.mockRestore();
 			update.mockRestore();
 		}
@@ -358,7 +386,7 @@ describe("detached tool result durable settlement", () => {
 			...old,
 			id: "new-attempt",
 			executionAttempt: 2,
-			outputJson: "new output",
+			legacyOutputJson: "new output",
 			status: "success",
 		});
 		await persistDetachedToolResult("owner", result());

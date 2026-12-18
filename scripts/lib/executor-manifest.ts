@@ -4,7 +4,7 @@
  * Pure functions only: callers supply the artifact bytes, so the manifest shape
  * and its validation rules stay testable without touching disk or the network.
  * Validation of an already published manifest lives in
- * shared/remote-executor-manifest.ts, which the server imports too.
+ * shared/executor-manifest.ts, which the server imports too.
  */
 import { createHash } from "node:crypto";
 import {
@@ -14,13 +14,13 @@ import {
 	type ExecutorPlatformArtifact,
 	executorPublishedFilename,
 	isExecutorPlatform,
-} from "../../shared/remote-executor";
-import { EXECUTOR_VERSION_RE, ExecutorManifestError } from "../../shared/remote-executor-manifest";
+} from "../../shared/executor";
+import { EXECUTOR_VERSION_RE, ExecutorManifestError } from "../../shared/executor-manifest";
 
 export {
 	ExecutorManifestError,
 	parseExecutorManifest,
-} from "../../shared/remote-executor-manifest";
+} from "../../shared/executor-manifest";
 
 export interface ExecutorArtifactInput {
 	platform: ExecutorPlatform;

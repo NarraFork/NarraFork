@@ -3,6 +3,7 @@ import { createReadStream } from "node:fs";
 import { lstat, readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { EXECUTOR_MANIFEST_FILENAME } from "../../shared/executor";
 import {
 	type DistributionLicense,
 	HELPER_BINARY_MAX_BYTES,
@@ -12,7 +13,6 @@ import {
 	parseExecutorReleaseManifest,
 	parseHelperManifest,
 } from "../../shared/helper-distribution";
-import { EXECUTOR_MANIFEST_FILENAME } from "../../shared/remote-executor";
 import { REMOTE_PEER_LICENSE_FILES, REMOTE_PEER_MANIFEST_FILENAME } from "../../shared/remote-peer";
 import { parseRemotePeerReleaseManifest } from "../../shared/remote-peer-manifest";
 import { updateServerChildEnvironment } from "../../shared/update-server-child-env";

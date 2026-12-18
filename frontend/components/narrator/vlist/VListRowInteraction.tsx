@@ -39,12 +39,14 @@
 
 import { useSwipeMenu } from "@frontend/hooks/useSwipeMenu";
 import type { ToolCallDetailRef } from "@frontend/lib/api/narrators";
+import { isTouchContextMenu } from "@frontend/lib/context-menu-input";
 import { fileLinkTargetFromEvent } from "@frontend/lib/file-link-target";
 import { MOBILE_VIEWPORT_MEDIA_QUERY } from "@frontend/lib/responsive";
 import { Box } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
 import type { FileTarget } from "@shared/file-reference";
 import { type ReactNode, useCallback, useState } from "react";
+import type { InspectContent } from "../content/content-inspect";
 import { useRenderInteractive } from "../lod/RenderLodCtx";
 import type { MessageContextMenuActions } from "../message/MessageContextMenuCtx";
 import {
@@ -111,8 +113,9 @@ export interface VListRowInteractionProps {
 	 * that speak FOR somebody (a system injection) rather than run a tool. Present →
 	 * an inspect item opens the generic ContentInspector with this exact text; absent
 	 * → the item is hidden. Independent of `toolUseId` (which drives the tool dump).
+	 * With `contextUpdate`, the inspector reads that row's full text when it opens.
 	 */
-	inspectContent?: { title: string; text: string };
+	inspectContent?: InspectContent;
 	/** Row body (the pure renderer's output). */
 	children: ReactNode;
 	/**
@@ -172,11 +175,12 @@ export function VListRowInteraction({
 		immediate: swipe.ctxMenuOpened || showSwipeMenu || isSelected || selected === true,
 	});
 
-	// Desktop: right-click opens the context menu (gated on !isMobile like the
-	// chunked path; suppressed when a native text selection is active).
+	// Right-click opens the context menu at any width: a mouse in a narrow window cannot
+	// swipe, so this is its only way in. A touch long-press is left to the browser (text
+	// selection; the swipe owns the menu there), and so is a native text selection.
 	const handleContextMenu = useCallback(
 		(e: React.MouseEvent) => {
-			if (!interactive || isMobile) return;
+			if (!interactive || isTouchContextMenu(e)) return;
 			const sel = window.getSelection();
 			if (sel && sel.rangeCount > 0 && !sel.isCollapsed) return;
 			e.preventDefault();
@@ -190,7 +194,7 @@ export function VListRowInteraction({
 			swipe.setCtxMenuPos({ x, y: e.clientY, flipY });
 			swipe.setCtxMenuOpened(true);
 		},
-		[interactive, isMobile, ensure, swipe.setCtxMenuPos, swipe.setCtxMenuOpened],
+		[interactive, ensure, swipe.setCtxMenuPos, swipe.setCtxMenuOpened],
 	);
 
 	// Desktop: Ctrl/Cmd+Click toggles the block, Shift+Click range-selects.

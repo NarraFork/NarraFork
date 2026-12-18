@@ -71,8 +71,10 @@ beforeEach(async () => {
 			id TEXT PRIMARY KEY, parent_narrator_id TEXT, type TEXT DEFAULT 'primary',
 			variant TEXT DEFAULT 'primary', traits TEXT, title TEXT, status TEXT,
 			message_count INTEGER DEFAULT 0, created_at TEXT, updated_at TEXT,
-			last_message_at TEXT, is_background INTEGER DEFAULT 0, background_status TEXT
+			last_message_at TEXT, is_background INTEGER DEFAULT 0, background_status TEXT,
+			deleted_at TEXT
 		);
+		CREATE TABLE narrator_runtime (narrator_id TEXT PRIMARY KEY, message_count INTEGER);
 		CREATE TABLE terminals (id TEXT PRIMARY KEY, narrator_id TEXT, status TEXT);
 		CREATE INDEX idx_terminals_narrator ON terminals (narrator_id);
 		CREATE TABLE narrator_messages (id TEXT PRIMARY KEY, narrator_id TEXT, content_json TEXT);
@@ -81,6 +83,7 @@ beforeEach(async () => {
 			id TEXT PRIMARY KEY, narrator_id TEXT, input_json TEXT, output_json TEXT,
 			created_at TEXT, is_file_history_checkpoint INTEGER DEFAULT 0
 		);
+		CREATE TABLE narrator_tool_outputs (tool_call_id TEXT PRIMARY KEY, output_json TEXT);
 		CREATE TABLE api_requests (id TEXT PRIMARY KEY, narrator_id TEXT, raw_dump_json TEXT);
 	`);
 	spyOn(connection, "getDbPath").mockReturnValue(dbPath);

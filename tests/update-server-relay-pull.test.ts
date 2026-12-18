@@ -6,6 +6,11 @@ import { join } from "node:path";
 import { assertServerVerified, MirrorRelayStage } from "../scripts/lib/mirror-relay-stage";
 import { mirrorPublishedMainRelease } from "../scripts/lib/update-server-main-mirror";
 import {
+	EXECUTOR_MANIFEST_FILENAME,
+	EXECUTOR_PLATFORMS,
+	executorPublishedFilename,
+} from "../shared/executor";
+import {
 	type MirrorSnapshot,
 	mirrorAssetsForTarget,
 	parseMirrorSnapshot,
@@ -18,11 +23,6 @@ import {
 	relayReadyDirectory,
 	relayReadyPath,
 } from "../shared/mirror-relay";
-import {
-	EXECUTOR_MANIFEST_FILENAME,
-	EXECUTOR_PLATFORMS,
-	executorPublishedFilename,
-} from "../shared/remote-executor";
 import { UPDATE_INDEX_PLATFORMS } from "../shared/update-index-types";
 import { WebDavClient } from "../shared/webdav-transport";
 import { createApp } from "../update-server/app";
@@ -139,9 +139,14 @@ async function stage(
 		binarySize?: number;
 		overBudget?: number;
 		conflictingSizes?: boolean;
+		prerelease?: boolean;
 	} = {},
 ) {
 	const f = mirrorFixture(options.patch ?? true, true);
+	if (options.prerelease) {
+		f.index.releases[0].prerelease = true;
+		f.index.channels.stable = null;
+	}
 	if (options.binarySize) f.index.releases[0].files[0].size = options.binarySize;
 	if (options.conflictingSizes) {
 		const file = f.index.releases[0].files[0];
@@ -614,6 +619,104 @@ for (const budget of [
 			} finally {
 				saving.mockRestore();
 			}
+		} finally {
+			await ctx.close();
+		}
+	});
+}
+
+async function seedPromotion(ctx: Context) {
+	const initial = await stage(ctx, { full: true, prerelease: true });
+	expect(await pollUntilSeen(ctx)).toEqual({ committed: 1, failed: 0 });
+	const index = structuredClone(initial.snapshot.index);
+	index.generation++;
+	index.releases[0].prerelease = false;
+	index.channels.stable = initial.snapshot.targetVersion;
+	const request = {
+		schemaVersion: 1,
+		repository,
+		targetVersion: initial.snapshot.targetVersion,
+		indexCommit: "c".repeat(40),
+		index,
+	};
+	return { initial, request };
+}
+
+test("real signed promote stage and pull only transfer control metadata and retain v2 availability", async () => {
+	const ctx = await setup();
+	try {
+		const { initial, request } = await seedPromotion(ctx);
+		const start = ctx.dav.requests.length;
+		const relay = new MirrorRelayStage(
+			{ kind: "main", promote: true, repository, tag: initial.manifest.tag },
+			{
+				config: ctx.settings.webdav,
+				client: ctx.client,
+				signingKey: key,
+				now: () => new Date(NOW),
+			},
+			signal(),
+		);
+		await relay.preparePayload(request, 320 * 1024);
+		const ready = await relay.publish(async () => {});
+		const ingest = spyOn(ctx.ingest, "ingestAsset");
+		expect(await pollUntilSeen(ctx)).toEqual({ committed: 1, failed: 0 });
+		expect(ingest).not.toHaveBeenCalled();
+		const calls = ctx.dav.requests
+			.slice(start)
+			.filter((r) => r.method === "GET" || r.method === "PUT");
+		const payloadHash = hash(Buffer.from(JSON.stringify(request)));
+		expect(calls.map((r) => [r.method, r.path.split("/").at(-1)])).toEqual([
+			["PUT", payloadHash],
+			["PUT", `${ready.manifestHash}.json`],
+			["GET", `${ready.manifestHash}.json`],
+			["GET", payloadHash],
+		]);
+		expect(await (await ctx.app.request(`${root}/index`)).json()).toEqual(request.index);
+		expect((await ctx.ingest.readMain("narrafork"))?.assets).toEqual(initial.snapshot.assets);
+	} finally {
+		await ctx.close();
+	}
+});
+
+for (const fault of ["assets", "wrong-tag", "bad-key"] as const) {
+	test(`relay promotion rejects ${fault} before asset dispatch or catalog publication`, async () => {
+		const ctx = await setup();
+		try {
+			const { initial, request } = await seedPromotion(ctx);
+			const payload = Buffer.from(
+				JSON.stringify(
+					fault === "assets" ? { ...request, assets: initial.snapshot.assets } : request,
+				),
+			);
+			const manifest: RelayReadyManifest = {
+				...initial.manifest,
+				promote: true,
+				jobId: "promote",
+				tag: fault === "wrong-tag" ? "v1.3.0" : initial.manifest.tag,
+				payload: { size: payload.length, sha256: hash(payload) },
+			};
+			const ready = createRelayReady(
+				manifest,
+				fault === "bad-key" ? Buffer.alloc(32, 77).toString("base64") : key,
+			);
+			const readyPath = new URL(relayReadyPath(manifest, ready.manifestHash), ctx.dav.baseUrl)
+				.pathname;
+			const payloadPath = new URL(
+				relayObjectPath(manifest, manifest.payload.sha256),
+				ctx.dav.baseUrl,
+			).pathname;
+			ctx.dav.objects.set(readyPath, ready.bytes);
+			ctx.dav.objects.set(payloadPath, payload);
+			const start = ctx.dav.requests.length;
+			expect(await pollUntilSeen(ctx)).toEqual({ committed: 0, failed: 1 });
+			expect(
+				ctx.dav.requests
+					.slice(start)
+					.filter((r) => r.method === "GET")
+					.map((r) => r.path),
+			).toEqual(fault === "bad-key" ? [readyPath] : [readyPath, payloadPath]);
+			expect((await ctx.ingest.readMain("narrafork"))?.index).toEqual(initial.snapshot.index);
 		} finally {
 			await ctx.close();
 		}

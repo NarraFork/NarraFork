@@ -510,7 +510,7 @@ export interface NarratorWSCallbacks {
 		data: PermissionRoutingFields & {
 			requestId: string;
 			toolUseId: string;
-			decision: "allow" | "deny" | "aborted";
+			decision: "allow" | "deny" | "aborted" | "failed";
 			reason?: string;
 		},
 	) => void;
@@ -730,12 +730,14 @@ export interface NarratorWSCallbacks {
 		updatedAt: string | null;
 		updatedBy: string | null;
 		sourceId: string | null;
+		continues?: boolean;
 	}) => void;
 	onRelaxedPlanChanged?: (relaxedPlan: boolean) => void;
 	onReflectionOverridesChanged?: (overrides: {
 		planReflectionAutoApproveOverride?: "inherit" | "on" | "off";
 		dangerReflectionOverride?: "inherit" | "on" | "off" | "light" | "standard" | "strict";
 		questionReflectionOverride?: "inherit" | "on" | "off";
+		compactUsePrimaryModelOverride?: "inherit" | "on" | "off";
 	}) => void;
 	onCompacting?: (mode?: "blocking" | "background") => void;
 	onCompactProgress?: (progress: CompactProgressEvent) => void;
@@ -1191,7 +1193,10 @@ export function useNarratorWS(
 							...coercePermissionRoutingFields(data),
 							requestId: data.requestId as string,
 							toolUseId: data.toolUseId as string,
-							decision: data.decision as "allow" | "deny" | "aborted",
+							decision:
+								data.decision === "deny" && data.failed === true
+									? "failed"
+									: (data.decision as "allow" | "deny" | "aborted"),
 							reason: data.reason as string | undefined,
 						});
 						break;
@@ -1493,6 +1498,7 @@ export function useNarratorWS(
 							updatedAt: typeof data.updatedAt === "string" ? data.updatedAt : null,
 							updatedBy: typeof data.updatedBy === "string" ? data.updatedBy : null,
 							sourceId: typeof data.sourceId === "string" ? data.sourceId : null,
+							...(data.continues === true ? { continues: true } : {}),
 						});
 						break;
 					case "relaxed_plan_changed":
@@ -1514,6 +1520,11 @@ export function useNarratorWS(
 								| "strict"
 								| undefined,
 							questionReflectionOverride: data.questionReflectionOverride as
+								| "inherit"
+								| "on"
+								| "off"
+								| undefined,
+							compactUsePrimaryModelOverride: data.compactUsePrimaryModelOverride as
 								| "inherit"
 								| "on"
 								| "off"
@@ -2106,8 +2117,10 @@ export function useNarratorWS(
 		});
 	}, []);
 
+	// Bound to the panels' reconnect buttons: the user asked, so try even when the
+	// browser claims to be offline.
 	const reconnect = useCallback(() => {
-		narratorWSManager.reconnect();
+		narratorWSManager.reconnect({ manual: true });
 	}, []);
 
 	return useMemo(
@@ -2317,8 +2330,10 @@ export function useNarratorsListWS(
 		};
 	}, []);
 
+	// Bound to the panels' reconnect buttons: the user asked, so try even when the
+	// browser claims to be offline.
 	const reconnect = useCallback(() => {
-		narratorWSManager.reconnect();
+		narratorWSManager.reconnect({ manual: true });
 	}, []);
 
 	return useMemo(

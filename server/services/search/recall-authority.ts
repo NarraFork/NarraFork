@@ -73,13 +73,14 @@ export async function resolveRecallAuthority(
 			where src.id in (${sql.join(
 				sources.map((id) => sql`${id}`),
 				sql`, `,
-			)}) and
+			)}) and src.deleted_at is null and
 			(u.role = 'admin' or ${narratorReadableWhere(
 				{ userId, isAdmin: false },
 				{
 					id: sql`src.id`,
 					type: sql`src.type`,
 					aclRootNarratorId: sql`src.acl_root_narrator_id`,
+					deletedAt: sql`src.deleted_at`,
 				},
 			)})
 		) = ${sources.length}`

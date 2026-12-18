@@ -204,6 +204,7 @@ export interface UseNarratorPanelWSOptions {
 		updatedAt: string | null;
 		updatedBy: string | null;
 		sourceId: string | null;
+		continues?: boolean;
 	}) => void;
 	/** Reconnect/page-load reconciles carry draft metadata only; the composer fetches the body when newer. */
 	onDraftMeta?: (meta: { hasDraft: boolean; revision: number; updatedAt: string | null }) => void;
@@ -1338,8 +1339,11 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 				);
 			},
 			onReflectionOverridesChanged: (overrides) => {
+				const defined = Object.fromEntries(
+					Object.entries(overrides).filter(([, value]) => value !== undefined),
+				);
 				qc.setQueryData(["narrators", narratorId], (old: Record<string, unknown> | undefined) =>
-					old ? { ...old, ...overrides } : old,
+					old ? { ...old, ...defined } : old,
 				);
 			},
 			onContextUsage: (percentage, pTokens, ctxWindow, isEst, compactStart, snapshot) => {

@@ -22,6 +22,9 @@ beforeEach(() => {
 		"CREATE TABLE narrator_tool_calls(id TEXT PRIMARY KEY,tool_use_id TEXT,tool_name TEXT,status TEXT,input_json TEXT,output_json TEXT,duration_ms INTEGER,error_message TEXT,created_at TEXT,narrator_id TEXT,message_id TEXT)",
 	);
 	database.run("INSERT INTO narrators VALUES ('n1','First','model'),('n2','Second','model')");
+	database.run(
+		"CREATE TABLE narrator_tool_outputs(tool_call_id TEXT PRIMARY KEY,output_json TEXT)",
+	);
 	database.run("INSERT INTO narrator_messages VALUES ('shared','assistant',?,'2026-01-01',NULL)", [
 		"preview".repeat(200),
 	]);
@@ -29,6 +32,13 @@ beforeEach(() => {
 	database.run("ALTER TABLE narrators ADD COLUMN refs_inherited_from TEXT");
 	database.run("ALTER TABLE narrators ADD COLUMN refs_backfill_cursor INTEGER");
 	database.run("ALTER TABLE narrator_message_refs ADD COLUMN segment_compact_id TEXT");
+	// Remaining production columns the Recall readers select (sender and fork metadata).
+	database.run("ALTER TABLE narrators ADD COLUMN parent_narrator_id TEXT");
+	database.run("ALTER TABLE narrators ADD COLUMN fork_message_id TEXT");
+	database.run("CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT)");
+	database.run("ALTER TABLE narrator_messages ADD COLUMN created_by TEXT");
+	database.run("ALTER TABLE narrator_messages ADD COLUMN author_narrator_id TEXT");
+	database.run("ALTER TABLE narrator_messages ADD COLUMN narrator_id TEXT");
 	database.run(
 		"INSERT INTO narrator_tool_calls VALUES ('t1','use1','Bash','completed',?,NULL,12,NULL,'2026-01-01','n1','shared'),('t2','use2','Bash','completed',?,NULL,13,NULL,'2026-01-01','n2','shared')",
 		[JSON.stringify({ command: "pwd" }), JSON.stringify({ command: "private" })],
@@ -116,7 +126,7 @@ test("worker resolves inherited anchors and exact cursors without materializing 
 	);
 	database.run("DELETE FROM narrator_message_refs WHERE narrator_id='n1'");
 	database.run(
-		"INSERT INTO narrator_messages VALUES ('tie','user','old request','2026-01-01','user')",
+		"INSERT INTO narrator_messages(id,role,content_text,created_at,origin) VALUES ('tie','user','old request','2026-01-01','user')",
 	);
 	database.run(
 		"INSERT INTO narrator_message_refs(narrator_id,message_id,seq) VALUES ('n2','tie',1)",

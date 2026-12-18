@@ -49,6 +49,7 @@ import { createSqliteLifecycle, type SqliteLifecycle } from "./backend/sqlite-li
 import { createSqliteMaintenance } from "./backend/sqlite-maintenance";
 import { getDbPath } from "./connection";
 import { applySqliteDataBackfills } from "./data-backfills";
+import { withImmediateDrizzleTransactions } from "./immediate-transactions";
 import {
 	closePostgresRuntime as closePinnedPostgresRuntime,
 	createPostgresMaintenanceRefusals,
@@ -72,7 +73,10 @@ import * as schema from "./schema";
 const databaseConfig = resolveDatabaseBackendConfig(process.env, settings.database);
 export const activeDatabaseBackend = databaseConfig.backend;
 
-const createMainDb = (client: Database) => drizzle({ client, schema: { ...schema, ...relations } });
+// Drizzle's bun-sqlite session asks the native handle for `.deferred()` explicitly, so the
+// connection-level IMMEDIATE default does not reach it; the Drizzle handle gets its own.
+const createMainDb = (client: Database) =>
+	withImmediateDrizzleTransactions(drizzle({ client, schema: { ...schema, ...relations } }));
 type MainDb = ReturnType<typeof createMainDb>;
 
 /**
@@ -133,7 +137,13 @@ if (databaseConfig.backend === "postgres") {
 				`is SQLite; the URL is ignored. Set NF_DATABASE_BACKEND=postgres to opt in.`,
 		);
 	}
-	const lifecycle = createSqliteLifecycle({ applyDataBackfills: applySqliteDataBackfills });
+	const lifecycle = createSqliteLifecycle({
+		applyDataBackfills: applySqliteDataBackfills,
+		// WAL checkpoints run on a background thread instead of inside ordinary commits
+		// (db/wal-checkpointer.ts). Not in tests: hundreds of test files import this singleton, and
+		// each would start a thread; tests that cover the checkpointer start it themselves.
+		backgroundCheckpoints: process.env.NARRAFORK_TEST !== "1",
+	});
 	sqliteLifecycle = lifecycle;
 
 	/**
@@ -147,16 +157,7 @@ if (databaseConfig.backend === "postgres") {
 
 	const startupReport = await lifecycle.start();
 
-	/**
-	 * How the PREVIOUS process exited, plus whether this module evaluation is a Bun --hot reload.
-	 *
-	 * Consumed by the background integrity probe (main.ts) to decide whether verification is
-	 * needed: a clean shutdown means the on-disk state is trustworthy and no scan is warranted.
-	 *
-	 * An unsupported answer degrades to "cannot skip verification" — never to `wasClean: true`. A
-	 * backend that cannot report how it was last closed must not be treated as having closed
-	 * cleanly, because that silently retires the whole corruption-detection path.
-	 */
+	/** Previous exit state for diagnostics only. Never schedule a scan based on this marker. */
 	startupShutdownState = startupReport.startup.supported
 		? ({
 				wasClean: startupReport.startup.value.wasClean,
@@ -164,9 +165,9 @@ if (databaseConfig.backend === "postgres") {
 			} as const)
 		: ({ wasClean: false, isHotReload: false } as const);
 
-	// Periodic WAL checkpoint to bound WAL growth, plus an occasional planner-statistics refresh.
-	// The lifecycle owns the timer in hot-reload-safe state so a --hot cycle cannot accumulate
-	// duplicates.
+	// WAL upkeep (the background checkpointer, or a periodic checkpoint without it) plus an
+	// occasional planner-statistics refresh. The lifecycle owns the timer and the thread in
+	// hot-reload-safe state so a --hot cycle cannot accumulate duplicates.
 	{
 		const upkeep = lifecycle.startBackgroundUpkeep();
 		if (!upkeep.supported) {

@@ -60,6 +60,18 @@
 - 各 provider 的用户 parts 统一经 `server/lib/agent/user-content-order.ts` 的 `orderUserContent` 排列：被占位符点名的图片紧跟在占位符文本之后（占位符兼作官方建议的 `Image N:` 标签），未被点名的图片保持该 provider 原来的位置（Anthropic/Responses 当前轮在前，其余在后）。
 - **图片序号必须与占位符对齐。** 历史重建时读不到的图片要留 `null` 槽位，当前轮转 base64 失败时用 `position` 记录原序号；直接丢弃会让后面的图片错位到别的占位符上。
 
+## Codex 会话树、turn 身份与缓存归属
+
+- 内置 Codex 与 NUG `channelType:"codex"` 共用 `codex-request.ts` 的身份模型。`conversationId` 是当前线程；根 session 由诊断用的显式 `codexSessionId`、`codex-lineage.sessionId`、显式 `promptCacheKey`、当前 conversation 依次决定。HTTP、内置 WebSocket、NUG 的 body 与 headers 都由同一份 identity 派生，保留字段不会被 operator `extraHeaders` 改成与 body 不一致的值；`originator` 也读取最终 fingerprint，且与 User-Agent 一样按大小写不敏感合并为唯一 header。
+- 子代理共享根 `session-id` 与 `prompt_cache_key`，保留自己的 `thread-id`，发送 `x-openai-subagent: collab_spawn`、`x-codex-parent-thread-id` 和已知的父/根 turn。根 session 存在 Codex 专属 `codex-lineage.sessionId`，**不写通用 `prompt-cache-key` trait**，因此切到普通 Responses/Completions provider 时不会把 Codex 根键带过去；运行时也会忽略旧子代理遗留的通用根键，不需要数据库迁移。初次凭证 seed 取直接父 narrator，后续 `stickySessionKey` 仍是子 narrator。
+- 临时顺便提问复用宿主 `session-id` 与缓存键，body `client_metadata.session_id` 保留自己的会话，`thread-id` 独立；turn metadata 标 `thread_source:"tui_side_chat"` 和直接 `forked_from_thread_id`。通用缓存键只属于这种确实重放父前缀的 full-prefix side，并记录源在当前 provider 下实际使用的键；若源是子代理，Codex 根键另存 `codex-lineage.sessionId`，普通 Responses/Completions 仍用源的子线程键。Codex body 的缓存键只从同一 identity 读取，不再有第二个 override。普通 fork 与旁问 promote 清除借来的 cache/lineage。
+- cached-prefix diagnosticFork 是独立辅助 turn：`codexSessionId`、thread 与 turn 都取独立 transport key，只有 `prompt_cache_key` 借用父会话。恢复已持久化工具时，`executePersistedToolAfterReflections` 在 reflection/Agent 委派前生成新的 `turnId`，并保留已有根 turn；主会话根默认为这个新 turn。
+- 每次 `agentLoop` 只生成一个 `turnId`，重试和 in-turn reflection 复用。reflection 不新建 turn、不标 subagent；busy reflection 使用独立 WS 仅是本地 response-chain 隔离，不改变线上身份。
+- HTTP 同轮工具续写与重试可复用该轮首个 `x-codex-turn-state`；令牌不进入序列化请求参数，切换轮次、凭证、线程或上游端点时隔离，独立诊断请求不借用它。WS 复用连接也不跨轮继承令牌。
+- 压缩重放单独保存 Codex 的有效缓存键，不覆盖普通 Responses 的通用键。旧旁问缺少 lineage 时按旁问标记保留自身 body session，不把借来的缓存键当作父线程。
+- turn metadata 是有界 ASCII 的最小身份/血缘 JSON，不发送虚构的 sandbox、workspace、Git、工具清单或时间信息。HTTP/NUG 保持 `store:false`、完整 history 与无 `previous_response_id`；内置 WS 的严格前缀续链和 busy reflection 的防污染规则不变。
+- 生产 WS 不在握手中发送会过期的 per-turn `x-codex-turn-metadata`，逐轮权威值始终在 `response.create.client_metadata`。缓存连接会比较大小写归一、稳定排序后的全部实际握手 headers；session/thread/父子关系、originator、认证或 operator header 改变时丢弃旧 response chain 并重连，只有 turnId 改变仍可复用。旁问 promote 后因 session 改变自动换连接，不残留宿主身份。字段对齐不等于保证上游缓存命中或风控结果。
+
 ## 会话中加载工具时保持缓存前缀
 
 工具声明与动态上下文统一使用前缀纪元：首次请求建立基线；运行中只有 **compact 成功或实际切换模型目标** 换代。配置变化、cwd/device 切换、工具加载/卸载、registry generation、重启和缓存过期都不换代。显式清空上下文后的首次请求属于重新初始化。
@@ -70,9 +82,11 @@
 
 **原生能力撤权是明确的协议例外。** Codex 的 hosted `web_search` / `image_generation` 由出站适配器按实时开关附加或删除。当前没有在该通道验证过独立于声明的执行 allow-list，因此禁用时必须移除声明，不能为了缓存继续授予能力。这可能改变顶层 tools 前缀，但不换 epoch/conversationId；冻结的本地函数工具数组不被修改。日志以 `prefixException: "native-capability-policy"` 标明该例外。Anthropic 主会话不声明原生搜索，搜索走独立请求；其他适配器不因此自动获得 hosted 工具。不能宣称所有 provider 在原生能力切换时前缀仍不变。
 
-**请求 JSON 构建。** [request-json.ts](../server/lib/agent/request-json.ts) 对小请求保留原生 `JSON.stringify`；大请求先做有界结构检查，随后协作式遍历并按有界文本/节点包交给独立 worker 转义，不先同步序列化探测体积、不整包 structured-clone。OpenAI 同一次请求的 strip-and-retry 复用未变化的 tools/history 顶层字段片段；不对可变对象做跨请求盲缓存。真实 AbortSignal 可中止本调用，不影响其他调用；请求总量不由这个 helper 拒绝，最终仍需物化 provider 所要求的 body 字符串，上游自己的上下文/API 限制不变。
+**请求 JSON 构建。** [request-json.ts](../server/lib/agent/request-json.ts) 对小请求保留原生 `JSON.stringify`；大请求按根字段和数组元素（消息、input 项、工具定义）切成片段，每个片段先做一次有界同步检查（≤512K 字符、≤16K 节点、≤256 层，不含 `toJSON`），通过的用原生 `JSON.stringify`，超出的单个值（内联媒体、超大工具结果或 schema）才走原来的协作式遍历，并按有界文本/节点包交给独立 worker 转义；编码每运行约 4ms 让出一次事件循环，最后整体只 join 一次（[request-json-fragments.ts](../server/lib/agent/request-json-fragments.ts)）。输出字节与改写前的编码器完全相同（provider 前缀缓存依赖字节稳定，见 BLOCK_STORAGE-DESIGN §7.6–7.7），由 [request-json-bytes.test.ts](../server/lib/agent/__tests__/request-json-bytes.test.ts) 以冻结的旧实现为基准对照。同一编码器内（strip-and-retry、Codex 重连重发）按对象身份复用根字段和元素片段；跨请求只复用未经 transform 的元素片段，且每次都用新检查得到的结构/叶值序列逐项比对（provider 会就地改共享历史对象，如增删 `cache_control`、合并相邻消息），不对可变对象做盲缓存。Codex 的逐项签名直接哈希这些片段，不再逐项重新序列化。真实 AbortSignal 可中止本调用，不影响其他调用；请求总量不由这个 helper 拒绝，最终仍需物化 provider 所要求的 body 字符串，上游自己的上下文/API 限制不变。
 
 验收观测（2026-10-30，本地 mock fetch，不调用付费上游）：[provider-request-json.test.ts](../server/lib/agent/__tests__/provider-request-json.test.ts) 使用真实 provider 格式化、历史投影、AbortSignal 与 HTTP body 构建。4 个并发调用方中取消 1 路，其余 3 路完整到达 mock；2000 工具/约 4.8MB 每 body 时测得 398ms、RSS 峰增 114MiB、最大心跳间隔 34ms。显式以 `NF_REQUEST_JSON_STRESS_TOOLS=10000 NF_REQUEST_JSON_STRESS_CHARS=8192` 扩大同一测试，3 条 83.0–83.6MB body 测得 2165ms、RSS 峰增 873MiB、292 次心跳、最大间隔 **267ms**。同日以 `NF_REQUEST_JSON_STRESS_CHARS=8000` 复测，3 条 81.1–81.7MB body 测得 2185ms、RSS 峰增 985MiB、287 次心跳、最大间隔 254ms，说明较小输入也不能保证较小 RSS。这些是单机观测，不是时间/内存保证；最终大字符串物化和协议格式化仍有主线程成本，不能声称完全流式或全程低于 50ms，更不表示上游接受该体积。
+
+改写为原生片段后的单机对照（2026-12-15，独立基准复制新旧实现，旧实现带真实转义 worker；中位数）：0.4MB/200 条消息 31.6ms → 1.6ms，3.1MB/1000 条 103ms → 3.5ms，12MB/2000 条 254ms → 17.6ms，2.5MB/3000 条小消息 317ms → 7.5ms；进程 CPU 同比 37/73/196/235ms → 3/4/18/8ms。下一步复用同一批共享对象时 12MB 再降到约 10ms。最长单次停顿由最终 12MB join 决定（约 10ms，旧实现约 14ms）。上面 2026-10-30 的数字是旧实现的观测。
 
 **数组与历史怎么分工**
 - `managed` 是受会话加载控制的可选工具：能力天花板允许全部工具时，取 `OPTIONAL_TOOLS` 中可用（`isAvailable`）且通过其他过滤（天花板、OAuth、trait 禁用）的那些。`managed` 为空的会话保持旧的请求形态，不带占位工具和 beta。

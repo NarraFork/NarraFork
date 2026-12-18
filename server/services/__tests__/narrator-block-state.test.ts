@@ -70,7 +70,9 @@ function envelope(id: string) {
 const holder = (narratorId = "n1") =>
 	(
 		sqlite
-			.prepare("SELECT model_history_revision AS r FROM narrators WHERE id = ?")
+			.prepare(
+				"SELECT COALESCE((SELECT model_history_revision FROM narrator_runtime WHERE narrator_id = ?), 0) AS r",
+			)
 			.get(narratorId) as { r: number }
 	).r;
 

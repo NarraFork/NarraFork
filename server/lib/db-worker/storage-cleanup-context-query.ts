@@ -13,7 +13,8 @@ export const NARRATOR_CLEANUP_COLUMNS = `
 	traits,
 	title,
 	status,
-	COALESCE(message_count, 0) AS messageCount,
+	-- The count lives on narrator_runtime only; no row (or NULL) reads as 0.
+	COALESCE((SELECT nrt.message_count FROM narrator_runtime nrt WHERE nrt.narrator_id = narrators.id), 0) AS messageCount,
 	created_at AS createdAt,
 	updated_at AS updatedAt,
 	last_message_at AS lastMessageAt,
@@ -31,10 +32,12 @@ export function readDatabaseCleanupContext(sqlite: Database, signal: AbortSignal
 		SELECT ${NARRATOR_CLEANUP_COLUMNS},
 			EXISTS (SELECT 1 FROM terminals t WHERE t.narrator_id = narrators.id AND t.status = 'running')
 				AS hasRunningTerminal
-		FROM narrators`;
+		FROM narrators
+		WHERE deleted_at IS NULL`;
+	// Deleted sessions (tombstones) are already on their way out through the purge job.
 	const first = sqlite.prepare<CleanupContextRow, [number]>(`${query} ORDER BY id LIMIT ?`);
 	const next = sqlite.prepare<CleanupContextRow, [string, number]>(
-		`${query} WHERE id > ? ORDER BY id LIMIT ?`,
+		`${query} AND id > ? ORDER BY id LIMIT ?`,
 	);
 	try {
 		return sqlite.transaction(() => {

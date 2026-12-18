@@ -192,6 +192,28 @@ describe("ModelTrace result adapter → measure → render", () => {
 		}
 	});
 
+	it("shows a manual stop as a localized notice instead of the raw error", async () => {
+		const { container, measured, unmount } = await renderCard(
+			{
+				type: "modeltrace_result",
+				results: [],
+				error: "ModelTrace canceled",
+				stopped: true,
+				sampleProgress: [{ state: "cancelled", attempt: 1 }],
+			},
+			{ language: "zh-CN" },
+		);
+		try {
+			const text = textOnly(container);
+			expect(text).toContain(zh.modelTraceStopped);
+			expect(text).not.toContain("ModelTrace canceled");
+			expect(container.querySelector('[data-modeltrace-sample-state="cancelled"]')).not.toBeNull();
+			expect(measured.height).toBeGreaterThan(0);
+		} finally {
+			unmount();
+		}
+	});
+
 	it("normalizes historical partial weights over the displayed top five, but not scored results", async () => {
 		const results = [0.3, 0.1, 0.05, 0.05, null, 0.02].map((probability, index) => ({
 			model: `candidate-${index}`,

@@ -28,6 +28,14 @@ const RECONNECT_DELAY_MS = 5_000;
 const MAX_RECONNECT_ATTEMPTS = 3;
 
 /**
+ * How long an enabled server that dropped, or has not come up since this process started,
+ * still counts as reconnecting after its retries have run out. Covers a server restart:
+ * initialization waits for the slowest server (up to {@link CONNECT_TIMEOUT_MS}) and three
+ * retries take another 30 s.
+ */
+export const MCP_RECONNECT_GRACE_MS = 120_000;
+
+/**
  * Safe MCP server configuration projection for API responses.
  *
  * The actual env/header values remain in settings and the active client config,
@@ -136,6 +144,8 @@ class McpManager {
 	private pending = new Map<ActiveClient, ToolCandidate>();
 	private publication: Promise<void> | null = null;
 	private revision = 0;
+	/** When each enabled server was last seen not connected; cleared when it connects. */
+	private unavailableSince = new Map<string, number>();
 
 	/** Preparation must not mutate the registry. A false commit requests fresh preparation. */
 	prepareTools: ((tools: readonly McpDirectoryEntry[]) => Promise<() => boolean>) | null = null;
@@ -201,6 +211,7 @@ class McpManager {
 						entry.status = "connected";
 						entry.error = undefined;
 						entry.reconnectAttempts = 0;
+						this.unavailableSince.delete(entry.config.id);
 						this.releaseCandidate(candidate);
 						if (connecting) connected.push(entry);
 					}
@@ -271,6 +282,10 @@ class McpManager {
 		this._shuttingDown = false;
 		const servers = Array.isArray(settings.mcpServers) ? settings.mcpServers : [];
 		const enabled = servers.filter((s) => resolveMcpLoadingMode(s) !== "disabled");
+		const now = Date.now();
+		for (const server of enabled) {
+			if (!this.unavailableSince.has(server.id)) this.unavailableSince.set(server.id, now);
+		}
 		const discovered = await Promise.allSettled(enabled.map((s) => this.startConnection(s)));
 		await this.publish(
 			discovered.flatMap((r) => (r.status === "fulfilled" && r.value ? [r.value] : [])),
@@ -357,6 +372,8 @@ class McpManager {
 	}
 
 	private connectionFailed(entry: ActiveClient, error: unknown): void {
+		if (!this.unavailableSince.has(entry.config.id))
+			this.unavailableSince.set(entry.config.id, Date.now());
 		entry.status = "error";
 		entry.authRequired = isMcpAuthorizationError(error);
 		entry.error = entry.authRequired
@@ -378,6 +395,7 @@ class McpManager {
 	async disconnect(serverId: string): Promise<void> {
 		const entry = this.clients.get(serverId);
 		this.clients.delete(serverId);
+		this.unavailableSince.delete(serverId);
 		this.revision++;
 		await Promise.all([entry ? this.closeEntry(entry) : Promise.resolve(), this.publish()]);
 		if (entry)
@@ -514,6 +532,30 @@ class McpManager {
 	isServerConnected(serverId: string): boolean {
 		const entry = this.clients.get(serverId);
 		return entry?.status === "connected";
+	}
+
+	/**
+	 * Whether an enabled server is down only for now: still connecting, waiting for a
+	 * scheduled retry, or within {@link MCP_RECONNECT_GRACE_MS} of going down (or of this
+	 * process starting). A server that was disconnected on purpose, disabled, removed, or
+	 * that waits for OAuth authorization is not reconnecting.
+	 */
+	isServerReconnecting(serverId: string, now = Date.now()): boolean {
+		if (this._shuttingDown) return false;
+		const entry = this.clients.get(serverId);
+		if (entry) {
+			if (!this.isCurrent(entry) || entry.authRequired) return false;
+			if (entry.status === "connected") return false;
+			if (entry.status === "connecting" || entry.reconnectTimer) return true;
+		} else {
+			// Not dialed yet in this process: only an enabled, configured server can be coming.
+			const config = (Array.isArray(settings.mcpServers) ? settings.mcpServers : []).find(
+				(server) => server.id === serverId,
+			);
+			if (!config || resolveMcpLoadingMode(config) === "disabled") return false;
+		}
+		const since = this.unavailableSince.get(serverId);
+		return since !== undefined && now - since < MCP_RECONNECT_GRACE_MS;
 	}
 
 	getAvailableTools(): McpDirectoryEntry[] {

@@ -132,7 +132,7 @@ function callerCall() {
 			toolUseId: ORIGIN,
 			toolName: "Agent",
 			inputJson: {},
-			outputJson: "START RECEIPT",
+			legacyOutputJson: "START RECEIPT",
 			status: "success",
 			executionIdentityVersion: 1,
 			executionAttempt: 1,
@@ -250,7 +250,7 @@ for (const shape of shapes) {
 				.select()
 				.from(narratorToolCalls)
 				.where(eq(narratorToolCalls.id, ORIGIN_ROW))
-				.get()?.outputJson;
+				.get()?.legacyOutputJson;
 			expect(output).toBe("START RECEIPT");
 			expect(terminal.logicalRunId).toBeTruthy();
 			await getRuntimePublicationService().flushRecipient(CALLER);
@@ -286,7 +286,7 @@ for (const shape of shapes) {
 			// No run, so nothing is delivered to the caller.
 			expect(
 				db.select().from(narratorToolCalls).where(eq(narratorToolCalls.id, ORIGIN_ROW)).get()
-					?.outputJson,
+					?.legacyOutputJson,
 			).toBe("START RECEIPT");
 		});
 	});

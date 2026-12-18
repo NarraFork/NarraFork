@@ -20,11 +20,18 @@ import { normalizeMcpLoadingConfig } from "@shared/mcp-loading-mode";
 import { normalizeProxyUrl } from "@shared/proxy-settings";
 import type { RecordingSettings } from "@shared/request-recording";
 import type { StorageRetentionSettings } from "@shared/storage-retention";
+import {
+	TABLE_RETENTION_SETTING_BOUNDS,
+	TABLE_RETENTION_SETTING_FIELDS,
+	type TableRetentionSettingField,
+	type TableRetentionSettings,
+} from "@shared/table-retention";
 import { z } from "zod";
 import { getBuiltinToolRoutines } from "../builtin-routines";
 import { migrateLegacyCodexOAuth } from "../codex-manager";
 import { COMMAND_CODE_PREFIX } from "../commandcode-protocol";
 import { migrateCredentialFiles } from "../credential-migration";
+import { bindDiskSafetySettings } from "../disk-safety";
 import { ValidationError } from "../errors";
 import { generateShortId } from "../id";
 import { logger } from "../logger";
@@ -109,6 +116,7 @@ export {
 	getBuiltinCodexModels,
 	getBuiltinModelContextWindows,
 	getCompactMaxRetries,
+	getCompactUsePrimaryModel,
 	getContextThresholds,
 	getFirstNugProvider,
 	getGeminiProviderConfig,
@@ -156,6 +164,7 @@ export {
 	resolveAllowedModelCandidate,
 	resolveAllowedModelCandidateMatch,
 	resolveAutoModel,
+	resolveCompactUsePrimaryModel,
 	resolveDefaultReasoningEffort,
 	resolveEffectiveModel,
 	resolveModelContextWindow,
@@ -447,10 +456,31 @@ function loadStorageRetentionSettings(value: unknown): StorageRetentionSettings 
 	};
 }
 
+export const tableRetentionPatchSchema = z
+	.strictObject(
+		Object.fromEntries(
+			TABLE_RETENTION_SETTING_FIELDS.map((field) => {
+				const { min, max } = TABLE_RETENTION_SETTING_BOUNDS[field];
+				return [field, z.number().int().min(min).max(max)];
+			}),
+		) as Record<TableRetentionSettingField, z.ZodNumber>,
+	)
+	.partial();
+
+/** Same contract as storage retention: omitted fields take defaults, malformed ones fail closed. */
+function loadTableRetentionSettings(value: unknown): TableRetentionSettings {
+	const parsed = tableRetentionPatchSchema.safeParse(value === undefined ? {} : value);
+	if (!parsed.success) throw new ValidationError("Invalid table retention settings");
+	return { ...DEFAULTS.tableRetention, ...parsed.data };
+}
+
 function loadSettingsFromDisk(): NarraForkSettings {
 	mkdirSync(narraforkDir, { recursive: true, mode: 0o700 });
 	if (process.platform !== "win32") chmodSync(narraforkDir, 0o700);
-	if (!existsSync(settingsPath)) {
+	// Only the server's own thread creates or rewrites settings.json. Worker entries must not load
+	// this module at all (guarded by worker-entry-settings.guard.test.ts); should one ever do, it
+	// gets an in-memory view and leaves the file to the server.
+	if (isMainThread && !existsSync(settingsPath)) {
 		// Only a new installation opts into discovery. Merging these into DEFAULTS
 		// would silently change every existing user's explicit manual/resident choices.
 		const initial = {
@@ -471,6 +501,7 @@ function loadSettingsFromDisk(): NarraForkSettings {
 	// Do not let the generic defaults merge conceal an invalid partial speech config.
 	merged.speech = loadSpeechSettings(raw.speech);
 	merged.storageRetention = loadStorageRetentionSettings(raw.storageRetention);
+	merged.tableRetention = loadTableRetentionSettings(raw.tableRetention);
 	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON migration
 	const mergedAny = merged as any;
 
@@ -748,7 +779,7 @@ function loadSettingsFromDisk(): NarraForkSettings {
 	if (initializeTokenDanceModelCollection(merged)) needsSave = true;
 
 	lastDiskManagerFields = managerFieldsFromSettings(merged);
-	if (needsSave) saveSettings(merged);
+	if (needsSave && isMainThread) saveSettings(merged);
 
 	// Pricing lives in its own module so cost attribution does not have to pull in
 	// the settings module graph; push the operator overrides into it on load.
@@ -1050,8 +1081,10 @@ export function migrateGlobalProxy(
 }
 
 export function saveSettings(newSettings: NarraForkSettings): void {
+	if (!isMainThread) throw new Error("settings.json is written only by the server's main thread");
 	// Reject malformed policies before changing the singleton or any credential/config file.
 	const storageRetention = loadStorageRetentionSettings(newSettings.storageRetention);
+	const tableRetention = loadTableRetentionSettings(newSettings.tableRetention);
 	stripObsoleteSettingsKeys(newSettings as unknown as Record<string, unknown>);
 	normalizeCustomApiProviderSettings(newSettings);
 	syncProviderKeys(newSettings);
@@ -1069,6 +1102,7 @@ export function saveSettings(newSettings: NarraForkSettings): void {
 	withSettingsFileLock(narraforkDir, () => {
 		newSettings.speech = loadSpeechSettings(newSettings.speech);
 		newSettings.storageRetention = storageRetention;
+		newSettings.tableRetention = tableRetention;
 		let disk: unknown = {};
 		if (existsSync(settingsPath)) {
 			try {
@@ -1119,7 +1153,10 @@ getProviderKeyStore().onChange(() => hydrateProviderKeys(settings));
 _bindSettings(settings);
 _bindClaudeCliVersionReader(() => settings.clientFingerprint?.claudeCliVersion);
 bindModelCatalogSettings(settings, () => saveSettings(settings));
-if (process.env.NODE_ENV !== "test") startModelCatalogDailyCheck();
+bindDiskSafetySettings(() => settings.diskSafety);
+// The hourly catalog check downloads and may write catalog files and settings.json. It belongs
+// to the server's own thread only: a worker that ever loads this module must not run it.
+if (process.env.NODE_ENV !== "test" && isMainThread) startModelCatalogDailyCheck();
 
 /** Returns a copy of the default settings (for reset / comparison). */
 export function getDefaults(): NarraForkSettings {

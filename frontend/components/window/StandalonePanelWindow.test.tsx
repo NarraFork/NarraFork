@@ -47,6 +47,11 @@ function ChatProbe(props: NarratorPanelProps) {
 			<button type="button" data-close onClick={props.onClose}>
 				close
 			</button>
+			{props.onBack && (
+				<button type="button" data-back onClick={props.onBack}>
+					back
+				</button>
+			)}
 		</div>
 	);
 }
@@ -82,6 +87,7 @@ await import("../narrator/file-editor/FileEditorContent");
 await import("../narrator/file-viewer/FileViewerContent");
 await import("../narrator/tool-call/ToolEditFileViewer");
 await import("../plugins/PluginDockPanel");
+await import("../narrator/NarratorPanel");
 const { StandalonePanelWindow } = await import("./StandalonePanelWindow");
 const { SubagentSessionPanelContent } = await import("../narrator/dock/panels");
 
@@ -189,6 +195,18 @@ async function render(content: React.ReactNode) {
 			</MantineProvider>,
 		);
 	});
+}
+
+/** Lazy panel chunks settle over a few microtask turns; poll inside act until mounted. */
+async function waitForElement(selector: string): Promise<Element> {
+	for (let attempt = 0; attempt < 20; attempt++) {
+		const element = container.querySelector(selector);
+		if (element) return element;
+		await act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 0));
+		});
+	}
+	throw new Error(`${selector} never rendered`);
 }
 
 const plugin: PluginDockPanelParams = {
@@ -397,6 +415,19 @@ describe("real plugin view inside standalone host", () => {
 			<StandalonePanelWindow descriptor={{ ...plugin, binding } as PanelWindowDescriptor} />,
 		);
 		expect(sessions).toHaveLength(0);
+	});
+});
+
+describe("chat window header", () => {
+	test("back goes home instead of the empty /windows layout", async () => {
+		await render(<StandalonePanelWindow descriptor={{ panelType: "chat", narratorId: "n1" }} />);
+		const back = await waitForElement("[data-back]");
+		await act(async () => {
+			back.dispatchEvent(new Event("click", { bubbles: true }));
+		});
+		expect(navigate).toHaveBeenCalledTimes(1);
+		expect(navigate).toHaveBeenCalledWith({ to: "/" });
+		expect(close).not.toHaveBeenCalled();
 	});
 });
 

@@ -3,13 +3,13 @@
  *
  * Owns the live WebSocket sessions to remote executor devices and the RPC
  * request/response correlation on top of them. Exposes `sendRpc` (used by
- * RemoteBackend) and registers a RemoteBackend resolver with the execution
+ * ExecutorBackend) and registers a ExecutorBackend resolver with the execution
  * registry so tools can route to online devices.
  *
  * Pinned to globalThis via hotSafe so hot reloads don't orphan live sockets.
  */
 import type { ServerWebSocket } from "bun";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, notInArray } from "drizzle-orm";
 import { db } from "../db";
 import { remoteDevices } from "../db/schema";
 import { readQuery, readQueryFirst } from "../db/worker-read";
@@ -21,7 +21,7 @@ import {
 	isValidDeviceAuthNonce,
 	verifyDeviceAuthProof,
 } from "../lib/agent/execution/device-auth";
-import { setRemoteBackendResolver } from "../lib/agent/execution/registry";
+import { setExecutorBackendResolver } from "../lib/agent/execution/registry";
 import type {
 	DeviceAuthInitFrame,
 	DeviceAuthProofFrame,
@@ -45,13 +45,13 @@ import {
 } from "../lib/local-executor/endpoint";
 import { logger } from "../lib/logger";
 import { settings } from "../lib/settings";
-import { createRemoteBackend } from "./device-remote-backend";
 import {
 	deviceHasFeature,
 	isDeviceAuthorized,
 	type RemoteDeviceRow,
 	verifyDeviceToken,
 } from "./device-service";
+import { createExecutorBackend, type ExecutorBackend } from "./executor-backend";
 import { resolveOAuthDeviceRuntimeAuthorization } from "./oauth-device-runtime-policy";
 
 export interface DeviceWSData {
@@ -145,6 +145,31 @@ export function isDeviceOnline(deviceId: string): boolean {
 	return connections.has(deviceId);
 }
 
+/**
+ * How long a device that dropped counts as reconnecting. A NarraFork restart drops every
+ * device; they dial back on their own backoff, usually within seconds.
+ */
+export const DEVICE_RECONNECT_GRACE_MS = 120_000;
+
+/** deviceId → when it was last known connected (ms), kept across a restart via the device row. */
+const lastConnectedAt = hotSafe("narrafork:deviceLastConnectedAt", () => new Map<string, number>());
+
+/**
+ * Whether an offline device went away only moments ago (a restart, a network blip), so the
+ * tools that need it are not reported as gone while it dials back.
+ */
+export function isDeviceReconnecting(deviceId: string, now = Date.now()): boolean {
+	if (connections.has(deviceId)) return false;
+	const at = lastConnectedAt.get(deviceId);
+	return at !== undefined && now - at < DEVICE_RECONNECT_GRACE_MS;
+}
+
+/** Test seam: record when a device was last connected. */
+export function noteDeviceLastConnectedForTests(deviceId: string, at: number | undefined): void {
+	if (at === undefined) lastConnectedAt.delete(deviceId);
+	else lastConnectedAt.set(deviceId, at);
+}
+
 export function getConnectedDeviceHello(deviceId: string): DeviceHelloFrame | null {
 	return connections.get(deviceId)?.hello ?? null;
 }
@@ -153,7 +178,7 @@ export function hasDeviceProtocolFeature(deviceId: string, feature: string): boo
 	return deviceHasFeature(connections.get(deviceId)?.hello?.capabilities, feature);
 }
 
-/** Current authenticated transport generation, used to bind RemoteBackend instances. */
+/** Current authenticated transport generation, used to bind ExecutorBackend instances. */
 export function getDeviceConnectionGeneration(deviceId: string): number | null {
 	const conn = connections.get(deviceId);
 	return conn ? ensureConnectionGeneration(conn) : null;
@@ -859,6 +884,7 @@ function teardownConnection(deviceId: string, transport: DeviceTransport): void 
 	if (conn && conn.transport === transport) {
 		rejectConnectionPending(conn, new DeviceOfflineError(deviceId));
 		connections.delete(deviceId);
+		lastConnectedAt.set(deviceId, Date.now());
 		const predecessorOf = remotePredecessorDevice(deviceId);
 		if (predecessorOf !== null) {
 			// Its sessions are asked of the device again: held still (it comes
@@ -1877,52 +1903,58 @@ export async function reconcileDirectDials(): Promise<void> {
 
 // ── Startup wiring ─────────────────────────────────────────────────────────────
 
+/**
+ * The executor backend for a connected endpoint, or null when it is not connected.
+ * Feeds the handshake platform, default cwd and capability declaration into the
+ * backend so tools can resolve paths on the executor's machine without treating a
+ * legacy executor's lexical path as canonical.
+ */
+export function executorBackendFor(endpointId: string): ExecutorBackend | null {
+	const conn = connections.get(endpointId);
+	if (!conn) return null;
+	const hello = conn.hello;
+	const platform = hello
+		? {
+				os: hello.platform.os,
+				arch: hello.platform.arch,
+				shellPath: hello.platform.shellPath,
+				shellType: hello.platform.shellType,
+				shellLoginWrap: hello.platform.shellLoginWrap,
+			}
+		: undefined;
+	const supportsFsStatResolvedPath = hello
+		? deviceHasFeature(hello.capabilities, FS_STAT_RESOLVED_PATH_FEATURE)
+		: undefined;
+	const supportsFsReadAtomicResolvedPath = hello
+		? deviceHasFeature(hello.capabilities, FS_READ_ATOMIC_RESOLVED_PATH_FEATURE)
+		: undefined;
+	const supportsFsWriteAtomicResolvedPath = hello
+		? deviceHasFeature(hello.capabilities, FS_WRITE_ATOMIC_RESOLVED_PATH_FEATURE)
+		: undefined;
+	return createExecutorBackend(endpointId, {
+		connectionGeneration: ensureConnectionGeneration(conn),
+		platform,
+		defaultCwd: hello?.defaultCwd ?? null,
+		supportsFsStatResolvedPath,
+		supportsFsReadAtomicResolvedPath,
+		supportsFsWriteAtomicResolvedPath,
+	});
+}
+
 let initialized = false;
 
 /**
- * Register the RemoteBackend resolver + lifecycle listeners. Called once during
+ * Register the device executor backend resolver + lifecycle listeners. Called once during
  * server startup. On boot, all devices are marked offline until they reconnect.
  */
 export function initDeviceConnectionService(): void {
 	if (initialized) return;
 	initialized = true;
 
-	setRemoteBackendResolver((deviceId) => {
-		// The local executor serves sessions only; agent tools never route to it.
-		if (isLocalExecutorEndpoint(deviceId)) return null;
-		const conn = connections.get(deviceId);
-		if (!conn) return null;
-		// Feed the handshake platform + default cwd + capability declaration into the
-		// backend so tools can resolve paths on the remote machine without treating a
-		// legacy executor's lexical path as canonical.
-		const hello = conn.hello;
-		const platform = hello
-			? {
-					os: hello.platform.os,
-					arch: hello.platform.arch,
-					shellPath: hello.platform.shellPath,
-					shellType: hello.platform.shellType,
-					shellLoginWrap: hello.platform.shellLoginWrap,
-				}
-			: undefined;
-		const supportsFsStatResolvedPath = hello
-			? deviceHasFeature(hello.capabilities, FS_STAT_RESOLVED_PATH_FEATURE)
-			: undefined;
-		const supportsFsReadAtomicResolvedPath = hello
-			? deviceHasFeature(hello.capabilities, FS_READ_ATOMIC_RESOLVED_PATH_FEATURE)
-			: undefined;
-		const supportsFsWriteAtomicResolvedPath = hello
-			? deviceHasFeature(hello.capabilities, FS_WRITE_ATOMIC_RESOLVED_PATH_FEATURE)
-			: undefined;
-		return createRemoteBackend(deviceId, {
-			connectionGeneration: ensureConnectionGeneration(conn),
-			platform,
-			defaultCwd: hello?.defaultCwd ?? null,
-			supportsFsStatResolvedPath,
-			supportsFsReadAtomicResolvedPath,
-			supportsFsWriteAtomicResolvedPath,
-		});
-	});
+	// The local executor serves sessions only; agent tools never route to it.
+	setExecutorBackendResolver((deviceId) =>
+		isLocalExecutorEndpoint(deviceId) ? null : executorBackendFor(deviceId),
+	);
 
 	eventBus.on("device:revoked", ({ deviceId }) => disconnectDevice(deviceId, "device revoked"));
 	eventBus.on("device:token-rotated", ({ deviceId }) =>
@@ -1933,11 +1965,34 @@ export function initDeviceConnectionService(): void {
 		void reconcileDirectDials();
 	});
 
-	// Reset stale online flags left over from a previous process.
-	void db
-		.update(remoteDevices)
-		.set({ status: "offline" })
-		.where(eq(remoteDevices.status, "online"))
+	// Reset stale online flags left over from a previous process. A device that was online
+	// then, or seen shortly before, is reconnecting rather than gone (`isDeviceReconnecting`).
+	const bootAt = Date.now();
+	void readQuery(
+		db.query.remoteDevices.findMany({
+			columns: { id: true, status: true, lastSeenAt: true },
+			where: isNull(remoteDevices.revokedAt),
+		}),
+	)
+		.then((rows) => {
+			for (const row of rows) {
+				if (connections.has(row.id) || lastConnectedAt.has(row.id)) continue;
+				const seen = row.status === "online" ? bootAt : Date.parse(row.lastSeenAt ?? "");
+				if (Number.isFinite(seen)) lastConnectedAt.set(row.id, seen);
+			}
+		})
+		.catch((error) =>
+			logger.warn("Device reconnect grace could not be seeded", { error: String(error) }),
+		)
+		.then(() => {
+			// A device that dialed in while the read ran is live; leave its row alone.
+			const live = [...connections.keys()];
+			const stale = eq(remoteDevices.status, "online");
+			return db
+				.update(remoteDevices)
+				.set({ status: "offline" })
+				.where(live.length ? and(stale, notInArray(remoteDevices.id, live)) : stale);
+		})
 		.then(() => {
 			// Start outbound dials for any direct-mode devices.
 			void reconcileDirectDials();

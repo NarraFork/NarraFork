@@ -528,9 +528,11 @@ export const bashTool: ToolDefinition = {
 				if (ctx.signal.aborted) forwardAbort();
 				let handle: ExecHandle;
 				try {
-					// The tool's own timer below enforces the deadline; a remote backend sizes
-					// its executor deadline to it so the executor does not kill the command first.
-					handle = await execution.start(processAbort.signal, { timeoutMs });
+					// The tool's own timer below enforces the deadline. It can be extended up to
+					// MAX_TIMEOUT_MS while the command runs (also after a move to the background),
+					// and a remote one-shot executor deadline cannot change once started, so the
+					// backend gets that cap as its backstop rather than the current timeout.
+					handle = await execution.start(processAbort.signal, { timeoutMs: MAX_TIMEOUT_MS });
 				} catch (error) {
 					ctx.signal.removeEventListener("abort", forwardAbort);
 					throw error;

@@ -15,6 +15,42 @@ function imageDocument(): ComposerDocument {
 		assets: [{ id: "asset", kind: "image", name: "image.png", size: 9, mimeType: "image/png" }],
 	};
 }
+test("copied leading images validate against a single upload and old escaped projections", () => {
+	const doc = imageDocument();
+	doc.paragraphs[0].children.push(
+		{ type: "attachment", id: "copy", assetId: "asset" },
+		{ type: "text", text: "[image #1: literal]" },
+		{
+			type: "fileReference",
+			id: "ref-node",
+			reference: { id: "r", deviceId: "local", path: "/x", label: "x" },
+		},
+	);
+	const old = "\\[image #1: literal]#file:x";
+	const current = `[image #1: image.png][image #1: image.png]${old}`;
+	expect(composerDocumentText(doc).text).toEqual(current);
+	for (const text of [old, current]) {
+		const reference = {
+			id: "r",
+			deviceId: "local",
+			path: "/x",
+			label: "x",
+			inputRange: [text.indexOf("#file"), text.length] as [number, number],
+		};
+		validateComposerProjection(doc, text, [reference]);
+		expect(
+			validatePersistedComposerDocument(doc, [
+				{ type: "image", name: "image.png", size: 9 },
+				{ type: "text", text },
+				{ type: "file_reference", reference },
+			]),
+		).toEqual(doc);
+	}
+	expect(() =>
+		validateComposerProjection(doc, old, composerDocumentText(doc).fileReferences),
+	).toThrow();
+});
+
 test("media normalization preserves validated text and rebases file reference ranges", () => {
 	const document: ComposerDocument = {
 		version: 1,

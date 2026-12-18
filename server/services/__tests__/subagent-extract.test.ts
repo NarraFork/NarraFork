@@ -16,6 +16,7 @@ import { drainContextCharacterRefreshes } from "../../lib/context-characters";
 import * as pool from "../../lib/db-worker/pool";
 import { delegationRegistration } from "../../lib/validators/runtime-registration";
 import { compileDelegationPolicy, resolveRuntimePolicy } from "../agent-runtime/policy";
+import { narratorRecordQueryOptions } from "../narrator-context-blobs";
 import {
 	captureWorkerRejection,
 	captureWorkerRejectionThrower,
@@ -31,6 +32,7 @@ mock.module("../../db", () => ({ ...realDbModule, db, sqlite }));
 const { extractSubagentToPrimary } = await import("../subagent-extract");
 const { narratorService } = await import("../narrator-service");
 const { backgroundOccupancyStore } = await import("../background-occupancy-store");
+const bodies = await import("../narrator-body-writes");
 
 const now = "2026-08-01T10:00:00.000Z";
 
@@ -447,7 +449,10 @@ describe("extractSubagentToPrimary", () => {
 
 		await extractSubagentToPrimary("sub");
 
-		const source = await db.query.narrators.findFirst({ where: eq(narrators.id, "sub") });
+		const source = await db.query.narrators.findFirst({
+			where: eq(narrators.id, "sub"),
+			...narratorRecordQueryOptions(),
+		});
 		expect(source?.variant).toBe("subagent:explore");
 		expect(source?.systemPrompt).toBe("explore only");
 		expect(source?.permissionMode).toBe("readOnly");
@@ -516,8 +521,8 @@ describe("extractSubagentToPrimary", () => {
 			expect(msgs).toHaveLength(1);
 			expect(msgs[0]?.role).toBe("system");
 			expect(msgs[0]?.parentToolUseId).toBeNull();
-			const rawBlock = msgs[0]?.contentJson;
-			const block = (typeof rawBlock === "string" ? JSON.parse(rawBlock) : rawBlock) as Array<{
+			// The column may hold only the marker's lifecycle stub: read the body.
+			const block = bodies.readEnvelopeBody(db, msgs[0]?.id ?? "") as Array<{
 				type: string;
 				summary?: string;
 			}>;

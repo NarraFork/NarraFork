@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CanonicalCapabilityId } from "@shared/integrations/capabilities";
 import { clearedToolOutput } from "@shared/storage-retention";
+import { narratorRecordQueryOptions } from "../../services/narrator-context-blobs";
 
 /**
  * Frozen phase-two contract tests for the OAuth-only External v1 resource API.
@@ -1301,6 +1302,7 @@ describe("External v1 narrator provisioning and policy", () => {
 		expectNoNarratorSecrets(managed.body.narrator);
 		const managedRow = await db.query.narrators.findFirst({
 			where: eq(narrators.id, managed.body.narrator.id),
+			...narratorRecordQueryOptions(),
 		});
 		expect(managedRow).toMatchObject({
 			permissionMode: "readOnly",
@@ -1376,6 +1378,7 @@ describe("External v1 narrator provisioning and policy", () => {
 		expect(appended.response.status).toBe(201);
 		const appendedRow = await db.query.narrators.findFirst({
 			where: eq(narrators.id, appended.body.narrator.id),
+			...narratorRecordQueryOptions(),
 		});
 		expect(appendedRow?.permissionMode).toBe("dontAsk");
 		expect(appendedRow?.systemPrompt).toContain("12345678");
@@ -1742,7 +1745,7 @@ describe("External v1 narrator messages", () => {
 			toolUseId: "external-tool-use",
 			toolName: "Bash",
 			inputJson: { command: "raw-input-secret" },
-			outputJson: { stdout: "raw-output-secret" },
+			legacyOutputJson: { stdout: "raw-output-secret" },
 			status: "success",
 			createdAt: new Date(now + 1).toISOString(),
 		});
@@ -1901,7 +1904,7 @@ describe("External v1 layered message detail", () => {
 				toolUseId: "layered-bash",
 				toolName: "Bash",
 				inputJson: { command: "systemctl status robot" },
-				outputJson: { stdout: "layered-output-secret" },
+				legacyOutputJson: { stdout: "layered-output-secret" },
 				status: "success" as const,
 				durationMs: 42,
 				createdAt: new Date(now + 1).toISOString(),
@@ -2096,7 +2099,8 @@ describe("External v1 layered message detail", () => {
 				toolUseId: `cleared-${toolName}`,
 				toolName,
 				inputJson: { file_path: `/private/${secret}`, content: secret },
-				outputJson: marker,
+				legacyOutputJson: marker,
+				outputCleared: true,
 				status: "success",
 				createdAt: new Date().toISOString(),
 			});
@@ -2158,7 +2162,7 @@ describe("External v1 layered message detail", () => {
 		const huge = "z".repeat(8 * 1024);
 		await db
 			.update(narratorToolCalls)
-			.set({ outputJson: { stdout: huge } })
+			.set({ legacyOutputJson: { stdout: huge } })
 			.where(
 				and(
 					eq(narratorToolCalls.narratorId, fixture.narratorId),

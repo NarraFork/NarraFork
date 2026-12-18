@@ -15,7 +15,6 @@ import { getReadDatabaseIdentity, resumeReadDatabase } from "../database-identit
 import {
 	assertDbReadersReady,
 	closeReadDatabase,
-	DB_READ_QUEUE_MAX_TASKS,
 	drainDbWorkerPool,
 	getDbWorkerAvailability,
 	getDbWorkerPoolStats,
@@ -28,6 +27,8 @@ import {
 } from "../pool";
 import type { DbWorkerInbound } from "../protocol";
 
+/** Overflow tests pin a small count cap; production defaults to a much larger safety net. */
+const TEST_MAX_QUEUED = 64;
 let home: string;
 let path: string;
 let db: Database;
@@ -51,6 +52,7 @@ beforeEach(() => {
 	db.run("INSERT INTO marker VALUES ('original')");
 	oldConcurrency = process.env.NARRAFORK_DB_WORKER_CONCURRENCY;
 	process.env.NARRAFORK_DB_WORKER_CONCURRENCY = "2";
+	process.env.NARRAFORK_DB_WORKER_MAX_QUEUED = String(TEST_MAX_QUEUED);
 	resetDbWorkerPoolForTest();
 });
 afterEach(async () => {
@@ -59,21 +61,23 @@ afterEach(async () => {
 	rmSync(home, { recursive: true, force: true });
 	if (oldConcurrency === undefined) delete process.env.NARRAFORK_DB_WORKER_CONCURRENCY;
 	else process.env.NARRAFORK_DB_WORKER_CONCURRENCY = oldConcurrency;
+	delete process.env.NARRAFORK_DB_WORKER_MAX_QUEUED;
 });
 
 describe("owned ephemeral readers", () => {
-	test("domain reads time out before a delayed worker exit without releasing its ownership", async () => {
+	test("failed domain streams time out before a delayed worker exit without releasing its ownership", async () => {
 		const stopping = Promise.withResolvers<number>();
 		const exit = Promise.withResolvers<number>();
 		class DelayedExitWorker extends EventEmitter {
 			postMessage(message: DbWorkerInbound) {
+				// A failed stream retires its pooled reader; the caller waits for that thread's exit.
 				if (message.type === "task")
 					queueMicrotask(() =>
 						this.emit("message", {
-							type: "result",
+							type: "error",
 							requestId: message.requestId,
-							result: { metadata: { kind: "missing" }, bytes: 0, chunks: 0 },
-							durationMs: 0,
+							message: "Domain stream retained a SQLite snapshot",
+							code: "DB_READ_SNAPSHOT_CLEANUP_FAILED",
 						}),
 					);
 			}
@@ -113,6 +117,121 @@ describe("owned ephemeral readers", () => {
 			setDbWorkerSpecifiersForTest(null);
 		}
 	});
+
+	test("a clean domain stream returns its reader to the pool for the next stream", async () => {
+		const exit = Promise.withResolvers<number>();
+		let spawned = 0;
+		let tasks = 0;
+		let terminated = 0;
+		class ReusableWorker extends EventEmitter {
+			postMessage(message: DbWorkerInbound) {
+				if (message.type !== "task") return;
+				tasks++;
+				queueMicrotask(() =>
+					this.emit("message", {
+						type: "result",
+						requestId: message.requestId,
+						result: { metadata: { kind: "missing" }, bytes: 0, chunks: 0 },
+						durationMs: 0,
+					}),
+				);
+			}
+		}
+		const spawn = spyOn(WorkerHandle, "thread").mockImplementation(() => {
+			spawned++;
+			const worker = new ReusableWorker();
+			queueMicrotask(() => worker.emit("message", { type: "ready" }));
+			return new WorkerHandle(worker as unknown as NodeWorker, exit.promise, () => {
+				terminated++;
+				exit.resolve(0);
+			});
+		});
+		setDbWorkerSpecifiersForTest(["reusable-entry"]);
+		const read = () =>
+			consumeReadDomainTask(
+				db,
+				"composerDocument",
+				{ narratorId: "n1", messageId: "missing", blockReads: false },
+				() => {},
+			);
+		try {
+			expect(await read()).toMatchObject({ metadata: { kind: "missing" }, bytes: 0, chunks: 0 });
+			expect(await read()).toMatchObject({ metadata: { kind: "missing" }, bytes: 0, chunks: 0 });
+			expect({ spawned, tasks, terminated }).toEqual({ spawned: 1, tasks: 2, terminated: 0 });
+			expect(getDbWorkerPoolStats().tracked).toBe(1);
+		} finally {
+			spawn.mockRestore();
+			setDbWorkerSpecifiersForTest(null);
+		}
+	});
+
+	for (const fault of ["error reply", "bad completion"] as const)
+		test(`a domain stream ${fault} retires its reader; the next stream gets a new one`, async () => {
+			const exits: Promise<number>[] = [];
+			let spawned = 0;
+			let tasks = 0;
+			let terminated = 0;
+			class FaultyWorker extends EventEmitter {
+				postMessage(message: DbWorkerInbound) {
+					if (message.type !== "task") return;
+					const first = tasks++ === 0;
+					const clean = { metadata: { kind: "missing" }, bytes: 0, chunks: 0 };
+					// The first stream fails with an ordinary SQLite error (not a snapshot cleanup
+					// failure), or completes claiming a chunk that was never sent.
+					const reply =
+						first && fault === "error reply"
+							? {
+									type: "error",
+									requestId: message.requestId,
+									message: "database is locked",
+									code: "SQLITE_BUSY",
+								}
+							: {
+									type: "result",
+									requestId: message.requestId,
+									result: first ? { ...clean, bytes: 3, chunks: 1 } : clean,
+									durationMs: 0,
+								};
+					queueMicrotask(() => this.emit("message", reply));
+				}
+			}
+			const spawn = spyOn(WorkerHandle, "thread").mockImplementation(() => {
+				spawned++;
+				const worker = new FaultyWorker();
+				const exit = Promise.withResolvers<number>();
+				exits.push(exit.promise);
+				queueMicrotask(() => worker.emit("message", { type: "ready" }));
+				return new WorkerHandle(worker as unknown as NodeWorker, exit.promise, () => {
+					terminated++;
+					exit.resolve(0);
+				});
+			});
+			setDbWorkerSpecifiersForTest(["faulty-entry"]);
+			const read = () =>
+				consumeReadDomainTask(
+					db,
+					"composerDocument",
+					{ narratorId: "n1", messageId: "missing", blockReads: false },
+					() => {},
+				);
+			try {
+				const failure = await read().then(
+					() => undefined,
+					(error: unknown) => error,
+				);
+				expect(failure).toMatchObject({
+					code: fault === "error reply" ? "SQLITE_BUSY" : "DB_READ_PROTOCOL",
+				});
+				// Retired before the failure settled, and its actual exit was observed.
+				expect(terminated).toBe(1);
+				expect(await exits[0]).toBe(0);
+				expect(await read()).toMatchObject({ metadata: { kind: "missing" }, bytes: 0, chunks: 0 });
+				expect({ spawned, tasks, terminated }).toEqual({ spawned: 2, tasks: 2, terminated: 1 });
+			} finally {
+				spawn.mockRestore();
+				setDbWorkerSpecifiersForTest(null);
+			}
+		});
 
 	test("startup cancellation keeps the release receipt pending until actual exit", async () => {
 		const terminated = deferred();
@@ -462,7 +581,7 @@ describe("admission and identity", () => {
 		);
 		await entered.promise;
 		const controller = new AbortController();
-		const pending = Array.from({ length: (DB_READ_QUEUE_MAX_TASKS * 3) / 4 }, () =>
+		const pending = Array.from({ length: (TEST_MAX_QUEUED * 3) / 4 }, () =>
 			runReadTask(
 				path,
 				{ kind: "selectRows", sql: "SELECT 1", params: [], maxRows: 1 },
@@ -470,11 +589,11 @@ describe("admission and identity", () => {
 			).catch((error) => error),
 		);
 		await new Promise((resolve) => setTimeout(resolve, 0));
-		expect(getDbWorkerPoolStats().queued).toBe((DB_READ_QUEUE_MAX_TASKS * 3) / 4);
+		expect(getDbWorkerPoolStats().queued).toBe((TEST_MAX_QUEUED * 3) / 4);
 		await expect(
 			runEphemeralReadTask(path, { kind: "selectRows", sql: "SELECT 1", params: [], maxRows: 1 }),
 		).resolves.toEqual({ columns: ["1"], rows: [[1]] });
-		expect(getDbWorkerPoolStats().main?.queued).toBe((DB_READ_QUEUE_MAX_TASKS * 3) / 4);
+		expect(getDbWorkerPoolStats().main?.queued).toBe((TEST_MAX_QUEUED * 3) / 4);
 		controller.abort();
 		await Promise.all(pending);
 		expect(getDbWorkerPoolStats().queued).toBe(0);
@@ -496,7 +615,7 @@ describe("admission and identity", () => {
 		);
 		await entered.promise;
 		const controller = new AbortController();
-		const pending = Array.from({ length: (DB_READ_QUEUE_MAX_TASKS * 3) / 4 }, () =>
+		const pending = Array.from({ length: (TEST_MAX_QUEUED * 3) / 4 }, () =>
 			runReadTask(
 				path,
 				{ kind: "selectRows", sql: "SELECT ?", params: ["x".repeat(300000)], maxRows: 1 },
@@ -504,7 +623,7 @@ describe("admission and identity", () => {
 			).catch((error) => error),
 		);
 		await new Promise((resolve) => setTimeout(resolve, 0));
-		expect(getDbWorkerPoolStats().queued).toBeLessThan(DB_READ_QUEUE_MAX_TASKS);
+		expect(getDbWorkerPoolStats().queued).toBeLessThan(TEST_MAX_QUEUED);
 		controller.abort();
 		const results = await Promise.all(pending);
 		expect(

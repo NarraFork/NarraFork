@@ -2,7 +2,7 @@
  * Local terminals in local executor sessions, end to end with the real executor
  * built from source.
  *
- * Needs Go, so it is not a `*.test.ts` file: the remote-executor workflow runs it
+ * Needs Go, so it is not a `*.test.ts` file: the executor workflow runs it
  * explicitly with
  *   bun test ./server/services/__tests__/terminal-local-executor.integration.ts
  * on Linux and on its Windows runners (Git Bash on ConPTY there).

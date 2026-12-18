@@ -388,6 +388,20 @@ export class MirrorRelayPuller {
 			await this.ingest.commitTools(manifest.product, manifest.kind, manifest.tag, payload, signal);
 			return bytes;
 		}
+		if (manifest.promote) {
+			// Only the signed control payload travels via WebDAV. The ingest service derives
+			// and verifies the original projection locally, under the shared commit lock.
+			if (
+				!payload ||
+				typeof payload !== "object" ||
+				!("targetVersion" in payload) ||
+				payload.targetVersion !== manifest.tag.slice(1) ||
+				"assets" in payload
+			)
+				throw new Error("Invalid relay promotion payload");
+			await this.ingest.promoteMain(manifest.product, payload, signal);
+			return raw.byteLength;
+		}
 		const snapshot = parseMirrorSnapshot(payload, manifest.repository);
 		if (`v${snapshot.targetVersion}` !== manifest.tag) throw new Error("Relay target tag mismatch");
 		const bytes = snapshot.assets.reduce((sum, asset) => sum + asset.size, raw.byteLength);

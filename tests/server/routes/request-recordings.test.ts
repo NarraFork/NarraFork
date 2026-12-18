@@ -16,7 +16,7 @@ process.env.NARRAFORK_ALLOW_MULTIPLE = "1";
 const { createRequestRecordingRoutes, lookupApiRequestMetadata } = await import(
 	"../../../server/routes/request-recordings"
 );
-const { narratorPrincipalOf, requireNarratorAccess } = await import(
+const { narratorPrincipalOf, requireNarratorAccess, requireNarratorGateAccess } = await import(
 	"../../../server/lib/narrator-access"
 );
 const { canDriveTeamCoordinator, isOwnQueuedInput } = await import(
@@ -153,6 +153,7 @@ function fixture(
 	const bindings = {
 		narratorRoutes: routes,
 		requireNarratorAccess,
+		requireNarratorGateAccess,
 		// The real team-coordinator gate: these narrators coordinate no team, so it passes.
 		canDriveTeamCoordinator,
 		isOwnQueuedInput,

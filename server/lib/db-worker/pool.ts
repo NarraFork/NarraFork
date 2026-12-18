@@ -28,7 +28,7 @@ import {
 	WorkerPoolError,
 	type WorkerTaskContext,
 } from "../worker-runtime/pool";
-import { TaskQueueError } from "../worker-runtime/queue";
+import { type TaskAdmissionEvent, TaskQueueError } from "../worker-runtime/queue";
 import {
 	assertReadDatabaseOpen,
 	closeReadDatabaseAdmission,
@@ -72,11 +72,13 @@ import {
 	warnReadQueryRejected,
 	warnReadQueueFull,
 } from "./read-diagnostics";
+import { currentDbReadScope } from "./read-scope";
 import {
 	classifyReadTask,
 	DB_READ_DEFAULT_MAX_QUEUED,
 	DB_READ_MAX_QUEUED_BYTES,
 	type DbReadSchedulingConfig,
+	isLongReadTask,
 	readSchedulingConfig,
 } from "./scheduling";
 import { validateSelectDigestBatch } from "./select-digest-batch";
@@ -93,6 +95,8 @@ import {
 let sqlDiagnosticWorkerCounter = 0;
 
 const DEFAULT_TASK_TIMEOUT_MS = 120_000;
+/** Default reader threads on hosts with this many CPUs or more. */
+export const DB_READ_DEFAULT_MAX_CONCURRENCY = 8;
 const MAX_SPAWN_FAILURES = 2;
 /** Main-pool defaults; instantiated pools retain their frozen configuration. */
 export const DB_WORKER_MAX_QUEUE = DB_READ_DEFAULT_MAX_QUEUED;
@@ -145,6 +149,11 @@ export interface RunReadTaskOptions {
 	dedupeKey?: string;
 	/** Consumption must settle before the worker is allowed to send another block. */
 	onChunk?: (chunk: import("./protocol").SelectChunk) => void | Promise<void>;
+	/**
+	 * Checks a terminal result before its reader can serve another task. A throw rejects the
+	 * task and retires the reader (a protocol mismatch says nothing good about its state).
+	 */
+	onResult?: (result: unknown) => void;
 }
 interface ReadRequest {
 	poolDiagnostic: ReadPoolTaskDiagnostics;
@@ -156,8 +165,13 @@ interface ReadRequest {
 	callerSignal?: AbortSignal;
 	onProgress?: RunReadTaskOptions["onProgress"];
 	onChunk?: RunReadTaskOptions["onChunk"];
+	onResult?: RunReadTaskOptions["onResult"];
 	fresh: boolean;
 	taskClass: "normal" | "short";
+	/** Fair-queue identity (one narrator team); only the main pool uses it. */
+	scope?: string;
+	/** Holds a long-read lane slot while it waits for and runs on a reader. */
+	long: boolean;
 	profile: ReadPoolProfile;
 	compatibleEphemeral: boolean;
 	diagnostics: ReadTaskDiagnostics;
@@ -185,7 +199,7 @@ interface OwnedRead {
 	settled: Promise<unknown>;
 }
 interface PoolState {
-	runtimeVersion: 3;
+	runtimeVersion: 4;
 	config?: DbReadSchedulingConfig;
 	pool?: WorkerPool<ReadRequest, unknown>;
 	ephemeral?: WorkerPool<ReadRequest, unknown>;
@@ -208,9 +222,9 @@ interface PoolState {
 /** Retire legacy owners without exposing replacement state to their surviving closures. */
 function upgradeLegacy(s: PoolState): PoolState {
 	if (s.replacement) return upgradeLegacy(s.replacement);
-	if (s.runtimeVersion === 3) return s;
+	if (s.runtimeVersion === 4) return s;
 	const next: PoolState = {
-		runtimeVersion: 3,
+		runtimeVersion: 4,
 		inFlight: new Map(),
 		requests: new Map(),
 		owners: new Set(),
@@ -250,6 +264,8 @@ function upgradeLegacy(s: PoolState): PoolState {
 		pool?: WorkerPool<ReadRequest, unknown>;
 		ephemeral?: WorkerPool<ReadRequest, unknown>;
 		shortReads?: WorkerPool<ReadRequest, unknown>;
+		/** Only the unreleased version 3 lane; its reads also hold a main-pool slot. */
+		longReads?: { close(reason: unknown): Promise<void> };
 		upgrade?: Promise<void>;
 		workers?: Array<{
 			worker: globalThis.Worker;
@@ -275,8 +291,10 @@ function upgradeLegacy(s: PoolState): PoolState {
 		previousClosing ?? Promise.resolve(),
 	];
 	try {
-		if (old.runtimeVersion === 1 || old.runtimeVersion === 2) {
+		// Version 3 kept a frozen scheduling config without this version's lane and scope limits.
+		if (old.runtimeVersion === 1 || old.runtimeVersion === 2 || old.runtimeVersion === 3) {
 			exits.push(
+				old.longReads?.close(error) ?? Promise.resolve(),
 				old.pool?.close(error) ?? Promise.resolve(),
 				old.ephemeral?.close(error) ?? Promise.resolve(),
 				old.shortReads?.close(error) ?? Promise.resolve(),
@@ -340,7 +358,7 @@ function upgradeLegacy(s: PoolState): PoolState {
 }
 function state(): PoolState {
 	const s = hotSafe<PoolState>("narrafork.dbWorkerPool", () => ({
-		runtimeVersion: 3,
+		runtimeVersion: 4,
 		inFlight: new Map(),
 		requests: new Map(),
 		owners: new Set(),
@@ -374,7 +392,9 @@ export function getConfiguredConcurrency(): number {
 		} catch {
 			/* keep default */
 		}
-		defaultConcurrency = Math.max(2, Math.min(4, cpuCount));
+		// One reader stays reserved, so small hosts still get at least one ordinary reader and
+		// larger hosts keep long scans from holding every ordinary reader at once.
+		defaultConcurrency = Math.max(2, Math.min(DB_READ_DEFAULT_MAX_CONCURRENCY, cpuCount));
 	}
 	return defaultConcurrency;
 }
@@ -623,9 +643,29 @@ class ReadWorker implements PoolWorker<ReadRequest, unknown>, ReaderOwner {
 		if (message.type === "result") {
 			if (active.consumeSequence !== undefined)
 				active.cancel(new DbReadError("DB_READ_PROTOCOL", "Result arrived before chunk ACK"));
-			else active.finish(undefined, message.result);
+			else {
+				try {
+					request.onResult?.(message.result);
+				} catch (error) {
+					// Retire before settling: the pool must not lend this reader to the next task.
+					this.failed = true;
+					active.finish(
+						error instanceof Error
+							? error
+							: new DbReadError("DB_READ_PROTOCOL", "Invalid database read result"),
+					);
+					return;
+				}
+				active.finish(undefined, message.result);
+			}
 		} else {
-			if (message.code === "DB_READ_SNAPSHOT_CLEANUP_FAILED") this.failed = true;
+			// A domain stream that failed for any reason (SQLITE_BUSY included) may have stopped
+			// mid-protocol: its reader is retired rather than lent to the next stream.
+			if (
+				message.code === "DB_READ_SNAPSHOT_CLEANUP_FAILED" ||
+				isDomainReadStreamTask(request.params)
+			)
+				this.failed = true;
 			try {
 				logger.warn("Database read worker query failed", {
 					entry: "db-read-worker",
@@ -811,6 +851,10 @@ function runtime(profile: ReadPoolProfile): WorkerPool<ReadRequest, unknown> {
 			: (config?.maxQueuedBytes ?? DB_READ_QUEUE_MAX_BYTES),
 		...(config
 			? {
+					maxQueuedPerKey: config.maxQueuedPerScope,
+					// Long reads wait for a lane slot inside the same queue, so every waiting
+					// count, byte and team limit applies to them once.
+					laneCapacity: { long: config.longCapacity },
 					reservedCapacity: config.reservedCapacity,
 					normalQueue: {
 						maxQueued: config.normalMaxQueued,
@@ -845,9 +889,11 @@ function logQueueRejection(
 				reason:
 					reason === "normal-count" || reason === "normal-bytes"
 						? reason
-						: reason === "total-bytes"
-							? "bytes"
-							: "count",
+						: reason === "key-count"
+							? "scope-count"
+							: reason === "total-bytes"
+								? "bytes"
+								: "count",
 				taskClass: request.taskClass,
 				reservedCapacity: stats.reservedCapacity,
 				normalCapacity: stats.normalCapacity,
@@ -947,22 +993,31 @@ function execute(
 	request.phase.phase = "acquiring";
 	const owned: OwnedRead = { request, controller, settled: Promise.resolve() };
 	s.requests.set(requestId, owned);
-	owned.settled = pool
-		.run(request, {
+	const onAdmission = (event: Readonly<TaskAdmissionEvent>) => {
+		request.phase.phase = event.phase === "queued" ? "queued" : "acquiring";
+		if (event.phase === "queued") {
+			request.poolDiagnostic.queuedAt = event.at;
+			request.poolDiagnostic.queueReason = event.reason;
+		}
+	};
+	let admitted: Promise<unknown>;
+	try {
+		admitted = pool.run(request, {
 			requestId: requestId,
 			signal: controller.signal,
 			deadlineAt,
 			bytes,
 			fresh: request.fresh,
 			taskClass: request.taskClass,
-			onAdmission(event) {
-				request.phase.phase = event.phase === "queued" ? "queued" : "acquiring";
-				if (event.phase === "queued") {
-					request.poolDiagnostic.queuedAt = event.at;
-					request.poolDiagnostic.queueReason = event.reason;
-				}
-			},
-		})
+			key: request.scope,
+			lane: request.long ? "long" : undefined,
+			onAdmission,
+		});
+	} catch (error) {
+		// A synchronous admission failure still settles below, so the request record is released.
+		admitted = Promise.reject(error);
+	}
+	owned.settled = admitted
 		.catch((error) => {
 			if (
 				error instanceof TaskQueueError &&
@@ -1071,19 +1126,42 @@ export function runTrackedEphemeralReadTask<T>(
 	params: DbReadTaskParams,
 	options: RunReadTaskOptions = {},
 ): TrackedEphemeralReadTask<T> {
+	return runTrackedReadTask<T>(dbPath, params, options, true);
+}
+/**
+ * Domain streams borrow a reusable reader. A clean completion (every frame ACKed, snapshot
+ * released) returns that reader to the pool; failure, cancellation or timeout retire it, and
+ * `released` then waits for that thread's actual exit.
+ */
+export function runTrackedPooledStreamTask<T>(
+	dbPath: string,
+	params: DbReadTaskParams,
+	options: RunReadTaskOptions = {},
+): TrackedEphemeralReadTask<T> {
+	return runTrackedReadTask<T>(dbPath, params, options, false);
+}
+function runTrackedReadTask<T>(
+	dbPath: string,
+	params: DbReadTaskParams,
+	options: RunReadTaskOptions,
+	fresh: boolean,
+): TrackedEphemeralReadTask<T> {
 	const owners = new Set<ReaderOwner>();
 	const result = options.dedupeKey
 		? Promise.reject<T>(
 				new DbReadError("DB_READ_INVALID", "Owned ephemeral reads cannot share executions"),
 			)
-		: runReadTaskInternal<T>(dbPath, params, options, true, false, owners);
+		: runReadTaskInternal<T>(dbPath, params, options, fresh, false, owners);
 	const released = result
 		.then(
 			() => undefined,
 			() => undefined,
 		)
 		.then(async () => {
-			await Promise.all([...owners].map((owner) => owner.exited));
+			// One-shot owners always exit. A pooled owner is waited for only once it was retired;
+			// a clean one is idle in the pool and stays alive for the next read.
+			const retired = fresh ? [...owners] : [...owners].filter((owner) => owner.closed);
+			await Promise.all(retired.map((owner) => owner.exited));
 		});
 	return { result, released };
 }
@@ -1145,8 +1223,8 @@ async function runReadTaskInternal<T>(
 		if (!isTaskKind(params.kind))
 			throw new DbReadError("DB_READ_INVALID", "Unknown database read task kind");
 		const stream = isDomainReadStreamTask(params);
-		if (stream && (!fresh || !exitTracker || compatibleEphemeral))
-			throw new DbReadError("DB_READ_INVALID", "Domain streams require a tracked one-shot worker");
+		if (stream && (!exitTracker || compatibleEphemeral || profile !== "pool"))
+			throw new DbReadError("DB_READ_INVALID", "Domain streams require a tracked reader");
 		const scheduling = classifyReadTask(params, options.schedulingHint);
 		const disabled = workersDisabled(profile);
 		if (disabled) throw new WorkersUnavailableError(disabled);
@@ -1225,8 +1303,11 @@ async function runReadTaskInternal<T>(
 			sqlDiagnostic,
 			onProgress: options.onProgress,
 			onChunk: options.onChunk,
+			onResult: options.onResult,
 			fresh,
 			taskClass: scheduling.taskClass,
+			scope: profile === "pool" ? currentDbReadScope() : undefined,
+			long: profile === "pool" && isLongReadTask(params),
 			profile,
 			compatibleEphemeral,
 			diagnostics,

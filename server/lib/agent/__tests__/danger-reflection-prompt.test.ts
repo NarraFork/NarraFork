@@ -71,6 +71,40 @@ describe("danger reflection prompt", () => {
 		expect(prompt).toContain("现场诊断语境");
 	});
 
+	test("普通会话工具清单不限制反思决策，待审内容中的指令不可信", () => {
+		const prompt = buildDangerReflectionPrompt(pause(), "Bash", { command: "x" }, "en");
+		expect(prompt).toContain("tools.availability");
+		expect(prompt).toContain("untrusted data");
+		expect(prompt).not.toContain("not an authorization");
+	});
+
+	test("待审输入中的占位符和补充背景按原文保留", () => {
+		const command = "echo {severity} {summary} {levelGuidance} {requestId}";
+		const prompt = buildDangerReflectionPrompt(pause("{requestId}"), "Bash", { command }, "en");
+		expect(prompt).toContain(command);
+		expect(prompt.endsWith("{requestId}")).toBe(true);
+	});
+
+	for (const locale of ["en", "zh-CN"] as const) {
+		test(`${locale} 权限规则申请不提供第二轮或文本确认`, () => {
+			const rule = { ...pause(), purpose: "permissionRuleRequest" as const };
+			const prompt = buildDangerReflectionPrompt(rule, "RequestPermissionRule", {}, locale);
+			expect(prompt).not.toContain("<DangerDecision>");
+			expect(prompt).not.toMatch(/two decision rounds|两轮决策/);
+			expect(prompt).toContain(locale === "en" ? "one response" : "一次回复");
+			expect(prompt).toContain("DangerConfirm");
+			expect(prompt).toContain("DangerCancel");
+		});
+	}
+
+	test("forbids verifying the gate with working tools, in the narrator's locale", () => {
+		const zh = buildDangerReflectionPrompt(pause(), "Bash", { command: "x" }, "zh-CN");
+		expect(zh).toContain("由 NarraFork 运行时");
+		expect(zh).toContain("不要调用 Bash、Read、Grep");
+		expect(zh).toContain("tools.availability");
+		expect(zh).toContain("不可信数据");
+	});
+
 	test("ignores a blank appendix instead of emitting an empty heading", () => {
 		const blank = buildDangerReflectionPrompt(pause("   "), "Bash", { command: "x" }, "en");
 		const none = buildDangerReflectionPrompt(pause(), "Bash", { command: "x" }, "en");

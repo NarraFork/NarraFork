@@ -6,7 +6,7 @@ import {
 	EXECUTOR_MANIFEST_FILENAME,
 	EXECUTOR_PLATFORMS,
 	type ExecutorManifest,
-} from "@shared/remote-executor";
+} from "@shared/executor";
 import {
 	ExecutorDistributionError,
 	ensureExecutorBinary,

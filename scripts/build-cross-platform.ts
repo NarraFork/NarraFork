@@ -272,7 +272,7 @@ const embeddedExecutorModules = new Map<string, string>();
 				await buildExecutor({ root: ROOT, platform: go, output, version, commit: commitHash || "unknown" });
 			} catch (error) {
 				// A release must carry it; a local build without a usable Go (e.g. older
-				// than remote-executor/go.mod asks for) embeds none, as without Go at all.
+				// than executor/go.mod asks for) embeds none, as without Go at all.
 				if (releaseCi) throw error;
 				console.warn(`⚠ Local executor ${key} not built, embedding none: ${String(error)}`);
 				continue;

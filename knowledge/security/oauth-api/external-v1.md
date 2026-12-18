@@ -39,7 +39,7 @@ keywords:
   - 外部叙述者
   - 一次性票据
 status: draft
-verified_at: 776dbf07e
+verified_at: bf66df2e4d42b6b057f6fff9a7f808ea47782eae
 ---
 # External API v1
 

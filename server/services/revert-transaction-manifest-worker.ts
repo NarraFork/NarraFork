@@ -21,10 +21,8 @@ import {
 	type RevertPlanManifestProof,
 	revertPlanHeaderDigest,
 } from "./revert-plan-service";
-import {
-	isSnapshotSelectionComplete,
-	type RevertSelectionResult,
-} from "./revert-selection-service";
+import { isSnapshotSelectionComplete } from "./revert-selection-completeness";
+import type { RevertSelectionResult } from "./revert-selection-service";
 import {
 	REVERT_MANIFEST_WORKER_VERSION,
 	type TransactionManifestWorkerRequest,

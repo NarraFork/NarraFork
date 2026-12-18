@@ -3,15 +3,23 @@ import {
 	generatedModelHistoryTriggerContract,
 	hasModelHistoryBlockSchema,
 	hasModelHistoryRevisionSchema,
+	hasModelHistoryRuntimeSchema,
+	hasModelHistorySummarySchema,
 	MODEL_HISTORY_REVISION_CONTRACT,
 	MODEL_HISTORY_REVISION_CONTRACT_V1,
+	MODEL_HISTORY_REVISION_CONTRACT_V4,
+	MODEL_HISTORY_REVISION_CONTRACT_V5,
+	MODEL_HISTORY_REVISION_CONTRACT_V7,
 	MODEL_HISTORY_TRIGGER_TABLES,
+	modelHistoryContractOnlyContract,
+	modelHistoryContractOnlySql,
 	modelHistoryReinstall,
 	modelHistoryTriggerSuffix,
 	modelHistoryTriggerTables,
-	renderModelHistoryRevisionSql,
+	renderModelHistoryContractSql,
 	splitGeneratedModelHistoryTriggers,
 } from "./lib/generated-model-history-triggers";
+import { narratorCounterRetirementPrefix } from "./lib/narrator-counter-retirement";
 
 interface SnapshotTable {
 	columns: Record<
@@ -533,7 +541,13 @@ interface ModelHistoryParts {
 	contract?: string;
 	/** `prefix` + `suffix` are the versioned reinstall around a trigger-table rebuild. */
 	reinstall: boolean;
+	/** The whole migration is `suffix`: a trigger-only install of the current contract. */
+	contractOnly?: boolean;
 }
+/** The contract a trigger-only migration replaces: what the previous migrations installed. */
+const CONTRACT_ONLY_PREVIOUS: Record<string, string> = {
+	[MODEL_HISTORY_REVISION_CONTRACT]: MODEL_HISTORY_REVISION_CONTRACT_V7,
+};
 /** Byte-exact allowlist, not a grammar relaxation: anything else stays schema SQL, which the
  * ordinary parser rejects (DROP/CREATE TRIGGER, altered bodies, extra statements). */
 function modelHistoryParts(
@@ -549,6 +563,16 @@ function modelHistoryParts(
 		);
 		return { prefix: "", schemaSql, suffix: triggerSql, contract, reinstall: false };
 	}
+	const only = modelHistoryContractOnlyContract(before, after, "sqlite");
+	if (only && sql === modelHistoryContractOnlySql("sqlite", only))
+		return {
+			prefix: "",
+			schemaSql: "",
+			suffix: sql,
+			contract: only,
+			reinstall: false,
+			contractOnly: true,
+		};
 	const reinstall = modelHistoryReinstall(before, after, "sqlite");
 	if (
 		reinstall &&
@@ -560,7 +584,7 @@ function modelHistoryParts(
 			prefix: reinstall.prefix,
 			schemaSql: sql.slice(reinstall.prefix.length, sql.length - reinstall.suffix.length),
 			suffix: reinstall.suffix,
-			contract: MODEL_HISTORY_REVISION_CONTRACT,
+			contract: reinstall.contract,
 			reinstall: true,
 		};
 	return { prefix: "", schemaSql: sql, suffix: "", reinstall: false };
@@ -568,8 +592,11 @@ function modelHistoryParts(
 /** Tables whose rebuild would drop, or strand, an installed contract's triggers. */
 function modelHistoryGuardedTables(before: ResourceMigrationSnapshot): readonly string[] {
 	if (!hasModelHistoryRevisionSchema(before, "sqlite")) return [];
+	if (hasModelHistoryRuntimeSchema(before, "sqlite")) return MODEL_HISTORY_TRIGGER_TABLES;
+	if (hasModelHistorySummarySchema(before, "sqlite"))
+		return modelHistoryTriggerTables(MODEL_HISTORY_REVISION_CONTRACT_V5);
 	return hasModelHistoryBlockSchema(before, "sqlite")
-		? MODEL_HISTORY_TRIGGER_TABLES
+		? modelHistoryTriggerTables(MODEL_HISTORY_REVISION_CONTRACT_V4)
 		: modelHistoryTriggerTables(MODEL_HISTORY_REVISION_CONTRACT_V1);
 }
 function dropsGuardedTable(tokens: Token[], guarded: readonly string[]): boolean {
@@ -592,11 +619,36 @@ export function appendModelHistoryReinstall(
 	after: ResourceMigrationSnapshot,
 ): string {
 	const reinstall = modelHistoryReinstall(before, after, "sqlite");
-	if (!reinstall || modelHistoryParts(sql, before, after).reinstall) return sql;
+	// The counter backfill stays first, outside the wrapper.
+	const retirement = narratorCounterRetirementPrefix(before, after, "sqlite");
+	const head = retirement && sql.startsWith(retirement) ? retirement : "";
+	const body = sql.slice(head.length);
+	if (!reinstall) return sql;
+	const parts = modelHistoryParts(body, before, after);
+	if (parts.reinstall || parts.contractOnly) return sql;
 	const guarded = modelHistoryGuardedTables(before);
-	return statementsOf(sql).some(({ tokens }) => dropsGuardedTable(tokens, guarded))
-		? `${reinstall.prefix}${sql.trim()}${reinstall.suffix}`
+	return statementsOf(body).some(({ tokens }) => dropsGuardedTable(tokens, guarded))
+		? `${head}${reinstall.prefix}${body.trim()}${reinstall.suffix}`
 		: sql;
+}
+/**
+ * Split off the statements a transition that drops the `narrators` counter columns, or its
+ * legacy model-history revision, must start with (`lib/narrator-counter-retirement.ts`).
+ * Byte-exact: such a migration without them, or with any other text there, is refused, so the
+ * drop never runs before the copy.
+ */
+function counterRetirementParts(
+	sql: string,
+	before: ResourceMigrationSnapshot,
+	after: ResourceMigrationSnapshot,
+): { retirement: string; rest: string } {
+	const retirement = narratorCounterRetirementPrefix(before, after, "sqlite");
+	if (!retirement) return { retirement, rest: sql };
+	if (!sql.startsWith(retirement))
+		throw new Error(
+			"Dropping the narrators counter or revision columns requires the narrator_runtime backfill first",
+		);
+	return { retirement, rest: sql.slice(retirement.length) };
 }
 /** Execute only already-classified schema DDL in two private memory databases. Never run
  * INSERT, arbitrary SQL, ATTACH, user paths, or any user database. SQLite resolves column,
@@ -606,6 +658,7 @@ function validateTargetDDL(
 	before: ResourceMigrationSnapshot,
 	after: ResourceMigrationSnapshot,
 	modelHistory: ModelHistoryParts,
+	retirement = "",
 ): void {
 	const actual = new Database(":memory:");
 	let expected: Database | undefined;
@@ -615,11 +668,27 @@ function validateTargetDDL(
 			for (const ddl of snapshotDDL(name, table, before)) actual.exec(ddl);
 		for (const [name, table] of Object.entries(after.tables))
 			for (const ddl of snapshotDDL(name, table, after)) expected.exec(ddl);
+		// Compile, never run, the retirement statements against the previous schema: every
+		// column they copy or write must exist there.
+		for (const statement of retirement.split("\n--> statement-breakpoint\n"))
+			if (statement.trim()) actual.query(`EXPLAIN ${statement.replace(/;$/, "")}`).all();
 		if (modelHistory.reinstall) {
 			// Replay where the contract is installed: SQLite refuses a rebuild's RENAME while a
 			// trigger still names the dropped table, so this proves the prefix clears them all.
-			actual.exec(renderModelHistoryRevisionSql("sqlite"));
+			actual.exec(
+				renderModelHistoryContractSql(
+					"sqlite",
+					modelHistory.contract ?? MODEL_HISTORY_REVISION_CONTRACT,
+				),
+			);
 			actual.exec(modelHistory.prefix);
+		}
+		if (modelHistory.contractOnly) {
+			// Install over the contract the earlier migrations left: the catalog check below then
+			// proves the trigger-only migration replaces every one of its triggers.
+			const previous = modelHistory.contract && CONTRACT_ONLY_PREVIOUS[modelHistory.contract];
+			if (!previous) throw new Error("Trigger-only migration without a previous contract");
+			actual.exec(renderModelHistoryContractSql("sqlite", previous));
 		}
 		for (const statement of statements) {
 			const t = statement.tokens;
@@ -710,7 +779,8 @@ export function finalizeResourceMigration(
 	after: ResourceMigrationSnapshot,
 ): string {
 	if (Buffer.byteLength(sql) > 1024 * 1024) throw new Error("Migration exceeds generator budget");
-	const modelHistory = modelHistoryParts(sql, before, after);
+	const { retirement, rest } = counterRetirementParts(sql, before, after);
+	const modelHistory = modelHistoryParts(rest, before, after);
 	// Token offsets below are positions in the schema SQL, never in the wrapped input.
 	const { schemaSql } = modelHistory;
 	const statements = statementsOf(schemaSql);
@@ -946,13 +1016,20 @@ export function finalizeResourceMigration(
 	// One canonical form per schema change: a reinstall that rebuilds no trigger table is noise.
 	if (modelHistory.reinstall && !rebuildsTriggerTable)
 		throw new Error("Model-history reinstall without a trigger table rebuild");
-	const finalizedSchema = `${["PRAGMA foreign_keys=OFF;", ...output, "PRAGMA foreign_keys=ON;"].join("\n--> statement-breakpoint\n")}\n`;
-	const finalized = `${modelHistory.prefix}${
-		modelHistory.suffix ? `${finalizedSchema.trimEnd()}${modelHistory.suffix}` : finalizedSchema
-	}`;
+	// A trigger-only migration changes no table: it is the contract's SQL and nothing else.
+	if (modelHistory.contractOnly && (statements.length || retirement))
+		throw new Error("Trigger-only migration with schema statements");
+	const finalizedSchema = modelHistory.contractOnly
+		? ""
+		: `${["PRAGMA foreign_keys=OFF;", ...output, "PRAGMA foreign_keys=ON;"].join("\n--> statement-breakpoint\n")}\n`;
+	const finalized = modelHistory.contractOnly
+		? modelHistory.suffix
+		: `${retirement}${modelHistory.prefix}${
+				modelHistory.suffix ? `${finalizedSchema.trimEnd()}${modelHistory.suffix}` : finalizedSchema
+			}`;
 	if (Buffer.byteLength(finalized) > 1024 * 1024)
 		throw new Error("Finalized migration exceeds byte budget");
-	validateTargetDDL(statementsOf(finalizedSchema), before, after, modelHistory);
+	validateTargetDDL(statementsOf(finalizedSchema), before, after, modelHistory, retirement);
 	return finalized;
 }
 /** Existing history is never repaired implicitly. A missing generation receipt may be
@@ -965,7 +1042,10 @@ export function assertResourceMigrationValidated(
 	const finalized = finalizeResourceMigration(sql, before, after);
 	const signature = (source: string) =>
 		JSON.stringify(
-			statementsOf(modelHistoryParts(source, before, after).schemaSql).map(({ tokens }) =>
+			statementsOf(
+				modelHistoryParts(counterRetirementParts(source, before, after).rest, before, after)
+					.schemaSql,
+			).map(({ tokens }) =>
 				tokens.map((token) => [
 					token.kind,
 					token.kind === "word" ? token.value.toUpperCase() : token.value,

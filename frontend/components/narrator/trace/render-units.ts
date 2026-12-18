@@ -101,7 +101,37 @@ export interface ActivityAuxiliaryInput {
 	source: string;
 }
 
-export type ActivityInput = ActivityReasoningInput | ActivityToolInput | ActivityAuxiliaryInput;
+/**
+ * One assistant TEXT block folded into a finished round at L1 (see
+ * `groupRenderUnits`' `foldFinishedRounds`). Only plain text blocks fold this way;
+ * any other visible content (images, files, search results) keeps its place.
+ *
+ * One row per SOURCE block, never a join of several: each block carries its own
+ * citations (offsets relative to that block) and its own captured file-reference
+ * context, and the adapter renders the row from the block itself.
+ */
+export interface ActivityTextInput {
+	kind: "text";
+	msg: NarratorMsg;
+	blockIndex: number;
+	/** The block's raw text (the adapter projects citations from the block). */
+	text: string;
+}
+
+export type ActivityInput =
+	| ActivityReasoningInput
+	| ActivityToolInput
+	| ActivityAuxiliaryInput
+	| ActivityTextInput;
+
+/**
+ * Marks an activity unit as the L1 fold of one FINISHED round: everything between
+ * the round's opening message and its final reply. Absent on every other unit.
+ */
+export interface RoundFoldInfo {
+	/** From the round's opening message to its last message, when both are stamped. */
+	durationMs?: number;
+}
 
 export type RenderUnit =
 	| { kind: "segment"; seg: RenderSegment }
@@ -110,6 +140,7 @@ export type RenderUnit =
 			items: ActivityInput[];
 			sourceMessages: NarratorMsg[];
 			sourceSegments: RenderSegment[];
+			roundFold?: RoundFoldInfo;
 	  };
 
 export type ToolRunLodGroup =
@@ -196,7 +227,7 @@ type MessageActivityPart =
 	| { kind: "content"; segment: Extract<RenderSegment, { kind: "message" }> };
 
 /**
- * 这条消息是不是「一轮的开始」（与 `vlist/round-group.ts` 的判据逐条对应）。
+ * 这条消息是不是「一轮的开始」（与后端 `server/services/narrator-rounds.ts` 的判据对应）。
  *
  * 这里只有 msg 可看（spec 还没产出），所以只能按 role + origin 判断：
  *   - 真人写的：`origin` 为 null / undefined / "user"；
@@ -204,7 +235,7 @@ type MessageActivityPart =
  * `origin="system"` 的系统注入（silent_progress / review 启动）不是轮首 ——
  * 它们仍是同一轮里的动作，继续并入 activity。
  */
-function isRoundHeadMessage(msg: NarratorMsg): boolean {
+export function isRoundHeadMessage(msg: NarratorMsg): boolean {
 	if (msg.role !== "user") return false;
 	const origin = (msg as { origin?: unknown }).origin;
 	if (origin === null || origin === undefined || origin === "user") return true;
@@ -222,11 +253,10 @@ function splitMessageSegmentForActivity(
 	compactAuxiliaryContent = false,
 ): MessageActivityPart[] | null {
 	// ⚠️ 「轮首」消息**不能**被吸进 activity 单元：一旦被折进折叠组，顶层 spec 序列
-	// 里就没有轮首了，整轮折叠与导航轨会一起失效（实测 LOD ≤2 的子代理会话里
-	// 派发任务那条消息整条消失，于是永远切不出轮）。
+	// 里就没有轮首了，导航轨跳不到它（实测 LOD ≤2 的子代理会话里派发任务那条
+	// 消息整条消失）。
 	//
-	// 判据与 `vlist/round-group.ts` 的 `isRoundStartSpec` 保持一致，但这里只能看
-	// msg（还没有 spec）：
+	// 判据与后端轮次索引一致，但这里只能看 msg（还没有 spec）：
 	//   - 真人写的（origin 为 null/undefined/"user"）；
 	//   - 子代理派发的任务（role=user + origin="assistant"）。
 	// `origin="system"` 的系统注入（silent_progress 等）不是轮首，仍照旧并入 activity。
@@ -429,6 +459,103 @@ function toolItemsFromToolRunSegment(
 }
 
 /**
+ * Text-only content parts fold into a finished round, one row per text block;
+ * anything else stays visible (null).
+ */
+function textItemsFromContentPart(
+	segment: Extract<RenderSegment, { kind: "message" }>,
+): ActivityTextInput[] | null {
+	if (segment.msg.role !== "assistant") return null;
+	const blocks = messageBody(segment.msg);
+	const indices = segment.visibleBlockIndices ?? blocks.map((_, i) => i);
+	const items: ActivityTextInput[] = [];
+	for (const blockIndex of indices) {
+		const block = blocks[blockIndex];
+		if (!block || block.type !== "text") return null;
+		const text = typeof block.text === "string" ? block.text : "";
+		if (text.trim().length === 0) continue;
+		items.push({ kind: "text", msg: segment.msg, blockIndex, text });
+	}
+	return items.length > 0 ? items : null;
+}
+
+/**
+ * The visible parts of a message segment, in order, for the round-fold pre-pass and
+ * walk: the same split `groupRenderUnits` applies, with a plain message (no reasoning,
+ * no auxiliary content) counted as one content part. Round heads have none.
+ */
+function messagePartsForRoundFold(
+	seg: Extract<RenderSegment, { kind: "message" }>,
+	compactAuxiliaryContent: boolean | undefined,
+): MessageActivityPart[] | null {
+	if (isRoundHeadMessage(seg.msg)) return null;
+	const parts = splitMessageSegmentForActivity(seg, compactAuxiliaryContent);
+	if (parts) return parts;
+	if (seg.msg.role !== "assistant") return null;
+	return [{ kind: "content", segment: seg }];
+}
+
+function createdAtMs(msg: NarratorMsg | undefined): number | undefined {
+	const raw = (msg as { createdAt?: unknown } | undefined)?.createdAt;
+	if (typeof raw !== "string" && typeof raw !== "number") return undefined;
+	const ms = typeof raw === "number" ? raw : Date.parse(raw);
+	return Number.isFinite(ms) ? ms : undefined;
+}
+
+interface RoundFoldPlan {
+	/** Round number of each segment (0 = before the first round head). */
+	roundOf: number[];
+	/** Rounds that are over: a later round has started. */
+	isFinished: (round: number) => boolean;
+	/** Segment index holding each finished round's final reply. */
+	finalSegment: Map<number, number>;
+	info: Map<number, RoundFoldInfo>;
+}
+
+/**
+ * Which rounds fold and where each one's final reply sits.
+ *
+ * A round is FINISHED once a later round head exists, so the latest round — the one
+ * the narrator may still be working on — never folds, and a round only folds at the
+ * moment the reader sends the next message. The final reply is the round's last
+ * visible assistant content part; it stays on screen while everything before it in
+ * the round (reasoning, tools, and the text written between them) folds.
+ */
+function planRoundFold(
+	segments: RenderSegment[],
+	compactAuxiliaryContent: boolean | undefined,
+): RoundFoldPlan {
+	const roundOf: number[] = [];
+	const heads: NarratorMsg[] = [];
+	const lastMessage = new Map<number, NarratorMsg>();
+	const finalSegment = new Map<number, number>();
+	let round = 0;
+	for (const [index, seg] of segments.entries()) {
+		if (seg.kind === "message" && isRoundHeadMessage(seg.msg)) {
+			round++;
+			heads[round] = seg.msg;
+		}
+		roundOf.push(round);
+		if (seg.kind === "message") {
+			lastMessage.set(round, seg.msg);
+			const parts = messagePartsForRoundFold(seg, compactAuxiliaryContent);
+			if (parts?.some((part) => part.kind === "content")) finalSegment.set(round, index);
+		} else {
+			const last = seg.sourceMessages[seg.sourceMessages.length - 1];
+			if (last) lastMessage.set(round, last);
+		}
+	}
+	const lastRound = round;
+	const info = new Map<number, RoundFoldInfo>();
+	for (let r = 0; r < lastRound; r++) {
+		const start = createdAtMs(heads[r]);
+		const end = createdAtMs(lastMessage.get(r));
+		info.set(r, start != null && end != null && end >= start ? { durationMs: end - start } : {});
+	}
+	return { roundOf, isFinished: (r) => r < lastRound, finalSegment, info };
+}
+
+/**
  * Group segments into render-units. At L1/L2 (`enabled`), reasoning runs and
  * adjacent tool-run segments — INCLUDING live ones — merge into activity units.
  * Visible answer content and user messages remain plain segment units and preserve
@@ -454,6 +581,12 @@ export function groupRenderUnits(
 		keepToolUseIds?: ReadonlySet<string>;
 		compactAuxiliaryContent?: boolean;
 		resolveQuestionStatus?: (toolUseId: string | undefined) => string | undefined;
+		/**
+		 * L1 only: fold each FINISHED round's process — reasoning, tools and the text
+		 * written between them — into one activity unit, leaving the round's opening
+		 * message and its final reply on screen. See `planRoundFold`.
+		 */
+		foldFinishedRounds?: boolean;
 	},
 ): RenderUnit[] {
 	// Communication bubbles keep their shape across streaming hand-off at EVERY LOD.
@@ -503,6 +636,11 @@ export function groupRenderUnits(
 	// does not overlap — it lists the same call twice, which is quieter and worse.
 	// A document-wide set settles it wherever the boundary happens to fall.
 	const persistedToolUseIds = collectPersistedFoldToolUseIds(segments);
+	const roundPlan = opts?.foldFinishedRounds
+		? planRoundFold(segments, opts.compactAuxiliaryContent)
+		: null;
+	/** Set while the pending unit collects a finished round's process. */
+	let pendingRoundFold: RoundFoldInfo | undefined;
 
 	const units: RenderUnit[] = [];
 	let pending: ActivityInput[] = [];
@@ -512,17 +650,22 @@ export function groupRenderUnits(
 	let pendingReasoningRuns = 0;
 
 	const flush = () => {
-		if (pending.length === 0) return;
+		if (pending.length === 0) {
+			pendingRoundFold = undefined;
+			return;
+		}
 		units.push({
 			kind: "activity",
 			items: pending,
 			sourceMessages: pendingMessages,
 			sourceSegments: pendingSegments,
+			...(pendingRoundFold ? { roundFold: pendingRoundFold } : {}),
 		});
 		pending = [];
 		pendingMessages = [];
 		pendingSegments = [];
 		pendingReasoningRuns = 0;
+		pendingRoundFold = undefined;
 	};
 	/**
 	 * Absorb items into the current unit, collapsing the HAND-OFF pair of a tool.
@@ -583,11 +726,24 @@ export function groupRenderUnits(
 		}
 	};
 
-	for (const seg of segments) {
+	for (const [segIndex, seg] of segments.entries()) {
+		const round = roundPlan?.roundOf[segIndex] ?? 0;
+		const foldingRound = roundPlan?.isFinished(round) === true;
+		if (foldingRound) {
+			// Units never span two rounds: a round head is a boundary anyway, but a
+			// window that starts mid-round must not merge into the next round either.
+			if (pending.length > 0 && pendingRoundFold === undefined) flush();
+			pendingRoundFold ??= roundPlan?.info.get(round) ?? {};
+		} else if (pendingRoundFold !== undefined) {
+			flush();
+		}
 		if (seg.kind === "message") {
-			const parts = splitMessageSegmentForActivity(seg, opts?.compactAuxiliaryContent);
+			const parts = foldingRound
+				? messagePartsForRoundFold(seg, opts?.compactAuxiliaryContent)
+				: splitMessageSegmentForActivity(seg, opts?.compactAuxiliaryContent);
 			if (parts) {
-				for (const part of parts) {
+				const lastContentPart = parts.findLastIndex((part) => part.kind === "content");
+				for (const [partIndex, part] of parts.entries()) {
 					if (part.kind === "reasoning") {
 						// One `stableKeyBase` per reasoning RUN, counted within the unit. The
 						// blocks of a run share it and are distinguished by their offset, so a
@@ -609,7 +765,18 @@ export function groupRenderUnits(
 							seg,
 						);
 					} else {
+						// Inside a finished round, text before the final reply folds with
+						// the process. The final reply, and any non-text content, stays.
+						const isFinalReply =
+							roundPlan?.finalSegment.get(round) === segIndex && partIndex === lastContentPart;
+						const textItems =
+							foldingRound && !isFinalReply ? textItemsFromContentPart(part.segment) : null;
+						if (textItems) {
+							absorb(textItems, [seg.msg], part.segment);
+							continue;
+						}
 						flush();
+						if (foldingRound) pendingRoundFold = roundPlan?.info.get(round) ?? {};
 						units.push({ kind: "segment", seg: part.segment });
 					}
 				}
@@ -639,6 +806,7 @@ export function groupRenderUnits(
 				// A kept batch renders as its own tool-run segment, at its original
 				// position between the folded stretches around it.
 				flush();
+				if (foldingRound) pendingRoundFold = roundPlan?.info.get(round) ?? {};
 				units.push({
 					kind: "segment",
 					seg: { ...seg, items: part.items, sourceMessages: partMessages },
@@ -648,6 +816,7 @@ export function groupRenderUnits(
 		}
 		// Boundary: flush the pending activity group, then render this segment.
 		flush();
+		if (foldingRound) pendingRoundFold = roundPlan?.info.get(round) ?? {};
 		units.push({ kind: "segment", seg });
 	}
 	flush();
