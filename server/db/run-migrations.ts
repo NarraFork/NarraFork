@@ -1221,7 +1221,17 @@ function legacyRequestRetirementReceipt(statements: readonly string[]): string |
  * Exported for tests so the statement-level error tolerance can be exercised against purpose-
  * built migration folders instead of only the committed journal.
  */
-export function applyPendingMigrationsByHash(sqlite: Database, migrationsFolder: string): void {
+export function applyPendingMigrationsByHash(
+	sqlite: Database,
+	migrationsFolder: string,
+	/**
+	 * Runs once the migrations ahead of the batched tool-result move have committed, before the
+	 * move. Startup passes its one-time data backfills: they are gated on columns the committed
+	 * migrations just added, so a move that then fails would otherwise leave them skipped for
+	 * good (the next start sees the columns already present).
+	 */
+	beforeLongMove?: () => void,
+): void {
 	const drainBefore = legacyToolOutputDrainPoint(sqlite, migrationsFolder);
 	if (drainBefore === null) {
 		applyMigrationBatch(sqlite, migrationsFolder);
@@ -1233,6 +1243,7 @@ export function applyPendingMigrationsByHash(sqlite: Database, migrationsFolder:
 	// leftovers in small committed batches (each frees its pages for the next), then apply the
 	// rest: its copy finds nothing left. A restart part-way resumes the move.
 	applyMigrationBatch(sqlite, migrationsFolder, drainBefore);
+	beforeLongMove?.();
 	drainLegacyToolOutputs(sqlite);
 	applyMigrationBatch(sqlite, migrationsFolder);
 }
@@ -2366,20 +2377,17 @@ export async function runMigrations(sqlite: Database): Promise<{
 	const hadAclGrantsTable = tableExists(sqlite, "acl_grants");
 	const hadUserGitIdentitiesTable = tableExists(sqlite, "user_git_identities");
 
-	const resolved = await resolveMigrationsFolder();
-	try {
-		// Apply migrations by hash-membership rather than Drizzle's timestamp watermark,
-		// so a database whose `__drizzle_migrations` was polluted by a branch/version with
-		// larger migration timestamps still gets every unapplied migration (issue #5769).
-		applyPendingMigrationsByHash(sqlite, resolved.folder);
-		if (completeDeferredLegacyRequestRetirement(sqlite)) {
-			logger.info("Completed deferred legacy request storage cleanup");
-		}
+	// One-time data backfills, gated on the pre-migration snapshot so a genuine upgrade (column
+	// about to be added) is told from an already-migrated database. Safe to run from both the
+	// standalone `db:migrate` process and server startup: whichever adds the column first
+	// performs the backfill; the other sees the column already present and skips it. They run
+	// once the columns they fill have committed: before the batched tool-result move when there
+	// is one (see applyPendingMigrationsByHash), otherwise after every migration.
+	let settled = false;
+	const settleCommittedSchema = () => {
+		if (settled) return;
+		settled = true;
 		repairMissingSpecTables(sqlite);
-		// Run one-time data backfills gated on the pre-migration snapshot. Safe to
-		// run from both the standalone `db:migrate` process and server startup —
-		// whichever adds the column first performs the backfill; the other sees the
-		// column already present and skips it.
 		if (!hadMfaEnabledColumn) {
 			backfillMfaEnabled(sqlite);
 		}
@@ -2406,6 +2414,18 @@ export async function runMigrations(sqlite: Database): Promise<{
 		if (!hadUserGitIdentitiesTable) {
 			backfillUserGitIdentities(sqlite);
 		}
+	};
+
+	const resolved = await resolveMigrationsFolder();
+	try {
+		// Apply migrations by hash-membership rather than Drizzle's timestamp watermark,
+		// so a database whose `__drizzle_migrations` was polluted by a branch/version with
+		// larger migration timestamps still gets every unapplied migration (issue #5769).
+		applyPendingMigrationsByHash(sqlite, resolved.folder, settleCommittedSchema);
+		if (completeDeferredLegacyRequestRetirement(sqlite)) {
+			logger.info("Completed deferred legacy request storage cleanup");
+		}
+		settleCommittedSchema();
 		return { source: resolved.source, folder: resolved.folder };
 	} finally {
 		resolved.cleanup?.();

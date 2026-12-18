@@ -489,6 +489,20 @@ function pageCount(database: Database): number {
  * if the drop migration copies them in one transaction. The runner moves them in committed
  * batches first, so about one batch of headroom is enough.
  */
+test("a fresh database applies every migration in one batch without the move", () => {
+	const journal = readJournal();
+	const database = new Database(":memory:");
+	databases.push(database);
+	let hookRuns = 0;
+	applyPendingMigrationsByHash(database, migrationsFolder(journal.entries, journal), () => {
+		hookRuns++;
+	});
+	expect(hookRuns).toBe(0);
+	expect(
+		(database.query("SELECT count(*) AS c FROM __drizzle_migrations").get() as { c: number }).c,
+	).toBe(journal.entries.length);
+});
+
 test("leftover legacy results move in committed batches with headroom for one batch", () => {
 	const journal = readJournal();
 	const drop = migrationIndex(
@@ -568,10 +582,23 @@ test("an interrupted move keeps its committed batches and finishes on the next s
 	// The 20 MB result alone does not fit, but every batch before it does.
 	database.run(`PRAGMA max_page_count = ${limit}`);
 	const all = migrationsFolder(journal.entries, journal);
-	expect(() => applyPendingMigrationsByHash(database, all)).toThrow(/full/);
-
 	const recorded = () =>
 		(database.query("SELECT count(*) AS c FROM __drizzle_migrations").get() as { c: number }).c;
+	const legacyLeft = () =>
+		(
+			database
+				.query("SELECT count(*) AS c FROM narrator_tool_calls WHERE output_json IS NOT NULL")
+				.get() as { c: number }
+		).c;
+	// Startup's one-time backfills run here: after the earlier migrations committed, before the
+	// move, so a move that fails cannot leave them skipped on the next start.
+	const hookSaw: Array<{ recorded: number; legacyLeft: number }> = [];
+	expect(() =>
+		applyPendingMigrationsByHash(database, all, () =>
+			hookSaw.push({ recorded: recorded(), legacyLeft: legacyLeft() }),
+		),
+	).toThrow(/full/);
+	expect(hookSaw).toEqual([{ recorded: drop, legacyLeft: small.length + 1 }]);
 	expect(recorded()).toBe(drop);
 	expect(
 		database.query("SELECT id FROM narrator_tool_calls WHERE output_json IS NOT NULL").all(),
@@ -581,7 +608,8 @@ test("an interrupted move keeps its committed batches and finishes on the next s
 	).toBe(small.length);
 
 	database.run(`PRAGMA max_page_count = ${limit + (24 * 1024 * 1024) / pageSize}`);
-	applyPendingMigrationsByHash(database, all);
+	applyPendingMigrationsByHash(database, all, () => hookSaw.push({ recorded: -1, legacyLeft: -1 }));
+	expect(hookSaw.length).toBe(2);
 
 	expect(recorded()).toBe(journal.entries.length);
 	expect(
