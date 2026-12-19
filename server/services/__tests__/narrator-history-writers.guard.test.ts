@@ -81,6 +81,8 @@ const DIRECT_WRITERS: Record<string, string> = {
 	"server/services/narrator-purge.ts": "background purge of deleted sessions",
 	"server/services/narrator-session.ts": "partial cleanup, interrupted calls",
 	"server/services/narrator-refs-backfill.ts": "lazy fork ref backfill",
+	"server/services/execution-plan-compaction.ts":
+		"rewrites execution_targets_json to its compact form under a CAS on the stored text; no watched column",
 	"server/services/narrator-refs/seq-store.ts": "ref seq shifting",
 	"server/services/subagent-extract.ts": "subagent extraction copy",
 	// Bulk jobs: import, cleanup, migration, revision triggers.
