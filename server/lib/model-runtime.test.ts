@@ -265,22 +265,25 @@ describe("bounded runtime projections", () => {
 				buildRuntimeModelSummary({ selection: "openai:gpt-6.2-sol" }).reasoning.levels,
 			).not.toEqual(["low", "medium", "high", "xhigh", "max"]);
 			expect(buildRuntimeModelSummary({ selection: "auto:gpt-6.2-sol" }).reasoning).toEqual({});
-			expect(
-				buildRuntimeModelSummary({
-					selection: "auto:gpt-6.2-sol",
-					observation: {
-						requestedModel: "auto:gpt-6.2-sol",
-						provider: "runtime-nug",
-						model: "codex:gpt-6.2-sol",
-						concreteValue: selection,
-						resolvedAt: 10,
-					},
-				}).reasoning.canDisable,
-			).toBe(false);
+			const autoSelection = {
+				selection: "auto:gpt-6.2-sol",
+				observation: {
+					requestedModel: "auto:gpt-6.2-sol",
+					provider: "runtime-nug",
+					model: "codex:gpt-6.2-sol",
+					concreteValue: selection,
+					resolvedAt: 10,
+				},
+			};
+			expect(buildRuntimeModelSummary(autoSelection).reasoning.canDisable).toBe(false);
 			for (const tiers of [[], [{ id: "priority" }], ["ultrafast"]] as const) {
 				setNugCachedModels("runtime-gateway", [{ id: "codex:gpt-6.2-sol", service_tiers: tiers }]);
 				const ids = tiers.map((entry) => (typeof entry === "string" ? entry : entry.id));
 				expect(buildRuntimeModelSummary({ selection }).fastModeTiers).toEqual(ids);
+				const auto = buildRuntimeModelSummary(autoSelection);
+				expect(auto.fastModeTiers).toEqual(["priority", "ultrafast"]);
+				expect(auto.concreteValue).toBe(selection);
+				expect(auto.capabilities?.channelType).toBe("codex");
 				expect(fastModeTierForRequest("runtime-nug", selection, "ultrafast")).toBe(
 					ids.includes("ultrafast") ? "ultrafast" : undefined,
 				);

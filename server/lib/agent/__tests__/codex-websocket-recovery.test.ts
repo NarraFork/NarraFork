@@ -11,9 +11,10 @@
  * Each server below speaks the subset of the protocol the transport reads:
  * `response.created` → optional content → `response.completed`.
  */
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import type { RecordingFrame, RecordingRequest, RequestRecording } from "@shared/request-recording";
 import type { ServerWebSocket } from "bun";
+import NodeWebSocket from "ws";
 import {
 	type CodexResponsesRequestBody,
 	CodexWebSocketRetryableError,
@@ -776,6 +777,77 @@ test("an explicit policy refusal outranks an incomplete output-limit reason", as
 		message: "blocked",
 	});
 	expect(server.requests).toHaveLength(1);
+});
+
+const rejectedTier = JSON.stringify({
+	type: "error",
+	status: 400,
+	error: { message: "Unsupported parameter: service_tier" },
+});
+
+function speedRequest(): CodexResponsesRequestBody {
+	return {
+		model: "gpt-6.2-sol",
+		stream: true,
+		input: [userMessage("hello")] as CodexResponsesRequestBody["input"],
+		service_tier: "ultrafast",
+	};
+}
+
+test("a rejected speed retries on a fresh socket with a standard hint and signature", async () => {
+	const server = startServer(({ requestIndex, send }) => {
+		if (requestIndex === 0) return send(rejectedTier);
+		for (const frame of completedFrames(`speed-${requestIndex}`, "ok")) send(frame);
+	});
+	activeServer = server;
+	// Exercise the official-domain header policy, but connect only to our local fixture.
+	const target = server.baseUrl.replace("http:", "ws:");
+	const native = NodeWebSocket;
+	mock.module("ws", () => ({
+		default: class extends native {
+			constructor(_url: string | URL, options?: NodeWebSocket.ClientOptions) {
+				super(target, options);
+			}
+		},
+	}));
+	try {
+		const official = { ...server, baseUrl: "https://chatgpt.com/backend-api/codex" };
+		const request = speedRequest();
+		expect(collectText(await runStream(official, { request }))).toBe("ok");
+		expect(request.service_tier).toBe("ultrafast");
+		expect(server.requests.map(({ body }) => body.service_tier)).toEqual(["ultrafast", undefined]);
+		expect(server.handshakes.map((h) => h.get("x-codex-routing-hint"))).toEqual([
+			"model=gpt-6.2-sol;tier=ultrafast",
+			"model=gpt-6.2-sol",
+		]);
+		expect(server.requests[1].body.input).toEqual(request.input);
+		expect(server.requests[1].body.previous_response_id).toBeUndefined();
+		const next = speedRequest();
+		delete next.service_tier;
+		next.input.push(userMessage("follow up") as (typeof next.input)[number]);
+		await runStream(official, { request: next });
+		expect(server.requests[2].body.previous_response_id).toBe("speed-1");
+		expect(server.connectionCount()).toBe(2);
+	} finally {
+		mock.module("ws", () => ({ default: native }));
+	}
+});
+
+test("a second service tier rejection on close does not replay again", async () => {
+	activeServer = startServer(({ close }) => close(1011, rejectedTier));
+	const error = await runStream(activeServer, { request: speedRequest() }).catch((e) => e);
+	expect(error).toBeInstanceOf(ProviderInvalidStateError);
+	expect(activeServer.requests).toHaveLength(2);
+});
+
+test("never resend a service tier rejection after visible output", async () => {
+	activeServer = startServer(({ send }) => {
+		send(JSON.stringify({ type: "response.output_text.delta", delta: "partial", output_index: 0 }));
+		send(rejectedTier);
+	});
+	const error = await runStream(activeServer, { request: speedRequest() }).catch((e) => e);
+	expect(error).toBeInstanceOf(ProviderInvalidStateError);
+	expect(activeServer.requests).toHaveLength(1);
 });
 
 test("reconnects and completes the turn when upstream reports its connection limit", async () => {

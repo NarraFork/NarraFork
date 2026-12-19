@@ -228,9 +228,9 @@ export function buildRuntimeModelSummary(input: {
 				contextWindow: profile.contextWindowSource?.layer,
 			};
 		}
-		// A speed preference can be set before Auto runs, or while another route is
-		// serving the same model. Never pick a provider or fabricate observed capabilities.
-		if (autoModelId && !summary.fastModeTiers) {
+		// Auto's logical model determines the menu even if the last gateway supports
+		// only a subset. The actual adapter filters the selection on each request.
+		if (autoModelId) {
 			const id = canonicalCatalogModelId(autoModelId) ?? autoModelId;
 			if (getBuiltinCodexModels().includes(id)) {
 				const { card } = getEffectiveModelProfile(`codex:${id}`, { own: false });

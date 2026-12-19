@@ -32,6 +32,7 @@ import {
 import type { ParsedStreamEvent } from "./provider";
 import { type ApiRequestDumpCollector, sanitizeHeaders } from "./request-dump";
 import { createRequestBodyEncoder } from "./request-json";
+import { parseUnsupportedParameter } from "./unsupported-parameter-fallback";
 
 const RESPONSES_WS_BETA_HEADER = "responses_websockets=2026-02-06";
 const TURN_STATE_HEADER = "x-codex-turn-state";
@@ -118,6 +119,7 @@ export interface CodexWrappedErrorEvent {
 	status_code?: number;
 	error?: {
 		code?: string;
+		param?: string;
 		message?: string;
 		type?: string;
 		plan_type?: string;
@@ -1350,7 +1352,10 @@ export async function* streamCodexResponsesWebSocket(
 	session.busy = true;
 	// The provider's built request stays read-only during dispatch. Own the root and
 	// input array; stable JSON signatures, not caller objects, survive in the session.
-	const request = { ...options.request, input: options.request.input.slice() };
+	const request: CodexResponsesRequestBody = {
+		...options.request,
+		input: options.request.input.slice(),
+	};
 	let connection: ReusableWebSocketConnection | null = null;
 	let completed = false;
 	let responseId = "";
@@ -1370,17 +1375,19 @@ export async function* streamCodexResponsesWebSocket(
 			await resetSession(session, false);
 		}
 		const encodeRequest = createRequestBodyEncoder();
-		const requestSnapshot = await snapshotRequest(request, options.signal, encodeRequest);
+		let requestSnapshot = await snapshotRequest(request, options.signal, encodeRequest);
 		let reconnectCount = 0;
 		let connectionLimitReconnects = 0;
 		let previousResponseRetries = 0;
 		let hasYieldedEvents = false;
-		const handshakeHeaders = buildHandshakeHeaders(options);
-		// The upgrade is immutable for the socket's lifetime. Turn metadata belongs in
-		// each response.create body, where later turns can replace it without reusing a
-		// stale handshake value. Keep buildHandshakeHeaders' explicit helper behavior,
-		// but never put this per-turn field on the production transport's upgrade.
-		removeHandshakeHeader(handshakeHeaders, TURN_METADATA_HEADER);
+		const prepareHandshake = () => {
+			const headers = buildHandshakeHeaders({ ...options, request });
+			// The upgrade is immutable. Turn metadata belongs in each response.create,
+			// including after a change to the body or its routing hint.
+			removeHandshakeHeader(headers, TURN_METADATA_HEADER);
+			return headers;
+		};
+		let handshakeHeaders = prepareHandshake();
 		let requestReported = false;
 		const beginAttempt = () =>
 			options.requestDump?.beginResponseAttempt({
@@ -1639,6 +1646,34 @@ export async function* streamCodexResponsesWebSocket(
 			if (frame.type === "error") {
 				throw frame.error;
 			}
+			const wrappedError = parseCodexWrappedError(
+				frame.type === "close" ? frame.reason : frame.text,
+			);
+			if (
+				wrappedError &&
+				(wrappedError.status ?? wrappedError.status_code) === 400 &&
+				request.service_tier &&
+				!hasYieldedEvents &&
+				!options.signal.aborted &&
+				!wrappedPolicyViolationCode(wrappedError) &&
+				(parseUnsupportedParameter(wrappedError.error?.message) === "service_tier" ||
+					(wrappedError.error?.code === "unsupported_parameter" &&
+						wrappedError.error.param === "service_tier"))
+			) {
+				// One request-local retry: a different account may accept this tier. A fresh
+				// connection must carry the standard-speed hint and a full, re-signed input.
+				logger.warn("Codex WebSocket rejected service_tier; retrying without it", {
+					model: options.model,
+					tier: request.service_tier,
+					narratorId: options.narratorId,
+				});
+				delete request.service_tier;
+				requestSnapshot = await snapshotRequest(request, options.signal, encodeRequest);
+				handshakeHeaders = prepareHandshake();
+				if (await reconnectAndResend()) continue;
+				yield { silentDisconnect: true };
+				return;
+			}
 			if (frame.type === "close") {
 				if (options.signal.aborted) {
 					await resetSession(session, false);
@@ -1646,7 +1681,7 @@ export async function* streamCodexResponsesWebSocket(
 					return;
 				}
 
-				const closeWrappedError = parseCodexWrappedError(frame.reason);
+				const closeWrappedError = wrappedError;
 				if (closeWrappedError) {
 					const status = closeWrappedError.status ?? closeWrappedError.status_code;
 					const errorCode = closeWrappedError.error?.code ?? closeWrappedError.error?.type;
@@ -1807,7 +1842,6 @@ export async function* streamCodexResponsesWebSocket(
 				return;
 			}
 
-			const wrappedError = parseCodexWrappedError(frame.text);
 			if (wrappedError) {
 				const status = wrappedError.status ?? wrappedError.status_code;
 				const error = formatWrappedError(wrappedError);
