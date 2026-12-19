@@ -145,7 +145,9 @@ test("PG display port invalid URL/connection errors never expose credential sent
 							const field =
 								table === narratorToolCalls && descriptor.field === "outputJson"
 									? "legacyOutputJson"
-									: descriptor.field;
+									: descriptor.field === "hasComposerDocument"
+										? "composerDocument"
+										: descriptor.field;
 							expect(descriptor.column).toBe(columns[field].name);
 						}
 					}
@@ -180,6 +182,46 @@ test("PG display port invalid URL/connection errors never expose credential sent
 						},
 					});
 					expect(JSON.stringify(rows)).not.toContain("PRIVATE_CREATOR_PASSWORD");
+
+					// Both sides of the result move must be bounded BEFORE the driver transfers
+					// the field. Reading with an artificially small ceiling also exercises byte admission.
+					const bounded = () =>
+						readNarratorDisplayMessages(source, ["shared"], {
+							ioBudget: 64,
+							maxRawBytes: 80 * 1024,
+							boundedHistory: true,
+						});
+					const bulk = "字".repeat(150_000);
+					await client.sql.unsafe(
+						"UPDATE narrator_tool_calls SET input_json=$1,output_json=$2 WHERE id='z'",
+						[JSON.stringify({ command: `run ${bulk}` }), JSON.stringify(`result ${bulk}`)],
+					);
+					const legacy = (await bounded())[0].toolCalls[0];
+					expect(legacy).toMatchObject({
+						id: "z",
+						executionAttempt: 10,
+						executionTarget: { deviceId: "exact-device" },
+						inputJson: { command: { _truncated: true, preview: `run ${bulk}`.slice(0, 64) } },
+						outputJson: { _truncated: true, preview: `result ${bulk}`.slice(0, 64) },
+					});
+					await client.sql.unsafe(
+						"INSERT INTO narrator_tool_outputs(tool_call_id,output_json) VALUES ('z',$1)",
+						[JSON.stringify({ _text: "side", _metadata: { hidden: bulk } })],
+					);
+					expect((await bounded())[0].toolCalls[0].outputJson).toMatchObject({
+						_text: "side",
+						_omitted: { _truncated: true, preview: "" },
+					});
+					// Only the anchor fits. Rebind both payload queries to the selected
+					// ids; the other candidate must never be transferred or decoded.
+					const short = await readNarratorDisplayMessages(source, ["shared", "private-message"], {
+						boundedHistory: true,
+						historyAnchor: 1,
+						maxRawBytes: 8192,
+						ioBudget: 8192,
+					});
+					expect(short.map((row) => row.id)).toEqual(["private-message"]);
+					await client.sql.unsafe("DELETE FROM narrator_tool_outputs WHERE tool_call_id='z'");
 
 					const cjk = "真实PG大字段😀".repeat(100_000);
 					const input = { command: "pwd", body: `PG_RAW_DISPLAY_SENTINEL${cjk}` };

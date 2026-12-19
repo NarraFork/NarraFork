@@ -14,6 +14,7 @@ import {
 	type FileReferenceSnapshot,
 	fileReferenceMessageForDisplay,
 } from "@shared/file-reference";
+import { HISTORY_DETAIL_MAX_BYTES } from "@shared/history-display";
 import { MAX_MEDIA_ATTACHMENTS, type MediaRef } from "@shared/media-attachments";
 import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
 import type { OutlinePlanDecisionResponse } from "@shared/outline-api";
@@ -421,6 +422,7 @@ import {
 } from "../services/narrator-export";
 import { resolveNarratorFastMode } from "../services/narrator-fast-mode";
 import { getNarratorGitSummary } from "../services/narrator-git-summary";
+import { readHistoryDetail } from "../services/narrator-history-detail";
 import {
 	countNarratorMessageRefs,
 	countNarratorMessageRefsBatch,
@@ -4689,6 +4691,24 @@ narratorRoutes.get("/:id/history-recovery", async (c) => {
 	const id = c.req.param("id");
 	const recovery = await narratorService.getHistoryRecovery(id);
 	return c.json(recovery);
+});
+
+// Private display fallback only. The holder's read gate and visible ref must
+// still match after the asynchronous read, including when it shares a fork row.
+narratorRoutes.get("/:id/history-detail/:messageId", async (c) => {
+	const id = c.req.param("id");
+	getAuthorizedNarratorGate(c, id, "read") ?? (await requireNarratorGateAccess(c, id, "read"));
+	const page = await readHistoryDetail(
+		id,
+		c.req.param("messageId"),
+		c.req.query(),
+		c.req.raw.signal,
+		() => requireNarratorGateAccess(c, id, "read"),
+	);
+	const body = JSON.stringify(page);
+	if (Buffer.byteLength(body) > HISTORY_DETAIL_MAX_BYTES)
+		throw new AppError("History detail exceeds its byte budget", 413, "HISTORY_DETAIL_TOO_LARGE");
+	return c.body(body, 200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
 });
 
 // Full-text search within this narrator's own conversation history.

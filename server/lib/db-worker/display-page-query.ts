@@ -5,7 +5,11 @@ import {
 	DisplayJsonAllocationBudget,
 	storedDisplayAllocationBudget,
 } from "./display-page-json-budget";
-import { projectDisplayToolCall, projectNarratorDisplayMessage } from "./display-page-projection";
+import {
+	projectDisplayToolCall,
+	projectNarratorDisplayMessage,
+	redactClearedDisplayTools,
+} from "./display-page-projection";
 import {
 	type DISPLAY_FIXTURE_LIMITS,
 	DISPLAY_PAGE_LIMITS,
@@ -16,6 +20,8 @@ import {
 	type NarratorDisplayToolCall,
 	validateDisplayPageRequest,
 } from "./display-page-protocol";
+import { boundedToolColumnSql, boundedToolPreview } from "./display-page-tool-io";
+import { DisplayWindow, displayOutputLimit } from "./display-window";
 
 export interface DisplayColumn {
 	column: string;
@@ -78,9 +84,12 @@ function selection(
 	alias: string,
 	descriptors: readonly DisplayColumn[],
 	fromBlocks = false,
+	boundedHistory = false,
 ): string {
 	return descriptors
 		.map(({ column, field }) => {
+			if (boundedHistory && (column === "input_json" || column === "output_json"))
+				return boundedToolColumnSql(alias, column, "sqlite").selection;
 			if (field === "contentJson" && fromBlocks) return `${bodySql(alias, true)} AS "${field}"`;
 			if (field === "outputJson") return `${toolOutputSql(alias)} AS "${field}"`;
 			return `${field === "hasComposerDocument" ? `(${alias}."${column}" IS NOT NULL)` : `${alias}."${column}"`} AS "${field}"`;
@@ -92,13 +101,18 @@ function storedBytes(
 	alias: string,
 	descriptors: readonly DisplayColumn[],
 	fromBlocks = false,
+	boundedHistory = false,
 ): string {
 	return descriptors
 		.map(({ column, field }) => {
+			if (boundedHistory && (column === "input_json" || column === "output_json"))
+				return boundedToolColumnSql(alias, column, "sqlite").storedBytes;
 			if (field === "hasComposerDocument") return "1";
 			if (field === "contentJson" && fromBlocks) return `coalesce(${bodyBytesSql(alias, true)}, 0)`;
 			if (field === "outputJson") return `coalesce(${toolOutputBytesSql(alias, blobLength)}, 0)`;
-			return `coalesce(length(CAST(${alias}."${column}" AS BLOB)), 0)`;
+			// Plain column octet_length reads the record header, not a cast of
+			// an entire unadmitted legacy body or edited original.
+			return `coalesce(octet_length(${alias}."${column}"), 0)`;
 		})
 		.join(" + ");
 }
@@ -107,6 +121,7 @@ export function decodeDisplayRow(
 	row: Record<string, unknown>,
 	descriptors: readonly DisplayColumn[],
 	budget: DisplayJsonAllocationBudget,
+	boundedIoBudget?: number,
 ): Record<string, unknown> {
 	const decoded: Record<string, unknown> = {};
 	for (const descriptor of descriptors) {
@@ -117,6 +132,17 @@ export function decodeDisplayRow(
 					"DISPLAY_PAGE_INVALID_JSON",
 					`Invalid stored display field: ${descriptor.field}`,
 				);
+			if (
+				boundedIoBudget !== undefined &&
+				(descriptor.field === "inputJson" || descriptor.field === "outputJson")
+			) {
+				const preview = boundedToolPreview(row, descriptor.field, value, boundedIoBudget);
+				if (preview) {
+					budget.reserveJson(JSON.stringify(preview));
+					decoded[descriptor.field] = preview;
+					continue;
+				}
+			}
 			budget.reserveJson(value);
 			try {
 				decoded[descriptor.field] = JSON.parse(value);
@@ -152,6 +178,7 @@ export function runDisplayPageQuery(
 	limits: Limits = DISPLAY_PAGE_LIMITS,
 ): DisplayPageMessagesResult {
 	validateDisplayPageRequest(input, limits);
+	const boundedHistory = input.boundedHistory === true;
 	const deadlineAt = Math.min(input.deadlineAt, Date.now() + limits.timeoutMs);
 	const fromBlocks = input.bodiesFromBlocks === true;
 	const maxRawBytes = Math.min(input.maxRawBytes ?? limits.maxRawBytes, limits.maxRawBytes);
@@ -164,12 +191,13 @@ export function runDisplayPageQuery(
 	};
 	checkDeadline();
 	if (input.messageIds.length === 0) return { messages: [], rawBytes: 0, outputBytes: 2 };
-	const placeholders = input.messageIds.map(() => "?").join(", ");
-	const messageWhere = `m.id IN (${placeholders})`;
-	const toolsWhere = `tc.message_id IN (${placeholders})`;
+	let ids = input.messageIds;
+	const placeholders = () => ids.map(() => "?").join(", ");
+	const messageWhere = () => `m.id IN (${placeholders()})`;
+	const toolsWhere = () => `tc.message_id IN (${placeholders()})`;
 	// The same exact comparator as latestToolCallAttempts, scoped by canonical MESSAGE,
 	// not narrator/holder. No skipped-attempt raw bodies are selected or parsed.
-	const latestWhere = `${toolsWhere} AND NOT EXISTS (
+	const latestWhere = () => `${toolsWhere()} AND NOT EXISTS (
 		SELECT 1 FROM narrator_tool_calls newer
 		WHERE newer.message_id = tc.message_id AND newer.tool_use_id = tc.tool_use_id AND (
 			coalesce(newer.execution_attempt, 0) > coalesce(tc.execution_attempt, 0) OR (
@@ -182,7 +210,7 @@ export function runDisplayPageQuery(
 	const queryRows = <T extends Record<string, unknown>>(query: string, visit: (row: T) => void) => {
 		const statement = sqlite.prepare<T, string[]>(query);
 		try {
-			for (const row of statement.iterate(...input.messageIds)) {
+			for (const row of statement.iterate(...ids)) {
 				checkDeadline();
 				visit(row);
 			}
@@ -192,24 +220,19 @@ export function runDisplayPageQuery(
 	};
 
 	return sqlite.transaction(() => {
-		let rawBytes = 0;
+		const window = new DisplayWindow(input, maxRawBytes);
 		let rowCount = 0;
-		const addRawBytes = (bytes: number) => {
-			if (!Number.isSafeInteger(bytes) || bytes < 0) budgetError("invalid storage byte accounting");
-			rawBytes += bytes;
-			if (rawBytes > maxRawBytes) budgetError("the raw UTF-8 byte budget");
-		};
 		let messageCount = 0;
 		// All raw fields (including originalContentJson and small scalars) are charged,
 		// and only the four PUBLIC creator fields are ever read from users.
-		queryRows<{ bytes: number }>(
-			`SELECT (${storedBytes("m", DISPLAY_MESSAGE_COLUMNS, fromBlocks)} + ${storedBytes("u", CREATOR_COLUMNS)}) AS bytes
+		queryRows<{ messageId: string; bytes: number }>(
+			`SELECT m.id AS messageId, (${storedBytes("m", DISPLAY_MESSAGE_COLUMNS, fromBlocks)} + ${storedBytes("u", CREATOR_COLUMNS)}) AS bytes
 			FROM narrator_messages m LEFT JOIN users u ON u.id = m.created_by
-			WHERE ${messageWhere} LIMIT ${limits.maxInputIds + 1}`,
+			WHERE ${messageWhere()} LIMIT ${limits.maxInputIds + 1}`,
 			(row) => {
 				messageCount++;
 				rowCount++;
-				addRawBytes(row.bytes);
+				window.add(row.messageId, row.bytes);
 			},
 		);
 		if (messageCount !== input.messageIds.length)
@@ -220,27 +243,26 @@ export function runDisplayPageQuery(
 		// Bound even the discarded-attempt metadata work. LIMIT n+1 detects overflow
 		// without COUNT(*) or unbounded .all(); the deadline also covers SQL execution.
 		queryRows(
-			`SELECT tc.id FROM narrator_tool_calls tc WHERE ${toolsWhere} LIMIT ${limits.maxRows + 1}`,
+			`SELECT tc.id FROM narrator_tool_calls tc WHERE ${toolsWhere()} LIMIT ${limits.maxRows + 1}`,
 			() => {
 				if (++rowCount > limits.maxRows) budgetError("the tool row budget");
 			},
 		);
-		let toolCount = 0;
-		queryRows<{ bytes: number }>(
-			`SELECT (${storedBytes("tc", DISPLAY_TOOL_COLUMNS)}) AS bytes
-			FROM narrator_tool_calls tc WHERE ${latestWhere} LIMIT ${limits.maxRows + 1}`,
-			(row) => {
-				toolCount++;
-				addRawBytes(row.bytes);
-			},
+		queryRows<{ messageId: string; bytes: number }>(
+			`SELECT tc.message_id AS messageId, (${storedBytes("tc", DISPLAY_TOOL_COLUMNS, false, boundedHistory)}) AS bytes
+			FROM narrator_tool_calls tc WHERE ${latestWhere()} LIMIT ${limits.maxRows + 1}`,
+			(row) => window.add(row.messageId, row.bytes, true),
 		);
 		checkDeadline();
+		const admitted = window.select();
+		ids = admitted.ids;
+		const { rawBytes, toolCount } = admitted;
 		const allocation = storedDisplayAllocationBudget(
 			rawBytes,
-			messageCount,
+			ids.length,
 			toolCount,
 			DISPLAY_MESSAGE_COLUMNS.length,
-			DISPLAY_TOOL_COLUMNS.length,
+			DISPLAY_TOOL_COLUMNS.length + (boundedHistory ? 2 : 0), // _inputJsonBytes and _outputJsonBytes
 			deadlineAt,
 			limits.maxPreparedBytes,
 		);
@@ -253,7 +275,7 @@ export function runDisplayPageQuery(
 			u.id AS _creatorId, u.username AS _creatorUsername,
 			u.avatar_color AS _creatorAvatarColor, u.avatar_image_id AS _creatorAvatarImageId
 			FROM narrator_messages m LEFT JOIN users u ON u.id = m.created_by
-			WHERE ${messageWhere} LIMIT ${limits.maxInputIds}`,
+			WHERE ${messageWhere()} LIMIT ${limits.maxInputIds}`,
 			(row) => {
 				const decoded = decodeDisplayRow(row, DISPLAY_MESSAGE_COLUMNS, allocation);
 				const message: NarratorDisplayMessage = {
@@ -280,10 +302,32 @@ export function runDisplayPageQuery(
 			},
 		);
 		if (blockBodied.length) {
-			const bodies = blockBodies(sqlite, blockBodied, (stored) => {
-				checkDeadline();
-				allocation.reserveJson(stored);
-			});
+			const bodies = blockBodies(
+				sqlite,
+				blockBodied,
+				(stored) => {
+					checkDeadline();
+					allocation.reserveJson(stored);
+				},
+				input.boundedHistory
+					? (id, layout) => {
+							if (++rowCount > limits.maxRows) budgetError("the block row budget");
+							if (layout.length < 0)
+								throw new DisplayPageReadError(
+									"DISPLAY_PAGE_INVALID_JSON",
+									"Invalid block payload",
+								);
+							const message = byId.get(id);
+							if (!message)
+								throw new DisplayPageReadError(
+									"DISPLAY_PAGE_REFERENCES_CHANGED",
+									"Unexpected block owner",
+								);
+							message.displayLayout ??= [];
+							message.displayLayout.push(layout);
+						}
+					: undefined,
+			);
 			for (const id of blockBodied) {
 				const message = byId.get(id);
 				if (message) message.contentJson = bodies.get(id) ?? [];
@@ -292,17 +336,18 @@ export function runDisplayPageQuery(
 		for (const [id, message] of byId)
 			byId.set(id, projectNarratorDisplayMessage(message, input.ioBudget));
 		queryRows<Record<string, unknown>>(
-			`SELECT ${selection("tc", DISPLAY_TOOL_COLUMNS)} FROM narrator_tool_calls tc
-			WHERE ${latestWhere} ORDER BY tc.created_at, tc.id LIMIT ${limits.maxRows}`,
+			`SELECT ${selection("tc", DISPLAY_TOOL_COLUMNS, false, boundedHistory)} FROM narrator_tool_calls tc
+			WHERE ${latestWhere()} ORDER BY tc.created_at, tc.id LIMIT ${limits.maxRows}`,
 			(row) => {
 				const toolCall = decodeDisplayRow(
 					row,
 					DISPLAY_TOOL_COLUMNS,
 					allocation,
+					boundedHistory ? input.ioBudget : undefined,
 				) as NarratorDisplayToolCall;
 				byId
 					.get(toolCall.messageId)
-					?.toolCalls.push(projectDisplayToolCall(toolCall, input.ioBudget));
+					?.toolCalls.push(projectDisplayToolCall(toolCall, input.ioBudget, boundedHistory));
 			},
 		);
 		const messages: NarratorDisplayMessage[] = [];
@@ -313,7 +358,7 @@ export function runDisplayPageQuery(
 			256,
 		);
 		// Incremental accumulation: never collect an unbounded output and slice it.
-		for (const id of input.messageIds) {
+		for (const id of ids) {
 			checkDeadline();
 			const message = byId.get(id);
 			if (!message)
@@ -321,10 +366,13 @@ export function runDisplayPageQuery(
 					"DISPLAY_PAGE_REFERENCES_CHANGED",
 					"Display message disappeared during read",
 				);
+			window.checkBody(message.contentJson);
+			if (boundedHistory) redactClearedDisplayTools(message);
 			const serialized = JSON.stringify(message);
 			const bytes = Buffer.byteLength(serialized);
 			outputBytes += bytes + (messages.length ? 1 : 0);
-			if (outputBytes > limits.maxOutputBytes) budgetError("the projected UTF-8 byte budget");
+			if (outputBytes > displayOutputLimit(input, limits.maxOutputBytes))
+				budgetError("the projected UTF-8 byte budget");
 			outputAllocation.reserveJson(serialized, bytes);
 			messages.push(message);
 		}

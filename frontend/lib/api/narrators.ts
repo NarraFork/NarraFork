@@ -16,6 +16,11 @@ import type {
 } from "@shared/file-change-protocol";
 import type { FileReference } from "@shared/file-reference";
 import type { GitWorkspaceSummary } from "@shared/git-workspace";
+import {
+	HISTORY_DETAIL_MAX_BYTES,
+	type HistoryDetailPage,
+	type HistoryFallback,
+} from "@shared/history-display";
 import type { HumanAttentionPage } from "@shared/human-attention";
 import type { MediaRef } from "@shared/media-attachments";
 import type { ModelTraceOptions } from "@shared/modeltrace-result";
@@ -1251,6 +1256,26 @@ export const narratorsApi = {
 			`/narrators/${id}/message-location/${encodeURIComponent(messageId)}`,
 			{ signal },
 		),
+	getHistoryDetail: (
+		narratorId: string,
+		messageId: string,
+		opts: Pick<HistoryFallback, "bodyRevision" | "stateRevision"> & {
+			offset?: number;
+			afterToolId?: string;
+			signal?: AbortSignal;
+		},
+	) => {
+		const params = new URLSearchParams({
+			bodyRevision: String(opts.bodyRevision),
+			stateRevision: String(opts.stateRevision),
+		});
+		if (opts.offset != null) params.set("offset", String(opts.offset));
+		if (opts.afterToolId != null) params.set("afterToolId", opts.afterToolId);
+		return request<HistoryDetailPage>(
+			`/narrators/${encodeURIComponent(narratorId)}/history-detail/${encodeURIComponent(messageId)}?${params}`,
+			{ signal: opts.signal, maxResponseBytes: HISTORY_DETAIL_MAX_BYTES },
+		);
+	},
 	// Bounded oversized-message scan used when the timeline cannot paginate.
 	getHistoryRecovery: (id: string, signal?: AbortSignal) =>
 		request<HistoryRecoveryResult>(`/narrators/${id}/history-recovery`, { signal }),

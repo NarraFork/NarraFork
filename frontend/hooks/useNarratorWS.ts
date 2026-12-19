@@ -4,7 +4,7 @@ import {
 	isSubagentModelInheritance,
 	type SubagentModelInheritance,
 } from "@shared/model-inheritance";
-import type { CatchUpCursor } from "@shared/narrator-catch-up";
+import { type CatchUpCursor, MAX_CATCH_UP_CHILD_ANCHORS } from "@shared/narrator-catch-up";
 import { isNugPaymentContext } from "@shared/nug-payment";
 import type { TextDocumentStreamUpdate } from "@shared/pretext-layout/text-document";
 import { coerceProgressSnapshot, type ProgressSnapshot } from "@shared/progress-phase";
@@ -263,6 +263,40 @@ export function normalizeSubagentActivityCatchUp(value: unknown): SubagentActivi
 		const activity = normalizeSubagentActivitySummary(rawActivity);
 		return activity ? [{ parentToolUseId, activity }] : [];
 	});
+}
+
+function validMessageVersion(value: unknown): value is number {
+	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+/** A decoded v2 batch contains nested rows too. Only a real top-level id can be its tail. */
+function validCatchUpCursor(value: unknown, rows: TreeMessage[]): value is CatchUpCursor {
+	if (!value || typeof value !== "object") return false;
+	const { parentLastMessageId, childAnchors } = value as CatchUpCursor;
+	if (parentLastMessageId !== undefined && !nonEmptyString(parentLastMessageId)) return false;
+	if (
+		childAnchors !== undefined &&
+		(!Array.isArray(childAnchors) ||
+			childAnchors.length > MAX_CATCH_UP_CHILD_ANCHORS ||
+			childAnchors.some(
+				(anchor) =>
+					!nonEmptyString(anchor?.parentToolUseId) ||
+					(anchor.narratorId !== undefined && !nonEmptyString(anchor.narratorId)) ||
+					(anchor.lastMessageId !== undefined && !nonEmptyString(anchor.lastMessageId)),
+			))
+	)
+		return false;
+	if (!rows.length) return !!parentLastMessageId || !!childAnchors?.length;
+	let tail: string | undefined;
+	for (const row of rows) {
+		if (!nonEmptyString(row?.id) || !Array.isArray(row.blocks)) return false;
+		if (row.parentMessageId) continue;
+		// Forked rows may retain the original narratorId. The subscription and
+		// reference seq, not equality with that storage owner, establish placement.
+		if (row.parentToolUseId || !Number.isSafeInteger(row.seq)) return false;
+		tail = row.id;
+	}
+	return !!tail && tail === parentLastMessageId;
 }
 
 function eventDiagnosticMessage(data: Record<string, unknown>, fallback = "Unknown error"): string {
@@ -862,12 +896,12 @@ export interface NarratorWSCallbacks {
 	onModelChanged?: (model: string) => void;
 	/** Follow/fallback decision of a `__parent__` subagent, from its runtime resolution. */
 	onModelInheritanceChanged?: (inheritance: SubagentModelInheritance) => void;
-	/** Return true when a structural reconcile is pending; messageVersion stays deferred until it succeeds. */
+	/** false: fully applied, true: staged reconciliation, "reload": unusable. Observers return nothing. */
 	onCatchUp?: (
 		orphanChildren: TreeMessage[],
 		topLevel: TreeMessage[],
 		subagentActivities: SubagentActivityCatchUp[],
-	) => boolean | undefined;
+	) => boolean | "reload" | undefined;
 	onFullReload?: () => void;
 	onSyncOk?: () => void;
 	/**
@@ -1051,7 +1085,13 @@ export function useNarratorWS(
 	},
 ) {
 	const callbackScope = options?.callbackScope;
-	const callbacksOwnerRef = useRef({ narratorId, callbackScope, generation: 0, callbacks });
+	const callbacksOwnerRef = useRef({
+		narratorId,
+		callbackScope,
+		generation: 0,
+		callbacks,
+		awaitingReload: false,
+	});
 	if (
 		callbacksOwnerRef.current.narratorId !== narratorId ||
 		callbacksOwnerRef.current.callbackScope !== callbackScope
@@ -1061,6 +1101,7 @@ export function useNarratorWS(
 			callbackScope,
 			generation: callbacksOwnerRef.current.generation + 1,
 			callbacks,
+			awaitingReload: false,
 		};
 	} else {
 		callbacksOwnerRef.current.callbacks = callbacks;
@@ -1078,7 +1119,11 @@ export function useNarratorWS(
 		initialMessageSnapshotRef.current.snapshot = initialMessageSnapshot;
 	}
 	useEffect(() => {
-		if (narratorId && initialMessageSnapshot?.cursor !== undefined) {
+		if (
+			narratorId &&
+			!callbacksOwnerRef.current.awaitingReload &&
+			initialMessageSnapshot?.cursor !== undefined
+		) {
 			// Tail content commonly arrives after the subscription effect. Seed the
 			// manager for reconnect/sync frames without restarting the subscription.
 			narratorWSManager.seedCatchUpCursor(narratorId, initialMessageSnapshot.cursor);
@@ -1098,6 +1143,21 @@ export function useNarratorWS(
 			initialMessageSnapshotRef.current.narratorId === subscribedId
 				? initialMessageSnapshotRef.current.snapshot
 				: undefined;
+		// A narrator also has streaming, translation and activity-only message handles.
+		// Their replies must not acknowledge rows the document did not receive.
+		const ownsHistory = subscriptionKind === "messages" && initialSnapshot !== undefined;
+		let acceptedVersion = initialSnapshot?.messageVersion ?? 0;
+		const requestFullReload = () => {
+			if (callbackOwner.awaitingReload) return;
+			if (ownsHistory) {
+				// The exact document drops this subscription while loading the REST page.
+				// Until then neither the next batch nor a render of a partially applied
+				// prefix may re-seed the rejected coordinate. Do not loop via checkSync.
+				callbackOwner.awaitingReload = true;
+				narratorWSManager.clearCatchUpState(subscribedId);
+			}
+			callbackOwner.callbacks.onFullReload?.();
+		};
 		const subHandle: SubscriptionHandle = narratorWSManager.subscribe([subscribedId], {
 			catchUpCursor: initialSnapshot?.cursor,
 			initialMessageSnapshot: initialSnapshot,
@@ -1759,22 +1819,49 @@ export function useNarratorWS(
 						// narrator.model may intentionally remain __default__ or an aggregation ref.
 						break;
 					case "catch_up": {
-						const topLevel = (data.topLevel ?? []) as TreeMessage[];
-						const orphanChildren = (data.orphanChildren ?? []) as TreeMessage[];
+						if (callbackOwner.awaitingReload) break;
+						const topLevel = Array.isArray(data.topLevel) ? data.topLevel : [];
+						const orphanChildren = Array.isArray(data.orphanChildren) ? data.orphanChildren : [];
 						const subagentActivities = normalizeSubagentActivityCatchUp(data.subagentActivities);
-						const deferCommit =
-							callbackOwner.callbacks.onCatchUp?.(orphanChildren, topLevel, subagentActivities) ===
-							true;
-						const cursor = data.cursor as CatchUpCursor | undefined;
-						const messageVersion =
-							typeof data.messageVersion === "number" ? (data.messageVersion as number) : undefined;
-
+						if (!ownsHistory) {
+							callbackOwner.callbacks.onCatchUp?.(orphanChildren, topLevel, subagentActivities);
+							break;
+						}
+						const { cursor, messageVersion } = data;
+						if (
+							!validMessageVersion(messageVersion) ||
+							!validCatchUpCursor(cursor, topLevel) ||
+							!Array.isArray(data.topLevel) ||
+							!Array.isArray(data.orphanChildren) ||
+							!Array.isArray(data.subagentActivities) ||
+							subagentActivities.length !== data.subagentActivities.length ||
+							(!topLevel.length && !orphanChildren.length && !subagentActivities.length)
+						) {
+							requestFullReload();
+							break;
+						}
+						if (messageVersion < acceptedVersion) break;
+						let result: ReturnType<NonNullable<NarratorWSCallbacks["onCatchUp"]>>;
+						try {
+							result = callbackOwner.callbacks.onCatchUp?.(
+								orphanChildren,
+								topLevel,
+								subagentActivities,
+							);
+						} catch (error) {
+							console.warn("Failed to apply narrator catch-up; requesting reload", error);
+						}
+						if (result === "reload" || result === undefined) {
+							requestFullReload();
+							break;
+						}
+						acceptedVersion = messageVersion;
 						const coordinate = {
 							cursor,
 							messageVersion,
 							realtimeEpoch: narratorWSManager.getRealtimeEpoch(subscribedId),
 						};
-						if (deferCommit || narratorWSManager.isMessageReconcilePending(subscribedId)) {
+						if (result || narratorWSManager.isMessageReconcilePending(subscribedId)) {
 							// Structural catch-up coordinates form one transaction with the chunk
 							// manifest. Keep every sync token staged until that authoritative manifest
 							// succeeds, otherwise a retry could skip the very messages being reconciled.
@@ -1786,11 +1873,9 @@ export function useNarratorWS(
 						}
 						break;
 					}
-					case "full_reload": {
-						narratorWSManager.clearCatchUpState(subscribedId);
-						callbackOwner.callbacks.onFullReload?.();
+					case "full_reload":
+						requestFullReload();
 						break;
-					}
 					case "subscribe_denied":
 						// Stop waiting: no snapshot or catch-up is coming for this narrator.
 						narratorWSManager.clearCatchUpState(subscribedId);
@@ -1802,10 +1887,15 @@ export function useNarratorWS(
 						);
 						break;
 					case "sync_ok":
-						// While a manifest reconcile is open, stage the authoritative version
-						// instead of publishing it over a separately staged realtime cursor.
-						if (typeof data.version === "number") {
-							narratorWSManager.updateMessageVersion(subscribedId, data.version as number, {
+						if (callbackOwner.awaitingReload) break;
+						if (ownsHistory) {
+							if (!validMessageVersion(data.version)) {
+								requestFullReload();
+								break;
+							}
+							if (data.version < acceptedVersion) break;
+							acceptedVersion = data.version;
+							narratorWSManager.updateMessageVersion(subscribedId, data.version, {
 								requestId:
 									typeof data.subscriptionRequestId === "string"
 										? data.subscriptionRequestId

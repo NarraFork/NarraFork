@@ -478,6 +478,27 @@ describe("bounded inherited range preparation", () => {
 		expect((await lazyStateOf(child.id))?.refsBackfillCursor).toBe(4);
 	});
 
+	test("an older history page crosses a hidden segment instead of returning a stuck cursor", async () => {
+		const child = await lazyFork();
+		for (const seq of [2, 3]) {
+			db.update(narratorMessageRefs)
+				.set({ segmentCompactId: "parent-compact" })
+				.where(eq(narratorMessageRefs.id, `ref-parent-parent-old-${seq}`))
+				.run();
+		}
+		const older = await narratorMessageQueries.getPretextDocumentPage(child.id, {
+			beforeSeq: 4,
+			limit: 1,
+		});
+		expect(older).toMatchObject({ minSeq: 1, maxSeq: 1, hasPrev: true, hasNext: true });
+		expect(older.messages.map((row) => row.id)).toEqual(["parent-old-1"]);
+		const first = await narratorMessageQueries.getPretextDocumentPage(child.id, {
+			beforeSeq: 1,
+			limit: 1,
+		});
+		expect(first).toMatchObject({ minSeq: 0, maxSeq: 0, hasPrev: false });
+	});
+
 	test("hidden compacted refs consume bounded scan rows but are never copied into the child", async () => {
 		const child = await lazyFork();
 		db.update(narratorMessageRefs)

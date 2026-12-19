@@ -986,6 +986,10 @@ export interface BufferMessageSummary {
 export type MessageRowBlock = RowBlock<ContentBlock>;
 
 export interface TreeMessage {
+	/** Display-only envelope. Its empty blocks are not the stored message body. */
+	historyFallback?: import("@shared/history-display").HistoryFallback;
+	/** Canonical envelope revision, independent of the presentation transport. */
+	bodyRevision?: number;
 	/** Actual model/provider for this message, not the narrator's current selection. */
 	model?: string | null;
 	provider?: string | null;
