@@ -437,8 +437,12 @@ export function parseErrorDiagnostics(
 		providerRequestId: firstValue(supplied?.providerRequestId, data.providerRequestId) as
 			| string
 			| undefined,
-		retryable: booleanValue(firstValue(supplied?.retryable, data.retryable)),
-		resumable: booleanValue(firstValue(supplied?.resumable, data.resumable)),
+		retryable: booleanValue(
+			firstValue(supplied?.retryable, data.retryable, nested?.retryable, suppliedError?.retryable),
+		),
+		resumable: booleanValue(
+			firstValue(supplied?.resumable, data.resumable, nested?.resumable, suppliedError?.resumable),
+		),
 		responseHeaders: normalizeDiagnosticHeaders(
 			firstValue(supplied?.responseHeaders, data.responseHeaders),
 		),

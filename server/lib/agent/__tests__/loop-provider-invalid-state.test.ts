@@ -328,10 +328,16 @@ describe("agentLoop provider invalidState classification", () => {
 
 	for (const transport of ["http", "sse"] as const) {
 		function malformedResponse(fields: Record<string, unknown> = {}) {
-			const payload = JSON.stringify({
+			return response400({
 				type: "error",
 				reason: "REQUEST_BODY_INVALID",
 				message: "Improperly formed request.",
+				...fields,
+			});
+		}
+
+		function response400(fields: Record<string, unknown>) {
+			const payload = JSON.stringify({
 				...(transport === "sse" && { diagnostics: { statusCode: 400 } }),
 				...fields,
 			});
@@ -372,6 +378,20 @@ describe("agentLoop provider invalidState classification", () => {
 			expect(events.at(-1)).toMatchObject({
 				type: transport === "http" ? "error" : "invalid_state",
 				message: expect.stringContaining("Improperly formed request."),
+			});
+		});
+
+		test(`${transport}: a nested retryable false stops the first malformed 400`, async () => {
+			const failure = response400({
+				error: { type: "error", message: "Improperly formed request.", retryable: false },
+			});
+			const calls = installResponses([failure, successfulResponse("unexpected")]);
+			const events = await runLoop({ maxTransientRetries: -1 });
+			expect(calls()).toBe(1);
+			expect(events.some((event) => event.type === "retrying")).toBe(false);
+			expect(events.at(-1)).toMatchObject({
+				type: transport === "http" ? "error" : "invalid_state",
+				diagnostics: { statusCode: 400, retryable: false },
 			});
 		});
 
