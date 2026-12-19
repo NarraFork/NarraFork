@@ -126,7 +126,7 @@ describe("anthropic provider consuming NUG gateway streams", () => {
 		expect(result.usage?.inputTokens ?? 0).toBe(0);
 	});
 
-	test("helper keeps actual tokens independent of gateway occupancy", async () => {
+	test("helper occupancy comes from measured tokens, not the gateway percentage", async () => {
 		installStream(
 			`${MIXED_SSE.replace(
 				'"output_tokens":0}}\n\nevent: message_stop',
@@ -142,7 +142,10 @@ describe("anthropic provider consuming NUG gateway streams", () => {
 			models: [{ id: "claude-sonnet-4.5", name: "Sonnet" }],
 		} as never);
 		const result = await provider.generateWithMeta("hello", MODEL);
-		expect(result.contextPercent).toBe(42);
+		// 2000 tokens is a tiny share of any configured window; the gateway's 42% is
+		// against its own window and must not override the measurement.
+		expect(result.contextPercent).toBeGreaterThan(0);
+		expect(result.contextPercent).toBeLessThan(5);
 		expect(result.usage?.inputTokens).toBe(2000);
 		expect(result.usage?.outputTokens).toBe(20);
 	});

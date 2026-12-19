@@ -4552,7 +4552,15 @@ async function* agentLoopInMetadataSnapshot(
 				  }
 				| undefined;
 			let requestContextPercent: number | undefined;
+			/**
+			 * Gateway-reported occupancy. The gateway measures against its own idea of the
+			 * window, which need not be the window configured here, so it is only a
+			 * fallback: measured prompt tokens win, and it is emitted at request end when
+			 * nothing was measured (an early emission would already trigger compaction).
+			 */
 			let upstreamContextPercent: number | undefined;
+			/** Set once the provider reports a positive prompt size for this attempt. */
+			let requestMeasuredOccupancy = false;
 			let requestRawContextWindow: number | undefined;
 			/** This attempt's cached-prefix anchor, annotated with the usage it reports. */
 			let requestCachedPrefixAnchor: CachedPrefixForkAnchor | undefined;
@@ -4815,6 +4823,25 @@ async function* agentLoopInMetadataSnapshot(
 				// attach bounded diagnostics, before automatic errors-only saving fires.
 				requestDump?.finish({ error: errorMessage, status: errorMessage ? "error" : "completed" });
 				if (activeRequestDump === requestDump) activeRequestDump = undefined;
+				if (!contextSnapshot && upstreamContextPercent !== undefined) {
+					const window =
+						requestRawContextWindow ?? getModelContextWindow(effectiveModel, effectiveProvider);
+					const occupied = getEstimatedUpstreamPromptTokens();
+					yield {
+						type: "context_usage",
+						percentage: upstreamContextPercent,
+						source: "upstream",
+						snapshot: snapshotContext(
+							"upstream",
+							upstreamContextPercent,
+							window ?? null,
+							occupied ?? null,
+						),
+						promptTokens: occupied,
+						contextWindow: window ?? undefined,
+						isEstimated: true,
+					};
+				}
 				if (!contextSnapshot) {
 					const window = getModelContextWindow(effectiveModel, effectiveProvider);
 					if (window && inputCharacters) {
@@ -5348,6 +5375,7 @@ async function* agentLoopInMetadataSnapshot(
 				inputComposition = null;
 				contextSnapshot = undefined;
 				upstreamContextPercent = undefined;
+				requestMeasuredOccupancy = false;
 				requestRawContextWindow = undefined;
 				requestContextPercent = undefined;
 				requestMeterUsage = undefined;
@@ -6272,26 +6300,10 @@ async function* agentLoopInMetadataSnapshot(
 							Number.isFinite(parsed.contextUsagePercentage)
 						) {
 							receivedUsage = true;
-							// Upstream occupancy is independent of measured/billed token counts.
-							const ctxWin =
-								requestRawContextWindow ?? getModelContextWindow(effectiveModel, effectiveProvider);
+							// Held until request end (see upstreamContextPercent): a gateway
+							// percentage is against the gateway's window, not the configured one.
 							upstreamContextPercent = Math.min(Math.max(parsed.contextUsagePercentage, 0), 100);
-							requestContextPercent = upstreamContextPercent;
-							const estimatedPromptTokens = getEstimatedUpstreamPromptTokens();
-							yield {
-								type: "context_usage",
-								percentage: upstreamContextPercent,
-								source: "upstream",
-								snapshot: snapshotContext(
-									"upstream",
-									upstreamContextPercent,
-									ctxWin ?? null,
-									estimatedPromptTokens ?? null,
-								),
-								promptTokens: estimatedPromptTokens,
-								contextWindow: ctxWin ?? undefined,
-								isEstimated: true,
-							};
+							if (!requestMeasuredOccupancy) requestContextPercent = upstreamContextPercent;
 						}
 						if (parsed.metering) {
 							requestMeterUsage = parsed.metering.usage;
@@ -6371,6 +6383,7 @@ async function* agentLoopInMetadataSnapshot(
 							};
 							const contextWindow =
 								parsed.usage.contextWindow ??
+								requestRawContextWindow ??
 								getModelContextWindow(effectiveModel, effectiveProvider);
 							if (requestCachedPrefixAnchor) {
 								noteCachedPrefixAnchorUsage(config.narratorId, requestCachedPrefixAnchor, {
@@ -6383,13 +6396,15 @@ async function* agentLoopInMetadataSnapshot(
 							// { input_tokens: 0, output_tokens: 0 } in message_start and
 							// defer real usage to message_delta. Emitting 0% context usage
 							// causes the UI to briefly flash "0%" before showing the real value.
+							// Measured prompt tokens against the configured window are the
+							// occupancy; they replace any gateway percentage for this request.
 							if (
 								contextWindow &&
 								parsed.usage.promptTokens != null &&
-								parsed.usage.promptTokens > 0 &&
-								upstreamContextPercent === undefined
+								parsed.usage.promptTokens > 0
 							) {
 								const percentage = (parsed.usage.promptTokens / contextWindow) * 100;
+								requestMeasuredOccupancy = true;
 								requestContextPercent = Math.min(percentage, 100);
 								yield {
 									type: "context_usage",
@@ -6406,29 +6421,6 @@ async function* agentLoopInMetadataSnapshot(
 									isEstimated: false,
 								};
 							}
-						}
-						if (
-							upstreamContextPercent !== undefined &&
-							requestRawContextWindow &&
-							(contextSnapshot as ContextUsageSnapshot | undefined)?.contextWindow !==
-								requestRawContextWindow
-						) {
-							const occupied = getEstimatedUpstreamPromptTokens();
-							const snapshot = snapshotContext(
-								"upstream",
-								upstreamContextPercent,
-								requestRawContextWindow,
-								occupied ?? null,
-							);
-							yield {
-								type: "context_usage",
-								percentage: upstreamContextPercent,
-								source: "upstream",
-								snapshot,
-								promptTokens: occupied,
-								contextWindow: requestRawContextWindow,
-								isEstimated: true,
-							};
 						}
 						if (parsed.webSearch) {
 							const ws = parsed.webSearch;
@@ -7801,14 +7793,15 @@ async function* agentLoopInMetadataSnapshot(
 						return;
 					}
 
-					// Explicit upstream occupancy wins, including zero. Otherwise prefer
-					// positive measured usage, then the caller's last known occupancy.
+					// Measured usage wins; otherwise an explicit gateway occupancy, including
+					// zero; otherwise the caller's last known occupancy.
 					const callerContextUsagePercentage = config.getContextUsagePercentage?.();
-					const contextUsagePercentage =
-						upstreamContextPercent ??
-						(requestContextPercent != null && requestContextPercent > 0
-							? requestContextPercent
-							: (callerContextUsagePercentage ?? requestContextPercent));
+					const contextUsagePercentage = requestMeasuredOccupancy
+						? requestContextPercent
+						: (upstreamContextPercent ??
+							(requestContextPercent != null && requestContextPercent > 0
+								? requestContextPercent
+								: (callerContextUsagePercentage ?? requestContextPercent)));
 					let compactReplacement: AgentHistoryReplacement | null = null;
 					if (
 						!reasoningOnlyCompactAttempted &&
