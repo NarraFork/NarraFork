@@ -46,7 +46,7 @@ keywords:
   - 规则申请
   - /routines/tool-permissions
 status: draft
-verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
+verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
 ---
 # 规则与执行策略
 
@@ -57,6 +57,7 @@ verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
 - 执行策略 `services/execution-policy/`：规则分目录白/黑名单与命令白/黑名单，来源 `global` / `project` / `narrator`（`PermissionRuleSource`），带目标选择器 `all` / `host` / `device` / `oauthGroup`（`selector.ts`，老数据的 `deviceScope` 由 `selectorFromLegacyDeviceScope` 转换）。
 - 编译：`compileExecutionPolicy` 只保留启用、目标匹配且路径文法（`pathFlavor`）与目标一致的规则，所以 Windows 规则不能授权 POSIX 目标。普通叙述者的 `deviceClass` 为 `null`，匹配不到 `oauthGroup` 选择器。
 - 读取：`ExecutionPolicyRepository.load`（读 worker，需已提交的文件库）；`engine.ts` 按叙述者缓存加载与编译结果，缓存项带设置版本，并在最后一个等待者离开时取消共享的加载。
+- 执行前终检不借用上述缓存：`compileExecutionPolicySnapshot` 接收 `loadNow` 已经合并的规则，叠加适用预置、按冻结目标筛选并规范化目录路径，不再查库。普通编译和危险确认指纹仍使用带设置版本的修订号；[审批流程](flow.md) 的同步复核按权限内容比较。
 - 写入后失效：`permission-rule-service.ts` 写入后触发 `permissionPolicyChanges`，先让 `executionPolicyEngine.invalidate(narratorId)`，再通知观察者；`narrator-ws.ts` 把它转成 `permission:policy_changed`（`shared/permission-policy-events.ts`，只带 id 与变更类型，不带规则内容）。同一约束冲突抛 409 `RULE_CONFLICT`。
 - 读与写的分工（`permission-rule-service.ts`）：`listNarratorRules` 在读 Worker 上读四张表（`worker-required`、30s 超时）；更新与删除前 `preflightEditableNarratorRule` 先在 Worker 上查一次「签名评审边界不可改」，只是预检：
   - 更新：在写事务里用 `assertEditableNarratorRule(..., tx)` 对活行重查后再写。
