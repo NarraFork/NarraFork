@@ -102,6 +102,19 @@ async function persistedCall(toolName: string, input: Record<string, unknown>) {
 		binding: await persistence.getToolCallBinding("n", message.id, toolUseId, call.id),
 	};
 }
+function removalTarget() {
+	return {
+		deviceId: "local",
+		backendKind: "local" as const,
+		cwd,
+		pathFlavor: localBackend.paths.flavor,
+		runtimeGeneration: localBackend.runtimeGeneration ?? 0,
+		selectionSource: "session_default" as const,
+		lexicalPath: worktree,
+		resolvedFilePath: worktree,
+		canonicalPath: worktree,
+	};
+}
 async function decide(
 	toolName: string,
 	input: Record<string, unknown>,
@@ -119,6 +132,9 @@ async function decide(
 		"en",
 		undefined,
 		{
+			...(toolName === "RemoveWorktree"
+				? { executionBackend: localBackend, executionTarget: removalTarget() }
+				: {}),
 			toolCallBinding: call.binding,
 			...(typeof input.file_path === "string"
 				? {
@@ -224,6 +240,37 @@ describe("decision table", () => {
 		);
 	});
 
+	test("RemoveWorktree distinguishes a read-only preview from an approved deletion", () => {
+		const input = { path: worktree };
+		for (const mode of ["default", "acceptEdits", "bypassPermissions"]) {
+			expect(decision("RemoveWorktree", input, mode)).toBe("ask");
+		}
+		for (const mode of ["readOnly", "dontAsk"])
+			expect(decision("RemoveWorktree", input, mode)).toBe("deny");
+		const preview = { ...input, preview: true };
+		for (const mode of ["default", "readOnly", "acceptEdits"]) {
+			expect(decision("RemoveWorktree", preview, mode)).toBe("allow");
+		}
+		expect(
+			decision("RemoveWorktree", preview, "acceptEdits", {
+				blacklistDirs: [{ path: worktree, denyLevel: "denyAll", enabled: true }],
+			}),
+		).toBe("deny");
+		const external = { path: join(cwd, "..", "other"), preview: true };
+		expect(decision("RemoveWorktree", external, "acceptEdits")).toBe("ask");
+		expect(decision("RemoveWorktree", external, "readOnly")).toBe("deny");
+		expect(
+			decision("RemoveWorktree", input, "bypassPermissions", { planMode: true, relaxedPlan: true }),
+		).toBe("deny");
+		expect(
+			decision("RemoveWorktree", input, "bypassPermissions", { reviewReadOnlyBash: true }),
+		).toBe("deny");
+		expect(
+			decision("RemoveWorktree", input, "bypassPermissions", {
+				blacklistDirs: [{ path: worktree, denyLevel: "denyWrite", enabled: true }],
+			}),
+		).toBe("deny");
+	});
 	test("other Team actions: bookkeeping allowed, writes denied in read-only and review", () => {
 		for (const input of [
 			{ action: "work.create", title: "x" },
@@ -389,6 +436,12 @@ describe("through handlePermission", () => {
 		expect(await settle(decide("Team", cleanup))).toBe("pending");
 	});
 
+	test("RemoveWorktree asks in bypass mode and refuses OAuth self-approval", async () => {
+		await team("bypassPermissions");
+		const input = { path: worktree };
+		expect((await decide("RemoveWorktree", input, OAUTH)).behavior).toBe("deny");
+		expect(await settle(decide("RemoveWorktree", input))).toBe("pending");
+	});
 	test("bypassPermissions: delegating into the team's worktree starts no danger reflection", async () => {
 		await team("bypassPermissions");
 		liveItem();
@@ -491,6 +544,41 @@ describe("through handlePermission", () => {
 		expect(teamWorktreePathsForNarrator("n").sort()).toEqual([worktree, elsewhere].sort());
 	});
 
+	test("RemoveWorktree cannot use a cached or reflected permission at the final fence", async () => {
+		await team("bypassPermissions");
+		const input = { path: worktree };
+		for (const decidedBy of ["auto", "reflection", "user"] as const) {
+			const call = await persistedCall("RemoveWorktree", input);
+			await db
+				.update(narratorToolCalls)
+				.set({
+					status: "running",
+					permissionDecidedBy: decidedBy,
+					permissionDecidedAt: now(),
+					executionDeviceId: "local",
+					executionCwd: cwd,
+					executionPathFlavor: localBackend.paths.flavor,
+					canonicalFilePath: worktree,
+					resolvedFilePath: worktree,
+					runtimeGeneration: localBackend.runtimeGeneration ?? 0,
+					executionTargetsJson: [removalTarget()],
+					deviceSelectionSource: "session_default",
+				})
+				.where(eq(narratorToolCalls.id, call.callId));
+			const check = recheckFinalToolExecutionPermission({
+				narratorId: "n",
+				toolName: "RemoveWorktree",
+				input,
+				toolUseId: call.toolUseId,
+				binding: call.binding,
+				executionBackend: localBackend,
+				executionTarget: removalTarget(),
+				cwd,
+			});
+			if (decidedBy === "user") expect(await check).toBeDefined();
+			else await expect(check).rejects.toThrow("RemoveWorktree requires a person's approval");
+		}
+	});
 	test("the final start gate accepts a cleanup only on a person's recorded approval", async () => {
 		await team("bypassPermissions");
 		for (const decidedBy of ["reflection", "auto", "user"] as const) {

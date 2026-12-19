@@ -297,6 +297,13 @@ describe("extract metadata Worker isolation and observation guards", () => {
 });
 
 describe("extractSubagentToPrimary", () => {
+	test("keeps an explicit Ultra Fast selection and its legacy mirror", async () => {
+		seedSubagent("sub");
+		await narratorService.updateFastModeOverride("sub", "ultrafast");
+		const extracted = await extractSubagentToPrimary("sub");
+		expect(extracted).toMatchObject({ fastModeOverride: "ultrafast", fastMode: true });
+	});
+
 	test("materializes a following child's current model before dropping the parent", async () => {
 		seedSubagent("following-sub");
 		await db

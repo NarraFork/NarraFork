@@ -19,6 +19,7 @@ keywords:
   - useImageGeneration
   - settings.codex
   - x-codex-window-id
+  - x-codex-routing-hint
   - x-codex-installation-id
   - CodexRebuildHistoryRetryError
   - Responses WebSocket
@@ -26,7 +27,7 @@ keywords:
   - 浏览器授权
   - codex-websocket
 status: draft
-verified_at: d86acbf861c5b296b95d2997c1c7c6bd97f6eddb
+verified_at: 9c453ef2cd49ca687794a908931b2c02225c94d2
 ---
 # Codex
 
@@ -40,6 +41,8 @@ Codex 是内置来源之一（`provider.ts` 的 codex 来源），适配器为 `
 - 原生 Codex、兼容 Codex 的 WebSocket 及 HTTP 请求共用 `buildResponsesInput`。危险反思的运行时通知附在 `input` 末尾，不更改父请求的前缀、工具声明或缓存身份，见 [适配器与历史构造](adapters.md)。
 - 请求身份：`createCodexRequestIdentity` 的 session id 依次取 `codexSessionId` → `codexLineage.sessionId` → `promptCacheKey` → 当前 `conversationId`，header `session-id` 使用该值，`thread-id` 与窗口 id 仍由当前 conversation 派生；body `client_metadata` 另带 installation id。`applyCodexStableRequestFields` 不再有独立 cache override，`prompt_cache_key` 始终写 identity.sessionId；普通 Responses 则独立使用通用 `promptCacheKey`，所以子代理 aside 可在 Codex 用根键、在普通 Responses 用子线程键。side 的 body `session_id` 是自身 conversation，其他形态与 session id 相同。`mergeExtraHeaders` 对 `originator` 也按大小写不敏感唯一化并保留 operator 值，`originator` 再取合并 operator `extraHeaders` 后的最终 fingerprint 并同步进 body；受管 session/thread/window/turn/lineage 头在 extra/dynamic headers 后按同一身份重排，originator、Authorization、User-Agent 与无关 operator 头不被这一步改写。
 - Turn metadata：有 `turnId` 时生成仅含身份/血缘的最小 JSON（ASCII、最长 4096，不含 workspace/sandbox/git/timestamp），无 `turnId` 的 utility 请求不带它。HTTP 的 body `client_metadata` 与直接 header 都带这份 metadata；生产 WS 在发送 upgrade 前移除 `x-codex-turn-metadata`，逐轮权威值只在每个 `response.create.client_metadata`，不会冻结在握手里。
+- Codex 的 HTTP 和 WS 请求体都透传 `service_tier`。官方域名上，`applyCodexRoutingHint` 以最终请求体生成 `x-codex-routing-hint: model=<模型>`，加速时附加 `;tier=priority` 或 `;tier=ultrafast`。中转域名不自动添加；WS 切换档位导致握手头变化，按下述规则重新连接。
+- WS 在收到明确拒绝 `service_tier` 的 400 错误帧或关闭原因时，若还没有输出，移除本次请求的档位并重建签名、握手头和连接，完整重发一次。关闭原因若被 123 字节限制截断，仍须同时保有 400 与明确的参数拒绝证据（`truncatedTierRejection`）。已有输出、策略拒绝或已去掉档位时不再因此重试。
 - WS 连接复用：CachedSession 对移除逐轮 metadata 后的实际握手头做规范化（名字小写、条目排序）并比较；名字大小写或顺序变化不算变化，session/thread、subagent/parent、originator、Authorization、User-Agent、operator extra header 等任一值变化都会丢弃旧 `previous_response_id` 链并重连，同时清除 `turnState`。只换 `turnId` 时连接继续复用，但上一轮的 `turnState` 不复用；只有同轮且握手身份不变的重连才保留它；借宿主键的 side promote 后因 session id 变为自身而重连。
 - HTTP 路由状态由轮次对象持有，同轮反思不重复消费父轮首请求的 reset。凭证池签发的 Agent Identity 断言刷新时间戳不切换路由；凭据、运行时、任务、密钥或自定义授权变化仍隔离。
 - 会话树：子代理创建时把根 session/cache 写入内部 `codex-lineage.sessionId`，不再写通用 `prompt-cache-key:` trait；请求用根 `session-id` + 自己的 `thread-id`，标 `x-openai-subagent: collab_spawn`、`x-codex-parent-thread-id` 和父/根 turn，并借直接父 narrator 的初始凭证 seed。full-prefix aside 分开保存通用实际缓存键与 Codex 根 sessionId：Codex 的 header `session-id` / 缓存键取 side lineage.sessionId，body `client_metadata.session_id` 保留自己的会话、`thread-id` 独立，turn metadata 标 `thread_source: tui_side_chat` 和 `forked_from_thread_id`；普通 Responses 只用通用键，所以子代理的二级 aside 可分别使用 Codex 根键与子线程键。普通 fork/promote 清除借来的 cache 与 lineage，非 Codex provider 不投影这份 lineage。

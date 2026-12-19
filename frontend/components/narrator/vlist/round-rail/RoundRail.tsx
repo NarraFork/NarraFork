@@ -19,6 +19,7 @@
  * `PretextExactMessageList` 外壳读自己 clientHeight 同一类，不受零测量铁律约束。
  */
 
+import { NARRATOR_ROW_GUTTER_PX } from "@frontend/lib/narrator-content-column";
 import type {
 	NarratorRound,
 	NarratorRoundCompaction,
@@ -54,7 +55,7 @@ const LIST_LOAD_OLDER_THRESHOLD_PX = 48;
 /** 压缩边界横线的颜色：与压缩标记卡同色系，和灰色轮次横条一眼可分。 */
 const COMPACTION_COLOR = "var(--mantine-color-yellow-6)";
 /** 收藏轮的右侧小点直径（px）。 */
-const FAVORITE_DOT_PX = 5;
+const FAVORITE_DOT_PX = 4;
 /** 窄面板内还要扣除轨道和滚动条的空间。 */
 const HOVER_CARD_MAX_WIDTH_PX = 360;
 /** 量到卡片高度之前用的估计值（px）。 */
@@ -797,7 +798,10 @@ export function RoundRail({
 					display: "flex",
 					flexDirection: "column",
 					alignItems: "flex-start",
-					padding: "8px 6px",
+					// 最宽一行：左 3 + 当前轮 14 + 间隔 2 + 收藏点 4 + 右 1，不侵入正文。
+					boxSizing: "border-box",
+					width: NARRATOR_ROW_GUTTER_PX,
+					padding: "8px 1px 8px 3px",
 					border: "none",
 					background: "transparent",
 					cursor: "pointer",
@@ -855,7 +859,7 @@ export function RoundRail({
 										position: "relative",
 										display: "flex",
 										alignItems: "center",
-										gap: 3,
+										gap: 2,
 										flexShrink: 0,
 										// 行高钉死在横条高度：收藏圆点（更高）只往外溢出，不把后面的横条挤下去，
 										// 否则窗口按固定节距算出的位置和实际露出的横条对不上。

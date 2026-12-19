@@ -18,6 +18,7 @@
  */
 
 import { includesSearch } from "@frontend/lib/search-utils";
+import { normalizeFastModeOverride } from "@shared/fast-mode";
 
 // ── Boolean overrides ──────────────────────────────────────────────────────
 
@@ -165,7 +166,7 @@ export function shouldPromoteAdvancedRow(
 		case "fastMode":
 			// Explicit choices and an unavailable inheritance source stay visible.
 			return (
-				normalizeBooleanOverride(input.fastModeOverride) !== "inherit" ||
+				normalizeFastModeOverride(input.fastModeOverride) !== "inherit" ||
 				input.fastModeSource === "unavailable"
 			);
 		case "relaxedPlan":

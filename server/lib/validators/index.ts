@@ -185,6 +185,7 @@ export {
 	updateBufferedMessageSchema,
 	updateNarratorCwdSchema,
 	updateNarratorDraftSchema,
+	updateNarratorFastModeSchema,
 	updateNarratorHandleSchema,
 	updateNarratorModelSchema,
 	updateNarratorTitleSchema,

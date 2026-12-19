@@ -949,6 +949,23 @@ describe("human attention decisions", () => {
 		expect(row(plan.id).querySelector("[data-testid=outline-plan-tree]")).not.toBeNull();
 	});
 
+	test("worktree approval names the action and shows the full literal directory", async () => {
+		const remove = item("remove", { toolName: "RemoveWorktree" });
+		const path = `/repo/.worktrees/${"x".repeat(100)} release  #1`;
+		addPermission(remove, { path });
+		const permission = details.get(remove.id)?.permission;
+		if (!permission) throw new Error("Missing removal request");
+		permission.decisionReason = `Delete worktree "${path}", including ignored files.`;
+		await openDrawer();
+		await click("Review decision", row(remove.id));
+		expect(row(remove.id).textContent).toContain(narratorEn.workspaceRemove);
+		expect(row(remove.id).querySelector("pre")?.textContent).toBe(path);
+		expect(row(remove.id).querySelector("fieldset")?.textContent).toContain(
+			permission.decisionReason,
+		);
+		expect(button(commonEn.allow, row(remove.id))).toBeDefined();
+	});
+
 	test("each item stays independently busy and denial preserves feedback and frozen remote target", async () => {
 		const one = item("one");
 		const two = item("two");

@@ -40,6 +40,27 @@ function select(
 	return result;
 }
 
+test("Auto speed options don't depend on the last observed route or imply Codex quota", () => {
+	for (const observed of [true, false]) {
+		const selection = select("gpt-6.2-sol", {
+			modelSummary: {
+				selection: { value: "auto:gpt-6.2-sol", label: "GPT" },
+				state: observed ? "observed" : "not-observed",
+				concreteValue: observed ? "relay:gpt-6.2-sol" : null,
+				resolvedProvider: observed ? "relay" : null,
+				resolvedBareModel: observed ? "gpt-6.2-sol" : null,
+				settingsRevision: 1,
+				revision: "test",
+				reasoning: {},
+				capabilities: observed ? { channelType: "responses" } : undefined,
+				fastModeTiers: ["priority", "ultrafast"],
+			},
+		});
+		expect(selection.fastModeTiers).toEqual(["priority", "ultrafast"]);
+		expect(selection.isCodexChannelModel).toBe(false);
+		expect(selection.isBuiltInCodexModel).toBe(false);
+	}
+});
 describe("model-card reasoning selection", () => {
 	test.each([
 		"gpt-6.2-sol",

@@ -31,6 +31,8 @@ anchors:
   - shared/reasoning-effort-support.ts
   - shared/reasoning-effort.ts
   - server/lib/fast-mode.ts
+  - shared/fast-mode.ts
+  - server/lib/model-fast-mode.ts
   - server/lib/provider-availability-error.ts
   - server/lib/fingerprint.ts
   - server/lib/user-agent.ts
@@ -52,6 +54,8 @@ keywords:
   - NonJsonResponseError
   - switchableModelProtocols
   - fastModeOverride
+  - ultrafast
+  - service_tier
   - reasoning is mandatory
   - 协议覆盖
   - 结构化输出降级
@@ -59,7 +63,7 @@ keywords:
   - 原生媒体
   - 快速模式
 status: draft
-verified_at: 72675c98674907dc0f8a690fced7a332059719df
+verified_at: 29cfd4f04e94a8cfc5bda12a84d67829abbd459c
 ---
 # 适配器与历史构造
 
@@ -93,7 +97,8 @@ verified_at: 72675c98674907dc0f8a690fced7a332059719df
 - Anthropic 请求的 3 字符归因指纹在 `server/lib/fingerprint.ts`，UA 与 originator 在 `user-agent.ts`。
 - Codex 出站 UA 的前后两处版本由 `CODEX_CLI_VERSION` 统一生成；该值只用于请求标识，不会安装或更新本机 CLI。
 - `ChatParams.turnId` / `rootTurnId` / `codexLineage` / `codexSessionId` 由 Codex 模式读取（含 NUG 的 Codex 委托）：`OpenAIProvider` 与 `CodexProvider` 用 `CodexRequestIdentity` 统一构造身份，HTTP 投影到 body 与 headers；生产 WS 的逐轮 turn metadata 只放在 `response.create.client_metadata`，连接级 headers 另用于复用判断。非 Codex Responses、Anthropic 与 Gemini 不投影 Codex lineage/session override；普通 Responses 的通用 `promptCacheKey` 与 Codex identity.sessionId 分开，二级 aside 因而可以分别使用子线程键和 Codex 根键。
-- 快速模式（priority service tier）：`narrators.fastModeOverride` 为准，`inherit` 时请求时刻再取用户默认（`getUserFastModeDefault` 在读 Worker 上读 `user_preferences`，`worker-required`），`on`/`off` 钉死；旧布尔列只是镜像（`server/lib/fast-mode.ts`）。
+- 速度偏好由 `narrators.fastModeOverride` 决定（见[会话外观与状态](../../narrator/lifecycle/session-surface.md)）。每次请求按实际渠道检查 `fastModeTierForRequest`，包括 Auto 换源与重试。非 Codex、协议已切离 Codex、关闭或所选档位不支持时省略 `service_tier`，不擅自改成另一加速档位。
+- `codexFastModeTiers`：`supports_service_tier: false` 禁用；显式 `service_tiers` 按 ID 识别 `priority`（也接受 `fast`）与 `ultrafast`，空数组表示都不支持。未声明时保持原有 priority，只有模型卡列出 `input_cost_per_token_ultrafast` 或 `output_cost_per_token_ultrafast` 数值时才推定支持极速。这不是账号可用性保证。
 - 引用模型却解析不出提供商时（PROVIDER_NOT_FOUND / PROVIDER_UNAVAILABLE / PROVIDER_CONFIG_INVALID）是不可重试的注册表错误，与瞬时上游失败区分（`provider-availability-error.ts`）。
 
 ## 从哪读起

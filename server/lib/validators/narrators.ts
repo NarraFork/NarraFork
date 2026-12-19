@@ -1,4 +1,5 @@
 import { MAX_COMPOSER_QUOTE_CHARS, parseComposerDocument } from "@shared/composer-document";
+import { FAST_MODE_OVERRIDE_VALUES } from "@shared/fast-mode";
 import { FILE_CHANGE_LIMITS } from "@shared/file-change-protocol";
 import {
 	HUMAN_ATTENTION_DEFAULT_PAGE_SIZE,
@@ -109,7 +110,7 @@ export const createNarratorSchema = z.object({
 	reasoningEffort: reasoningEffortSchema.nullable().optional(),
 	/** @deprecated Use fastModeOverride. Kept so older clients keep working. */
 	fastMode: z.boolean().optional(),
-	fastModeOverride: booleanOverrideSchema.optional(),
+	fastModeOverride: z.enum(FAST_MODE_OVERRIDE_VALUES).optional(),
 	relaxedPlan: z.boolean().optional(),
 	planReflectionAutoApproveOverride: booleanOverrideSchema.optional(),
 	dangerReflectionOverride: dangerReflectionOverrideSchema.optional(),
@@ -642,6 +643,12 @@ export const askInPassingStartSchema = z.object({
 	sourceMessageId: z.string().min(1),
 	sourceMessageUuid: z.string().min(1).optional(),
 });
+
+export const updateNarratorFastModeSchema = createNarratorSchema
+	.pick({ fastMode: true, fastModeOverride: true })
+	.refine((data) => data.fastModeOverride !== undefined || data.fastMode !== undefined, {
+		message: "Provide fastModeOverride or fastMode",
+	});
 
 export const updateNarratorModelSchema = z.object({
 	model: z.union([z.literal("__default__"), z.string().min(1).max(200)]),

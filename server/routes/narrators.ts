@@ -129,6 +129,7 @@ import {
 	ValidationError,
 	zodValidationError,
 } from "../lib/errors";
+import { fastModeOverrideFromLegacyInput } from "../lib/fast-mode";
 import {
 	parseFileReferenceInput,
 	replaceFileReferenceSnapshots,
@@ -262,6 +263,7 @@ import {
 	updateBufferedMessageModeSchema,
 	updateBufferedMessageSchema,
 	updateNarratorDraftSchema,
+	updateNarratorFastModeSchema,
 	updateNarratorHandleSchema,
 	updateNarratorModelSchema,
 	updateNarratorTitleSchema,
@@ -2119,7 +2121,7 @@ narratorRoutes.post("/", async (c) => {
 	if (!parsed.success) throw new ValidationError(parsed.error.message);
 
 	// fastMode is intentionally NOT resolved here: the narrator stores the
-	// tri-state override and "inherit" is resolved against the user's
+	// session override and "inherit" is resolved against the user's
 	// fastModeDefault on every turn, so changing that default also affects
 	// narrators created before the change.
 	const { deviceProjectId: requestedDeviceProjectId, ...parsedInput } = parsed.data;
@@ -3424,7 +3426,7 @@ narratorRoutes.post("/:id/messages", async (c) => {
 				systemPrompt: narrator.systemPrompt ?? undefined,
 				permissionMode: narrator.permissionMode ?? undefined,
 				reasoningEffort: narrator.reasoningEffort ?? undefined,
-				fastModeOverride: normalizeBooleanOverride(narrator.fastModeOverride),
+				fastModeOverride: narrator.fastModeOverride,
 				relaxedPlan: narrator.relaxedPlan ?? undefined,
 				planReflectionAutoApproveOverride: normalizeBooleanOverride(
 					narrator.planReflectionAutoApproveOverride,
@@ -6185,22 +6187,15 @@ narratorRoutes.patch("/:id/reasoning-effort", async (c) => {
 	return c.json({ ok: true });
 });
 
-// Update fast mode (tri-state override; a legacy boolean is still accepted)
+// Update fast mode (a legacy boolean is still accepted)
 narratorRoutes.patch("/:id/fast-mode", async (c) => {
 	const id = c.req.param("id");
-	const body = (await c.req.json()) as unknown;
-	if (!body || typeof body !== "object" || Array.isArray(body)) {
-		throw new ValidationError("Request body must be an object");
-	}
-	const input = body as { fastModeOverride?: unknown; fastMode?: unknown };
-	let override: BooleanOverride;
-	if (Object.hasOwn(input, "fastModeOverride")) {
-		override = parseBooleanOverride(input.fastModeOverride, "fastModeOverride");
-	} else if (typeof input.fastMode === "boolean") {
-		override = input.fastMode ? "on" : "off";
-	} else {
-		throw new ValidationError("fastModeOverride must be one of: inherit, on, off");
-	}
+	const parsed = updateNarratorFastModeSchema.safeParse(await c.req.json());
+	if (!parsed.success) throw new ValidationError(parsed.error.message);
+	const override = fastModeOverrideFromLegacyInput(
+		parsed.data.fastModeOverride,
+		parsed.data.fastMode,
+	);
 	await narratorService.getById(id, undefined, { signal: c.req.raw.signal }); // ensure exists
 	await narratorService.updateFastModeOverride(id, override);
 	const fastMode = await resolveNarratorFastMode(id, { signal: c.req.raw.signal });

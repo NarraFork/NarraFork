@@ -17,7 +17,7 @@ createRoot(document.getElementById("root") as HTMLElement).render(
 		onJumpToRound={(round) => {
 			document.body.dataset.jumped = round.messageId;
 		}}
-		favorites={new Set()}
+		favorites={new Set(["m40"])}
 		onToggleFavorite={() => {}}
 	/>,
 );

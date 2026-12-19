@@ -103,6 +103,23 @@ describe("workspace details", () => {
 		// No switch was requested: nothing extra is rendered.
 		expect(rows(detail("CreateWorktree", { branchName: "fix/new" }, created))).toHaveLength(2);
 	});
+	test("worktree removal preserves the input path and the full preflight or deletion report", () => {
+		const path = "C:\\repo\\.worktrees\\release candidate";
+		for (const preview of [true, false]) {
+			const report = preview
+				? { preview, worktree: { path }, blockers: ["busy"] }
+				: { outcome: "removed", effects: { closedTerminals: 1 } };
+			const output = JSON.stringify(report);
+			const value = detail("RemoveWorktree", { path, preview }, { _text: output });
+			expect(rows(value)).toEqual([
+				{ text: preview ? "Preview worktree removal" : "Remove worktree" },
+				{ text: path, mono: true },
+			]);
+			expect(value?.sections.find((part) => part.key === "output.main")?.body).toMatchObject({
+				text: output,
+			});
+		}
+	});
 	test("listing handles detached entries and truncation", () => {
 		expect(
 			rows(

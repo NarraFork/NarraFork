@@ -37,13 +37,14 @@ keywords:
   - 待批权限
   - 应急批准
 status: draft
-verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
+verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
 ---
 # 审批流程
 
 Agent 每次调用工具前都经过 `narrator-permission.ts:handlePermission`：先由纯函数 `resolvePermissionDecision` 判出 allow / deny / ask / fatal，需要人决定时挂起，等用户经路由或 WebSocket 审批。这是应用层护栏，不是操作系统沙箱（`RequestPermissionRule` 工具的描述里也这样声明）。
 
 ## 关键规则
+- `RemoveWorktree` 只在 `preview:true` 时是读操作。执行与 `Team cleanup` 共用 `worktreeDeletion`：目录黑名单和受保护路径先判，在工具允许名单与绕过模式之前要求逐次人工批准；只读、计划、dontAsk、评审和外部 OAuth 会话不能代批。启动前核对当前尝试、输入、冻结路径和 `decidedBy === "user"`，退役锁内再核验授权。
 - 权限模式存在 `narrators.permission_mode`：`default`、`acceptEdits`、`bypassPermissions`、`readOnly`、`dontAsk`（`server/db/schema.ts`）。
 - plan 是叙述者的 trait，不是模式：严格计划模式下有效模式降为 `readOnly`；开启宽松计划（`relaxedPlan`）则沿用原模式；`bypassPermissions` 强制宽松计划（`lib/permission-modes.ts:resolveEffectiveRelaxedPlan`，`resolvePermissionDecision` 里的 `effectiveMode`）。
 - 判定顺序（`resolvePermissionDecision`）：参数/路径规格错误 → 灾难性 Bash 直接 `fatal` → 受保护路径与评审边界 deny → 独占路径写时锁 deny（不看模式，`resolveTeamPathLockDeny`，锁状态由 `loadTeamPathLocksForCall` 先异步预取；执行前复核再读一次，见[重叠与独占路径](../../collaboration/teams/overlap.md)）→ 命令黑名单 → 目录黑名单（优先于白名单）→ 评审只读 Bash 上限 → `.git` 内部写入复核 → 各模式。

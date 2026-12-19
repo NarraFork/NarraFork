@@ -8,6 +8,7 @@ describe("workspace tool summaries", () => {
 			"ListWorktrees",
 			"CreateWorktree",
 			"AttachWorktree",
+			"RemoveWorktree",
 			"GetWorktreeOperation",
 			"SwitchWorkingDirectory",
 			"SwitchDevice",
@@ -46,6 +47,16 @@ describe("workspace tool summaries", () => {
 		expect(
 			getSummary("GetWorktreeOperation", {}, undefined, { workspaceOperation: "查询工作树操作" }),
 		).toBe("查询工作树操作");
+	});
+	test("removal keeps the entire path and only an explicit preview is a dry run", () => {
+		const path = `/repo/${"nested/".repeat(14)}.worktrees/release branch`;
+		expect(getSummary("RemoveWorktree", { path })).toBe(`Remove worktree · ${path}`);
+		expect(getSummary("RemoveWorktree", { path, preview: false })).toBe(
+			`Remove worktree · ${path}`,
+		);
+		expect(getSummary("RemoveWorktree", { path, preview: true })).toBe(
+			`Preview worktree removal · ${path}`,
+		);
 	});
 	test("directory target and localization survive folded rows", () => {
 		const summary = getSummary(
