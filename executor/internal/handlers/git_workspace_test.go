@@ -891,3 +891,53 @@ func TestGitWorkspaceDiscardAllDoesNotListEveryTrackedPath(t *testing.T) {
 		}
 	}
 }
+
+// Discovery folds rev-parse calls into fewer processes and status reads the
+// branch and porcelain beside HEAD; a subdirectory cwd and a linked worktree
+// must still resolve to their own roots, directories and branches.
+func TestGitWorkspaceStatusFromSubdirectoryAndLinkedWorktree(t *testing.T) {
+	root, _ := newGitFixture(t)
+	if err := os.MkdirAll(filepath.Join(root, "sub", "deep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "sub", "deep", "a.txt"), []byte("a\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitTestRun(t, root, "add", ".")
+	gitTestRun(t, root, "commit", "-m", "initial")
+	linked := filepath.Join(filepath.Dir(root), filepath.Base(root)+"-linked")
+	gitTestRun(t, root, "worktree", "add", "-b", "side", linked)
+	linked = canonicalFixturePath(t, linked)
+	t.Cleanup(func() { _ = os.RemoveAll(linked) })
+	if err := os.WriteFile(filepath.Join(linked, "new.txt"), []byte("n\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := NewWithOptions(NewPathGuard([]string{root, linked}), gitWorkspaceMaxBytes, true)
+
+	sub := filepath.Join(root, "sub", "deep")
+	probe := gitCall(t, h, sub, "probe", nil)
+	if probe["state"] != "ready" || probe["rootPath"] != root || probe["branch"] != "main" {
+		t.Fatalf("subdirectory probe: %v", probe)
+	}
+	params := map[string]any{"cwd": sub, "expectedRoot": root, "operation": "status"}
+	result, err := h.GitWorkspace(context.Background(), params)
+	if err != nil {
+		t.Fatalf("subdirectory status: %v", err)
+	}
+	outputs := result.(map[string]any)["outputs"].(map[string]string)
+	if strings.TrimSpace(outputs["branch"]) != "main" || outputs["status"] != "" || len(strings.TrimSpace(outputs["head"])) != 40 {
+		t.Fatalf("subdirectory status outputs: %#v", outputs)
+	}
+
+	linkedProbe := gitCall(t, h, linked, "probe", nil)
+	if linkedProbe["state"] != "ready" || linkedProbe["rootPath"] != linked || linkedProbe["branch"] != "side" {
+		t.Fatalf("linked probe: %v", linkedProbe)
+	}
+	if common, _ := linkedProbe["repositoryPath"].(string); !samePath(common, filepath.Join(root, ".git")) {
+		t.Fatalf("linked repositoryPath: %v", linkedProbe)
+	}
+	linkedStatus := gitCall(t, h, linked, "status", nil)["outputs"].(map[string]string)
+	if strings.TrimSpace(linkedStatus["branch"]) != "side" || !strings.Contains(linkedStatus["status"], "new.txt") {
+		t.Fatalf("linked status outputs: %#v", linkedStatus)
+	}
+}
