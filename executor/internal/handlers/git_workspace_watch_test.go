@@ -130,7 +130,9 @@ func TestGitWorkspaceWatchDirtyMetadata(t *testing.T) {
 	}
 }
 
-func TestGitWorkspaceWatchSkipsUnsupportedFilenames(t *testing.T) {
+// Colon and backslash are ordinary Linux and macOS filename characters: such a file
+// is sampled like any other and does not hide changes to the rest of the tree.
+func TestGitWorkspaceWatchSamplesColonAndBackslashFilenames(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("colon and backslash are not ordinary Windows filename characters")
 	}
@@ -160,8 +162,8 @@ func TestGitWorkspaceWatchSkipsUnsupportedFilenames(t *testing.T) {
 				t.Helper()
 				result := gitCall(t, h, root, "watch", nil)
 				outputs := result["outputs"].(map[string]string)
-				if outputs["uncertainWorktree"] != "true" || result["truncated"] != false {
-					t.Fatalf("skipped path must mark uncertainty, not fail or exhaust the budget: %v", result)
+				if outputs["uncertainWorktree"] != "" || result["truncated"] != false {
+					t.Fatalf("an ordinary POSIX filename must be sampled with certainty: %v", result)
 				}
 				for _, key := range []string{"worktree", "index", "head", "stash"} {
 					if len(outputs[key]) != 64 {

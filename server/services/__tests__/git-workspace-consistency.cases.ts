@@ -274,6 +274,40 @@ export function describeGitWorkspaceConsistency(
 		);
 
 		test(
+			"discarding a staged new file's further edits keeps the staged version",
+			async () => {
+				// Shown on the unstaged row of an `AM` file: HEAD has no copy, so the
+				// worktree goes back to what was staged, and nothing is deleted.
+				writeFileSync(at("notes.md"), "draft\n");
+				await git$.stageFiles(root, ["notes.md"]);
+				writeFileSync(at("notes.md"), "draft\nmore\n");
+				writeFileSync(at("a.txt"), "changed\n");
+				writeFileSync(at("scratch.txt"), "untracked\n");
+				await git$.discardFiles(root, ["notes.md", "a.txt", "scratch.txt"]);
+				expect(readFileSync(at("notes.md"), "utf8")).toBe("draft\n");
+				expect(readFileSync(at("a.txt"), "utf8")).toBe("one\ntwo\nthree\n");
+				expect(existsSync(at("scratch.txt"))).toBe(false);
+				expect(git(root, "status", "--porcelain")).toBe("A  notes.md");
+			},
+			timeout,
+		);
+
+		test.skipIf(process.platform === "win32")(
+			"a colon in a file name is an ordinary character for diffs and staging",
+			async () => {
+				writeFileSync(at("notes:plan.md"), "plan\n");
+				git(root, "add", "notes:plan.md");
+				git(root, "commit", "-q", "-m", "plan");
+				writeFileSync(at("notes:plan.md"), "plan\nmore\n");
+				const { diff } = await git$.getFileDiff(root, "notes:plan.md");
+				expect(diff).toContain("+more");
+				await git$.stageFiles(root, ["notes:plan.md"]);
+				expect(git(root, "status", "--porcelain")).toBe("M  notes:plan.md");
+			},
+			timeout,
+		);
+
+		test(
 			"discard all after an empty first commit keeps staged files and removes untracked ones",
 			async () => {
 				// New projects start with an empty commit, whose tree matches no path.

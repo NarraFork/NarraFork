@@ -8,7 +8,10 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	slashpath "path"
 	"path/filepath"
+	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -98,11 +101,31 @@ func (g *workspaceGit) runNUL(args ...string) (string, int, error) {
 	return out, code, err
 }
 
+// gitInheritedEnv names the GIT_* variables an executor passes on from its own
+// environment (the operator's, never a caller's): how Git reaches and
+// authenticates to remotes, and which transports it may use. Every other GIT_*
+// variable is dropped, so the environment cannot redirect Git to another
+// repository, index, work tree or configuration.
+var gitInheritedEnv = map[string]bool{
+	"GIT_SSH":                true,
+	"GIT_SSH_COMMAND":        true,
+	"GIT_SSH_VARIANT":        true,
+	"GIT_ASKPASS":            true,
+	"GIT_ALLOW_PROTOCOL":     true,
+	"GIT_PROTOCOL_FROM_USER": true,
+	"GIT_PROXY_COMMAND":      true,
+	"GIT_SSL_CAINFO":         true,
+	"GIT_SSL_CAPATH":         true,
+	"GIT_SSL_NO_VERIFY":      true,
+	"GIT_SSL_CERT":           true,
+	"GIT_SSL_KEY":            true,
+}
+
 func gitWorkspaceEnv(identity map[string]string) []string {
 	env := make([]string, 0, len(os.Environ())+6)
 	for _, item := range os.Environ() {
 		key := strings.ToUpper(strings.SplitN(item, "=", 2)[0])
-		if !strings.HasPrefix(key, "GIT_") {
+		if !strings.HasPrefix(key, "GIT_") || gitInheritedEnv[key] {
 			env = append(env, item)
 		}
 	}
@@ -205,7 +228,11 @@ func (h *Handlers) checkGitEntryPath(root, path string) (string, error) {
 }
 
 func validateGitFilePath(path string) error {
-	if path == "" || len(path) > 4096 || strings.ContainsAny(path, "\x00\\:") || strings.HasPrefix(path, "/") {
+	// A colon or backslash is an ordinary filename character on Linux and macOS
+	// (paths reach Git as literal pathspecs); on Windows they name a drive, an
+	// alternate data stream or a separator.
+	if path == "" || len(path) > 4096 || strings.ContainsRune(path, 0) || strings.HasPrefix(path, "/") ||
+		(runtime.GOOS == "windows" && strings.ContainsAny(path, "\\:")) {
 		return fmt.Errorf("invalid relative Git file path")
 	}
 	for _, part := range strings.Split(path, "/") {
@@ -235,6 +262,12 @@ func (h *Handlers) gitFilePaths(g *workspaceGit, root, op string, params map[str
 		}
 		if err := validateGitFilePath(path); err != nil {
 			return nil, err
+		}
+		// One spelling per file ("./a.txt" is "a.txt"), the one Git lists: discard
+		// compares requested paths with ls-files output.
+		path = slashpath.Clean(path)
+		if path == "." {
+			return nil, fmt.Errorf("invalid relative Git file path")
 		}
 		if op == "stage" && stagingInternalPath(path) {
 			return nil, fmt.Errorf("staging internal project files cannot be staged")
@@ -1103,15 +1136,60 @@ func (h *Handlers) workspaceDiscard(g *workspaceGit, files []string, all, hasHea
 	if err != nil || g.truncated {
 		return "", fmt.Errorf("cannot enumerate discard safely: %v", err)
 	}
-	trackedFiles := strings.Split(strings.TrimSuffix(tracked, "\x00"), "\x00")
-	if tracked != "" {
+	indexed, _, err := g.run(append([]string{"ls-files", "--cached", "-z", "--"}, files...)...)
+	if err != nil || g.truncated {
+		return "", fmt.Errorf("cannot enumerate discard safely: %v", err)
+	}
+	trackedFiles := nulList(tracked)
+	inHead := make(map[string]bool, len(trackedFiles))
+	for _, path := range trackedFiles {
+		inHead[path] = true
+	}
+	// A staged addition (in the index, not in HEAD) only loses its unstaged
+	// edits: the worktree goes back to the staged version and the index entry
+	// stays, as with the in-process discard. Deleting it could not be undone.
+	added := make(map[string]bool)
+	for _, path := range nulList(indexed) {
+		if !inHead[path] {
+			added[path] = true
+		}
+	}
+	if len(added) > 0 {
+		addedFiles := make([]string, 0, len(added))
+		for path := range added {
+			addedFiles = append(addedFiles, path)
+		}
+		sort.Strings(addedFiles)
+		if _, _, err := g.run(append([]string{"restore", "--worktree", "--"}, addedFiles...)...); err != nil {
+			return "", err
+		}
+	}
+	rest := make([]string, 0, len(files))
+	for _, path := range files {
+		if !added[path] {
+			rest = append(rest, path)
+		}
+	}
+	if len(rest) == 0 {
+		return "", nil
+	}
+	if len(trackedFiles) > 0 {
 		if _, _, err := g.run(append([]string{"restore", "--source=HEAD", "--staged", "--worktree", "--"}, trackedFiles...)...); err != nil {
 			return "", err
 		}
 	}
-	if _, _, err := g.run(append([]string{"reset", "HEAD", "--"}, files...)...); err != nil {
+	if _, _, err := g.run(append([]string{"reset", "HEAD", "--"}, rest...)...); err != nil {
 		return "", err
 	}
-	out, _, err := g.run(append([]string{"clean", "-fd", "--"}, files...)...)
+	out, _, err := g.run(append([]string{"clean", "-fd", "--"}, rest...)...)
 	return out, err
+}
+
+// nulList splits a -z listing; an empty listing has no entries.
+func nulList(out string) []string {
+	out = strings.TrimSuffix(out, "\x00")
+	if out == "" {
+		return nil
+	}
+	return strings.Split(out, "\x00")
 }

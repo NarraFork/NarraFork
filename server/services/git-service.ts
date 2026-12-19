@@ -1271,13 +1271,22 @@ export const gitService = {
 			);
 			const tracked: string[] = [];
 			const untracked: string[] = [];
+			const added: string[] = [];
 			for (const line of statusResult.stdout.split("\n").filter(Boolean)) {
 				const path = line.slice(3);
 				if (line[0] === "?" && line[1] === "?") {
 					untracked.push(path);
+				} else if (line[0] === "A") {
+					// A staged addition only loses its unstaged edits: the worktree goes back
+					// to the staged version and the index entry stays. HEAD has no copy.
+					added.push(path);
 				} else {
 					tracked.push(path);
 				}
+			}
+			if (added.length > 0) {
+				const r = await exec(["checkout", "--", ...added], worktreePath);
+				if (r.exitCode !== 0) throw new GitError(`git checkout failed: ${r.stderr}`);
 			}
 			if (tracked.length > 0) {
 				const r = await exec(["checkout", "HEAD", "--", ...tracked], worktreePath);
