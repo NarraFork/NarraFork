@@ -76,7 +76,7 @@ keywords:
   - git-commit-boundary
   - remote-git-service
 status: draft
-verified_at: 3de34e7d535f167d46857b12c920466efb1f34fd
+verified_at: ce00959c738966924fe24a311e760b9a458da959
 ---
 # git 服务与状态
 
@@ -96,7 +96,7 @@ verified_at: 3de34e7d535f167d46857b12c920466efb1f34fd
 - 行统计与当前基线各有独立 Worker：`git-line-stats.ts` 输出上限 1 MiB、结果缓存 5 秒（`git-line-stats-cache.ts:GIT_LINE_STATS_TTL_MS`）；未跟踪文件由 `git-untracked-line-worker.ts` 按批读取，单批最多 200 个文件、总字节 20,000,000，超时 30 秒；当前基线 `git-current-baseline.ts`（并发 2、不排队）单文件 4 MiB、总 64 MiB、最多 200 个路径，超限返回未知而不是部分哈希；基线 Worker 不加载执行后端与设置模块，POSIX 反斜杠路径的规范化直接用 `local-path-identity.ts`。行统计是独立请求，永远不是轻量状态扫描的一部分，未知与失败不得显示为 0（`GitLineStatsSummary.tsx`）。`GitLineStats` 类型定义在执行器协议 `shared/executor-protocol/git.ts`，`shared/git-line-stats.ts` 只做类型再导出。
 - 提交预览：`GET .../git/commits/:sha`（元数据与文件列表）与 `.../commits/:sha/diff`（按文件取补丁）；解析用 NUL 分隔输出，被预算截断的记录会被丢弃而不是显示成幽灵文件（`git-commit-preview-parse.ts`，本地与远程两个后端共用）；提交号需匹配 40 或 64 位十六进制（`shared/git-commit-preview.ts:GIT_COMMIT_SHA_PATTERN`）。
 - 每文件最近提交边界（`git-commit-boundary-cache.ts`）：键含 HEAD SHA，所以提交即失效；TTL 5 分钟、最多 32 项、LRU，并有同键并发去重。
-- 远程设备：`remote-git-service.ts` 在后端声明 `supportsGitWorkspace` 时提供与本地同一契约的状态/差异/行统计；远程写操作限于固定的一组（discard、stashPush/Pop/Drop、reset、checkout、push、fetch 等）。本机执行器服务本地目标时也用它（`createRemoteGitService(..., { local })`，`local.hostIdentity` 给没带身份的提交和暂存补上主机身份，见 [[git.workspace-watch]]）。执行器的全部丢弃（`discard` 带 `all`）用整棵树一个路径参数 `restore --source=HEAD --staged --worktree -- .` 再 `clean -fd`，不列出每个已跟踪文件，大仓库不会超出命令行长度或输出预算（`executor/internal/handlers/git_workspace.go:workspaceDiscard`）。执行器每个 `git.workspace` 请求先定位仓库：`rev-parse --is-bare-repository --show-toplevel` 和 `rev-parse --git-common-dir --git-dir` 各一个进程（裸仓库、出错或输出不全时退回原来逐条调用，状态和报错不变）；`status` 再把 `symbolic-ref` 和 porcelain 状态放在后台、与读 HEAD 同时跑（`git_workspace_status.go:startGitStatusParts`，各用自己的预算，任何返回都先等它们退出）。一次状态读从依次 7 个 git 进程变成 2 + 1 层，Windows 上每个进程约 30–50 毫秒，这是主要开销。
+- 远程设备：`remote-git-service.ts` 在后端声明 `supportsGitWorkspace` 时提供与本地同一契约的状态/差异/行统计；远程写操作限于固定的一组（discard、stashPush/Pop/Drop、reset、checkout、push、fetch 等）。本机执行器服务本地目标时也用它（`createRemoteGitService(..., { local })`，`local.hostIdentity` 给没带身份的提交和暂存补上主机身份，见 [[git.workspace-watch]]）。执行器的全部丢弃（`discard` 带 `all`）用整棵树一个路径参数 `restore --source=HEAD --staged --worktree --overlay -- .` 再 `clean -fd`（`--overlay` 不删路径，已暂存的新文件保留，和进程内的 `checkout HEAD -- .` 一致），不列出每个已跟踪文件，大仓库不会超出命令行长度或输出预算（`executor/internal/handlers/git_workspace.go:workspaceDiscard`）。执行器每个 `git.workspace` 请求先定位仓库：`rev-parse --is-bare-repository --show-toplevel` 和 `rev-parse --git-common-dir --git-dir` 各一个进程（裸仓库、出错或输出不全时退回原来逐条调用，状态和报错不变）；`status` 再把 `symbolic-ref` 和 porcelain 状态放在后台、与读 HEAD 同时跑（`git_workspace_status.go:startGitStatusParts`，各用自己的预算，任何返回都先等它们退出）。一次状态读从依次 7 个 git 进程变成 2 + 1 层，Windows 上每个进程约 30–50 毫秒，这是主要开销。
 - 工具写入后的刷新：`git-tool-refresh-policy.ts:classifyGitToolRefresh` 按意图而非退出码判断（Bash 全只读为 none，含 git 命令为 git-write，其他或无法解析为 write；非本地设备不刷新），orchestrator 用 `GitToolRefreshQueue` 刷新并推送状态摘要。
 - git 可用性：`lib/git-status.ts` 记录启动时探测的 `gitAvailable`/`gitVersion`，`recheckGit` 可重查（会先刷新 Windows PATH）；前端 `GitMissingAlert` 在健康检查报告 git 不可用时提示。
 - `lib/git-merge-limiter.ts`（有界 FIFO）目前除自身测试外没有生产调用点。

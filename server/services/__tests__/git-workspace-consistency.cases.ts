@@ -14,9 +14,6 @@
  *     API); the executor's summary may include them. Cases never read them from a summary.
  *   - The executor's watch fingerprint has no refs, so switching routes reports one
  *     change; that is a watch property, not a status one, and is not covered here.
- *   - Discard All on a staged new file: in-process (`checkout HEAD -- .` then `clean`)
- *     keeps it staged; the executor (`restore --source=HEAD --staged --worktree`)
- *     deletes it. The discard-all case leaves staged additions out until one wins.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -256,6 +253,22 @@ export function describeGitWorkspaceConsistency(
 				expect(readFileSync(at("b.txt"), "utf8")).toBe("bee\n");
 				expect(existsSync(at("new-dir"))).toBe(false);
 				expect(shape(await status()).hasChanges).toBe(false);
+			},
+			timeout,
+		);
+
+		test(
+			"discard all keeps a staged new file staged and on disk",
+			async () => {
+				// Deleting a file that exists only in the index and the working tree
+				// cannot be undone, so both implementations leave it alone.
+				writeFileSync(at("a.txt"), "changed\n");
+				writeFileSync(at("added.txt"), "added\n");
+				await git$.stageFiles(root, ["added.txt"]);
+				await git$.discardAll(root);
+				expect(readFileSync(at("a.txt"), "utf8")).toBe("one\ntwo\nthree\n");
+				expect(readFileSync(at("added.txt"), "utf8")).toBe("added\n");
+				expect(git(root, "status", "--porcelain")).toBe("A  added.txt");
 			},
 			timeout,
 		);

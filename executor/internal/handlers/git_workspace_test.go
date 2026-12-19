@@ -876,8 +876,9 @@ func TestGitWorkspaceDiscardAllDoesNotListEveryTrackedPath(t *testing.T) {
 	write("new-dir/untracked.txt", "untracked\n")
 
 	gitCall(t, h, root, "discard", map[string]any{"all": true})
-	if got := gitTestRun(t, root, "status", "--porcelain", "--untracked-files=all"); got != "" {
-		t.Fatalf("discard all left changes: %q", got)
+	// A staged new file is kept, staged and on disk, as in-process discard all does.
+	if got := gitTestRun(t, root, "status", "--porcelain", "--untracked-files=all"); got != "A  staged-new.txt" {
+		t.Fatalf("discard all left other changes: %q", got)
 	}
 	if got, err := os.ReadFile(filepath.Join(root, "edited.txt")); err != nil || string(got) != "one\n" {
 		t.Fatalf("edited file not restored: %q %v", got, err)
@@ -885,10 +886,11 @@ func TestGitWorkspaceDiscardAllDoesNotListEveryTrackedPath(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "deleted.txt")); err != nil {
 		t.Fatalf("deleted file not restored: %v", err)
 	}
-	for _, gone := range []string{"staged-new.txt", "new-dir"} {
-		if _, err := os.Stat(filepath.Join(root, gone)); !os.IsNotExist(err) {
-			t.Fatalf("%s survived discard all", gone)
-		}
+	if got, err := os.ReadFile(filepath.Join(root, "staged-new.txt")); err != nil || string(got) != "staged\n" {
+		t.Fatalf("staged new file not kept: %q %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "new-dir")); !os.IsNotExist(err) {
+		t.Fatal("untracked directory survived discard all")
 	}
 }
 
