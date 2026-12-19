@@ -6,7 +6,7 @@ import {
 	type HumanAttentionPage,
 } from "@shared/human-attention";
 import { outlinePlanSubmissionOf } from "@shared/outline-plan-submission";
-import { and, eq, type SQLWrapper, sql } from "drizzle-orm";
+import { and, eq, inArray, type SQLWrapper, sql } from "drizzle-orm";
 import { db } from "../db";
 import {
 	narratorQuestions,
@@ -15,7 +15,7 @@ import {
 	projects,
 	projectTeams,
 } from "../db/schema";
-import { readDbAll, readQueryFirst } from "../db/worker-read";
+import { readDbAll, readQuery, readQueryFirst } from "../db/worker-read";
 import {
 	getTaskReflectionAwaitingUser,
 	iterateTaskReflectionsAwaitingUser,
@@ -120,10 +120,34 @@ function parseId(
 	return outline ? { source: "outline", requestId: outline[1] as string } : null;
 }
 
-/** The person's outline rows (questions, changes to confirm, the digest), sorted by id. */
-async function outlineItems(principal: NarratorPrincipal): Promise<HumanAttentionItem[]> {
+const projectColumns = {
+	projectId: projects.id,
+	projectName: sql<string | null>`substr(${projects.name}, 1, ${TITLE_CHARS})`,
+};
+
+// A readable session (notably a subagent's root ACL) does not imply project access.
+const readableProject = (principal: NarratorPrincipal) =>
+	and(eq(projects.id, narratorProjectIdColumn), projectReadableWhere(principal));
+
+/** Outline owns the decision and its permissions. Only enrich visible source sessions. */
+async function outlineItems(principal: NarratorPrincipal, signal?: AbortSignal) {
 	const { listOutlineAttention } = await import("./outline/inbox");
-	return await listOutlineAttention(principal);
+	const items = await listOutlineAttention(principal);
+	// Hidden sources and the combined digest have no narrator ID. One bounded batch,
+	// not a permission lookup per outline row.
+	const ids = [...new Set(items.map((item) => item.narratorId).filter(Boolean))];
+	if (!ids.length) return items;
+	const rows = await readQuery(
+		db
+			.select({ narratorId: narrators.id, ...projectColumns })
+			.from(narrators)
+			.innerJoin(projects, readableProject(principal))
+			.where(and(inArray(narrators.id, ids), narratorReadableWhere(principal)))
+			.limit(ids.length),
+		{ executionPolicy: "worker-required", signal, maxRows: ids.length },
+	);
+	const bySession = new Map(rows.map(({ narratorId, ...project }) => [narratorId, project]));
+	return items.map((item) => ({ ...item, ...bySession.get(item.narratorId) }));
 }
 
 const narratorColumns = {
@@ -132,8 +156,7 @@ const narratorColumns = {
 	parentNarratorId: narrators.parentNarratorId,
 	aclRootNarratorId: narrators.aclRootNarratorId,
 	contextProjectId: narrators.contextProjectId,
-	projectId: projects.id,
-	projectName: sql<string | null>`substr(${projects.name}, 1, ${TITLE_CHARS})`,
+	...projectColumns,
 	// Team membership and the coordinator's drive gate are independent of display grouping.
 	coordinatorProjectId: projectTeams.projectId,
 	teamWorker: sql<number>`${narrators.type} = 'subagent' and exists (
@@ -154,11 +177,7 @@ async function loadNarrator(
 		db
 			.select(narratorColumns)
 			.from(narrators)
-			// Session access (notably a subagent's root ACL) does not imply project access.
-			.leftJoin(
-				projects,
-				and(eq(projects.id, narratorProjectIdColumn), projectReadableWhere(principal)),
-			)
+			.leftJoin(projects, readableProject(principal))
 			.leftJoin(projectTeams, eq(projectTeams.narratorId, narrators.id))
 			.where(and(eq(narrators.id, narratorId), narratorReadableWhere(principal)))
 			.limit(1),
@@ -543,7 +562,7 @@ export async function listHumanAttentionForPrincipal(
 		if (cursor.phase === "outline") {
 			// Bounded reads of the outline (`outline/inbox.ts`), between live gates and async questions.
 			const after = cursor.after;
-			for (const item of await outlineItems(principal)) {
+			for (const item of await outlineItems(principal, options.signal)) {
 				context.check();
 				if (item.id <= after) continue;
 				checked++;
@@ -800,7 +819,9 @@ export async function getHumanAttentionForPrincipal(
 		}
 		if (parsed.source === "outline") {
 			// The row only: its questions, diff or digest are read from the outline API.
-			const item = (await outlineItems(principal)).find((i) => i.id === attentionId);
+			const item = (await outlineItems(principal, options.signal)).find(
+				(i) => i.id === attentionId,
+			);
 			if (!item) throw new NotFoundError("Human attention", attentionId);
 			return { item };
 		}

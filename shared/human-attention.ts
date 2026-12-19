@@ -53,7 +53,7 @@ export interface HumanAttentionItem {
 	/** The decision owner, never the parent's broadcast target. */
 	narratorId: string;
 	narratorTitle: string | null;
-	/** The decision owner's readable primary project only; absent on outline/legacy rows. */
+	/** The visible source session's readable primary project; absent for unscoped items. */
 	projectId?: string | null;
 	projectName?: string | null;
 	/** Only subagents inherit display grouping from their parent/root. */

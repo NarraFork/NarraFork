@@ -197,7 +197,7 @@ keywords:
   - task_backend
   - outline:committed
 status: draft
-verified_at: 469a73619ec52591c2e6cf2bbff413f2b7524948
+verified_at: 5c0d1d2747399895436021344f8b9a17e8ccc263
 ---
 # 大纲
 
@@ -213,6 +213,7 @@ verified_at: 469a73619ec52591c2e6cf2bbff413f2b7524948
 - agent 工具：`OutlineRead`、`OutlineSearch`（核心，只读，跨会话可读的所有空间）、`OutlineEdit`（可选，大纲根会话里为核心）、`Ask`（向人提问，仅大纲根会话）；实现按需加载自 `outline/agent-*.ts`（`lib/agent/tools/outline.ts`、`outline-names.ts`）。
 - 委派：`Agent({ task })` 只允许大纲根会话把活的任务交给子代理，先做完所有检查再创建子代理，之后一次系统提交把任务置为进行中并把认领交给子代理，子代理的结果作为汇报挂回任务下（`outline/delegation.ts`）。
 - 汇报（digest）：由提交区间而非正文文本推导，仅本人可见（`outline/digest.ts`、`routes/outline-digest.ts`）。
+- 通知中心由 `human-attention-service.ts` 对可见的提问者、提案会话补充可读主项目，用于[待处理分组](../collaboration/notifications.md)。归组不授予操作权限，隐藏来源和汇报不附带项目。
 - 旧 Dynamic Spec（`spec://`）会话按 `outline.specImport`（默认 `auto`）导入大纲（`outline/spec-import/`、`routes/admin-outline-spec-import.ts`）。
 - 存储端口有 SQLite 与 PG 两种实现，`outline/store/` 下由契约测试覆盖（`__tests__/store-contract.test.ts`）；大文本规范化放在 worker（`edit-text-worker.ts`）。
 
