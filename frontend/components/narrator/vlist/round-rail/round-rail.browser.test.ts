@@ -47,6 +47,21 @@ test("bottom round preview fits the actual scroll pane after wrapping, zoom and 
 			await page.waitForSelector(`[data-round-hover-card] [title="${41 - nth} / 40"]`);
 		};
 		await hover(1);
+		// The active favorite is the widest tick. Its dot must fit inside both the
+		// clipping strip and the button at non-default zoom, without covering text.
+		const geometry = await page.$eval("button[aria-haspopup]", (button) => {
+			const strip = button.querySelector(":scope > span");
+			const dot = strip?.querySelector(":scope > span > span:last-child > span:nth-child(2)");
+			if (!strip || !dot) throw new Error("Missing active favorite");
+			const right = dot.getBoundingClientRect().right;
+			return {
+				width: button.clientWidth,
+				visible:
+					right <= strip.getBoundingClientRect().right &&
+					right <= button.getBoundingClientRect().right,
+			};
+		});
+		expect(geometry).toEqual({ width: 24, visible: true });
 		const check = async () => {
 			const gaps = await page.evaluate(async () => {
 				await new Promise<void>((resolve) =>

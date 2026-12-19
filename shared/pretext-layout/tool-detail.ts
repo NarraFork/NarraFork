@@ -70,7 +70,12 @@ import {
 	type SourceTextRange,
 } from "./source-text";
 import { hasTruncatedLeaf, readLeafText, stringifyForDisplay } from "./tool-io-projection";
-import { workspaceObject, workspaceSummary, workspaceText } from "./workspace-tool-display";
+import {
+	workspaceObject,
+	workspaceSummary,
+	workspaceText,
+	worktreeRemovalLabel,
+} from "./workspace-tool-display";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Canonical tool-detail bodies and ordered sections.
@@ -4326,6 +4331,11 @@ function classifyWorkspace(
 			}
 			handled = ["created", "failed", "unknown"].includes(outcome ?? "");
 		}
+	} else if (toolName === "RemoveWorktree") {
+		// Approval opens this card before any output exists. Measure the full input path
+		// independently of the single-line header and keep the removal report below it.
+		rows.push({ text: text(worktreeRemovalLabel(args)) });
+		pathRow(args?.path);
 	} else if (toolName === "SwitchWorkingDirectory") {
 		const previous = workspaceObject(result?.previous);
 		const current = workspaceObject(result?.current);

@@ -312,12 +312,18 @@ for (const withHook of [true, false]) {
 		}
 	});
 }
-test("provider public tool set exposes four explicit worktree tools and retains hidden legacy execution", () => {
+test("provider public tool set exposes five explicit worktree tools and retains hidden legacy execution", () => {
 	const names = toolRegistry
 		.all()
 		.filter((tool) => !tool.isAvailable || tool.isAvailable())
 		.map((tool) => tool.name);
-	for (const name of ["ListWorktrees", "CreateWorktree", "AttachWorktree", "GetWorktreeOperation"])
+	for (const name of [
+		"ListWorktrees",
+		"CreateWorktree",
+		"AttachWorktree",
+		"RemoveWorktree",
+		"GetWorktreeOperation",
+	])
 		expect(names).toContain(name);
 	expect(names).not.toContain("Worktree");
 	expect(toolRegistry.get("Worktree")).toBeDefined();
@@ -351,6 +357,7 @@ test("real provider formatters preserve flat worktree parameters and required fi
 			required: ["branchName", "destinationPath"],
 			properties: ["branchName", "destinationPath", "switchToWorktree"],
 		},
+		{ name: "RemoveWorktree", required: ["path"], properties: ["path", "preview"] },
 		{ name: "GetWorktreeOperation", required: ["operationId"], properties: ["operationId"] },
 	];
 	const tools = definitions.map(({ name }) => {

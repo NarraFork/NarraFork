@@ -27,7 +27,7 @@ keywords:
   - 子进程超时
   - 输出上限
 status: draft
-verified_at: 4463f7612dfc0c75118f528607052e37153caa14
+verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
 ---
 # 外部进程加固
 

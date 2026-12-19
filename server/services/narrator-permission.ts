@@ -334,6 +334,7 @@ export function extractToolPaths(toolName: string, input: Record<string, unknown
 		case "CreateWorktree":
 		case "AttachWorktree":
 			return typeof input.destinationPath === "string" ? [input.destinationPath] : [];
+		case "RemoveWorktree":
 		case "ShareFile":
 		case "GenUI":
 			return typeof input.path === "string" ? [input.path] : [];
@@ -888,6 +889,11 @@ function resolveReviewBoundaryDeny(
 	}
 }
 
+/** Both worktree retirement paths require a person's decision on the exact attempt. */
+function worktreeDeletion(toolName: string, input: Record<string, unknown>): string | undefined {
+	if (toolName === "RemoveWorktree" && input.preview !== true) return toolName;
+	if (isTeamCleanupCall(toolName, input)) return "Team cleanup";
+}
 export function resolvePermissionDecision(
 	opts: PermissionDecisionOpts,
 ): "allow" | "deny" | "ask" | "fatal" {
@@ -938,7 +944,12 @@ export function resolvePermissionDecision(
 		if (meta) meta.blacklistReason = "Review mode: Agent isolation creates a worktree.";
 		return "deny";
 	}
-	if (reviewReadOnlyBash && (toolName === "CreateWorktree" || toolName === "AttachWorktree")) {
+	if (
+		reviewReadOnlyBash &&
+		(toolName === "CreateWorktree" ||
+			toolName === "AttachWorktree" ||
+			(toolName === "RemoveWorktree" && input.preview !== true))
+	) {
 		if (meta) meta.blacklistReason = `Review mode: ${toolName} modifies worktree resources.`;
 		return "deny";
 	}
@@ -1176,24 +1187,21 @@ export function resolvePermissionDecision(
 		return "deny";
 	}
 
-	// Team (P3): per action, above allowlists and the bypassPermissions/dontAsk shortcuts.
-	// `cleanup` deletes a worktree: a person's decision every time, so a confirmed loss in the
-	// input is always something a person approved; in read-only, dontAsk and plan mode there is
-	// nobody to approve it, and the reason makes the deny hard (no soft plan-mode prompt, no
-	// reflection). Bookkeeping (`work.merged` included: it only records a merge the agent made with
-	// git or gh, whose own Bash calls are judged as usual) and the team's own worktree creation
-	// write only the team's records and resources: allowed outside read-only.
-	if (toolName === TEAM_TOOL_NAME) {
-		if (isTeamCleanupCall(toolName, input)) {
-			if (effectiveMode === "readOnly" || effectiveMode === "dontAsk" || planMode) {
-				if (meta)
-					meta.blacklistReason = planMode
-						? "Plan mode: Team cleanup deletes a worktree and is not available while planning."
-						: `${effectiveMode} mode: Team cleanup needs a person's approval and cannot run here.`;
-				return "deny";
-			}
-			return "ask";
+	// Above allowlists, team-scoped shortcuts and bypassPermissions. Never let a model
+	// approve a deletion through reflection, even in relaxed planning mode.
+	const deletion = worktreeDeletion(toolName, input);
+	if (deletion) {
+		if (effectiveMode === "readOnly" || effectiveMode === "dontAsk" || planMode) {
+			if (meta)
+				meta.blacklistReason = planMode
+					? `Plan mode: ${deletion} deletes a worktree and is not available while planning.`
+					: `${effectiveMode} mode: ${deletion} needs a person's approval and cannot run here.`;
+			return "deny";
 		}
+		return "ask";
+	}
+	// Other team operations are bookkeeping or creation, not removal.
+	if (toolName === TEAM_TOOL_NAME) {
 		if (isTeamReadAction(input)) return "allow";
 		if (effectiveMode === "readOnly") {
 			if (meta) meta.blacklistReason = "Read-only mode: Team changes team work items.";
@@ -1407,7 +1415,11 @@ export function resolvePermissionDecision(
 		if (effectiveMode === "default") {
 			return isReadOnlyCall(toolName, input) ? "allow" : "ask";
 		}
-		if (effectiveMode === "acceptEdits" && ACCEPT_EDITS_AUTO_ALLOW.includes(toolName))
+		if (
+			effectiveMode === "acceptEdits" &&
+			(ACCEPT_EDITS_AUTO_ALLOW.includes(toolName) ||
+				(toolName === "RemoveWorktree" && isReadOnlyCall(toolName, input)))
+		)
 			return "allow";
 	}
 
@@ -1556,6 +1568,7 @@ function isReadOnlyCall(toolName: string, input: Record<string, unknown>): boole
 	if (toolName === "Notification") return input.action === "list_channels";
 	if (toolName === "GenUI") return isGenUiReadAction(input.action);
 	if (toolName === "Worktree") return input.action === "list";
+	if (toolName === "RemoveWorktree") return input.preview === true;
 	if (toolName === TEAM_TOOL_NAME) return isTeamReadAction(input);
 	return toolName === "StructSed" && input.dry_run !== false;
 }
@@ -1691,12 +1704,12 @@ export function pathLockWriteTargets(
 		input.action === "screenshot" &&
 		typeof input.file_path === "string" &&
 		input.file_path.length > 0;
-	if (!PATH_LOCK_FILE_TOOLS.has(toolName) && !screenshot) return [];
-	const paths =
-		screenshot && !PATH_LOCK_FILE_TOOLS.has(toolName)
-			? [resolveDecisionPath(cwd, input.file_path as string, context)]
-			: getToolPolicyPaths(toolName, input, cwd, undefined, context);
-	return paths.map((path) => ({ path: hostIdentity(path), subtree: false }));
+	const removesWorktree = toolName === "RemoveWorktree" && !isReadOnlyCall(toolName, input);
+	if (!PATH_LOCK_FILE_TOOLS.has(toolName) && !screenshot && !removesWorktree) return [];
+	const paths = screenshot
+		? [resolveDecisionPath(cwd, input.file_path as string, context)]
+		: getToolPolicyPaths(toolName, input, cwd, undefined, context);
+	return paths.map((path) => ({ path: hostIdentity(path), subtree: removesWorktree }));
 }
 
 /**
@@ -2019,6 +2032,7 @@ const WRITE_TOOLS = new Set([
 	"StructSed",
 	"CreateWorktree",
 	"AttachWorktree",
+	"RemoveWorktree",
 ]);
 const DESTRUCTIVE_COMMANDS = new Set(["rm", "rmdir", "shred"]);
 
@@ -5033,7 +5047,7 @@ function permissionPrimaryPath(
 	) {
 		return typeof input.file_path === "string" ? input.file_path : undefined;
 	}
-	if (toolName === "Glob" || toolName === "Grep") {
+	if (toolName === "Glob" || toolName === "Grep" || toolName === "RemoveWorktree") {
 		return typeof input.path === "string" ? input.path : undefined;
 	}
 	return undefined;
@@ -5658,10 +5672,9 @@ function finalPermissionSnapshot(check: FinalToolPermissionCheck) {
 	) {
 		finalPermissionDeny("the exact tool attempt has no persisted approval");
 	}
-	// Whatever path produced the approval (rules, cache, reflection), a Team cleanup runs only
-	// on a person's decision for this exact attempt.
-	if (isTeamCleanupCall(check.toolName, check.input) && call.decidedBy !== "user") {
-		finalPermissionDeny("Team cleanup requires a person's approval");
+	const deletion = worktreeDeletion(check.toolName, check.input);
+	if (deletion && call.decidedBy !== "user") {
+		finalPermissionDeny(`${deletion} requires a person's approval`);
 	}
 	const internalReadAuthority = captureFinalInternalReadAuthority(call);
 	const policy = executionPolicyRepository.loadNow(check.narratorId);
@@ -6728,10 +6741,10 @@ export async function handlePermission(
 	// fail-closed shortcuts must not pre-empt it.
 	const oauthReflectsInsteadOfDenying =
 		!!runtimeConstraint && runtimeConstraint.permissionMode === "bypassPermissions";
-	// Only a person may approve a Team cleanup. An external session has nobody to ask, and its
-	// reflection loop is the agent reviewing itself, so this is denied outright.
-	if (runtimeConstraint && isTeamCleanupCall(toolName, effectiveInput) && decision !== "deny") {
-		permMeta.blacklistReason = `OAuth runtime policy cannot obtain a person's approval for Team cleanup`;
+	// External sessions cannot substitute self-review for a person's approval.
+	const deletion = worktreeDeletion(toolName, effectiveInput);
+	if (runtimeConstraint && deletion && decision !== "deny") {
+		permMeta.blacklistReason = `OAuth runtime policy cannot obtain a person's approval for ${deletion}`;
 		decision = "deny";
 	}
 	if (runtimeConstraint && !oauthReflectsInsteadOfDenying && decision === "ask") {
@@ -7202,6 +7215,13 @@ export async function handlePermission(
 			: `Subagent requests custom working directory: ${resolvePath(cwd, serverWorkdir)} (parent cwd: ${cwd})`;
 	}
 	if (isTeamCleanupCall(toolName, input)) decisionReason = describeTeamCleanup(narratorId, input);
+	if (deletion === "RemoveWorktree") {
+		const path = JSON.stringify(effectiveInput.path);
+		decisionReason =
+			locale === "zh-CN"
+				? `删除工作树 ${path}（包括 Git 忽略的文件），保留分支。已归档会话会迁回主目录，空闲子代理会归档并迁回。`
+				: `Delete worktree ${path}, including ignored files, but keep the branch. Archived sessions will move to the main checkout; idle subagents will be archived and moved there.`;
+	}
 
 	if (permMeta.gitInternalReviewReason) {
 		decisionReason = decisionReason

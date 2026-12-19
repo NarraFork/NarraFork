@@ -25,7 +25,6 @@ import { formatLocaleNumber } from "@frontend/lib/intl-format";
 import { registerIOSScrollToTopTarget } from "@frontend/lib/ios-scroll-to-top";
 import {
 	NARRATOR_COLUMN_GUTTER_PX,
-	NARRATOR_MOBILE_GUTTER_PX,
 	NARRATOR_ROW_GUTTER_PX,
 	narratorColumnPlaceholderStyle,
 	resolveNarratorColumnWidth,
@@ -4179,11 +4178,8 @@ export const PretextExactMessageList = memo(
 				// native-drag slot that dragend will never clear.
 				const stopTextDrag = installVListTextDragGuard(node);
 				const pointerTracker = createPointerDragTracker(() => controller.release());
-				// 桌面叙述者左槽留 32px 给轮轨（窄屏 30px）；聊天室 / 分享页无轮轨仍用 16px。
-				const horizontalGutterPx = () => {
-					if (hasCustomDataSource) return PAGE_PADDING;
-					return mobileViewportRef.current ? NARRATOR_MOBILE_GUTTER_PX : NARRATOR_ROW_GUTTER_PX;
-				};
+				// 聊天室和分享页没有轮轨，沿用基础边距。
+				const horizontalGutterPx = hasCustomDataSource ? PAGE_PADDING : NARRATOR_ROW_GUTTER_PX;
 				const canMeasure = () => {
 					// Do not seed the resize controller with a pre-hydration column width.
 					return (
@@ -4191,7 +4187,7 @@ export const PretextExactMessageList = memo(
 						panelVisible &&
 						visibleViewportRef.current.isVisible(node) &&
 						Number.isFinite(node.clientWidth) &&
-						node.clientWidth > horizontalGutterPx() * 2
+						node.clientWidth > horizontalGutterPx * 2
 					);
 				};
 				const controller = createVListResizeController({
@@ -4200,7 +4196,7 @@ export const PretextExactMessageList = memo(
 						const ready = canMeasure();
 						return {
 							width: ready
-								? resolveNarratorColumnWidth(node.clientWidth, horizontalGutterPx(), centeredColumn)
+								? resolveNarratorColumnWidth(node.clientWidth, horizontalGutterPx, centeredColumn)
 								: 0,
 							boxWidth: ready ? node.offsetWidth : 0,
 							height: ready ? node.clientHeight : 0,
@@ -5761,7 +5757,7 @@ export const PretextExactMessageList = memo(
 					<div ref={assignContent} style={{ position: "relative", width: "100%" }}>
 						{/* 轮次导航轨：内置在对话列左槽里，放在滚动容器内用 `sticky` + 0 宽 0 高，
 						    不用 `float` 也不外推负 margin（避免被外层 `overflow: hidden` 裁掉），
-						    靠加宽正文左槽（NARRATOR_ROW_GUTTER_PX = 32）给轨道让位。 */}
+						    靠加宽正文左槽（NARRATOR_ROW_GUTTER_PX）给轨道让位。 */}
 						<div
 							data-nf-round-rail-host=""
 							data-nf-round-count={roundRailRounds.length}

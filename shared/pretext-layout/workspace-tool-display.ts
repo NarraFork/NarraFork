@@ -3,6 +3,8 @@ import { readLeafText } from "./tool-io-projection";
 export const WORKSPACE_LABELS = {
 	workspaceCreate: "Create worktree",
 	workspaceAttach: "Attach worktree",
+	workspaceRemovePreview: "Preview worktree removal",
+	workspaceRemove: "Remove worktree",
 	workspaceOperation: "Get worktree operation",
 	workspaceList: "List worktrees",
 	workspaceSwitch: "Switch directory",
@@ -27,8 +29,16 @@ export function workspaceObject(value: unknown): Record<string, unknown> | undef
 		: undefined;
 }
 
+export function worktreeRemovalLabel(input: unknown) {
+	return workspaceObject(input)?.preview === true ? "workspaceRemovePreview" : "workspaceRemove";
+}
+
 export function workspaceSummary(name: string, input: unknown, labels?: Record<string, string>) {
 	const args = workspaceObject(input);
+	if (name === "RemoveWorktree") {
+		const path = readLeafText(args?.path);
+		return `${workspaceText(worktreeRemovalLabel(args), labels)}${path ? ` · ${path}` : ""}`;
+	}
 	if (name === "ListWorktrees" || (name === "Worktree" && readLeafText(args?.action) === "list")) {
 		return workspaceText("workspaceList", labels);
 	}

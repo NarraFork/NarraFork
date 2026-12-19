@@ -14,6 +14,56 @@ beforeAll(async () => {
 	RenderToolCall = (await import("./RenderToolCall")).RenderToolCall;
 });
 
+test("a pending removal wraps the complete target above the approval form even at L1", async () => {
+	const { predictInlinePermission } = await import("../vlist-permission-prediction");
+	const { toolCardInnerWidth } = await import("../measure/measure-tool-call");
+	const toolName = "RemoveWorktree";
+	const path = `/repo/${"nested/".repeat(15)}.worktrees/feature`;
+	const inputJson = { path };
+	const labels = { workspaceRemove: "删除工作树" };
+	const category = getCategory(toolName);
+	if (category !== "workspace") throw new Error("Workspace category missing");
+	const data = {
+		toolName,
+		summary: getSummary(toolName, inputJson, undefined, labels),
+		category,
+		status: "pending",
+		detail: classifyToolDetail({
+			previewId: toolName,
+			toolName,
+			category,
+			status: "pending",
+			hasPendingPermission: true,
+			inputJson,
+			labels,
+		}),
+	} as const;
+	const measure = (width: number) => {
+		const prediction = predictInlinePermission(
+			{ id: "r", toolName, inputJson, decisionReason: `删除工作树 "${path}"，保留分支。` },
+			{ innerWidth: toolCardInnerWidth(width, false), canDecide: true },
+		);
+		if (!prediction) throw new Error("Missing removal approval form");
+		return measureToolCall({ ...data, permissionForm: { prediction } }, width, 1, {
+			hasPendingPermission: true,
+			opened: false,
+		});
+	};
+	const narrow = measure(240);
+	const wide = measure(1200);
+	expect(narrow.effectiveOpened).toBe(true);
+	expect(narrow.permissionTop).toBeGreaterThan(wide.permissionTop);
+	expect(narrow.permissionFormHeight).toBeGreaterThan(wide.permissionFormHeight);
+	const html = renderToStaticMarkup(
+		<MantineProvider forceColorScheme="dark">
+			<RenderToolCall measured={narrow} />
+		</MantineProvider>,
+	);
+	const { document } = parseHTML(html);
+	const text = [...document.querySelectorAll(".vlist-tc-meta-row")].map((el) => el.textContent);
+	expect(text.join("")).toBe(`${labels.workspaceRemove}${path}`);
+});
+
 for (const toolName of [
 	"Worktree",
 	"CreateWorktree",

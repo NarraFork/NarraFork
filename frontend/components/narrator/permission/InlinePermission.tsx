@@ -455,7 +455,16 @@ export function InlinePermission({
 				/>
 			)}
 			{localizedDecisionReason && (
-				<Text size="xs" c="dimmed" mb={4}>
+				<Text
+					size="xs"
+					c="dimmed"
+					mb={4}
+					style={
+						permission.toolName === "RemoveWorktree"
+							? { whiteSpace: "pre-wrap", overflowWrap: "anywhere" }
+							: undefined
+					}
+				>
 					{localizedDecisionReason}
 				</Text>
 			)}

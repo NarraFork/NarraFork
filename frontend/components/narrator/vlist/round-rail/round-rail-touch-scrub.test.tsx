@@ -6,6 +6,7 @@
  */
 
 import { afterEach, describe, expect, it } from "bun:test";
+import { NARRATOR_ROW_GUTTER_PX } from "@frontend/lib/narrator-content-column";
 import type { NarratorRound } from "@shared/narrator-rounds";
 import { parseHTML } from "linkedom";
 import { act } from "react";
@@ -27,7 +28,7 @@ function round(seq: number): NarratorRound {
 /** 轨道视口在屏幕上的位置（与真实布局同构：视口上下各留一个间隙）。 */
 const VIEWPORT_TOP = 100;
 const GAP = TICK_PITCH_PX - TICK_HEIGHT_PX;
-const RAIL_RIGHT = 26;
+const RAIL_RIGHT = NARRATOR_ROW_GUTTER_PX;
 
 type Rect = {
 	top: number;
