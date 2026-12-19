@@ -44,12 +44,22 @@ import {
 } from "@tabler/icons-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useRouter } from "@tanstack/react-router";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+	lazy,
+	Suspense,
+	useCallback,
+	useContext,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { resolveSwipeAnchorOffScreen } from "../../hooks/scroll-parent";
 import { useCurrentUser } from "../../hooks/useAuth";
 import { useFirstScreenActivity } from "../../hooks/useFirstScreenActivity";
 import { useGitWorkspace } from "../../hooks/useGit";
+import { HistoryAppearanceContext } from "../../hooks/useHistoryAppearance";
 import { useLocalPref } from "../../hooks/useLocalPref";
 import { useLodIndicatorTrigger } from "../../hooks/useLodIndicatorTrigger";
 import { useMobileDrawerHistory } from "../../hooks/useMobileDrawerHistory";
@@ -324,8 +334,12 @@ function NarratorPanelBody({
 	const router = useRouter();
 	const fileDrawerVisible = useNarratorPanelVisible();
 	const { data: fetchedNarrator } = useNarrator(narratorId);
-	const preloadStateRef = useRef({ narratorId, detailReady: !!fetchedNarrator });
-	preloadStateRef.current = { narratorId, detailReady: !!fetchedNarrator };
+	// Even a cached detail cannot start the list's canonical adoption until its
+	// appearance is applied. Keep the bounded tail transport parallel meanwhile.
+	const appearanceReady = useContext(HistoryAppearanceContext).ready;
+	const preloadState = { narratorId, detailReady: !!fetchedNarrator && appearanceReady };
+	const preloadStateRef = useRef(preloadState);
+	preloadStateRef.current = preloadState;
 	const narrator = narratorProp ?? fetchedNarrator;
 	const isModelTrace = Array.isArray(narrator?.traits) && narrator.traits.includes("modeltrace");
 	const handleModelTraceReturn = useCallback(() => {

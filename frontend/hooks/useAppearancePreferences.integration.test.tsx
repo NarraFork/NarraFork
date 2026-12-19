@@ -7,6 +7,7 @@ const globalKeys = [
 	"document",
 	"navigator",
 	"localStorage",
+	"location",
 	"IS_REACT_ACT_ENVIRONMENT",
 ] as const;
 const originals = globalKeys.map(
@@ -18,6 +19,7 @@ Object.assign(globalThis, {
 	window,
 	document: window.document,
 	navigator: window.navigator,
+	location: { pathname: "/narrators/fixture" },
 	localStorage: {
 		getItem: (key: string) => storage.get(key) ?? null,
 		setItem: (key: string, value: string) => storage.set(key, String(value)),
@@ -29,11 +31,28 @@ Object.assign(globalThis, {
 
 // The language loader requires Vite's import.meta.glob; authentication and all
 // preference hooks/store/token observers below remain the real production modules.
+let languageChunks = Promise.resolve();
+const language = {
+	language: "en",
+	changeLanguage: async (next: string) => {
+		language.language = next;
+	},
+};
 mock.module("../lib/i18n", () => ({
+	default: language,
 	changeAppLanguage: async () => {},
+	normalizeLanguage: (lng: string) => lng,
+	ensureI18nNamespaces: () => languageChunks,
 	getNamespacesForPath: () => [],
 }));
-const { act } = await import("react");
+const { act, useEffect } = await import("react");
+const { getTypography, resetTypographyForTest } = await import("@shared/pretext-layout/typography");
+const {
+	HISTORY_APPEARANCE_WAIT_MS,
+	HistoryAppearanceContext,
+	useHistoryAppearance,
+	useHistoryLayoutPreferences,
+} = await import("./useHistoryAppearance");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { createRoot } = await import("react-dom/client");
 const { api } = await import("../lib/api");
@@ -169,6 +188,9 @@ function dispatchStorage(key: string | null) {
 }
 
 beforeEach(() => {
+	language.language = "en";
+	languageChunks = Promise.resolve();
+	resetTypographyForTest();
 	appearanceStore.activate(null, true);
 	storage.clear();
 	accounts = new Map([
@@ -226,6 +248,195 @@ afterAll(() => {
 		if (descriptor) Object.defineProperty(globalThis, key, descriptor);
 		else Reflect.deleteProperty(globalThis, key);
 	}
+});
+
+type HistoryFrame = ReturnType<typeof useHistoryLayoutPreferences> & {
+	font: number;
+	language: string;
+};
+const historyFrames: HistoryFrame[] = [];
+function HistoryReader() {
+	const { ready, prefs } = useHistoryLayoutPreferences();
+	// Same phase as usePretextDocument's adoption/build effect, before the
+	// parent's passive effects. A raw GET or stale typography here is a flash.
+	useEffect(() => {
+		historyFrames.push({
+			ready,
+			prefs,
+			font: getTypography().fontScalePercent,
+			language: language.language,
+		});
+	});
+	return null;
+}
+function HistoryHost({ reader }: { reader: string | null }) {
+	const value = useHistoryAppearance(useUserPreferences());
+	return (
+		<HistoryAppearanceContext.Provider value={value}>
+			{reader && <HistoryReader key={reader} />}
+		</HistoryAppearanceContext.Provider>
+	);
+}
+async function renderHistory(reader: string | null = "first") {
+	root ??= createRoot(container);
+	historyFrames.length = 0;
+	await change(() =>
+		root?.render(
+			<QueryClientProvider client={client}>
+				<HistoryHost reader={reader} />
+			</QueryClientProvider>,
+		),
+	);
+}
+const admitted = () => historyFrames.filter((frame) => frame.ready);
+
+function captureDeadline() {
+	const schedule = spyOn(globalThis, "setTimeout");
+	return async () => {
+		const callback = schedule.mock.calls.find(
+			([, delay]) => delay === HISTORY_APPEARANCE_WAIT_MS,
+		)?.[0];
+		if (typeof callback !== "function") throw new Error("Missing history preference deadline");
+		await change(() => callback());
+	};
+}
+
+test("history waits for identity, local overrides, typography and language, but a warm reader never waits", async () => {
+	const identity = deferred<Awaited<ReturnType<typeof api.me>>>();
+	spyOn(api, "me").mockImplementation(() => identity.promise);
+	const response = deferred<Preferences>();
+	getPreferences = () => response.promise;
+	const chunks = deferred<void>();
+	languageChunks = chunks.promise;
+	// A local-only font and column must win on the very first layout, not a
+	// second pass after the server's raw value was used.
+	storage.set(
+		"narrafork_appearance_sync_v1:/:a",
+		JSON.stringify({
+			customEnabled: true,
+			sync: { narratorFontScalePercent: false },
+			values: { narratorFontScalePercent: 125, narrafork_narrator_centered_column: true },
+		}),
+	);
+	await renderHistory();
+	expect(admitted()).toEqual([]);
+	expect(api.getUIPreferences).not.toHaveBeenCalled();
+	await change(() => identity.resolve(confirmedUser("a")));
+	expect(api.getUIPreferences).toHaveBeenCalledTimes(1);
+	expect(admitted()).toEqual([]);
+	await change(() =>
+		response.resolve(
+			preferences({
+				language: "zh-CN",
+				narratorFontScalePercent: 160,
+				compactAuxiliaryContent: false,
+				showTokenUsage: true,
+				autoLoadOlderMessages: false,
+			}),
+		),
+	);
+	expect(appearanceStore.ready).toBe(true);
+	expect(admitted()).toEqual([]);
+	await change(() => chunks.resolve());
+	const first = admitted()[0];
+	expect(first).toMatchObject({
+		font: 125,
+		language: "zh-CN",
+		prefs: {
+			centeredColumn: true,
+			compactAuxiliaryContent: false,
+			showTokenUsage: true,
+			autoLoadOlderMessages: false,
+		},
+	});
+	await renderHistory("warm");
+	expect(historyFrames[0]).toEqual(first);
+	const refresh = deferred<Preferences>();
+	getPreferences = () => refresh.promise;
+	await change(() => client.invalidateQueries({ queryKey: ["user-preferences"] }));
+	expect(historyFrames.every((frame) => frame.ready)).toBe(true);
+	await change(() => appearanceStore.set("narratorFontScalePercent", 140));
+	expect(admitted().at(-1)?.font).toBe(140);
+	refresh.resolve(preferences());
+});
+
+test("timed-out history keeps its first layout through late hydration and accepts a deliberate edit", async () => {
+	const expire = captureDeadline();
+	const response = deferred<Preferences>();
+	getPreferences = () => response.promise;
+	await renderHistory();
+	expect(admitted()).toEqual([]);
+	await expire();
+	const first = admitted()[0];
+	expect(first).toMatchObject({ font: 100, language: "en", prefs: { showTokenUsage: false } });
+	await change(() =>
+		response.resolve(
+			preferences({ language: "zh-CN", narratorFontScalePercent: 130, showTokenUsage: true }),
+		),
+	);
+	expect(appearanceStore.ready).toBe(true);
+	for (const frame of admitted()) expect(frame).toEqual(first);
+	expect(getTypography().fontScalePercent).toBe(100);
+	expect(language.language).toBe("en");
+	await change(() => appearanceStore.set("narratorFontScalePercent", 145));
+	expect(admitted().at(-1)).toMatchObject({
+		font: 145,
+		language: "en",
+		prefs: { showTokenUsage: false },
+	});
+});
+
+test("a new login cannot adopt the old reader's fallback or pending language", async () => {
+	const expire = captureDeadline();
+	const chunks = deferred<void>();
+	languageChunks = chunks.promise;
+	accounts.set("token-a", preferences({ language: "zh-CN", narratorFontScalePercent: 125 }));
+	await renderHistory();
+	await expire();
+	expect(admitted().at(-1)?.font).toBe(125);
+	const pending = deferred<Preferences>();
+	getPreferences = () => pending.promise;
+	historyFrames.length = 0;
+	await change(() => setToken("token-b"));
+	expect(admitted()).toEqual([]);
+	await change(() => pending.resolve(preferences({ narratorFontScalePercent: 95 })));
+	await change(() => chunks.resolve());
+	expect(admitted()[0]).toMatchObject({ font: 95, language: "en" });
+	expect(language.language).toBe("en");
+});
+
+test("a locale chunk that misses the deadline does not reflow an open reader", async () => {
+	const expire = captureDeadline();
+	const chunks = deferred<void>();
+	languageChunks = chunks.promise;
+	accounts.set("token-a", preferences({ language: "zh-CN", narratorFontScalePercent: 115 }));
+	await renderHistory();
+	expect(admitted()).toEqual([]);
+	await expire();
+	expect(admitted()[0]).toMatchObject({ font: 115, language: "en" });
+	await change(() => chunks.resolve());
+	expect(language.language).toBe("en");
+	await renderHistory(null);
+	expect(language.language).toBe("zh-CN");
+});
+
+test("public readers, anonymous sessions and failed preference reads do not wait for the deadline", async () => {
+	root = createRoot(container);
+	await change(() => root?.render(<HistoryReader />));
+	expect(historyFrames.at(-1)?.ready).toBe(true);
+	clearToken();
+	await renderHistory();
+	expect(historyFrames[0]?.ready).toBe(true);
+	expect(api.getUIPreferences).not.toHaveBeenCalled();
+	getPreferences = async () => {
+		throw new Error("preferences unavailable");
+	};
+	await change(() => setToken("token-a"));
+	expect(api.getUIPreferences).toHaveBeenCalledTimes(1);
+	expect(historyFrames.at(-1)).toMatchObject({
+		ready: true,
+		prefs: { autoLoadOlderMessages: true },
+	});
 });
 
 test("applySession confirms its login result even with no me or preferences mounted", async () => {
