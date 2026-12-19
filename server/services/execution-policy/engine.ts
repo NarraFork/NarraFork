@@ -162,13 +162,14 @@ function compiledRevision(
 		.digest("hex");
 }
 
-async function compileLoadedPolicy(
+/** Compile exactly the caller's snapshot, without consulting a repository or advisory cache. */
+export async function compileExecutionPolicySnapshot(
 	loaded: LoadedExecutionPolicy,
 	context: ExecutionTargetContext | null,
 	presets: readonly ExecutionPolicyPreset[],
-	revision: string,
-	signal: AbortSignal,
-): Promise<ResolvedExecutionPolicy> {
+	signal = new AbortController().signal,
+): Promise<CompiledExecutionPolicy> {
+	signal.throwIfAborted();
 	const effectiveRules =
 		presets.length === 0
 			? loaded
@@ -178,7 +179,17 @@ async function compileLoadedPolicy(
 				);
 	const selected = compileExecutionPolicy(effectiveRules, context);
 	const canonicalRules = await canonicalizeCompiledRules(selected, context, signal);
-	const compiled = compileExecutionPolicy(canonicalRules, context);
+	return compileExecutionPolicy(canonicalRules, context);
+}
+
+async function compileLoadedPolicy(
+	loaded: LoadedExecutionPolicy,
+	context: ExecutionTargetContext | null,
+	presets: readonly ExecutionPolicyPreset[],
+	revision: string,
+	signal: AbortSignal,
+): Promise<ResolvedExecutionPolicy> {
+	const compiled = await compileExecutionPolicySnapshot(loaded, context, presets, signal);
 	return Object.freeze({
 		...compiled,
 		narratorId: loaded.narratorId,
@@ -314,7 +325,7 @@ export class ExecutionPolicyEngine {
 		return waitForPolicy(entry, signal);
 	}
 
-	/** Final authorization uses a fresh local policy and never reuses advisory cache entries. */
+	/** Uncached read + compile. Callers holding a snapshot use compileExecutionPolicySnapshot directly. */
 	async compileCurrent(
 		narratorId: string,
 		context: ExecutionTargetContext | null,

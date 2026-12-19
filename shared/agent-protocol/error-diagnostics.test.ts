@@ -1,5 +1,20 @@
 import { describe, expect, test } from "bun:test";
-import { MAX_DIAGNOSTIC_JSON_CHARS, normalizeApiRequestDiagnostics } from "./error-diagnostics";
+import {
+	MAX_DIAGNOSTIC_JSON_CHARS,
+	normalizeApiRequestDiagnostics,
+	parseErrorDiagnostics,
+} from "./error-diagnostics";
+
+test("retry and resume flags prefer diagnostics and the envelope over nested errors", () => {
+	const stop = { retryable: false, resumable: false };
+	const recover = { retryable: true, resumable: true };
+	expect(parseErrorDiagnostics({ error: stop })).toMatchObject(stop);
+	expect(parseErrorDiagnostics({ diagnostics: { error: recover } })).toMatchObject(recover);
+	expect(parseErrorDiagnostics({ ...recover, error: stop })).toMatchObject(recover);
+	expect(parseErrorDiagnostics({ diagnostics: stop, ...recover, error: recover })).toMatchObject(
+		stop,
+	);
+});
 
 describe("bounded local error association", () => {
 	test("keeps local IDs distinct from upstream IDs under UTF-8 byte pressure", () => {

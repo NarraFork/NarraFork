@@ -249,6 +249,10 @@ describe("providers report their final logical inputs", () => {
 			expect(snapshots[0]?.totalChars).toBeGreaterThan("historycurrent😀system".length);
 			expect(snapshots[0]?.systemChars).toBeGreaterThanOrEqual(6);
 			expect(snapshots[0]?.toolsChars).toBeGreaterThan(0);
+			const definitions = snapshots[0]?.compositionSegments?.find(
+				(s) => s.category === "toolDefinition",
+			);
+			expect(definitions?.tools?.map((row) => row.name)).toContain("Read");
 		}
 	});
 
@@ -433,20 +437,15 @@ describe("providers report their final logical inputs", () => {
 			{ role: "user", parts: [{ functionResponse: native }] },
 			{ role: "user", parts: [{ text: "current😀" }] },
 		]);
+		const chars =
+			JSON.stringify({ name: "Read", id: "call-1", response }).length + "attached text".length;
 		expect(snapshots).toEqual([
 			{
-				totalChars:
-					JSON.stringify({ name: "Read", id: "call-1", response }).length +
-					"attached textcurrent😀".length,
+				totalChars: chars + "current😀".length,
 				systemChars: 0,
 				toolsChars: 0,
 				compositionSegments: [
-					{
-						category: "toolResult",
-						chars:
-							JSON.stringify({ name: "Read", id: "call-1", response }).length +
-							"attached text".length,
-					},
+					{ category: "toolResult", chars, tools: [{ name: "Read", chars }] },
 					{ category: "user", chars: "current😀".length },
 				],
 			},
@@ -513,6 +512,7 @@ describe("providers report their final logical inputs", () => {
 		}
 		const systemChars = String(sent.system_instruction).length;
 		const toolsChars = JSON.stringify(tools[0]).length;
+		const callChars = JSON.stringify({ name: "Read", arguments: args }).length;
 		expect(sent.previous_interaction_id).toBeUndefined();
 		expect(sent.store).toBe(false);
 		expect(snapshots[0]).toEqual({
@@ -520,19 +520,24 @@ describe("providers report their final logical inputs", () => {
 				{ category: "system", chars: systemChars },
 				{ category: "user", chars: "history".length },
 				{ category: "reasoning", chars: "thought".length },
-				{ category: "toolCall", chars: JSON.stringify({ name: "Read", arguments: args }).length },
+				{ category: "toolCall", chars: callChars, tools: [{ name: "Read", chars: callChars }] },
 				{ category: "assistant", chars: "reply".length },
-				{ category: "toolResult", chars: "result".length },
+				{
+					category: "toolResult",
+					chars: "result".length,
+					tools: [{ name: "Read", chars: "result".length }],
+				},
 				{ category: "user", chars: "current😀".length },
-				{ category: "toolDefinition", chars: toolsChars },
+				{
+					category: "toolDefinition",
+					chars: toolsChars,
+					tools: [{ name: "Read", chars: toolsChars }],
+				},
 			],
 			systemChars,
 			toolsChars,
 			totalChars:
-				systemChars +
-				toolsChars +
-				"historythoughtreplyresultcurrent😀".length +
-				JSON.stringify({ name: "Read", arguments: args }).length,
+				systemChars + toolsChars + "historythoughtreplyresultcurrent😀".length + callChars,
 		});
 		// Simulate a future chained transport path: the upstream-only prefix is not reconstructible.
 		const builder = provider as unknown as {

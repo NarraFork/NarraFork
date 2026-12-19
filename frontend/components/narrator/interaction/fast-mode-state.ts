@@ -1,21 +1,36 @@
-export type FastModeOverride = "inherit" | "on" | "off";
+import {
+	type FastModeTier,
+	normalizeFastModeOverride,
+	resolveFastModeTier,
+} from "@shared/fast-mode";
+import type { RuntimeModelSummary } from "@shared/model-runtime";
+
+/** Older servers only advertise the concrete channel, which supports the original shortcut. */
+export function runtimeFastModeTiers(summary?: RuntimeModelSummary): readonly FastModeTier[] {
+	return (
+		summary?.fastModeTiers ?? (summary?.capabilities?.channelType === "codex" ? ["priority"] : [])
+	);
+}
 
 export interface FastModePresentationInput {
 	fastModeOverride?: unknown;
 	effectiveFastMode?: unknown;
+	effectiveFastModeTier?: unknown;
 	fastModeSource?: unknown;
 }
 
 /** Older details can resolve explicit choices, but never another user's inherited default. */
 export function fastModePresentation(input: FastModePresentationInput) {
-	const override: FastModeOverride =
-		input.fastModeOverride === "on" || input.fastModeOverride === "off"
-			? input.fastModeOverride
-			: "inherit";
+	const override = normalizeFastModeOverride(input.fastModeOverride);
 	const hasEffectiveValue = typeof input.effectiveFastMode === "boolean";
+	let tier = resolveFastModeTier(override, false);
+	if (hasEffectiveValue) {
+		const enabledTier = input.effectiveFastModeTier === "ultrafast" ? "ultrafast" : "priority";
+		tier = input.effectiveFastMode ? enabledTier : null;
+	}
 	return {
 		override,
-		enabled: hasEffectiveValue ? input.effectiveFastMode === true : override === "on",
+		tier,
 		sourceUnavailable:
 			override === "inherit" && (input.fastModeSource === "unavailable" || !hasEffectiveValue),
 	};
@@ -26,8 +41,9 @@ export function fastModeDetailLabel(
 	isSubagent: boolean,
 	t: (key: string, options?: Record<string, unknown>) => string,
 ) {
-	const { override, enabled, sourceUnavailable } = fastModePresentation(input);
-	const state = enabled ? t("details.on") : t("details.off");
+	const { override, tier, sourceUnavailable } = fastModePresentation(input);
+	const state =
+		tier === "ultrafast" ? t("fast_mode_ultrafast") : tier ? t("details.on") : t("details.off");
 	if (override !== "inherit") return t("details.fastModeIndependent", { state });
 	if (sourceUnavailable) return t("fast_mode_source_unavailable");
 	return t(isSubagent ? "details.fastModePrimary" : "details.fastModeInherited", { state });

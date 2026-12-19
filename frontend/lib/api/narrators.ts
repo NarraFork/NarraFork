@@ -9,6 +9,7 @@ import type { AgentMessageTaskPage } from "@shared/agent-message-tasks";
 import type { AskInPassingSessionsResponse } from "@shared/ask-in-passing-sessions";
 import type { BackgroundTaskListPage } from "@shared/background-task-list";
 import type { ComposerDocument } from "@shared/composer-document";
+import type { FastModeOverride, FastModeTier } from "@shared/fast-mode";
 import type {
 	FileChangeEvidenceUncertaintyWarning,
 	FileChangeRevertAction,
@@ -153,6 +154,7 @@ export type FastModeSource = "user-default" | "override" | "primary" | "unavaila
 
 export interface FastModeResolution {
 	effectiveFastMode: boolean;
+	effectiveFastModeTier: FastModeTier | null;
 	fastModeSource: FastModeSource;
 	fastModeSourceNarratorId: string | null;
 }
@@ -1116,7 +1118,7 @@ export const narratorsApi = {
 		permissionMode?: string;
 		startInPlanMode?: boolean;
 		reasoningEffort?: string | null;
-		fastModeOverride?: "inherit" | "on" | "off";
+		fastModeOverride?: FastModeOverride;
 		relaxedPlan?: boolean;
 		planReflectionAutoApproveOverride?: "inherit" | "on" | "off";
 		dangerReflectionOverride?: "inherit" | "on" | "off" | "light" | "standard" | "strict";
@@ -2053,11 +2055,11 @@ export const narratorsApi = {
 			method: "PATCH",
 			body: JSON.stringify({ reasoningEffort }),
 		}),
-	updateNarratorFastMode: (id: string, fastModeOverride: "inherit" | "on" | "off") =>
+	updateNarratorFastMode: (id: string, fastModeOverride: FastModeOverride) =>
 		request<
 			FastModeResolution & {
 				ok: boolean;
-				fastModeOverride: "inherit" | "on" | "off";
+				fastModeOverride: FastModeOverride;
 				/** Compatibility response: the effective value, unlike the detail mirror. */
 				fastMode: boolean;
 			}

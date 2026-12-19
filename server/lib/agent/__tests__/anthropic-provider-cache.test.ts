@@ -553,6 +553,33 @@ describe("AnthropicProvider final wire-body cache construction", () => {
 		}
 	});
 
+	test("a compact continuation keeps its breakpoint before a fork's suffix", async () => {
+		installFetchCapture();
+		const provider = new AnthropicProvider(config(true));
+		const history: unknown[] = [];
+		provider.injectSystemPrompt(history, SYSTEM_PROMPT, MODEL);
+		const params = chatParams(provider, "", history);
+		const suffix = { role: "user" as const, content: "summarize" };
+		const onlySuffix = await sendParams(provider, { ...params, additionalMessages: [suffix] });
+		expect(messagesFrom(onlySuffix.body)).toEqual([
+			{ role: "user", content: [{ type: "text", text: suffix.content }] },
+		]);
+		const replay = await sendParams(provider, {
+			...params,
+			compactContinuation: "Continue.",
+			additionalMessages: [suffix],
+		});
+		expect(messagesFrom(replay.body)).toEqual([
+			{
+				role: "user",
+				content: [
+					{ type: "text", text: "Continue.", cache_control: { type: "ephemeral" } },
+					{ type: "text", text: suffix.content },
+				],
+			},
+		]);
+	});
+
 	test("keeps a terminal system breakpoint in place before additional user input", async () => {
 		installFetchCapture();
 		const provider = new AnthropicProvider(config(true));

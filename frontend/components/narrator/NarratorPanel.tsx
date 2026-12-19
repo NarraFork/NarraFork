@@ -3620,6 +3620,7 @@ function NarratorPanelBody({
 							updateSettingsMutation,
 							narratorFastModeOverride: narrator.fastModeOverride,
 							effectiveFastMode: narrator.effectiveFastMode,
+							effectiveFastModeTier: narrator.effectiveFastModeTier,
 							fastModeSource: narrator.fastModeSource,
 							isSubagent,
 							fastModeDefault,

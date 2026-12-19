@@ -120,6 +120,7 @@ describe("cached-prefix-fork", () => {
 			id,
 			adapter,
 			makeParams({
+				compactContinuation: "Continue.",
 				additionalMessages: [{ role: "user", content: "existing message" }],
 				turnId: "parent-turn",
 				rootTurnId: "root-turn",
@@ -148,6 +149,7 @@ describe("cached-prefix-fork", () => {
 		expect(forkParams.rootTurnId).toBe("compact:cpf-test-2:1");
 		expect(forkParams.codexLineage).toBeUndefined();
 		expect(forkParams.resetUpstreamSession).toBe(true);
+		expect(forkParams.compactContinuation).toBe("Continue.");
 		expect(forkParams.additionalMessages).toEqual([
 			{ role: "user", content: "existing message" },
 			{ role: "user", content: "Summarize this session." },

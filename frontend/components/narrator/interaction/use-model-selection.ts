@@ -1,3 +1,4 @@
+import type { FastModeTier } from "@shared/fast-mode";
 import type { ModelCard } from "@shared/model-catalog/card";
 import { type ModelReasoning, modelProfile } from "@shared/model-catalog/profile";
 import type { RuntimeModelSummary } from "@shared/model-runtime";
@@ -20,6 +21,7 @@ import {
 } from "@shared/reasoning-effort-support";
 import { useCallback, useMemo } from "react";
 import type { ModelOption } from "../../../lib/constants";
+import { runtimeFastModeTiers } from "./fast-mode-state";
 
 /**
  * Reasoning tiers a resolved catalog card declares, ascending, never `none`. A card that
@@ -400,7 +402,7 @@ export interface UseModelSelectionOptions {
 export interface UseModelSelectionResult {
 	codexCapableProviders: Set<string>;
 	isCodexChannelModel: boolean;
-	supportsCodexControls: boolean;
+	fastModeTiers: readonly FastModeTier[];
 	isBuiltInCodexModel: boolean;
 	supportsReasoningEffort: boolean;
 	reasoningEffortOptions: readonly ReasoningEffortValue[];
@@ -440,7 +442,7 @@ export function useModelSelection(options: UseModelSelectionOptions): UseModelSe
 		() => resolveCodexCapableProviders(settingsData),
 		[settingsData],
 	);
-	const supportsCodexControls = modelSummary
+	const isCodexChannelModel = modelSummary
 		? modelSummary.capabilities?.channelType === "codex"
 		: selectionUsesCodex(
 				resolvedModel,
@@ -449,7 +451,11 @@ export function useModelSelection(options: UseModelSelectionOptions): UseModelSe
 				settingsData,
 				codexCapableProviders,
 			);
-	const isCodexChannelModel = supportsCodexControls;
+	const fastModeTiers = modelSummary
+		? runtimeFastModeTiers(modelSummary)
+		: isCodexChannelModel
+			? (["priority"] as const)
+			: [];
 	const isBuiltInCodexModel = resolvedModel?.split(":")[0] === "codex";
 
 	const { supportsReasoningEffort, reasoningEffortOptions } = useMemo(
@@ -546,7 +552,7 @@ export function useModelSelection(options: UseModelSelectionOptions): UseModelSe
 	return {
 		codexCapableProviders,
 		isCodexChannelModel,
-		supportsCodexControls,
+		fastModeTiers,
 		isBuiltInCodexModel,
 		supportsReasoningEffort,
 		reasoningEffortOptions,

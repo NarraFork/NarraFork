@@ -554,6 +554,7 @@ export function queryForModel(model: string): {
 				discovered.reasoning_effort_levels = info.effortLevels;
 				if (discovered.reasoning_mode == null) discovered.reasoning_mode = "levels";
 			}
+			if (info.serviceTiers !== undefined) discovered.service_tiers = info.serviceTiers;
 			return { query, discovered, gatewayEffortLevels: info.effortLevels };
 		} catch {
 			/* Old gateway without cache: keep the opaque upstream identity. */

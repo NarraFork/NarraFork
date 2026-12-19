@@ -1,8 +1,13 @@
-import { normalizeBooleanOverride } from "../lib/boolean-override";
+import {
+	type FastModeTier,
+	normalizeFastModeOverride,
+	resolveFastModeTier,
+} from "@shared/fast-mode";
 import { eventBus } from "../lib/event-bus";
 
 export interface ResolvedNarratorFastMode {
 	effectiveFastMode: boolean;
+	effectiveFastModeTier: FastModeTier | null;
 	fastModeSource: "user-default" | "override" | "primary" | "unavailable";
 	fastModeSourceNarratorId: string | null;
 }
@@ -199,11 +204,18 @@ class FactCache<T> {
 	}
 }
 
-const unavailable = (): ResolvedNarratorFastMode => ({
-	effectiveFastMode: false,
-	fastModeSource: "unavailable",
-	fastModeSourceNarratorId: null,
-});
+function resolvedFastMode(
+	effectiveFastModeTier: FastModeTier | null,
+	fastModeSource: ResolvedNarratorFastMode["fastModeSource"],
+	fastModeSourceNarratorId: string | null = null,
+): ResolvedNarratorFastMode {
+	return {
+		effectiveFastMode: effectiveFastModeTier !== null,
+		effectiveFastModeTier,
+		fastModeSource,
+		fastModeSourceNarratorId,
+	};
+}
 
 /** Injectable core: tests use in-memory facts and an isolated event bus, never a runtime DB. */
 export function createNarratorFastModeResolver(dependencies: NarratorFastModeDependencies) {
@@ -273,15 +285,11 @@ export function createNarratorFastModeResolver(dependencies: NarratorFastModeDep
 			const own = await read(narrators, narratorId, actualDependencies, signal, deadline);
 			if (own === STALE) continue;
 			let result: ResolvedNarratorFastMode;
-			const override = normalizeBooleanOverride(own?.fastModeOverride);
+			const override = normalizeFastModeOverride(own?.fastModeOverride);
 			if (!own) {
-				result = unavailable();
+				result = resolvedFastMode(null, "unavailable");
 			} else if (override !== "inherit") {
-				result = {
-					effectiveFastMode: override === "on",
-					fastModeSource: "override",
-					fastModeSourceNarratorId: null,
-				};
+				result = resolvedFastMode(resolveFastModeTier(override, false), "override");
 			} else {
 				const rootId = own.type === "primary" ? narratorId : own.aclRootNarratorId;
 				const root = !rootId
@@ -291,10 +299,10 @@ export function createNarratorFastModeResolver(dependencies: NarratorFastModeDep
 						: await read(narrators, rootId, actualDependencies, signal, deadline);
 				if (root === STALE) continue;
 				if (!root || root.type !== "primary" || !rootId) {
-					result = unavailable();
+					result = resolvedFastMode(null, "unavailable");
 				} else {
-					const rootOverride = normalizeBooleanOverride(root.fastModeOverride);
-					let effectiveFastMode = rootOverride === "on";
+					const rootOverride = normalizeFastModeOverride(root.fastModeOverride);
+					let defaultEnabled = false;
 					if (rootOverride === "inherit") {
 						const active = dependencies.getActivePrincipal(rootId);
 						actualDependencies.push({
@@ -310,14 +318,14 @@ export function createNarratorFastModeResolver(dependencies: NarratorFastModeDep
 								deadline,
 							);
 							if (userDefault === STALE) continue;
-							effectiveFastMode = userDefault;
+							defaultEnabled = userDefault;
 						}
 					}
-					result = {
-						effectiveFastMode,
-						fastModeSource: own.type === "subagent" ? "primary" : "user-default",
-						fastModeSourceNarratorId: own.type === "subagent" ? rootId : null,
-					};
+					const tier = resolveFastModeTier(rootOverride, defaultEnabled);
+					result =
+						own.type === "subagent"
+							? resolvedFastMode(tier, "primary", rootId)
+							: resolvedFastMode(tier, "user-default");
 				}
 			}
 			// No await between validating every actual dependency and freezing this snapshot.

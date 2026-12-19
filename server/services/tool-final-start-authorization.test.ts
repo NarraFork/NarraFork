@@ -15,11 +15,15 @@ import { localBackend } from "../lib/agent/execution/registry";
 import { executeTool } from "../lib/agent/tool-executor";
 import { toolRegistry } from "../lib/agent/tool-registry";
 import { bashTool } from "../lib/agent/tools/bash";
+import { readTool } from "../lib/agent/tools/read";
+import { webFetchTool } from "../lib/agent/tools/web-fetch";
 import { writeTool } from "../lib/agent/tools/write";
 import type { AgentConfig, AgentToolUse, ToolCallBinding } from "../lib/agent/types";
 import { generateId } from "../lib/id";
 import { withRuntimePolicyTrait } from "../lib/runtime-policy-trait";
+import { getSettingsRevision, saveSettings, settings } from "../lib/settings";
 import { executionPolicyEngine } from "./execution-policy/engine";
+import { executionPolicyRepository } from "./execution-policy/repository";
 import { materializeLegacyDelegations } from "./legacy-delegation-materializer";
 import { handlePermission } from "./narrator-permission";
 import { narratorPersistence } from "./narrator-persistence";
@@ -33,6 +37,8 @@ import { resetTraitLayerCaches } from "./trait-layer-service";
 const { db } = await import("../db");
 toolRegistry.register(writeTool);
 toolRegistry.register(bashTool);
+toolRegistry.register(readTool);
+toolRegistry.register(webFetchTool);
 let cwd: string, owner: string, parentId: string;
 let actorIds: string[] = [],
 	messageIds: string[] = [],
@@ -97,7 +103,7 @@ async function actor(kind: "primary" | "subagent") {
 }
 async function fixture(
 	kind: "primary" | "subagent",
-	toolName: "Write" | "Bash",
+	toolName: "Write" | "Bash" | "Read" | "WebFetch",
 	explicitGuard = true,
 ) {
 	const id = await actor(kind),
@@ -105,10 +111,12 @@ async function fixture(
 		callId = generateId(),
 		toolUseId = generateId();
 	const output = join(cwd, "effect.txt");
-	const input: Record<string, unknown> =
-		toolName === "Write"
-			? { file_path: output, content: "changed" }
-			: { command: "printf spawned > effect.txt", timeout: 2000 };
+	const input: Record<string, unknown> = {
+		Write: { file_path: output, content: "changed" },
+		Read: { file_path: output, offset: 1, limit: 1 },
+		Bash: { command: "printf spawned > effect.txt", timeout: 2000 },
+		WebFetch: { url: "https://example.invalid", mode: "readability" },
+	}[toolName];
 	const tu: AgentToolUse = { name: toolName, toolUseId, input };
 	messageIds.push(messageId);
 	callIds.push(callId);
@@ -176,9 +184,96 @@ async function missing(path: string) {
 	}
 }
 
-// Only the awaited preparation hook is held. The permission handler, final-start
-// policy service, SQLite rows/cache invalidation and Write/Bash implementations are real.
+// A routed tool revalidates the target after collecting the first snapshot, before compilation.
+// Inject the concurrent change at that exact await, not with a timing-dependent interval.
+function duringFinalPathCheck(config: AgentConfig, change: () => void) {
+	const authorize = buildFinalToolStartAuthorization(config);
+	config.onToolExecutionFinalAuthorization = async (context) => {
+		const resolve = localBackend.resolvePathIdentity.bind(localBackend);
+		const probe = spyOn(localBackend, "resolvePathIdentity").mockImplementationOnce(
+			async (...args) => {
+				const identity = await resolve(...args);
+				change();
+				return identity;
+			},
+		);
+		try {
+			return await authorize(context);
+		} finally {
+			probe.mockRestore();
+		}
+	};
+}
+
 describe("real final-start policy after snapshot/slot waits", () => {
+	test("Read compiles the captured policy and tolerates unrelated saves through the last fence", async () => {
+		const f = await fixture("primary", "Read");
+		await Bun.write(f.output, "approved contents");
+		const initialRevision = getSettingsRevision();
+		const loads = spyOn(executionPolicyRepository, "loadNow");
+		let readsBeforeInvocation = 0;
+		duringFinalPathCheck(f.config, () => saveSettings(settings));
+		f.config.onEvent = (event) => {
+			if (event.type !== "tool_executing") return;
+			readsBeforeInvocation = loads.mock.calls.length;
+			settings.agent.compactMaxRetries++;
+			saveSettings(settings);
+		};
+		try {
+			const result = await executeTool(f.tu, f.config, { toolCallBinding: f.binding });
+			expect(result.output).toContain("approved contents");
+			expect(result.isError).not.toBe(true);
+			expect(getSettingsRevision()).toBeGreaterThanOrEqual(initialRevision + 2);
+			// Initial snapshot and the post-compilation fence, no intervening policy reload.
+			expect(readsBeforeInvocation).toBe(2);
+			expect(loads.mock.calls.length).toBeGreaterThan(readsBeforeInvocation);
+		} finally {
+			loads.mockRestore();
+		}
+	});
+	test("Write checks a deny in the initial snapshot even if advisory approval and a later read would allow it", async () => {
+		const f = await fixture("primary", "Write");
+		// Do not invalidate the advisory cache or change the settings generation.
+		f.config.onToolExecutionBefore = async () => {
+			settings.agent.blacklistDirs = [{ path: cwd, denyLevel: "denyWrite" }];
+		};
+		duringFinalPathCheck(f.config, () => {
+			settings.agent.blacklistDirs = [];
+		});
+		const result = await executeTool(f.tu, f.config, { toolCallBinding: f.binding });
+		expect(result.isError).toBe(true);
+		expect(result.output).toContain("Blacklisted by");
+		expect(await missing(f.output)).toBe(true);
+		expect(writeSpy).not.toHaveBeenCalled();
+	});
+	test("a global deny added during final path validation stops Write before I/O", async () => {
+		const f = await fixture("primary", "Write");
+		duringFinalPathCheck(f.config, () => {
+			settings.agent.blacklistDirs = [{ path: cwd, denyLevel: "denyWrite" }];
+			saveSettings(settings);
+		});
+		const result = await executeTool(f.tu, f.config, { toolCallBinding: f.binding });
+		expect(result.isError).toBe(true);
+		expect(result.output).toContain("authorization changed before the tool body started");
+		expect(await missing(f.output)).toBe(true);
+		expect(writeSpy).not.toHaveBeenCalled();
+	});
+	test("the last fence also checks WebFetch policy outside the directory and command rules", async () => {
+		const f = await fixture("primary", "WebFetch");
+		const fetch = spyOn(webFetchTool, "execute").mockResolvedValue({ output: "unexpected fetch" });
+		f.config.onEvent = (event) => {
+			if (event.type !== "tool_executing") return;
+			settings.agent.webFetchPolicy = { blacklist: [{ pattern: "example.invalid" }] };
+		};
+		try {
+			const result = await executeTool(f.tu, f.config, { toolCallBinding: f.binding });
+			expect(result.isError).toBe(true);
+			expect(result.output).toContain("authorization changed before the tool body started");
+			expect(fetch).not.toHaveBeenCalled();
+		} finally {
+			fetch.mockRestore();
+		}
+	});
 	test("canonicalized tool input stores the new UTF-16 character cache atomically", async () => {
 		const f = await fixture("primary", "Write");
 		const updatedInput = { file_path: f.output, content: "中文😀" };

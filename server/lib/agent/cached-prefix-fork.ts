@@ -21,6 +21,7 @@ export type CachedPrefixAnchorParams = Pick<
 	| "promptCacheKey"
 	| "stickySessionKey"
 	| "content"
+	| "compactContinuation"
 	| "additionalMessages"
 	| "model"
 	| "cwd"
@@ -172,6 +173,7 @@ export function rememberCachedPrefixAnchor(
 			...(params.promptCacheKey ? { promptCacheKey: params.promptCacheKey } : {}),
 			stickySessionKey: params.stickySessionKey,
 			content: params.content,
+			compactContinuation: params.compactContinuation,
 			additionalMessages: params.additionalMessages?.slice(),
 			model: params.model,
 			cwd: params.cwd,

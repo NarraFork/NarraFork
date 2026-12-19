@@ -17,6 +17,10 @@ anchors:
   - frontend/lib/api/context-composition.ts
   - frontend/lib/compact-live-stream.ts
   - server/lib/agent/input-characters.ts
+  - server/lib/agent/__tests__/input-characters.test.ts
+  - server/lib/agent/__tests__/provider-input-characters.test.ts
+  - server/lib/__tests__/context-usage-snapshot.test.ts
+  - server/services/__tests__/narrator-context-composition.test.ts
   - server/lib/agent/tools/context-ask.ts
   - server/services/context-brief-constants.ts
   - server/lib/context-characters.ts
@@ -53,10 +57,11 @@ keywords:
   - settings.agent.compactMaxRetries
   - 摘要模型
   - 上下文占用
+  - 工具占比
   - api_conversation_id
   - model_history_revision
 status: draft
-verified_at: a8239cd2be8863f99ac4a33ef3460233be89c27f
+verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
 ---
 # 上下文与压缩
 
@@ -86,6 +91,8 @@ verified_at: a8239cd2be8863f99ac4a33ef3460233be89c27f
 - 触发阈值：按模型上下文窗口分档——大于 `LARGE_CONTEXT_BOUNDARY`（600000）为 large，否则 standard；阈值取 `settings.agent.contextThresholds[tier]`，缺省 `DEFAULT_CONTEXT_THRESHOLDS`（standard 95%、large 75%）（`lib/settings/provider.ts:getContextThresholds`、`shared/context-thresholds.ts`）。`context_usage` 事件把 `compactStart` 发给前端，并调用 `hooks.onContextUsage`；真正的触发判断在 `narrator-session.ts:buildContextManagementHooks`（测试 `context-usage-compact-guard.test.ts` 注入固定阈值）。
 - 占用的来源优先级（`loop.ts` 每次请求）：provider 报了正的 promptTokens 时，占用 = promptTokens ÷ 本地生效窗口（`usage.contextWindow` 优先，否则 `getModelContextWindow`，含用户对来源/模型的覆盖），`source: "usage"`；网关的 `contextUsageEvent` 百分比是按网关自己的窗口算的，只在这次请求没有实测 token 时才用，并且压到请求结束（`finishRequest`）才发出，避免先到的网关百分比立刻触发压缩；两者都没有才用字符估算（`chars × 0.3`）。网关百分比换算成 token 时乘的是本地窗口，只是估计（测试 `loop-context-configured-window.test.ts`、`loop-context-occupancy.test.ts`）。
 - 占用快照有硬上限：序列化超过 16 KiB（`CONTEXT_USAGE_SNAPSHOT_MAX_BYTES`）或输入构成与总量对不上就整体丢弃，读时同样校验（`context-usage-snapshot.ts:boundedContextSnapshot`）；构成分段最多 2048 段，各段字符数之和必须恰好等于总量，否则整组作废（`shared/context-usage.ts:readInputCompositionSegments`）；字符数一律是 UTF-16 `length`，不是 token 或字节（`lib/context-characters.ts`）。类别固定为 system / summary / toolDefinition / user / assistant / reasoning / toolCall / toolResult / attachment / other（`shared/context-composition.ts`）。`context-numeric-cache.ts` 只缓存数值（最多 32 个 actor、8 MiB），从不保留正文。
+- 工具明细：`input-characters.ts` 在计数最终请求时，按连续片段累计同名工具的字符数。定义包括中途加载的工具和 Gemini 分组声明；调用结果按协议工具名或请求内的调用 ID 配对，不按返回顺序猜测。共享包装字符、无法关联的结果仍计入所属类别。
+- 只有请求 pin 的 `segments_json` 携带可选 `tools: [{ name, chars }]`，不含参数、结果正文或调用 ID，不进用量快照与类别总计。`shared/context-usage.ts:readSegmentTools` 限制名称为最多 64 个标识符字符，明细合计不超过所属片段，整份明细预算 112 KiB；缺失或非法明细不影响原有分类。旧 pin 和没有明细的历史统计不补读正文。
 - 上下文变化摘要：`context_update` 行写入时可注册 refiner，用上一行与当前值生成“变了什么”的读者摘要（`context-display-refiners.ts:registerContextDisplayRefiner`）。
 - 压缩状态消息：`status` 为 compacting / compacted / failed；最多保留 10 条历史尝试记录、每条错误文本最多 2000 字符。该历史长度不是重试次数上限。复用旧标记重试时，详情从当前尝试开始计时。
 - 普通、分段标记从等待首段起即可打开详情。`GET /api/narrators/:id/compact/:messageId/live` 用 `streamVersion`、`outputOffset` 和 `thinkingOffset` 续接 SSE。失败请求的草稿会回退，手动换模重跑时清空旧草稿；分段摘要被编辑时只改摘要，保留生成模型。

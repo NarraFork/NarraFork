@@ -163,8 +163,8 @@ import { commandPatternMatches } from "./execution-policy/command-policy";
 import type { CompiledExecutionPolicy } from "./execution-policy/compiler";
 import { compileExecutionPolicy } from "./execution-policy/compiler";
 import {
+	compileExecutionPolicySnapshot,
 	executionPolicyEngine,
-	executionPolicyRevision,
 	type ResolvedExecutionPolicy,
 } from "./execution-policy/engine";
 import { registerExecutionPolicyPendingReprocessor } from "./execution-policy/events";
@@ -5567,6 +5567,36 @@ function captureFinalInternalReadAuthority(call: {
 	// Recapture this whole receipt on every synchronous final fence assertion.
 	return { metadata, childSegment, parent, parentSegment };
 }
+
+/** Settings influencing approval outside the merged directory and command rules. */
+function finalPermissionSettings(toolName: string) {
+	const { agent } = settings;
+	const mcpServerId = toolName.startsWith("mcp__")
+		? toolRegistry.get(toolName)?.metadata?.mcpServerId
+		: undefined;
+	return {
+		dangerReflectionLevel: agent.dangerReflectionLevel,
+		dangerReflectionEnabled: agent.dangerReflectionEnabled,
+		dangerReflectionRules: agent.dangerReflectionRules,
+		dangerSkipReadOnlyConfirmations: agent.dangerSkipReadOnlyConfirmations,
+		notificationPolicy: toolName === "Notification" ? agent.notificationPolicy : undefined,
+		webFetchPolicy: toolName === "WebFetch" ? agent.webFetchPolicy : undefined,
+		mcpServer: mcpServerId ? settings.mcpServers?.find((s) => s.id === mcpServerId) : undefined,
+		permissionRuleAutoApprove:
+			toolName === "RequestPermissionRule" ? agent.permissionRuleAutoApprove : undefined,
+		plan:
+			toolName === "ExitPlanMode"
+				? {
+						allowInline: agent.planModeAllowInlinePlan,
+						autoApprove: agent.planReflectionAutoApprove,
+						autoCompact: agent.planReflectionAllowAutoCompact,
+					}
+				: undefined,
+		questionReflection:
+			toolName === "AskUserQuestion" ? agent.questionReflectionEnabled : undefined,
+	};
+}
+
 function finalPermissionSnapshot(check: FinalToolPermissionCheck) {
 	const narrator = db
 		.select({
@@ -5648,12 +5678,28 @@ function finalPermissionSnapshot(check: FinalToolPermissionCheck) {
 	}
 	const internalReadAuthority = captureFinalInternalReadAuthority(call);
 	const policy = executionPolicyRepository.loadNow(check.narratorId);
-	const policyRevision = executionPolicyRevision(policy);
+	// The global save counter invalidates caches, but is not an authorization fact. Compare
+	// the merged rules themselves, including the verified trust mark (a non-JSON symbol).
+	const { settingsRevision: _generation, ...policyFacts } = policy;
+	const trustedBoundaries = policy.directoryBlacklist
+		.filter(isTrustedReviewBoundary)
+		.map((rule) => rule.id);
+	const approvalSettings = finalPermissionSettings(check.toolName);
 	const oauthAuthority = captureFinalOAuthAuthority(check);
 	const revision = createHash("sha256")
-		.update(stableJson({ narrator, call, internalReadAuthority, policyRevision, oauthAuthority }))
+		.update(
+			stableJson({
+				narrator,
+				call,
+				internalReadAuthority,
+				policyFacts,
+				trustedBoundaries,
+				approvalSettings,
+				oauthAuthority,
+			}),
+		)
 		.digest("hex");
-	return { narrator, call, internalReadAuthority, policy, policyRevision, revision };
+	return { narrator, call, internalReadAuthority, policy, approvalSettings, revision };
 }
 
 /** Read-only authorization gate. It never prompts, writes permission decisions or consumes receipts. */
@@ -5838,19 +5884,14 @@ export async function recheckFinalToolExecutionPermission(
 			finalPermissionDeny("OAuth device capability ceiling");
 		}
 	}
-	const policy = await executionPolicyEngine.compileCurrent(
-		check.narratorId,
+	// Compile the same facts that the synchronous pre-invocation fence will revalidate.
+	const policy = await compileExecutionPolicySnapshot(
+		before.policy,
 		context,
 		constraint?.useRobotDiagnosticPreset ? ["robotDiagnostic"] : [],
 		check.signal,
 	);
-	const expectedPolicy = createHash("sha256")
-		.update(
-			`${before.policyRevision}:${constraint?.useRobotDiagnosticPreset ? "robotDiagnostic" : "none"}`,
-		)
-		.digest("hex");
-	if (policy.revision !== expectedPolicy)
-		finalPermissionDeny("policy changed during final compilation");
+	const projectGitPath = before.policy.projectGitPath ?? undefined;
 	if (analysis?.isCatastrophic) finalPermissionDeny("catastrophic command");
 	const decisionTool =
 		check.endpointOperation === "read" || check.endpointOperation === "search"
@@ -5866,7 +5907,7 @@ export async function recheckFinalToolExecutionPermission(
 		decisionTool,
 		decisionInput,
 		cwd,
-		policy.projectGitPath ?? undefined,
+		projectGitPath,
 		analysis,
 		context,
 		context?.backend,
@@ -5992,7 +6033,7 @@ export async function recheckFinalToolExecutionPermission(
 					bashAnalysis: analysis,
 					compiledPolicy: policy,
 					executionContext: context,
-					projectGitPath: policy.projectGitPath ?? undefined,
+					projectGitPath,
 					planMode: constraint ? false : isPlanModeTrait(before.narrator.traits),
 					relaxedPlan: constraint
 						? false
@@ -6000,8 +6041,8 @@ export async function recheckFinalToolExecutionPermission(
 					planFileId: before.narrator.planFileId ?? undefined,
 					planFilePath: activeNarrators.get(check.narratorId)?._planFilePath,
 					reviewReadOnlyBash: readOnlyGitShell,
-					notificationPolicy: settings.agent.notificationPolicy,
-					webFetchPolicy: settings.agent.webFetchPolicy,
+					notificationPolicy: before.approvalSettings.notificationPolicy,
+					webFetchPolicy: before.approvalSettings.webFetchPolicy,
 					...(await teamWorktreeAllowance(
 						check.narratorId,
 						decisionTool,
