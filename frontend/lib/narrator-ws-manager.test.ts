@@ -668,6 +668,47 @@ describe("structural catch-up state", () => {
 		});
 	});
 
+	test("directs sync checks to the document after its first frame, retaining manual handles", () => {
+		const manager = new NarratorWSManager();
+		const manual = manager.subscribe(["n1"], { kind: "messages" });
+		const observer = manager.subscribe(["n1"], { kind: "messages" });
+		const document = manager.subscribe(["n1"], {
+			kind: "messages",
+			initialMessageSnapshot: { messageVersion: 0 },
+		});
+		const recipients: number[] = [];
+		for (const handle of [manual, observer, document]) {
+			manager.addListener({ narratorIds: ["n1"], subscriptionId: handle._id }, () =>
+				recipients.push(handle._id),
+			);
+		}
+		const sent: Array<Record<string, unknown>> = [];
+		const internals = manager as unknown as {
+			ws: { readyState: number; send: (payload: string) => void };
+			_sendSubscribe: (subscription: typeof manual, narratorIds: string[]) => void;
+		};
+		internals.ws = {
+			readyState: WebSocket.OPEN,
+			send: (payload) => sent.push(JSON.parse(payload) as Record<string, unknown>),
+		};
+		internals._sendSubscribe(observer, ["n1"]);
+		internals._sendSubscribe(document, ["n1"]);
+		expect(manager.checkSync("n1")).toBe(true);
+		const reply = (index: number) =>
+			dispatch(manager, {
+				type: "full_reload",
+				narratorId: "n1",
+				subscriptionRequestId: sent[index].requestId,
+			});
+		reply(2);
+		reply(0); // The document check must not have superseded this sibling's request.
+		expect(recipients).toEqual([document._id, observer._id]);
+		manager.unsubscribe(document);
+		expect(manager.checkSync("n1")).toBe(true);
+		reply(sent.length - 1);
+		expect(recipients).toEqual([document._id, observer._id, manual._id]);
+	});
+
 	test("seeds subscribe and sync_check with only the canonical catch-up cursor", () => {
 		const manager = new NarratorWSManager();
 		const cursor = {

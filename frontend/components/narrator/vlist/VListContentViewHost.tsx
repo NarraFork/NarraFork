@@ -58,7 +58,7 @@ import {
 	resolveFloatState,
 	resolveScrollToBodyTop,
 } from "./vlist-content-view-float";
-import type { VListViewTarget } from "./vlist-content-view-target";
+import type { VListViewOwner, VListViewTarget } from "./vlist-content-view-target";
 
 /** Per-body view state + the callbacks that change it, owned by the shell. */
 export interface VListViewControls {
@@ -80,6 +80,8 @@ export interface VListViewControls {
 	 * far enough into it (see AUTO_LOAD_SCROLL_RATIO).
 	 */
 	requestFullPayload?: (target: VListViewTarget) => void;
+	/** Specialized cards with an omitted body have an owner, but no viewer target yet. */
+	requestDeferredDetail?: (owner: VListViewOwner) => void;
 }
 
 /** Double-tap window (ms) — same threshold ContentViewer uses on mobile. */

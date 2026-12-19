@@ -124,7 +124,9 @@ describe("subagent card — nested helpers", () => {
 		);
 		expect(without.nestedHeight).toBe(0);
 		expect(one.nestedHeight).toBeGreaterThan(0);
-		expect(one.height - without.height).toBe(one.nestedHeight);
+		expect(one.contentHeight - without.contentHeight).toBe(one.nestedHeight);
+		expect(one.height).toBe(without.height);
+		expect(overflow.height).toBe(without.height);
 		const row = two.nestedHeight - one.nestedHeight;
 		expect(row).toBeGreaterThan(0);
 		expect(overflow.nestedHeight - two.nestedHeight).toBeCloseTo(row, 6);

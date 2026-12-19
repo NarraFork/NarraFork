@@ -3,6 +3,7 @@ import { messageBody, rowWithElements } from "@shared/narrator-blocks/message-bl
 import {
 	type AppendCandidate,
 	appendLoadedMessage,
+	mergeCatchUpWindow,
 	resolveMessageAppend,
 	upsertLoadedMessage,
 } from "./vlist-message-append";
@@ -124,6 +125,29 @@ describe("resolveMessageAppend — what may extend the loaded window", () => {
 });
 
 describe("upsertLoadedMessage", () => {
+	it("clears a display-only fallback on a real same-id replacement", () => {
+		const stub = { ...msg("m1", 1, { blocks: [] }), historyFallback: { reason: "budget" } };
+		const result = upsertLoadedMessage<AppendCandidate>([stub], msg("m1", 1));
+		expect(Reflect.get(result.messages[0], "historyFallback")).toBeUndefined();
+		expect(messageBody(result.messages[0])).toEqual([{ type: "text", text: "hello" }]);
+	});
+
+	it("does not substitute an unverified WS body for a bounded fallback", () => {
+		const stub = msg("m1", 1, {
+			blocks: [],
+			historyFallback: { bodyRevision: 7, stateRevision: 2 },
+		});
+		for (const revision of [6, 7, 8, undefined]) {
+			const result = upsertLoadedMessage(
+				[stub],
+				msg("m1", 1, { bodyRevision: revision, stateRevision: 2 }),
+			);
+			expect(result.messages[0]).toBe(stub);
+			expect(result.reason).toBe(revision != null && revision <= 7 ? "duplicate" : "structural");
+		}
+		expect(upsertLoadedMessage([msg("m1", 1)], stub).messages[0]).toBe(stub);
+	});
+
 	it("replaces a same-id row so delivery state is not dropped", () => {
 		const next = msg("m2", 2, { deliveryState: "materialized" });
 		const result = upsertLoadedMessage(loaded, next);
@@ -146,6 +170,19 @@ describe("upsertLoadedMessage", () => {
 		const conflict = upsertLoadedMessage(loaded, msg("other", 2));
 		expect(conflict.changed).toBe(false);
 		expect(conflict.reason).toBe("duplicate");
+	});
+});
+
+describe("mergeCatchUpWindow", () => {
+	it("preserves a nested tree but never promotes a nested seq to the conversation cursor", () => {
+		const nested = msg("child", 300, { parentMessageId: "m4", parentToolUseId: "t4" });
+		const result = mergeCatchUpWindow(loaded, [msg("m4", 4), nested]);
+		expect(result?.newestLoadedSeq).toBe(4);
+		expect(result?.messages.map((item) => item.id)).toEqual(["m1", "m2", "m3", "m4", "child"]);
+		expect(mergeCatchUpWindow(loaded, [nested])).toBeNull();
+		expect(mergeCatchUpWindow(loaded, [msg("later", 4), msg("earlier", 3)])).toBeNull();
+		expect(mergeCatchUpWindow(loaded, [msg("m1", 1), msg("m1", 2)])).toBeNull();
+		expect(loaded).toHaveLength(3);
 	});
 });
 

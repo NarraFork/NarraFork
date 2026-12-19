@@ -4,7 +4,11 @@ import {
 	DisplayJsonAllocationBudget,
 	storedDisplayAllocationBudget,
 } from "./display-page-json-budget";
-import { projectDisplayToolCall, projectNarratorDisplayMessage } from "./display-page-projection";
+import {
+	projectDisplayToolCall,
+	projectNarratorDisplayMessage,
+	redactClearedDisplayTools,
+} from "./display-page-projection";
 import {
 	DISPLAY_PAGE_LIMITS,
 	type DisplayPageMessagesParams,
@@ -20,30 +24,38 @@ import {
 	type DisplayColumn,
 	decodeDisplayRow,
 } from "./display-page-query";
+import { boundedToolColumnSql } from "./display-page-tool-io";
+import { DisplayWindow, displayOutputLimit } from "./display-window";
 
 const CREATOR_COLUMNS = ["id", "username", "avatar_color", "avatar_image_id"];
 
-function selection(alias: string, descriptors: readonly DisplayColumn[]): string {
+function selection(
+	alias: string,
+	descriptors: readonly DisplayColumn[],
+	boundedHistory = false,
+): string {
 	// Explicit ::text defeats driver auto-JSON decoding BEFORE our admission preflight.
 	return descriptors
-		.map(({ column, field, json }) =>
-			field === "hasComposerDocument"
-				? `(${alias}."${column}" IS NOT NULL) AS "${field}"`
-				: field === "outputJson"
-					? `(${toolOutputSql(alias)})::text AS "${field}"`
-					: `${alias}."${column}"${json ? "::text" : ""} AS "${field}"`,
-		)
+		.map(({ column, field, json }) => {
+			if (boundedHistory && (column === "input_json" || column === "output_json"))
+				return boundedToolColumnSql(alias, column, "postgres").selection;
+			if (field === "hasComposerDocument")
+				return `(${alias}."${column}" IS NOT NULL) AS "${field}"`;
+			if (field === "outputJson") return `(${toolOutputSql(alias)})::text AS "${field}"`;
+			return `${alias}."${column}"${json ? "::text" : ""} AS "${field}"`;
+		})
 		.join(", ");
 }
-function storedBytes(alias: string, columns: readonly string[]): string {
+function storedBytes(alias: string, columns: readonly string[], boundedHistory = false): string {
 	return columns
-		.map((column) =>
-			column === "composer_document"
-				? "1"
-				: column === "output_json"
-					? `coalesce(${toolOutputBytesSql(alias, (c) => `octet_length(${c}::text)`)},0)`
-					: `coalesce(octet_length(${alias}."${column}"::text),0)`,
-		)
+		.map((column) => {
+			if (boundedHistory && (column === "input_json" || column === "output_json"))
+				return boundedToolColumnSql(alias, column, "postgres").storedBytes;
+			if (column === "composer_document") return "1";
+			if (column === "output_json")
+				return `coalesce(${toolOutputBytesSql(alias, (c) => `octet_length(${c}::text)`)},0)`;
+			return `coalesce(octet_length(${alias}."${column}"::text),0)`;
+		})
 		.join(" + ");
 }
 function budgetError(reason: string): never {
@@ -71,6 +83,7 @@ export async function runPostgresDisplayPageQuery(
 	signal: AbortSignal,
 ): Promise<DisplayPageMessagesResult> {
 	validateDisplayPageRequest(input);
+	const boundedHistory = input.boundedHistory === true;
 	const deadlineAt = Math.min(input.deadlineAt, Date.now() + DISPLAY_PAGE_LIMITS.timeoutMs);
 	const check = () => {
 		if (signal.aborted)
@@ -119,9 +132,10 @@ export async function runPostgresDisplayPageQuery(
 		if (parsed.protocol !== "postgres:" && parsed.protocol !== "postgresql:") throw new Error();
 		client = new SQL(url, { max: 1, connectTimeout: 2, idleTimeout: 1 });
 		return await client.begin(async (tx) => {
+			let ids = input.messageIds;
 			const query = async <T extends Record<string, unknown>>(
 				sql: string,
-				values: unknown[] = input.messageIds,
+				values: unknown[] = ids,
 			): Promise<T[]> => {
 				check();
 				const pending = tx.unsafe(sql, values);
@@ -150,10 +164,10 @@ export async function runPostgresDisplayPageQuery(
 			await query("SET LOCAL application_name = 'narrafork-display-page-reader'", []);
 			const pidRows = await query<{ pid: number }>("SELECT pg_backend_pid() AS pid", []);
 			backendPid = pidRows[0].pid;
-			const placeholders = input.messageIds.map((_, index) => `$${index + 1}`).join(", ");
-			const messageWhere = `m.id IN (${placeholders})`;
-			const toolsWhere = `tc.message_id IN (${placeholders})`;
-			const latestWhere = `${toolsWhere} AND NOT EXISTS (
+			const placeholders = () => ids.map((_, index) => `$${index + 1}`).join(", ");
+			const messageWhere = () => `m.id IN (${placeholders()})`;
+			const toolsWhere = () => `tc.message_id IN (${placeholders()})`;
+			const latestWhere = () => `${toolsWhere()} AND NOT EXISTS (
 				SELECT 1 FROM narrator_tool_calls newer
 				WHERE newer.message_id = tc.message_id AND newer.tool_use_id = tc.tool_use_id AND (
 					coalesce(newer.execution_attempt,0) > coalesce(tc.execution_attempt,0) OR (
@@ -163,47 +177,44 @@ export async function runPostgresDisplayPageQuery(
 					)
 				)
 			)`;
-			const messageMetadata = await query<{ bytes: number }>(
-				`SELECT (${storedBytes(
+			const messageMetadata = await query<{ messageId: string; bytes: number }>(
+				`SELECT m.id AS "messageId", (${storedBytes(
 					"m",
 					DISPLAY_MESSAGE_COLUMNS.map(({ column }) => column),
 				)} + ${storedBytes("u", CREATOR_COLUMNS)}) AS bytes
 				FROM narrator_messages m LEFT JOIN users u ON u.id = m.created_by
-				WHERE ${messageWhere} LIMIT ${DISPLAY_PAGE_LIMITS.maxInputIds + 1}`,
+				WHERE ${messageWhere()} LIMIT ${DISPLAY_PAGE_LIMITS.maxInputIds + 1}`,
 			);
 			if (messageMetadata.length !== input.messageIds.length)
 				throw new DisplayPageReadError(
 					"DISPLAY_PAGE_REFERENCES_CHANGED",
 					"Display message references changed; reload the history window",
 				);
-			let rawBytes = 0;
-			const maxRawBytes = input.maxRawBytes ?? DISPLAY_PAGE_LIMITS.maxRawBytes;
-			const charge = (bytes: number) => {
-				if (!Number.isSafeInteger(bytes) || bytes < 0)
-					budgetError("invalid storage byte accounting");
-				rawBytes += bytes;
-				if (rawBytes > maxRawBytes) budgetError("the raw UTF-8 byte budget");
-			};
-			for (const row of messageMetadata) charge(row.bytes);
+			const window = new DisplayWindow(input, input.maxRawBytes ?? DISPLAY_PAGE_LIMITS.maxRawBytes);
+			for (const row of messageMetadata) window.add(row.messageId, row.bytes);
 			const toolCandidates = await query(
-				`SELECT tc.id FROM narrator_tool_calls tc WHERE ${toolsWhere} LIMIT ${DISPLAY_PAGE_LIMITS.maxRows + 1}`,
+				`SELECT tc.id FROM narrator_tool_calls tc WHERE ${toolsWhere()} LIMIT ${DISPLAY_PAGE_LIMITS.maxRows + 1}`,
 			);
 			if (toolCandidates.length + messageMetadata.length > DISPLAY_PAGE_LIMITS.maxRows)
 				budgetError("the tool row budget");
-			const toolMetadata = await query<{ bytes: number }>(
-				`SELECT (${storedBytes(
+			const toolMetadata = await query<{ messageId: string; bytes: number }>(
+				`SELECT tc.message_id AS "messageId", (${storedBytes(
 					"tc",
 					DISPLAY_TOOL_COLUMNS.map(({ column }) => column),
-				)}) AS bytes FROM narrator_tool_calls tc WHERE ${latestWhere} LIMIT ${DISPLAY_PAGE_LIMITS.maxRows + 1}`,
+					boundedHistory,
+				)}) AS bytes FROM narrator_tool_calls tc WHERE ${latestWhere()} LIMIT ${DISPLAY_PAGE_LIMITS.maxRows + 1}`,
 			);
-			for (const row of toolMetadata) charge(row.bytes);
+			for (const row of toolMetadata) window.add(row.messageId, row.bytes, true);
+			const admitted = window.select();
+			ids = admitted.ids;
+			const { rawBytes, toolCount } = admitted;
 			check();
 			const allocation = storedDisplayAllocationBudget(
 				rawBytes,
-				messageMetadata.length,
-				toolMetadata.length,
+				ids.length,
+				toolCount,
 				DISPLAY_MESSAGE_COLUMNS.length,
-				DISPLAY_TOOL_COLUMNS.length,
+				DISPLAY_TOOL_COLUMNS.length + (boundedHistory ? 2 : 0), // _inputJsonBytes and _outputJsonBytes
 				deadlineAt,
 				DISPLAY_PAGE_LIMITS.maxPreparedBytes,
 			);
@@ -213,7 +224,7 @@ export async function runPostgresDisplayPageQuery(
 				Record<string, unknown>
 			>(`SELECT ${selection("m", DISPLAY_MESSAGE_COLUMNS)},
 				u.id AS "_creatorId", u.username AS "_creatorUsername", u.avatar_color AS "_creatorAvatarColor", u.avatar_image_id AS "_creatorAvatarImageId"
-				FROM narrator_messages m LEFT JOIN users u ON u.id = m.created_by WHERE ${messageWhere} LIMIT ${DISPLAY_PAGE_LIMITS.maxInputIds}`);
+				FROM narrator_messages m LEFT JOIN users u ON u.id = m.created_by WHERE ${messageWhere()} LIMIT ${DISPLAY_PAGE_LIMITS.maxInputIds}`);
 			const byId = new Map<string, NarratorDisplayMessage>();
 			for (const row of rows) {
 				check();
@@ -240,7 +251,7 @@ export async function runPostgresDisplayPageQuery(
 				byId.set(message.id, projectNarratorDisplayMessage(message, input.ioBudget));
 			}
 			const tools = await query<Record<string, unknown>>(
-				`SELECT ${selection("tc", DISPLAY_TOOL_COLUMNS)} FROM narrator_tool_calls tc WHERE ${latestWhere} ORDER BY tc.created_at, tc.id LIMIT ${DISPLAY_PAGE_LIMITS.maxRows}`,
+				`SELECT ${selection("tc", DISPLAY_TOOL_COLUMNS, boundedHistory)} FROM narrator_tool_calls tc WHERE ${latestWhere()} ORDER BY tc.created_at, tc.id LIMIT ${DISPLAY_PAGE_LIMITS.maxRows}`,
 			);
 			for (const row of tools) {
 				check();
@@ -248,8 +259,11 @@ export async function runPostgresDisplayPageQuery(
 					row,
 					DISPLAY_TOOL_COLUMNS,
 					allocation,
+					boundedHistory ? input.ioBudget : undefined,
 				) as NarratorDisplayToolCall;
-				byId.get(tc.messageId)?.toolCalls.push(projectDisplayToolCall(tc, input.ioBudget));
+				byId
+					.get(tc.messageId)
+					?.toolCalls.push(projectDisplayToolCall(tc, input.ioBudget, boundedHistory));
 			}
 			const messages: NarratorDisplayMessage[] = [];
 			let outputBytes = 2;
@@ -258,7 +272,7 @@ export async function runPostgresDisplayPageQuery(
 				deadlineAt,
 				256,
 			);
-			for (const id of input.messageIds) {
+			for (const id of ids) {
 				check();
 				const message = byId.get(id);
 				if (!message)
@@ -266,10 +280,12 @@ export async function runPostgresDisplayPageQuery(
 						"DISPLAY_PAGE_REFERENCES_CHANGED",
 						"Display message disappeared during read",
 					);
+				window.checkBody(message.contentJson);
+				if (boundedHistory) redactClearedDisplayTools(message);
 				const serialized = JSON.stringify(message);
 				const bytes = Buffer.byteLength(serialized);
 				outputBytes += bytes + (messages.length ? 1 : 0);
-				if (outputBytes > DISPLAY_PAGE_LIMITS.maxOutputBytes)
+				if (outputBytes > displayOutputLimit(input, DISPLAY_PAGE_LIMITS.maxOutputBytes))
 					budgetError("the projected UTF-8 byte budget");
 				outputAllocation.reserveJson(serialized, bytes);
 				messages.push(message);

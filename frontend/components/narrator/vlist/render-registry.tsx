@@ -321,7 +321,6 @@ export function renderElement(
 						extra.onToggleTextExpanded as ((bodyKey?: string) => void) | undefined
 					}
 					measured={m}
-					onUnknownHeight={extra.onUnknownHeight as ((h: number) => void) | undefined}
 					data={extra.data as never}
 					header={extra.header as React.ReactNode}
 					onOpenRecipient={extra.onOpenRecipient as ((id: string) => void) | undefined}
@@ -365,7 +364,6 @@ export function renderElement(
 					sourceText={extra.sourceText as string | undefined}
 					onToggle={extra.onToggle as (() => void) | undefined}
 					onToggleTranslation={extra.onToggleTranslation as (() => void) | undefined}
-					onUnknownHeight={extra.onUnknownHeight as ((h: number) => void) | undefined}
 					animateStreaming={extra.animateStreaming as boolean | undefined}
 					animKeyBase={extra.animKeyBase as string | undefined}
 					animScope={extra.animScope as string | undefined}
@@ -484,15 +482,13 @@ export function renderElement(
 					onUpdateTimeout={extra.onUpdateTimeout as ((timeoutMs: number) => void) | undefined}
 					permissionSlot={extra.permissionSlot as React.ReactNode}
 					outlineAskSlot={extra.outlineAskSlot as React.ReactNode}
-					onPermissionFormHeight={
-						extra.onPermissionFormHeight as ((height: number) => void) | undefined
-					}
 					onReflectionTakeOver={extra.onReflectionTakeOver as (() => void) | undefined}
 					// Per-body viewer wiring (copy / wrap / source / fullscreen action bar).
 					// The shell derives the targets from the MEASURED card, so without this
 					// forward every body inside a tool card lost its action bar.
 					viewTargets={extra.viewTargets as never}
 					viewControls={extra.viewControls as never}
+					detailDisclosure={extra.detailDisclosure as React.ReactNode}
 					// A `spec://tasks.json` board only animates its in-progress row when it
 					// is the NEWEST board of a running narrator (the shell decides; a task
 					// status is recorded, so animating on it alone spins the whole history).

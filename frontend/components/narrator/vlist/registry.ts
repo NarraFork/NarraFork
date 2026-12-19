@@ -52,7 +52,12 @@ import {
 } from "./measure/measure-tool-run";
 import { measureTurnUsage } from "./measure/measure-turn-usage";
 import { measureWebSearch } from "./measure/measure-web-search";
-import { buildCacheKey, extractDataRevision, isStreamingKey, measureCache } from "./measure-cache";
+import {
+	buildCacheKey,
+	captureMeasureRevision,
+	isStreamingKey,
+	measureCache,
+} from "./measure-cache";
 import type { MeasuredElement, RenderLod } from "./prepared-block";
 import { getStreamingPreparedBlocks, type StreamingBlockCache } from "./streaming-block-cache";
 
@@ -359,15 +364,16 @@ export function measureElementCached(
 
 	// Fold the document version into the data-revision component so a content edit
 	// (which bumps the version) can never return a stale height for a stable key.
-	const dataRevision = combineDataRevision(documentRevision, extractDataRevision(data));
+	const { revision, texts } = captureMeasureRevision(data);
+	const dataRevision = combineDataRevision(documentRevision, revision);
 	const cacheKey = buildCacheKey(specKey, kind, contentWidth, lod, opts, dataRevision);
-	const cached = measureCache.get(cacheKey);
+	const cached = measureCache.get(cacheKey, texts);
 	if (cached !== undefined) return cached;
 
 	const result = VLIST_REGISTRY[kind].measure(data, contentWidth, lod, opts);
 	// Source revisions replace their previous value at this geometry; they must
 	// not retain every streamed DiffDocument until the global entry ceiling.
-	measureCache.set(cacheKey, result, buildCacheKey(specKey, kind, contentWidth, lod, opts));
+	measureCache.set(cacheKey, result, buildCacheKey(specKey, kind, contentWidth, lod, opts), texts);
 	return result;
 }
 
@@ -421,12 +427,14 @@ function measureStreamingElement(
 			...expandState,
 			// Scope the cache per body: the translation toggle flips between two
 			// independently growing texts, which must not share an entry.
-			preparedBlocks: streamingCache
-				? streamingCache.get(`${specKey}|${expandState.showOriginal ? "orig" : "shown"}`, text)
-				: getStreamingPreparedBlocks(
-						`${specKey}|${expandState.showOriginal ? "orig" : "shown"}`,
-						text,
-					),
+			// Only prepare rich Markdown when the live preview actually needs it.
+			preparedBlocks: () =>
+				streamingCache
+					? streamingCache.get(`${specKey}|${expandState.showOriginal ? "orig" : "shown"}`, text)
+					: getStreamingPreparedBlocks(
+							`${specKey}|${expandState.showOriginal ? "orig" : "shown"}`,
+							text,
+						),
 		});
 	}
 	return undefined;

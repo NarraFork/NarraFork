@@ -261,7 +261,7 @@ describe("communication × real messages, manifest and selection", () => {
 				expect(data.error).toBe(output === undefined ? undefined : "Send error: target missing");
 				expect(measured.errorTop).toBeGreaterThanOrEqual(0);
 				expect(measured.errorText).toBe(data.error ?? "");
-				expect(measured.height).toBeGreaterThan(before.measured.height);
+				expect(measured.height).toBe(before.measured.height);
 			}
 		}
 	});

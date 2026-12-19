@@ -366,6 +366,137 @@ describe("narrator WebSocket message snapshot subscribe", () => {
 		expect(ws.data.subscribedNarrators.has("narrator-idle")).toBe(true);
 	});
 
+	for (const batch of [1, 2]) {
+		for (const failure of ["hitLimit", "aggregate error"]) {
+			it(`requests exactly one scoped reload on ${failure} in batch ${batch}`, async () => {
+				const { narratorService } = await import("../services/narrator-service");
+				const narratorId = "catchup-budget";
+				seedReadableNarrator(narratorId);
+				const { ws, sent } = openFakeWs();
+				const version = spyOn(narratorService, "getMessageVersion")
+					.mockResolvedValueOnce(3)
+					.mockResolvedValue(4);
+				let count = 0;
+				const read = spyOn(narratorService, "getMessagesAfter").mockImplementation(async () => {
+					count++;
+					if (count === batch) {
+						broadcastToNarrator(narratorId, {
+							type: "messages_deleted",
+							narratorId,
+							deletedMessageIds: ["buffered"],
+						});
+						if (failure === "aggregate error") throw new Error("HISTORY_AGGREGATE_UNAVAILABLE");
+					}
+					return {
+						topLevel: [],
+						orphanChildren: [],
+						subagentActivities: [],
+						hitLimit: count === batch,
+						cursor: { parentLastMessageId: "tail" },
+					};
+				});
+				try {
+					await handleNarratorWS.message(ws, {
+						type: "subscribe",
+						kind: "messages",
+						narratorIds: [narratorId],
+						catchUpCursor: { parentLastMessageId: "start" },
+						requestId: "catch-up-test",
+					});
+					await drainNarratorWsReadTasks({ deadlineAt: Date.now() + 5000 });
+					expect(count).toBe(batch);
+					expect(
+						sent.filter((frame) =>
+							["full_reload", "catch_up", "sync_ok", "messages_deleted"].includes(
+								String(frame.type),
+							),
+						),
+					).toEqual([{ type: "full_reload", narratorId, subscriptionRequestId: "catch-up-test" }]);
+					expect(ws.data.catchingUpNarrators.size).toBe(0);
+					expect(ws.data.catchUpBuffers.size).toBe(0);
+				} finally {
+					read.mockRestore();
+					version.mockRestore();
+				}
+			});
+		}
+	}
+
+	it("answers each overlapping failed sync request instead of redirecting to the last handle", async () => {
+		const { narratorService } = await import("../services/narrator-service");
+		const narratorId = "catchup-overlap";
+		const { ws, sent } = openFakeWs({ subscribedNarrators: new Set([narratorId]) });
+		const version = spyOn(narratorService, "getMessageVersion").mockResolvedValue(3);
+		const barrier = Promise.withResolvers<void>();
+		const read = spyOn(narratorService, "getMessagesAfter").mockImplementation(async () => {
+			await barrier.promise;
+			return { topLevel: [], orphanChildren: [], subagentActivities: [], hitLimit: true };
+		});
+		try {
+			for (const requestId of ["document", "observer"]) {
+				await handleNarratorWS.message(ws, {
+					type: "sync_check",
+					narratorId,
+					requestId,
+					version: 1,
+					catchUpCursor: { parentLastMessageId: "start" },
+				});
+			}
+			expect(ws.data.catchingUpNarrators.get(narratorId)).toBe(2);
+			barrier.resolve();
+			await drainNarratorWsReadTasks({ deadlineAt: Date.now() + 5000 });
+			expect(sent).toEqual([
+				{ type: "full_reload", narratorId, subscriptionRequestId: "document" },
+				{ type: "full_reload", narratorId, subscriptionRequestId: "observer" },
+			]);
+		} finally {
+			barrier.resolve();
+			read.mockRestore();
+			version.mockRestore();
+		}
+	});
+
+	it("does not resurrect an unsubscribed reader or replay a failed delta", async () => {
+		const { narratorService } = await import("../services/narrator-service");
+		const narratorId = "catchup-dropped";
+		const { ws, sent } = openFakeWs({ subscribedNarrators: new Set([narratorId]) });
+		const version = spyOn(narratorService, "getMessageVersion")
+			.mockResolvedValueOnce(1)
+			.mockResolvedValueOnce(2)
+			.mockResolvedValue(3);
+		const read = spyOn(narratorService, "getMessagesAfter").mockImplementation(
+			async (_, anchor) => {
+				if (anchor.parentLastMessageId === "second") {
+					await handleNarratorWS.message(ws, { type: "unsubscribe", narratorIds: [narratorId] });
+					throw new Error("HISTORY_AGGREGATE_UNAVAILABLE");
+				}
+				return {
+					topLevel: [],
+					orphanChildren: [],
+					subagentActivities: [],
+					hitLimit: false,
+					cursor: { parentLastMessageId: "second" },
+				};
+			},
+		);
+		try {
+			await handleNarratorWS.message(ws, {
+				type: "sync_check",
+				narratorId,
+				version: 0,
+				catchUpCursor: { parentLastMessageId: "start" },
+				requestId: "dropped",
+			});
+			await drainNarratorWsReadTasks({ deadlineAt: Date.now() + 5000 });
+			expect(read).toHaveBeenCalledTimes(2);
+			expect(ws.data.subscribedNarrators.has(narratorId)).toBe(false);
+			expect(sent).toEqual([]);
+		} finally {
+			read.mockRestore();
+			version.mockRestore();
+		}
+	});
+
 	it("catches up a stale snapshot cursor instead of accepting sync_ok", async () => {
 		await seedNarrators();
 		const now = "2026-07-19T00:00:01.000Z";

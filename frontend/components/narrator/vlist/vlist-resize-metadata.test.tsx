@@ -70,6 +70,7 @@ const runtime = {
 	resolveItemViewTargets,
 	resolveTraceRowViewTargets,
 	resolveRenderExtra,
+	resolveToolDetailStatus: () => ({ loading: false }),
 	isFullPayloadRequestedRow,
 	ownerRequestKey,
 };
@@ -415,12 +416,10 @@ it("bounds production row caches through repeated mounts/trims and narrator swit
 		unknownHeightReporterCacheRef: ref(),
 		togglesCacheRef: ref(),
 		reflectionTakeOverCacheRef: ref(),
-		permissionHeightReportersRef: ref(),
 		heightOverrideWidthsRef: ref(),
 		// Reader size choices for Mermaid diagrams are cleared with the height overrides.
 		mermaidViewMemoryRef: ref(),
 		resizeDirtyKeysRef: { current: new Set<string>() },
-		resizeFormHeightsRef: ref(),
 		pendingTrimSweepRef: { current: true },
 		appliedMessageRevisionRef: { current: 10 },
 		initialRevisionSyncRef: { current: false },
@@ -448,23 +447,15 @@ it("bounds production row caches through repeated mounts/trims and narrator swit
 		);
 	const trim = compile(productionEffectBefore("if (!pendingTrimSweepRef.current)"));
 	const reset = compile(productionEffectBefore("void narratorId;\n"));
-	const reporter = compile(`
-		const reportPermissionFormHeight = () => {};
-		${declaration("getPermissionHeightReporter", "useCallback")}
-		return getPermissionHeightReporter;
-	`)(runtime, state, []) as (key: string, width: number) => unknown;
 	const rowMaps = [
 		state.unknownHeightReporterCacheRef.current,
 		state.togglesCacheRef.current,
 		state.reflectionTakeOverCacheRef.current,
-		state.permissionHeightReportersRef.current,
 		state.heightOverrideWidthsRef.current,
 	];
-	state.resizeFormHeightsRef.current.set("tool-id-not-a-row-key", { requestId: "still-active" });
 	for (let round = 0; round < 8; round++) {
 		const keys = Array.from({ length: 80 }, (_, index) => `round-${round}-row-${index}`);
 		for (const key of keys) {
-			reporter(key, 860);
 			for (const map of rowMaps) if (!map.has(key)) map.set(key, round);
 			state.resizeDirtyKeysRef.current.add(key);
 		}
@@ -476,7 +467,6 @@ it("bounds production row caches through repeated mounts/trims and narrator swit
 			expect([...map.keys()]).toEqual(live.map((item) => item.itemKey));
 		}
 		expect(state.resizeDirtyKeysRef.current.size).toBe(10);
-		expect(state.resizeFormHeightsRef.current.size).toBe(1);
 	}
 	state.mermaidViewMemoryRef.current.set("diagram", { mode: "actual" });
 	reset(runtime, state, []);
@@ -485,7 +475,6 @@ it("bounds production row caches through repeated mounts/trims and narrator swit
 	expect(state.loadedTopNarratorRef.current).toBeNull();
 	for (const map of rowMaps) expect(map.size).toBe(0);
 	expect(state.resizeDirtyKeysRef.current.size).toBe(0);
-	expect(state.resizeFormHeightsRef.current.size).toBe(1);
 });
 
 it("wires every content-only metadata consumer to semantic items rather than preview geometry", () => {

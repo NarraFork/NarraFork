@@ -1522,59 +1522,48 @@ function sendStreamingSnapshot(ws: NarratorWS, narratorIds: string[], requestId?
 	}
 }
 
-function beginCatchUp(ws: NarratorWS, narratorId: string): void {
+function hasMessageSubscription(ws: NarratorWS, narratorId: string): boolean {
+	return (
+		connections.has(ws) &&
+		ws.data.subscribedNarrators.has(narratorId) &&
+		!ws.data.activityOnlyNarrators?.has(narratorId)
+	);
+}
+
+function beginCatchUp(ws: NarratorWS, narratorId: string): CatchUpBuffer {
 	const depth = ws.data.catchingUpNarrators.get(narratorId) ?? 0;
 	ws.data.catchingUpNarrators.set(narratorId, depth + 1);
-	if (!ws.data.catchUpBuffers.has(narratorId)) {
-		ws.data.catchUpBuffers.set(narratorId, createCatchUpBuffer());
-	}
+	const buffer = ws.data.catchUpBuffers.get(narratorId) ?? createCatchUpBuffer();
+	ws.data.catchUpBuffers.set(narratorId, buffer);
+	return buffer;
 }
 
-/**
- * Decrement the catch-up refcount for this narrator. When the last in-flight
- * catch-up completes, flush buffered realtime frames (skipping ids already sent
- * via catch_up) and clear the buffer. Returns true when overflow forced a reload.
- */
-function endCatchUp(ws: NarratorWS, narratorId: string, requestId?: string): boolean {
+/** Realtime frames are shared, but each failed query must answer its own request. */
+function endCatchUp(
+	ws: NarratorWS,
+	narratorId: string,
+	requestId: string | undefined,
+	reload: boolean,
+): void {
 	const depth = ws.data.catchingUpNarrators.get(narratorId) ?? 0;
+	const buffer = ws.data.catchUpBuffers.get(narratorId);
 	if (depth > 1) {
 		ws.data.catchingUpNarrators.set(narratorId, depth - 1);
-		return false;
+	} else {
+		ws.data.catchingUpNarrators.delete(narratorId);
+		ws.data.catchUpBuffers.delete(narratorId);
 	}
-	ws.data.catchingUpNarrators.delete(narratorId);
-	const buffer = ws.data.catchUpBuffers.get(narratorId);
-	ws.data.catchUpBuffers.delete(narratorId);
-	if (!buffer) return false;
-	// The client may have unsubscribed while the DB catch-up query was in flight.
-	// In that case drop the buffered realtime frames instead of resurrecting the
-	// subscription or sending events to a listener that no longer exists.
-	if (!ws.data.subscribedNarrators.has(narratorId)) return false;
-	const drained = drainCatchUpBuffer(buffer);
-	if (drained.overflow) {
+	if (!buffer || !hasMessageSubscription(ws, narratorId)) return;
+	if (reload || buffer.overflowed) {
 		safeSend(ws, withSubscriptionRequestId({ type: "full_reload", narratorId }, requestId));
-		return true;
+		return;
 	}
+	if (depth > 1) return;
+	const drained = drainCatchUpBuffer(buffer);
+	if (drained.overflow) return;
 	for (const message of drained.messages) {
-		if (!safeSend(ws, message as unknown as Record<string, unknown>)) return false;
+		if (!safeSend(ws, message as unknown as Record<string, unknown>)) return;
 	}
-	return false;
-}
-
-function markCatchUpSent(ws: NarratorWS, narratorId: string, ids: Set<string>): void {
-	const buffer = ws.data.catchUpBuffers.get(narratorId);
-	if (!buffer) return;
-	for (const id of ids) buffer.sentMessageIds.add(id);
-}
-
-/**
- * Force this narrator's catch-up window to resolve with a single `full_reload`.
- * Used when catch-up itself hits the limit — endCatchUp then emits exactly one
- * reload and drops buffered realtime frames (the client reloads from scratch),
- * avoiding a redundant reload + stale buffered frames racing the refetch.
- */
-function markCatchUpOverflow(ws: NarratorWS, narratorId: string): void {
-	const buffer = ws.data.catchUpBuffers.get(narratorId);
-	if (buffer) buffer.overflowed = true;
 }
 
 const narratorWsReads = new Set<Promise<unknown>>();
@@ -1640,107 +1629,77 @@ async function sendCatchUpForAnchorUntracked(
 	narratorId: string,
 	anchor: CatchUpCursor,
 	requestId?: string,
-	opts: { emptyResult: "sync_ok" | "full_reload" } = { emptyResult: "sync_ok" },
 ): Promise<void> {
-	// Mark subscribed before the DB query starts so realtime broadcasts that happen
-	// during catch-up are buffered and replayed after the historical frame.
-	ws.data.subscribedNarrators.add(narratorId);
-	beginCatchUp(ws, narratorId);
+	// Authorization and subscription belong to the caller. Never resurrect a handle
+	// that was dropped or downgraded while the version read was in flight.
+	if (!hasMessageSubscription(ws, narratorId)) return;
+	const buffer = beginCatchUp(ws, narratorId);
+	let reload = false;
 	try {
-		const [catchUpResult, version] = await Promise.all([
-			narratorService.getMessagesAfter(narratorId, anchor),
-			narratorService.getMessageVersion(narratorId),
-		]);
-		if (!connections.has(ws)) {
-			endCatchUp(ws, narratorId, requestId);
+		// Read the version BEFORE its rows; a concurrent write must not be acknowledged
+		// by a version newer than the rows we actually queried. Keep both bounded
+		// batches private until the second read has also passed its budget checks.
+		const version = await narratorService.getMessageVersion(narratorId);
+		if (!hasMessageSubscription(ws, narratorId) || buffer.overflowed) return;
+		const first = await narratorService.getMessagesAfter(narratorId, anchor);
+		if (!hasMessageSubscription(ws, narratorId) || buffer.overflowed) return;
+		if (first.hitLimit || !first.cursor) {
+			reload = true;
 			return;
 		}
-		if (!ws.data.subscribedNarrators.has(narratorId)) {
-			endCatchUp(ws, narratorId, requestId);
-			return;
-		}
-
-		const { topLevel, orphanChildren, subagentActivities, hitLimit, cursor } = catchUpResult;
-		if (hitLimit) {
-			markCatchUpOverflow(ws, narratorId);
-			endCatchUp(ws, narratorId, requestId);
-			return;
-		}
-
-		const sentMessageIds = new Set<string>();
-		collectMessageIds(topLevel, sentMessageIds);
-		collectMessageIds(orphanChildren, sentMessageIds);
-		markCatchUpSent(ws, narratorId, sentMessageIds);
-
-		if (topLevel.length === 0 && orphanChildren.length === 0 && subagentActivities.length === 0) {
-			if (opts.emptyResult === "full_reload") {
-				safeSend(ws, withSubscriptionRequestId({ type: "full_reload", narratorId }, requestId));
-				endCatchUp(ws, narratorId, requestId);
+		const batches = [{ result: first, messageVersion: version }];
+		const latestVersion = await narratorService.getMessageVersion(narratorId);
+		if (!hasMessageSubscription(ws, narratorId) || buffer.overflowed) return;
+		if (latestVersion !== version) {
+			const delta = await narratorService.getMessagesAfter(narratorId, first.cursor);
+			if (!hasMessageSubscription(ws, narratorId) || buffer.overflowed) return;
+			if (delta.hitLimit || !delta.cursor) {
+				reload = true;
 				return;
 			}
-			safeSend(ws, withSubscriptionRequestId({ type: "sync_ok", narratorId, version }, requestId));
-		} else {
+			batches.push({ result: delta, messageVersion: latestVersion });
+		}
+
+		let sent = false;
+		for (const { result, messageVersion } of batches) {
+			const { topLevel, orphanChildren, subagentActivities, cursor } = result;
+			if (!topLevel.length && !orphanChildren.length && !subagentActivities.length) continue;
+			const frame = withSubscriptionRequestId(
+				{
+					type: "catch_up",
+					narratorId,
+					orphanChildren,
+					topLevel,
+					subagentActivities,
+					cursor,
+					messageVersion,
+				},
+				requestId,
+			);
+			if (!safeSend(ws, frame, toBlockCatchUp)) return;
+			collectMessageIds(topLevel, buffer.sentMessageIds);
+			collectMessageIds(orphanChildren, buffer.sentMessageIds);
+			sent = true;
+		}
+		if (!sent) {
 			safeSend(
 				ws,
 				withSubscriptionRequestId(
-					{
-						type: "catch_up",
-						narratorId,
-						orphanChildren,
-						topLevel,
-						subagentActivities,
-						cursor,
-						messageVersion: version,
-					},
+					{ type: "sync_ok", narratorId, version: latestVersion },
 					requestId,
 				),
-				toBlockCatchUp,
 			);
 		}
-
-		try {
-			const latestVersion = await narratorService.getMessageVersion(narratorId);
-			if (connections.has(ws) && latestVersion !== version && cursor) {
-				const delta = await narratorService.getMessagesAfter(narratorId, cursor);
-				if (connections.has(ws)) {
-					if (delta.hitLimit) {
-						markCatchUpOverflow(ws, narratorId);
-					} else if (
-						delta.topLevel.length > 0 ||
-						delta.orphanChildren.length > 0 ||
-						delta.subagentActivities.length > 0
-					) {
-						const deltaIds = new Set<string>();
-						collectMessageIds(delta.topLevel, deltaIds);
-						collectMessageIds(delta.orphanChildren, deltaIds);
-						markCatchUpSent(ws, narratorId, deltaIds);
-						safeSend(
-							ws,
-							withSubscriptionRequestId(
-								{
-									type: "catch_up",
-									narratorId,
-									orphanChildren: delta.orphanChildren,
-									topLevel: delta.topLevel,
-									subagentActivities: delta.subagentActivities,
-									cursor: delta.cursor,
-									messageVersion: latestVersion,
-								},
-								requestId,
-							),
-							toBlockCatchUp,
-						);
-					}
-				}
-			}
-		} catch {
-			// Non-critical — buffered realtime frames and future sync_check will reconcile.
-		}
-
-		endCatchUp(ws, narratorId, requestId);
 	} catch (err) {
-		endCatchUp(ws, narratorId, requestId);
-		logger.warn("Failed to send catch-up messages", { error: String(err) });
+		// Aggregate/byte limits can reject either query, as can block projection. A
+		// missing reply (or flushing only the live frames) would silently lose history.
+		reload = true;
+		logger.warn("Failed to send catch-up messages; requesting reload", {
+			narratorId,
+			error: String(err),
+		});
+	} finally {
+		endCatchUp(ws, narratorId, requestId, reload);
 	}
 }
 
@@ -2403,6 +2362,7 @@ export const handleNarratorWS = {
 					const serverVersion = await narratorService
 						.getMessageVersion(messageNarratorId)
 						.catch(() => null);
+					if (!hasMessageSubscription(ws, messageNarratorId)) break;
 					if (serverVersion != null && serverVersion === msg.version) {
 						safeSend(
 							ws,
@@ -2785,14 +2745,18 @@ export const handleNarratorWS = {
 			case "sync_check": {
 				const narratorId = msg.narratorId;
 				const requestId = msg.requestId;
+				if (!hasMessageSubscription(ws, narratorId)) break;
 				const serverVersion = await narratorService
 					.getMessageVersion(narratorId)
 					.catch((err: unknown) => {
 						logger.warn("sync_check failed", { error: String(err) });
 						return null;
 					});
-				if (serverVersion == null || !connections.has(ws)) return;
-				if (!ws.data.subscribedNarrators.has(narratorId)) break;
+				if (!hasMessageSubscription(ws, narratorId)) break;
+				if (serverVersion == null) {
+					safeSend(ws, withSubscriptionRequestId({ type: "full_reload", narratorId }, requestId));
+					break;
+				}
 				if (serverVersion === msg.version) {
 					safeSend(
 						ws,

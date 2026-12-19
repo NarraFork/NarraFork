@@ -182,7 +182,11 @@ describe("webfont readiness — revision bump and cache invalidation", () => {
 		resetKatexRuntimeForTest();
 	});
 
-	it("bumps revision and clears glyph cache when fonts resolve", async () => {
+	it("publishes exactly once, after fonts resolve, and discards fallback glyphs", async () => {
+		let started!: () => void;
+		const loading = new Promise<void>((resolve) => {
+			started = resolve;
+		});
 		// Mock document.fonts with a controllable promise.
 		let resolveFonts!: () => void;
 		const fontsPromise = new Promise<unknown[]>((resolve) => {
@@ -192,30 +196,30 @@ describe("webfont readiness — revision bump and cache invalidation", () => {
 		const prevDocument = g.document;
 		g.document = {
 			fonts: {
-				load: () => fontsPromise,
+				load: () => {
+					started();
+					return fontsPromise;
+				},
 				ready: fontsPromise,
 			},
 		};
 
 		const dispose = installCanvasStub({ widthRatio: 0.5 });
 		try {
-			// Load KaTeX (triggers scheduleWebfontWatch).
-			await ensureKatexLoaded("$a+b$");
-			const revAfterLoad = getKatexRevision();
-			expect(revAfterLoad).toBeGreaterThan(0);
+			const pending = ensureKatexLoaded("$a+b$");
+			await loading;
+			expect(getKatexRevision()).toBe(0);
+			expect(isKatexReady()).toBe(false);
 
 			// Simulate glyph measurements made before fonts are ready.
 			measureGlyphWidth("速", "400 16px KaTeX_Main");
 			measureGlyphWidth("度", "400 16px KaTeX_Main");
 			expect(getGlyphCacheSize()).toBe(2);
 
-			// Resolve the font load — this triggers onWebfontsReady.
 			resolveFonts();
-			// Allow microtasks to flush (Promise.race + .then).
-			await new Promise((r) => setTimeout(r, 10));
-
-			// Revision must have bumped and cache must be cleared.
-			expect(getKatexRevision()).toBeGreaterThan(revAfterLoad);
+			await pending;
+			expect(getKatexRevision()).toBe(1);
+			expect(isKatexReady()).toBe(true);
 			expect(getGlyphCacheSize()).toBe(0);
 		} finally {
 			dispose();
@@ -227,7 +231,7 @@ describe("webfont readiness — revision bump and cache invalidation", () => {
 		}
 	});
 
-	it("does not bump revision when glyph cache is empty at font load time", async () => {
+	it("shares a single runtime revision across concurrent requests", async () => {
 		let resolveFonts!: () => void;
 		const fontsPromise = new Promise<unknown[]>((resolve) => {
 			resolveFonts = () => resolve([]);
@@ -242,16 +246,12 @@ describe("webfont readiness — revision bump and cache invalidation", () => {
 		};
 
 		try {
-			await ensureKatexLoaded("$x$");
-			const revAfterLoad = getKatexRevision();
-			// No glyph measurements → cache is empty.
-			expect(getGlyphCacheSize()).toBe(0);
-
+			const first = ensureKatexLoaded("$x$");
+			const second = ensureKatexLoaded("```math\nx^2\n```");
 			resolveFonts();
-			await new Promise((r) => setTimeout(r, 10));
-
-			// No bump because there was nothing stale to invalidate.
-			expect(getKatexRevision()).toBe(revAfterLoad);
+			await Promise.all([first, second]);
+			expect(getGlyphCacheSize()).toBe(0);
+			expect(getKatexRevision()).toBe(1);
 		} finally {
 			if (prevDocument !== undefined) {
 				g.document = prevDocument;
@@ -293,13 +293,11 @@ describe("webfont readiness — revision bump and cache invalidation", () => {
 		const dispose = installCanvasStub({ widthRatio: 0.5 });
 		try {
 			await ensureKatexLoaded("$a$");
-			const revAfterLoad = getKatexRevision();
-			measureGlyphWidth("速", "400 16px KaTeX_Main");
-			expect(getGlyphCacheSize()).toBe(1);
-
-			// The timeout is 8000ms in production — we cannot wait that long in tests.
-			// But we can verify the function didn't crash and state is consistent.
-			expect(getKatexRevision()).toBe(revAfterLoad);
+			expect(getKatexRevision()).toBe(1);
+			expect(isKatexReady()).toBe(true);
+			// A later font completion must not change a published glyph decision.
+			expect(measureGlyphWidth("速", "400 16px KaTeX_Main")).toBeNull();
+			expect(getGlyphCacheSize()).toBe(0);
 		} finally {
 			dispose();
 			if (prevDocument !== undefined) {
@@ -314,7 +312,7 @@ describe("webfont readiness — revision bump and cache invalidation", () => {
 /**
  * DOCUMENT font generation — broader than the KaTeX webfont watch above.
  *
- * `onWebfontsReady` covers KaTeX's own faces, which only affects formulas. But the
+ * `prepareKatexFonts` covers KaTeX's own faces, which only affects formulas. But the
  * prepared layer bakes a pixel width into every fragment of every body, so a face
  * swap invalidates plain prose too. This module owns the observation (the shared
  * core may not read `document.fonts`) and pushes the generation into the prepared
@@ -332,6 +330,29 @@ describe("document font generation", () => {
 
 	it("starts at generation 0 (no webfonts in this app today)", () => {
 		expect(getFontRevision()).toBe(0);
+	});
+
+	it("does not invalidate the document when only math faces resolve", async () => {
+		const g = globalThis as { document?: unknown };
+		const previous = g.document;
+		const fonts = Object.assign([{ family: "KaTeX_Main", status: "loading" }], {
+			status: "loading",
+			ready: Promise.resolve(),
+		});
+		g.document = { fonts };
+		let calls = 0;
+		const unsubscribe = onFontRevisionChange(() => {
+			calls++;
+		});
+		try {
+			await fonts.ready;
+			expect(calls).toBe(0);
+			expect(getFontRevision()).toBe(0);
+		} finally {
+			unsubscribe();
+			if (previous === undefined) delete g.document;
+			else g.document = previous;
+		}
 	});
 
 	it("advances the generation and notifies subscribers", () => {

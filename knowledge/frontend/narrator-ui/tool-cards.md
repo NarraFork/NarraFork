@@ -40,7 +40,7 @@ keywords:
   - LeakedToolCallModal
   - DiffView
 status: draft
-verified_at: f3169cf3f8206da669ae60391dee88b4b48f18f1
+verified_at: b9ee9018d5d648fde8e240f1d95b52d12fdec183
 ---
 # 工具卡片
 
@@ -55,6 +55,8 @@ verified_at: f3169cf3f8206da669ae60391dee88b4b48f18f1
   - `await`/`bash` 且有 detail：展开。
   - 状态 `fail`：展开。其余折叠。
 - LOD 对展开的影响见 `resolveToolCallOpened`：`lodExempt`/`lodUserOverride` 恒展开；`preferOpen` 卡片（提问等）除非用户显式折叠否则展开；L5 除非 `userCollapsed` 否则展开；L4 仅最近 run-segment 用默认态；L3 及以下折叠。
+- `shared/prefer-open-tool.ts` 只按持久事实决定历史提问的默认折叠。收件箱加载、答案、失败和重试更新框内状态，不参与默认分组。问答/大纲/权限桥把真实交互组件装进首帧确定的滚动视口，不把 DOM 自然高度回写给 `ExactRow`。错误卡的特权按钮由实时资格控制，和重试等共用固定操作栏。
+- 终态长文本按通道共有的显示界限预留视口；仅 `_metadata` 截断不扩大 Bash `_text`。完整与否另行决定是否能请求详情。补齐后以原始投影定外框，正文可在内部滚动；Markdown 计划上限 400px，大纲树盒子上限 720px，均不跟随容器高度分桶。
 - 详情查看器 `ToolCallInspector` 只在需要时懒加载（`tool-call-inspector-host.tsx`）：虚拟行出视口会卸载，所以列表挂一个宿主，行调 `openHostedToolCallInspector`；无宿主时返回 `false` 由行自己兜底。JSON 预览上限 80000 字符。
 - 编辑差异（`tool-call/tool-edit-diff.ts:buildToolEditDiff`）有界：新旧文本合计 >2MB 返回 `unavailable`；`diff` 库 75ms 超时、`maxEditLength` 10000；行数上限 5000、累计字符上限 240000 时标记 `truncated`；上下文 3 行。
 - 工具文件目标只信持久化的执行事实（`tool-file-target.ts:toolFileTarget`）：无 `deviceId` 返回 null，输入/输出文本不作授权依据；重试/COW 行不得借用别的行的执行身份（`toolExecutionFallback`）。接收文件导航的面板不是文件授权者（`useToolFileNavigation`）。
@@ -65,6 +67,7 @@ verified_at: f3169cf3f8206da669ae60391dee88b4b48f18f1
   - 「计划反思」按钮：`shouldShowPlanReflectButton` 决定是否显示，要求同时满足：有 `onPlanReflect` 回调、`ExitPlanMode`、服务端标了 `planReflectionAvailable`、不是 outline 计划审批（`isOutlinePlanApproval`）、没在编辑、计划没被人改过（改过则审查读到的仍是原提交）。点击调 `onPlanReflect(permission.id)`，回调经 `vlist-permission-bridge` 与全局收件箱（`GlobalQuestionInbox` 的 `api.reflectPlan`）传入。
   - 同一表单承载提问（`onQuestionSubmit/Reflect/Deny/Defer`），Defer 把阻塞的提问转入异步收件箱。
   - 表单交互性强，vlist 不做零 DOM 副本，而是经 `vlist-permission-bridge` 挂真实组件。
+  - 子代理审批的 `parentToolUseId` 是路由信息，只有同一工具 ID 且账本主键与请求 ID 一致的卡片才能接管。只有身份匹配且实际展开的 Await 才承载异步提问，否则保留原 Ask 的入口。
 - 按钮条键盘规则（`PermButtonBar.tsx`）：⏎ 高亮与浏览器焦点保持在同一个按钮上；Enter 在活动条上执行高亮决策；焦点在别处自己拥有 Enter 的控件或有模态框时隐藏提示。
 - 权限规则回执只认输出里 `status` 为 `applied`/`alreadyExists`、`scope` 为 `narrator` 且带 requestId/ruleId/deviceId 的结果，字符串输出超 32000 字符直接忽略（`PermissionRuleResultNotice.tsx:readPermissionRuleReceipt`）；规则请求视图只做展示，权限以服务端冻结的提案为准（`permission-rule-request-view.ts`）。
 - `PermissionRulePolicySync` 直接消费 PanelWS 的 `pendingPermissions`，不为规则回执再调 `usePermissions`；已见 RequestPermissionRule 的 toolUseId 保留到完成回执处理，不能因 `permission_resolved` 先移除待审批行就丢失关联。仍按 receipt/requestId、实际子代理 owner 和策略变更事件失效相关规则列表（`PermissionRuleResultNotice.tsx`、`PermissionRulePolicySync.test.tsx`）。

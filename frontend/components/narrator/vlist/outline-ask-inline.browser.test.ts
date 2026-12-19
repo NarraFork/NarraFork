@@ -15,6 +15,7 @@ let page: Page;
 const requests: string[] = [];
 const submissions: OutlineAnswerHttpInput[][] = [];
 const errors: string[] = [];
+const releaseQuestions = Promise.withResolvers<void>();
 let answered = false;
 function question(id: string): OutlineQuestionView {
 	const submitted = submissions[0]?.find((answer) => answer.blockId === id);
@@ -77,6 +78,7 @@ beforeAll(async () => {
 			}
 			const questionPath = path.match(/^\/api\/outline\/blocks\/([^/]+)\/questions$/);
 			if (questionPath) {
+				await releaseQuestions.promise;
 				const id = questionPath[1];
 				return Response.json({
 					group: {
@@ -119,23 +121,81 @@ async function load(enabled: boolean) {
 		enabled,
 	);
 }
-async function expectSettledHeight() {
-	await page.waitForFunction(() => {
+async function readLayout() {
+	const layout = await page.evaluate(async () => {
+		// Include the autosizing textarea's layout effect and a painted frame.
+		await new Promise<void>((resolve) =>
+			requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+		);
 		const card = document.querySelector("[data-nf-card-surface]")?.getBoundingClientRect();
+		const row = document.getElementById("ask-row")?.getBoundingClientRect();
 		const canvas = document.getElementById("canvas");
 		const following = document.getElementById("following")?.getBoundingClientRect();
-		return (
-			card &&
-			canvas &&
-			following &&
-			Math.abs(Number(canvas.dataset.height) - card.height) <= 1 &&
-			Math.abs(following.top - card.bottom - 8) <= 1
-		);
+		if (!card || !row || !canvas || !following) throw new Error("Ask row or neighbor missing");
+		const frame = document.querySelector("#ask-row [data-nf-question-frame]");
+		const viewport = frame?.getBoundingClientRect();
+		const form = frame?.querySelector('[data-testid="outline-questions"]');
+		return {
+			outer: {
+				measured: Number(canvas.dataset.height),
+				rowHeight: row.height,
+				cardHeight: card.height,
+				cardBottom: card.bottom,
+				frameTop: viewport?.top,
+				frameHeight: viewport?.height ?? 0,
+				followingTop: following.top,
+			},
+			formHeight: form?.getBoundingClientRect().height ?? 0,
+			textareaHeight: form?.querySelector("textarea")?.getBoundingClientRect().height ?? 0,
+			scrollHeight: frame?.scrollHeight ?? 0,
+		};
 	});
-	return page.$eval("[data-nf-card-surface]", (node) => node.getBoundingClientRect().height);
+	const { measured, rowHeight, cardHeight, cardBottom, followingTop } = layout.outer;
+	expect(Math.abs(measured - cardHeight)).toBeLessThanOrEqual(1);
+	expect(Math.abs(measured - rowHeight)).toBeLessThanOrEqual(1);
+	expect(Math.abs(followingTop - cardBottom - 8)).toBeLessThanOrEqual(1);
+	return layout;
 }
-test("real inline form survives folding/virtualization, submits only this Ask and shrinks without gaps", async () => {
+
+async function revealControl(selector: string) {
+	const position = await page.$eval(selector, (node) => {
+		const frame = node.closest("[data-nf-question-frame]");
+		if (!frame) throw new Error("Control outside the measured question frame");
+		node.scrollIntoView({ block: "center", behavior: "instant" });
+		const box = frame.getBoundingClientRect();
+		const control = node.getBoundingClientRect();
+		const hit = document.elementFromPoint(
+			control.left + control.width / 2,
+			control.top + control.height / 2,
+		);
+		return {
+			scrolled: frame.scrollTop,
+			// Chromium rounds the scroll range to CSS pixels at DPR 1, while
+			// line boxes can leave the final button at a fractional coordinate.
+			top: Math.round(control.top) - Math.round(box.top),
+			bottom: Math.round(box.bottom) - Math.round(control.bottom),
+			hit: node.contains(hit),
+			overflow: getComputedStyle(frame).overflowY,
+		};
+	});
+	expect(position.overflow).toBe("auto");
+	expect(position.scrolled).toBeGreaterThan(0);
+	expect(position.hit, selector).toBe(true);
+	expect(position.top, selector).toBeGreaterThanOrEqual(0);
+	expect(position.bottom, selector).toBeGreaterThanOrEqual(0);
+}
+
+test("inline Ask grows and shrinks inside its fixed row, retains drafts and submits only this Ask", async () => {
 	await load(true);
+	let loading: Awaited<ReturnType<typeof readLayout>>;
+	try {
+		await page.waitForSelector("[data-nf-question-frame] .mantine-Loader-root", { timeout: 5000 });
+		loading = await readLayout();
+	} finally {
+		releaseQuestions.resolve();
+	}
+	expect(loading.outer.frameHeight).toBeGreaterThan(0);
+	expect(loading.formHeight).toBe(0);
 	await page
 		.waitForSelector('[data-testid="outline-questions-submit"]', { timeout: 5000 })
 		.catch(async (error) => {
@@ -152,37 +212,70 @@ test("real inline form survives folding/virtualization, submits only this Ask an
 		"/api/outline/blocks/first/questions",
 		"/api/outline/blocks/second/questions",
 	]);
-	const initialHeight = await expectSettledHeight();
+	const initial = await readLayout();
+	expect(initial.outer).toEqual(loading.outer);
+	expect(initial.formHeight).toBeGreaterThan(initial.outer.frameHeight);
+	expect(initial.textareaHeight).toBeGreaterThan(0);
 	const selector = '[data-testid="outline-question-first"] textarea';
 	const draft = "A deliberate custom answer\n".repeat(12).trim();
+	await revealControl(selector);
 	await page.type(selector, draft);
-	expect(await expectSettledHeight()).toBeGreaterThan(initialHeight);
+	const typed = await readLayout();
+	expect(typed.textareaHeight).toBeGreaterThan(initial.textareaHeight);
+	expect(typed.formHeight).toBeGreaterThan(initial.formHeight);
+	expect(typed.scrollHeight).toBeGreaterThan(initial.scrollHeight);
+	expect(typed.outer).toEqual(initial.outer);
 	await page.click("#fold");
 	await page.waitForFunction(
 		() => !document.querySelector('[data-testid="outline-questions"] textarea'),
 	);
-	await expectSettledHeight();
+	const folded = await readLayout();
+	expect(folded.outer.frameHeight).toBe(0);
+	expect(folded.outer.cardHeight).toBeLessThan(initial.outer.cardHeight);
 	await page.click("#fold");
 	await page.waitForSelector(selector);
 	expect(await page.$eval(selector, (node) => (node as HTMLTextAreaElement).value)).toBe(draft);
+	expect(await readLayout()).toEqual(typed);
 	await page.click("#mount");
 	await page.waitForFunction(
 		() => !document.querySelector('[data-testid="outline-questions"] textarea'),
 	);
+	expect(await page.$("#ask-row")).toBeNull();
+	expect(await page.$eval("#following", (node) => node.getBoundingClientRect().top)).toBe(
+		initial.outer.followingTop,
+	);
 	await page.click("#mount");
 	await page.waitForSelector(selector);
 	expect(await page.$eval(selector, (node) => (node as HTMLTextAreaElement).value)).toBe(draft);
-	await page.type('[data-testid="outline-question-child"] textarea', "Child answer");
-	await page.type('[data-testid="outline-question-second"] textarea', "Second answer");
-	const beforeAnswer = await expectSettledHeight();
-	await page.click('[data-testid="outline-questions-submit"]');
+	expect(await readLayout()).toEqual(typed);
+	for (const [id, text] of [
+		["child", "Child answer"],
+		["second", "Second answer"],
+	] as const) {
+		const field = `[data-testid="outline-question-${id}"] textarea`;
+		await revealControl(field);
+		await page.type(field, text);
+	}
+	const submit = '[data-testid="outline-questions-submit"]';
+	await revealControl(submit);
+	const beforeAnswer = await readLayout();
+	expect(beforeAnswer.outer).toEqual(initial.outer);
+	await page.click(submit);
 	await page.waitForFunction(
 		() => document.querySelectorAll('[data-state="answered"]').length === 3,
 	);
-	expect(submissions).toHaveLength(1);
-	expect(submissions[0]?.map((answer) => answer.blockId)).toEqual(["first", "child", "second"]);
-	expect(submissions[0]?.[0]).toEqual({ blockId: "first", versionSeq: 1, text: draft });
-	expect(await expectSettledHeight()).toBeLessThan(beforeAnswer);
+	const saved = await readLayout();
+	expect(saved.formHeight).toBeGreaterThan(0);
+	expect(saved.formHeight).toBeLessThan(beforeAnswer.formHeight);
+	expect(saved.scrollHeight).toBeLessThan(beforeAnswer.scrollHeight);
+	expect(saved.outer).toEqual(initial.outer);
+	expect(submissions).toEqual([
+		[
+			{ blockId: "first", versionSeq: 1, text: draft },
+			{ blockId: "child", versionSeq: 1, text: "Child answer" },
+			{ blockId: "second", versionSeq: 1, text: "Second answer" },
+		],
+	]);
 	expect(await page.$('[data-testid="outline-questions"] textarea')).toBeNull();
 	expect(await page.$('[data-testid="outline-questions-submit"]')).toBeNull();
 	expect(errors).toEqual([]);

@@ -108,25 +108,7 @@ describe("fold transition: capture happens on the user's click", () => {
 		}
 	});
 
-	/**
-	 * The translation flip IS height-affecting, and this test exists because an earlier
-	 * version of this file asserted the opposite.
-	 *
-	 * It used to require that `onToggleTranslation` must NOT capture, on the stated
-	 * grounds that the flip is "height-neutral". That is false: `measureReasoning`
-	 * measures `resolveReasoningDisplayText(...)`, which returns the ORIGINAL text under
-	 * `showOriginal`, and `registry.ts` folds `showOriginal` into the measure cache key
-	 * precisely because the two texts wrap to different line counts at one width.
-	 * Measured directly against `measureReasoning` at 860px wide: an expanded run is
-	 * 70px showing its translation and 90px showing its original.
-	 *
-	 * The consequence of the wrong assertion was the artifact the fold transition exists
-	 * to remove: flipping a translation resized a committed row and teleported every row
-	 * below it, while every other toggle in the same list eased. So the toggle is now in
-	 * the capture list above, and this test pins the REASON so the "tidy-up" that removes
-	 * it again has to argue with a number.
-	 */
-	it("captures for the translation flip, because it resizes the row", async () => {
+	it("changes the inner frame, not the row, for a shorter translation", async () => {
 		const { measureReasoning } = await import("./measure/measure-reasoning");
 		// `text` is the original; `translatedText` is what is shown by default.
 		const data = {
@@ -137,7 +119,8 @@ describe("fold transition: capture happens on the user's click", () => {
 		} as never;
 		const translated = measureReasoning(data, 860, 5, { expanded: true });
 		const original = measureReasoning(data, 860, 5, { expanded: true, showOriginal: true });
-		expect(original.height).toBeGreaterThan(translated.height);
+		expect(original.frame.contentHeight).toBeGreaterThan(translated.frame.contentHeight);
+		expect(original.height).toBe(translated.height);
 	});
 
 	it("reads the layout, never the DOM, when capturing", () => {

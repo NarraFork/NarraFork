@@ -18,15 +18,19 @@ import { isHistoryClearedElement } from "@shared/storage-retention";
 import { type MessageSegmentationCache, segmentMessages } from "../message/message-segments";
 import type { NarratorMsg } from "../narrator-panel-types";
 import { groupRenderUnits, type RenderUnit } from "../trace/render-units";
+import type { HistoryFallbackData } from "./measure/measure-system-simple";
 import type { RenderLod } from "./prepared-block";
 import { buildPretextLayoutManifest } from "./pretext-layout-manifest";
+import { prepareWindowChoices } from "./pretext-window-choices";
 import { measureElementCached } from "./registry";
-import type {
-	AdapterActivityInput,
-	AdapterMessage,
-	AdapterRenderUnit,
-	AdapterSegment,
-	ElementSpec,
+import {
+	type AdapterActivityInput,
+	type AdapterMessage,
+	type AdapterRenderUnit,
+	type AdapterSegment,
+	type AdapterToolItem,
+	type ElementSpec,
+	toolItemKey,
 } from "./segment-adapter";
 import {
 	applyTeamConversationMode,
@@ -41,6 +45,8 @@ export interface BuildPretextDocumentLayoutOptions {
 	compactAuxiliaryContent?: boolean;
 	/** Transient document-owned caches/providers, not part of the persisted snapshot. */
 	segmentationCache?: MessageSegmentationCache;
+	/** Actual coordinator scope, not the storage owner of a shared fork prefix. */
+	layoutNarratorId?: string;
 	measure?: MeasureElement;
 	layoutRevision: string;
 	documentRevision: string | number;
@@ -213,6 +219,7 @@ function sourceMessagesForUnit(unit: RenderUnit): SourceMessage[] {
 export function activityUnitKey(
 	unit: Pick<Extract<RenderUnit, { kind: "activity" }>, "items" | "sourceMessages">,
 	unitIndex: number,
+	occurrence?: (messageId: string, index: number) => number | undefined,
 ): string {
 	const first = unit.items[0];
 	if (first?.kind === "auxiliary" && first.msg) {
@@ -237,7 +244,8 @@ export function activityUnitKey(
 		// such a unit on the `__streaming__`-bearing key, which the measure cache already
 		// knows not to cache.
 		if (typeof blockId === "string" && blockId.length > 0 && !blockId.startsWith("streaming:")) {
-			return `activity-r:${blockId}`;
+			const suffix = occurrence?.(first.msg.id, first.blockIndex);
+			return suffix ? `activity-r:${blockId}#${suffix}` : `activity-r:${blockId}`;
 		}
 		const messageId = first.msg?.id;
 		if (messageId) return `activity-r:${messageId}-b${first.blockIndex}`;
@@ -309,6 +317,7 @@ function buildSourceResolver(
 	messages: readonly SourceMessage[],
 	compactAuxiliaryContent = false,
 	extraSources?: ReadonlyMap<string, readonly SourceMessage[]>,
+	occurrence?: (messageId: string, index: number) => number | undefined,
 ): (spec: ElementSpec, itemIndex: number) => ReturnType<typeof sourceForMessages> {
 	const exact = new Map<string, SourceMessage[]>();
 	// Team mode's chips and dividers: registered first so the units' own keys win.
@@ -323,15 +332,16 @@ function buildSourceResolver(
 	const all = renderUnits.flatMap((unit, unitIndex) => {
 		const sources = sourceMessagesForUnit(unit);
 		if (unit.kind === "activity") {
-			exact.set(activityUnitKey(unit, unitIndex), sources);
+			exact.set(activityUnitKey(unit, unitIndex, occurrence), sources);
 		}
 		if (unit.kind === "segment" && unit.seg.kind === "message" && unit.seg.msg.id)
 			exact.set(unit.seg.msg.id, sources);
 		if (unit.kind === "segment" && unit.seg.kind === "tool-run") {
 			for (const item of unit.seg.items) {
 				if (!item.tc.toolUseId) continue;
-				const toolKey = `tool-${item.tc.toolUseId}`;
-				exact.set(toolKey, sources);
+				const toolKey = toolItemKey(item as unknown as AdapterToolItem);
+				// One card has one owner, not every message in a visual run.
+				exact.set(toolKey, [item.msg as SourceMessage]);
 				exact.set(`toolrun-count-${toolKey}`, sources);
 			}
 		}
@@ -423,21 +433,16 @@ export function buildPretextDocumentLayout(
 		? messages.map((message) => historyDisplayRow(message, historyLabel))
 		: messages;
 	const sourceMessages = displayMessages as readonly SourceMessage[];
+	const choices = prepareWindowChoices(displayMessages, options);
 	const segments = segmentMessages(displayMessages as NarratorMsg[], {
 		cache: options.segmentationCache,
 		compactAuxiliaryContent: options.compactAuxiliaryContent,
+		layoutBatch: choices?.layoutBatch,
 	});
-	// The pinned tasks card: one id, derived HERE — once per build, over the SAME
-	// message list being laid out (persisted window + live streaming row). It drives
-	// both fold gates below and the adapter's per-card forceExpanded flag, so the
-	// three decisions can never pin two different cards.
-	//
-	// Deliberately not a caller-supplied option. The shell tracks its own copy for
-	// the task-board spinner, but that one is scanned over a different list, so the
-	// two can disagree; deriving locally means the pin is always consistent with the
-	// document it belongs to and can never go stale.
-	const latestSpecTasksToolUseId =
-		options.pinLatestSpecTasks === false
+	choices?.applyToolChoices(segments);
+	// A standalone build has no per-occurrence snapshot; preserve its current-id resolver.
+	const pinById =
+		choices || options.pinLatestSpecTasks === false
 			? null
 			: findLatestSpecTasksToolUseIdInMessages(messages as NarratorMsg[]);
 	// The pinned card must not fold into an activity unit at L1/L2 (its task board
@@ -449,8 +454,9 @@ export function buildPretextDocumentLayout(
 	const groupingOptions = {
 		compactAuxiliaryContent: options.compactAuxiliaryContent,
 		resolveQuestionStatus: options.resolveQuestionStatus,
-		keepToolUseIds:
-			latestSpecTasksToolUseId != null ? new Set([latestSpecTasksToolUseId]) : undefined,
+		keepToolUseIds: pinById != null ? new Set([pinById]) : undefined,
+		finishedMessageIds: choices?.finished,
+		toolsProjected: choices !== undefined,
 	};
 	// L1 additionally folds each finished round's process into one unit, leaving the
 	// round's opening message and final reply on screen (see `planRoundFold`).
@@ -462,7 +468,7 @@ export function buildPretextDocumentLayout(
 		unit.kind === "activity"
 			? {
 					kind: "activity",
-					key: activityUnitKey(unit, index),
+					key: activityUnitKey(unit, index, choices?.occurrence),
 					items: unit.items as unknown as AdapterActivityInput[],
 					sourceMessages: unit.sourceMessages as unknown as AdapterMessage[],
 					...(unit.roundFold ? { roundFold: unit.roundFold } : {}),
@@ -478,6 +484,36 @@ export function buildPretextDocumentLayout(
 			})
 		: null;
 	const adapterUnits = team ? team.units : groupedUnits;
+	// Keep the real role and timestamp through round grouping and team-event placement.
+	// Only then turn an empty envelope into a fixed, top-level element. The message-id
+	// prefix keeps the exact source/seq; no block token means no copy/edit menu.
+	for (let index = 0; index < adapterUnits.length; index++) {
+		const unit = adapterUnits[index];
+		if (unit.kind !== "segment") continue;
+		if (choices?.frames && unit.seg.layoutBatch !== -1) unit.publishedFrames = choices.frames;
+		if (unit.seg.kind !== "message") continue;
+		const msg = unit.seg.msg as NarratorMsg;
+		if (!msg.historyFallback) continue;
+		const data: HistoryFallbackData = {
+			...msg.historyFallback,
+			kind: "history_fallback",
+			messageId: msg.id,
+			role: msg.role,
+		};
+		adapterUnits[index] = {
+			kind: "element",
+			spec: {
+				kind: "system-simple",
+				key: `${msg.id}-history-fallback`,
+				data,
+				// The measured fixed block carries the detail address. A new revision
+				// must refresh it without changing the anchor or the row's geometry.
+				opts: {
+					historyRevision: `${data.bodyRevision}:${data.stateRevision}:${data.reason}:${data.role}`,
+				},
+			},
+		};
+	}
 	/**
 	 * Which activity group each morphable identity belongs to — computed at EVERY level.
 	 *
@@ -503,7 +539,7 @@ export function buildPretextDocumentLayout(
 			// A group of one has nothing to co-admit, and labelling it would only make the
 			// element judged on a box identical to its own.
 			if (unit.items.length < 2) continue;
-			const groupId = `mg-${unit.sourceMessages[0]?.id ?? "unknown"}-${index}`;
+			const groupId = `mg-${activityUnitKey(unit, index, choices?.occurrence)}`;
 			for (const item of unit.items) {
 				// Only the L1 round fold carries text rows, and it is never scanned here.
 				if (item.kind === "text") continue;
@@ -542,8 +578,10 @@ export function buildPretextDocumentLayout(
 		sourceMessages,
 		options.compactAuxiliaryContent,
 		team?.sources as ReadonlyMap<string, readonly SourceMessage[]> | undefined,
+		choices?.occurrence,
 	);
 	const recentMessageIds =
+		choices?.recent ??
 		options.recentMessageIds ??
 		options.resolveRecentMessageIds?.(messages as readonly NarratorMsg[]);
 	// The label revision joins the document revision so the measurement cache (and
@@ -570,9 +608,7 @@ export function buildPretextDocumentLayout(
 		measure,
 		documentRevision,
 		recentMessageIds,
-		// Frozen per build: the fold gates above already consumed this same id,
-		// so the adapter's per-card flag always agrees with the grouping.
-		resolveLatestSpecTasksToolUseId: () => latestSpecTasksToolUseId,
+		resolveLatestSpecTasksToolUseId: () => pinById,
 		renderUnits: adapterUnits,
 		resolveSource,
 	});
@@ -591,5 +627,6 @@ export function buildPretextDocumentLayout(
 			if (groupId) item.spec.morphGroupId = groupId;
 		}
 	}
+	choices?.commit(built);
 	return { ...built, renderUnits: adapterUnits };
 }

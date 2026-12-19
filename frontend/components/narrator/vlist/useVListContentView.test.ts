@@ -278,6 +278,16 @@ describe("refreshOpenTarget follows the data into the open modal", () => {
 		expect(latest().openTarget?.model?.range?.epoch).toBe("next");
 	});
 
+	test("an omitted specialized detail requests only its explicit owner, without opening an empty modal", async () => {
+		await mount();
+		expect(requested).toEqual([]);
+		const owner = { specKey: "folded-trace", traceItemIndex: 4 };
+		latest().controls.requestDeferredDetail?.(owner);
+		await settle();
+		expect(requested).toEqual([owner]);
+		expect(latest().openTarget).toBeNull();
+	});
+
 	test("scopes toggles and payload lookup by the explicit trace owner", async () => {
 		await mount();
 		const traced = target({

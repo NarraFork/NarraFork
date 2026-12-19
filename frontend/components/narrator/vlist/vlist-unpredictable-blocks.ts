@@ -55,16 +55,20 @@ export function hasUnpredictableBlock(blocks: readonly PreparedBlock[]): boolean
 export function hostsUnpredictableBlock(kind: string, measured: MeasuredElement): boolean {
 	if (!UNKNOWN_HEIGHT_FORWARDING_KINDS.has(kind)) return false;
 	if (kind === "activity-trace" || kind === "reasoning-steps") {
-		// Tool cards deliberately keep their own capped geometry. Only a reader's
-		// explicitly expanded reasoning body can make the trace dynamic.
+		// Folded reasoning keeps its own viewport (just like a nested tool card).
 		const rows = (
 			measured as MeasuredElement & {
-				rows?: { expanded?: boolean; body?: MeasuredElement | null }[];
+				rows?: {
+					expanded?: boolean;
+					fixedReasoningFrame?: boolean;
+					body?: MeasuredElement | null;
+				}[];
 			}
 		).rows;
 		return (
 			rows?.some(
 				(row) =>
+					!row.fixedReasoningFrame &&
 					row.expanded === true &&
 					row.body?.textPreview?.expanded === true &&
 					hasUnpredictableBlock(row.body.blocks),
@@ -88,7 +92,6 @@ export function hostsUnpredictableBlock(kind: string, measured: MeasuredElement)
 export const UNKNOWN_HEIGHT_FORWARDING_KINDS: ReadonlySet<string> = new Set([
 	"markdown",
 	"message-bubble",
-	"reasoning",
 	"plan-card",
 	// An injection bubble's body IS measured markdown, and its text is somebody else's
 	// (a teammate's message, a subagent's report), so it can legitimately contain a
@@ -97,7 +100,8 @@ export const UNKNOWN_HEIGHT_FORWARDING_KINDS: ReadonlySet<string> = new Set([
 	// the flowing path while the row stays a fixed clip box and the diagram is cut off
 	// with nobody able to report the correction.
 	"injection-bubble",
-	"communication-bubble",
+	// Both use RenderToolRun. The predicate above excludes every fixed step;
+	// an activity fold may also contain ordinary assistant markdown.
 	"activity-trace",
 	"reasoning-steps",
 ]);

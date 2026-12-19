@@ -656,6 +656,7 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/services/git-staging-kernel.ts": ["json1"],
 	"server/services/git-staging-worker.ts": ["driver", "pragma"],
 	"server/services/integration-authority-service.ts": ["errorCode", "handle"],
+	"server/services/narrator-history-detail.ts": ["indexHint", "json1"],
 	"server/services/narrator-messages.ts": ["handle", "glob", "indexHint", "drizzleDialect"],
 	"server/services/narrator-panel-state.ts": ["json1"],
 	// The dashboard's grouped approval count aliases the tool-call table as getPendingPermissions

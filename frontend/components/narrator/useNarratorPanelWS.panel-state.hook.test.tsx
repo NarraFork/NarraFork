@@ -1215,9 +1215,23 @@ describe("plan reflection handover with the real WS hook", () => {
 				await event({ type: "permission_request", request: permission });
 				await event(stopped); // A late/repeated handover must not recreate a synthetic gate.
 				expect(current.pendingPermissions).toEqual([...unrelated, permission]);
-				expect(findPendingForKey("tool-plan-tool-use", current.pendingPermissions)).toEqual(
+				// The adapter exposes the durable ledger PK, not the synthetic gate id.
+				const host = { toolDetailRef: { toolCallId: "durable-plan-call" } };
+				expect(findPendingForKey("tool-plan-tool-use", current.pendingPermissions, host)).toEqual(
 					permission,
 				);
+				expect(
+					findPendingForKey("tool-plan-tool-use", current.pendingPermissions, {
+						toolDetailRef: { toolCallId: stopped.requestId },
+					}),
+				).toBeNull();
+				if (child) {
+					expect(findPendingForKey("tool-plan-tool-use", current.pendingPermissions)).toBeNull();
+				} else {
+					expect(findPendingForKey("tool-plan-tool-use", current.pendingPermissions)).toEqual(
+						permission,
+					);
+				}
 				await event({ type: "plan_reflection_resolved", requestId: stopped.requestId });
 				expect(current.pendingPermissions).toEqual([...unrelated, permission]);
 				await event({ type: "permission_resolved", requestId: permission.id, decision: "allow" });

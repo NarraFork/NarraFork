@@ -1212,7 +1212,7 @@ describe("adaptSegment — assistant message", () => {
 		expect((expanded[0]!.opts as { expanded: boolean }).expanded).toBe(true);
 	});
 
-	it("passes the reasoning show-original choice via opts (height-affecting)", () => {
+	it("passes the reasoning show-original choice via opts (inner frame only)", () => {
 		// The flip changes which language is measured, so it has to be resolved
 		// during adaptation — not applied at paint time over a stale height.
 		const seg: AdapterSegment = {
@@ -3192,6 +3192,30 @@ describe("adaptSegment — pending plan fallback", () => {
 		expect(planDetail(planSeg({ allowedPrompts: [] }), withPendingPlan)?.text).toBe(PLAN);
 	});
 
+	it("never puts a pending plan or form on a historical or mismatched ledger row", () => {
+		const ctx: AdapterContext = {
+			...PLAN_CTX,
+			resolveHasPendingPermission: (_, pk) => pk === "request",
+			resolvePendingPlan: (_, pk) => (pk === "request" ? PLAN : undefined),
+			resolvePermissionFormPrediction: (_, pk) => pk,
+		};
+		for (const [id, status, active] of [
+			["old", "pending", false],
+			["request", "success", false],
+			["request", "pending", true],
+		] as const) {
+			const seg = planSeg({});
+			if (seg.kind !== "tool-run") throw new Error("expected tool-run");
+			Object.assign(seg.items[0].tc, { id, status });
+			const spec = adaptSegment(seg, ctx)[0];
+			expect(Boolean(spec.opts?.hasPendingPermission)).toBe(active);
+			expect(planDetail(seg, ctx)?.text).toBe(active ? PLAN : undefined);
+			expect(
+				(spec.data as { permissionForm?: { prediction?: unknown } }).permissionForm?.prediction,
+			).toBe(active ? "request" : undefined);
+		}
+	});
+
 	it("never overrides a plan the tool call already carries", () => {
 		const own = "# Own plan\n\nbody";
 		expect(planDetail(planSeg({ plan: own }), withPendingPlan)?.text).toBe(own);
@@ -4251,7 +4275,7 @@ describe("reasoning steps: one identity across the L2/L3 boundary", () => {
 	 * This used to be withheld: the fold parsed each block alone while L3+ parsed the
 	 * concatenation, so `s2` need not have been the same step on both sides. The fold
 	 * now reconstructs the run (blocks of one run share `stableKeyBase`) and parses
-	 * `reasoningRunDisplayText`, the same string L3+ parses — so the steps agree by
+	 * `canonicalReasoningRunText`, the same string L3+ parses — so the steps agree by
 	 * construction and withholding the identity would only cost an animation.
 	 *
 	 * Interleaved runs were the largest remaining morph gap, so this is the case that
@@ -4268,17 +4292,7 @@ describe("reasoning steps: one identity across the L2/L3 boundary", () => {
 		expect(expanded).toEqual(folded);
 	});
 
-	/**
-	 * A TRANSLATED run must be parsed from its translation on both sides.
-	 *
-	 * L3+ has always displayed (and parsed) `translatedText ?? text`. The fold read the
-	 * raw original, and translation can change the step structure — this fixture's
-	 * 2-step original translates to 3 steps — so `s1` addressed a different step on each
-	 * side. That is a MIS-pair rather than a missed one: it morphs a step into an
-	 * unrelated step, which looks deliberate. Nothing surfaced it, since both sides
-	 * emitted a plausible-looking id.
-	 */
-	it("parses a translated run from the same text on both sides", async () => {
+	it("keeps the original steps on both sides when translation invents a third step", async () => {
 		const translated = twoStepMessage("real-msg", [
 			{
 				type: "reasoning",
@@ -4293,8 +4307,7 @@ describe("reasoning steps: one identity across the L2/L3 boundary", () => {
 		]);
 		const folded = await stepUnitIdsAt(2, translated);
 		const expanded = await stepUnitIdsAt(3, translated);
-		// Three steps, because the TRANSLATION has three — not the original's two.
-		expect(expanded).toHaveLength(3);
+		expect(expanded).toEqual(["reason-real-msg-b0-s0", "reason-real-msg-b0-s1"]);
 		expect(folded).toEqual(expanded);
 	});
 
@@ -4313,11 +4326,7 @@ describe("reasoning steps: one identity across the L2/L3 boundary", () => {
 		);
 		const folded = await stepUnitIdsAt(2, partial);
 		const expanded = await stepUnitIdsAt(3, partial);
-		expect(folded).toEqual([
-			"reason-real-msg-b0-s0",
-			"reason-real-msg-b0-s1",
-			"reason-real-msg-b0-s2",
-		]);
+		expect(folded).toEqual(["reason-real-msg-b0-s0", "reason-real-msg-b0-s1"]);
 		expect(expanded).toEqual(folded);
 	});
 

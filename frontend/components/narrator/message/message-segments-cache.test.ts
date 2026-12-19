@@ -311,7 +311,7 @@ describe("MessageSegmentationCache", () => {
 		expect(cached[0]).toMatchObject({ kind: "tool-run", sourceMessages: [a, b] });
 		const items = toolItems(cached);
 		expect(items[1].tc.id).toBe("retry-2");
-		expect(items[2].tc.id).toBe("retry-2");
+		expect(items[2].tc.id).toBe("retry-1");
 		expect(items[1].nestedRows).toEqual([child]);
 		expect(items[1].isSubagent).toBe(true);
 		expect(cached).toContainEqual({ kind: "message", msg: unknown });

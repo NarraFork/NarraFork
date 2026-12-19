@@ -63,17 +63,86 @@ describe("complete Write document lane", () => {
 			inputCharsTotal: 20,
 			inputDocument: { ref: document, offset: 0 },
 		});
-		applyStreamingToolCompleted(store, { toolUseId: "same", status: "success" });
+		applyStreamingToolCompleted(store, {
+			toolUseId: "same",
+			status: "success",
+			output: "saved",
+			metadata: { lines: 2 },
+		});
 		const input = documentWriteInput("n", "same", {
 			content: "a\r\nb",
 			file_path: "a.ts",
 		}) as Record<string, unknown>;
-		applyStreamingToolStarted(store, { toolUseId: "same", toolName: "Write", input });
+		const started = { toolUseId: "same", toolName: "Write", input, metadata: { lines: 0 } };
+		expect(applyStreamingToolStarted(store, started)).toBe(true);
 		expect(store.get("same")?._status).toBe("success");
+		expect(store.get("same")?._metadata).toEqual({ lines: 2 });
+		expect(store.get("same")?._output).toBe("saved");
+		expect(store.get("same")?._input?.file_path).toBe("a.ts");
+		const sealed = store.get("same");
+		expect(
+			applyStreamingToolStarted(store, { ...started, input: { ...input, file_path: "stale.ts" } }),
+		).toBe(false);
+		expect(store.get("same")).toBe(sealed);
 		expect(store.get("same")?.textDocument?.id).toBe(document.id);
 		expect(store.get("same")?.textDocument?.epoch).toBe(document.epoch);
 		expect(store.get("same")?.textDocument?.complete).toBe(true);
 		expect(await textDocumentStore.readAll(document.id)).toBe("a\r\nb");
+	});
+	test("a late Write seal cannot rewind a newer attempt or its document watermark", () => {
+		const store = createStreamingToolStore();
+		const document = ref("late-retry", 8, 3, 2);
+		const tool = { toolUseId: "same", toolName: "Write", toolCallId: "retry-pk" };
+		applyStreamingToolChunk(store, {
+			...tool,
+			inputCharsTotal: 8,
+			inputDocument: { ref: document, offset: 0 },
+		});
+		expect(
+			applyStreamingToolCompleted(store, { ...tool, executionAttempt: 1, status: "fail" }),
+		).toBe(false);
+		applyStreamingToolCompleted(store, { ...tool, executionAttempt: 2, status: "success" });
+		const done = store.get("same");
+		const seal = { ...document, complete: true };
+		for (const stale of [
+			{ ...ref("late-retry", 8, 3, 1), complete: true },
+			{ ...seal, revision: 2 },
+			{ ...seal, length: 7 },
+			document,
+		]) {
+			expect(applyStreamingToolStarted(store, { ...tool, input: { textDocument: stale } })).toBe(
+				false,
+			);
+			expect(store.get("same")).toBe(done);
+		}
+		expect(applyStreamingToolStarted(store, { ...tool, input: { textDocument: seal } })).toBe(true);
+		expect(store.get("same")?._status).toBe("success");
+		expect(store.get("same")?.textDocument).toEqual(seal);
+	});
+	test("a permission-edited Write keeps its final document when the original seal arrives late", () => {
+		const store = createStreamingToolStore();
+		const tool = { toolUseId: "same", toolName: "Write" };
+		const original = ref("before-edit", 4);
+		const edited = { ...original, epoch: "after-edit", complete: true };
+		applyStreamingToolChunk(store, {
+			...tool,
+			inputCharsTotal: 4,
+			inputDocument: { ref: original, offset: 0 },
+		});
+		applyStreamingToolCompleted(store, {
+			...tool,
+			status: "success",
+			updatedInput: { textDocument: edited, file_path: "edited.ts" },
+		});
+		const done = store.get("same");
+		expect(
+			applyStreamingToolStarted(store, {
+				...tool,
+				input: { textDocument: { ...original, complete: true } },
+			}),
+		).toBe(false);
+		expect(store.get("same")).toBe(done);
+		expect(done?.textDocument).toBe(edited);
 	});
 	test("same provider id different attempt rejects late chunks and started from retired source", () => {
 		const store = createStreamingToolStore();

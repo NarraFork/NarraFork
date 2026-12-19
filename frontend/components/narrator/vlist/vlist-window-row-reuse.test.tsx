@@ -75,7 +75,6 @@ const PROP_KEYS = {
 	currentUserId: true,
 	permissionSlot: true,
 	traceRowPermissionSlots: true,
-	onPermissionFormHeight: true,
 	editorSlot: true,
 	onUnknownHeight: true,
 	onTerminate: true,

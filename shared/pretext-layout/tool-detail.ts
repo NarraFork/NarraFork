@@ -744,7 +744,20 @@ export function resolveDisplayText(val: unknown): string {
  * remaining (scrollable) content has nowhere to go.
  */
 export function resolveDisplayBody(val: unknown): { text: string; truncated: boolean } {
-	return { text: resolveDisplayText(val), truncated: hasTruncatedLeaf(val) };
+	return { text: resolveDisplayText(val), truncated: displayTextTruncated(val) };
+}
+
+/** Match resolveDisplayText: when `_text` is the whole visible body, omitted
+ * opaque metadata is not evidence that the reader is seeing a text prefix. */
+export function displayTextTruncated(value: unknown): boolean {
+	if (
+		value &&
+		typeof value === "object" &&
+		"_text" in value &&
+		readLeafText(value._text) !== undefined
+	)
+		return isTruncated(value._text);
+	return hasTruncatedLeaf(value);
 }
 
 /**
@@ -1500,7 +1513,7 @@ function textSection(
  * reserve the cap for the output box only.
  */
 function truncatedFlag(source: unknown): { textTruncated?: true } {
-	return hasTruncatedLeaf(source) ? { textTruncated: true } : {};
+	return displayTextTruncated(source) ? { textTruncated: true } : {};
 }
 
 /**

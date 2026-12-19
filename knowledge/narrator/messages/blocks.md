@@ -41,7 +41,7 @@ keywords:
   - projectionVerdict
   - compact_pending
 status: draft
-verified_at: bf66df2e4d42b6b057f6fff9a7f808ea47782eae
+verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
 ---
 # 块存储
 
@@ -60,6 +60,7 @@ verified_at: bf66df2e4d42b6b057f6fff9a7f808ea47782eae
 - 读写正文统一走 `narrator-body-reads.ts`（`fillBodies`）与 `narrator-body-writes.ts`（`insertEnvelope`、`writeEnvelopeBody`），不要直接读 `content_json`。
 - 服务端正文长度与来源判定：`lib/narrator-bodies.ts` 判断块存储是否可用并给出读取 SQL，`lib/narrator-body-length.ts:assembledBodyLengthSql` 在 SQL 里度量块格式信封的长度。
 - 页输出：`narrator-block-page.ts`（`toBlockPage`、`toEnvelopes`）产出块协议 v2 的页；前端 `lib/block-protocol.ts`（`decodeBlockPage` / `decodeBlockMessage` / `decodeBlockFrame`）把页和 WS 帧还原成文档行。
+- 有界历史读取从当前块行组装正文时，同一 Worker 事务附带 `displayLayout`（块 id、顺序、元素数、修订等）；转 v2 时直接消费，不再在主线程二次读取，客户端不收到重复布局。排队中的兼容写入保留原同步路径；超限无正文行跳过块同步与布局读取。
 
 ## 从哪读起
 - `server/db/schema.ts`：`narratorBlocks` 及其约束、`narratorBlockSyncQueue`、`narratorBlockIndexQueue`、`narratorBlockAssets`、`narratorBlockBackfill`。

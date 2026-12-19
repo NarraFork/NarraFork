@@ -31,12 +31,10 @@
  * Height (per form):
  *   streaming / count / collapsed → HEADER_ROW_HEIGHT (fixed single row)
  *   expanded → HEADER_ROW_HEIGHT + BODY_PADDING_Y*2 + markdownHeight
- *              (+ TRANSLATION_TOGGLE_HEIGHT when a translation toggle is shown)
  *
- * TRANSLATION: a translated run shows its translation by default and the toggle
- * flips to the original. Both texts wrap differently, so `showOriginal` is an
- * INPUT to the measure (expandState) rather than a paint-time swap — otherwise
- * the body would be drawn at the other language's predicted height.
+ * TRANSLATION: the source owns the outer geometry. The translated text is measured
+ * independently for its own internally scrolling viewport. The language switch
+ * shares the header, never adding a row when an automatic translation arrives.
  *
  * Zero DOM. Follows the measure-markdown.ts / measure-web-search.ts template.
  */
@@ -92,21 +90,6 @@ export const REASONING_BODY_PADDING_LEFT = SPACING.md;
 /** Expanded body Box borderLeft: 2px. */
 export const REASONING_BODY_BORDER_LEFT = 2;
 
-/**
- * Translation-toggle row shown inside the expanded body when both original and
- * translated text exist: Group mt={4} + (IconLanguage 12 + xs text). Modeled as
- * mt(4) + one xs line.
- */
-export const REASONING_TRANSLATION_TOGGLE_MARGIN_TOP = 4;
-/** Baseline snapshot; measure reads {@link reasoningTranslationToggleHeight}. */
-export const REASONING_TRANSLATION_TOGGLE_HEIGHT =
-	REASONING_TRANSLATION_TOGGLE_MARGIN_TOP + typographyMetrics().line.xs;
-
-/** Translation-toggle row height at the reader's current typography. */
-export function reasoningTranslationToggleHeight(): number {
-	return REASONING_TRANSLATION_TOGGLE_MARGIN_TOP + typographyMetrics().line.xs;
-}
-
 /** The four visual forms of a reasoning block. */
 export type ReasoningForm = "streaming" | "count" | "collapsed" | "expanded";
 
@@ -130,10 +113,8 @@ export interface ReasoningExpandState {
 	/**
 	 * Reader asked for the ORIGINAL text of a translated run.
 	 *
-	 * Height-affecting: the two languages wrap differently, so the choice must
-	 * reach the measure layer rather than being applied at paint time (that is
-	 * what made the toggle unusable on the exact path — see the shell's
-	 * `showOriginal` interaction state).
+	 * Affects the measured inner frame (the two languages wrap differently),
+	 * not the outer row height.
 	 */
 	showOriginal?: boolean;
 	/**
@@ -144,7 +125,7 @@ export interface ReasoningExpandState {
 	 * turn. The caller must have prepared the SAME text this measure would resolve
 	 * (`resolveReasoningDisplayText`), otherwise the height describes other content.
 	 */
-	preparedBlocks?: PreparedBlock[];
+	preparedBlocks?: PreparedBlock[] | (() => PreparedBlock[]);
 	sourceRanges?: boolean;
 }
 
@@ -168,7 +149,7 @@ export interface MeasuredReasoning extends MeasuredElement {
 	charCount: number;
 	/** Reasoning step count shown in the count line. */
 	stepCount: number;
-	/** True when a translation toggle row is included in the body height. */
+	/** True when the header offers the translation switch (height-neutral). */
 	hasTranslationToggle: boolean;
 	/**
 	 * True when the body currently shows the ORIGINAL text of a translated run.
@@ -287,11 +268,20 @@ export function measureReasoning(
 		...(expandState.preparedBlocks ? { preparedBlocks: expandState.preparedBlocks } : {}),
 	});
 	const withToggle = hasTranslation(data);
-	const toggleHeight = withToggle ? reasoningTranslationToggleHeight() : 0;
+	// A patch may change line breaks, preview clipping and even the presence of
+	// an expand button. Only the original decides how much space the list gives
+	// this run. Never reuse a translated prepared frame for the source.
+	const bodyHeight =
+		withToggle && !showingOriginal && displayText !== data.text
+			? measureTextPreview(data.text ?? "", innerWidth, {
+					textExpanded: expandState.textExpanded,
+					direction: data.isStreaming ? "tail" : "head",
+				}).height
+			: md.height;
 
 	const bodyTop = headerH;
 	const bodyLeft = REASONING_BODY_PADDING_LEFT + REASONING_BODY_BORDER_LEFT;
-	const height = headerH + REASONING_BODY_PADDING_Y * 2 + md.height + toggleHeight;
+	const height = headerH + REASONING_BODY_PADDING_Y * 2 + bodyHeight;
 
 	return {
 		height,
@@ -338,5 +328,4 @@ export const MEASURE_REASONING_CONSTANTS = {
 	REASONING_BODY_PADDING_Y,
 	REASONING_BODY_PADDING_LEFT,
 	REASONING_BODY_BORDER_LEFT,
-	REASONING_TRANSLATION_TOGGLE_HEIGHT,
 } as const;

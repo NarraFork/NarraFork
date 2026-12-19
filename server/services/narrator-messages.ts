@@ -6,6 +6,7 @@ import {
 import { isFileHistoryEnabledForDevice } from "@shared/file-change-protocol";
 import { type FileReferenceDisplay, fileReferenceDisplay } from "@shared/file-reference";
 import { GEN_UI_TOOL_NAME } from "@shared/gen-ui-tool-policy";
+import type { HistoryFallback } from "@shared/history-display";
 import { FOLLOW_PARENT_MODEL, type SubagentModelInheritance } from "@shared/model-inheritance";
 import type { CatchUpChildAnchor, CatchUpCursor } from "@shared/narrator-catch-up";
 import { MAX_CATCH_UP_CHILD_ANCHORS } from "@shared/narrator-catch-up";
@@ -71,6 +72,7 @@ import {
 	storedSegmentCompactDetail,
 } from "../lib/db-worker/compact-summary-query";
 import { DISPLAY_PAGE_LIMITS } from "../lib/db-worker/display-page-protocol";
+import { MAX_HISTORY_TOOLS, smallerHistoryWindow } from "../lib/db-worker/display-window";
 import { runReadTask, WorkersUnavailableError } from "../lib/db-worker/pool";
 import {
 	projectActivityRow,
@@ -155,6 +157,7 @@ import {
 	ensureRefsCoverSeq,
 	hasUnmaterializedRefsBelow,
 	prepareLazyChildrenForHistoryRewrite,
+	resolveLazyLineage,
 } from "./narrator-refs-backfill";
 import { bumpMessageVersionSync, messageVersionOf } from "./narrator-runtime-counters";
 import {
@@ -2175,45 +2178,6 @@ function combineOrConditions(conditions: SQL<unknown>[]): SQL<unknown> | undefin
 	return or(...conditions);
 }
 
-/**
- * Remove assistant messages that only contain ExitPlanMode tool_use
- * when immediately followed by a plan compact system message.
- */
-// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
-function filterExitPlanBeforePlanCompact(tree: any[]): any[] {
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
-	const result: any[] = [];
-	for (let i = 0; i < tree.length; i++) {
-		const msg = tree[i];
-		const next = tree[i + 1];
-		if (
-			next?.role === "system" &&
-			Array.isArray(next.contentJson) &&
-			next.contentJson.some(
-				// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
-				(b: any) => b.type === "compact" && b.subtype === "plan",
-			)
-		) {
-			if (msg.role === "assistant" && Array.isArray(msg.contentJson)) {
-				const blocks = msg.contentJson;
-				const onlyExitPlan =
-					blocks.length > 0 &&
-					blocks.every(
-						// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
-						(b: any) =>
-							(b.type === "tool_use" && b.name === "ExitPlanMode") ||
-							(b.type === "text" && !b.text?.trim()),
-					) &&
-					// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
-					blocks.some((b: any) => b.type === "tool_use");
-				if (onlyExitPlan) continue;
-			}
-		}
-		result.push(msg);
-	}
-	return result;
-}
-
 // ── Truncation & enrichment helpers (exported) ─────────────────────────────
 
 /**
@@ -2244,7 +2208,7 @@ export function truncateJson(val: any, maxLen: number = DEFAULT_TOOL_IO_BUDGET):
  * Deliberately unchanged from the legacy value: WS broadcasts run on every
  * `tool_completed`, and CLAUDE.md requires high-frequency output to stay bounded.
  */
-export const DEFAULT_TOOL_IO_BUDGET = 2000;
+export const DEFAULT_TOOL_IO_BUDGET: number = TOOL_IO_BUDGETS.broadcastLeaf;
 
 /**
  * Per-leaf budget (chars) for the exact-layout (`getPretextDocumentPage`) path.
@@ -2761,7 +2725,19 @@ async function buildSubagentActivities(
 	return activities;
 }
 
-const AGGREGATE_METADATA_LIMIT = 500;
+const AGGREGATE_METADATA_LIMIT = MAX_HISTORY_TOOLS;
+
+// The public 409 is also used for revoked references and ambiguous scopes.
+// Only an actual admission failure may shorten a window or produce a local stub.
+class HistoryBudgetError extends AppError {
+	constructor() {
+		super(
+			"History aggregation exceeds its safety budget; request a smaller history window.",
+			409,
+			"HISTORY_AGGREGATE_UNAVAILABLE",
+		);
+	}
+}
 const AGGREGATE_BODY_BYTE_LIMIT = 4 * 1024 * 1024;
 // Recovery scan thresholds: a message is "oversized" when it alone is likely to
 // break the aggregate budget above. Aligned with the per-response tool-call cap.
@@ -2771,11 +2747,7 @@ const HISTORY_RECOVERY_CANDIDATES = 10;
 
 function assertAggregateBudget(rows: number, bytes = 0): void {
 	if (rows > AGGREGATE_METADATA_LIMIT || bytes > AGGREGATE_BODY_BYTE_LIMIT) {
-		throw new AppError(
-			"History aggregation exceeds its safety budget; request a smaller history window.",
-			409,
-			"HISTORY_AGGREGATE_UNAVAILABLE",
-		);
+		throw new HistoryBudgetError();
 	}
 }
 
@@ -3069,15 +3041,18 @@ async function waitForPretextDriftRetry(
 async function loadAggregateRefMessages(
 	narratorId: string,
 	messageIds: string[],
-	ioBudget = DEFAULT_TOOL_IO_BUDGET,
+	ioBudget: number,
 	signal?: AbortSignal,
 	deadlineAt?: number,
 	maxRawBytes = AGGREGATE_BODY_BYTE_LIMIT,
+	historyAnchor?: number,
 ) {
 	assertDisplayReadActive(signal, deadlineAt);
 	const refs = db.transaction((tx) => loadAggregateRefMessagesTx(tx, narratorId, messageIds));
 	const options = {
 		ioBudget,
+		boundedHistory: true,
+		historyAnchor,
 		signal,
 		maxRawBytes,
 		timeoutMs: deadlineAt === undefined ? undefined : Math.max(1, deadlineAt - Date.now()),
@@ -3104,11 +3079,7 @@ async function loadAggregateRefMessages(
 					);
 	const messages = await read.catch((error: unknown) => {
 		if (error instanceof AppError && error.code === "DISPLAY_PAGE_BUDGET_EXCEEDED")
-			throw new AppError(
-				"History aggregation exceeds its bounded metadata/body budget; open an explicit detail instead.",
-				409,
-				"HISTORY_AGGREGATE_UNAVAILABLE",
-			);
+			throw new HistoryBudgetError();
 		throw error;
 	});
 	assertDisplayReadActive(signal, deadlineAt);
@@ -3127,6 +3098,7 @@ async function loadAggregateInlineMessages(narratorId: string, toolUseIds: strin
 	const messages = await loadAggregateRefMessages(
 		narratorId,
 		scope.inlineRows.map((row) => row.id),
+		EXACT_TOOL_IO_BUDGET,
 	);
 	assertAggregateScopeUnchanged(
 		scope,
@@ -3254,25 +3226,16 @@ function attachSubagentActivities(
  * only a bounded activity snapshot. Non-subagent nested messages retain the
  * existing inline behavior.
  */
-/**
- * Build the enriched message tree for a page of top-level refs.
- *
- * `ioBudget` has NO default on purpose: this helper serves both summary-style
- * callers (collapsed cards, small budget) and the exact-layout page (measured
- * bodies, larger budget), so each caller must state which one it is.
- */
 async function buildTreeFromTopLevelRefs(
 	narratorId: string,
 	refRows: Array<{ messageId: string; seq: number }>,
 	/** The session's own-turn placement (`ownTurnPlacementOf`). */
 	placement: OwnTurnPlacement,
 	ioBudget: number,
+	historyAnchor: number,
 	signal?: AbortSignal,
 	deadlineAt = Date.now() + 10_000,
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
-): Promise<any[]> {
-	if (refRows.length === 0) return [];
-
+) {
 	const started = performance.now();
 	const messageIds = refRows.map((r) => r.messageId);
 	const topMessages = await loadAggregateRefMessages(
@@ -3282,13 +3245,17 @@ async function buildTreeFromTopLevelRefs(
 		signal,
 		deadlineAt,
 		DISPLAY_PAGE_LIMITS.maxRawBytes,
+		historyAnchor,
 	);
 	const seqMap = new Map(refRows.map((r) => [r.messageId, r.seq]));
 	topMessages.sort((a, b) => (seqMap.get(a.id) ?? 0) - (seqMap.get(b.id) ?? 0));
 	attachMessageSeqs(topMessages, seqMap);
 	// Own turns placed under the session's destination are not nesting on its own page.
-	for (const message of topMessages)
-		if (isTopLevelMessage(message, placement)) message.parentToolUseId = null;
+	for (const message of topMessages) {
+		if (!isTopLevelMessage(message, placement))
+			throw new AppError("Message placement changed", 409, "DISPLAY_PAGE_REFERENCES_CHANGED");
+		message.parentToolUseId = null;
+	}
 
 	const subagentToolUseIds = collectSubagentToolUseIds(topMessages);
 	const subagentToolUseIdSet = new Set(subagentToolUseIds);
@@ -3319,11 +3286,10 @@ async function buildTreeFromTopLevelRefs(
 	assertDisplayReadActive(signal, deadlineAt);
 	const summarizedAt = performance.now();
 	attachSubagentActivities(topMessages, activities);
-	const enriched = enrichToolUseBlocks(
-		filterExitPlanBeforePlanCompact(
-			truncateToolIO(buildMessageTree([...topMessages, ...childMessages]), ioBudget),
-		),
-	);
+	// The worker has selected attempts and projected both copies of each IO
+	// field. Do not truncate it again here. A preceding ExitPlanMode is a view
+	// concern, not a reason to remove a canonical id from a transport page.
+	const enriched = enrichToolUseBlocks(buildMessageTree([...topMessages, ...childMessages]));
 	// A still-waiting Await knows its target only as a selector; resolve it so the
 	// row can open the child's session before the wait returns.
 	const awaitAgentIds = await resolveAwaitAgentIdsForMessages([...topMessages, ...childMessages]);
@@ -3344,9 +3310,109 @@ async function buildTreeFromTopLevelRefs(
 			summaryMs: Math.round(summarizedAt - scopedAt),
 			projectionMs: Math.round(performance.now() - summarizedAt),
 		});
-	return result;
+	const start = refRows.findIndex((ref) => ref.messageId === topMessages[0]?.id);
+	return { tree: result, rows: refRows.slice(start, start + topMessages.length) };
 }
 
+type HistoryRef = { messageId: string; seq: number };
+
+/** A display-only stub must not contain stale text, original edits, or inferred
+ * tool ownership. Re-authorize the exact top-level ref after the failed read.
+ * A changed/revoked ref is never a reason to publish even a placeholder. */
+function historyFallbackRow(
+	narratorId: string,
+	ref: HistoryRef,
+	placement: OwnTurnPlacement,
+	reason: HistoryFallback["reason"],
+) {
+	const row = db
+		.select({
+			id: narratorMessages.id,
+			narratorId: narratorMessages.narratorId,
+			seq: narratorMessageRefs.seq,
+			role: narratorMessages.role,
+			// A system injection can have role=user. Without origin the client
+			// treats this stub as a new human turn and collapses the previous one.
+			origin: narratorMessages.origin,
+			createdAt: narratorMessages.createdAt,
+			bodyRevision: narratorMessages.bodyRevision,
+			stateRevision: narratorMessages.stateRevision,
+		})
+		.from(narratorMessageRefs)
+		.innerJoin(narratorMessages, eq(narratorMessages.id, narratorMessageRefs.messageId))
+		.where(
+			and(
+				eq(narratorMessageRefs.narratorId, narratorId),
+				eq(narratorMessageRefs.messageId, ref.messageId),
+				eq(narratorMessageRefs.seq, ref.seq),
+				isNull(narratorMessageRefs.segmentCompactId),
+				ownTurnSql(placement),
+			),
+		)
+		.limit(1)
+		.get();
+	if (!row) throw new AppError("History reference changed", 409, "DISPLAY_PAGE_REFERENCES_CHANGED");
+	const historyFallback: HistoryFallback = {
+		reason,
+		bodyRevision: row.bodyRevision,
+		stateRevision: row.stateRevision,
+	};
+	return {
+		...row,
+		historyFallback,
+		parentToolUseId: null,
+		contentJson: [],
+		toolCalls: [],
+		children: [],
+	};
+}
+
+/** Most boundaries are chosen in the worker from stored sizes. JSON width,
+ * projected allocations and child ownership can only be checked later. Narrow
+ * the SAME contiguous interval logarithmically, sharing the original deadline.
+ * A singleton is the only situation in which a display row may be substituted. */
+async function readHistoryWindow(
+	narratorId: string,
+	rows: HistoryRef[],
+	anchor: number,
+	placement: OwnTurnPlacement,
+	deadlineAt: number,
+	signal?: AbortSignal,
+) {
+	for (;;) {
+		assertDisplayReadActive(signal, deadlineAt);
+		try {
+			return await buildTreeFromTopLevelRefs(
+				narratorId,
+				rows,
+				placement,
+				EXACT_TOOL_IO_BUDGET,
+				anchor,
+				signal,
+				deadlineAt,
+			);
+		} catch (error) {
+			const invalid = error instanceof AppError && error.code === "DISPLAY_PAGE_INVALID_JSON";
+			if (!invalid && !(error instanceof HistoryBudgetError)) throw error;
+			assertDisplayReadActive(signal, deadlineAt);
+			if (rows.length === 1) {
+				const fallback = historyFallbackRow(
+					narratorId,
+					rows[0],
+					placement,
+					invalid ? "invalid" : "budget",
+				);
+				logger.warn("Isolated a history display row", {
+					narratorId,
+					seq: fallback.seq,
+					reason: fallback.historyFallback.reason,
+				});
+				return { tree: [fallback], rows };
+			}
+			({ rows, anchor } = smallerHistoryWindow(rows, anchor));
+		}
+	}
+}
 /**
  * Resolve the pending Await-agent selectors across a batch of loaded messages.
  *
@@ -4404,9 +4470,8 @@ const narratorMessageQueriesUnlocked = {
 	},
 
 	/**
-	 * Exact-layout input page. This is a transport page only: it carries ordered
-	 * full message trees and never defines a scrollbar unit or height estimate.
-	 * The client must collect the complete document before committing a layout.
+	 * A transport window, not a unit of layout. A resource boundary can shorten the
+	 * contiguous sequence of refs, never change the projection of an admitted row.
 	 */
 	async getPretextDocumentPage(
 		narratorId: string,
@@ -4436,10 +4501,18 @@ const narratorMessageQueriesUnlocked = {
 		// happen BEFORE the messageVersion snapshot below: materializing refs bumps
 		// the version, and the page's own consistency check would otherwise fire on
 		// the backfill it itself triggered.
+		const readBudget = { signal: opts.signal, deadlineAt };
+		// Only SQLite has lazy fork refs. Optional discovery must not route a
+		// normal tail read through the SQLite-only backfill admission check.
+		const canProbeLineage = modelHistoryDatabase.activeDatabaseBackend === "sqlite";
 		if (opts.beforeSeq != null && Number.isFinite(opts.beforeSeq)) {
-			await ensureRefsCoverSeq(narratorId, Math.trunc(opts.beforeSeq as number) - limit);
+			await ensureRefsCoverSeq(
+				narratorId,
+				Math.trunc(opts.beforeSeq as number) - limit,
+				readBudget,
+			);
 		} else if (aroundTarget != null) {
-			await ensureRefsCoverSeq(narratorId, aroundTarget - aroundBeforeLimit);
+			await ensureRefsCoverSeq(narratorId, aroundTarget - aroundBeforeLimit, readBudget);
 		}
 		// The version check below is an optimistic-concurrency guard, and on a live
 		// narrator it loses often: every committed block, tool completion and child
@@ -4552,7 +4625,39 @@ const narratorMessageQueriesUnlocked = {
 				if (!ascending) pageRows.reverse();
 				return { pageRows, hasMoreInDirection, hasOlderAround: false };
 			};
-			const { pageRows, hasMoreInDirection, hasOlderAround } = await loadWindow();
+			let window = await loadWindow();
+			// A numeric gap can be much wider than a page (segment compaction, or
+			// a sparse fork). Find the nearest *visible top-level* ancestor off main,
+			// then materialize through it once. Retrying the same empty cursor would
+			// never make progress. The ordinary version check still fences this read.
+			if (canProbeLineage && !window.pageRows.length && !ascending && aroundTarget == null) {
+				const before = opts.beforeSeq ?? Number.MAX_SAFE_INTEGER;
+				for (const step of await resolveLazyLineage(narratorId, readBudget)) {
+					const [older] = await readQuery(
+						db
+							.select({ seq: narratorMessageRefs.seq })
+							.from(narratorMessageRefs)
+							.where(
+								and(
+									eq(narratorMessageRefs.narratorId, step.parentNarratorId),
+									lt(narratorMessageRefs.seq, Math.min(before, step.upperBoundSeq)),
+									isNull(narratorMessageRefs.segmentCompactId),
+									ownTurn ? isTopLevelRef(ownTurn) : undefined,
+								),
+							)
+							.orderBy(desc(narratorMessageRefs.seq))
+							.limit(1),
+						narratorSurfaceReadOptions(readBudget),
+					);
+					if (!older) continue;
+					await ensureRefsCoverSeq(narratorId, older.seq, readBudget);
+					window = await loadWindow();
+					if (!window.pageRows.length)
+						throw new AppError("Inherited history moved", 409, "DISPLAY_PAGE_REFERENCES_CHANGED");
+					break;
+				}
+			}
+			const { pageRows, hasMoreInDirection, hasOlderAround } = window;
 			// Most version bumps on a live narrator rewrite bodies in place (a block
 			// commit, a tool result, a child row's parent bump) and leave the page's
 			// ordered top-level ids untouched. Such a page is not torn: its content is
@@ -4583,19 +4688,6 @@ const narratorMessageQueriesUnlocked = {
 
 			if (pageRows.length === 0) {
 				await assertDocumentUnchanged();
-				// An empty window is NOT necessarily the start of history. A lazy fork's
-				// ancestors can still hold older messages while this narrator has no visible
-				// ref in the requested range — e.g. a segment-compact hole wider than one
-				// page, which the backfill cursor skips past without copying anything. The
-				// legacy chunk reader probed for that case; reporting `hasPrev: false` here
-				// instead ends the client's upward scroll permanently (the loader latches it),
-				// silently hiding history that does exist.
-				const hasPrevBelowEmptyWindow =
-					opts.beforeSeq != null && Number.isFinite(opts.beforeSeq)
-						? await hasUnmaterializedRefsBelow(narratorId, Math.trunc(opts.beforeSeq))
-						: aroundTarget != null
-							? await hasUnmaterializedRefsBelow(narratorId, aroundTarget)
-							: false;
 				return {
 					messages: [],
 					minSeq: null,
@@ -4603,32 +4695,29 @@ const narratorMessageQueriesUnlocked = {
 					// Mirrors the non-empty descending branch: a `beforeSeq` page is by
 					// definition preceded by newer rows the caller already holds.
 					hasNext: !ascending && opts.beforeSeq != null,
-					hasPrev: hasPrevBelowEmptyWindow,
+					hasPrev: false,
 					messageVersion,
 				};
 			}
 
-			// Transport-only projections, applied AFTER enrichment so both are safe: the
-			// tool rows are pure duplicates of the enriched blocks, and `providerMetadata`
-			// is replay state the browser can neither display nor send back (its one
-			// display-relevant bit is preserved as a flag). Together they removed ~46% of
-			// the page on the six largest narrators measured.
-			const tree = stripProviderMetadata(
-				stripRedundantToolCallRows(
-					await buildTreeFromTopLevelRefs(
-						narratorId,
-						pageRows,
-						placement,
-						// The ONLY path whose bodies are measured for the exact layout: the budget
-						// must fill the detail caps, or a card reserves a box it cannot fill.
-						EXACT_TOOL_IO_BUDGET,
-						opts.signal,
-						deadlineAt,
-					),
-				),
+			// An interior jump admits its target before either neighbour. If the target
+			// was compacted away, prefer the next visible row, then the last older one.
+			const target =
+				aroundTarget == null ? -1 : pageRows.findIndex((row) => row.seq >= aroundTarget);
+			const anchor = ascending ? 0 : target < 0 ? pageRows.length - 1 : target;
+			const admitted = await readHistoryWindow(
+				narratorId,
+				pageRows,
+				anchor,
+				placement,
+				deadlineAt,
+				opts.signal,
 			);
-			const minSeq = pageRows[0]?.seq ?? null;
-			const maxSeq = pageRows.at(-1)?.seq ?? null;
+			const tree = stripProviderMetadata(stripRedundantToolCallRows(admitted.tree));
+			const minSeq = admitted.rows[0].seq;
+			const maxSeq = admitted.rows[admitted.rows.length - 1].seq;
+			const omittedOlder = minSeq !== pageRows[0].seq;
+			const omittedNewer = maxSeq !== pageRows[pageRows.length - 1].seq;
 
 			let hasPrev: boolean;
 			let hasNext: boolean;
@@ -4636,14 +4725,16 @@ const narratorMessageQueriesUnlocked = {
 			// history, so "no more rows here" is not the same as "start of history" —
 			// the lazy-aware probe keeps hasPrev true until the lineage is exhausted.
 			const probeUnmaterializedBelow = async (): Promise<boolean> =>
-				minSeq != null && (await hasUnmaterializedRefsBelow(narratorId, minSeq));
+				canProbeLineage &&
+				minSeq != null &&
+				(await hasUnmaterializedRefsBelow(narratorId, minSeq, readBudget));
 			if (aroundTarget != null) {
-				hasPrev = hasOlderAround || (await probeUnmaterializedBelow());
-				hasNext = hasMoreInDirection;
+				hasPrev = omittedOlder || hasOlderAround || (await probeUnmaterializedBelow());
+				hasNext = omittedNewer || hasMoreInDirection;
 			} else if (ascending) {
 				// Ascending page after `afterSeq`: more-in-direction means newer rows
 				// remain; probe once (indexed LIMIT 1) for anything older than the window.
-				hasNext = hasMoreInDirection;
+				hasNext = omittedNewer || hasMoreInDirection;
 				hasPrev =
 					(minSeq != null &&
 						(
@@ -4659,7 +4750,7 @@ const narratorMessageQueriesUnlocked = {
 				// Descending newest page: more-in-direction means older rows remain. The
 				// tail page has nothing newer; a `beforeSeq` page is by definition
 				// preceded by the newer rows the caller already holds.
-				hasPrev = hasMoreInDirection || (await probeUnmaterializedBelow());
+				hasPrev = omittedOlder || hasMoreInDirection || (await probeUnmaterializedBelow());
 				hasNext = opts.beforeSeq != null;
 			}
 
@@ -4875,7 +4966,11 @@ const narratorMessageQueriesUnlocked = {
 
 		const allRefRows = [...refRows, ...childRefRows];
 		const messageIds = [...new Set(allRefRows.map((r) => r.messageId))];
-		const allMessages = await loadAggregateRefMessages(narratorId, messageIds);
+		const allMessages = await loadAggregateRefMessages(
+			narratorId,
+			messageIds,
+			EXACT_TOOL_IO_BUDGET,
+		);
 
 		const seqMap = new Map(allRefRows.map((r) => [r.messageId, r.seq]));
 		allMessages.sort((a, b) => (seqMap.get(a.id) ?? 0) - (seqMap.get(b.id) ?? 0));
@@ -4911,11 +5006,7 @@ const narratorMessageQueriesUnlocked = {
 		attachSubagentActivities(topMsgs, topActivities);
 		const awaitAgentIds = await resolveAwaitAgentIdsForMessages([...topMsgs, ...childMsgs]);
 		const tree = attachAwaitAgentNarratorIds(
-			enrichToolUseBlocks(
-				filterExitPlanBeforePlanCompact(
-					truncateToolIO(buildMessageTree([...topMsgs, ...childMsgs])),
-				),
-			),
+			enrichToolUseBlocks(buildMessageTree([...topMsgs, ...childMsgs])),
 			awaitAgentIds,
 		);
 
@@ -4938,10 +5029,7 @@ const narratorMessageQueriesUnlocked = {
 		return {
 			topLevel: await attachSendTargetDetails(tree),
 			orphanChildren: await attachSendTargetDetails(
-				attachAwaitAgentNarratorIds(
-					enrichToolUseBlocks(truncateToolIO(orphanChildren)),
-					awaitAgentIds,
-				),
+				attachAwaitAgentNarratorIds(enrichToolUseBlocks(orphanChildren), awaitAgentIds),
 			),
 			subagentActivities,
 			hitLimit: false,

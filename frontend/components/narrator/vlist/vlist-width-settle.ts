@@ -330,11 +330,9 @@ export function resolveWidthSettle(input: WidthSettleInput): WidthSettleDecision
 /**
  * Quantisation (px) of the viewport HEIGHT that reaches the layout build.
  *
- * Height is not a wrapping input, so it has almost nothing to do with measured
- * geometry — its single influence is the plan-detail cap (`0.85 x viewportHeight`, see
- * measure-tool-call.resolveDetailCap). But it was being fed into the build options
- * (and the rebuild effect's dependencies) at full pixel resolution, so every pixel of
- * height change re-measured the ENTIRE document:
+ * Height is not a wrapping input. Plan details now have fixed caps. Feeding raw
+ * heights into the build options (and rebuild effect dependencies) previously
+ * re-measured the entire document on every pixel change:
  *
  *     msgs   height-only rebuild
  *     1000   5.1ms
@@ -344,9 +342,8 @@ export function resolveWidthSettle(input: WidthSettleInput): WidthSettleDecision
  * A sash drag changes both dimensions, so this bypassed the width gate completely and
  * is why a CONTINUOUS drag janked even after the pointer gating landed.
  *
- * Bucketing to 100px keeps the plan cap accurate to ~85px (it is a scroll-box ceiling
- * on one card, not a layout dimension) while making an ordinary drag emit zero or one
- * layout-visible height change instead of one per frame.
+ * The 100px bucket limits updates to coarse viewport metadata; crossing a
+ * bucket must not change a committed row's height.
  *
  * The list still uses the EXACT height everywhere it matters — the mounted window,
  * scroll anchoring, bottom-pinning — because those read `viewportHeight` directly
@@ -359,8 +356,7 @@ export const VIEWPORT_HEIGHT_BUCKET_PX = 100;
  *
  * Rounds to NEAREST (not down) so a viewport sitting just under a boundary is not
  * described as a bucket shorter than it really is, and never returns 0 for a real
- * viewport — `resolveDetailCap` treats 0 as "unknown" and falls back to the fixed cap,
- * which would make a plan card change height when the list is first measured.
+ * viewport. Zero is reserved for an unknown or unmounted viewport.
  */
 export function bucketViewportHeight(viewportHeight: number): number {
 	if (!Number.isFinite(viewportHeight) || viewportHeight <= 0) return 0;

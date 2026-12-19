@@ -79,7 +79,7 @@ keywords:
   - KaTeX 几何
   - shared-core.guard
 status: draft
-verified_at: 3682bce78f1b2b7edd83f785e1b609942587910b
+verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
 ---
 # 前端排版引擎
 
@@ -90,12 +90,14 @@ verified_at: 3682bce78f1b2b7edd83f785e1b609942587910b
 - 三层：解析层 `parse-markdown.ts` 把 Markdown 变成宽度无关的 `PreparedBlock[]`（`prepared-block.ts`，带 pretext 预备句柄）；测量层按内容宽度和 `RenderLod`（1–5，默认 4）求高度（`pretext-metrics.ts` 调 pretext 的行统计）；布局层 `index.ts:buildPretextLayoutIndex` 把条目高度累加成前缀和。`engine.ts:buildPretextEngineLayout` 是注入式接缝：`prepare` 不碰宽度，`measure` 返回有限且非负的高度，`contentWidth` 非有限正数或高度非法直接抛错；`golden.ts` 与 `server/services/__tests__/pretext-layout-golden.test.ts` 在 Bun 里验证同一份固定输入得到同一几何。
 - 清单与索引（`index.ts`）：`itemKey` 重复抛错；条目可带 `gapAfter` 覆盖统一的 `itemGap`，最后一项后的间距总被丢弃；索引提供按偏移二分、按 `itemKey`、按源 seq、按源消息 id 的查找；`captureAnchor`/`restoreAnchor` 在布局重建（例如 LOD 切换）后把锚点恢复到屏幕上的同一位置，贴底时记为 `bottom` 锚点；`checksumPretextLayoutItems` 是 FNV 校验和。`vlist-virtualization.ts` 与 `layout-pipeline.ts:computePretextVListLayout` 是纯管线：段 → 适配 → 逐条测量 → 布局 → 可见窗口。
 - 辅助内容（`auxiliary-content.ts`）：压缩模式下把后台通知、任务提醒、代理消息等系统注入，以及宿主的上下文更新行（`context_update`，会显示「当前任务」提醒的除外，`task-notice.ts:hasContextUpdateTaskNotice`），投影成 `auxiliary-content` 条目（L3+）或活动轨迹行（L1/L2），两处同一个键（`auxiliaryContentKey`）。
-- 条目种类词汇表在 `element-kinds.ts:VListElementKind`；前端 `vlist/registry.ts` 的 `VLIST_REGISTRY: Record<VListElementKind, …>` 要求每个种类都有测量项，漏一个会编译失败。`segment-adapter.ts`（约 6300 行）把消息与内容块映射成这些种类的测量输入，`tool-detail.ts`（约 4400 行）把工具调用归类成详情区高度数据。渲染单元 `AdapterRenderUnit` 除 `segment`/`activity` 外还有 `element`：宿主（目前只有协调者会话页的团队模式）直接交来一个现成的 `ElementSpec`，`adaptRenderUnits` 原样放入并标为单元起点；默认构建从不产出它。
+- 条目种类词汇表在 `element-kinds.ts:VListElementKind`；前端 `vlist/registry.ts` 的 `VLIST_REGISTRY: Record<VListElementKind, …>` 要求每个种类都有测量项，漏一个会编译失败。`segment-adapter.ts`（约 6300 行）把消息与内容块映射成这些种类的测量输入，`tool-detail.ts`（约 4400 行）把工具调用归类成详情区高度数据。渲染单元 `AdapterRenderUnit` 除 `segment`/`activity` 外还有 `element`：宿主可直接交来一个 `ElementSpec`，`adaptRenderUnits` 原样放入并标为单元起点。团队模式及历史页的定高 `historyFallback` 行使用此路径。
 - 排版是测量输入而不是样式：`typography.ts` 里字号、字距、行高、段距四个旋钮有范围（`TYPOGRAPHY_RANGE`：字号 70–180、字距 -5–25、行高 60–185、段距 50–250，单位百分比），改值会递增 `getTypographyRevision()`，该代际进入准备缓存键、布局版本和文档版本；`pretext-fonts.ts` 的 `export const` 只是 100% 基线，测量代码必须在测量时读 `typographyMetrics()`。该范围同时被服务端校验器 `server/lib/validators/settings.ts` 复用，所以改范围就是改接口契约。字体串必须与实际 CSS 一致（`SANS_FAMILY` 写死了 UI 字体栈，因为 canvas 不解析 CSS 变量）。
 - 缓存：`prepared-markdown-cache.ts` 键含数学运行时修订、字体代际、排版代际和源码范围标志；单条文本超过 256 KiB 不进缓存，总量超过 4 MiB 整体清空；字体代际变化清空全部（宽度已烘焙进去）。`reasoning-segments-cache.ts` 给增长中的推理文本做增量解析。
 - `fragment-style.ts:fragmentTextStyle` 是“测量过的文本片段变成 CSS”的唯一入口，让字距与字体一起被绘制；`typography-css.ts` + `frontend/lib/typography-css-vars.ts` 把同一组数值发布成 `<html>` 上的 `--nf-type-*` 变量，供大纲等由浏览器自己排版的界面共用；`frontend/lib/typography-preferences.ts` 是旋钮与用户偏好字段的双向映射，行高存 `narratorLineHeightV2Percent`（新刻度，100 即旧的 120%），不能读写旧字段 `narratorLineHeightScalePercent`。
 - 图片、媒体、数学：`image-fit.ts` 只用上传时持久化的像素尺寸算盒子；`media-attachment-layout.ts` 固定音视频高度（音频 54+24、视频 200+24）；`katex-geometry.ts` 用 KaTeX 的布局树（不触 DOM）算公式盒子，`math-delimiters.ts` 决定哪些文本算公式（`$..$`、`$$..$$`、`\(..\)`、`\[..\]`）。
+- `math`、`katex`、`latex` 围栏也要被首屏预扫描识别。浏览器在静态页有界等待公式运行时和常用字体；冷态先展示的公式沿用首个槽位，运行时就绪仅在框内补绘，过宽或过高可滚动，不用 DOM 改写行高。测量缓存区分冷态槽与可精确测量的公式。
 - 服务端也在用的部分：`diff-core.ts`（`MAX_DIFF_LINES`=500、`MAX_DIFF_INPUT_CHARS`=240000、`MAX_WORD_DIFF_CHARS`=4000，`countDiffLineStats` 被文件编辑工具与团队限额使用）、`text-document.ts`（`TEXT_DOCUMENT_PAGE_CHARS`=8 KiB、`TEXT_DOCUMENT_PACKET_BYTES`=64 KiB，流式工具输入的引用与区间）、`tool-io-projection.ts`（`TOOL_IO_BUDGETS`：叶子 8 KiB、`plan` 类 Markdown 32 KiB、总量 256 KiB、深度 8、数组与对象键各 200；没有字段需要截断时返回原引用）、`reasoning-segments.ts`、`reflection.ts`、`parse-unified-diff.ts`。
+- 工具详情补全时保留首次展示投影的几何约束（含嵌入轨迹的卡片），完整数据只更新对应内容和查看器；不能因完整文本实际较短而收缩已提交的截断外框。
 - `protocol.ts` 定义了布局清单分块传输的消息类型与上限（每块 512 条、总计 50000 条、每块 512 KiB），但在 `server/`、`frontend/` 里没有找到使用它的代码，只能视为预留（未核实）。
 
 ## 从哪读起

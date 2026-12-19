@@ -28,7 +28,7 @@ keywords:
   - 主模型压缩
   - generatePrimaryModelCompactSummary
 status: draft
-verified_at: d86acbf861c5b296b95d2997c1c7c6bd97f6eddb
+verified_at: dd5a080c525f206c997088b77d1cbe71d95fea0b
 ---
 # 一次上下文压缩
 
@@ -65,6 +65,7 @@ verified_at: d86acbf861c5b296b95d2997c1c7c6bd97f6eddb
 ## 改它时
 - 改触发条件：阈值在 `provider.ts:getContextThresholds`，三个自动触发点（轮内、轮后、错误恢复）各有自己的判断，别只改其一；跳过逻辑（步骤 2）同时防止重复压缩。
 - 改"压缩点之后读什么"：`model-history-query.ts` 的游标与 `narrator-messages.ts` 的 `lastCompactRow` 系列查询、消息分页要保持同一语义（压缩点 = `isCompact = 1` 的最大 seq）。
+- 展示合并不改变模型压缩语义：`ExitPlanMode` 与对应的 plan compact 可在首次同批展示时合并，不能因为后续翻页或补拉收到标记而撤掉已展示的工具卡。
 - 新增一种压缩：参照 `runSegmentCompact` / `runPlanCompact`，要同时处理锁、标记状态、watchdog、退出时排空队列、分叉对摘要的继承（[分叉](../narrator/fork.md)）。
 - 改主模型压缩：回退条件都在 `narrator-context.ts:generatePrimaryModelCompactSummary`（返回 null 即回退），预算与停滞处理在 `narrator-compact.ts:generateLiveCompactSummary`；测试 `narrator-compact-primary-model.test.ts`、`narrator-compact-primary-model-flow.test.ts`。
 - 改标记的状态或字段：`persistCompactingMessage` / `finalizeCompactingMessage`、前端压缩标记组件、撤回与编辑路由、数据导出兼容一起看。

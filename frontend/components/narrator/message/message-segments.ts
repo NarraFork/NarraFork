@@ -44,10 +44,14 @@ export type ToolRunItem = {
 	/** Rows nested under this tool call (`nested-rows.ts`). */
 	nestedRows: NarratorMsg[];
 	isSubagent: boolean;
+	/** Window-owned identities, never written back to cached materials. */
+	dedupeSuffix?: number;
+	pinnedSpecTasks?: boolean;
+	keepTeamCard?: boolean;
 };
 
 /** A render segment — the minimal unit the renderer works with. */
-export type RenderSegment =
+export type RenderSegment = { layoutBatch?: number } & (
 	| {
 			kind: "message";
 			msg: NarratorMsg;
@@ -57,7 +61,8 @@ export type RenderSegment =
 			kind: "tool-run";
 			items: ToolRunItem[];
 			sourceMessages: NarratorMsg[];
-	  };
+	  }
+);
 
 // ---------------------------------------------------------------------------
 // Block classification helpers (pure, no side effects)
@@ -121,18 +126,18 @@ export function resolveAllToolCallsFromMsg(msg: NarratorMsg): ToolCallData[] {
 	for (const block of blocks) {
 		if (block.type !== "tool_use") continue;
 		const isEnriched = block.status !== undefined;
-		const matchingTc = msg.toolCalls?.find((t: ToolCallRow) => t.toolUseId === (block.id ?? ""));
+		const matchingTc = msg.toolCalls?.find(
+			(t: ToolCallRow) =>
+				t.toolUseId === (block.id ?? "") &&
+				(block.tcId == null || t.id == null || t.id === block.tcId) &&
+				(block.executionAttempt == null ||
+					t.executionAttempt == null ||
+					t.executionAttempt === block.executionAttempt),
+		);
 		const tc = isEnriched ? null : matchingTc;
 		// Receipt facts can arrive after the enriched lifecycle snapshot. Only join
 		// the matching persisted attempt, even when ordinary row fallback is disabled.
-		const deliveryTc =
-			matchingTc &&
-			(block.tcId == null || matchingTc.id == null || block.tcId === matchingTc.id) &&
-			(block.executionAttempt == null ||
-				matchingTc.executionAttempt == null ||
-				block.executionAttempt === matchingTc.executionAttempt)
-				? matchingTc
-				: undefined;
+		const deliveryTc = matchingTc;
 		const executionTc = toolExecutionFallback(block, matchingTc);
 		// `tc` stays the ROW's field fallback, which an enriched block no longer needs. Its
 		// `inputJson` is a different matter: an enriched block that lost its input (issue
@@ -159,7 +164,7 @@ export function resolveAllToolCallsFromMsg(msg: NarratorMsg): ToolCallData[] {
 				parseToolTimestamp(block.permissionDecidedAt ?? matchingTc?.permissionDecidedAt);
 		}
 		results.push({
-			id: block.tcId ?? tc?.id,
+			id: block.tcId ?? matchingTc?.id,
 			executionAttempt:
 				typeof executionAttempt === "number" &&
 				Number.isSafeInteger(executionAttempt) &&
@@ -257,6 +262,8 @@ export interface SegmentOptions {
 	compactAuxiliaryContent?: boolean;
 	streamingMsg?: NarratorMsg | null;
 	cache?: MessageSegmentationCache;
+	/** Consecutive blocks from different publications may not form a single run. */
+	layoutBatch?: (messageId: string, blockIndex: number) => number;
 }
 
 type MessageAtom =
@@ -401,6 +408,11 @@ function buildMessageMaterials(
 ): MessageMaterials {
 	const atoms: MessageAtom[] = [];
 	const materials: MessageMaterials = { atoms, toolCalls: [] };
+	// A history envelope is an addressable row even for an assistant with no blocks.
+	if (msg.historyFallback) {
+		atoms.push({ lane: "content-whole", msg });
+		return materials;
+	}
 	if (msg.role !== "assistant") {
 		// An epoch marker records what the model's request is rebuilt from; it is not part
 		// of the conversation and has nothing to show.
@@ -425,11 +437,12 @@ function buildMessageMaterials(
 
 	if (hasTools) {
 		materials.toolCalls = resolveAllToolCallsFromMsg(msg);
+		// The resolver emits one record per tool_use in block order. A provider
+		// retry may reuse its id, but must not reuse the first block's ledger row.
+		let toolIndex = 0;
 		for (const atom of atoms) {
 			if (atom.lane !== "tool") continue;
-			const block = blocks[atom.blockIndex];
-			// Preserve first-match behavior for repeated toolUseIds (retry blocks).
-			const tc = materials.toolCalls.find((tool) => tool.toolUseId === block.id);
+			const tc = materials.toolCalls[toolIndex++];
 			if (!tc) continue;
 			const toolRows = nestedRowsOfTool(nestedRows, tc.toolUseId);
 			atom.item = {
@@ -460,9 +473,35 @@ export function segmentMessages(
 	const effectiveMessages = streamingMsg != null ? [...messages, streamingMsg] : messages;
 	const nestedByParent = nestedRowsByParent(messages);
 	const atoms: MessageAtom[] = [];
-	for (const msg of effectiveMessages) {
+	for (let index = 0; index < effectiveMessages.length; index++) {
+		const msg = effectiveMessages[index];
 		// A nested row is read through its parent's tool call, never on its own.
 		if (isNestedRow(msg)) continue;
+		// The approved plan is shown by the following compact. Decide on the
+		// assembled window, not in transport: dropping the preceding canonical
+		// message on one page but not another breaks positioning and replay.
+		if (msg.role === "assistant" && !msg.historyFallback) {
+			let next = index + 1;
+			while (next < effectiveMessages.length && isNestedRow(effectiveMessages[next])) next++;
+			const following = effectiveMessages[next];
+			if (
+				following?.role === "system" &&
+				// A later page or live compact cannot retire an already displayed call.
+				opts.layoutBatch?.(msg.id, 0) === opts.layoutBatch?.(following.id, 0) &&
+				messageBody(following).some((block) => block.type === "compact" && block.subtype === "plan")
+			) {
+				const body = messageBody(msg);
+				if (
+					body.some((block) => block.type === "tool_use") &&
+					body.every(
+						(block) =>
+							(block.type === "tool_use" && block.name === "ExitPlanMode") ||
+							(block.type === "text" && !block.text?.trim()),
+					)
+				)
+					continue;
+			}
+		}
 		const nestedRows = nestedByParent.get(msg.id) ?? NO_ROWS;
 		const materials = cache
 			? cache.getMaterials(msg, nestedRows, compactAuxiliaryContent)
@@ -476,9 +515,14 @@ export function segmentMessages(
 	let ai = 0;
 	while (ai < atoms.length) {
 		const atom = atoms[ai];
+		const layoutBatch = opts.layoutBatch?.(
+			atom.msg.id,
+			atom.lane === "content-whole" ? 0 : atom.blockIndex,
+		);
+		const boundary = layoutBatch === undefined ? undefined : { layoutBatch };
 
 		if (atom.lane === "content-whole") {
-			segments.push({ kind: "message", msg: atom.msg });
+			segments.push({ kind: "message", msg: atom.msg, ...boundary });
 			ai++;
 			continue;
 		}
@@ -489,14 +533,18 @@ export function segmentMessages(
 			let aj = ai + 1;
 			while (aj < atoms.length) {
 				const next = atoms[aj];
-				if (next.lane === "content" && next.msg === msg) {
+				if (
+					next.lane === "content" &&
+					next.msg === msg &&
+					opts.layoutBatch?.(msg.id, next.blockIndex) === layoutBatch
+				) {
 					indices.push(next.blockIndex);
 					aj++;
 				} else {
 					break;
 				}
 			}
-			segments.push({ kind: "message", msg, visibleBlockIndices: indices });
+			segments.push({ kind: "message", msg, visibleBlockIndices: indices, ...boundary });
 			ai = aj;
 			continue;
 		}
@@ -507,7 +555,7 @@ export function segmentMessages(
 
 		while (ai < atoms.length) {
 			const cur = atoms[ai];
-			if (cur.lane === "tool") {
+			if (cur.lane === "tool" && opts.layoutBatch?.(cur.msg.id, cur.blockIndex) === layoutBatch) {
 				if (cur.item) {
 					items.push(cur.item);
 					sourceMessagesSet.add(cur.msg);
@@ -523,6 +571,7 @@ export function segmentMessages(
 				kind: "tool-run",
 				items,
 				sourceMessages: [...sourceMessagesSet],
+				...boundary,
 			});
 		}
 	}

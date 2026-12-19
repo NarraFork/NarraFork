@@ -82,6 +82,8 @@ interface SubscriptionRecord {
 	narratorIds: string[];
 	kind: NarratorSubscriptionKind;
 	activeRequestIds: Set<string>;
+	/** Survives consumption of the first frame; this listener owns the rendered document. */
+	ownsMessageSnapshot?: boolean;
 	/** Consumed only after the first messages subscribe frame is actually sent. */
 	initialMessageSnapshot?: NarratorMessageSnapshot;
 }
@@ -609,7 +611,7 @@ export class NarratorWSManager {
 			kind,
 			activeRequestIds: new Set(),
 			...(kind === "messages" && accepted.length === 1 && opts?.initialMessageSnapshot
-				? { initialMessageSnapshot: { ...opts.initialMessageSnapshot } }
+				? { ownsMessageSnapshot: true, initialMessageSnapshot: { ...opts.initialMessageSnapshot } }
 				: {}),
 		});
 
@@ -1383,9 +1385,17 @@ export class NarratorWSManager {
 	checkSync(narratorId: string): boolean {
 		if (this.pendingMessageReconciles.has(narratorId)) return false;
 		if (this.ws?.readyState !== 1) return false;
-		const handle = [...this.subscriptions.values()].find(
-			(record) => record.kind === "messages" && record.narratorIds.includes(narratorId),
-		);
+		// Replies are request-scoped. A streaming/activity listener often mounts first,
+		// but cannot reconcile rows. Keep the first manual handle as the fallback.
+		let handle: SubscriptionRecord | undefined;
+		for (const record of this.subscriptions.values()) {
+			if (record.kind !== "messages" || !record.narratorIds.includes(narratorId)) continue;
+			handle ??= record;
+			if (record.ownsMessageSnapshot) {
+				handle = record;
+				break;
+			}
+		}
 		if (!handle) return false;
 		const version = this.messageVersions.get(narratorId) ?? 0;
 		const cursor = this.catchUpCursors.get(narratorId);

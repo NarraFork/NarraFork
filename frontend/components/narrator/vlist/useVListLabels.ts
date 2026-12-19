@@ -165,6 +165,7 @@ export interface VListRenderLabels {
 		liveTailChars: (formatted: string) => string;
 		/** Placeholder for a live reasoning row with no text yet ("思考中…"). */
 		reasoningPending: string;
+		showTranslated?: string;
 		/** Per-row timing popover (a folded row shows its own duration). */
 		timing: VListTimingLabels;
 		/**
@@ -959,6 +960,7 @@ export function useVListLabels(): VListLabels {
 				// A live reasoning row that has opened but carries no text yet.
 				reasoningPending: t("reasoningPending"),
 				reasoningEmpty: t("reasoningEmpty"),
+				showTranslated: t("showTranslated"),
 				// Same bundle the tool card and the subagent card use: a folded row now
 				// carries its own duration + lifecycle popover.
 				timing,

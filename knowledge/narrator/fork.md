@@ -37,7 +37,7 @@ keywords:
   - 分叉
   - narrafork.prefix-tools.v1
 status: draft
-verified_at: 1895cb5abc3f6e3e8688a0d9ef0969054d3264e6
+verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
 ---
 # 分叉与前缀快照
 
@@ -50,6 +50,7 @@ verified_at: 1895cb5abc3f6e3e8688a0d9ef0969054d3264e6
   - `compressed`：用 `narratorContext.generateContextSummary` 生成摘要，追加到子会话 system prompt（"Previous Context Summary"），并插入一条已完成的 compact 标记消息（`[Compressed context from parent conversation]`）。
 - 不能从子代理叙述者分叉（抛 `ValidationError`）。分叉出的叙述者的 trait 去掉 named / scheduled / background / bot / team 后重新加上 standalone，保留执行约束与显式受众（`narrator-service.ts:forkTraits`）；bot 的分叉是普通叙述者，见 [Bot](bot.md)。
 - 顺便提问（`POST /api/narrators/:id/ask-in-passing`，`routes/narrators.ts`）是 `full` 分叉，前缀本来就与源会话一致，但上游的提示缓存按 `prompt_cache_key` 路由，而它默认是自己的会话号，于是不命中。路由同时写两类内部状态：通用 `prompt-cache-key:<key>` 记录源在当前 provider 实际使用的缓存键（`askInPassingPromptCacheKey` 经 `narratorPromptCacheKey` 取源已有通用键，否则取源 `apiConversationId`；普通子代理遗留的旧通用键会被忽略）；`codex-lineage:` 记录 `kind: "side"`、Codex 根 `sessionId`（源 lineage.sessionId，缺省回退到前述通用键）以及 `forkedFromThreadId`（源当前上游会话 id，源尚无此 id 时省略）。子代理本身不写通用 trait，其根 session/cache 在自己的 `codex-lineage.sessionId`；从子代理再发 aside 时，通用键因此是子线程 `apiConversationId`，Codex 根键却仍沿血缘保留。orchestrator 与 narrator-session 把这些值读进 `AgentConfig`：Codex 的 header `session-id` 与 `prompt_cache_key` 取 side lineage.sessionId（缺省再回退通用键或自身），普通 Responses 不投影 lineage、只把通用 `promptCacheKey` 用作缓存键，所以同一二级 aside 可以在 Codex 用根键、在普通 Responses 用子线程键。Codex body `client_metadata.session_id`、`thread-id` 和窗口 id 仍是 aside 自己的会话，turn metadata 标 `thread_source: tui_side_chat` 与 `forked_from_thread_id`。两种 trait 都在 `NARRATOR_INTERNAL_TRAIT_PREFIXES` 里，不发给前端。嵌套 aside 沿用源已有的通用键与 Codex 根键，`forkedFromThreadId` 则取直接源会话。首次凭证 seed 仍取显示宿主（`stickySessionSeed`，见[凭证池与存储](../agent/credentials.md)）。普通 fork 与 promote 都清除借来的缓存键和 side lineage；promote 保持原权限模式，不扩大既有执行策略。借用 Codex 根键的 side 在 promote 后，生产 Codex WS 的握手 `session-id` 变为自身会话，CachedSession 因此丢弃旧 response chain 并重连。
+- 历史详情按当前分叉的读权限和可见引用校验；共享消息的存储归属不能代替当前会话授权。异步读取后仍须重验权限、引用与修订。
 - 分叉点：`forkMessageId` 或最新消息；`full` 会把仍在流式写入的前缀扩展进去（`extendMutableForkPrefixTx`）。
 - 工具 `ForkNarrator`（`mode: fresh | fork`，`inheritMode: full | compressed`，默认 full）经 `forkStandaloneFromTool` 创建：子会话继承到“发起该调用的那一步之前”，因为那一步可能仍在流式追加（`callingToolCallId` → `getMessageIdBeforeToolCallStep`）。`worktreeSource` / `commitSha` 已废弃，传入即报错，文件系统资源改用 CreateWorktree。初始消息以 `origin: "assistant"` 异步发送，不等待。
 - 深度上限：祖先数 +1 超过 `FORK_NARRATOR_MAX_DEPTH = 8` 时拒绝（沿 `parent_narrator_id` 走，步数有界，每步经读 Worker `worker-required` 读取，读失败即报错，`fork-narrator-depth.ts`），防止模型无人值守地逐层分叉。

@@ -14,7 +14,7 @@ keywords:
   - narratorStore
   - 消息存储
 status: draft
-verified_at: f3169cf3f8206da669ae60391dee88b4b48f18f1
+verified_at: dd5a080c525f206c997088b77d1cbe71d95fea0b
 ---
 # 消息存储
 
@@ -34,7 +34,7 @@ verified_at: f3169cf3f8206da669ae60391dee88b4b48f18f1
 - 重连追赶：`getMessagesAfter` 只补发锚点之后（`seq` 更大）的行。客户端离线期间在锚点之下插入的行（压缩标记按边界经 `claimShiftInsertSlot` 插入并顺延后续 `seq`）无法这样补发，`hasRowInsertedBelowAnchor` 查“锚点之后写入、却排在锚点之下”的可见顶层行，有就返回 `hitLimit`，WS 改发 `full_reload`（测试 `narrator-catch-up-inserted-row.test.ts`）。
 
 ## 读哪个子节点
-- `seq` 怎么分配、游标分页、压缩点、展示页读取、消息数、回合行、时间线、导出、消息来源 → [消息与引用](refs-paging.md)。
+- `seq` 怎么分配、游标分页、压缩点、有界展示窗口、超大消息占位与独立详情、消息数、回合行、时间线、导出、消息来源 → [消息与引用](refs-paging.md)。
 - 块 kind/phase、`body_format`、块同步队列、回填任务、`body-reads/writes`、块协议 v2 页输出 → [块存储](blocks.md)。
 - `narrator_tool_calls` 各列、状态、耗时与成本、详情接口的限制 → [工具调用记录](tool-calls.md)。
 

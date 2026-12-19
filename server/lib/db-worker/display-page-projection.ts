@@ -1,13 +1,21 @@
 import { fileReferenceContentForDisplay } from "../../../shared/file-reference";
 import { GEN_UI_TOOL_NAME } from "../../../shared/gen-ui-tool-policy";
+import { redactToolPayloadElement } from "../../../shared/narrator-blocks/retention";
 import { projectToolIO } from "../../../shared/pretext-layout/tool-io-projection";
+import { clearedToolOutput, isClearedToolOutput } from "../../../shared/storage-retention";
 import { OUTLINE_EDIT_TOOL } from "../agent/tools/outline-names";
 import { toolCallWithExecutionTargets } from "../tool-execution-target-projection";
 import type { NarratorDisplayMessage, NarratorDisplayToolCall } from "./display-page-protocol";
 
-const PRESERVE_ALL = new Set(["ExitPlanMode"]);
+export const PRESERVE_ALL = new Set(["ExitPlanMode"]);
 /** Kept whole like `SKIP_INPUT_TRUNCATE_TOOLS` in `narrator-messages.ts`. */
-const PRESERVE_INPUT = new Set(["Agent", "Task", "Send", OUTLINE_EDIT_TOOL, GEN_UI_TOOL_NAME]);
+export const PRESERVE_INPUT = new Set([
+	"Agent",
+	"Task",
+	"Send",
+	OUTLINE_EDIT_TOOL,
+	GEN_UI_TOOL_NAME,
+]);
 
 function preserveInput(toolName: string, input: unknown): boolean {
 	if (PRESERVE_ALL.has(toolName) || PRESERVE_INPUT.has(toolName)) return true;
@@ -89,14 +97,51 @@ export function latestDisplayToolAttempts(
 export function projectDisplayToolCall(
 	row: NarratorDisplayToolCall,
 	ioBudget: number,
+	boundedHistory = false,
 ): NarratorDisplayToolCall {
 	const withTargets = toolCallWithExecutionTargets(row);
+	if (boundedHistory && (row.outputCleared || isClearedToolOutput(row.outputJson)))
+		return withTargets;
 	if (PRESERVE_ALL.has(row.toolName)) return withTargets;
 	return {
 		...withTargets,
 		inputJson: projectInput(row.toolName, row.inputJson, ioBudget),
 		outputJson: projectToolIO(row.outputJson, { leafBudget: ioBudget, markdownBudget: ioBudget }),
 	};
+}
+
+/** A cleanup tombstone wins over retained replay inputs and stale provider block copies alike. */
+export function redactClearedDisplayTools(message: NarratorDisplayMessage): void {
+	const ids = new Set<string>();
+	const contents = [message.contentJson, message.originalContentJson];
+	for (const blocks of contents) {
+		if (!Array.isArray(blocks)) continue;
+		for (const block of blocks) {
+			if (block?.payloadCleared !== true && !isClearedToolOutput(block?.outputJson)) continue;
+			const id =
+				block.type === "tool_result"
+					? (block.tool_use_id ?? block.toolUseId)
+					: (block.id ?? block.toolUseId);
+			if (typeof id === "string") ids.add(id);
+		}
+	}
+	for (const tc of message.toolCalls) {
+		const output = tc.outputJson;
+		if (!tc.outputCleared && !isClearedToolOutput(output) && !ids.has(tc.toolUseId)) continue;
+		ids.add(tc.toolUseId);
+		tc.inputJson = null;
+		tc.outputJson = clearedToolOutput(
+			isClearedToolOutput(output)
+				? (output as { _payloadClearedAt: string })._payloadClearedAt
+				: "",
+		);
+	}
+	if (!ids.size) return;
+	for (const key of ["contentJson", "originalContentJson"] as const) {
+		const blocks = message[key];
+		if (Array.isArray(blocks))
+			message[key] = blocks.map((block) => redactToolPayloadElement(block, ids));
+	}
 }
 
 export function projectNarratorDisplayMessage(

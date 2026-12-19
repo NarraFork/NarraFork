@@ -211,7 +211,8 @@ describe("the task row", () => {
 				DELEGATION_ROW_MARGIN_TOP + typographyMetrics().line.xs,
 			);
 			expect(withRow.headerHeight - without.headerHeight).toBe(withRow.delegationRowHeight);
-			expect(withRow.height - without.height).toBe(withRow.delegationRowHeight);
+			expect(withRow.contentHeight - without.contentHeight).toBe(withRow.delegationRowHeight);
+			expect(withRow.height).toBe(without.height);
 			expect(without.delegationRowHeight).toBe(0);
 		}
 		// The late badge rides the badge row: no height of its own.

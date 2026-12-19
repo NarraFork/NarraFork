@@ -12,7 +12,7 @@ import { isReasoningTranslationBoundary } from "@shared/reasoning-translation";
 import type { StreamingBlock } from "../message/message-segments";
 import { isForeignSubagentRow, isNestedRow } from "../message/nested-rows";
 import { blockSupersedes, contentBlockIdentity } from "../streaming/streaming-block-supersede";
-import { collectPersistedToolUseIds } from "./streaming-tool-chunks";
+import { type ToolBinding, toolOccurrences } from "./vlist-tool-occurrence";
 
 export { STREAMING_MESSAGE_ID } from "@shared/pretext-layout/streaming-live-blocks";
 
@@ -43,6 +43,54 @@ function currentTurn(messages: readonly HandoffMessage[]): HandoffMessage[] {
 	return turn;
 }
 
+/** Both the display projection and accumulator must retire exactly the same occurrence. */
+export function persistedToolOwners(messages: readonly HandoffMessage[]) {
+	const owners = new Map<string, (ToolBinding & { current: boolean })[]>();
+	let current = true;
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const row = messages[i];
+		if (!row || offPage(row) || row.id === "__streaming__") continue;
+		if (row.role === "user") current = false;
+		if (row.role && row.role !== "assistant") continue;
+		for (const [id, group] of toolOccurrences(row)) {
+			const entries = owners.get(id) ?? [];
+			for (const { blockId, toolCallId, executionAttempt, messageId } of group)
+				entries.push({ current, blockId, toolCallId, executionAttempt, messageId });
+			owners.set(id, entries);
+		}
+	}
+	return owners;
+}
+
+export function isStreamingToolPersisted(
+	owners: ReturnType<typeof persistedToolOwners>,
+	live: ToolBinding & { toolUseId: string },
+) {
+	const entries = owners.get(live.toolUseId);
+	if (!entries) return false;
+	let found = false;
+	for (const entry of entries) {
+		if (live.blockId && entry.blockId !== live.blockId) continue;
+		if (
+			live.toolCallId &&
+			entry.toolCallId !== live.toolCallId &&
+			(!live.blockId || entry.toolCallId)
+		)
+			continue;
+		if (live.messageId && entry.messageId !== live.messageId) continue;
+		if (
+			live.executionAttempt != null &&
+			entry.executionAttempt != null &&
+			live.executionAttempt !== entry.executionAttempt
+		)
+			continue;
+		if (!live.blockId && !live.toolCallId && !live.messageId && !entry.current) continue;
+		if (found) return false;
+		found = true;
+	}
+	return found;
+}
+
 /** Read-only publication: a checkpoint retires a DISPLAY copy, not its raw accumulator. */
 export function projectStreamingMessage(
 	streaming: TreeMessage | null,
@@ -64,11 +112,30 @@ export function projectStreamingMessage(
 				versions.set(identity.id, block);
 		}
 	}
-	const tools = collectPersistedToolUseIds(committed);
+	const liveTools = toolOccurrences(streaming);
+	const owners = liveTools.size ? persistedToolOwners(committed) : new Map();
+	const retiredElements = new Set<number>();
+	const retiredCalls = new Set<number>();
+	for (const group of liveTools.values()) {
+		for (const item of group) {
+			const liveBlock = item.element?._liveToolBlockId;
+			if (
+				!isStreamingToolPersisted(owners, {
+					toolUseId: item.toolUseId,
+					toolCallId: item.toolCallId,
+					executionAttempt: item.executionAttempt,
+					blockId: typeof liveBlock === "string" ? liveBlock : item.blockId,
+				})
+			)
+				continue;
+			if (item.elementIndex != null) retiredElements.add(item.elementIndex);
+			if (item.callIndex != null) retiredCalls.add(item.callIndex);
+		}
+	}
 	const liveIndex = resolveLiveBlockIndex(true, streaming);
 	let nextLiveIndex = -1;
 	const filtered = filterRowElements(streaming, (block, index) => {
-		if (block.type === "tool_use") return !tools.has(block.id ?? "");
+		if (block.type === "tool_use") return !retiredElements.has(index);
 		if (
 			block.type !== "text" &&
 			block.type !== "reasoning" &&
@@ -90,7 +157,7 @@ export function projectStreamingMessage(
 	if (body.length === 0) return null;
 	// Filtering may have shifted the lane. Compare immutable published block objects, not indices.
 	if (nextLiveIndex >= 0) nextLiveIndex = body.indexOf(messageBody(streaming)[liveIndex]);
-	const toolCalls = (streaming.toolCalls ?? []).filter((call) => !tools.has(call.toolUseId));
+	const toolCalls = (streaming.toolCalls ?? []).filter((_, index) => !retiredCalls.has(index));
 	if (filtered === streaming && toolCalls.length === (streaming.toolCalls ?? []).length)
 		return streaming;
 	return { ...filtered, toolCalls, liveBlockIndex: nextLiveIndex };

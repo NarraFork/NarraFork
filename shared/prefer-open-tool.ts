@@ -30,13 +30,9 @@ export function isPreferOpenTool(
 		const input = objectValue(tool.inputJson);
 		const metadata = objectValue(tool._metadata ?? objectValue(tool.outputJson)._metadata);
 		if (tool.toolName === "AskUserQuestion") {
-			if (policy.questionStatus === "open") return true;
-			if (
-				policy.questionStatus &&
-				["answered", "dismissed", "withdrawn", "resolved"].includes(policy.questionStatus)
-			)
-				return false;
-			// Async success is only an acknowledgement, never proof of an answer.
+			// Only the persisted call can determine a historical card's fold and grouping.
+			// The inbox can arrive pages later; its live status changes the slot, not the
+			// layout. Async success is only an acknowledgement, not proof of an answer.
 			if (Object.keys(objectValue(input.answers)).length > 0) return false;
 			if (input.async === true) return true;
 			return !isTerminal(tool.status);

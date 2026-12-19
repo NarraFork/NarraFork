@@ -51,6 +51,10 @@ export interface PretextDocumentCacheLimits {
 	ttlMs?: number;
 	/** Max retained messages per entry (tail-anchored truncation). */
 	maxMessages?: number;
+	/** Estimated retained bytes per narrator, including blocks and the round index. */
+	maxEntryBytes?: number;
+	/** Estimated retained bytes across all narrators (LRU eviction). */
+	maxBytes?: number;
 }
 
 export interface PretextDocumentCache {
@@ -64,7 +68,7 @@ export interface PretextDocumentCache {
 	invalidate(narratorId: string): void;
 	clear(): void;
 	/** Introspection for tests and diagnostics. */
-	stats(): { entries: number; messages: number };
+	stats(): { entries: number; messages: number; bytes: number };
 }
 
 const DEFAULT_MAX_ENTRIES = 4;
@@ -75,9 +79,12 @@ const DEFAULT_TTL_MS = 10 * 60 * 1000;
  * in memory across four narrators.
  */
 const DEFAULT_MAX_MESSAGES = 400;
+const DEFAULT_MAX_ENTRY_BYTES = 8 * 1024 * 1024;
+const DEFAULT_MAX_BYTES = 16 * 1024 * 1024;
 
 interface CacheEntry {
 	input: PretextDocumentInput;
+	bytes: number;
 	storedAt: number;
 }
 
@@ -92,37 +99,66 @@ function isCacheable(input: PretextDocumentInput): boolean {
 	return (
 		!input.hasNext &&
 		input.messages.length > 0 &&
-		Number.isInteger(input.messageVersion) &&
+		Number.isSafeInteger(input.messageVersion) &&
 		input.messageVersion >= 0
 	);
 }
 
 /**
- * Keep only the newest `maxMessages` messages.
- *
- * Safe because the loaded window is already tail-anchored: `hasPrev` drives lazy
- * upward expansion and `oldestLoadedSeq` is the cursor for the next older page,
- * so both are recomputed from the retained head. Whenever we cut, `hasPrev` is
- * forced true so the view still offers to load the history we dropped.
+ * Charge UTF-16 strings by length and JSON-shaped containers by their fields.
+ * This is a retained-memory estimate, not a wire size. It includes arbitrary
+ * nested tool input/output without serializing the window or copying strings.
+ * Stop early at the budget; reject unexpectedly deep or cyclic structures.
  */
-function truncateInput(input: PretextDocumentInput, maxMessages: number): PretextDocumentInput {
-	if (input.messages.length <= maxMessages) return input;
-	let start = input.messages.length - maxMessages;
-	// Never keep rows nested under a row that was cut.
-	while (start < input.messages.length && isNestedRow(input.messages[start])) start++;
-	const messages = input.messages.slice(start);
-	let oldestLoadedSeq: number | null = null;
-	for (const message of messages) {
-		const seq = typeof message.seq === "number" ? message.seq : null;
-		if (seq == null || isNestedRow(message)) continue;
-		if (oldestLoadedSeq == null || seq < oldestLoadedSeq) oldestLoadedSeq = seq;
+function estimatedBytes(value: unknown, budget: number, depth = 0): number {
+	if (budget <= 0 || depth > 64) return Infinity;
+	if (typeof value === "string") return 16 + value.length * 2;
+	if (value == null || typeof value !== "object") return 8;
+	let bytes = 32;
+	if (Array.isArray(value)) {
+		bytes += 8 * value.length;
+		for (const item of value) {
+			if (bytes > budget) break;
+			bytes += estimatedBytes(item, budget - bytes, depth + 1);
+		}
+	} else {
+		for (const key in value) {
+			if (bytes > budget) break;
+			if (!Object.hasOwn(value, key)) continue;
+			bytes += 16 + key.length * 2;
+			bytes += estimatedBytes((value as Record<string, unknown>)[key], budget - bytes, depth + 1);
+		}
 	}
+	return bytes;
+}
+
+/** Keep a contiguous suffix of complete row trees, never a cut or orphaned child. */
+function fitSnapshot(
+	{ narratorId, input }: CachedPretextDocument,
+	maxMessages: number,
+	maxBytes: number,
+): Pick<CacheEntry, "input" | "bytes"> | null {
+	const { messages } = input;
+	let bytes = estimatedBytes({ narratorId, ...input, messages: [] }, maxBytes);
+	let start = messages.length;
+	let keptBytes = 0;
+	const earliest = Math.max(0, messages.length - maxMessages);
+	for (let i = messages.length - 1; i >= earliest && bytes < maxBytes; i--) {
+		const row = messages[i];
+		bytes += 8 + estimatedBytes(row, maxBytes - bytes - 8);
+		if (bytes > maxBytes) break;
+		if (isNestedRow(row)) continue;
+		start = i;
+		keptBytes = bytes;
+	}
+	if (start === messages.length) return null;
+	if (start === 0) return { input, bytes: keptBytes };
+	const oldestLoadedSeq = messages[start].seq;
+	if (oldestLoadedSeq == null || !Number.isSafeInteger(oldestLoadedSeq) || oldestLoadedSeq < 0)
+		return null;
 	return {
-		...input,
-		messages,
-		// We dropped older history, so older messages definitely exist upstream.
-		hasPrev: true,
-		oldestLoadedSeq: oldestLoadedSeq ?? input.oldestLoadedSeq,
+		input: { ...input, messages: messages.slice(start), hasPrev: true, oldestLoadedSeq },
+		bytes: keptBytes,
 	};
 }
 
@@ -145,16 +181,19 @@ export function createPretextDocumentCache(
 	limits: PretextDocumentCacheLimits = {},
 	now: () => number = Date.now,
 ): PretextDocumentCache {
-	const maxEntries = limits.maxEntries ?? DEFAULT_MAX_ENTRIES;
+	const maxEntries = Math.max(0, limits.maxEntries ?? DEFAULT_MAX_ENTRIES);
 	const ttlMs = limits.ttlMs ?? DEFAULT_TTL_MS;
 	const maxMessages = limits.maxMessages ?? DEFAULT_MAX_MESSAGES;
-
+	const maxBytes = limits.maxBytes ?? DEFAULT_MAX_BYTES;
+	const maxEntryBytes = Math.min(maxBytes, limits.maxEntryBytes ?? DEFAULT_MAX_ENTRY_BYTES);
 	const entries = new Map<string, CacheEntry>();
+	let bytes = 0;
 
-	const evictOldest = () => {
-		const oldestKey = entries.keys().next().value;
-		if (oldestKey === undefined) return;
-		entries.delete(oldestKey);
+	const remove = (narratorId: string) => {
+		const entry = entries.get(narratorId);
+		if (!entry) return;
+		bytes -= entry.bytes;
+		entries.delete(narratorId);
 	};
 
 	return {
@@ -163,7 +202,7 @@ export function createPretextDocumentCache(
 			const entry = entries.get(narratorId);
 			if (!entry) return null;
 			if (now() - entry.storedAt > ttlMs) {
-				entries.delete(narratorId);
+				remove(narratorId);
 				return null;
 			}
 			// LRU touch: a restored narrator is the most recently used one.
@@ -182,33 +221,37 @@ export function createPretextDocumentCache(
 			if (!isCacheable(snapshot.input)) {
 				// An unusable snapshot must not leave a stale predecessor behind: the
 				// narrator may have just been compacted, reset or deleted.
-				entries.delete(snapshot.narratorId);
+				remove(snapshot.narratorId);
 				return;
 			}
 			const existing = entries.get(snapshot.narratorId);
 			const fresh = existing != null && now() - existing.storedAt <= ttlMs;
-			if (existing && fresh && !shouldReplace(existing.input, snapshot.input)) return;
-
-			entries.delete(snapshot.narratorId);
-			entries.set(snapshot.narratorId, {
-				input: truncateInput(snapshot.input, maxMessages),
-				storedAt: now(),
-			});
-			while (entries.size > maxEntries) evictOldest();
+			if (fresh && !shouldReplace(existing.input, snapshot.input)) return;
+			const next = fitSnapshot(snapshot, maxMessages, maxEntryBytes);
+			// Compare the *retained* suffix too: a larger input can fit fewer trees.
+			if (fresh && next && !shouldReplace(existing.input, next.input)) return;
+			remove(snapshot.narratorId);
+			if (!next) return;
+			entries.set(snapshot.narratorId, { ...next, storedAt: now() });
+			bytes += next.bytes;
+			while (entries.size > maxEntries || bytes > maxBytes) {
+				const oldestKey = entries.keys().next().value;
+				if (oldestKey === undefined) break;
+				remove(oldestKey);
+			}
 		},
 
-		invalidate(narratorId) {
-			entries.delete(narratorId);
-		},
+		invalidate: remove,
 
 		clear() {
 			entries.clear();
+			bytes = 0;
 		},
 
 		stats() {
 			let messages = 0;
 			for (const entry of entries.values()) messages += entry.input.messages.length;
-			return { entries: entries.size, messages };
+			return { entries: entries.size, messages, bytes };
 		},
 	};
 }

@@ -2028,6 +2028,7 @@ function quoteFilePath(detail: MeasuredToolDetail | null): string | undefined {
 
 function DetailRegion({
 	detail,
+	detailDisclosure,
 	availableWidth,
 	labels,
 	narratorId,
@@ -2041,6 +2042,7 @@ function DetailRegion({
 	toolUseId,
 }: {
 	detail: MeasuredToolDetail;
+	detailDisclosure?: ReactNode;
 	availableWidth: number;
 	labels: DetailLabels;
 	narratorId?: string;
@@ -2058,7 +2060,17 @@ function DetailRegion({
 	toolUseId?: string | null;
 }) {
 	return (
-		<div style={{ position: "relative", width: availableWidth, height: detail.height }}>
+		<div
+			style={{
+				position: "relative",
+				width: availableWidth,
+				height: detail.height,
+				// A hydrated specialized body can add sections (e.g. plan-tree toolbar).
+				// Keep every one reachable inside the projected detail rectangle.
+				overflow: detail.scrollable ? "auto" : undefined,
+				scrollbarWidth: detail.scrollable ? "thin" : undefined,
+			}}
+		>
 			{detail.sections.map((section) => {
 				const part = quoteSectionPart(section.key);
 				return (
@@ -2110,6 +2122,11 @@ function DetailRegion({
 					</Fragment>
 				);
 			})}
+			{detail.disclosureTop !== undefined ? (
+				<div style={{ position: "absolute", top: detail.disclosureTop, left: 0, right: 0 }}>
+					{detailDisclosure}
+				</div>
+			) : null}
 		</div>
 	);
 }
@@ -2415,21 +2432,11 @@ export interface RenderToolCallProps {
 	 * Live permission form node (real InlinePermission / AskUserQuestionBanner)
 	 * injected by the integration layer for a pending-permission card. When set,
 	 * the expanded body renders it in place of the zero-DOM RenderInlinePermission
-	 * copy; its height is corrected after paint via the shell's onUnknownHeight.
+	 * copy. It scrolls within the card's fixed form or question viewport.
 	 */
 	permissionSlot?: ReactNode;
 	/** Current Outline questions; unlike permissions, hidden when the card folds. */
 	outlineAskSlot?: ReactNode;
-	/**
-	 * Report the live form's painted OUTER height (its own top margin included).
-	 *
-	 * Supplied by the shell when the card RESERVED the form arithmetically
-	 * (`measured.permissionFormHeight > 0`): the card is then a fixed, clipped row, and
-	 * this reading is how a form that grows — the reader's multi-line feedback, the plan
-	 * editor, a fetched diff — gets its new height into the layout. Absent → the slot is
-	 * painted unobserved (the legacy dynamic-row path observes the whole row instead).
-	 */
-	onPermissionFormHeight?: (height: number) => void;
 	/**
 	 * Manual takeover of a RUNNING reflection gate (stop it and decide yourself).
 	 * The API call lives outside vlist/, so the integration layer supplies it; the
@@ -2452,6 +2459,7 @@ export interface RenderToolCallProps {
 	 */
 	viewTargets?: readonly VListViewTarget[];
 	viewControls?: VListViewControls;
+	detailDisclosure?: ReactNode;
 	/**
 	 * This card is the newest `spec://tasks.json` board AND the narrator is running,
 	 * so its in-progress row is describing live work and may animate.
@@ -2550,55 +2558,6 @@ function useToolCardShimmerClass(
 	return undefined;
 }
 
-/**
- * Observe a live permission form's painted OUTER height and report it.
- *
- * `display: flow-root` is load-bearing: the form's outermost box carries `mt="xs"`,
- * and without a block formatting context that margin would collapse THROUGH this
- * wrapper, so `offsetHeight` would read 10px short of the box the reserve has to
- * cover (the measure layer's reserve includes the margin — see
- * `resolvePermissionFormReserve`).
- *
- * Rounded, and only reported when it changed by more than a pixel, so an autosize
- * textarea settling its sub-pixel height cannot loop the layout. This is the render
- * layer's only DOM reading, and it is the same controlled exception the dynamic-row
- * reporter already is — just scoped to the one region whose content is not ours.
- */
-function PermissionFormHeightReporter({
-	onHeight,
-	children,
-}: {
-	onHeight: (height: number) => void;
-	children: ReactNode;
-}) {
-	const ref = useRef<HTMLDivElement | null>(null);
-	const onHeightRef = useRef(onHeight);
-	onHeightRef.current = onHeight;
-	const lastRef = useRef<number | null>(null);
-	useEffect(() => {
-		const node = ref.current;
-		if (!node) return;
-		const report = () => {
-			const height = Math.round(node.offsetHeight);
-			if (height <= 0) return;
-			const last = lastRef.current;
-			if (last !== null && Math.abs(last - height) <= 1) return;
-			lastRef.current = height;
-			onHeightRef.current(height);
-		};
-		report();
-		if (typeof ResizeObserver === "undefined") return;
-		const observer = new ResizeObserver(report);
-		observer.observe(node);
-		return () => observer.disconnect();
-	}, []);
-	return (
-		<div ref={ref} data-nf-permission-form style={{ display: "flow-root" }}>
-			{children}
-		</div>
-	);
-}
-
 export function RenderToolCall({
 	measured,
 	labels,
@@ -2613,9 +2572,9 @@ export function RenderToolCall({
 	onPermissionDeny,
 	permissionSlot,
 	outlineAskSlot,
-	onPermissionFormHeight,
 	onReflectionTakeOver,
 	reflectionTakingOver,
+	detailDisclosure,
 	viewTargets,
 	viewControls,
 	specTasksLive,
@@ -2660,21 +2619,9 @@ export function RenderToolCall({
 						? cssColor("blue", 7)
 						: undefined;
 
-	// A live form stays visible on a folded card, but it must not force the
-	// measured command/output body, or the measured permission/reflection copy,
-	// open. A reflection notice still replaces the permission area
-	// (ToolCallCard.tsx:5419). The shell post-paints the slot.
-	const rawLiveSlot = reflection ? null : (permissionSlot ?? null);
-	// A RESERVED form (the measure layer made room for it) is observed on its own, so
-	// its growth reaches the layout while the card stays a clipped, arithmetic row.
-	const liveSlot =
-		rawLiveSlot != null && permissionFormHeight > 0 && onPermissionFormHeight ? (
-			<PermissionFormHeightReporter onHeight={onPermissionFormHeight}>
-				{rawLiveSlot}
-			</PermissionFormHeightReporter>
-		) : (
-			rawLiveSlot
-		);
+	// Pending approvals force their card open at measure time. Async questions do
+	// not: a folded, header-only card must never mount a hidden interactive form.
+	const liveSlot = effectiveOpened && !reflection ? permissionSlot : null;
 	const measuredSlot = reflection ? (
 		<RenderReflectionNotice
 			measured={reflection}
@@ -2692,64 +2639,84 @@ export function RenderToolCall({
 			onDeny={onPermissionDeny}
 		/>
 	) : null;
+	const header = (
+		<ToolHeaderRow
+			hideStatus={measured.contentRole === "auxiliary" && measured.sourceStatus == null}
+			queuedBehindUpstream={queuedBehindUpstream}
+			reflectionStatus={reflection?.status}
+			toolName={measured.toolName}
+			summary={measured.summary}
+			category={category}
+			status={status}
+			diffStats={measured.diffStats}
+			isRemoteTarget={measured.isRemoteTarget}
+			remoteLabel={merged.remote}
+			opened={effectiveOpened}
+			onToggle={onToggle}
+			icon={icon ?? categoryIcon(category, measured.toolName)}
+			durationMs={measured.displayDurationMs}
+			startedAt={measured.startedAt}
+			timeoutMs={measured.timeoutMs}
+			timing={measured.timing}
+			timingLabels={merged.timing}
+			onUpdateTimeout={onUpdateTimeout}
+			onTerminate={onTerminate}
+			terminateLabel={merged.terminate}
+		/>
+	);
+	const detailBody =
+		effectiveOpened && outlineAskSlot != null ? (
+			<Box mt={DETAIL_TOP_MARGIN}>{outlineAskSlot}</Box>
+		) : effectiveOpened && detail ? (
+			<Box mt={DETAIL_TOP_MARGIN} style={{ position: "relative" }}>
+				{/* The detail region's own top block already carries the mt gap,
+					    so we render it flush and let its frame own the spacing. */}
+				<div style={{ marginTop: -DETAIL_TOP_MARGIN }}>
+					<DetailRegion
+						detail={detail}
+						availableWidth={contentWidth}
+						labels={merged}
+						narratorId={narratorId}
+						// The "open full session" button lives on the identity row of the
+						// card's meta area, not the toggleable header row — see DetailBlocks.
+						openSession={
+							onOpenSession ? { onOpen: onOpenSession, label: merged.openSession } : undefined
+						}
+						viewTargets={viewTargets}
+						viewControls={viewControls}
+						specTasksLive={specTasksLive}
+						resolveTargetOpener={resolveTargetOpener}
+						onToggleRaw={onTogglePrompt}
+						onPlanTree={onPlanTree}
+						toolUseId={measured.toolUseId}
+						detailDisclosure={detailDisclosure}
+					/>
+				</div>
+			</Box>
+		) : null;
 	const body = (
 		<>
-			<ToolHeaderRow
-				hideStatus={measured.contentRole === "auxiliary" && measured.sourceStatus == null}
-				queuedBehindUpstream={queuedBehindUpstream}
-				reflectionStatus={reflection?.status}
-				toolName={measured.toolName}
-				summary={measured.summary}
-				category={category}
-				status={status}
-				diffStats={measured.diffStats}
-				isRemoteTarget={measured.isRemoteTarget}
-				remoteLabel={merged.remote}
-				opened={effectiveOpened}
-				onToggle={onToggle}
-				icon={icon ?? categoryIcon(category, measured.toolName)}
-				durationMs={measured.displayDurationMs}
-				startedAt={measured.startedAt}
-				timeoutMs={measured.timeoutMs}
-				timing={measured.timing}
-				timingLabels={merged.timing}
-				onUpdateTimeout={onUpdateTimeout}
-				onTerminate={onTerminate}
-				terminateLabel={merged.terminate}
-			/>
-			{effectiveOpened && outlineAskSlot != null ? (
-				<Box mt={DETAIL_TOP_MARGIN}>{outlineAskSlot}</Box>
-			) : effectiveOpened && detail ? (
-				<Box mt={DETAIL_TOP_MARGIN} style={{ position: "relative" }}>
-					{/* The detail region's own top block already carries the mt gap,
-					    so we render it flush and let its frame own the spacing. */}
-					<div style={{ marginTop: -DETAIL_TOP_MARGIN }}>
-						<DetailRegion
-							detail={detail}
-							availableWidth={contentWidth}
-							labels={merged}
-							narratorId={narratorId}
-							// The "open full session" button lives on the identity row of the
-							// card's meta area, not the toggleable header row — see DetailBlocks.
-							openSession={
-								onOpenSession ? { onOpen: onOpenSession, label: merged.openSession } : undefined
-							}
-							viewTargets={viewTargets}
-							viewControls={viewControls}
-							specTasksLive={specTasksLive}
-							resolveTargetOpener={resolveTargetOpener}
-							onToggleRaw={onTogglePrompt}
-							onPlanTree={onPlanTree}
-							toolUseId={measured.toolUseId}
-						/>
-					</div>
-				</Box>
-			) : null}
-			{/* A reflection notice REPLACES the permission area (chunked precedence,
-			    ToolCallCard.tsx:5419). It is fully MEASURED, so it renders on the
-			    pure path — no slot, no post-paint height correction. */}
+			{header}
+			{measured.questionFrameHeight ? (
+				<div
+					data-nf-question-frame
+					style={{ height: measured.questionFrameHeight, overflow: "auto", scrollbarWidth: "thin" }}
+				>
+					{liveSlot}
+					{detailBody}
+				</div>
+			) : (
+				detailBody
+			)}
 			{effectiveOpened ? measuredSlot : null}
-			{liveSlot}
+			{permissionFormHeight > 0 ? (
+				<div
+					data-nf-permission-form
+					style={{ height: permissionFormHeight, overflow: "auto", scrollbarWidth: "thin" }}
+				>
+					{liveSlot}
+				</div>
+			) : null}
 		</>
 	);
 	const quoteFile = quoteFilePath(measured.detail);

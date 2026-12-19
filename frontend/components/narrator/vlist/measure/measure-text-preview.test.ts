@@ -106,6 +106,49 @@ describe("shared body budgets", () => {
 		expect(full.textPreview?.expanded).toBe(true);
 		expect(full.textPreview?.plainText).toBe(false);
 	});
+	test("an overflowing literal paragraph reuses its pre-wrap layout without losing a single source character", async () => {
+		const { measureMarkdown } = await import("./measure-markdown");
+		const paragraph = "核对很长的文字，查看末尾。".repeat(178);
+		const source = `**Header**\n\n${paragraph}`;
+		const full = measureMarkdown(source, 800);
+		const expected = measureTextPreview(source, 800, {
+			direction: "tail",
+			preparedBlocks: full.blocks,
+		});
+		const preview = measureTextPreview(source, 800, {
+			direction: "tail",
+			preparedBlocks: () => {
+				throw new Error("unused rich preparation");
+			},
+		});
+		expect(preview.frame).toEqual(expected.frame);
+		expect(preview.textPreview).toEqual(expected.textPreview);
+		expect(preview.textPreview?.previewText).toBe(source);
+		expect(preview.blocks[0]?.kind === "code" && preview.blocks[0].prepared.segments.join("")).toBe(
+			source,
+		);
+		for (const [text, width] of [
+			[source, 8000],
+			[`[link](https://example.org/${paragraph})`, 500],
+			[`\`\`\`md\n${paragraph}`, 650],
+			[`$x$\n\n${paragraph}`, 700],
+		] as const) {
+			let reads = 0;
+			const md = measureMarkdown(text, width);
+			const measured = measureTextPreview(text, width, {
+				direction: "tail",
+				preparedBlocks: () => {
+					reads++;
+					return md.blocks;
+				},
+			});
+			expect(reads).toBe(1);
+			expect(measured.textPreview).toEqual(
+				measureTextPreview(text, width, { direction: "tail", preparedBlocks: md.blocks })
+					.textPreview,
+			);
+		}
+	});
 	test("height-only live overflow also falls back to plain text", () => {
 		const result = measureTextPreview("**literal**\n\n".repeat(30), 600, { direction: "tail" });
 		expect(result.textPreview?.plainText).toBe(true);

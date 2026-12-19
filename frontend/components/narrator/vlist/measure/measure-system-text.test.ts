@@ -42,13 +42,12 @@ describe("measureSystemTextCard — per-kind single-line height model", () => {
 		expect(r.height).toBe(40);
 	});
 
-	it("error = 40 (the one xs line clears the icon-16 row floor)", async () => {
-		const { measureSystemTextCard, systemTextSingleLineHeight } = await import(
-			"./measure-system-text"
-		);
-		expect(systemTextSingleLineHeight("error")).toBe(40);
-		const r = measureSystemTextCard("error", { text: "boom" }, 1000);
-		expect(r.height).toBe(40);
+	it("error reserves a fixed toolbar before eligibility is known", async () => {
+		const { measureSystemTextCard, systemTextSingleLineHeight, STACK_GAP, ERROR_ACTION_HEIGHT } =
+			await import("./measure-system-text");
+		const expected = 40 + STACK_GAP + ERROR_ACTION_HEIGHT;
+		expect(systemTextSingleLineHeight("error")).toBe(expected);
+		expect(measureSystemTextCard("error", { text: "boom" }, 1000).height).toBe(expected);
 	});
 
 	it("segment_compact_failed = 62 (title row 22 + one body line 20 + padding)", async () => {
@@ -149,7 +148,7 @@ describe("measureSystemTextCard — pre-wrap preserves hard newlines; normal col
 describe("measureSystemTextCard — flanking chrome narrows the body width", () => {
 	it("error body wraps at least as much as info for the same text/width", async () => {
 		const { measureSystemTextCard } = await import("./measure-system-text");
-		// error reserves icon + action icons L/R, so its body is narrower than
+		// error reserves a leading icon, so its body is narrower than
 		// info's at the same card width → never fewer lines → height >= info.
 		const text = "connection refused ".repeat(12);
 		const info = measureSystemTextCard("info", { text }, 360);
@@ -225,13 +224,13 @@ describe("measureSystemTextCard — block / frame shape", () => {
 		expect(r.contentWidth).toBe(640 - c.CARD_PADDING * 2); // info has no flanking chrome
 	});
 
-	it("error contentWidth subtracts the left icon + right action reserves", async () => {
+	it("error contentWidth subtracts only the icon, not the separate toolbar", async () => {
 		const { measureSystemTextCard, MEASURE_SYSTEM_TEXT_CONSTANTS } = await import(
 			"./measure-system-text"
 		);
 		const c = MEASURE_SYSTEM_TEXT_CONSTANTS;
 		const r = measureSystemTextCard("error", { text: "x" }, 640);
-		expect(r.contentWidth).toBe(640 - c.CARD_PADDING * 2 - c.ERROR_LEFT - c.ERROR_RIGHT);
+		expect(r.contentWidth).toBe(640 - c.CARD_PADDING * 2 - c.ERROR_LEFT);
 	});
 
 	it("carries a prepared body measured with the SANS xs font for info", async () => {

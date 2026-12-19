@@ -44,7 +44,7 @@ keywords:
   - narrafork-test-
   - HTMLElement.prototype
 status: draft
-verified_at: c6c6098fd868110146b5b4877a0495955d830cfc
+verified_at: dd5a080c525f206c997088b77d1cbe71d95fea0b
 ---
 # 测试
 
@@ -63,6 +63,7 @@ verified_at: c6c6098fd868110146b5b4877a0495955d830cfc
 - 文件数据库夹具关闭时先等待读 Worker 退出，再 `sqlite.close(true)` 立即释放准备语句；否则默认延迟关闭可让 Windows 的 WAL 文件保持占用。目录清理仍必须成功，不能用吞掉 `EBUSY` 来代替资源释放（`narrator-worker-fixture.ts`）。
 - 断言 Worker 读失败时先把 promise 结算完再交给 `expect`：Bun 的 `.rejects` 匹配器可能卡住复用的读 Worker，故用 `settleWorkerRead(...).result()`（`file-worker-database.ts`）或 `captureWorkerRejection` / `captureWorkerRejectionThrower`（`narrator-worker-fixture.ts`）。等待 Worker 读之后才发生的事件时，轮询必须让出宏任务（如 `setTimeout`），只 `await Promise.resolve()` 的循环会永远空转（`workspace-title.test.ts:modelCalled`）。
 - SQLite 方言守卫按具体源登记，而非放宽整个模块：单会话 Spec 的 JSON1 `json_extract/json_set` 已在 `sqlite-dialect-inventory.guard.test.ts` 为 `server/routes/user-preferences.ts` 精确登记 `handle/json1`。PG 的等价 JSON 点读/原位写仍待 port，不能为过测试退回拉取全部历史 layout map。
+- 历史详情的 SQLite `indexHint/json1` 仅登记 `narrator-history-detail.ts`。`PG_INTEGRATION=1` 启用 `display-page-reader.pg.test.ts` 和 `narrator-history-detail.pg.test.ts` 的临时 PostgreSQL 真实读取、预算与撤权回归。
 - 完整性检查的 `SQLITE_CORRUPT` / `SQLITE_NOTADB` 判断集中在 `server/db/integrity-protocol.ts:isIntegrityCorruption`；方言清单为该模块登记 `errorCode`，检查进程和数据库重试告警复用同一判断。
 - Recall 授权查询的 SQLite 能力只在 `server/services/search/recall-authority.ts` 逐项登记 `drizzleDialect` / `handle`；读取经 `worker-required`，不得退回主线程。会话发现及实时授权另有 SQLite 与 PostgreSQL 契约测试（见[全文搜索](../data/search.md)）。
 - 数据库相关测试默认走 SQLite；PG 迁移基线有专门测试（`tests/db/pg-*.test.ts`）。

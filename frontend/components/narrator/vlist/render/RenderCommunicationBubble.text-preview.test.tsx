@@ -174,7 +174,7 @@ describe("communication preview disclosure boundaries", () => {
 		expect(toggles).toBe(1);
 		expect(oldViewer).toBe(0);
 	});
-	test("expanded unknown body and all footers use natural flow, without inner height reporting", () => {
+	test("expanded unknown body scrolls inside the frame without displacing the footers", () => {
 		const measured = measureCommunicationBubble(
 			{ message: "```mermaid\n\n```", sourceTruncated: true, error: "delivery failed" },
 			600,
@@ -194,34 +194,22 @@ describe("communication preview disclosure boundaries", () => {
 					}
 				: block,
 		);
-		const reports: number[] = [];
-		mount(
-			<RenderCommunicationBubble
-				measured={measured}
-				onUnknownHeight={(height) => reports.push(height)}
-				onToggleTextExpanded={() => {}}
-			/>,
-		);
+		mount(<RenderCommunicationBubble measured={measured} onToggleTextExpanded={() => {}} />);
 		const frame = container.querySelector("[data-vlist-communication-frame]") as HTMLElement;
 		const body = container.querySelector("[data-vlist-communication-body]") as HTMLElement;
-		expect(frame.style.height).toBe("");
-		expect(frame.style.minHeight).toBe(`${measured.height}px`);
-		expect(body.style.height).toBe("");
-		expect(body.style.overflowY).toBe("");
-		expect(body.style.position).toBe("relative");
-		for (const selector of [
-			"[data-vlist-communication-error]",
-			"[data-vlist-communication-view-full]",
-		]) {
+		expect(frame.style.height).toBe(`${measured.height}px`);
+		expect(body.style.height).toBe(`${measured.bodyHeight}px`);
+		expect(body.style.overflowY).toBe("auto");
+		for (const [selector, top] of [
+			["[data-vlist-communication-error]", measured.errorTop],
+			["[data-vlist-communication-view-full]", measured.viewFullTop],
+		] as const) {
 			const footer = container.querySelector(selector) as HTMLElement;
-			expect(footer.style.position).toBe("relative");
-			expect(footer.style.top).toBe("");
+			expect(footer.style.position).toBe("absolute");
+			expect(footer.style.top).toBe(`${top}px`);
+			expect(top).toBeGreaterThan(measured.bodyTop + measured.bodyHeight);
 		}
-		expect(container.querySelector("[data-test-tall-content]")?.textContent).toBe("tall content");
-		expect(container.querySelector("[data-vlist-unknown]")?.getAttribute("style")).toContain(
-			"position:relative",
-		);
-		expect(reports).toEqual([]);
+		expect(body.querySelector("[data-test-tall-content]")?.textContent).toBe("tall content");
 		expect(observed.some((element) => element.hasAttribute("data-md-body"))).toBe(false);
 	});
 	test("collapsed unknown content retains a fixed, bounded viewport", () => {

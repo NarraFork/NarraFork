@@ -11,6 +11,7 @@ import { useAuthenticatedAppearance } from "../hooks/useAuthenticatedAppearance"
 import { useAuthenticatedSession } from "../hooks/useAuthenticatedSession";
 import { useChatUnreadLive } from "../hooks/useChat";
 import { useFastModeUpdates } from "../hooks/useFastModeUpdates";
+import { HistoryAppearanceContext } from "../hooks/useHistoryAppearance";
 import { useKnowledgeNotifications } from "../hooks/useKnowledge";
 import { useLocalPref } from "../hooks/useLocalPref";
 import { useMobileViewport } from "../hooks/useMobileViewport";
@@ -147,9 +148,10 @@ export function AuthenticatedLayout() {
 	useFastModeUpdates(!!user);
 	useRuntimeProjectionSync(!!user);
 	const { logout } = useLogout();
-	const { data: prefs } = useUserPreferences();
+	const preferences = useUserPreferences();
+	const { data: prefs } = preferences;
 	const updatePrefs = useUpdateUserPreferences();
-	useAuthenticatedAppearance(prefs);
+	const historyAppearance = useAuthenticatedAppearance(preferences);
 	const [wakeLockEnabled] = useLocalPref("narrafork_wakelock");
 	useWakeLock(wakeLockEnabled);
 	useRecentTabKeyboardNav();
@@ -491,7 +493,9 @@ export function AuthenticatedLayout() {
 					<StartupRecoveryAlert />
 					<Suspense fallback={<RoutePendingIndicator />}>
 						<I18nNamespaceGate namespaces={getNamespacesForPath(pathname)}>
-							<Outlet />
+							<HistoryAppearanceContext.Provider value={historyAppearance}>
+								<Outlet />
+							</HistoryAppearanceContext.Provider>
 						</I18nNamespaceGate>
 					</Suspense>
 				</AppShell.Main>

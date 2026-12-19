@@ -1028,6 +1028,26 @@ describe("pretext exact document transport", () => {
 		});
 	});
 
+	test("PostgreSQL empty tail returns its version without a SQLite lineage probe", async () => {
+		await seedNarrator();
+		sqlite.run(BUMP_MESSAGE_VERSION, ["n1"]);
+		// Exercise the service's backend selection with the existing query fixture.
+		// HTTP admission is separate and must still reject unsupported PG routes.
+		mock.module("../../db", () => ({ db, sqlite, activeDatabaseBackend: "postgres" }));
+		try {
+			expect(await narratorMessageQueries.getPretextDocumentPage("n1")).toEqual({
+				messages: [],
+				minSeq: null,
+				maxSeq: null,
+				hasNext: false,
+				hasPrev: false,
+				messageVersion: 1,
+			});
+		} finally {
+			mock.module("../../db", () => ({ db, sqlite, activeDatabaseBackend: "sqlite" }));
+		}
+	});
+
 	test("rejects a continuation page pinned to a stale document revision", async () => {
 		await seedNarrator();
 		await seedMessage({

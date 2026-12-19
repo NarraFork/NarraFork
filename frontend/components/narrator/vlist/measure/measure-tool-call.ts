@@ -32,7 +32,7 @@
  * The caps (see DETAIL_CAPS):
  *   code / term / diff / generic = 200,  bash & terminal command = 60,
  *   image/video/iframe / skill / knowledge = 400,  streaming bash = 120,
- *   other streaming = 400,  plan = 0.85 × viewport height (falls back to 400).
+ *   other streaming = 400,  plan = 400.
  * When a detail carries its real body `text`, the content height comes from
  * measuring how that text WRAPS at the available width (pretext arithmetic, zero
  * DOM) — bounded to a prefix that can only ever exceed the cap, so sub-cap
@@ -74,11 +74,11 @@ import {
 	diffDocumentLineNoWidth,
 	readDiffRowContent,
 } from "@shared/pretext-layout/diff-core";
+import type { ProjectedToolDetail } from "@shared/pretext-layout/segment-adapter";
 import type {
 	DetailCapKind,
 	ToolAskQuestion,
 	ToolCappedDetail,
-	ToolDetailData,
 	ToolMediaRef,
 	ToolMetaRow,
 	ToolSectionBody,
@@ -90,6 +90,7 @@ import {
 	ASK_QUESTIONS_MAX,
 	CHANGE_ROWS_MAX,
 } from "@shared/pretext-layout/tool-detail";
+import { TOOL_IO_BUDGETS } from "@shared/pretext-layout/tool-io-projection";
 import { sharePreviewHeight } from "@shared/share-preview";
 
 export type {
@@ -177,6 +178,7 @@ import {
 } from "./measure-permission";
 import {
 	layoutPlanTree,
+	PLAN_TREE_BOX_CAP,
 	PLAN_TREE_PAD_X,
 	PLAN_TREE_PAD_Y,
 	PLAN_TREE_SCROLL_GUTTER,
@@ -545,7 +547,7 @@ export const GROUP_BODY_PADDING_LEFT = 4;
 export const GROUP_BODY_BORDER_LEFT = 2;
 
 // ── Detail maxHeight caps (px) — ToolCallCard codeStyle/termStyle + per-detail ─
-/** Central cap table (px). `plan` is a fallback — the live card uses vpHeight. */
+/** Central cap table (px), shared by cold and already-visible cards. */
 export const DETAIL_CAPS: Record<DetailCapKind, number> = {
 	code: 200,
 	term: 200,
@@ -670,14 +672,13 @@ export interface ToolCallData {
 	/**
 	 * How many payload fields are still a preview, and their combined original size.
 	 *
-	 * A COUNT rather than a boolean: field-level truncation can cut several fields of
-	 * one call (an Edit's old_string AND new_string), and the notice reports both
-	 * numbers. Height-AFFECTING: a non-zero count reserves the notice row.
+	 * A count rather than a boolean: field-level truncation can cut several fields of
+	 * one call (an Edit's old_string AND new_string). Not a height signal.
 	 */
 	truncatedLeafCount?: number;
 	truncatedTotalBytes?: number;
 	/** Expanded-body detail summary; null/absent → no detail region. */
-	detail?: ToolDetailData | null;
+	detail?: ProjectedToolDetail | null;
 	/**
 	 * Reflection notice to show INSTEAD of the permission form (danger / plan /
 	 * task / question gates). Mirrors the chunked precedence
@@ -686,20 +687,9 @@ export interface ToolCallData {
 	 */
 	reflection?: ReflectionNoticeData | null;
 	/**
-	 * The live InlinePermission form this card hosts, reserved ARITHMETICALLY.
-	 *
-	 * Before this, the form was a post-paint body: the card was a `minHeight` row whose
-	 * real height arrived one frame later through a ResizeObserver, so every request
-	 * made the card grow twice (once to the arithmetic card, again to the painted form)
-	 * and nothing could animate the second step. `prediction` is the region layout the
-	 * request will paint (execution target, decision reason, feedback box, buttons…),
-	 * so the first frame already reserves the right box; `height`, once the form has
-	 * mounted, is its real painted height and wins — the reader's own input (a
-	 * three-line feedback, the plan editor) and async content (a diff preview) can
-	 * grow it, and only a reading knows.
-	 *
-	 * Both are OUTER heights: `height` includes the form's own top margin, and the
-	 * prediction's `topMargin` is added to its measured body. Absent → no reserve.
+	 * Fixed outer box of a live approval. The transcript supplies a prediction only;
+	 * a host may instead provide an explicit fixed size, including the top margin.
+	 * Neither the editor nor a fetched preview reports its painted height.
 	 */
 	permissionForm?: { prediction: InlinePermissionData; height?: number };
 	/** Rendered inside a run: no border, a trailing 1px divider unless last. */
@@ -786,7 +776,7 @@ export function earliestToolStartMs(timing: ToolTimingStamps): number | null {
 export interface MeasureToolCallOpts {
 	/** Presentation default, separate from a reader's explicit opened preference. */
 	defaultOpened?: boolean;
-	/** Viewport height (px) — plan cards cap their detail at 0.85 × this. */
+	/** Legacy layout input; viewport height no longer changes the detail cap. */
 	viewportHeight?: number;
 	/** L5: recent cards follow `opened`; older ones collapse. Default true. */
 	isRecent?: boolean;
@@ -799,8 +789,7 @@ export interface MeasureToolCallOpts {
 	/**
 	 * True when the card has a live pending permission request (injected by the
 	 * shell). Forces the card expanded so the permission form area is visible; the
-	 * form is mounted by the integration layer and measured after paint, so no
-	 * permission height is baked in here.
+	 * integration layer supplies `data.permissionForm` for the scroll viewport.
 	 */
 	hasPendingPermission?: boolean;
 	/**
@@ -857,6 +846,11 @@ export interface MeasuredToolDetail {
 	kind: "sections";
 	/** Includes the single leading detail margin. */
 	height: number;
+	/** Reclassification added more content than fits the immutable page geometry. */
+	scrollable?: boolean;
+	/** A projected specialized card has no inline text viewer to load the rest. */
+	disclosureTop?: number;
+	retained?: boolean;
 	contentWidth: number;
 	sections: MeasuredToolDetailSection[];
 }
@@ -897,11 +891,12 @@ export interface MeasuredToolCall extends MeasuredElement {
 	/**
 	 * Height reserved for the LIVE permission form (outer, margin included), or 0.
 	 *
-	 * Set from `ToolCallData.permissionForm`: the painted height once known, else the
-	 * arithmetic prediction. The renderer paints the live slot into this reserve; it
-	 * never paints the zero-DOM `permission` copy for it.
+	 * The renderer paints the live slot into this reserve; it never paints the
+	 * zero-DOM `permission` copy for it.
 	 */
 	permissionFormHeight: number;
+	/** Shared by the static replay and its late async/Outline question content. */
+	questionFrameHeight?: number;
 	/**
 	 * Measured reflection notice (present when a gate is running/resolved), else
 	 * null. Takes the permission area's place, exactly like the chunked card.
@@ -1049,9 +1044,9 @@ export function computeDefaultOpen(data: ToolCallData, pendingPermission: boolea
 /**
  * Outer height reserved for a live permission form (see `ToolCallData.permissionForm`).
  *
- * The painted height wins once reported; before that, the prediction is measured with
- * the same zero-DOM model the read-only copy uses, plus its top margin (the live form's
- * `Box mt="xs"` is part of what the observer reads, so both sides describe the same box).
+ * A narrow card can wrap a long execution path or reason into thousands of lines.
+ * Bound the prediction on both sides: even a short form must fit usable controls,
+ * and a long form scrolls internally. Include the form's own top margin.
  */
 export function resolvePermissionFormReserve(
 	form: NonNullable<ToolCallData["permissionForm"]>,
@@ -1062,7 +1057,12 @@ export function resolvePermissionFormReserve(
 		return form.height;
 	}
 	const predicted = measureInlinePermission(form.prediction, innerWidth, lod);
-	return predicted.topMargin + predicted.height;
+	const minimum = form.prediction.hasPreviewLoading
+		? 320
+		: form.prediction.isExitPlanMode
+			? 216
+			: 144;
+	return Math.min(420, Math.max(minimum, predicted.topMargin + predicted.height));
 }
 
 /**
@@ -1096,8 +1096,7 @@ export function resolveToolCallOpened(
 	// shell's toggle writes `!effectiveOpened` into the `expanded` map, so the click
 	// stored `false` into a channel this branch never read, and the card kept its
 	// height with no feedback. Worst on a card that badly needs folding — a denied
-	// ExitPlanMode measures ~1200px (a 0.85×viewport plan body plus its reflection
-	// notice), i.e. more than a screen the reader could not put away.
+	// ExitPlanMode can fill a screen with the plan plus its reflection notice.
 	//
 	// Only an EXPLICIT fold counts, so the default shape of every other L5 card is
 	// unchanged (see the `userCollapsed` field doc).
@@ -1115,11 +1114,12 @@ export function resolveToolCallOpened(
 // Detail region measurement.
 // ─────────────────────────────────────────────────────────────────────────────
 
-/** Resolve the cap for a capped detail (plan uses 0.85 × viewport height). */
-export function resolveDetailCap(cap: DetailCapKind, viewportHeight?: number): number {
-	if (cap === "plan" && viewportHeight && viewportHeight > 0) {
-		return Math.round(viewportHeight * 0.85);
-	}
+/**
+ * All caps are document-independent, including plans. A one-pixel shell resize can
+ * cross a viewport bucket and used to move every open plan by 85px. Keep the old
+ * argument for callers sharing the layout options; overflow scrolls inside the box.
+ */
+export function resolveDetailCap(cap: DetailCapKind, _viewportHeight?: number): number {
 	return DETAIL_CAPS[cap];
 }
 
@@ -1455,12 +1455,12 @@ function cappedBodyHeight(
 	textTruncated?: boolean,
 ): number {
 	const content =
-		contentPx ??
-		(textTruncated === true
+		textTruncated === true
 			? cap
-			: text !== undefined
-				? measureCappedContentHeight(text, cap, availableWidth)
-				: (contentLines ?? 0) * detailContentLineHeight());
+			: (contentPx ??
+				(text !== undefined
+					? measureCappedContentHeight(text, cap, availableWidth)
+					: (contentLines ?? 0) * detailContentLineHeight()));
 	return Math.min(content, cap);
 }
 
@@ -1738,10 +1738,22 @@ function clampedLineCount(text: string, font: string, width: number): number {
 
 /** Place independently measured bodies; labels/gaps belong only to this level. */
 export function measureToolDetail(
-	detail: ToolDetailData,
+	detail: ProjectedToolDetail,
 	innerWidth: number,
 	viewportHeight?: number,
 ): MeasuredToolDetail {
+	// Match by semantic key, not array offset. A fetched payload can change a
+	// specialized classifier's section list (a Markdown prefix can become a tree).
+	const projection = detail.projection
+		? measureToolDetail(detail.projection, innerWidth, viewportHeight)
+		: undefined;
+	const reserved =
+		projection &&
+		new Set(
+			projection.sections
+				.filter(({ measuredBody: { model } }) => model.kind === "capped" && model.textTruncated)
+				.map(({ key }) => key),
+		);
 	const sections: MeasuredToolDetailSection[] = [];
 	let y = DETAIL_TOP_MARGIN;
 	for (const part of detail.sections) {
@@ -1749,7 +1761,12 @@ export function measureToolDetail(
 		const top = y;
 		if (part.label !== undefined) y += typographyMetrics().line.xs + SECTION_LABEL_MARGIN_BOTTOM;
 		const bodyTop = y;
-		const measuredBody = measureToolBody(part.body, innerWidth, viewportHeight);
+		const measuredBody = measureToolBody(
+			part.body,
+			innerWidth,
+			viewportHeight,
+			reserved?.has(part.key),
+		);
 		y += measuredBody.height;
 		sections.push({
 			key: part.key,
@@ -1761,9 +1778,18 @@ export function measureToolDetail(
 			measuredBody,
 		});
 	}
+	// An omitted structured payload still needs a real, fixed scroll viewport
+	// even when its classifier had no inline body to show before the request.
+	const disclosureTop = detail.deferred ? y + (sections.length > 0 ? SECTION_GAP : 0) : undefined;
+	const contentHeight =
+		disclosureTop !== undefined ? disclosureTop + DETAIL_CAPS.code : sections.length > 0 ? y : 0;
+	const height = detail.committedHeight ?? projection?.height ?? contentHeight;
 	return {
 		kind: "sections",
-		height: sections.length > 0 ? y : 0,
+		height,
+		...(disclosureTop !== undefined ? { disclosureTop } : {}),
+		...(contentHeight > height ? { scrollable: true } : {}),
+		...(detail.committedHeight !== undefined ? { retained: true } : {}),
 		contentWidth: innerWidth,
 		sections,
 	};
@@ -1774,16 +1800,19 @@ export function measureToolBody(
 	detail: ToolCappedDetail,
 	innerWidth: number,
 	viewportHeight?: number,
+	reserveCap?: boolean,
 ): MeasuredToolBody<ToolCappedDetail>;
 export function measureToolBody(
 	detail: ToolSectionBody,
 	innerWidth: number,
 	viewportHeight?: number,
+	reserveCap?: boolean,
 ): MeasuredToolBody;
 export function measureToolBody(
 	detail: ToolSectionBody,
 	innerWidth: number,
 	viewportHeight?: number,
+	reserveCap?: boolean,
 ): MeasuredToolBody {
 	switch (detail.kind) {
 		case "gen-ui":
@@ -1815,10 +1844,9 @@ export function measureToolBody(
 		}
 
 		case "plan-tree": {
-			// An outline plan's tree (plan readability): the toolbar line when something is folded,
-			// clamped or opened, then the rows in the plan's capped box (scrolls past 0.85 × viewport, as the
-			// markdown plan did). Rows are laid out by `measure-plan-tree`.
-			const cap = resolveDetailCap("plan", viewportHeight);
+			// Give the outline enough space for its overview before taking any
+			// horizontal room away from quick controls for the overlay scrollbar.
+			const cap = PLAN_TREE_BOX_CAP;
 			const inner = Math.max(1, innerWidth - PLAN_TREE_PAD_X * 2);
 			let layout = layoutPlanTree(detail.tree, detail.view, inner, detail.labels);
 			// A box past its cap scrolls: its rows are laid out clear of the overlay scrollbar's strip.
@@ -1856,6 +1884,19 @@ export function measureToolBody(
 
 		case "capped": {
 			const cap = resolveDetailCap(detail.cap, viewportHeight);
+			// This bit is geometry only. Never put it on the viewer's `textTruncated`
+			// channel: the resolved text is complete and must not trigger another fetch.
+			// An ordinary settled output between the WS and REST leaf limits
+			// occupies the same viewport on either cold path. Keep completeness
+			// separate: an uncut body still needs no fetch or disclosure.
+			const fixedViewport =
+				reserveCap ||
+				detail.textTruncated ||
+				(!detail.live &&
+					!detail.diffDocument &&
+					detail.format !== "media" &&
+					detail.cap !== "plan" &&
+					(detail.text?.length ?? 0) > TOOL_IO_BUDGETS.broadcastLeaf);
 			// Markdown bodies (ExitPlanMode plans) carry real prepared blocks instead
 			// of one opaque fixed block, so the render layer can paint headings/lists/
 			// code the way the chunked card's ContentViewer does.
@@ -1865,7 +1906,7 @@ export function measureToolBody(
 					cap,
 					innerWidth,
 					detail.sourcePath,
-					detail.textTruncated,
+					fixedViewport,
 				);
 				return {
 					kind: "capped",
@@ -1897,18 +1938,21 @@ export function measureToolBody(
 				detail.sharePreview && detail.sharePreview.kind !== "image"
 					? { contentPx: sharePreviewHeight(detail.sharePreview.kind, innerWidth), fit: null }
 					: mediaContentPx(detail.media, detail.contentPx, innerWidth, cap);
-			const capped = detail.diffDocument
-				? measureDiffDocumentHeight(detail.diffDocument, cap, innerWidth)
-				: cappedBodyHeight(
-						cap,
-						detail.contentLines,
-						media.contentPx,
-						detail.text,
-						innerWidth,
-						detail.textTruncated ||
-							(detail.textDocument !== undefined &&
-								detail.textDocument.length > (detail.text?.length ?? 0)),
-					);
+			const capped =
+				// A live Edit's preview is the diff accumulated so far, not a
+				// storage prefix. Only the latter needs a committed viewport.
+				detail.diffDocument && (!fixedViewport || (detail.live && !reserveCap))
+					? measureDiffDocumentHeight(detail.diffDocument, cap, innerWidth)
+					: cappedBodyHeight(
+							cap,
+							detail.contentLines,
+							media.contentPx,
+							detail.text,
+							innerWidth,
+							fixedViewport ||
+								(detail.textDocument !== undefined &&
+									detail.textDocument.length > (detail.text?.length ?? 0)),
+						);
 			const block = makeFixed(capped, "detail-body", 0, {
 				cap,
 				capped,
@@ -2123,6 +2167,7 @@ export function measureToolCall(
 	let permission: MeasuredInlinePermission | null = null;
 	let reflection: MeasuredReflectionNotice | null = null;
 	let permissionFormHeight = 0;
+	let questionFrameHeight: number | undefined;
 	let innerContentH = headerH;
 
 	const detailTop = headerH;
@@ -2134,11 +2179,31 @@ export function measureToolCall(
 	// scrolls into the body's later half (VListContentViewHost) or opens it
 	// fullscreen — so there is nothing to announce and no row to reserve.
 	if (effectiveOpened) {
-		if (data.detail) {
-			detail = measureToolDetail(data.detail, innerWidth, opts.viewportHeight);
-			innerContentH += detail.height;
+		if (data.detail) detail = measureToolDetail(data.detail, innerWidth, opts.viewportHeight);
+		// A compact Send/TeamStatus may acquire any number of delivery rows
+		// after completion. Keep the detail (including its disclosure) scrollable
+		// within the same viewport, even if the first snapshot had no result.
+		const communication = data.toolName === "Send" || data.toolName === "TeamStatus";
+		if (communication && detail) {
+			const height = DETAIL_CAPS.code;
+			detail = { ...detail, height, scrollable: detail.scrollable || detail.height > height };
 		}
-		const belowDetail = headerH + (detail?.height ?? 0);
+		// Decide the *viewport*, not the fetched contents, from this call alone. A
+		// zero-option question may have a tiny or absent replay but still needs room
+		// for an answer. An active Await(question) can also take over the live slot.
+		if (
+			!isStreaming &&
+			!data.reflection &&
+			!data.permissionForm &&
+			!hasPending &&
+			(data.toolName === "AskUserQuestion" ||
+				(preferOpen && (data.toolName === "Ask" || data.toolName === "Await")))
+		) {
+			questionFrameHeight = Math.min(420, Math.max(192, detail?.height ?? 0));
+		}
+		innerContentH +=
+			questionFrameHeight ?? detail?.height ?? (communication ? DETAIL_CAPS.code : 0);
+		const belowDetail = innerContentH;
 		permissionTop = belowDetail;
 		reflectionTop = belowDetail;
 		// A reflection notice REPLACES the permission form, mirroring the chunked
@@ -2152,9 +2217,12 @@ export function measureToolCall(
 			reflection = measureReflectionNotice(data.reflection, innerWidth);
 			innerContentH += reflection.topMargin + reflection.height;
 		} else if (data.permissionForm && !isStreaming) {
-			// The LIVE form's reserve. Real height when the form has painted, otherwise
-			// the prediction, so the card is the right size on the request's first frame.
-			permissionFormHeight = resolvePermissionFormReserve(data.permissionForm, innerWidth, lod);
+			// The editable question banner is not an InlinePermission copy; it has
+			// its own fixed viewport, independent of answer length and draft restore.
+			permissionFormHeight =
+				data.toolName === "AskUserQuestion"
+					? 320
+					: resolvePermissionFormReserve(data.permissionForm, innerWidth, lod);
 			innerContentH += permissionFormHeight;
 		} else if (hasPending && !isStreaming) {
 			// Streaming cards render only StreamingInputDetail — no permission UI.
@@ -2189,6 +2257,7 @@ export function measureToolCall(
 		permission,
 		permissionTop,
 		permissionFormHeight,
+		questionFrameHeight,
 		reflection,
 		reflectionTop,
 		category: data.category,

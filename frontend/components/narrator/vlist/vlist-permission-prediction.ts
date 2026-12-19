@@ -11,19 +11,17 @@
  * arithmetic card, then to the painted form) and neither step could be animated,
  * because the second one was not a layout the shell ever planned.
  *
- * Reserving `measureInlinePermission(prediction)` on the request's first frame puts
- * the form's box into the layout from the start. The painted height, once reported,
- * replaces it (see `ToolCallData.permissionForm`), and a residual difference is a
- * small, planned rebuild instead of an unplanned second growth.
+ * The first-frame reserve is now the FINAL scroll viewport. Drafts, approval
+ * choices, asynchronous diff previews and errors never resize the transcript.
  *
- * ## What is predicted, and what is left to the reading
+ * ## What is predicted
  *
  * Mirrors the regions `InlinePermission` paints for a NON-AskUserQuestion request, in
  * its order: the execution-target block (not for ExitPlanMode), StructSed's preview
  * loading row, the decision reason, the feedback box (empty: the draft restore is
  * sessionStorage-only and invisible here), and the button bar. Wrapped line counts are
  * estimated from character counts against the card's inner width — the prediction
- * only has to be close; the reading makes it exact. A few short strings are measured with
+ * only has to be close, as longer content scrolls. A few short strings are measured with
  * pretext as painted instead, so a card is predicted as well at phone width as at any other:
  * the feedback box's placeholder, since an empty autosize box is as tall as its placeholder,
  * which wraps in a narrow card at a large font size (outline P2 PR 8b review round 1; every
@@ -71,7 +69,7 @@ function isWide(code: number): boolean {
  *
  * Bounded: a pathological 100KB reason costs one pass capped at `MAX_SCAN` chars,
  * beyond which the count is extrapolated — the form's own reason text is short in
- * practice, and the reading corrects any estimate.
+ * practice, and the viewport itself has a fixed upper bound.
  */
 export function estimateLines(text: string, width: number): number {
 	if (!text) return 0;
@@ -221,15 +219,14 @@ export interface PermissionPredictionContext {
 }
 
 /**
- * The region layout a live InlinePermission form paints on its first frame, or null
- * when the request is not hosted by an InlinePermission form at all (AskUserQuestion
- * mounts its own banner, whose height stays on the dynamic path).
+ * The initial layout of an approval. The question banner uses a fixed viewport
+ * rather than estimating its editable answers from the initial question list.
  */
 export function predictInlinePermission(
 	permission: PendingPermission,
 	ctx: PermissionPredictionContext,
-): InlinePermissionData | null {
-	if (permission.toolName === "AskUserQuestion") return null;
+): InlinePermissionData {
+	if (permission.toolName === "AskUserQuestion") return { readOnly: !ctx.canDecide };
 	// An outline session's plan (outline P2 PR 8): summary lines, the feedback box and the
 	// buttons, which wrap at phone width (review round 1 U1).
 	const plan =
