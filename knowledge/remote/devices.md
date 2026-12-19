@@ -5,6 +5,7 @@ summary: 设备注册与连接、设备上的执行器（executor）、文件传
 anchors:
   - server/services/device-service.ts
   - server/services/device-connection-service.ts
+  - server/lib/device-rpc-not-sent.ts
   - server/services/executor-backend.ts
   - server/services/device-transfer-service.ts
   - server/services/device-transfer-task-store.ts
@@ -98,7 +99,7 @@ keywords:
   - upgrade_in_place
   - 升级远端执行器
 status: draft
-verified_at: ce00959c738966924fe24a311e760b9a458da959
+verified_at: f97fdf05327e8069a5f06fdb3a3d0f2563fffbe6
 ---
 # 设备与远程执行
 
@@ -142,7 +143,7 @@ verified_at: ce00959c738966924fe24a311e760b9a458da959
 - 文件传输：控制面走 `transfer.*` RPC，数据面走二进制块帧，按偏移流式读写、写 `.part` 文件、可暂停/恢复/取消；任务持久化在 `device_transfer_tasks`，服务重启时进行中的任务被标记为暂停（`TRANSFER_RESTART_PAUSE_NOTICE`）。路由 `/:id/transfer-tasks*`。
 
 ## 从哪读起
-- `server/services/device-connection-service.ts`：连接、握手、`sendRpc`。
+- `server/services/device-connection-service.ts`：连接、握手、`sendRpc`。发送前就拒绝的调用（离线、连接代数不符、缺特性、并发上限、写帧失败）在错误上做标记（`lib/device-rpc-not-sent.ts:markRpcNotSent`），调用方用 `wasRpcNotSent` 把它们和飞行中被断开打断的调用分开（两者都可能是 `DeviceOfflineError`）：前者设备不可能做过，后者可能做过。
 - `server/services/executor-backend.ts`（`ExecutorBackend`，原 `device-remote-backend.ts` 的 `RemoteBackend`）：把工具调用翻译成 RPC，对任何执行器端点都一样；`device-connection-service.ts:executorBackendFor(端点 ID)` 按连接的 hello 造它，设备的经 `setExecutorBackendResolver` 接入 `lib/agent/execution/registry.ts`（本地执行器端点返回 null）。
 - `executor/internal/rpc`、`internal/handlers`：Go 侧分发与各方法实现；`executor/README.md` 是安装说明（线索，未逐条核实）。
 - `server/routes/devices.ts`：管理 API。

@@ -688,6 +688,11 @@ export class LocalExecutorSupervisor {
 		return this.listenTargetOf(this.current);
 	}
 
+	/** Connected through this supervisor's own dial now: {@link ensure} would answer at once. */
+	isReady(): boolean {
+		return this.dial !== undefined && this.deps.isOnline();
+	}
+
 	/**
 	 * Connect to the local executor, starting one when none answers. Concurrent
 	 * callers share one attempt. After success the supervisor keeps it running:

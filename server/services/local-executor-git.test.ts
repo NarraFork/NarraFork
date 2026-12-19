@@ -29,6 +29,9 @@ const executor = {
 } as unknown as ExecutionBackend;
 mock.module("./local-executor-git", () => ({
 	localExecutorGitBackend: async () => (routed ? executor : null),
+	// The `executor` route: no call quietly runs in-process (local-executor-git-fallback.test.ts).
+	localExecutorGitFallsBack: async () => false,
+	withInProcessGitFallback: <S>(service: S) => service,
 }));
 const { gitManagementService, getGitWorkspaceStatus, localExecutorGitStatusQueryKey } =
 	await import("./git-management-service");

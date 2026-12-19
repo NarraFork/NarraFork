@@ -16,6 +16,7 @@ import {
 	DEVICE_PROTOCOL_VERSION,
 	type DeviceAuthChallengeFrame,
 } from "../../lib/agent/execution/rpc-types";
+import { wasRpcNotSent } from "../../lib/device-rpc-not-sent";
 import { eventBus } from "../../lib/event-bus";
 import {
 	LOCAL_EXECUTOR_DEVICE_REF,
@@ -67,6 +68,8 @@ async function startFakeLocalExecutor(options: {
 	proofToken?: string;
 	/** Named in its RPC results, to tell two executors apart. */
 	name?: string;
+	/** Calls of this method get no answer. */
+	holdMethod?: string;
 }): Promise<FakeExecutor> {
 	const dir = await mkdtemp("/tmp/nfl-test-");
 	const socket = join(dir, "executor.sock");
@@ -115,7 +118,7 @@ async function startFakeLocalExecutor(options: {
 			);
 		} else if (frame.type === "hello_ack") {
 			onAck(frame);
-		} else if (frame.type === "rpc") {
+		} else if (frame.type === "rpc" && frame.method !== options.holdMethod) {
 			ws.send(
 				JSON.stringify({
 					type: "rpc_result",
@@ -217,6 +220,39 @@ describe("local executor connection", () => {
 		await offline;
 		expect(isDeviceOnline(LOCAL_EXECUTOR_ENDPOINT_ID)).toBe(false);
 		expect(await deviceRowCount()).toBe(rowsBefore);
+	});
+
+	test("calls refused before sending are told apart from calls a disconnect broke", async () => {
+		initDeviceConnectionService();
+		const token = "nfl_local-not-sent-test";
+		const fake = await startFakeLocalExecutor({ token, holdMethod: "fs.stat" });
+		const online = nextStatus("online");
+		startLocalExecutorDial(fake.url, localExecutorCredential(token));
+		await online;
+		const lacking = await sendRpc(
+			LOCAL_EXECUTOR_ENDPOINT_ID,
+			"session.list",
+			{},
+			{ requiredFeatures: ["not.a.feature.v1"] },
+		).catch((error: unknown) => error);
+		expect(lacking).toMatchObject({ name: "DeviceCapabilityError" });
+		expect(wasRpcNotSent(lacking)).toBe(true);
+
+		const inFlight = sendRpc(LOCAL_EXECUTOR_ENDPOINT_ID, "fs.stat", { path: "/" }).catch(
+			(error: unknown) => error,
+		);
+		const offline = nextStatus("offline");
+		fake.stop();
+		await offline;
+		const broken = await inFlight;
+		expect(broken).toMatchObject({ name: "DeviceOfflineError" });
+		expect(wasRpcNotSent(broken)).toBe(false);
+
+		const unsent = await sendRpc(LOCAL_EXECUTOR_ENDPOINT_ID, "session.list", {}).catch(
+			(error: unknown) => error,
+		);
+		expect(unsent).toMatchObject({ name: "DeviceOfflineError" });
+		expect(wasRpcNotSent(unsent)).toBe(true);
 	});
 
 	test("an executor holding a different token never comes online", async () => {

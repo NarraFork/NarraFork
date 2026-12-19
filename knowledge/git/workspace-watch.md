@@ -5,6 +5,7 @@ summary: git 工作区的访问范围、改动归属、文件监听，以及 git
 anchors:
   - server/services/local-executor-git.ts
   - server/services/local-executor-git.test.ts
+  - server/services/local-executor-git-fallback.test.ts
   - server/services/__tests__/git-workspace-consistency.cases.ts
   - server/services/__tests__/git-workspace-consistency.local.test.ts
   - server/services/__tests__/git-workspace-consistency.executor.integration.ts
@@ -44,7 +45,7 @@ keywords:
   - 改动归属
   - file_attributions
 status: draft
-verified_at: ce00959c738966924fe24a311e760b9a458da959
+verified_at: f97fdf05327e8069a5f06fdb3a3d0f2563fffbe6
 ---
 # 工作区归属与监听
 
@@ -61,7 +62,7 @@ verified_at: ce00959c738966924fe24a311e760b9a458da959
 - 指纹变化后：HEAD/refs 变化清发现缓存；失效 git 状态缓存并标脏，1s 节流后重取状态、行统计与状态分页，推送带 `revision` 的快照（文件最多 200 个、JSON 约 128KB，超出折半）；此外每 60s 强制复核一次。`git:workspace_invalidated` 事件（本服务写操作也会发）同样触发标脏。
 - 暂存列表元数据（SQLite/WAL）在每轮探测前先采样，变化发 `git:staging_lists_changed`；这条链路不依赖 git 命令成功（`probeGitWatch`）。细节见 [暂存与变更列表](staging.md)。
 - 推送走叙述者 WebSocket 的 git 订阅（`git-workspace-ws.ts`）：每个订阅先过上面的授权；socket 发送缓冲超过 256KB 就关闭连接（1013）要求重连，不静默丢消息。
-- `git-management-service.ts`：`await gitManagementService(target)` 远程设备返回远程 git 服务；本地默认返回 `gitService`，`git.workspace` 路由到本机执行器时（S1，只在设置 `workspace.executorRoutes["git.workspace"]` 选了 `executor` 时；`local-executor-git.ts:localExecutorGitBackend`）返回同一个远程 git 服务，但带 `local` 选项：状态结果用 `localExecutorGitStatusQueryKey`（`["local", 路径, "local-executor"]`，本地失效能命中，又不和进程内结果混用，执行器的摘要可能缺行统计），写操作先拿进程内的 `withWorktreeLock`（和暂存列表、工作树生命周期互斥，HTTP 请求里同样 500ms 拿不到就 409），写完再 `invalidateStatus`；执行器拒绝不带身份的写，所以调用方没给身份时，提交和暂存先用 `git-service.ts:gitService.hostIdentity`（`git var GIT_AUTHOR_IDENT`/`GIT_COMMITTER_IDENT`）取这台机器上 Git 本来会用的身份再发，和进程内一致；取不到名字或邮箱就不发，执行器照常报错。两种实现由同一组一致性用例约束（`__tests__/git-workspace-consistency.cases.ts`：进程内在主 CI 跑，`.executor.integration.ts` 在 executor 工作流用真执行器跑，并打印状态读取的 p50/p95 对比）。全部丢弃时，已暂存的新文件两边都保留（仍为已暂存、文件还在），有专门的用例。连接刚断开时选了 `executor` 报 503，`auto`（S2 起）记一次回退并走进程内。变更列表、暂存列表、状态分页和行统计仍在进程内。监听（`git-workspace-watch.ts:probeGitWatchFacts`）对路由到执行器的本地目标和远程设备走同一段（`watch` 操作，无 watch 特性时用 status/fullDiff/stashList），暂存列表状态仍由进程内探测；状态分页读取以授权后的 workspaceKey 为界，每页独立授权。
+- `git-management-service.ts`：`await gitManagementService(target)` 远程设备返回远程 git 服务；本地默认返回 `gitService`，`git.workspace` 路由到本机执行器时（S1，只在设置 `workspace.executorRoutes["git.workspace"]` 选了 `executor` 时；`local-executor-git.ts:localExecutorGitBackend`）返回同一个远程 git 服务，但带 `local` 选项：状态结果用 `localExecutorGitStatusQueryKey`（`["local", 路径, "local-executor"]`，本地失效能命中，又不和进程内结果混用，执行器的摘要可能缺行统计），写操作先拿进程内的 `withWorktreeLock`（和暂存列表、工作树生命周期互斥，HTTP 请求里同样 500ms 拿不到就 409），写完再 `invalidateStatus`；执行器拒绝不带身份的写，所以调用方没给身份时，提交和暂存先用 `git-service.ts:gitService.hostIdentity`（`git var GIT_AUTHOR_IDENT`/`GIT_COMMITTER_IDENT`）取这台机器上 Git 本来会用的身份再发，和进程内一致；取不到名字或邮箱就不发，执行器照常报错。两种实现由同一组一致性用例约束（`__tests__/git-workspace-consistency.cases.ts`：进程内在主 CI 跑，`.executor.integration.ts` 在 executor 工作流用真执行器跑，并打印状态读取的 p50/p95 对比）。全部丢弃时，已暂存的新文件两边都保留（仍为已暂存、文件还在），有专门的用例。连接刚断开时选了 `executor` 报 503，`auto`（S2 起）记一次回退并走进程内。`auto` 时每次调用执行器没能接的也改由进程内做（`local-executor-git.ts:withInProcessGitFallback` 包一层，同名方法交给 `gitService` 重做并记一次回退；`remote-git-service.ts` 带 `local.fallBack` 时把这类失败抛成 `LocalExecutorGitNotServedError`）：写操作只在确定没发出时（`device-rpc-not-sent.ts:wasRpcNotSent`：离线、连接已换、缺特性、调用队列满），读操作另加执行器中途断开（`DeviceOfflineError`/`DeviceConnectionChangedError`），以及执行器缺某项子特性（行统计、提交预览、分支、切换分支、推拉）。执行器自己的回答（如 git 报错）、超时、和已发出的写不回退，写照旧报"结果可能不确定"；选了 `executor` 时什么都不回退。变更列表、暂存列表、状态分页和行统计仍在进程内。监听（`git-workspace-watch.ts:probeGitWatchFacts`）对路由到执行器的本地目标和远程设备走同一段（`watch` 操作，无 watch 特性时用 status/fullDiff/stashList），暂存列表状态仍由进程内探测；状态分页读取以授权后的 workspaceKey 为界，每页独立授权。
 
 - WebSocket 帧（`shared/git-workspace-events.ts`）：客户端发 `git_workspace_subscribe`/`git_workspace_unsubscribe`/`git_workspace_refresh`；服务端回 `git_workspace_subscribed`、`git_workspace_snapshot`、`git_workspace_changed`、`git_workspace_staging_observation`、`git_workspace_staging_lists_changed`、`git_workspace_error`。视图分 summary 与 details，只有 details 才带文件列表与逐文件行统计。
 - 叙述者头部的 Git 摘要走 `GET /:id/git/summary`（`narrator-git-summary.ts:getNarratorGitSummary`）：只做授权后的发现（15 秒上限），不扫状态与 diff；拒绝时返回 `access_denied` 的占位工作区，其他异常返回 null 让前端重试；若发现期间 `workspaceRevision` 已变则返回 null，避免用新事实标注旧详情。
