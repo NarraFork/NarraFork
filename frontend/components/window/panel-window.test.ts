@@ -7,6 +7,7 @@ import {
 	normalizePanelWindowDescriptor,
 	openPanelInWindow,
 	PANEL_WINDOW_DESCRIPTOR_MAX_BYTES,
+	PANEL_WINDOW_FEATURES,
 	type PanelWindowDescriptor,
 	panelWindowTitle,
 	parsePanelWindowDescriptor,
@@ -36,6 +37,89 @@ describe("buildPanelWindowHref + parsePanelWindowDescriptor", () => {
 			panelType: "chat",
 			narratorId: "n1",
 		});
+	});
+
+	test("a UI preview window carries only the bounded visible tool identity", () => {
+		const identity = {
+			panelType: "ui-preview",
+			narratorId: "-user_1",
+			toolUseId: "function:GenUI/1",
+			toolCallId: "call/1",
+		} as const;
+		const target = {
+			...identity,
+			title: "private title",
+			path: "private path",
+			source: "private markup",
+			file: { directory: "private workspace" },
+			formToolUseId: "other",
+			draft: { field: "private answer" },
+			token: "credential",
+		};
+		expect(roundtrip(target)).toEqual(identity);
+		expect(buildPanelWindowHref(target)).toBe(buildPanelWindowHref(identity));
+		expect(panelWindowTitle(identity)).toBe("GenUI");
+		for (const [field, limit] of Object.entries({
+			narratorId: 128,
+			toolUseId: 200,
+			toolCallId: 128,
+		})) {
+			const exact = { ...identity, [field]: "x".repeat(limit) };
+			expect(roundtrip(exact)).toEqual(exact);
+			for (const value of [
+				undefined,
+				1,
+				{},
+				"",
+				" ",
+				".",
+				"..",
+				"a/./b",
+				"../a",
+				"a/..",
+				"a//b",
+				"/a",
+				"a/",
+				"a\\b",
+				"a/%2e%2e/b",
+				"a?query",
+				"a#hash",
+				"id\n",
+				"x".repeat(limit + 1),
+			]) {
+				const bad = { ...identity, [field]: value };
+				expect(normalizePanelWindowDescriptor(bad)).toBeNull();
+				expect(parsePanelWindowDescriptor(JSON.stringify(bad))).toBeNull();
+			}
+		}
+	});
+
+	test("only UI previews opt out of the opener and its session storage", () => {
+		const original = Object.getOwnPropertyDescriptor(globalThis, "window");
+		const calls: string[][] = [];
+		Object.defineProperty(globalThis, "window", {
+			configurable: true,
+			value: { open: (...args: string[]) => calls.push(args) },
+		});
+		try {
+			const preview = {
+				panelType: "ui-preview",
+				narratorId: "n",
+				toolUseId: "t/1",
+				toolCallId: "c/1",
+			} as const;
+			const chat = { panelType: "chat", narratorId: "n" } as const;
+			expect(openPanelInWindow({ ...preview, toolCallId: ".." })).toBe(false);
+			expect(openPanelInWindow({ ...preview, draft: "private" })).toBe(true);
+			expect(openPanelInWindow(chat)).toBe(true);
+			expect(calls).toEqual([
+				[buildPanelWindowHref(preview), "_blank", `${PANEL_WINDOW_FEATURES},noopener,noreferrer`],
+				[buildPanelWindowHref(chat), "_blank", PANEL_WINDOW_FEATURES],
+			]);
+		} finally {
+			if (original) Object.defineProperty(globalThis, "window", original);
+			else Reflect.deleteProperty(globalThis, "window");
+		}
 	});
 
 	test("round-trips every narrator-bound singleton kind", () => {

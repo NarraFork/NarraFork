@@ -103,6 +103,7 @@ export interface BuildPretextDocumentLayoutOptions {
 	canOfferModelTest?: (errorText: string) => boolean;
 	resolveHasPendingPermission?: (toolUseId: string | undefined) => boolean;
 	resolveQuestionStatus?: (toolUseId: string | undefined) => string | undefined;
+	closedGenUiRequests?: ReadonlySet<string>;
 	/** First-frame layout of a live InlinePermission form (see AdapterContext). */
 	resolvePermissionFormPrediction?: (toolUseId: string | undefined) => unknown;
 	/** Painted height of that form once it has mounted (see AdapterContext). */

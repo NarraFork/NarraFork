@@ -32,13 +32,14 @@ keywords:
   - DatabaseStorageUnsupportedError
   - bun-sql
 status: draft
-verified_at: d206ac78e22b2d6a69dd75ec58fe3499b62e87d8
+verified_at: 469a73619ec52591c2e6cf2bbff413f2b7524948
 ---
 # PostgreSQL 后端
 
 默认后端是 SQLite；PostgreSQL 是显式选择的第二后端，目前只覆盖部分业务存储。选 PG 后整个进程只用 PG，不会与 SQLite 混用。
 
 ## 关键规则
+- `narrator_questions` 同步了 GenUI 表单的指派与提交字段，但业务写入和恢复尚依赖 SQLite 同一事务。`gen-ui/input-request.ts:assertInputRequestBackend` 在 PG 或独立消息引用后端拒绝开立、查看和提交，避免落到另一套收件箱。
 - 选择：`NF_DATABASE_BACKEND` 环境变量或 settings 的 `database.backend`，值只能是 `sqlite`（默认）或 `postgres`，未知值启动即报错。选 postgres 还必须有 `NF_DATABASE_URL`（其次 `DATABASE_URL`）；只有 `DATABASE_URL` 不会选中 PG；URL 不允许写进 settings.json（`postgres-runtime.ts:resolveDatabaseBackendConfig`）。选 PG 时不得再设 `NF_READ_BACKEND` / `NF_WRITE_BACKEND`。
 - 启动分阶段、失败即终止、无 SQLite 回退：连接探测 → `drizzle-postgres` 迁移 → `ensurePgFts` → FTS 回填就绪（`PostgresStartupError` 标明阶段，错误信息会抹掉 URL 密码）。
 - PG 模式下 `server/db/index.ts` 不打开任何 SQLite 连接，`db` / `sqlite` 变成访问即抛错的代理；仍读 SQLite 句柄的代码路径会明确失败，而不是悄悄写第二个库。实例锁照常获取。

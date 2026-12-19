@@ -55,8 +55,58 @@ describe("GenUI file preview classification", () => {
 			historyUnavailable: true,
 		});
 	});
+	test("an inline preview can reopen the exact visible row, not just a reused provider id", () => {
+		const body = classifyToolDetail({
+			toolName: "GenUI",
+			toolUseId: "reused",
+			toolCallId: "visible-copy",
+			category: "generic",
+			status: "success",
+			inputJson: { action: "render", source: "<Text>Demo</Text>" },
+		})?.sections[0].body;
+		expect(body).toMatchObject({ kind: "gen-ui", stateKey: "reused", toolCallId: "visible-copy" });
+	});
+	test("input requests are inert until a successful host receipt; the row never executes input source", () => {
+		const input = {
+			action: "request",
+			title: "Plan",
+			size: "md",
+			source: "<Button onClick={submit()}>Go</Button>",
+		};
+		const project = (status: string, requestId?: string) =>
+			classifyToolDetail({
+				toolName: "GenUI",
+				category: "generic",
+				toolUseId: "use",
+				toolCallId: "row",
+				status,
+				inputJson: input,
+				metadata: { genUiRequest: { version: 1, requestId } },
+			})?.sections[0]?.body;
+		for (const state of ["running", "pending", "fail"])
+			expect(project(state, "req")?.kind).not.toBe("gen-ui");
+		expect(project("success", "../wrong")?.kind).not.toBe("gen-ui");
+		const partial = classifyToolDetail({
+			toolName: "GenUI",
+			toolUseId: "use",
+			category: "generic",
+			status: "running",
+			isStreaming: true,
+			inputJson: { source: input.source },
+		});
+		expect(partial?.sections[0]?.body.kind).not.toBe("gen-ui");
+		expect(project("success", "req")).toMatchObject({
+			kind: "gen-ui",
+			file: null,
+			requestId: "req",
+			stateKey: "use",
+			toolCallId: "row",
+			contentPx: 400,
+		});
+		expect(project("success", "req")).not.toHaveProperty("text");
+	});
 	test("a running wait: true render answers its call; a finished one does not", () => {
-		const classify = (status: string) =>
+		const classify = (status?: string) =>
 			classifyToolDetail({
 				toolName: "GenUI",
 				toolUseId: "form-use",
@@ -69,7 +119,29 @@ describe("GenUI file preview classification", () => {
 				},
 			})?.sections[0].body;
 		expect(classify("running")).toMatchObject({ kind: "gen-ui", formToolUseId: "form-use" });
+		// An incomplete stream is never permission to post a waiting answer to chat.
+		expect(classify()).toMatchObject({ formToolUseId: "form-use" });
+		for (const status of ["denied", "failed", "cancelled"]) {
+			expect(classify(status)).toMatchObject({ formEnded: true, file: null });
+			expect(classify(status)).not.toHaveProperty("text");
+		}
 		expect(classify("completed")).not.toHaveProperty("formToolUseId");
+		expect(classify("completed")).toMatchObject({
+			formEnded: true,
+			file: null,
+			stateKey: "form-use",
+		});
+		expect(classify("completed")).not.toHaveProperty("text");
+		const endedFile = classifyToolDetail({
+			toolName: "GenUI",
+			toolUseId: "form-use",
+			toolCallId: "row1",
+			category: "generic",
+			status: "success",
+			inputJson: { action: "render", path: "prototype", wait: true },
+			metadata: { genUi: fileReference, genUiForm: { version: 1, status: "timeout" } },
+		})?.sections[0].body;
+		expect(endedFile).toMatchObject({ formEnded: true, file: null, toolCallId: "row1" });
 		const plain = classifyToolDetail({
 			toolName: "GenUI",
 			toolUseId: "plain-use",

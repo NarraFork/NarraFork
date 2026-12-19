@@ -58,13 +58,14 @@ keywords:
   - 首 token 超时
   - tool-output 截断
 status: draft
-verified_at: dc73d49fa6c947b5efe97dae7d2c8981cf1b5f34
+verified_at: d42df3d140b7e52ac9e879c7f18086b4be3b63a3
 ---
 # Agent Loop
 
 叙述者的一次响应由 `agentLoop`（异步生成器，产出 `AgentEvent`）驱动：按轮（turn）向模型发请求、流式解析、执行工具，直到模型不再调用工具或达到上限。它不负责持久化，持久化由宿主根据产出的事件完成。
 
 ## 关键规则
+- `tool-executor.ts` 构造通用工具钩子参数时在截断之前保护 GenUI 的 `request`：前后钩子收到动作名而不见表单，后钩子不传该动作的创建回执。`Question` 的前后钩子入参只给路由字段，后钩子收到的结果先按结构移除表单记录、答案与备注，再截取前 2000 个字符。既有审批、前钩子的阻断权和模型实际收到的工具结果不变。
 - 轮数上限取 `min(config.maxTurns ?? settings.agent.maxTurns, 搜索执行域剩余轮数)`，默认设置为 1000（`loop.ts:agentLoopInMetadataSnapshot`、`settings/defaults.ts`）。外层 `turnLoop` 每轮先检查 abort 和 guidance 信号。
 - 上下文占用：实测 promptTokens（除以本地生效窗口）优先于网关的 `contextUsagePercentage`；网关百分比只在没有实测时于 `finishRequest` 发出一次（细节见[上下文与压缩](../narrator/context.md)）。
 - 每个请求的历史都由 `history-build.ts:buildAdapterHistory` 构造：先对行做仅供模型的投影（AskUserQuestion、计划正文替换为路径引用、剥离引用标记、文件引用展开、原生媒体投影、发送者标注、tool_use id 去重、工具加载投影），都在内存副本上，数据库行不变；再交给适配器的 `buildHistory`。投影之间会按约 8ms 让出事件循环。

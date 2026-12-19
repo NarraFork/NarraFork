@@ -1166,6 +1166,9 @@ export const narratorQuestions = pgTable(
 			.references((): PgColumn => narratorToolCalls.id, { onDelete: "cascade" }),
 		toolUseId: text("tool_use_id").notNull(),
 		questionsJson: jsonText("questions_json").notNull(),
+		assignedUserId: text("assigned_user_id"),
+		assignmentVersion: integer("assignment_version").notNull().default(1),
+		submissionId: text("submission_id"),
 		context: text("context"),
 		resolutionJson: jsonText("resolution_json"),
 		withdrawReason: text("withdraw_reason"),
@@ -4807,7 +4810,7 @@ export const teamWorkEvents = pgTable(
 // biome-ignore format: coverage is parsed as strict JSON by parity tooling.
 export const POSTGRES_SCHEMA_COVERAGE = {
   "tableCount": 157,
-  "columnCount": 2013,
+  "columnCount": 2016,
   "tables": [
     {
       "exportName": "permissionRuleRequests",
@@ -11270,6 +11273,35 @@ export const POSTGRES_SCHEMA_COVERAGE = {
           "mode": "json",
           "pgType": "text",
           "notNull": true,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "assignedUserId",
+          "name": "assigned_user_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "assignmentVersion",
+          "name": "assignment_version",
+          "kind": "integer",
+          "pgType": "integer",
+          "notNull": true,
+          "primary": false,
+          "unique": false,
+          "defaultValue": "1",
+          "defaultExpression": "1"
+        },
+        {
+          "property": "submissionId",
+          "name": "submission_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": false,
           "primary": false,
           "unique": false
         },

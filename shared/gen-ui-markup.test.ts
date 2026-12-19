@@ -109,6 +109,20 @@ describe("UI markup parser", () => {
 		);
 	});
 
+	test("strict snapshots diagnose implicit closes and overwritten or omitted values only on opt-in", () => {
+		for (const source of [
+			'<Stack><TextInput bind="note" />',
+			'<TextInput bind="x" bind="y" />',
+			'<Button onClick={sendPrompt("no")} onClick={submit()}>OK</Button>',
+			"<Select data={[{value:'one',value:'two'}]} />",
+			"<TextInput bind={undefined} />",
+		]) {
+			expect(parseUiMarkup(source).diagnostics).toEqual([]);
+			expect(parseUiMarkup(source, { strict: true }).diagnostics.length).toBeGreaterThan(0);
+		}
+		expect(parseUiMarkup(DASHBOARD, { strict: true })).toEqual(parseUiMarkup(DASHBOARD));
+	});
+
 	test("unsupported expressions omit only their own attribute", () => {
 		// The placeholder is literal on purpose: template interpolation is not evaluated.
 		const literal = ["a$", "{b}"].join("");

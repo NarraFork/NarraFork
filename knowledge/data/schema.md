@@ -10,6 +10,7 @@ anchors:
   - server/services/narrator-activity-stamp.ts
   - server/db/offline-connection.ts
   - server/db/schema.ts
+  - scripts/lib/__tests__/check-postgres-schema-parity.test.ts
   - server/db/relations.ts
   - server/db/index.ts
   - server/db/ensure-columns.ts
@@ -36,7 +37,7 @@ keywords:
   - db 句柄
   - bun:sqlite
 status: draft
-verified_at: 362366a43d835ef9d6e21eeda4e8bb716c82e41e
+verified_at: cc81c1dbe6904e5a4bd307d590217df46550c367
 ---
 # 表结构与 Drizzle
 
@@ -44,6 +45,7 @@ SQLite 表结构的唯一来源是 `server/db/schema.ts`（Drizzle `sqliteTable`
 
 ## 关键规则
 - 主键是文本：多数表 `id: text("id").primaryKey()`，值来自 `server/lib/id.ts:generateId`（nanoid，默认 21 字符）；`generateShortId` 默认 8 字符。部分关联表用复合主键（`primaryKey({ columns: [...] })`）。
+- `narrator_questions` 按 origin 区分普通问卷与 `input_request`。新表单有 `assigned_user_id`、`assignment_version`（默认 1）、`submission_id`，原工具调用唯一索引仍负责防重放。保留既有数据迁移范围：用户 ZIP 不复制待答状态、提交凭据或执行主体，导入的历史工具行不授予答复权限；清理调用时按外键级联。
 - FTS5 虚拟表不在 Drizzle schema 里，由 `fts.ts` 单独管理；`drizzle.config.ts` 用 `tablesFilter: ["!*_fts*"]` 把它们排除出迁移生成。
 - 可写主库连接只能经 `connection.ts:openDatabase` 打开：设置 WAL、`synchronous=NORMAL`、`foreign_keys=ON`、`busy_timeout=250`（刻意很短，锁冲突交给应用层重试）、`wal_autocheckpoint=1000`、`journal_size_limit=64 MiB`（生产主连接随后由 WAL 检查点线程改成 0，见[主线程性能规则](../platform/main-thread.md)），并在测试进程里拒绝打开真实 `~/.narrafork` 库（主库和旁边的前缀快照文件都算，`assertNotRealDatabaseInTests`）。
 - 服务进程之外写主库的运维工具（`db/migrate.ts`、`server/scripts/repair-plugin-authority.ts`）经 `db/offline-connection.ts:openOfflineDatabase` 打开：先拿数据目录的实例锁（`lib/instance-lock.ts:acquireInstanceLock`，与服务启动时同一把），活着的服务持锁时抛 `LiveServiceHoldsDatabaseError` 拒绝写，写的期间服务也起不来，进程退出时释放；陈旧锁照服务启动的规则清掉，`NARRAFORK_FORCE_UNLOCK=1` 可强行接管。`server/scripts/approve-all.ts` 是运行中服务的 HTTP 客户端，不拿锁，它每轮只经 `openDatabase` 写一条短期 `auth_sessions` 行并立即关闭连接。
@@ -53,7 +55,7 @@ SQLite 表结构的唯一来源是 `server/db/schema.ts`（Drizzle `sqliteTable`
 - `narrators.title_slug` 存 `slugifyTaskAlias(title)`，`alias_selector` 存持久化的 `subagent-alias:`。两列可空；空字符串表示已检查且没有值。旧行由 `alias-selector-backfill.ts` 在启动时补上。导入时插入和覆盖的行按当前 title 与 traits 重算，其余 NULL 行再补。
 - `narrators` 上的 `*_override` 三态列（如 `compact_use_primary_model_override`，NOT NULL 默认 `inherit`）表示会话对实例设置的覆盖；新增这类列要带默认值，旧快照导入时才不会失败。
 - `narrator_communication_nodes` 单独记录通讯父节点、原始父节点和版本，不改写会话的历史父节点或生命周期控制者；`narrator_communication_peers` 以规范排序的端点对记录一条精确的双向联系，不传递可达性，也不授予 ACL。
-- PG 的 `server/db/postgres-schema.ts` 是由 `scripts/generate-postgres-schema.ts` 从本文件转译出的生成物，文件头写明不可手改；`scripts/check-postgres-schema-parity.ts` 检查两边一致。
+- PG 的 `server/db/postgres-schema.ts` 是由 `scripts/generate-postgres-schema.ts` 从本文件转译出的生成物，文件头写明不可手改；`scripts/check-postgres-schema-parity.ts` 检查两边一致。增删列时同步更新 `check-postgres-schema-parity.test.ts` 的总列数及对应表断言。
 - 迁移文件不手写，流程见 [迁移](migrations.md)。
 - `type-level-claims.probe.ts` 是一份纯类型层面的反例（异步回调能通过 `=> T` / `=> void` 的包装签名），配合 `transaction-atomicity-contract.test.ts` 说明类型系统挡不住事务回调里的 async，该约束靠 `transaction-atomicity-contract.test.ts` 守。
 

@@ -1,3 +1,5 @@
+import type { GenUiKitBundle } from "./gen-ui-kit";
+
 /** Ordinary workspace files, not a second document/revision store. */
 export const GEN_UI_DIRECTORY = ".narrafork/gen_ui";
 export const GEN_UI_ENTRY = "App.tsx";
@@ -24,8 +26,8 @@ export interface GenUiPreview {
 	files: string[];
 	/** Content identity of the exact source snapshot consumed by the compiler. */
 	sourceHash?: string;
-	/** Set when the build targets the project's component kit instead of the built-in runtime. */
-	kit?: { hash: string };
+	/** Historical previews carry their signed runtime when the active workspace cannot serve it. */
+	kit?: { hash: string; bundle?: GenUiKitBundle };
 }
 
 export const GEN_UI_FILE_LIMITS = Object.freeze({

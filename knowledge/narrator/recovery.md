@@ -36,13 +36,14 @@ keywords:
   - rewindHistoryForRetry
   - keepMessageIds
 status: draft
-verified_at: 1895cb5abc3f6e3e8688a0d9ef0969054d3264e6
+verified_at: 469a73619ec52591c2e6cf2bbff413f2b7524948
 ---
 # 中断与恢复
 
 一轮运行被打断时的三类善后：请求层错误（上下文超长、瞬时错误）自动重试；半截输出清理；子代理未完成工作的接续。进程重启与更新后的整体恢复见 [实例锁、完整性与重启恢复](../platform/instance-recovery.md)，本节只记录它会调用的输出清理。
 
 ## 关键规则
+- 异步问卷和 GenUI 输入请求的恢复依据是已提交的回答或跳过消息。`narrator-session.ts:recoverPendingQuestionAnswerDeliveries` 分页核对原消息、问题归属、未结案和未消费状态；`readQuestionAnswerScope` 复核原工具身份、执行主体和定时来源。不能把历史副本、已被回退的收据或后续任意一轮当作唤醒依据。见[提问与计划模式](questions-plan.md)。
 - 上下文超长：`narrator-recovery.ts:handleContextOverflow` 分两阶段。阶段 A：若已有更新的压缩（`getLatestCompactSeq` 大于失败请求时的基线）、或有压缩正在进行（等待并把后台压缩升级为 blocking）、或已有未应用的历史压缩，则直接 `retry_compacted`，**不消耗**重试次数。阶段 B：消耗一次重试（`MAX_CONTEXT_OVERFLOW_RETRIES = 2`），找压缩边界后做紧急压缩 `runCustomCompact`（`trigger: "context_overflow"`，摘要追加提示避免再次塞满窗口）。
 - 失败原因枚举：`max_retries_exceeded`、`no_compact_boundary`、`compact_noop`、`compact_failed`，各对应固定 errorCode（`context_too_long_*`，`getContextOverflowFailureError`）。重试不轮换 conversationId，以保留缓存/粘性会话；用户中断（signal abort）按失败返回，不算新的恢复尝试。一轮有完成的助手回合后重置计数（`resetContextOverflowRetriesAfterProgress`）。
 - 瞬时错误：`handleTransientError` 决定是否重试（退避、日志、前端通知），上限与退避上限来自 `settings.agent`（`maxTransientRetries`、`retryBackoffCeilMs` 等 getter）；`abortableSleep` 在 signal 触发时提前醒来。

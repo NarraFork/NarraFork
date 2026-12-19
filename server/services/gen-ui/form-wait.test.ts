@@ -13,50 +13,72 @@ describe("GenUI blocking forms", () => {
 		const waiting = waitForGenUiForm({
 			narratorId: "n1",
 			toolUseId: "use-1",
+			toolCallId: "row",
 			signal: controller.signal,
 		});
-		expect(isGenUiFormWaiting("n1", "use-1")).toBe(true);
-		expect(answerGenUiForm("n2", "use-1", { status: "closed" })).toBe(false);
+		expect(isGenUiFormWaiting("n1", "use-1", "row")).toBe(true);
+		expect(answerGenUiForm("n2", "use-1", { status: "closed" }, "row")).toBe(false);
 		expect(
-			answerGenUiForm("n1", "use-1", {
-				status: "submitted",
-				message: "  Use these  ",
-				fields: { radius: 24 },
-			}),
+			answerGenUiForm(
+				"n1",
+				"use-1",
+				{
+					status: "submitted",
+					message: "  Use these  ",
+					fields: { radius: 24 },
+				},
+				"row",
+			),
 		).toBe(true);
 		const outcome = await waiting;
 		expect(outcome).toEqual({ status: "submitted", message: "Use these", fields: { radius: 24 } });
-		expect(isGenUiFormWaiting("n1", "use-1")).toBe(false);
+		expect(isGenUiFormWaiting("n1", "use-1", "row")).toBe(false);
 		// Answered once: a second click finds nothing waiting.
-		expect(answerGenUiForm("n1", "use-1", { status: "closed" })).toBe(false);
+		expect(answerGenUiForm("n1", "use-1", { status: "closed" }, "row")).toBe(false);
 		const text = describeGenUiFormOutcome(outcome).output;
 		expect(text).toContain('The user submitted the form ("Use these").');
 		expect(text).toContain('"radius": 24');
 	});
 
+	test("reused provider ids cannot replace, submit to or close another visible row", async () => {
+		const signal = new AbortController().signal;
+		const start = (narratorId: string, toolCallId: string) =>
+			waitForGenUiForm({ narratorId, toolUseId: "reused", toolCallId, signal });
+		const original = start("one", "row1");
+		const next = start("one", "row2");
+		const fork = start("two", "row1");
+		const close = { status: "closed" } as const;
+		for (const missing of ["", "  "]) {
+			expect(await start("one", missing)).toEqual({ status: "aborted" });
+			expect(isGenUiFormWaiting("one", "reused", missing)).toBe(false);
+			expect(answerGenUiForm("one", "reused", close, missing)).toBe(false);
+		}
+		expect(answerGenUiForm("two", "reused", close, "row2")).toBe(false);
+		expect(answerGenUiForm("one", "reused", close, "row1")).toBe(true);
+		expect(await original).toEqual(close);
+		expect(
+			answerGenUiForm("one", "reused", { status: "submitted", message: "old", fields: {} }, "row1"),
+		).toBe(false);
+		expect(answerGenUiForm("one", "reused", close, "row2")).toBe(true);
+		expect(answerGenUiForm("two", "reused", close, "row1")).toBe(true);
+		expect(await Promise.all([next, fork])).toEqual([close, close]);
+	});
+
 	test("closing, timing out and stopping each end the wait with their own result", async () => {
-		const closed = waitForGenUiForm({
-			narratorId: "n",
-			toolUseId: "use-close",
-			signal: new AbortController().signal,
-		});
-		answerGenUiForm("n", "use-close", { status: "closed" });
+		const row = { narratorId: "n", toolCallId: "row", signal: new AbortController().signal };
+		const closed = waitForGenUiForm({ ...row, toolUseId: "use-close" });
+		answerGenUiForm("n", "use-close", { status: "closed" }, row.toolCallId);
 		expect(await closed).toEqual({ status: "closed" });
 		expect(describeGenUiFormOutcome({ status: "closed" }).output).toContain("closed the form");
 
-		expect(
-			await waitForGenUiForm({
-				narratorId: "n",
-				toolUseId: "use-timeout",
-				signal: new AbortController().signal,
-				timeoutMs: 5,
-			}),
-		).toEqual({ status: "timeout" });
-		expect(isGenUiFormWaiting("n", "use-timeout")).toBe(false);
+		expect(await waitForGenUiForm({ ...row, toolUseId: "use-timeout", timeoutMs: 5 })).toEqual({
+			status: "timeout",
+		});
+		expect(isGenUiFormWaiting("n", "use-timeout", row.toolCallId)).toBe(false);
 
 		const controller = new AbortController();
 		const stopped = waitForGenUiForm({
-			narratorId: "n",
+			...row,
 			toolUseId: "use-stop",
 			signal: controller.signal,
 		});

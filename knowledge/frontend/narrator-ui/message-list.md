@@ -83,7 +83,7 @@ keywords:
   - team-event
   - Mermaid
 status: draft
-verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
+verified_at: cc81c1dbe6904e5a4bd307d590217df46550c367
 ---
 # 消息列表
 
@@ -137,6 +137,7 @@ verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
   - 偏好查询未完成时视为不启用，查询结束但无数据则回落为启用。
 - 流式：`streaming/streaming-delta-fold.ts` 按元素 id + 修订号 + 原始字符偏移折叠增量；`streaming-block-supersede.ts` 判断持久化块是否取代流式块；`vlist/streaming-handoff.ts` 与 `trace/render-units.ts` 保证流式行与落库行同 key（`tool-<toolUseId>`），交接时不换元素；`streaming-markdown-split.ts` 把增长文本切成“稳定前缀 + 活动尾部”，切点只落在空行处且不在围栏代码内，前缀含引用式链接/脚注定义则整条禁用切分。
 - 流式 Mermaid：`parse-markdown.ts` 给 mermaid 块带 `closed`（`isFencedCodeClosed`，照 marked 的收尾围栏规则：最多三格缩进、只允许尾随空格），`RenderMarkdown.tsx` 把未收尾的块以 `provisional` 交给 `markdown/MermaidDiagram.tsx`。它同时只渲染一次、完成后取最新源码（流式时两次至少隔 `mermaidStreamingTimings.renderIntervalMs`）；成功过就一直显示上一张好图（源码已变时标 `data-nf-mermaid-stale`），从没成功过时显示暗色源码和「正在生成图表…」（`data-nf-mermaid-state="streaming"`）；解析失败只在围栏收尾后、或源码停在失败状态超过 `stalledSourceMs` 才显示。每次渲染和每次复用缓存 SVG 都换新的 DOM id（`nextRenderId`）：mermaid 在整个文档里按 id 找目标 `<svg>`，沿用屏上那张的 id 会画进它并返回空图。按源码的 LRU 渲染缓存让行重挂载（滚回窗口、流式行换成落库行）不再闪「渲染中」。所有状态都是 `MERMAID_COLLAPSED_HEIGHT`，高度只随用户切换实际尺寸改变（`vlist/mermaid-height.browser.test.ts`）。
+- `RenderToolCall` 将 GenUI 的可见行 ID 交给 `GenUICard`。行只上报同一项的内容变化，展开视图由列表外的 `PreviewHost` 持有；滚出可视区、折叠或行回收不卸载预览。生成期间不提供侧开，临时卡只向同一挂载的首个正式行交接输入。`PreviewViewport` 仅缩放 iframe，宿主确认、取消和错误条不参与缩放。只有 GenUI `request` 向列表报告表单开闭，回执切为紧凑高度，历史重开恢复原高度；普通异步问卷的状态不参与排版。见[会话界面](index.md)。
 - Mermaid 的尺寸选择（「实际大小」）记在组件外：`markdown/mermaid-view-state.ts` 的 `MermaidViewMemory`（LRU，按图的身份存模式、上次绘制的实际高度、上次显示的源码），由 `PretextExactMessageList` 持有、经 `MermaidViewMemoryContext` 提供，换叙述者时和高度覆盖一起清掉。`ExactRow` 用 `vlist-row-mermaid-view.ts:createMermaidViewRowScope` 提供行作用域：身份是 `resolveTextExpansionPreference` 的规范键（有 lifecycleId 时是 `text-lifecycle:<id>`，所以流式行交接成落库行后不丢）加体键（`RenderTextPreview` 的 `bodyKey`、钻入卡片是 `card:<行键>`，经 `MermaidViewBodyKeyContext`），再加图在该体里的序号（`RenderMarkdown` 按块顺序数，被截断的预览体不参与）。一行里有多个 Markdown 体时各包一层 `render/MermaidBodyPart.tsx`，在外层体键后面接上自己的部分名（`composeMermaidBodyKey`）：工具卡片每个分区是 `toolSectionMermaidPart` 的 `["tool", toolUseId, 分区键]`（同组多张卡也分开；待批准的 Send 批准后同一行变成通信气泡，气泡用同一个 `input.message` 部分名，所以卡片上选的尺寸在气泡展开后仍在），子代理卡片是 `subagent:description/prompt/result`。行滚出窗口再滚回：图从第一帧就是实际大小（`applySvgSize` 在 layout effect 里，行的高度上报前已是全高）；渲染缓存没了时「渲染中」占位用记下的高度，流式中最新源码还没渲染时先显示记下的那张旧图。回到适应大小即删记录。测试：`mermaid-height.browser.test.ts` 的滚出再滚回用例（单图、同行多图、流式→落库交接、缓存被清、流式中、换会话清空）、`mermaid-view-state.test.ts`、`vlist-row-mermaid-view.test.ts`、`render/RenderToolCall.mermaid-parts.test.tsx`。
 - 团队状态行（`team_status` 注入）画成一行可折叠的类工具行，默认折叠：`shared/pretext-layout/team-status-notice.ts:teamStatusNoticeFromInjection` 在 `segment-adapter.ts` 的 `system_injection` 分支把它变成 `team_status` 系统文本（标题、摘要芯片、全文），和 `tasks_notice` 一样走 `taskNoticeSpec`（`expanded` 取行键的折叠状态）。摘要芯片来自 `teamStatus` 侧车体（各状态工作项数、待批、重叠、已结束、人数、基线，待批只在文档里最新的一行团队状态上用橙色强调（`findLatestTeamStatusKey`，`PretextExactMessageList` 算出后经 `ExactRow` 的 `teamStatusLatest` 传给渲染，不进测量数据，高度不变），折叠按钮的无障碍名称是「展开/收起团队状态」，文案 `narrator.json` 的 `sidecar.teamStatusNotice.*`）；旧行没有体，只显示标题，展开仍是全文。高度：折叠为 `CARD_PADDING*2 + taskNoticeLineHeight()`，展开再加标题间距与按 pre-wrap 排的全文（`measure-system-text.ts:measureTeamStatus`）；绘制在 `RenderSystemText.tsx:TeamStatusCard`（窄于 420 时隐藏时间）。测试：`team-status-notice.test.tsx`、`team-status-notice.browser.test.ts`（Chromium，`NF_TEST_CHROMIUM_PATH`，中英文、两种宽度、折叠/展开、放大字号下绘制高度等于测量高度）。
 - 团队模式（协调者的对话：`team-conversation-mode.ts` 的 `TeamConversationModeContext` 只由协调者自己会话页上的 `TeamSessionProvider` 提供；其他会话页、工作区和窗口不提供，构建选项 `teamConversation` 缺省，变换根本不调用）：`buildPretextDocumentLayout` 在分组后对渲染单元跑 `vlist/team-conversation-transform.ts:applyTeamConversationMode`，产出 `element` 单元：
@@ -161,6 +162,7 @@ verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
 - 改 LOD 档位或数量：同步 `lod/RenderLodCtx.ts`、`hooks/useNarratorLod.ts` 的迁移与 `SCHEMA_VERSION`，否则已存的档位会被误读。
 - 从 vlist 之外引用 vlist 内容必须动态 import，否则 `vlist-isolation.guard.test.ts` 失败。
 - 移动 `vlist/*.ts` 前全仓搜旧路径：多个守卫测试用 `readFileSync` 读源文件（`guard-source.ts`）。
+- 切换会话时一并清空已结束表单的高度状态。`vlist-resize-metadata.test.tsx` 与 `vlist-scroll-pin.test.ts` 会提取并执行切换逻辑，新增依赖要同步给两个夹具。
 - 改折叠逻辑要过 `every-call-addressable.guard.test.ts`。
 
 ## 相关

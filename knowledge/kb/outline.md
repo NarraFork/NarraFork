@@ -197,7 +197,7 @@ keywords:
   - task_backend
   - outline:committed
 status: draft
-verified_at: bf66df2e4d42b6b057f6fff9a7f808ea47782eae
+verified_at: 5c0d1d2747399895436021344f8b9a17e8ccc263
 ---
 # 大纲
 
@@ -213,6 +213,7 @@ verified_at: bf66df2e4d42b6b057f6fff9a7f808ea47782eae
 - agent 工具：`OutlineRead`、`OutlineSearch`（核心，只读，跨会话可读的所有空间）、`OutlineEdit`（可选，大纲根会话里为核心）、`Ask`（向人提问，仅大纲根会话）；实现按需加载自 `outline/agent-*.ts`（`lib/agent/tools/outline.ts`、`outline-names.ts`）。
 - 委派：`Agent({ task })` 只允许大纲根会话把活的任务交给子代理，先做完所有检查再创建子代理，之后一次系统提交把任务置为进行中并把认领交给子代理，子代理的结果作为汇报挂回任务下（`outline/delegation.ts`）。
 - 汇报（digest）：由提交区间而非正文文本推导，仅本人可见（`outline/digest.ts`、`routes/outline-digest.ts`）。
+- 通知中心由 `human-attention-service.ts` 对可见的提问者、提案会话补充可读主项目，用于[待处理分组](../collaboration/notifications.md)。归组不授予操作权限，隐藏来源和汇报不附带项目。
 - 旧 Dynamic Spec（`spec://`）会话按 `outline.specImport`（默认 `auto`）导入大纲（`outline/spec-import/`、`routes/admin-outline-spec-import.ts`）。
 - 存储端口有 SQLite 与 PG 两种实现，`outline/store/` 下由契约测试覆盖（`__tests__/store-contract.test.ts`）；大文本规范化放在 worker（`edit-text-worker.ts`）。
 
@@ -232,6 +233,8 @@ verified_at: bf66df2e4d42b6b057f6fff9a7f808ea47782eae
 - 其他：`workspace-title-outline.ts` 在大纲提交后让受影响工作区的自动标题失效（只扫按 kind 索引的成员、分页让出）。
 
 前端：`frontend/components/outline/`（页面 `OutlineView`/`OutlineSurface`、`tree/`、`editor/`（Yjs 编辑器与 `live-*`）、`mindmap/`、`plan/`、`task-board/`、`digest/`、`QuickSwitcher`）、`outline-dock/`（会话旁的页面坞；桌面上大纲页本身也是一个 dock，填满外壳，WCO 下是标题栏页：页面主面板组的标签条是窗口标题栏，右侧的组下移到窗口按钮之下，见[前端通用工具](../frontend/utils.md)；标签菜单的关闭命令不关页面主面板，见[面板与布局](../frontend/panels.md)）、`routes/outline/`（`/outline`、`/outline/$spaceId[/$blockId]`、`digest`、`ref`）、设置页 `settings/outline-import`（`SpecImportAdminSection`/`SpecLossAdminSection`，仅管理员）与 `OutlineDigestSettingsSection`、`hooks/useOutline*.ts`、`lib/outline-*.ts`。共享类型在 `shared/outline*.ts` 与 `shared/outline/`（后者须保持纯净，守卫测试 `shared/outline/__tests__/purity.guard.test.ts`）。
+
+通知中心单卡仍使用 `OutlineQuestionsForm`、`PendingDetail`、`OutlineDigestInbox` 和 `OutlinePlanApproval` 的原请求。只读不开放决定；整组作答需回执覆盖提交的问题，确认汇报需所涉及的汇报与代确认两类标记都成功。仅看报告、打开差异或发生冲突不触发下一张。大纲来源会话不可见时不显示名称或原会话链接。
 
 ## 从哪读起
 - `server/services/outline/model.ts`：词汇与写入不变量。

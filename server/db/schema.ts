@@ -2136,8 +2136,13 @@ export const narratorQuestions = sqliteTable(
 			.notNull()
 			.references(() => narratorToolCalls.id, { onDelete: "cascade" }),
 		toolUseId: text("tool_use_id").notNull(),
-		/** Question definitions, same shape as AskUserQuestion's `questions` input. */
+		/** Frozen definition: question array, or a GenUiRequestDefinition for input_request. */
 		questionsJson: text("questions_json", { mode: "json" }).notNull(),
+		/** A deleted/revoked assignee must never silently turn a request into an unassigned poll. */
+		assignedUserId: text("assigned_user_id"),
+		assignmentVersion: integer("assignment_version").notNull().default(1),
+		/** The winning client operation, scoped to this row, actor and assignment. */
+		submissionId: text("submission_id"),
 		context: text("context"),
 		resolutionJson: text("resolution_json", { mode: "json" }).$type<{
 			answerMessageId: string;
@@ -2172,7 +2177,7 @@ export const narratorQuestions = sqliteTable(
 		 * `agent_async` — the agent chose to ask without blocking.
 		 * `user_deferred` — the user turned a blocking prompt into a deferred one.
 		 */
-		origin: text("origin", { enum: ["agent_async", "user_deferred"] })
+		origin: text("origin", { enum: ["agent_async", "user_deferred", "input_request"] })
 			.notNull()
 			.default("agent_async"),
 		/** The injected message row carrying the answer back, for provenance. */
