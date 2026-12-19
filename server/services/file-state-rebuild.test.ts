@@ -559,8 +559,8 @@ describe("tool execution target persistence", () => {
 			resolvedFilePath: "/remote/work/.narrafork/plan.md",
 			canonicalFilePath: "/remote/work/.narrafork/plan.md",
 			runtimeGeneration: 7,
-			// The flat columns describe the primary target, so the column stores it as a marker.
-			executionTargetsJson: [ROW_TARGET, secondaryTarget],
+			// The secondary target is not one the flat columns describe, so the value stays whole.
+			executionTargetsJson: [redirectedTarget, secondaryTarget],
 			deviceSelectionSource: "session_default",
 		});
 		expect(reconstructToolExecutionTarget(stored)).toEqual(redirectedTarget);
@@ -770,13 +770,32 @@ describe("tool execution target persistence", () => {
 			cwd: "/srv",
 			selectionSource: "explicit" as const,
 		};
-		await narratorService.updateToolCallExecutionPlan(narratorId, toolUseId, {
-			kind: "multi",
+		// A multi-endpoint plan with another target is stored whole (an older build would
+		// otherwise read only the target that survived)…
+		const multiToolUseId = await addInitializingToolCall(narratorId);
+		const multi = {
+			kind: "multi" as const,
 			primaryKey: "primary",
 			endpoints: [
-				{ key: "secondary", operation: "read", target: secondary },
-				{ key: "primary", operation: "write", target: primary },
+				{ key: "secondary", operation: "read" as const, target: secondary },
+				{ key: "primary", operation: "write" as const, target: primary },
 			],
+		};
+		await narratorService.updateToolCallExecutionPlan(narratorId, multiToolUseId, multi);
+		const multiRow = await db.query.narratorToolCalls.findFirst({
+			where: and(
+				eq(narratorToolCalls.narratorId, narratorId),
+				eq(narratorToolCalls.toolUseId, multiToolUseId),
+			),
+			columns: { executionTargetsJson: true },
+		});
+		expect(JSON.stringify(multiRow?.executionTargetsJson)).not.toContain(`"${ROW_TARGET}"`);
+
+		// …while a single-endpoint plan keeps only its shape.
+		await narratorService.updateToolCallExecutionPlan(narratorId, toolUseId, {
+			kind: "single",
+			primaryKey: "primary",
+			endpoints: [{ key: "primary", operation: "write", target: primary }],
 		});
 
 		const row = await db.query.narratorToolCalls.findFirst({
@@ -789,12 +808,7 @@ describe("tool execution target persistence", () => {
 		const stored = row.executionTargetsJson as unknown as {
 			endpoints: Array<{ key: string; operation: string; target: unknown }>;
 		};
-		expect(stored.endpoints.map((endpoint) => [endpoint.key, endpoint.operation])).toEqual([
-			["secondary", "read"],
-			["primary", "write"],
-		]);
-		expect(stored.endpoints[1]?.target).toBe(ROW_TARGET);
-		expect(stored.endpoints[0]?.target).toMatchObject(secondary);
+		expect(stored.endpoints).toEqual([{ key: "primary", operation: "write", target: ROW_TARGET }]);
 
 		const lexicalPath = join(cwd, "note.md");
 		expect(reconstructToolExecutionTargets(row)).toEqual([
@@ -806,7 +820,6 @@ describe("tool execution target persistence", () => {
 				resolvedFilePath: lexicalPath,
 				selectionSource: "explicit",
 			},
-			{ ...secondary },
 		]);
 
 		// Re-writing the same plan after approval compares the expanded routing: no change.
@@ -815,22 +828,16 @@ describe("tool execution target persistence", () => {
 			.set({ status: "pending" })
 			.where(eq(narratorToolCalls.id, row.id));
 		await narratorService.updateToolCallExecutionPlan(narratorId, toolUseId, {
-			kind: "multi",
+			kind: "single",
 			primaryKey: "primary",
-			endpoints: [
-				{ key: "secondary", operation: "read", target: secondary },
-				{ key: "primary", operation: "write", target: primary },
-			],
+			endpoints: [{ key: "primary", operation: "write", target: primary }],
 		});
-		// …while escalating the secondary endpoint is still a routing change.
+		// …while escalating its operation is still a routing change.
 		await expect(
 			narratorService.updateToolCallExecutionPlan(narratorId, toolUseId, {
-				kind: "multi",
+				kind: "single",
 				primaryKey: "primary",
-				endpoints: [
-					{ key: "secondary", operation: "write", target: secondary },
-					{ key: "primary", operation: "write", target: primary },
-				],
+				endpoints: [{ key: "primary", operation: "execute", target: primary }],
 			}),
 		).rejects.toThrow("cannot change after permission handling has begun");
 	});

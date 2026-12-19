@@ -48,8 +48,10 @@ describe("execution target storage", () => {
 		expect(expandStoredExecutionTargets(stored, flat)).toEqual(plan);
 	});
 
-	test("a multi-endpoint plan keeps every target the flat columns do not describe", () => {
-		// TransferFile lists the host endpoint first while the primary is the remote one.
+	test("a plan with a target the flat columns do not describe is stored in full", () => {
+		// TransferFile lists the host endpoint first while the primary is the remote one. An older
+		// build falls back to the flat columns only when no target object survives, so marking
+		// just the primary would leave it reading the host endpoint alone.
 		const flat = flatColumnsForTarget(remote);
 		const plan = {
 			kind: "multi",
@@ -59,18 +61,33 @@ describe("execution target storage", () => {
 				{ key: "remote", operation: "write", target: normalizeStoredExecutionTarget(remote) },
 			],
 		};
-		const stored = compactStoredExecutionTargets(plan, flat) as typeof plan;
-		expect(stored.endpoints[0]?.target).toEqual(normalizeStoredExecutionTarget(local));
-		expect(stored.endpoints[1]?.target as unknown).toBe(ROW_TARGET);
-		expect(expandStoredExecutionTargets(stored, flat)).toEqual(plan);
+		expect(compactStoredExecutionTargets(plan, flat)).toBe(plan);
+		expect(expandStoredExecutionTargets(plan, flat)).toBe(plan);
+
+		// Every endpoint on the primary target: nothing is lost, so it compacts.
+		const same = {
+			kind: "multi",
+			primaryKey: "a",
+			endpoints: [
+				{ key: "a", operation: "read", target: normalizeStoredExecutionTarget(remote) },
+				{ key: "b", operation: "write", target: normalizeStoredExecutionTarget(remote) },
+			],
+		};
+		const stored = compactStoredExecutionTargets(same, flat) as {
+			endpoints: { target: unknown }[];
+		};
+		expect(stored.endpoints.map((endpoint) => endpoint.target)).toEqual([ROW_TARGET, ROW_TARGET]);
+		expect(expandStoredExecutionTargets(stored, flat)).toEqual(same);
 	});
 
 	test("the legacy array and bare-target forms compact and expand the same way", () => {
 		const flat = flatColumnsForTarget(local);
-		const array = [normalizeStoredExecutionTarget(local), normalizeStoredExecutionTarget(remote)];
+		const array = [normalizeStoredExecutionTarget(local)];
 		const storedArray = compactStoredExecutionTargets(array, flat);
-		expect(storedArray).toEqual([ROW_TARGET, normalizeStoredExecutionTarget(remote)]);
+		expect(storedArray).toEqual([ROW_TARGET]);
 		expect(expandStoredExecutionTargets(storedArray, flat)).toEqual(array);
+		const mixed = [normalizeStoredExecutionTarget(local), normalizeStoredExecutionTarget(remote)];
+		expect(compactStoredExecutionTargets(mixed, flat)).toBe(mixed);
 
 		const bare = normalizeStoredExecutionTarget(local);
 		expect(compactStoredExecutionTargets(bare, flat)).toBe(ROW_TARGET);
@@ -112,10 +129,9 @@ describe("execution target storage", () => {
 	test("the API projection reads a compacted plan exactly like the full one", () => {
 		const flat = flatColumnsForTarget(remote);
 		const plan = {
-			kind: "multi",
+			kind: "single",
 			primaryKey: "remote",
 			endpoints: [
-				{ key: "host", operation: "read", target: normalizeStoredExecutionTarget(local) },
 				{ key: "remote", operation: "write", target: normalizeStoredExecutionTarget(remote) },
 			],
 		};
@@ -126,6 +142,7 @@ describe("execution target storage", () => {
 		});
 		expect(compact).toEqual(full);
 		expect(compact.executionPlan).toEqual(plan);
+		expect(JSON.stringify(compactStoredExecutionTargets(plan, flat))).toContain(ROW_TARGET);
 	});
 
 	test("a build that predates the marker falls back to the flat columns for it", () => {
