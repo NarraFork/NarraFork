@@ -675,7 +675,9 @@ async function readForwardWindow(
 			afterSeq = bounds.start;
 			expectedHead = bounds.headId;
 			if (previous.hasNext) {
-				if (!bounds.endId) return tail();
+				// Losing the end does not imply losing the reader's anchor. Let the
+				// bounded slice retry check it before falling back to the live tail.
+				if (!bounds.endId) throw new IncompleteWindow("Missing detached recovery endpoint");
 				detachedEnd = bounds.endId;
 			}
 		} else if (previous) {

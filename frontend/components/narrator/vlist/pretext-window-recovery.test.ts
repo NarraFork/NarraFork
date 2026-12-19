@@ -155,6 +155,39 @@ describe("verified history window", () => {
 				co.cancel();
 			}
 		});
+	for (const survives of [true, false])
+		test(`v2-only: a deleted detached end retries around the reader before using the tail (survives=${survives})`, async () => {
+			const co = new PretextLayoutCoordinator();
+			const a = text("reading", 10),
+				end = text("cancelled", 15),
+				tail = text("latest", 400);
+			const { source } = fixture([tail], [a, tail]);
+			const reads: Array<number | undefined> = [];
+			source.fetchManifest = async () => null;
+			source.locateMessage = async (_, id) => {
+				if (survives && id === a.id) return { seq: 12 };
+				throw Object.assign(new Error("missing message"), { status: 404 });
+			};
+			source.fetchPage = async (_, q) => {
+				reads.push(q.aroundSeq);
+				if (q.aroundSeq == null) return { ...page([tail]), hasPrev: true };
+				if (reads.length === 2) return { ...page([a, end]), hasPrev: true, hasNext: true };
+				return survives ? { ...page([{ ...a, seq: 12 }]), hasPrev: true, hasNext: true } : page([]);
+			};
+			try {
+				await co.load(`deleted-end-${survives}`, options, source);
+				await co.loadAround(10, options);
+				expect(await co.historyRecovery("ready", view)).toBe(false);
+				expect(ids(co)).toEqual(["reading", "cancelled"]);
+				expect(reads).toEqual([undefined, 10]);
+				expect(await co.historyRecovery("check", view)).toBe(true);
+				expect(ids(co)).toEqual(survives ? ["reading"] : ["latest"]);
+				expect(reads).toEqual(survives ? [undefined, 10, 12] : [undefined, 10, 10, undefined]);
+				expect(co.getSnapshot().hasNext).toBe(survives);
+			} finally {
+				co.cancel();
+			}
+		});
 	for (const mode of ["http", "ws", "during-recovery", "v2"])
 		test(`detached endpoint ask is included without admitting unrelated tail: ${mode}`, async () => {
 			const co = new PretextLayoutCoordinator();
