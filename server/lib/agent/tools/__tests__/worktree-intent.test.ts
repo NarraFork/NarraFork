@@ -90,6 +90,12 @@ beforeEach(() => {
 	tools = new Map(
 		createAgentWorktreeTools(
 			{
+				planRemoval: async () => {
+					throw new Error("Unexpected removal preview");
+				},
+				remove: async () => {
+					throw new Error("Unexpected worktree removal");
+				},
 				list: async (_principal, _narrator, input) => {
 					listInputs.push(input);
 					return listed;
@@ -146,12 +152,13 @@ describe("intent-only worktree tools", () => {
 			);
 		}
 	});
-	test("advertises four flat schemas with honest required fields and bounds", () => {
+	test("advertises five flat schemas with honest required fields and bounds", () => {
 		expect([...tools.keys()]).toEqual([
 			"ListWorktrees",
 			"CreateWorktree",
 			"AttachWorktree",
 			"GetWorktreeOperation",
+			"RemoveWorktree",
 		]);
 		for (const tool of tools.values()) {
 			const schema = resolveToolJsonSchema(tool);
@@ -195,6 +202,41 @@ describe("intent-only worktree tools", () => {
 		expect(worktreeTool.isAvailable?.()).toBe(false);
 	});
 
+	test("RemoveWorktree is path-scoped and accepts no model-authored overrides", async () => {
+		const name = "RemoveWorktree";
+		const path = intent.destinationPath;
+		expect(resolveToolJsonSchema(toolOf(name)).required).toEqual(["path"]);
+		for (const preview of [false, true]) {
+			expect(routingOf(name).resolve({ path, preview }, {} as never)).toMatchObject({
+				key: "worktree",
+				operation: preview ? "read" : "write",
+				path,
+			});
+		}
+		for (const input of [
+			{ path, force: true },
+			{ path, acknowledgeUnregistered: true },
+			{ path, expectedRevision: 4 },
+			{ path, preview: "true" },
+			{ path: [path] },
+			{ path: "../other" },
+			{ path: "/other" },
+			{ path: "/repo/../other" },
+			{ path: "/repo" },
+			{ path },
+		]) {
+			const { data } = await execute(name, input);
+			expect(data.dispatched).toBe(false);
+		}
+		for (const context of [
+			{ ...ctx, userId: null },
+			{ ...ctx, parentNarratorId: "parent" },
+			{ ...ctx, scheduledTaskId: "task" },
+			{ ...ctx, workspaceContext: { ...frozenWorkspace(), deviceId: "remote" } },
+		]) {
+			expect((await execute(name, { path }, context)).data.dispatched).toBe(false);
+		}
+	});
 	test("list accepts empty input and the provider compatibility confirm", async () => {
 		expect(resolveToolJsonSchema(toolOf("ListWorktrees")).required).toEqual(["confirm"]);
 		for (const input of [{}, { confirm: true }]) {

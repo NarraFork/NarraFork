@@ -319,6 +319,43 @@ afterEach(async () => {
 });
 
 describe("work item lifecycle", () => {
+	test("standalone retirement cannot drop a live team's registration even after a clean preflight", async () => {
+		const { createWorktreeRetirementPorts } = await import("../../narrator-worktree-retirement");
+		const retirement = createWorktreeRetirementPorts();
+		const item = await create("Reserved before worker assignment");
+		const path = worktreePathOf(item);
+		if (!path || !item.worktreeResourceId) throw new Error("Expected a reserved worktree");
+		const inspect = () =>
+			retirement.inspect({
+				worktreePath: path,
+				requestorId: LEAD,
+				signal: signal(),
+				target: {
+					workspace: {
+						deviceId: "local",
+						cwd: source,
+						rootPath: source,
+						workspaceKey: "workspace",
+						repositoryKey: "repository",
+						state: "ready",
+						capabilities: { read: true, write: true },
+					},
+				},
+			});
+		expect((await inspect()).registration?.unfinishedTeamItem).toBe(true);
+		await expect(
+			withLifecycleGuardPorts(guardPorts, () =>
+				retirement.releaseRegistration({
+					registrationId: item.worktreeResourceId ?? "",
+					worktreePath: path,
+					protectTeamItems: true,
+				}),
+			),
+		).rejects.toThrow("ownership changed");
+		expect(worktreePathOf(item)).toBe(path);
+		await cancelWorkItem({ coordinatorId: LEAD, itemId: item.id, actor: agent });
+		expect((await inspect()).registration?.unfinishedTeamItem).toBe(false);
+	});
 	test("communication dirty observes committed worker/role state and never a rolled-back binding", async () => {
 		const item = await create("Communication projection binding");
 		seedWorker("p3-projection-worker");

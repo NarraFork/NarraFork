@@ -17,14 +17,16 @@
  *    stopped before Git touches the directory.
  */
 import type { WorktreeDependent, WorktreeRemovalInventory } from "@shared/narrator-worktrees";
+import { TEAM_WORK_ITEM_FINISHED_STATES } from "@shared/project-teams";
 import { withDeviceDirectory } from "@shared/workspace-directories";
-import { and, eq, isNull, or, sql } from "drizzle-orm";
+import { and, eq, isNull, notExists, notInArray, or, sql } from "drizzle-orm";
 import { db } from "../db";
 import {
 	containerInstances,
 	narrators,
 	narratorWorktreeResources,
 	portAllocations,
+	teamWorkItems,
 	terminals,
 	terminalViewState,
 	volumeSnapshotApplications,
@@ -168,6 +170,19 @@ async function findDependents(
 	return { dependents, truncated };
 }
 
+// A queued item can own a checkout before a worker (and thus a cwd claim) exists.
+function unfinishedWorkItem(resourceId: string) {
+	return db
+		.select({ id: teamWorkItems.id })
+		.from(teamWorkItems)
+		.where(
+			and(
+				eq(teamWorkItems.worktreeResourceId, resourceId),
+				notInArray(teamWorkItems.state, [...TEAM_WORK_ITEM_FINISHED_STATES]),
+			),
+		)
+		.limit(1);
+}
 export function createWorktreeRetirementPorts(): WorktreeRetirementPorts {
 	return {
 		async inspect(input): Promise<WorktreeRetirementInspection> {
@@ -204,6 +219,7 @@ export function createWorktreeRetirementPorts(): WorktreeRetirementPorts {
 				browserSessions += await countBrowserSessions(dependent.id);
 			}
 			const resourceId = registration?.id ?? null;
+			const unfinishedTeamItem = !!resourceId && !!(await unfinishedWorkItem(resourceId).get());
 			const resourceTerminals = resourceId
 				? await db
 						.select({ id: terminals.id })
@@ -253,7 +269,7 @@ export function createWorktreeRetirementPorts(): WorktreeRetirementPorts {
 				treeSnapshots: trees.length,
 			};
 			return {
-				registration: registration ?? null,
+				registration: registration ? { ...registration, unfinishedTeamItem } : null,
 				dependents,
 				inventory,
 				truncated,
@@ -445,6 +461,12 @@ export function createWorktreeRetirementPorts(): WorktreeRetirementPorts {
 				)
 				.limit(1)
 				.get();
+			if (!row && input.protectTeamItems)
+				throw new AppError(
+					"Worktree registration changed; preview again.",
+					409,
+					"WORKTREE_REMOVAL_CHANGED",
+				);
 			if (!row) return null;
 			await withWorkspaceAdmission(
 				{
@@ -454,13 +476,22 @@ export function createWorktreeRetirementPorts(): WorktreeRetirementPorts {
 					scopeProjectId: row.scopeProjectId ?? undefined,
 				},
 				async () => {
-					await db
+					// Recheck atomically: a team may have adopted the checkout after inspection.
+					const removed = await db
 						.delete(narratorWorktreeResources)
 						.where(
 							and(
 								eq(narratorWorktreeResources.id, registrationId),
 								eq(narratorWorktreeResources.worktreePath, worktreePath),
+								input.protectTeamItems ? notExists(unfinishedWorkItem(registrationId)) : undefined,
 							),
+						)
+						.returning({ id: narratorWorktreeResources.id });
+					if (input.protectTeamItems && !removed.length)
+						throw new AppError(
+							"Worktree ownership changed; preview again.",
+							409,
+							"WORKTREE_REMOVAL_CHANGED",
 						);
 				},
 			);

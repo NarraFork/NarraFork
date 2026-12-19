@@ -46,6 +46,7 @@ keywords:
   - Team
   - CreateWorktree
   - AttachWorktree
+  - RemoveWorktree
   - SwitchDevice
   - SwitchWorkingDirectory
   - Recall
@@ -57,7 +58,7 @@ keywords:
   - expectedRevision
   - missing_working_directory
 status: draft
-verified_at: 8ac05c84f6e6bff1f80f2f7ce5c5f611d9c00f45
+verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
 ---
 # 流程与协作工具
 
@@ -70,7 +71,7 @@ verified_at: 8ac05c84f6e6bff1f80f2f7ce5c5f611d9c00f45
 - `Skill`：按名字（`skill` 或 `name`）加载技能全文，返回 `<skill_content>`、技能目录与附带文件列表；被 trait 屏蔽（`blockedSkills`）的技能报错。可用技能清单以 `<available_skills>` 注入提示词，不含 disabled 与 `allowImplicitInvocation: false` 的技能；清单缓存按技能上下文键存放，会话创建时预热。
 - 知识包 `PackList`/`PackActivate`/`PackDeactivate`：激活把包解压到隔离目录并作为读写白名单登记，与激活记录在同一次存储操作里完成；`settings.knowledge.packActivateRequiresPermission`（默认 true）为真时激活要用户批准。停用删除目录并撤销白名单，没激活也安全。
 - `Team`：仅团队协调者会话可见（`agent-runtime/orchestrator.ts` 过滤）。actions 为 work.list/create/update/review/ready/merged/cancel、brief、checkin、cleanup、lock.assign/release/status（独占路径写时锁的持有者，`lock.status` 是读动作，见[重叠与独占路径](../../collaboration/teams/overlap.md)；`work.update` 只替换 queued 项的 `dependsOn`；`work.merged` 是记账动作）。P6a 删了 `work.sync` 与 `decision`，传入按未知动作返回 `INVALID_ARGUMENT`；合基线由工人在项的 worktree 里用合并提交做，描述里写 `git merge --no-ff <base>`、从不 rebase。权限逐动作判定，位于绕过与 dontAsk 快捷路径之上：读动作放行；`cleanup` 删除目录，永远要人批准，readOnly、dontAsk、计划模式下直接拒绝；其余写动作在 readOnly 下拒绝，其他模式放行（审查只读会话另有拦截，未逐项核实）。出错时结果是 `{ error: { code, message }, details? }`，`details` 照搬 `AppError.details`（`work.ready` 的知识检查 P2 起不再拒绝，节点与文件改在成功结果的 `warnings.knowledge` 里），见 [工作项](../../collaboration/teams/work-items.md)。
-- worktree：当前面向模型的是 `ListWorktrees`、`CreateWorktree`（新分支）、`AttachWorktree`（已有分支）、`GetWorktreeOperation`；旧的 `Worktree` 工具 `isAvailable` 恒为 false，只保留历史执行与恢复。创建返回 operationId，结果未知时只能用 `GetWorktreeOperation` 对账，不可重建或清理；`switchToWorktree` 可顺带切换工作目录，成功切换会结束当前这一轮。
+- worktree：当前面向模型的是 `ListWorktrees`、`CreateWorktree`（新分支）、`AttachWorktree`（已有分支）、`GetWorktreeOperation`、`RemoveWorktree`（`preview:true` 只预检，否则逐个交给本人审批，走[受保护的退役通道](../../git/worktrees.md)）；旧的 `Worktree` 工具 `isAvailable` 恒为 false，只保留历史执行与恢复。创建返回 operationId，结果未知时只能用 `GetWorktreeOperation` 对账，不可重建或清理；`switchToWorktree` 可顺带切换工作目录，成功切换会结束当前这一轮。
 - `SwitchDevice`：改变文件与命令工具的默认执行设备，未知设备或离线设备报错；运行策略禁止本机执行时拒绝切到 `local`；设备还没有工作目录时拒绝，并指向 `SwitchWorkingDirectory`。
 - `Recall`：`overview` 给出会话地图（消息数、时间跨度、按真实发送者分组的参与者、工具总数/失败数、压缩/AskUserQuestion/提交锚点、派生的子代理）；`list_conversations` 按标题字面子串、scope 和会话创建时间发现会话；`list_tool_calls` 按工具名、状态、路径、关键词和时间直接列工具调用，带 toolUseId、摘要与 `input_chars`/`output_chars` 计数列（写入时随 JSON 一起记录，读时不量 JSON）；`search` 在消息中定位（`narrator_ids` 指定一组会话、`group_by:"conversation"`）；`read_conversation` 浏览预览（可按 tool_names/only_with_tools 过滤）；`read_message` 读取消息原文（`message_ids` 最多 5 条共享预算）；`read_tool_call` 查看工具证据（`tool_call_ids` 最多 5 条）。schema 保持 provider 兼容的根 object，同时在执行前检查 action 必填项、不适用字段、整数预算和互斥参数。
 - 发送者：`sender_kinds`（human/agent/system）与 `sender_ids` 在 LIMIT 前过滤，判定集中在 `db-worker/recall-sender.ts`，与 `agent/sender-projection.ts` 对齐：assistant 角色或 origin 为 assistant 是 agent（id 取 `coalesce(author_narrator_id, narrator_id)`）；user 角色且 origin 为 user 或 NULL 是 human（id 取 created_by），所以 human 包含 origin 为 NULL 的旧行，这与 `origins:["user"]` 不含 NULL 不同；分段压缩标记（有 ref 的 `segment_compact_id` 指向它）虽是 origin 为 NULL 的 user 行，仍算 system。SQLite、PG 的会话浏览、单条原文、搜索结果与 overview 参与者都用这套判定。
