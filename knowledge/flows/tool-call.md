@@ -28,7 +28,7 @@ keywords:
   - 审批卡片
   - PreToolUse
 status: draft
-verified_at: dd5a080c525f206c997088b77d1cbe71d95fea0b
+verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
 ---
 # 一次工具调用
 
@@ -45,6 +45,7 @@ verified_at: dd5a080c525f206c997088b77d1cbe71d95fea0b
 8. 分支，deny / fatal：执行器返回拒绝文本作为 tool_result（`isError`），跳到步骤 11。
 9. 分支，ask：`handlePermission` 登记到 `pendingPermissions`，广播 `permission_request`，Promise 挂起；前端渲染审批卡片，用户经 `POST /api/narrators/permissions/:requestId/approve|deny`（`routes/narrators.ts`）或 WebSocket 决定入口，两者都调 `resolvePermissionOrDangerReflection` 解除挂起，再广播 `permission_resolved`。挂起期间执行器释放更新准入（`onAwaitingUserDecision`）。若命中危险反思，则先走反思，仅 `DangerConfirm` / `DangerCancel` 可用。
 10. 执行：参数先按 `tool.parameters` 校验，失败直接返回 `tool.formatValidationError(error, input)`（工具自定的有界反馈；`input` 只用来挑固定文字，例如 `Team` 对已删的 `work.sync`/`decision` 给出改用什么，不回显输入）或 `Invalid parameters: …`，不执行；之后 `PreToolUse` 钩子（失败不阻断，`blocked` 才拒绝）→ 最终准入（`acquireFinalToolExecution`，`tool_executing` 事件表示真正开始）→ `tool.execute(input, ctx)`；文件与命令类工具经执行后端在本机或远程设备上做 IO，远程目标不可用时报错而不回退本机。`PostToolUse` 钩子异步触发，不阻塞。执行器从宿主配置把定时来源及 `turnId` / `rootTurnId` 传给 `ctx`，不从 tool_use 输入读取；`Agent` 把后两者作为父/根 turn 交给 `runSubagent`，[Recall](../agent/tools/workflow.md) 用定时来源在既有工具审批外检查实时数据权限。
+- 执行前复核：`buildFinalToolStartAuthorization` 重查实际调用人的权限、运行时能力上限和本次审批。`recheckFinalToolExecutionPermission` 用同一份策略快照编译和判定；`tool_executing` 回调后、调用工具主体前，执行器同步调用 `assertStillCurrent()` 再验证，防止等待期间的撤权被旧批准覆盖。
 - [危险反思](../security/tool-permissions/reflection.md) 无有效决策时，`cancelDangerReflection` 同样阻止执行，但以 `failed: true` 区别于明确拒绝；`useNarratorWS` 把该帧还原成 `failed`，而非 `cancelled`。
 11. 结果整理：输出超限由 `truncateOutput` 截断（工具自己已截断的原样放行），对所有会话相同（协调者也一样，P5 删了它的结果加注）；得到 `ToolExecResult`（输出、`isError`、`durationMs`）。
 12. 回写：`loop.ts` 产出 `tool_result`；`processEvent` 先 `validateToolCallBinding` 校验，把输出与状态写进 `narrator_tool_calls` 与 tool_result 消息，再广播。工具长输出期间的 `tool_output` / `tool_progress` 只广播不落库。

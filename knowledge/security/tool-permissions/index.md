@@ -15,7 +15,7 @@ keywords:
   - bypassPermissions
   - permission_request
 status: draft
-verified_at: 8ac05c84f6e6bff1f80f2f7ce5c5f611d9c00f45
+verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
 ---
 # 工具调用审批
 
@@ -32,6 +32,7 @@ Agent 每次调用工具前都经过 `narrator-permission.ts:handlePermission`�
 3. 请求挂起，等人经【审批流程】里的入口决定；决定前后都要重校验叙述者 write 权限。
 4. 规则被改（包括 Agent 申请被批准）后，策略缓存失效并重算已挂起的请求，前端收到 `permission:policy_changed`。
 5. OAuth 外部任务带运行时约束，作为硬上限，不被宽松计划或规则放宽。
+6. 执行前按当前策略复核本次批准，工具启动前再同步检查授权是否变化；无关设置保存不算撤权。
 
 ## 读哪一篇
 - “为什么这个调用被拒/被问”“有哪些模式”“批准接口在哪”“请求有没有超时”→ [审批流程](flow.md)。
