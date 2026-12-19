@@ -38,6 +38,7 @@
  * Connections go through `device-connection-service` under the reserved endpoint
  * id ({@link LOCAL_EXECUTOR_ENDPOINT_ID}).
  */
+
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { closeSync, openSync } from "node:fs";
@@ -72,6 +73,7 @@ import { eventBus } from "../event-bus";
 import { hotSafe } from "../hot-safe";
 import { logger } from "../logger";
 import { getNarraforkPath } from "../narrafork-home";
+import { envWithAmbientProxy } from "../net/proxy-env";
 import { type LocalExecutorBinary, resolveLocalExecutorBinary } from "./binary";
 import {
 	LOCAL_EXECUTOR_DEVICE_REF,
@@ -412,6 +414,14 @@ function defaultLaunchPrefix(): Promise<string[]> {
 }
 
 /** setsid'd, output to the log, not referenced: it must outlive this process. */
+/**
+ * The executor runs the user's tools (Git push and fetch among them), so it gets the
+ * proxy variables this process started with; this process blanks its own copies.
+ */
+function executorEnv(): Record<string, string | undefined> {
+	return envWithAmbientProxy();
+}
+
 function defaultSpawnExecutor(
 	program: string,
 	args: string[],
@@ -423,7 +433,7 @@ function defaultSpawnExecutor(
 	try {
 		child = spawn(program, args, {
 			cwd: homedir(),
-			env: process.env,
+			env: executorEnv(),
 			stdio: ["ignore", logFd, logFd],
 			detached: true,
 		});
@@ -453,7 +463,7 @@ async function spawnDetachedOnWindows(
 ): Promise<SpawnedExecutor> {
 	const launcher = Bun.spawn([program, "detach", "--log", paths.log, "--", ...args], {
 		cwd: homedir(),
-		env: process.env,
+		env: executorEnv(),
 		stdin: "ignore",
 		stdout: "pipe",
 		stderr: "pipe",

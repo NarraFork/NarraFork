@@ -1040,6 +1040,17 @@ func (h *Handlers) workspaceDiscard(g *workspaceGit, files []string, all, hasHea
 		return "", nil
 	}
 	// Classify against HEAD, not the index: staged additions are still new files.
+	if all && hasHead {
+		// The whole tree as one pathspec, never a list of every tracked path: that
+		// list can exceed the command-line limit (Windows first) and the output
+		// budget of a large repository. Without --overlay, restore also drops
+		// staged additions from the index and the working tree, as below.
+		if _, _, err := g.run("restore", "--source=HEAD", "--staged", "--worktree", "--", "."); err != nil {
+			return "", err
+		}
+		out, _, err := g.run("clean", "-fd", "--", ".")
+		return out, err
+	}
 	if !hasHead {
 		// In an unborn repository every indexed path is an addition. Remove
 		// only the selected index entries, then clean those now-untracked paths.
