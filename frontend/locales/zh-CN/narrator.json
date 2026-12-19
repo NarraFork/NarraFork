@@ -331,6 +331,7 @@
 			"tokens": "Token",
 			"categoryShare": "占该类别",
 			"segmentShare": "占该片段",
+			"selectSegment": "选择工具片段",
 			"contextShare": "占已用上下文",
 			"unattributed": "未归属",
 			"unavailable": "这部分上下文没有记录工具明细。"

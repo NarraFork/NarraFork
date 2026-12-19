@@ -42,6 +42,7 @@ mock.module("@mantine/core", () => ({
 	Stack: element,
 	Text: element,
 	Loader: element,
+	NativeSelect: (props: Record<string, unknown>) => element({ ...props, component: "select" }),
 	Button: (props: Record<string, unknown>) => element({ ...props, component: "button" }),
 	Menu: Object.assign(element, { Target: element, Dropdown: element, Divider: element }),
 	Tooltip: ({ children, label }: { children: ReactNode; label: string }) =>
@@ -358,9 +359,12 @@ test("图例与分类柱合并同类别的同名工具，按占用排序，再�
 
 test("顺序柱仅统计所选片段，等长片段可独立切换，图例仍汇总整个类别", async () => {
 	await render(toolData);
+	expect(container.querySelector("select")).toBeNull();
 	await act(() => legend("toolDefinition").click());
 	await act(() => (container.querySelector('[data-mode="sequence"]') as HTMLElement).click());
 	expect(container.querySelector("table")).toBeNull();
+	expect(container.querySelector('option[value="0"]')?.textContent).toContain("Glob +1");
+	expect(container.querySelector('option[value="2"]')?.textContent).toContain("Read");
 	const buttons = bar().querySelectorAll("button");
 	await act(() => buttons[0].click());
 	expect(container.querySelector("thead")?.textContent).toContain(

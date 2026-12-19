@@ -18,24 +18,27 @@ async function chromePath() {
 	return ["/usr/bin/chromium", "/usr/bin/google-chrome"].find(existsSync);
 }
 const chrome = await chromePath();
+const totalChars = 1_200_000;
+const quarter = totalChars / 4;
 const segments = [
-	{ category: "system" as const, chars: 100 },
-	{ category: "user" as const, chars: 100 },
+	{ category: "system" as const, chars: quarter },
+	{ category: "user" as const, chars: quarter },
 	{
 		category: "toolDefinition" as const,
-		chars: 100,
+		chars: quarter,
 		tools: [
-			...Array.from({ length: 10 }, (_, i) => ({ name: `Tool${i}`, chars: 5 })),
-			{ name: "Read", chars: 50 },
+			...Array.from({ length: 10 }, (_, i) => ({ name: `Tool${i}`, chars: quarter / 20 })),
+			{ name: "Read", chars: quarter / 2 },
 		],
 	},
-	{ category: "user" as const, chars: 100 },
+	{ category: "user" as const, chars: quarter - 42 },
+	{ category: "toolCall" as const, chars: 42, tools: [{ name: "Glob", chars: 42 }] },
 ];
 const data: ContextComposition = {
 	generation: "fixture",
 	segments,
 	totals: groupContextSegments(segments),
-	totalChars: 400,
+	totalChars,
 	nextCursor: null,
 	pending: false,
 	usage: {
@@ -45,12 +48,12 @@ const data: ContextComposition = {
 		percentage: 40,
 		contextWindow: 1_000_000,
 		occupiedTokens: 400_000,
-		inputCharacters: { totalChars: 400, systemChars: 100, toolsChars: 100 },
+		inputCharacters: { totalChars, systemChars: quarter, toolsChars: quarter },
 		composition: {
 			generation: "fixture",
 			revision: "1",
 			pageCount: 1,
-			totalChars: 400,
+			totalChars,
 			totals: groupContextSegments(segments),
 		},
 	},
@@ -175,7 +178,7 @@ const data: ContextComposition = {
 							),
 						};
 					});
-					expect(layout.count).toBe(3);
+					expect(layout.count).toBe(4);
 					expect(layout.width).toBeGreaterThan(200);
 					expect(layout.contained).toBe(true);
 					expect(layout.noDialog).toBe(true);
@@ -192,7 +195,7 @@ const data: ContextComposition = {
 					await page.waitForFunction(
 						() =>
 							document.querySelectorAll('[data-testid="context-composition-bar"] button').length ===
-							4,
+							5,
 					);
 					await page.focus('[data-testid="context-composition-bar"] button');
 					await page.keyboard.press("Enter");
@@ -223,7 +226,7 @@ const data: ContextComposition = {
 					await page.waitForFunction(
 						() =>
 							document.querySelectorAll('[data-testid="context-composition-bar"] button').length ===
-								4 &&
+								5 &&
 							!!document.querySelector('[data-testid="context-composition-refresh"]') &&
 							!(
 								document.querySelector(
@@ -299,6 +302,24 @@ const data: ContextComposition = {
 					expect(detail.first).toEqual(["Read", "≈50K", "50.0%", "12.5%"]);
 					expect(detail.scrollable).toBe(true);
 					expect(detail.fits).toBe(true);
+					// A 42-character call is narrower than one screen pixel. Native selection must
+					// target the same original segment as the bar, even when Chromium rounds it away.
+					const picker = '[data-testid="context-composition-panel"] select';
+					expect(
+						await page.$eval(picker, (node) => node.getBoundingClientRect().height),
+					).toBeGreaterThanOrEqual(44);
+					expect(await page.$eval(picker, (node) => node.value)).toBe("2");
+					const tiny = '[data-testid="context-composition-bar"] button:last-child';
+					expect(await page.$eval(tiny, (node) => node.getBoundingClientRect().width)).toBeLessThan(
+						1,
+					);
+					await page.select(picker, "4");
+					await page.waitForSelector(`${tiny}[aria-expanded="true"]`, { timeout: 5000 });
+					expect(
+						await page.$eval("tbody tr", (node) =>
+							Array.from(node.children, (cell) => cell.textContent),
+						),
+					).toEqual(["Glob", "≈14", "100.0%", "<0.01%"]);
 					expect(requests).toBe(before + 2);
 					await page.keyboard.press("Escape");
 					await page.waitForSelector('[data-testid="context-composition-menu"]', { hidden: true });

@@ -6,6 +6,7 @@ import {
 	Group,
 	Loader,
 	Menu,
+	NativeSelect,
 	SegmentedControl,
 	Stack,
 	Text,
@@ -232,6 +233,24 @@ export function ContextCompositionView({
 		const share = formatShare(contextCharacterPercent(chars, data.totalChars));
 		return `${t(`contextComposition.categories.${category}`)} · ${tokens} · ${share}`;
 	};
+	const toolSegments =
+		mode === "sequence"
+			? segments.flatMap(({ category, chars, tools }, index) => {
+					if (chars <= 0 || !isToolCategory(category)) return [];
+					const name = tools?.length
+						? `${tools[0].name}${tools.length > 1 ? ` +${tools.length - 1}` : ""}`
+						: "";
+					const label = [
+						`#${index + 1}`,
+						t(`contextComposition.categories.${category}`),
+						name,
+						formatEstimatedTokens(chars, data.totalChars, occupiedTokens),
+					]
+						.filter(Boolean)
+						.join(" · ");
+					return [{ value: String(index), label }];
+				})
+			: [];
 	return (
 		<Stack gap="sm">
 			<Group justify="space-between">
@@ -298,6 +317,27 @@ export function ContextCompositionView({
 					);
 				})}
 			</Box>
+			{/* A proportional segment can round to zero pixels. Keep its original index accessible. */}
+			{toolSegments.length > 0 && (
+				<NativeSelect
+					aria-label={t("contextComposition.tools.selectSegment")}
+					styles={{ input: { minHeight: 44, textOverflow: "ellipsis" } }}
+					value={bySegment && isToolCategory(selected?.category) ? String(selection) : ""}
+					onChange={({ currentTarget }) =>
+						setSelection(currentTarget.value === "" ? null : Number(currentTarget.value))
+					}
+					onKeyDown={(event) => {
+						if (event.key === "ArrowDown" || event.key === "ArrowUp") event.stopPropagation();
+					}}
+				>
+					<option value="">{t("contextComposition.tools.selectSegment")}</option>
+					{toolSegments.map(({ value, label }) => (
+						<option key={value} value={value}>
+							{label}
+						</option>
+					))}
+				</NativeSelect>
+			)}
 			{selected && (
 				<Stack gap={4}>
 					<Text id={statusId} size="xs" role="status">
@@ -423,7 +463,13 @@ export function ContextCompositionMenu({
 }) {
 	const [opened, setOpened] = useState(false);
 	return (
-		<Menu position="top-start" width={420} opened={opened} onChange={setOpened}>
+		<Menu
+			position="top-start"
+			width={420}
+			opened={opened}
+			onChange={setOpened}
+			middlewares={{ size: { padding: 8 } }}
+		>
 			<Menu.Target>{target}</Menu.Target>
 			<Menu.Dropdown
 				data-testid="context-composition-menu"

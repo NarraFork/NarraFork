@@ -331,6 +331,7 @@
 			"tokens": "Tokens",
 			"categoryShare": "Of category",
 			"segmentShare": "Of segment",
+			"selectSegment": "Select a tool segment",
 			"contextShare": "Of used context",
 			"unattributed": "Unattributed",
 			"unavailable": "No per-tool breakdown was recorded for this selection."
