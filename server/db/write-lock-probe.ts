@@ -263,7 +263,7 @@ export function createWriteLockProbe(options: WriteLockProbeOptions): WriteLockP
 	return {
 		notice(operation) {
 			try {
-				const label = /^[a-zA-Z0-9_.:/-]{1,96}$/.test(operation) ? operation : "db_operation";
+				const label = /^[a-zA-Z0-9_.:/-]{1,160}$/.test(operation) ? operation : "db_operation";
 				if (running) {
 					if (running.triggers.size < MAX_TRIGGERS) running.triggers.add(label);
 					return;

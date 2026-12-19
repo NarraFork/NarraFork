@@ -122,6 +122,9 @@ export function runAtDbSite<T>(site: string, fn: () => T): T {
 
 // ─── Contention listener ──────────────────────────────────────────────────────
 
+/** Operation tags and repository call sites, never free-form text. */
+const SAFE_SITE = /^[a-zA-Z0-9_.:/-]{1,160}$/;
+
 let contentionListener: ((operation: string) => void) | undefined;
 
 /** Install (or with undefined, remove) the one listener told about every lock error. */
@@ -137,7 +140,8 @@ export function setDbLockContentionListener(
  */
 export function noticeDbLockContention(operation: string): void {
 	try {
-		contentionListener?.(safeDbOperationLabel(operation));
+		// A repository call site (`server/x.ts:12`) is an internal identifier too.
+		contentionListener?.(SAFE_SITE.test(operation) ? operation : "db_operation");
 	} catch {
 		// Diagnostics never throw.
 	}
@@ -284,7 +288,9 @@ export function recordDbLockError(
 		if (!code) return;
 		markRecorded(error);
 		const callerStack = new Error().stack;
-		const site = siteScope.getStore() ?? dbCallSiteFromStack(stackOf(error) ?? callerStack);
+		const errorStack = stackOf(error);
+		const label = siteScope.getStore();
+		const site = label ?? dbCallSiteFromStack(errorStack ?? callerStack);
 		noticeDbLockContention(site === "unknown" ? context.source : site);
 		const now = context.now ?? Date.now();
 		const waitMs =
@@ -319,10 +325,11 @@ export function recordDbLockError(
 		const suppressedSinceLastLog = entry.suppressed;
 		entry.lastLoggedAt = now;
 		entry.suppressed = 0;
+		// A compiled binary's stacks name no source file: keep where in the bundle it happened.
 		let frames: string[] = [];
-		if (site === "unknown") {
+		if (!label && (site === "unknown" || !errorStack)) {
 			frames = dbBundleFramesFromStack(fullStackOf(error));
-			if (frames.length === 0) frames = dbBundleFramesFromStack(callerStack);
+			if (frames.length === 0 && site === "unknown") frames = dbBundleFramesFromStack(callerStack);
 		}
 		logger.warn("Database lock error outside retry", {
 			source: entry.source,

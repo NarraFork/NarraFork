@@ -231,10 +231,10 @@ describe("call sites in release builds", () => {
 		expect(dbBundleFramesFromStack(undefined)).toEqual([]);
 	});
 
-	test("an unknown site logs bundle frames; a named site replaces the stack's", () => {
+	test("a stack from a binary logs bundle frames; a named site replaces the stack's", () => {
+		// From source the caller's own frame still names a site; a binary would log `unknown`.
 		recordDbLockError(busy("SQLITE_BUSY", BUNDLE_STACK), { source: "transaction", now: 1 });
 		expect(warn.mock.calls[0][1]).toMatchObject({
-			site: "unknown",
 			frames: ["narrafork:12:3456", "narrafork.exe:12:7890", "narrafork:13:5"],
 		});
 		expect(JSON.stringify(warn.mock.calls)).not.toContain("someone");
@@ -245,7 +245,7 @@ describe("call sites in release builds", () => {
 		expect(warn.mock.calls[1][1]).toMatchObject({ site: "narrator-block-sync:sweep" });
 		expect(warn.mock.calls[1][1]).not.toHaveProperty("frames");
 		expect(getDbLockErrorStats().map(({ site }) => site)).toEqual([
-			"unknown",
+			expect.stringMatching(/^server\/lib\/__tests__\/db-busy\.test\.ts:\d+$/),
 			"narrator-block-sync:sweep",
 		]);
 	});
@@ -265,7 +265,7 @@ describe("lock contention notices", () => {
 		expect(seen).toEqual([
 			"server/services/narrator-service.ts:812",
 			"server/services/narrator-service.ts:812",
-			"http",
+			expect.stringMatching(/^server\/lib\/__tests__\/db-busy\.test\.ts:\d+$/),
 			"narrator-block-sync:sweep",
 		]);
 	});
