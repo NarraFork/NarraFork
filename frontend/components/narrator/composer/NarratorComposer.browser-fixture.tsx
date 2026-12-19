@@ -504,7 +504,17 @@ export function remember(doc: ComposerDocument) {
 export function clear() {
 	composer.current?.clearTextAndDraft();
 }
-export async function mentionCandidates(
+
+// CDP can lose a weakly held Promise between settlement and delivery to page.evaluate.
+// Seeds are awaited serially per page. Keep the exact returned Promise (not an async
+// wrapper) reachable via window.fixture until the next seed or page teardown.
+export let latestMentionSeed: Promise<void> | undefined;
+export function mentionCandidates(...args: Parameters<typeof seedMentionCandidates>) {
+	latestMentionSeed = seedMentionCandidates(...args);
+	return latestMentionSeed;
+}
+
+async function seedMentionCandidates(
 	candidates: {
 		id: string;
 		handle?: string;

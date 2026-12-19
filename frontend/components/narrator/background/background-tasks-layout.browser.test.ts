@@ -173,7 +173,8 @@ async function clickWhenHittable(page: Page, selector: string) {
 		{},
 		selector,
 	);
-	await page.click(selector);
+	// A preceding Collapse can still move a hittable button. Wait for stable geometry too.
+	await page.locator(selector).setTimeout(5_000).click();
 }
 async function settle(page: Page) {
 	await page.evaluate(
@@ -378,7 +379,7 @@ test("message tasks ride on their subagent row; the rest fold into one section b
 
 		// The caption unfolds the assignments without opening the subagent session.
 		await page.click(`${agentRow} [data-message-task-caption]`);
-		await settle(page);
+		await page.waitForSelector(`${agentRow} [data-message-task-details]`);
 		expect(await page.evaluate(() => window.backgroundTaskFixture.opened)).toEqual([]);
 		const details = await page.$eval(
 			`${agentRow} [data-message-task-details]`,
@@ -409,9 +410,10 @@ test("message tasks ride on their subagent row; the rest fold into one section b
 			expanded: "false",
 		});
 		expect(await page.$("[data-other-message-task]")).toBeNull();
-		await page.click("[data-message-tasks-toggle]");
-		await settle(page);
+		await clickWhenHittable(page, "[data-message-tasks-toggle]");
+		await page.waitForSelector('[data-message-tasks-toggle][aria-expanded="true"]');
 		const otherRow = '[data-other-message-task="from-parent"]';
+		await page.waitForSelector(otherRow);
 		const rowText = await page.$eval(otherRow, (n) => n.textContent);
 		expect(rowText).toContain("From sender-123");
 		expect(rowText).toContain("Check the fixtures");
@@ -439,7 +441,7 @@ test("message tasks ride on their subagent row; the rest fold into one section b
 		expect((await header()).text).toBe("Other message tasks · 1");
 
 		// Older pages come in through the section's own button.
-		await page.click("[data-message-tasks-older]");
+		await clickWhenHittable(page, "[data-message-tasks-older]");
 		await page.waitForSelector('[data-other-message-task="to-sibling"]');
 		expect((await header()).text).toBe("Other message tasks · 2");
 

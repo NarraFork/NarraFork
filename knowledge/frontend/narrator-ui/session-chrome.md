@@ -62,7 +62,7 @@ keywords:
   - 导入会话
   - 访问权限
 status: draft
-verified_at: 28c83500b7ecc04d0b2d69433638865beea8c72b
+verified_at: 469a73619ec52591c2e6cf2bbff413f2b7524948
 ---
 # 会话外框
 
@@ -110,6 +110,7 @@ verified_at: 28c83500b7ecc04d0b2d69433638865beea8c72b
 - `header/use-header-toolbar.tsx`、`narrator-toolbar-items.tsx`；`details/details-panel-sections.ts`（详情面板的折叠与过滤规则）。
 
 ## 改它时
+- `background-tasks-layout.browser.test.ts` 展开「其他消息任务」时，先等按钮可命中且位置稳定，再等 `aria-expanded` 和任务行实际出现。前一个折叠区展开会移动按钮，等待固定帧数不能保证点击命中或子项挂载。
 - 新增面板种类：`PanelKind`、`PANEL_COMPONENT`/默认标题、dock 与工作区两处注册（`dock/panels.tsx`、`workspace/panels.tsx`）、工具栏注册表；布局信封版本变化要处理旧布局。
 - 新增头部工具栏条目必须按 `ActionIcon size="sm"`（22px）渲染：容量计算用常量宽度而非测量，注释称有守卫测试保证该前提，但在 `narrator-header-toolbar-capacity.test.ts` 里未找到（未核实）。
 - 改工作树显示缓存：`header/worktree-query-cache.test.ts`、`NarratorWorktreeControls.pagination.test.tsx`、`NarratorGitBar.test.tsx` 钉住关闭零读、首页复用/过期、身份切换、取消先于裁页、updatedAt/invalidation 保留与创建 capability 的权威来源。
