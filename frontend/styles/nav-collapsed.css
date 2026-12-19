@@ -131,6 +131,16 @@
 	transform: translateX(-12px) scale(var(--nf-nav-brand-scale, 1));
 }
 
+/*
+ * A name too long for the brand row (NavTopSection caps the brand so the workspace button
+ * and the bell keep their room) truncates, it and its attribution line each on one line.
+ */
+.nf-nav-brand > * {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
 @media (prefers-reduced-motion: reduce) {
 	.nf-nav-hover-panel {
 		--nf-nav-open-duration: 0ms;
