@@ -1652,6 +1652,8 @@ function DragOverlayTabItem({ tab, active }: { tab: RecentTab; active: boolean }
 	return (
 		<div style={{ overflow: "hidden" }}>
 			<NavLink
+				className="nf-nav-recent"
+				py={6}
 				active={active}
 				label={<RecentTabTitle tab={tab} />}
 				leftSection={
@@ -1710,7 +1712,7 @@ export function RecentTabTitle({ tab }: { tab: RecentTab }) {
 	if (tab.type === "team" && waiting > 0)
 		return (
 			<Group gap={6} wrap="nowrap" justify="space-between" style={{ minWidth: 0 }}>
-				<Text size="sm" truncate style={{ minWidth: 0 }}>
+				<Text className="nf-nav-title" size="sm" truncate style={{ minWidth: 0 }}>
 					{tab.title}
 				</Text>
 				<TeamWaitingBadge tab={tab} />
@@ -1720,12 +1722,11 @@ export function RecentTabTitle({ tab }: { tab: RecentTab }) {
 		<Stack gap={0} style={{ minWidth: 0 }}>
 			{coordinator ? (
 				<Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
-					<Text size="sm" truncate style={{ minWidth: 0 }}>
+					<Text className="nf-nav-title" size="sm" truncate style={{ minWidth: 0 }}>
 						{tab.title}
 					</Text>
 					<Text
 						size="xs"
-						c="dimmed"
 						style={{ flexShrink: 0, whiteSpace: "nowrap" }}
 						data-testid="recent-tab-coordinator-label"
 					>
@@ -1733,12 +1734,12 @@ export function RecentTabTitle({ tab }: { tab: RecentTab }) {
 					</Text>
 				</Group>
 			) : (
-				<Text size="sm" truncate>
+				<Text className="nf-nav-title" size="sm" truncate>
 					{tab.title}
 				</Text>
 			)}
 			{showDirectory && hasDirectorySubtitle(tab) && tab.subtitle && (
-				<LeftTruncatedPathText path={tab.subtitle} size="xs" c="dimmed" />
+				<LeftTruncatedPathText path={tab.subtitle} size="xs" />
 			)}
 		</Stack>
 	);
@@ -1897,6 +1898,8 @@ function TabItemBody({
 			<SwipeMenuHint swipeX={swipe.swipeX} label={t("swipeMenu")} />
 			<div style={swipe.style}>
 				<NavLink
+					className="nf-nav-recent"
+					py={6}
 					active={active}
 					onClick={handleClick}
 					onPointerEnter={handlePointerEnter}

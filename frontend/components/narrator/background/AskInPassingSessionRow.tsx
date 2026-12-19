@@ -88,10 +88,6 @@ export function AskInPassingSessionRow({
 			data-ask-in-passing={session.id}
 			data-ask-in-passing-archived={archived ? "" : undefined}
 			p="xs"
-			style={{
-				border: "1px solid var(--mantine-color-default-border)",
-				borderRadius: "var(--mantine-radius-sm)",
-			}}
 		>
 			{/* The whole header opens the session; the action icons below stop
 			    propagation so archiving cannot also navigate away. */}
@@ -102,13 +98,11 @@ export function AskInPassingSessionRow({
 			>
 				<Group gap={6} wrap="nowrap" className={classes.identity}>
 					<IconMessageQuestion size={14} />
-					<Badge size="xs" variant="light" color="grape">
-						{t("backgroundTasks.askInPassingBadge")}
-					</Badge>
+					<Text size="xs">{t("backgroundTasks.askInPassingBadge")}</Text>
 				</Group>
 				<Text
-					size="xs"
-					fw={500}
+					size="sm"
+					fw="var(--mantine-font-weight-medium)"
 					className={classes.summary}
 					lineClamp={2}
 					data-ask-in-passing-summary
@@ -171,11 +165,11 @@ export function AskInPassingSessionRow({
 							</Tooltip>
 						))}
 					{session.substatus.includes("unread") && (
-						<Badge size="xs" variant="light" color="green" data-ask-in-passing-unread>
+						<Badge size="sm" variant="dot" color="green" data-ask-in-passing-unread>
 							{t("status_unread")}
 						</Badge>
 					)}
-					<Badge size="xs" variant="light" color={askInPassingStatusColor(session.status)}>
+					<Badge size="sm" variant="dot" color={askInPassingStatusColor(session.status)}>
 						{askInPassingStatusLabel(session.status, t)}
 					</Badge>
 				</Group>

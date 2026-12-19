@@ -157,7 +157,7 @@ function WatchDeadline({
 	return (
 		<Group gap={4} wrap="nowrap" data-watch-deadline>
 			<IconClock size={12} color="var(--mantine-color-dimmed)" style={{ flexShrink: 0 }} />
-			<Text size="xs" c="dimmed" truncate>
+			<Text size="xs" truncate>
 				{t("backgroundTasks.watchTimeout", {
 					duration: formatProgressDuration(timeoutMs / 1_000),
 				})}
@@ -188,7 +188,7 @@ export function WatchAttachment({ watches }: { watches: readonly WatchTaskRowTas
 							{t("backgroundTasks.watchedBy")}
 						</Text>
 						{target?.pattern && (
-							<Code style={{ fontSize: 11 }} className={classes.preview}>
+							<Code fz="xs" className={classes.preview}>
 								{target.pattern}
 							</Code>
 						)}
@@ -220,14 +220,7 @@ export function WatchTaskRow({ task, onOpenAgent, onCancel, renderOutput }: Watc
 	const toggle = () => setExpanded((current) => !current);
 
 	return (
-		<Box
-			data-watch-task={task.id}
-			p="xs"
-			style={{
-				border: "1px solid var(--mantine-color-default-border)",
-				borderRadius: "var(--mantine-radius-sm)",
-			}}
-		>
+		<Box data-watch-task={task.id} p="xs">
 			<Box
 				className={classes.header}
 				onClick={() => (openAgent ? openAgent(target?.id as string) : output && toggle())}
@@ -250,21 +243,24 @@ export function WatchTaskRow({ task, onOpenAgent, onCancel, renderOutput }: Watc
 						</ActionIcon>
 					)}
 					<IconEye size={14} />
-					<Badge size="xs" variant="light" color="grape">
-						{t("backgroundTasks.watchBadge")}
-					</Badge>
+					<Text size="xs">{t("backgroundTasks.watchBadge")}</Text>
 				</Group>
 				<Group gap={6} wrap="wrap" className={classes.summary}>
 					{target && (
-						<Text size="xs" c="dimmed" component="span">
+						<Text size="xs" component="span">
 							{t(TARGET_LABEL_KEY[target.type])}
 						</Text>
 					)}
-					<Text size="xs" fw={500} component="span" className={classes.preview}>
+					<Text
+						size="sm"
+						fw="var(--mantine-font-weight-medium)"
+						component="span"
+						className={classes.preview}
+					>
 						{targetName}
 					</Text>
 					{target?.pattern && (
-						<Code style={{ fontSize: 11 }} className={classes.preview}>
+						<Code fz="xs" className={classes.preview}>
 							{t("backgroundTasks.watchPattern", { pattern: target.pattern })}
 						</Code>
 					)}
@@ -285,7 +281,7 @@ export function WatchTaskRow({ task, onOpenAgent, onCancel, renderOutput }: Watc
 							</ActionIcon>
 						</Tooltip>
 					)}
-					<Badge size="xs" variant="light" color={OUTCOME_COLOR[outcome]}>
+					<Badge size="sm" variant="dot" color={OUTCOME_COLOR[outcome]}>
 						{outcomeLabel(outcome, t)}
 					</Badge>
 					{task.canCancelActiveWork && (
@@ -330,7 +326,7 @@ export function WatchTaskRow({ task, onOpenAgent, onCancel, renderOutput }: Watc
 				)
 			) : (
 				preview && (
-					<Text size="xs" c="dimmed" mt={4} lineClamp={2} className={classes.preview}>
+					<Text size="xs" mt={4} lineClamp={2} className={classes.preview}>
 						{preview}
 					</Text>
 				)

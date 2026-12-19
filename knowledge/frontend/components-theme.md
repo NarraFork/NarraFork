@@ -51,7 +51,7 @@ keywords:
   - ThemeSwitcher
   - colorScheme
 status: draft
-verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
+verified_at: d42df3d140b7e52ac9e879c7f18086b4be3b63a3
 ---
 # 通用组件与主题
 
@@ -82,6 +82,7 @@ UI 基于 Mantine v9，颜色统一从设计令牌派生。`components/common/` 
 - `frontend/lib/palette-presets.ts`、`frontend/hooks/usePaletteChoice.ts`。
 
 ## 改它时
+- 首页暗色中间阶仅用于默认中性色，`tokens.css` 通过 `<head>` 中是否存在 `#nf-palette` 辨认用户调色；启用插件主题、OLED 或壁纸时也让出覆盖。`check:tokens` 对首页正文及元信息与卡片的对比度单独设下限，卡片装饰线不用于控件边界。
 - 加一个外观偏好：在 `shared/appearance-preferences.ts:APPEARANCE_PREFERENCES` 登记（选 `local` 或 `account`；`account` 项的 `field` 要与用户偏好字段同名，`splitPatch` 按它把写入分流到账号），再在 `AppearanceSection`/`routes/settings/appearance.tsx` 里用 `AppearancePreferenceRow` 包装；读取走 `useLocalPref`/`appearanceStore`，不要直接读 `localStorage`。`lib/appearance-preference-store.test.ts` 覆盖作用域、同步与多标签竞态。
 - 加颜色：写成 `--nf-*`/`--mantine-*` 令牌，不要在 `frontend/` 里写十六进制字面量，否则 `bun run check:tokens` 失败；确属例外要进 `scripts/check-style-tokens.ts` 的允许清单并写理由。
 - 改 CSS 导入顺序（`main.tsx`）前先确认 `tokens.css` 仍在 `oled.css` 之前。`lib/mantine-theme.test.tsx` 断言 Modal 根与 Menu 下拉带 `nf-overlay-layer`。
