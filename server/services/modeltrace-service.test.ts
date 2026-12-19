@@ -195,6 +195,12 @@ mock.module("./narrator-acl", () => ({
 	assertNarratorAccess: async () => {},
 }));
 mock.module("@server/websocket/narrator-ws", () => ({ broadcastToNarrator: broadcast }));
+const legacyRounds = Symbol.for("modeltrace.roundRecords");
+Reflect.set(
+	globalThis,
+	legacyRounds,
+	new Map([["legacy-round", { plan: {}, expiresAt: Date.now() + 60_000 }]]),
+);
 const { startModelTrace, retryModelTrace, calibrateModelTrace, cancelModelTrace } = await import(
 	"./modeltrace-service"
 );
@@ -271,7 +277,7 @@ beforeEach(() => {
 	};
 	rememberModelTraceRequest(
 		"parent",
-		{ chat, supportsDiagnosticFork: () => true } as unknown as ProviderAdapter,
+		{ chat } as unknown as ProviderAdapter,
 		source,
 		"frozen-provider",
 		"affinity-credential",
@@ -391,6 +397,10 @@ describe("ModelTrace independent single-request probe", () => {
 		expect(persistDisplay.mock.calls.map((call) => call[0])).toEqual(["probe", "probe"]);
 	});
 
+	test("drops stored adapters from before the replay protocol change on hot reload", async () => {
+		expect(Reflect.has(globalThis, legacyRounds)).toBe(false);
+		await expect(retryModelTrace("legacy-round", "operator")).rejects.toThrow("retry expired");
+	});
 	test("rejects non-diagnostic children, expired snapshots and legacy snapshots without provider", async () => {
 		childRow.mockResolvedValueOnce({ traits: ["standalone"], status: "idle" });
 		await expect(retryModelTrace("probe", "operator")).rejects.toThrow("Only a ModelTrace child");
@@ -529,7 +539,8 @@ describe("ModelTrace independent single-request probe", () => {
 		expect(received?.images).toBeUndefined();
 		expect(received?.metadata).toBeUndefined();
 		expect(received?.cwd).toBe("");
-		expect(received?.diagnostic).toBe(true);
+		expect(received?.textOnly).toBe(true);
+		expect(received?.replay).toBeUndefined();
 		expect(received?.signal).not.toBe(source.signal);
 		expect(received?.onRequestStart).toBeFunction();
 		expect(received?.onRequestStart).not.toBe(source.onRequestStart);
@@ -598,16 +609,19 @@ describe("ModelTrace independent single-request probe", () => {
 		expect(params).toHaveLength(6);
 		expect(new Set(params.map((request) => request.transportSessionKey)).size).toBe(6);
 		for (const [i, request] of params.entries()) {
+			expect(request.conversationId).not.toBe(source.conversationId);
 			expect(request).toMatchObject({
 				content: source.content,
-				conversationId: source.conversationId,
+				additionalMessages: [{ role: "user", content: challenges[i % 3]?.prompt }],
+				conversationId: request.transportSessionKey,
+				promptCacheKey: source.conversationId,
 				stickySessionKey: source.stickySessionKey,
 				history: source.history,
 				tools: source.tools,
 				toolResults: source.toolResults,
 				images: source.images,
-				diagnostic: true,
-				diagnosticFork: { suffix: challenges[i % 3]?.prompt, credentialId: "affinity-credential" },
+				textOnly: true,
+				replay: { credentialId: "affinity-credential" },
 			});
 			expect(request.signal).not.toBe(source.signal);
 			expect(request.history).not.toBe(source.history);

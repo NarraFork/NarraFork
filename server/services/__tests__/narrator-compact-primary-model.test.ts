@@ -21,7 +21,6 @@ function makePrimaryAdapter(options?: {
 	onChat?: (params: ChatParams) => void;
 }): ProviderAdapter {
 	return {
-		supportsDiagnosticFork: () => true,
 		formatTools: () => [],
 		buildHistory: async () => ({ history: [] }),
 		injectSystemPrompt: () => {},
@@ -171,12 +170,18 @@ describe("narratorContext.generatePrimaryModelCompactSummary", () => {
 		expect(textChunks.join("")).toContain("Primary-model high-quality summary.");
 		expect(reasoningChunks).toEqual(["analyzing prefix"]);
 
-		expect(capturedParams?.diagnostic).toBe(true);
-		expect(capturedParams?.conversationId).toBe(TEST_NARRATOR_ID);
+		expect(capturedParams?.textOnly).toBe(true);
+		expect(capturedParams?.conversationId).toStartWith("cached-fork:compact:");
+		expect(capturedParams?.conversationId).toBe(capturedParams?.transportSessionKey);
+		expect(capturedParams?.promptCacheKey).toBe(TEST_NARRATOR_ID);
 		expect(capturedParams?.stickySessionKey).toBe("sticky-primary-1");
-		expect(capturedParams?.history).toHaveLength(3);
-		expect(capturedParams?.tools).toHaveLength(1);
-		const suffix = capturedParams?.diagnosticFork?.suffix ?? "";
+		expect(capturedParams?.replay?.credentialId).toBe("cred-primary");
+		expect(capturedParams?.history).toEqual(anchor.params.history);
+		expect(capturedParams?.tools).toEqual(anchor.params.tools);
+		expect(capturedParams?.content).toBe("");
+		expect(capturedParams?.additionalMessages).toHaveLength(1);
+		expect(capturedParams?.additionalMessages?.at(-1)?.role).toBe("user");
+		const suffix = capturedParams?.additionalMessages?.at(-1)?.content ?? "";
 		expect(suffix).toContain("Latest assistant reply after the cached prefix");
 		expect(suffix).toContain("Newest user message after the cached prefix");
 		expect(suffix).not.toContain("Old message in the cached prefix");
@@ -220,7 +225,7 @@ describe("narratorContext.generatePrimaryModelCompactSummary", () => {
 		const anchor = remember(
 			makePrimaryAdapter({
 				onChat: (p) => {
-					suffix = p.diagnosticFork?.suffix ?? "";
+					suffix = p.additionalMessages?.at(-1)?.content ?? "";
 				},
 			}),
 			{ lastMessageId: ids[1], lastMessageSeq: 1, contextSummary: null },
@@ -266,7 +271,7 @@ describe("narratorContext.generatePrimaryModelCompactSummary", () => {
 		const anchor = remember(
 			makePrimaryAdapter({
 				onChat: (p) => {
-					suffix = p.diagnosticFork?.suffix ?? "";
+					suffix = p.additionalMessages?.at(-1)?.content ?? "";
 				},
 			}),
 			{ lastMessageId: "m1", contextSummary: null },
@@ -329,7 +334,8 @@ describe("narratorContext.generatePrimaryModelCompactSummary", () => {
 				},
 			}),
 		);
-		anchor.promptTokens = 190_000;
+		// The prompt fits by itself, but not with a usable summary and the fork suffix.
+		anchor.promptTokens = 198_000;
 		anchor.contextWindow = 200_000;
 		stubNarrator();
 		const skipped = await narratorContext.generatePrimaryModelCompactSummary(
@@ -347,6 +353,22 @@ describe("narratorContext.generatePrimaryModelCompactSummary", () => {
 		});
 		expect(sent).not.toBeNull();
 		expect(chatCalls).toBe(1);
+	});
+
+	test("a tight window never raises a lower output limit from the primary request", async () => {
+		const limits: (number | undefined)[] = [];
+		const anchor = remember(
+			makePrimaryAdapter({ onChat: (params) => limits.push(params.maxOutputTokens) }),
+		);
+		anchor.promptTokens = 190_000;
+		anchor.contextWindow = 200_000;
+		anchor.params.maxOutputTokens = 3_000;
+		stubNarrator();
+		await narratorContext.generatePrimaryModelCompactSummary(TEST_NARRATOR_ID, "en", {
+			anchor,
+			history: HISTORY,
+		});
+		expect(limits).toEqual([3_000]);
 	});
 
 	test("returns null at once on a provider context overflow", async () => {
@@ -405,14 +427,36 @@ describe("narratorContext.generatePrimaryModelCompactSummary", () => {
 		expect(chatCalls).toBe(1);
 	});
 
-	test("falls back immediately without retrying when diagnostic fork rejects hosted tools", async () => {
+	test.each([
+		{ stopReason: "tool_calls" },
+		{ stopReason: "requires_action" },
+		{ stopReason: "function_call" },
+		{ silentDisconnect: true },
+		{ webSearch: { id: "search", status: "in_progress" as const } },
+		{ imageGeneration: { id: "image", status: "in_progress" as const } },
+	])("rejects partial summaries if a gateway ignores text-only mode: %j", async (event) => {
+		const anchor = remember(
+			makePrimaryAdapter({ events: [{ text: "Let me look that up" }, event] }),
+		);
+		stubNarrator();
+		const result = await narratorContext.generatePrimaryModelCompactSummary(
+			TEST_NARRATOR_ID,
+			"en",
+			{
+				anchor,
+				history: HISTORY,
+			},
+		);
+		expect(result).toBeNull();
+	});
+	test("falls back without retrying when the provider rejects disabling tool calls", async () => {
 		let chatCalls = 0;
 		const anchor = remember(
 			makePrimaryAdapter({
 				onChat: () => {
 					chatCalls += 1;
 				},
-				throwError: new Error("A diagnostic fork cannot replay upstream-hosted tools"),
+				throwError: new Error("400 Bad Request: unsupported tool_choice 'none'"),
 			}),
 		);
 		stubNarrator();

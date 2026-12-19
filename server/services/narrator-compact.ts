@@ -12,6 +12,7 @@ import { readQuery } from "../db/worker-read";
 import { reportSummaryModelFailure } from "../lib/agent";
 import {
 	type CachedPrefixForkAnchor,
+	getCachedPrefixAnchor,
 	getUsableCachedPrefixAnchor,
 } from "../lib/agent/cached-prefix-fork";
 import { AppError } from "../lib/errors";
@@ -681,17 +682,21 @@ async function currentPrimaryCompactAnchor(
 	if (active?.alive && active.model) {
 		identity = { model: active.model, provider: active.provider };
 	} else {
+		// Checking an idle session must not pick the next balanced member instead
+		// of the provider that actually owns its cached prefix.
+		const anchor = getCachedPrefixAnchor(narratorId);
+		if (!anchor) return null;
 		try {
 			let effectiveModel: string;
 			if (narrator.model === FOLLOW_PARENT_MODEL) {
 				const { resolveSubagentModelForRun } = await import("./subagent-model");
 				effectiveModel = (
-					await resolveSubagentModelForRun(narrator, narrator.ownerUserId, undefined, {
+					await resolveSubagentModelForRun(narrator, narrator.ownerUserId, anchor.provider, {
 						signal,
 					})
 				).model;
 			} else {
-				effectiveModel = resolveEffectiveModel(narrator.model ?? undefined);
+				effectiveModel = resolveEffectiveModel(narrator.model, anchor.provider);
 			}
 			identity = { model: effectiveModel };
 		} catch {

@@ -699,7 +699,6 @@ for (const variant of ["plain NUG", "pooled NUG", "pooled custom"] as const) {
 				store().add(owner, { apiKey: "unused-backup-key", network: keyNetwork("second") });
 			const { adapter } = resolveProviderAndModel(model);
 			expect(adapter instanceof PooledProvider).toBe(pooled);
-			if (!pooled) expect(adapter.supportsDiagnosticFork).toBeUndefined();
 			const credentialId = pooled ? first.id : group;
 			const before = streamQuotaIdentityForPrefix(prefix, credentialId);
 			expect(before).toBeString();
@@ -712,7 +711,7 @@ for (const variant of ["plain NUG", "pooled NUG", "pooled custom"] as const) {
 						started++;
 						delivered = info;
 						expect(info?.credentialId).toBe(credentialId);
-						expect(typeof info?.validateDiagnosticCredential).toBe("function");
+						expect(typeof info?.validateCredential).toBe("function");
 						expect(streamQuotaIdentityForRequest(prefix, info)).toBe(before);
 						// The fake transport already owns its old config. Mutate synchronously
 						// at delivery, before the loop asks what identity its balance belongs to.
@@ -751,7 +750,7 @@ for (const variant of ["plain NUG", "pooled NUG", "pooled custom"] as const) {
 						expect(live).toBeString();
 						// The opaque identity tracks the effective transport as well as its credential.
 						expect(live).not.toBe(before);
-						expect(info?.validateDiagnosticCredential?.()).toBe(false);
+						expect(info?.validateCredential?.()).toBe(false);
 						expect(streamQuotaIdentityForRequest(prefix, info)).toBeUndefined();
 					},
 				}),

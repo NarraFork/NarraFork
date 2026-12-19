@@ -1,16 +1,20 @@
 import { describe, expect, test } from "bun:test";
+import { setOutboundFetchOverrideForTest } from "../../net/outbound-fetch";
 import { setNugCachedModels } from "../../nug-model-cache";
+import {
+	forgetCachedPrefixAnchor,
+	rememberCachedPrefixAnchor,
+	runCachedPrefixFork,
+} from "../cached-prefix-fork";
 import { NugProvider } from "../nug-provider";
-import type { DbMessage, ParsedStreamEvent } from "../provider";
+import type { ChatParams, DbMessage, ParsedStreamEvent } from "../provider";
 
 let nextId = 0;
 function fixture(channelType = "anonymous") {
 	const id = `nug-anonymous-protocol-${nextId++}`;
 	const model = "nug:anonymous:model";
-	const setChannelType = (value: string) =>
-		setNugCachedModels(id, [
-			{ id: "anonymous:model", channel: "anonymous", channelType: value, model: "model" },
-		]);
+	const setChannelType = (value: string, channel = "anonymous", routed = "model") =>
+		setNugCachedModels(id, [{ id: "anonymous:model", channel, channelType: value, model: routed }]);
 	setChannelType(channelType);
 	const provider = new NugProvider({
 		id,
@@ -101,6 +105,131 @@ describe("NUG anonymous protocol rejection", () => {
 		setChannelType("anthropic");
 		const { history } = await provider.buildHistory([userRow], model);
 		expect(history.length).toBeGreaterThan(0);
+	});
+
+	for (const channel of ["openai", "anthropic"]) {
+		test(`${channel} gateway replay rejects a partial summary at EOF`, async () => {
+			const { provider, model } = fixture(channel);
+			const id = `partial-${channel}`;
+			const anchor = rememberCachedPrefixAnchor(
+				id,
+				provider,
+				{
+					model,
+					conversationId: id,
+					cwd: ".",
+					content: "parent",
+					history: [],
+					tools: [],
+					toolResults: [],
+				},
+				"nug",
+			);
+			const frame =
+				channel === "openai"
+					? { choices: [{ delta: { content: "partial" } }] }
+					: {
+							type: "content_block_delta",
+							index: 0,
+							delta: { type: "text_delta", text: "partial" },
+						};
+			let tail = "";
+			setOutboundFetchOverrideForTest(
+				async () =>
+					new Response(`data: ${JSON.stringify(frame)}\n\n${tail}`, {
+						headers: { "content-type": "text/event-stream" },
+					}),
+			);
+			try {
+				const run = () =>
+					runCachedPrefixFork({
+						narratorId: id,
+						anchor,
+						kind: "compact",
+						prompt: "summarize",
+						recordApiRequest: false,
+					});
+				await expect(run()).rejects.toThrow("disconnected before completion");
+				tail =
+					channel === "openai"
+						? 'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'
+						: 'data: {"type":"message_stop"}\n\n';
+				expect((await run()).text).toBe("partial");
+			} finally {
+				forgetCachedPrefixAnchor(id);
+				setOutboundFetchOverrideForTest(null);
+			}
+		});
+	}
+	test("replay verifies the original channel and protocol without changing shared images or active route", async () => {
+		const { provider, model, setChannelType } = fixture("openai");
+		const url = "data:image/png;base64,Y2FjaGVkLWltYWdl";
+		const image = Object.freeze({ type: "image_url", image_url: Object.freeze({ url }) });
+		const params: ChatParams = {
+			conversationId: "original",
+			model,
+			content: "hello",
+			cwd: ".",
+			history: [{ role: "user", content: [image] }],
+			tools: [],
+			toolResults: [],
+			signal: new AbortController().signal,
+		};
+		const requests: string[] = [];
+		setOutboundFetchOverrideForTest(async (_input, init) => {
+			const request = String(init?.body);
+			requests.push(request);
+			const ref = JSON.parse(request).messages[0].content[0].imageRef;
+			expect(ref).toStartWith("sha256:");
+			return new Response(
+				`event: imageCacheAckEvent\ndata: ${JSON.stringify({ refs: [ref] })}\n\ndata: [DONE]\n\n`,
+				{
+					headers: { "content-type": "text/event-stream" },
+				},
+			);
+		});
+		try {
+			let validateCredential: (() => boolean) | undefined;
+			for await (const _ of provider.chat({
+				...params,
+				onRequestStart: (info) => {
+					validateCredential = info?.validateCredential;
+				},
+			})) {
+			}
+			provider.prepareForModel("nug:anthropic:other");
+			expect(validateCredential?.()).toBe(true);
+			const replay: ChatParams = {
+				...params,
+				conversationId: "separate",
+				transportSessionKey: "separate",
+				promptCacheKey: params.conversationId,
+				textOnly: true,
+				replay: { validateCredential },
+				additionalMessages: [{ role: "user", content: "replay question" }],
+			};
+			for await (const _ of provider.chat(replay)) {
+			}
+			expect(provider.getActiveReasoningSource()).toBe("nug:anthropic");
+			expect(requests[0]).toContain(url);
+			expect(requests[1]).not.toContain(url);
+			expect(JSON.parse(requests[1]).messages.at(-1)).toEqual(replay.additionalMessages?.[0]);
+			expect(JSON.parse(requests[1]).prompt_cache_key).toBe(params.conversationId);
+			expect(image.image_url.url).toBe(url);
+			expect(image).not.toHaveProperty("imageRef");
+			for (const [type, channel, routed] of [
+				["responses"],
+				["openai", "other"],
+				["openai", "anonymous", "other"],
+			]) {
+				setChannelType(type, channel, routed);
+				expect(validateCredential?.()).toBe(false);
+				await expect(provider.chat(replay).next()).rejects.toThrow("parent route changed");
+			}
+			expect(requests).toHaveLength(2);
+		} finally {
+			setOutboundFetchOverrideForTest(null);
+		}
 	});
 
 	test("anonymous channel delegates real requests and trailing gateway measurements", async () => {

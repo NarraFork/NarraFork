@@ -31,7 +31,7 @@ keywords:
   - configWrites
   - 模型提供商插件
 status: draft
-verified_at: d206ac78e22b2d6a69dd75ec58fe3499b62e87d8
+verified_at: d86acbf861c5b296b95d2997c1c7c6bd97f6eddb
 ---
 # 提供商插件
 
@@ -42,6 +42,7 @@ verified_at: d206ac78e22b2d6a69dd75ec58fe3499b62e87d8
 - 前缀是全局命名空间：1–32 个可见 ASCII，不含冒号和空白，大小写不敏感；与已有前缀冲突报 `PROVIDER_CONFLICT`，保留前缀（`auto、default、summary、codex` 等 `HOST_RESERVED_PREFIXES`）不可用；清单没写前缀就用贡献 id；管理员可原位改前缀（`setProviderPrefix`，`PUT /:pluginId/providers/prefix`）。
 - 接入模型解析：`main.ts` 用 `registerExternalProviderResolver` 把 `pluginProviderRegistry.resolveExternalProvider` 挂到解析链上。
 - 适配器懒激活：解析时同步造出 `RemoteProviderAdapter`，首次 `chat/generate` 才激活运行时并做一次 `provider.describe` 握手，客户端池由适配器工厂与目录刷新器共用，同一插件只激活一次（`plugin-provider-adapter-factory.ts`、`plugin-provider-client.ts`）。
+- [重放](../../agent/cached-prefix-fork.md)时，`RemoteProviderAdapter` 把原输入移入历史，让最后一条新增用户文本占用 RPC 的 `current`。插件的 conversation 与 sticky 身份都独立，宿主解析出的配置发生变化则阻止重放。RPC 没有独立的缓存键和工具选择字段，不承诺缓存命中；纯文本请求收到插件工具调用即失败。
 - 模型目录：清单只给粗目录，真正的目录靠 `provider.listModels` 拉取，最多翻 10 页、每页 ≤200；失败只把目录标成 stale，保留旧目录；插件成功激活后宿主会顺带刷新仍 stale 的目录，失败仅记日志（`plugin-provider-catalog-refresh.ts`、`plugin-manager.ts:refreshProviderCatalogs`）。
 - 选择菜单的 source-group 发现仅用 registry 的 `listModelOptionsOwners` 小投影，不克隆 configSchema/完整模型描述。每次目录发布替换冻结的 `modelOptionsArray` 并推进 listingRevision，capture 固定该数组、先 slice 再投影；不为读取菜单激活插件或调用 provider RPC（`plugin-provider-registry.ts`，预算见[模型列表](../../agent/model-catalog/sourcing.md)）。
 - 配置与凭证：普通字段进注册表和 `state.json`，schema 里标 `format: "password"`、`writeOnly` 或 `x-narrafork-secret` 的字段是密钥，存到密钥库，读接口只返回占位符 `__narrafork_secret_set__` 和“已设置”列表。每次请求由 `PluginProviderCredentialResolver.resolve` 把该提供商自己声明的密钥字段合并进 `config` 发给插件：不缓存，未设置的字段整个省略而不是空串，不记日志，读密钥失败退化为“无凭证”。

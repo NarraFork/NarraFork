@@ -200,7 +200,7 @@ export interface StreamCodexResponsesWebSocketOptions {
 	resetSessionBeforeRequest?: boolean;
 	/** Use a private socket without admitting or evicting entries in the shared cache. */
 	ephemeralSession?: boolean;
-	/** A diagnostics credential can be revoked while the request is being built. */
+	/** The pinned credential can be revoked while the request is being built. */
 	validateBeforeDispatch?: () => void;
 	turnMetadata?: string;
 	/** Override the User-Agent handshake header. Defaults to the narrafork UA. */

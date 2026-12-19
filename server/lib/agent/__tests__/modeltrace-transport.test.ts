@@ -116,8 +116,8 @@ test("fork keeps the complete Codex input and cache key, but replaces socket and
 		defaultModel: "gpt-5.5",
 		apiMode: "codex",
 		codexWebSocket: true,
-		codexWebSearch: false,
-		codexImageGeneration: false,
+		codexWebSearch: true,
+		codexImageGeneration: true,
 	});
 	const parent = {
 		...params(),
@@ -129,7 +129,7 @@ test("fork keeps the complete Codex input and cache key, but replaces socket and
 	};
 	await drain(provider, parent);
 	const original = captured;
-	await drain(provider, fork(provider, parent));
+	await drain(provider, fork(provider, { ...parent, tools: original?.request.tools as unknown[] }));
 	const diagnostic = captured;
 	expect(original?.request.input[0]).toEqual({
 		role: "developer",
@@ -137,6 +137,11 @@ test("fork keeps the complete Codex input and cache key, but replaces socket and
 	});
 	expect(JSON.stringify(original?.request.input)).toContain("dGVzdA==");
 	expect(diagnostic?.request.tools).toEqual(original?.request.tools);
+	expect(original?.request.tools).toContainEqual(
+		expect.objectContaining({ type: "image_generation" }),
+	);
+	expect(original?.request.tool_choice).toBe("auto");
+	expect(diagnostic?.request.tool_choice).toBe("none");
 	expect(diagnostic?.request.input).toEqual([
 		...(original?.request.input ?? []),
 		{ role: "user", content: [{ type: "input_text", text: "diagnostic suffix" }] },
@@ -156,6 +161,37 @@ test("fork keeps the complete Codex input and cache key, but replaces socket and
 	expect(diagnostic?.narratorId).toBe("probe-local-socket");
 });
 
+test.each([
+	false,
+	true,
+])("rejects revoked gateway credentials before dispatch (websocket=%s)", async (codexWebSocket) => {
+	const provider = new OpenAIProvider({
+		id: "replay",
+		name: "replay",
+		prefix: "replay",
+		apiKey: "test-key",
+		baseUrl: "https://gateway.example.test",
+		defaultModel: "gpt-5.5",
+		apiMode: "codex",
+		codexWebSocket,
+	});
+	const request = fork(provider, params());
+	let valid = true;
+	request.replay = { validateCredential: () => valid };
+	request.onInputCharacters = () => {
+		valid = false;
+	};
+	const saved = globalThis.fetch;
+	const upstream = mock(async (_input: unknown, _init?: RequestInit) => new Response("unexpected"));
+	globalThis.fetch = upstream as unknown as typeof fetch;
+	try {
+		await expect(drain(provider, request)).rejects.toThrow("Replay credential changed");
+		expect(upstream).not.toHaveBeenCalled();
+		expect(captured).toBeUndefined();
+	} finally {
+		globalThis.fetch = saved;
+	}
+});
 test("Anthropic wire suffix preserves system, tool definitions, images and the parent's cache breakpoint", async () => {
 	const provider = new AnthropicProvider({
 		id: "test-claude-fork",
@@ -242,7 +278,7 @@ test("built-in Codex keeps credential affinity while isolating the probe socket"
 test.each([
 	false,
 	true,
-])("built-in Codex blocks a disabled diagnostic credential before dispatch (websocket=%s)", async (useWebSocket) => {
+])("built-in Codex blocks a disabled pinned credential before dispatch (websocket=%s)", async (useWebSocket) => {
 	const provider = new CodexProvider({
 		useWebSocket,
 		useWebSearch: false,
@@ -258,17 +294,14 @@ test.each([
 		getContext: () => Promise<CallContext>;
 		refreshUsageOnUse: () => void;
 		getMaxFailoverAttempts: () => number;
-		manager: Pick<
-			CodexManager,
-			"acquireDiagnosticContext" | "isDiagnosticCredentialCurrent" | "reportSuccess"
-		>;
+		manager: Pick<CodexManager, "acquirePinnedContext" | "isCredentialCurrent" | "reportSuccess">;
 	};
 	internals.getContext = async () => context;
 	internals.refreshUsageOnUse = () => {};
 	internals.getMaxFailoverAttempts = () => 1;
 	internals.manager = {
-		acquireDiagnosticContext: async () => context,
-		isDiagnosticCredentialCurrent: (credential) => !credential.disabled,
+		acquirePinnedContext: async () => context,
+		isCredentialCurrent: (credential) => !credential.disabled,
 		reportSuccess: () => {},
 	};
 	const fetch = globalThis.fetch;
@@ -279,7 +312,7 @@ test.each([
 		const parent: ChatParams = {
 			...params(),
 			onRequestStart: (info) => {
-				validate = info?.validateDiagnosticCredential;
+				validate = info?.validateCredential;
 			},
 		};
 		if (useWebSocket) await drain(provider, parent);

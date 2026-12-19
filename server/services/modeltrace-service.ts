@@ -10,6 +10,7 @@ import {
 } from "@server/lib/agent/modeltrace-request";
 import { OutputContentAccumulator } from "@server/lib/agent/output-content";
 import type { ChatParams, ParsedStreamEvent, ProviderAdapter } from "@server/lib/agent/provider";
+import { attemptedToolCall } from "@server/lib/agent/stream-completion";
 import type { AgentEvent } from "@server/lib/agent/types";
 import { finishApiRequest, startApiRequest } from "@server/lib/api-request-tracker";
 import { withDbRetry } from "@server/lib/db-resilience";
@@ -59,7 +60,9 @@ type CalibrationRecord = {
 type RoundRecord = { plan: ProbePlan; expiresAt: number; calibration?: CalibrationRecord };
 const RECORD_TTL_MS = 30 * 60_000;
 const MAX_RECORDS = 64;
-const records = hotSafe("modeltrace.roundRecords", () => new Map<string, RoundRecord>());
+// A pre-migration plan holds an old adapter that cannot serialize additionalMessages.
+Reflect.deleteProperty(globalThis, Symbol.for("modeltrace.roundRecords"));
+const records = hotSafe("modeltrace.roundRecords.v2", () => new Map<string, RoundRecord>());
 
 function rememberRound(id: string, plan: ProbePlan) {
 	const now = Date.now();
@@ -150,7 +153,7 @@ function probeParams(plan: ProbePlan, signal: AbortSignal, prompt: string): Chat
 	// parent's cache/affinity keys. Never pass parent callbacks or abort signal.
 	const sessionKey = randomUUID();
 	if (plan.fork) return buildModelTraceProbeParams(plan.fork.anchor, sessionKey, signal, prompt);
-	if (plan.adapter.isDiagnosticConnectionCurrent?.() === false)
+	if (plan.adapter.isConnectionCurrent?.() === false)
 		throw new ValidationError("ModelTrace target connection changed; start a new diagnostic");
 	return {
 		conversationId: sessionKey,
@@ -162,7 +165,7 @@ function probeParams(plan: ProbePlan, signal: AbortSignal, prompt: string): Chat
 		history: [],
 		tools: [],
 		toolResults: [],
-		diagnostic: true,
+		textOnly: true,
 		signal,
 	};
 }
@@ -461,14 +464,9 @@ async function runSample(
 					await flushText();
 					transport = true;
 				}
-				if (
-					event.toolUseChunk ||
-					event.toolUses?.length ||
-					event.webSearch ||
-					event.imageGeneration
-				) {
+				if (attemptedToolCall(event)) {
 					throw new PermanentSampleError(
-						"ModelTrace failed: the model attempted a tool call; no tools were executed",
+						"ModelTrace failed: the model attempted a tool call instead of answering directly",
 					);
 				}
 				if (event.invalidState) {
@@ -1028,7 +1026,7 @@ export async function calibrateModelTrace(
 		if (!ref || currentRecord(childId) !== record) throw expired();
 		if (
 			child.model !== record.plan.model ||
-			record.plan.adapter.isDiagnosticConnectionCurrent?.() === false ||
+			record.plan.adapter.isConnectionCurrent?.() === false ||
 			record.plan.fork?.anchor.validateCredential?.() === false
 		) {
 			throw new ValidationError("ModelTrace calibration target changed; start a new diagnostic");

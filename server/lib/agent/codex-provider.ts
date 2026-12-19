@@ -18,7 +18,6 @@ import { type CallContext, type CodexCredential, getCodexManager } from "../code
 import { codexFingerprintConfig, codexInstallationId, codexProxy } from "../codex-network";
 import { isUnauthorizedCodexUsageError } from "../codex-usage";
 import { logger } from "../logger";
-import { isNativeSearchChannelFirstEnabled } from "../search/native";
 import { parseModelId, settings } from "../settings";
 import {
 	getHttpCodexUserAgent,
@@ -41,10 +40,10 @@ import {
 	streamCodexResponsesWebSocket,
 } from "./codex-websocket";
 import {
-	appendDiagnosticOpenAIInput,
+	applyOpenAIChatOptions,
 	applyOpenAIModelMetadata,
 	buildResponsesInput,
-	diagnosticTransportIdentity,
+	codexChatTools,
 	expandResponsesToolResults,
 	type OAIContentPart,
 	type OAIMessage,
@@ -53,7 +52,6 @@ import {
 	requestPromptCacheKey,
 	resolveCodexRequestReasoningEffort,
 	stampReasoningSource,
-	withCodexNativeTools,
 } from "./openai-provider";
 import type {
 	BuiltHistory,
@@ -138,7 +136,7 @@ function codexRequestIdentityForProvider(
 	params: ChatParams,
 	credential?: CodexCredential,
 ): CodexRequestIdentity {
-	const conversationId = diagnosticTransportIdentity(params);
+	const { conversationId } = params;
 	return createCodexRequestIdentity(conversationId, codexInstallationId(credential), {
 		turnId: params.turnId,
 		rootTurnId: params.rootTurnId,
@@ -537,14 +535,10 @@ export class CodexProvider implements ProviderAdapter {
 		dummy.injectSystemPrompt(history, systemPrompt, model, locale);
 	}
 
-	supportsDiagnosticFork(_model: string, credentialId?: string): boolean {
-		return !!credentialId;
-	}
-
 	async *chat(params: ChatParams): AsyncGenerator<ParsedStreamEvent> {
 		rejectNativeMedia("Codex Responses", [params.media, params.history, params.toolResults]);
-		if (params.diagnostic) {
-			yield* this.chatDiagnostic(params);
+		if (params.textOnly || params.replay) {
+			yield* this.chatOneShot(params);
 			return;
 		}
 		// Use WebSocket mode if enabled
@@ -565,11 +559,11 @@ export class CodexProvider implements ProviderAdapter {
 			const chatParams: ChatParams = {
 				...params,
 				// The account is the credential; the inner adapter only knows "codex".
-				onRequestStart: () =>
+				onRequestStart: (info) =>
 					params.onRequestStart?.({
+						...info,
 						credentialId: ctx.id,
-						validateDiagnosticCredential: () =>
-							this.manager.isDiagnosticCredentialCurrent(ctx.credential),
+						validateCredential: () => this.manager.isCredentialCurrent(ctx.credential),
 					}),
 			};
 			let hasStreamedEvents = false;
@@ -631,22 +625,22 @@ export class CodexProvider implements ProviderAdapter {
 		throw new Error("Codex chat failed");
 	}
 
-	private async *chatDiagnostic(params: ChatParams): AsyncGenerator<ParsedStreamEvent> {
-		const anchorCredential = params.diagnosticFork?.credentialId;
-		if (params.diagnosticFork && !anchorCredential) {
-			throw new Error("A Codex diagnostic fork requires the parent credential");
+	private async *chatOneShot(params: ChatParams): AsyncGenerator<ParsedStreamEvent> {
+		const anchorCredential = params.replay?.credentialId;
+		if (params.replay && !anchorCredential) {
+			throw new Error("A Codex replay requires the parent credential");
 		}
 		const ctx = anchorCredential
-			? await this.manager.acquireDiagnosticContext(anchorCredential)
+			? await this.manager.acquirePinnedContext(anchorCredential)
 			: await this.manager.acquireContext(params.stickySessionKey, params.stickySessionSeed);
-		const fork = params.diagnosticFork;
+		const fork = params.replay;
 		const validateBeforeDispatch = fork
 			? () => {
 					if (
-						!this.manager.isDiagnosticCredentialCurrent(ctx.credential) ||
+						!this.manager.isCredentialCurrent(ctx.credential) ||
 						fork.validateCredential?.() === false
 					) {
-						throw new Error("The parent Codex credential is unavailable for diagnostics");
+						throw new Error("The parent Codex credential is unavailable for replay");
 					}
 					return true;
 				}
@@ -654,14 +648,14 @@ export class CodexProvider implements ProviderAdapter {
 		if (!this.useWebSocket) {
 			for await (const event of this.createProvider(ctx).chat({
 				...params,
-				diagnosticFork: fork && { ...fork, validateCredential: validateBeforeDispatch },
+				replay: fork && { ...fork, validateCredential: validateBeforeDispatch },
 				onRequestStart: () => params.onRequestStart?.({ credentialId: ctx.id }),
 			}))
 				yield { ...event, credentialId: ctx.id };
 			return;
 		}
 		const request = this.buildResponsesWebSocketRequest(params, ctx.credential);
-		const conversationId = diagnosticTransportIdentity(params);
+		const { conversationId } = params;
 		const fingerprint = resolveCodexProviderFingerprint(conversationId, ctx.credential);
 		const codexIdentity = codexRequestIdentityForProvider(params, ctx.credential);
 		applyCodexIdentityHeaders(fingerprint.headers, codexIdentity);
@@ -704,7 +698,12 @@ export class CodexProvider implements ProviderAdapter {
 			const provider = this.createProvider(ctx);
 			const chatParams: ChatParams = {
 				...params,
-				onRequestStart: () => params.onRequestStart?.({ credentialId: ctx.id }),
+				onRequestStart: (info) =>
+					params.onRequestStart?.({
+						...info,
+						credentialId: ctx.id,
+						validateCredential: () => this.manager.isCredentialCurrent(ctx.credential),
+					}),
 			};
 			let hasStreamedEvents = false;
 			let sawPolicyViolation = false;
@@ -718,8 +717,8 @@ export class CodexProvider implements ProviderAdapter {
 				await reportInputCharacters(params, request);
 				params.onRequestStart?.({
 					credentialId: ctx.id,
-					validateDiagnosticCredential: () =>
-						this.manager.isDiagnosticCredentialCurrent(ctx.credential),
+					projectedTools: Array.isArray(request.tools) ? request.tools : [],
+					validateCredential: () => this.manager.isCredentialCurrent(ctx.credential),
 				});
 				for await (const event of streamCodexResponsesWebSocket({
 					baseUrl: CODEX_BASE_URL,
@@ -945,16 +944,7 @@ export class CodexProvider implements ProviderAdapter {
 			stream: true,
 			store: false,
 		};
-		const tools =
-			params.diagnostic && !params.diagnosticFork
-				? []
-				: withCodexNativeTools(params.tools, params.model, {
-						webSearch:
-							this.useWebSearch &&
-							isNativeSearchChannelFirstEnabled(undefined, "codex", params.model),
-						imageGeneration: this.useImageGeneration,
-					});
-		request.tools = tools;
+		request.tools = codexChatTools(params, "codex", this.useWebSearch, this.useImageGeneration);
 
 		applyCodexStableRequestFields(request, {
 			identity: codexRequestIdentityForProvider(params, credential),
@@ -965,8 +955,8 @@ export class CodexProvider implements ProviderAdapter {
 		}
 
 		applyOpenAIModelMetadata(request, params.model, "codex", params.maxOutputTokens);
-		appendDiagnosticOpenAIInput(request, params, true);
-		if (params.diagnosticFork) request.prompt_cache_key = requestPromptCacheKey(params, true);
+		applyOpenAIChatOptions(request, params, true);
+		if (params.replay) request.prompt_cache_key = requestPromptCacheKey(params, true);
 		return request;
 	}
 

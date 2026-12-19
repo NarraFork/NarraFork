@@ -114,6 +114,7 @@ import {
 } from "./recovery-gate";
 import { ApiRequestDumpCollector } from "./request-dump";
 import { detectShell } from "./shell";
+import { isToolCallStopReason } from "./stream-completion";
 import {
 	describeFirstTokenTimeout,
 	describeStreamIdleTimeout,
@@ -4628,7 +4629,7 @@ async function* agentLoopInMetadataSnapshot(
 
 			const markRequestStarted = (info?: {
 				credentialId?: string;
-				validateDiagnosticCredential?: () => boolean;
+				validateCredential?: () => boolean;
 			}) => {
 				if (info?.credentialId) {
 					credentialId = info.credentialId;
@@ -5686,10 +5687,12 @@ async function* agentLoopInMetadataSnapshot(
 								requestCachedPrefixAnchor = rememberCachedPrefixAnchor(
 									config.narratorId,
 									provider,
-									requestParams,
+									info?.projectedTools
+										? { ...requestParams, tools: info.projectedTools }
+										: requestParams,
 									effectiveProvider,
 									info?.credentialId,
-									info?.validateDiagnosticCredential,
+									info?.validateCredential,
 									{
 										lastMessageId: requestHostRow?.id ?? null,
 										...(requestHostRow?.seq !== undefined
@@ -8167,8 +8170,7 @@ async function* agentLoopInMetadataSnapshot(
 				imageGenAccum.size === 0 &&
 				(!stopReason ||
 					QUIET_STOP_REASONS.has(stopReason) ||
-					(toolUses.length === 1 &&
-						/^(tool_use|tool_calls|function_call|requires_action)$/.test(stopReason)));
+					(toolUses.length === 1 && isToolCallStopReason(stopReason)));
 			// Yield the complete assistant message on every successful turn. Event consumers
 			// rely on this to finalize persistence, broadcast the message, run hooks, and update titles.
 			yield {

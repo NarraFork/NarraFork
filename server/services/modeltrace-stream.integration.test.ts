@@ -124,7 +124,7 @@ beforeEach(async () => {
 	});
 	rememberModelTraceRequest(
 		parentId,
-		{ chat, supportsDiagnosticFork: () => true } as unknown as ProviderAdapter,
+		{ chat } as unknown as ProviderAdapter,
 		source,
 		"test-provider",
 	);

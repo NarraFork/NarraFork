@@ -65,6 +65,7 @@ import {
 import { stringifyRequestBody } from "./request-json";
 import { parseJsonResponseWithBody } from "./response-body";
 import { extractReasoningSummary, parseToolArguments } from "./response-format";
+import { requireTextCompletion } from "./stream-completion";
 import type { StreamProgress } from "./stream-progress";
 import { ToolInputStream, toolInputStreamFor } from "./tool-input-stream";
 import type { ToolLoadingChange, ToolLoadingStrategy, ToolLoadingTarget } from "./tool-loading";
@@ -487,6 +488,13 @@ interface AnthropicTool {
 	description: string;
 	input_schema: Record<string, unknown>;
 	cache_control?: { type: string };
+}
+
+/** Text-only calls may retain client schemas for caching, never hosted tools. */
+function assertClientTool(tool: AnthropicTool): void {
+	if (!tool.input_schema || ("type" in tool && tool.type !== "custom")) {
+		throw new Error("Anthropic text-only requests cannot include hosted tools");
+	}
 }
 
 /** One tool in Messages API shape; also the body of an inline `tool_addition`. */
@@ -1523,6 +1531,7 @@ export class AnthropicProvider implements ProviderAdapter {
 		init: RequestInit,
 		collector?: ApiRequestDumpCollector,
 		progress?: StreamProgress,
+		beforeRetry?: () => void,
 	): Promise<Response> {
 		const baseUrl = this.getBaseUrl();
 		const url = `${baseUrl}${path}`;
@@ -1598,6 +1607,8 @@ export class AnthropicProvider implements ProviderAdapter {
 			});
 		};
 
+		// Credential changes must not be masked as a failed /v1 transport attempt.
+		beforeRetry?.();
 		let retryResponse: Response;
 		try {
 			retryResponse = await doFetch(retryUrl, init);
@@ -1688,10 +1699,6 @@ export class AnthropicProvider implements ProviderAdapter {
 		} as AnthropicMessage);
 	}
 
-	supportsDiagnosticFork(): boolean {
-		return true;
-	}
-
 	async *chat(params: ChatParams): AsyncGenerator<ParsedStreamEvent> {
 		rejectNativeMedia("Anthropic Messages", [params.media, params.history, params.toolResults]);
 		const apiKey = this.config.apiKey;
@@ -1717,11 +1724,18 @@ export class AnthropicProvider implements ProviderAdapter {
 		// Tool changes are exempt: they exist only because the selected tool loading
 		// strategy targets mid-conversation system messages, and as user content they
 		// would be rejected outright.
-		const history = (params.history as AnthropicMessage[]).map((message) =>
-			!midConversationSystem && message.role === "system" && !hasToolChangeParts(message)
-				? { ...message, role: "user" as const }
-				: message,
-		);
+		const history = (params.history as AnthropicMessage[]).map((message) => {
+			const projected =
+				!midConversationSystem && message.role === "system" && !hasToolChangeParts(message)
+					? { ...message, role: "user" as const }
+					: message;
+			// Replayed history is shared with the original turn. Isolate the containers
+			// mutated by thinking cleanup and cache placement, not the payloads inside.
+			if (params.additionalMessages?.length && Array.isArray(projected.content)) {
+				return { ...projected, content: projected.content.map((part) => ({ ...part })) };
+			}
+			return projected;
+		});
 		const tools = params.tools as AnthropicTool[];
 
 		// Extract system prompt from the marker message
@@ -1889,21 +1903,26 @@ export class AnthropicProvider implements ProviderAdapter {
 			applyFinalCacheBreakpoint(messages);
 		}
 
-		const suffix = params.diagnosticFork?.suffix;
-		if (suffix) {
-			if (tools.some((tool) => !tool.input_schema) || messages.at(-1)?.role === "system") {
-				throw new Error("This Anthropic request cannot safely append a diagnostic suffix");
-			}
-			// Keep the original billing fingerprint, cache breakpoint, and image/tool
-			// result blocks. A continuation of a user turn adds a new content block.
+		// Extend the wire projection only after billing and cache placement. As in
+		// ensureAlternating, consecutive user inputs share one turn, one block per input.
+		if (params.additionalMessages?.length) {
 			const tail = messages.at(-1);
-			const part = { type: "text", text: suffix } as const;
-			if (tail?.role === "user" && Array.isArray(tail.content)) {
-				messages[messages.length - 1] = { role: "user", content: [...tail.content, part] };
-			} else if (tail?.role === "user") {
-				throw new Error("This Anthropic user message cannot safely append a diagnostic block");
+			const parts = params.additionalMessages.map(({ content }) => ({
+				type: "text" as const,
+				text: content,
+			}));
+			if (tail?.role === "user") {
+				messages[messages.length - 1] = {
+					role: "user",
+					content: [...toContentParts(tail.content), ...parts],
+				};
 			} else {
-				messages.push({ role: "user", content: [part] });
+				// A system turn must precede an assistant or end the request. Use the
+				// usual nonempty placeholder rather than moving the cached system turn.
+				if (tail?.role === "system") {
+					messages.push({ role: "assistant", content: [{ type: "text", text: "…" }] });
+				}
+				messages.push({ role: "user", content: parts });
 			}
 		}
 
@@ -1971,7 +1990,21 @@ export class AnthropicProvider implements ProviderAdapter {
 			body.tools = cachedTools;
 		}
 
-		const sessionId = params.diagnosticFork ? params.transportSessionKey : params.conversationId;
+		if (params.textOnly) {
+			// Do not rely solely on compatible gateways honoring tool_choice.
+			for (const tool of cachedTools ?? []) assertClientTool(tool);
+			for (const message of messages) {
+				if (message.role !== "system" || !Array.isArray(message.content)) continue;
+				for (const block of message.content) {
+					if (block.type === "tool_addition" && block.tool.type === "tool_definition") {
+						assertClientTool(block.tool.definition);
+					}
+				}
+			}
+			if (cachedTools) body.tool_choice = { type: "none" };
+		}
+
+		const sessionId = params.conversationId;
 		const requestMetadata = this.buildRequestMetadata(isOfficial, params.metadata, sessionId);
 		if (requestMetadata) body.metadata = requestMetadata;
 
@@ -2006,7 +2039,12 @@ export class AnthropicProvider implements ProviderAdapter {
 		await reportInputCharacters(params, body);
 		const bodyStr = await stringifyRequestBody(body, params.signal);
 
-		params.diagnosticFork?.validateCredential?.();
+		const validateCredential = () => {
+			if (params.replay?.validateCredential?.() === false) {
+				throw new Error("Anthropic replay credential changed before dispatch");
+			}
+		};
+		validateCredential();
 		params.onRequestStart?.();
 		const response = await this.fetchWithV1Fallback(
 			reqPath,
@@ -2018,6 +2056,7 @@ export class AnthropicProvider implements ProviderAdapter {
 			},
 			params.requestDump,
 			params.streamProgress,
+			validateCredential,
 		);
 		try {
 			if (!response.ok) {
@@ -2025,10 +2064,12 @@ export class AnthropicProvider implements ProviderAdapter {
 				throw createAnthropicApiError(response, errText);
 			}
 			if (!response.body) throw new Error("Anthropic API returned no body");
-			yield* parseAnthropicSSEStream(
+			const events = parseAnthropicSSEStream(
 				response.body,
 				getAnthropicEffectiveContextWindow(model, this.config),
+				params.textOnly,
 			);
+			yield* params.textOnly ? requireTextCompletion(events, "Anthropic") : events;
 		} catch (error) {
 			params.requestDump?.setResponseError(error);
 			throw error;
@@ -2432,6 +2473,7 @@ async function collectWebSearchStream(
 export async function* parseAnthropicSSEStream(
 	body: ReadableStream<Uint8Array>,
 	contextWindow?: number | null,
+	emitMessageStop = false,
 ): AsyncGenerator<ParsedStreamEvent> {
 	const decoder = new TextDecoder();
 	let buffer = "";
@@ -2520,6 +2562,7 @@ export async function* parseAnthropicSSEStream(
 				// Track stream integrity
 				if (event.type === "message_start") receivedMessageStart = true;
 				if (event.type === "content_block_start") receivedAnyContentBlock = true;
+				if (emitMessageStop && event.type === "message_stop") yield { stopReason: "end_turn" };
 
 				const events = parseAnthropicEvent(
 					event,
@@ -2545,6 +2588,7 @@ export async function* parseAnthropicSSEStream(
 
 				if (event.type === "message_start") receivedMessageStart = true;
 				if (event.type === "content_block_start") receivedAnyContentBlock = true;
+				if (emitMessageStop && event.type === "message_stop") yield { stopReason: "end_turn" };
 
 				const events = parseAnthropicEvent(
 					event,

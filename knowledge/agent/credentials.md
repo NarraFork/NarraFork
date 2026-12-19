@@ -63,7 +63,7 @@ keywords:
   - agent_identity
   - Codex PAT
 status: draft
-verified_at: a58f7f0c894d9f5a651529336afeee76f365b82e
+verified_at: d86acbf861c5b296b95d2997c1c7c6bd97f6eddb
 ---
 
 # 凭证池与存储
@@ -71,6 +71,7 @@ verified_at: a58f7f0c894d9f5a651529336afeee76f365b82e
 模型凭证的存放、选择与降级：同一连接下有多个凭证（Codex 账号、自定义 API 的多把密钥）时怎么选、坏了怎么冷却、凭证存在哪、怎么搬到另一个实例。余额与套餐额度的查询、缓存、展示见 [供应商余额与额度](provider-quota.md)；模型元数据、目录更新、来源组与 `auto:` 模型列表见 [模型目录与来源](model-catalog/index.md)。
 
 ## 关键规则
+- [缓存前缀重放](cached-prefix-fork.md)用 `validateCredential` 校验捕获时的身份。`PooledProvider` 固定原密钥并另建委托，内置 Codex 用 `acquirePinnedContext`；重放失败不迁移会话亲和、不切换密钥或记入凭证故障。
 - 选择算法在 `agent/credential-pool.ts:selectPoolEntry`，Codex 账号池与自定义提供商多密钥共用：过滤 disabled/archived/exclude，再排除冷却中的；会话粘性条目优先；模式 `priority`（取优先级数值最小）/ `balanced`（随机）/ `tier-balanced`（先取最优档位再随机）。密钥池传 `fallbackToCooling`，全部冷却时选最早恢复的，Codex 不这样做，没有可用条目就返回空。
 - 多密钥提供商由 `agent/pooled-provider.ts` 包装。`provider.ts:registerCredentialProviderSource` 里直连（`plain`）与走池的判定，每个分支一行：
   - NUG：永远不走池，按直连。
