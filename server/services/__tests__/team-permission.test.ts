@@ -247,7 +247,18 @@ describe("decision table", () => {
 		}
 		for (const mode of ["readOnly", "dontAsk"])
 			expect(decision("RemoveWorktree", input, mode)).toBe("deny");
-		expect(decision("RemoveWorktree", { ...input, preview: true }, "readOnly")).toBe("allow");
+		const preview = { ...input, preview: true };
+		for (const mode of ["default", "readOnly", "acceptEdits"]) {
+			expect(decision("RemoveWorktree", preview, mode)).toBe("allow");
+		}
+		expect(
+			decision("RemoveWorktree", preview, "acceptEdits", {
+				blacklistDirs: [{ path: worktree, denyLevel: "denyAll", enabled: true }],
+			}),
+		).toBe("deny");
+		const external = { path: join(cwd, "..", "other"), preview: true };
+		expect(decision("RemoveWorktree", external, "acceptEdits")).toBe("ask");
+		expect(decision("RemoveWorktree", external, "readOnly")).toBe("deny");
 		expect(
 			decision("RemoveWorktree", input, "bypassPermissions", { planMode: true, relaxedPlan: true }),
 		).toBe("deny");

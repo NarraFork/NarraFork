@@ -531,6 +531,12 @@ function agentRemovalRefusal(plan: WorktreeRemovalPlan): AppError | undefined {
 			409,
 			blocker.code,
 		);
+	if (worktree.unfinishedTeamItem)
+		return new AppError(
+			"An unfinished team work item owns this checkout. Finish or cancel it before using Team cleanup.",
+			409,
+			"TEAM_WORK_ITEM_NOT_FINISHED",
+		);
 	if (plan.confirmations.includes("force"))
 		return new AppError(
 			"Save uncommitted files or unreachable commits before removal.",

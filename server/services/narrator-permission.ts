@@ -1415,7 +1415,11 @@ export function resolvePermissionDecision(
 		if (effectiveMode === "default") {
 			return isReadOnlyCall(toolName, input) ? "allow" : "ask";
 		}
-		if (effectiveMode === "acceptEdits" && ACCEPT_EDITS_AUTO_ALLOW.includes(toolName))
+		if (
+			effectiveMode === "acceptEdits" &&
+			(ACCEPT_EDITS_AUTO_ALLOW.includes(toolName) ||
+				(toolName === "RemoveWorktree" && isReadOnlyCall(toolName, input)))
+		)
 			return "allow";
 	}
 
@@ -1700,12 +1704,12 @@ export function pathLockWriteTargets(
 		input.action === "screenshot" &&
 		typeof input.file_path === "string" &&
 		input.file_path.length > 0;
-	if (!PATH_LOCK_FILE_TOOLS.has(toolName) && !screenshot) return [];
-	const paths =
-		screenshot && !PATH_LOCK_FILE_TOOLS.has(toolName)
-			? [resolveDecisionPath(cwd, input.file_path as string, context)]
-			: getToolPolicyPaths(toolName, input, cwd, undefined, context);
-	return paths.map((path) => ({ path: hostIdentity(path), subtree: false }));
+	const removesWorktree = toolName === "RemoveWorktree" && !isReadOnlyCall(toolName, input);
+	if (!PATH_LOCK_FILE_TOOLS.has(toolName) && !screenshot && !removesWorktree) return [];
+	const paths = screenshot
+		? [resolveDecisionPath(cwd, input.file_path as string, context)]
+		: getToolPolicyPaths(toolName, input, cwd, undefined, context);
+	return paths.map((path) => ({ path: hostIdentity(path), subtree: removesWorktree }));
 }
 
 /**

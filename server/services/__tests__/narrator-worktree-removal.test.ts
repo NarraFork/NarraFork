@@ -251,6 +251,46 @@ describe("RemoveWorktree agent tool", () => {
 		expect((await invoke()).error.code).toBe("WORKTREE_REMOVAL_FORCE_REQUIRED");
 		expect(calls.every((step) => step === "inspect")).toBe(true);
 	});
+	test("a queued team work item blocks both preview and a previously approved removal", async () => {
+		const retirement = ports.retirement;
+		if (!retirement) throw new Error("Missing retirement fixture");
+		expect((await invoke(true)).canRemove).toBe(true);
+		const inspect = retirement.inspect;
+		retirement.inspect = async (input) => {
+			const plan = await inspect(input);
+			if (plan.registration) plan.registration = { ...plan.registration, unfinishedTeamItem: true };
+			return plan;
+		};
+		expect((await invoke(true)).canRemove).toBe(false);
+		expect((await invoke()).error.code).toBe("TEAM_WORK_ITEM_NOT_FINISHED");
+		expect(calls).toEqual(["inspect", "inspect", "inspect"]);
+	});
+
+	test("initialized submodules block clean removal before dependents or registration change", async () => {
+		const nested = join(temporary, "nested");
+		await mkdir(nested);
+		await git(["init", "-q", "-b", "main"], nested);
+		await git(
+			["-c", "user.name=F", "-c", "user.email=f@e.test", "commit", "--allow-empty", "-m", "base"],
+			nested,
+		);
+		await git(
+			["-c", "protocol.file.allow=always", "submodule", "add", "-q", "--", nested, "sub"],
+			worktreePath,
+		);
+		await git(
+			["-c", "user.name=F", "-c", "user.email=f@e.test", "commit", "-m", "add submodule"],
+			worktreePath,
+		);
+		expect(await git(["status", "--porcelain"], worktreePath)).toBe("");
+		expect(await invoke(true)).toMatchObject({
+			canRemove: false,
+			blockers: [{ code: "WORKTREE_REMOVAL_SUBMODULES" }],
+		});
+		expect((await invoke()).error.code).toBe("WORKTREE_REMOVAL_SUBMODULES");
+		expect(calls).toEqual(["inspect", "inspect"]);
+		expect(await git(["rev-parse", "--is-inside-work-tree"], worktreePath)).toBe("true");
+	});
 	test("rechecks the human approval, workspace revision and live inventory before retirement", async () => {
 		const result = await invoke(false, () => {
 			throw new Error("approval revoked");

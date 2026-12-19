@@ -189,6 +189,8 @@ export interface WorktreeRemovalPlan {
 		/** A durable `narrator_worktree_resources` owner row exists for this path. */
 		registered: boolean;
 		registrationId: string | null;
+		/** A team can reserve the checkout before any worker session exists. */
+		unfinishedTeamItem?: boolean;
 		state: "preparing" | "ready" | "unknown" | null;
 		dirty: boolean;
 		/**

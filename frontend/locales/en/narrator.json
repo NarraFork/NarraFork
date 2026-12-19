@@ -471,6 +471,7 @@
 		"removeAlreadyAbsent": "The worktree was already gone; leftover records were cleaned up.",
 		"removeBlocker_WORKTREE_REMOVAL_MAIN_ROOT": "The repository's main working tree cannot be removed.",
 		"removeBlocker_WORKTREE_REMOVAL_LOCKED": "Git has locked this worktree; unlock it first.",
+		"removeBlocker_WORKTREE_REMOVAL_SUBMODULES": "This worktree contains submodule repositories. Back them up and resolve the submodules before checking again.",
 		"removeBlocker_WORKTREE_REMOVAL_DEPENDENTS_UNBOUNDED": "Too many conversations depend on this directory; archive them manually first.",
 		"removeBlocker_WORKTREE_REMOVAL_RESOURCE_IN_USE": "Containers or volume snapshots still use this worktree ({{containers}} container(s), {{volumeSnapshots}} snapshot(s)); clean them up first.",
 		"removeBlocker_WORKTREE_REMOVAL_BUSY": "This session is running; stop it before removing.",

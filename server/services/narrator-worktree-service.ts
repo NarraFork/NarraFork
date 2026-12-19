@@ -253,6 +253,7 @@ export interface WorktreeRetirementInspection {
 	registration: {
 		id: string;
 		state: "preparing" | "ready" | "unknown";
+		unfinishedTeamItem?: boolean;
 	} | null;
 	dependents: WorktreeDependent[];
 	inventory: WorktreeRemovalInventory;
@@ -311,6 +312,8 @@ export interface WorktreeRetirementPorts {
 	releaseRegistration(input: {
 		registrationId: string;
 		worktreePath: string;
+		/** Only standalone agent removal; a team's own settlement retires before cancelling. */
+		protectTeamItems?: boolean;
 	}): Promise<WorktreeRegistrationSnapshot | null>;
 	/** Restore the row as `unknown`: the checkout's real state is no longer known. */
 	restoreRegistration(snapshot: WorktreeRegistrationSnapshot): Promise<void>;
@@ -1400,7 +1403,7 @@ export class NarratorWorktreeService<Principal> {
 		input: unknown,
 		signal: AbortSignal,
 		/** Host-only restrictions on the locked plan, before any retirement side effect. */
-		assertPlan?: (plan: WorktreeRemovalPlan) => void,
+		assertAgentRemovalPlan?: (plan: WorktreeRemovalPlan) => void,
 	): Promise<WorktreeRemovalResult> {
 		const request = worktreeRemovalRequestSchema.parse(input);
 		signal.throwIfAborted();
@@ -1419,7 +1422,15 @@ export class NarratorWorktreeService<Principal> {
 		// The same lock every Git write in this repository takes, held for the whole
 		// retirement: a creation must not register this path while it is being removed.
 		return this.ports.withRepositoryLock(target.workspace.repositoryKey ?? "", () =>
-			this.removeLocked(target, narratorId, request, retirement, effects, signal, assertPlan),
+			this.removeLocked(
+				target,
+				narratorId,
+				request,
+				retirement,
+				effects,
+				signal,
+				assertAgentRemovalPlan,
+			),
 		);
 	}
 
@@ -1541,6 +1552,7 @@ export class NarratorWorktreeService<Principal> {
 		// An unanswered loss question is a refusal, never "nothing to lose".
 		if (gate === "partialClone") blockers.push(removalBlocker("GIT_TOO_OLD_FOR_PARTIAL_CLONE"));
 		else if (!loss) blockers.push(removalBlocker("WORKTREE_REMOVAL_STATUS_UNAVAILABLE"));
+		else if (loss.submodules) blockers.push(removalBlocker("WORKTREE_REMOVAL_SUBMODULES"));
 		if (loss && (loss.dirtyFileCount > 0 || !loss.dirtyExact || loss.unreachableCommits > 0))
 			confirmations.push("force");
 		if (entry && !inspection.registration) confirmations.push("acknowledgeUnregistered");
@@ -1561,6 +1573,7 @@ export class NarratorWorktreeService<Principal> {
 				registered: !!inspection.registration,
 				registrationId: inspection.registration?.id ?? null,
 				state: inspection.registration?.state ?? null,
+				...(inspection.registration?.unfinishedTeamItem ? { unfinishedTeamItem: true } : {}),
 				dirty: dirtyFileCount > 0 || loss?.dirtyExact === false,
 				dirtyFileCount,
 				dirtyExact: loss?.dirtyExact ?? false,
@@ -1610,7 +1623,7 @@ export class NarratorWorktreeService<Principal> {
 		retirement: WorktreeRetirementPorts,
 		effects: WorktreeRemovalEffects,
 		signal: AbortSignal,
-		assertPlan?: (plan: WorktreeRemovalPlan) => void,
+		assertAgentRemovalPlan?: (plan: WorktreeRemovalPlan) => void,
 	): Promise<WorktreeRemovalResult> {
 		// Reality is re-read under the lock: the plan the client saw was taken outside it.
 		const plan = await this.buildRemovalPlan(target, narratorId, request.path, retirement, signal);
@@ -1678,7 +1691,7 @@ export class NarratorWorktreeService<Principal> {
 				"No other worktree of this repository can host the dependent sessions",
 				409,
 			);
-		assertPlan?.(plan);
+		assertAgentRemovalPlan?.(plan);
 		// 1. Runtime and sessions. Terminals must go before the owner row: their foreign
 		//    key is `onDelete: restrict`, and a background task would keep writing into a
 		//    directory that is about to disappear.
@@ -1709,6 +1722,7 @@ export class NarratorWorktreeService<Principal> {
 		const snapshot = plan.worktree.registrationId
 			? await retirement.releaseRegistration({
 					registrationId: plan.worktree.registrationId,
+					protectTeamItems: !!assertAgentRemovalPlan,
 					worktreePath,
 				})
 			: null;
@@ -1852,6 +1866,49 @@ export class NarratorWorktreeService<Principal> {
 		return null;
 	}
 
+	/** Git refuses a normal worktree removal if it would discard submodule repositories.
+	 * Check the per-checkout modules directory, and legacy embedded repositories at gitlinks.
+	 * A .gitmodules file alone is not a reason to block an uninitialized checkout. */
+	private async hasSubmodules(
+		run: GitQueryRunner,
+		path: string,
+		signal: AbortSignal,
+	): Promise<boolean> {
+		const exists = async (file: string) => {
+			try {
+				await lstat(file);
+				return true;
+			} catch (cause) {
+				if ((cause as NodeJS.ErrnoException).code === "ENOENT") return false;
+				throw cause;
+			}
+		};
+		const metadata = await run(["rev-parse", "--absolute-git-dir"]);
+		const gitDir = metadata.stdout.replace(/\r?\n$/, "");
+		if (
+			metadata.exitCode !== 0 ||
+			metadata.truncated ||
+			!isAbsolute(gitDir) ||
+			hasControlCharacters(gitDir)
+		)
+			throw new Error("Git could not identify the worktree metadata directory");
+		if (await exists(join(gitDir, "modules"))) return true;
+		if (!(await exists(join(path, ".gitmodules")))) return false;
+		const files = await run(["ls-files", "--stage", "-z"], {
+			maxOutputBytes: WORKTREE_LIST_MAX_OUTPUT_BYTES,
+		});
+		if (files.exitCode !== 0 || files.truncated)
+			throw new Error("Incomplete submodule index listing");
+		let count = 0;
+		for (const match of files.stdout.matchAll(/(?:^|\0)160000 [a-f0-9]+ [0-3]\t([^\0]+)(?=\0)/g)) {
+			signal.throwIfAborted();
+			const directory = join(path, match[1]);
+			if (++count > WORKTREE_MAX_ENTRIES || !localPathSemantics.contains(path, directory))
+				throw new Error("Cannot safely verify all submodule paths");
+			if (await exists(join(directory, ".git"))) return true;
+		}
+		return false;
+	}
 	/**
 	 * What deleting this checkout would lose, or null when Git could not answer.
 	 *
@@ -1871,7 +1928,12 @@ export class NarratorWorktreeService<Principal> {
 		worktreePath: string,
 		present: boolean,
 		signal: AbortSignal,
-	): Promise<{ dirtyFileCount: number; dirtyExact: boolean; unreachableCommits: number } | null> {
+	): Promise<{
+		dirtyFileCount: number;
+		dirtyExact: boolean;
+		unreachableCommits: number;
+		submodules?: boolean;
+	} | null> {
 		const runner =
 			(
 				scope: WorktreeGitScope,
@@ -1896,12 +1958,11 @@ export class NarratorWorktreeService<Principal> {
 			};
 		if (!entry) return { dirtyFileCount: 0, dirtyExact: true, unreachableCommits: 0 };
 		try {
+			const checkout = runner({ kind: "directory", path: worktreePath });
 			const changes = present
-				? await uncommittedChanges(
-						runner({ kind: "directory", path: worktreePath }),
-						GIT_UNCOMMITTED_LISTING_MAX_BYTES,
-					)
+				? await uncommittedChanges(checkout, GIT_UNCOMMITTED_LISTING_MAX_BYTES)
 				: { count: 0, exact: true };
+			const submodules = present && (await this.hasSubmodules(checkout, worktreePath, signal));
 			const head =
 				entry?.detached && entry.head && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(entry.head)
 					? entry.head
@@ -1914,7 +1975,12 @@ export class NarratorWorktreeService<Principal> {
 						head,
 					)
 				: 0;
-			return { dirtyFileCount: changes.count, dirtyExact: changes.exact, unreachableCommits };
+			return {
+				dirtyFileCount: changes.count,
+				dirtyExact: changes.exact,
+				unreachableCommits,
+				submodules,
+			};
 		} catch (cause) {
 			signal.throwIfAborted();
 			logger.warn("Worktree removal could not measure what would be lost", {
