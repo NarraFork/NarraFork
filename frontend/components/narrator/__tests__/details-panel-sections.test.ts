@@ -127,6 +127,7 @@ describe("advanced row promotion", () => {
 	test("fastMode off is an explicit choice and is promoted", () => {
 		expect(shouldPromoteAdvancedRow("fastMode", { fastModeOverride: "off" })).toBe(true);
 		expect(shouldPromoteAdvancedRow("fastMode", { fastModeOverride: "on" })).toBe(true);
+		expect(shouldPromoteAdvancedRow("fastMode", { fastModeOverride: "ultrafast" })).toBe(true);
 		expect(shouldPromoteAdvancedRow("fastMode", { fastModeOverride: "inherit" })).toBe(false);
 		// Unrecognized values normalize to inherit rather than promoting noise.
 		expect(shouldPromoteAdvancedRow("fastMode", { fastModeOverride: undefined })).toBe(false);

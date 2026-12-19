@@ -1,3 +1,4 @@
+import type { FastModeOverride, FastModeTier } from "@shared/fast-mode";
 import {
 	IconEye,
 	IconHandStop,
@@ -129,7 +130,8 @@ export interface NarratorPanelSnapshot {
 	substatus?: string[] | string | null;
 	reasoningEffort?: string | null;
 	fastMode?: boolean;
-	fastModeOverride?: "inherit" | "on" | "off";
+	fastModeOverride?: FastModeOverride;
+	effectiveFastModeTier?: FastModeTier | null;
 	effectiveFastMode?: boolean;
 	fastModeSource?: import("../../lib/api/narrators").FastModeSource;
 	fastModeSourceNarratorId?: string | null;

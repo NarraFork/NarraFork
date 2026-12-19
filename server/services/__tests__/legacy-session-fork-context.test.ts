@@ -461,7 +461,9 @@ describe("ordinary session fork context and constraints", () => {
 		await db
 			.insert(narratorMessageRefs)
 			.values({ id: generateId(), narratorId: id, messageId, seq: 1 });
+		await narratorService.updateFastModeOverride(id, "ultrafast");
 		const child = await narratorService.forkFromMessages(id, [messageId]);
+		expect(child).toMatchObject({ fastModeOverride: "ultrafast", fastMode: true });
 		await assertInherited(id, child.id, "/chosen");
 	});
 	test("fresh tool forks preserve context and honor model override", async () => {

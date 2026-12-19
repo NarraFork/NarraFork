@@ -18,7 +18,7 @@ import {
 	ORIGINATOR_CODEX,
 	stripResponsesLiteHeader,
 } from "../user-agent";
-import { deriveCodexWindowId } from "./codex-request";
+import { applyCodexRoutingHint, deriveCodexWindowId } from "./codex-request";
 import { parseErrorDiagnostics, parseUpstreamErrorEnvelope } from "./error-diagnostics";
 import { ProviderInvalidStateError } from "./error-handling";
 import { parseGatewayDataEvent } from "./gateway-events";
@@ -700,6 +700,7 @@ export function buildHandshakeHeaders(
 	// replaces that key rather than adding a second differently-cased one that the
 	// handshake would send alongside it.
 	mergeExtraHeaders(headers, options.extraHeaders, "User-Agent");
+	if (isOfficialChatGPTDomain(options.baseUrl)) applyCodexRoutingHint(headers, options.request);
 	// The explicit turn blob belongs to the same identity as response.create's
 	// client_metadata. Reapply it after extras so a differently-cased or stale
 	// extraHeader cannot split the body/header pair. Other managed ids are already

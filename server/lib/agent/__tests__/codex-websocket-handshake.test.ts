@@ -70,6 +70,20 @@ describe("codex WebSocket handshake headers", () => {
 		expect(headers["OpenAI-Beta"]).toBe("responses_websockets=2026-02-06");
 	});
 
+	test("routing hints follow the body tier, replace stale hints and stay off relays", () => {
+		const request = { ...makeRequest(), model: "gpt-6.2-sol", service_tier: "ultrafast" };
+		const headers = build({
+			request,
+			extraHeaders: { "X-Codex-Routing-Hint": "model=old;tier=priority" },
+		});
+		expect(headers["x-codex-routing-hint"]).toBe("model=gpt-6.2-sol;tier=ultrafast");
+		expect(headers).not.toHaveProperty("X-Codex-Routing-Hint");
+		expect(build({ request, baseUrl: RELAY_BASE_URL })).not.toHaveProperty("x-codex-routing-hint");
+		expect(build({ request: { ...request, model: "bad;tier=priority" } })).not.toHaveProperty(
+			"x-codex-routing-hint",
+		);
+	});
+
 	test("authorization overrides the bearer form (Agent Identity assertions)", () => {
 		const headers = build({ authorization: "  AgentAssertion abc  " });
 

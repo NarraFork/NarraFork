@@ -193,6 +193,22 @@ export function applyCodexIdentityHeaders(
 	if (identity.turnMetadata) headers[CODEX_TURN_METADATA_HEADER] = identity.turnMetadata;
 }
 
+/** Mirror the final Responses body in the official backend's HTTP/upgrade routing hint. */
+export function applyCodexRoutingHint(
+	headers: Record<string, string>,
+	body: Record<string, unknown>,
+) {
+	const key = "x-codex-routing-hint";
+	for (const name of Object.keys(headers)) {
+		if (name.toLowerCase() === key) delete headers[name];
+	}
+	const { model, service_tier: tier } = body;
+	// A model value is not necessarily a valid HTTP header or hint component.
+	if (typeof model !== "string" || !/^[a-zA-Z0-9._:/-]{1,256}$/.test(model)) return;
+	if (tier != null && tier !== "priority" && tier !== "ultrafast") return;
+	headers[key] = tier ? `model=${model};tier=${tier}` : `model=${model}`;
+}
+
 /**
  * Apply the stable Codex TUI Responses body contract shared by HTTP, WebSocket,
  * and one-shot utility requests.

@@ -798,7 +798,7 @@ export async function executeQueuedNewCommand(
 					systemPrompt: sourceNarrator.systemPrompt ?? undefined,
 					permissionMode: sourceNarrator.permissionMode ?? undefined,
 					reasoningEffort: sourceNarrator.reasoningEffort ?? undefined,
-					fastModeOverride: normalizeBooleanOverride(sourceNarrator.fastModeOverride),
+					fastModeOverride: sourceNarrator.fastModeOverride,
 					relaxedPlan: sourceNarrator.relaxedPlan ?? undefined,
 					planReflectionAutoApproveOverride: normalizeOptionalBooleanOverride(
 						sourceNarrator.planReflectionAutoApproveOverride,
