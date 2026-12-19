@@ -816,6 +816,7 @@ describe("loaded-history scroll-to-top action", () => {
 			initialRevisionSyncRef: { current: false },
 			setMessageRevision: () => {},
 			setClosingRows: () => {},
+			setClosedGenUiRequests: () => {},
 			unknownHeightReporterCacheRef: { current: new Map() },
 			togglesCacheRef: { current: new Map() },
 			reflectionTakeOverCacheRef: { current: new Map() },

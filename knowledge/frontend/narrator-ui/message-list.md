@@ -83,7 +83,7 @@ keywords:
   - team-event
   - Mermaid
 status: draft
-verified_at: 469a73619ec52591c2e6cf2bbff413f2b7524948
+verified_at: cc81c1dbe6904e5a4bd307d590217df46550c367
 ---
 # 消息列表
 
@@ -162,6 +162,7 @@ verified_at: 469a73619ec52591c2e6cf2bbff413f2b7524948
 - 改 LOD 档位或数量：同步 `lod/RenderLodCtx.ts`、`hooks/useNarratorLod.ts` 的迁移与 `SCHEMA_VERSION`，否则已存的档位会被误读。
 - 从 vlist 之外引用 vlist 内容必须动态 import，否则 `vlist-isolation.guard.test.ts` 失败。
 - 移动 `vlist/*.ts` 前全仓搜旧路径：多个守卫测试用 `readFileSync` 读源文件（`guard-source.ts`）。
+- 切换会话时一并清空已结束表单的高度状态。`vlist-resize-metadata.test.tsx` 与 `vlist-scroll-pin.test.ts` 会提取并执行切换逻辑，新增依赖要同步给两个夹具。
 - 改折叠逻辑要过 `every-call-addressable.guard.test.ts`。
 
 ## 相关

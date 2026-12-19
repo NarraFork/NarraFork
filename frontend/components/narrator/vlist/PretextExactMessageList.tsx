@@ -5892,11 +5892,11 @@ export const PretextExactMessageList = memo(
 								<ReasoningTranslationVisibilityContext.Provider value={translationVisibility}>
 									<MermaidViewMemoryContext.Provider value={mermaidViewMemory}>
 										<HistoryDetailContext.Provider value={historyDetail.open}>
-											<VListInteractionAdmissionContext.Provider value={interactionAdmission}>
-												<GenUiRequestLayoutContext value={reportGenUiRequest}>
+											<GenUiRequestLayoutContext value={reportGenUiRequest}>
+												<VListInteractionAdmissionContext.Provider value={interactionAdmission}>
 													{windowRowElements}
-												</GenUiRequestLayoutContext>
-											</VListInteractionAdmissionContext.Provider>
+												</VListInteractionAdmissionContext.Provider>
+											</GenUiRequestLayoutContext>
 										</HistoryDetailContext.Provider>
 									</MermaidViewMemoryContext.Provider>
 								</ReasoningTranslationVisibilityContext.Provider>
