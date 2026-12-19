@@ -29,9 +29,7 @@ describe("recentTabs working-directory display", () => {
 			"const showDirectory = userPrefs?.recentTabsShowDirectory ?? false",
 		);
 		expect(RECENT_TABS).toContain("showDirectory && hasDirectorySubtitle(tab) && tab.subtitle");
-		expect(RECENT_TABS).toContain(
-			'<LeftTruncatedPathText path={tab.subtitle} size="xs" c="dimmed" />',
-		);
+		expect(RECENT_TABS).toContain('<LeftTruncatedPathText path={tab.subtitle} size="xs" />');
 		expect(DETAILS).toContain("{tab.subtitle}");
 	});
 

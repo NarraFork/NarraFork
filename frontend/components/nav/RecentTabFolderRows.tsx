@@ -99,6 +99,8 @@ export function RecentTabFolderHeader({
 			<SwipeMenuHint swipeX={swipe.swipeX} label={t("swipeMenu")} />
 			<div style={swipe.style}>
 				<NavLink
+					className="nf-nav-recent"
+					py={6}
 					{...swipe.handlers}
 					component="button"
 					type="button"
@@ -117,7 +119,7 @@ export function RecentTabFolderHeader({
 					aria-expanded={!collapsed}
 					aria-label={t(collapsed ? "expandFolder" : "collapseFolder", { name: folder.title })}
 					label={
-						<Text size="sm" fw={500} truncate>
+						<Text className="nf-nav-title" size="sm" truncate>
 							{folder.title}
 						</Text>
 					}
