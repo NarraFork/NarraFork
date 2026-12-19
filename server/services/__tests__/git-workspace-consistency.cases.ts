@@ -274,6 +274,29 @@ export function describeGitWorkspaceConsistency(
 		);
 
 		test(
+			"discard all after an empty first commit keeps staged files and removes untracked ones",
+			async () => {
+				// New projects start with an empty commit, whose tree matches no path.
+				const empty = join(base, `empty-${count}`);
+				mkdirSync(empty);
+				git(empty, "init", "-q", "-b", "main");
+				git(empty, "config", "user.name", "Consistency");
+				git(empty, "config", "user.email", "consistency@example.invalid");
+				git(empty, "config", "commit.gpgsign", "false");
+				git(empty, "commit", "-q", "--allow-empty", "-m", "initial");
+				writeFileSync(join(empty, "keep.txt"), "keep\n");
+				writeFileSync(join(empty, "scratch.txt"), "scratch\n");
+				const emptyService = await service(empty);
+				await emptyService.stageFiles(empty, ["keep.txt"]);
+				await emptyService.discardAll(empty);
+				expect(readFileSync(join(empty, "keep.txt"), "utf8")).toBe("keep\n");
+				expect(existsSync(join(empty, "scratch.txt"))).toBe(false);
+				expect(git(empty, "status", "--porcelain")).toBe("A  keep.txt");
+			},
+			timeout,
+		);
+
+		test(
 			"a new branch is checked out and listed",
 			async () => {
 				await git$.checkoutBranch(root, { branch: "feature", create: true });
