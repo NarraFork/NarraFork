@@ -1048,6 +1048,30 @@ describe("pretext exact document transport", () => {
 		}
 	});
 
+	test("PostgreSQL recovery can locate a materialized head and probe around without lazy backfill", async () => {
+		await seedNarrator();
+		await seedMessage({
+			id: "loaded",
+			narratorId: "n1",
+			seq: 42,
+			role: "user",
+			contentText: "loaded",
+		});
+		mock.module("../../db", () => ({ db, sqlite, activeDatabaseBackend: "postgres" }));
+		try {
+			expect(await narratorMessageQueries.getMessageLocation("n1", "loaded")).toMatchObject({
+				seq: 42,
+			});
+			// Check the branch before hydration; a stale pinned revision must be
+			// rejected by the document fence, not the lazy-ref admission gate.
+			await expect(
+				narratorMessageQueries.getPretextDocumentPage("n1", { aroundSeq: 42, messageVersion: 999 }),
+			).rejects.toMatchObject({ code: "PRETEXT_DOCUMENT_CHANGED" });
+		} finally {
+			mock.module("../../db", () => ({ db, sqlite, activeDatabaseBackend: "sqlite" }));
+		}
+	});
+
 	test("rejects a continuation page pinned to a stale document revision", async () => {
 		await seedNarrator();
 		await seedMessage({

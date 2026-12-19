@@ -45,14 +45,36 @@ const number = (value: unknown) => (typeof value === "number" ? value : undefine
  * Envelopes + blocks as rows, in envelope order. A nested row keeps its
  * `parentMessageId`; a row at the top has none.
  */
-function rowsOf(envelopes: EnvelopeDTO[], blocks: BlockDTO[]): TreeMessage[] {
-	const byBlockId = new Map(blocks.map((block) => [block.id, block]));
-	return envelopes.map((envelope) => {
+function rowsOf(envelopes: EnvelopeDTO[], blocks: BlockDTO[], strict = false): TreeMessage[] {
+	// Legacy rows can reuse provider IDs. Match occurrences within their owning
+	// envelope, not the last block with this id anywhere in the transport page.
+	const byMessage = new Map<string, Map<string, BlockDTO[]>>();
+	for (let i = blocks.length - 1; i >= 0; i--) {
+		const block = blocks[i];
+		let owned = byMessage.get(block.messageId);
+		if (!owned) {
+			owned = new Map();
+			byMessage.set(block.messageId, owned);
+		}
+		let items = owned.get(block.id);
+		if (!items) {
+			items = [];
+			owned.set(block.id, items);
+		}
+		items.push(block);
+	}
+	let remaining = blocks.length;
+	const rows = envelopes.map((envelope) => {
+		const byBlockId = byMessage.get(envelope.id);
 		const { blockIds, parentMessageId, ...fields } = envelope;
 		const rowBlocks: MessageRowBlock[] = [];
 		for (const blockId of blockIds) {
-			const block = byBlockId.get(blockId);
-			if (!block) continue;
+			const block = byBlockId?.get(blockId)?.pop();
+			if (!block || !Array.isArray(block.elements)) {
+				if (strict) throw new Error("Incomplete narrator history block");
+				continue;
+			}
+			remaining--;
 			rowBlocks.push({
 				id: block.id,
 				kind: block.kind,
@@ -72,6 +94,8 @@ function rowsOf(envelopes: EnvelopeDTO[], blocks: BlockDTO[]): TreeMessage[] {
 			blocks: rowBlocks,
 		} as unknown as TreeMessage;
 	});
+	if (strict && remaining) throw new Error("Unexpected narrator history blocks");
+	return rows;
 }
 
 /** A `pretext-document` page (envelopes + blocks) as rows. */
@@ -79,7 +103,7 @@ export function decodeBlockPage<T>(page: T): T {
 	const value = page as unknown as Frame;
 	if (!value) return page;
 	const { protocol: _protocol, messages, blocks, ...rest } = value;
-	const rows = rowsOf(array<EnvelopeDTO>(messages), array<BlockDTO>(blocks));
+	const rows = rowsOf(array<EnvelopeDTO>(messages), array<BlockDTO>(blocks), _protocol === 2);
 	return { ...rest, messages: rows } as unknown as T;
 }
 

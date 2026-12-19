@@ -63,6 +63,9 @@ anchors:
   - shared/markdown-file-path.ts
   - shared/reasoning-content.ts
   - shared/reasoning-translation.ts
+  - shared/narrator-window.ts
+  - frontend/lib/api/narrators.ts#getPretextWindowManifest
+  - frontend/hooks/useNarratorWS.ts#useNarratorWS
 keywords:
   - PretextExactMessageList
   - 虚拟列表
@@ -77,13 +80,19 @@ keywords:
   - 流式输出
   - EXACT_RELOAD_COALESCE_MS
   - 历史加载
+  - 断线恢复
+  - 暖恢复
+  - onHistoryRecovery
+  - reconcileHistoryWindow
+  - mergeRecoveryPatches
+  - historyRecoveryRetrying
   - MarkdownContent
   - TeamConversationModeContext
   - team-chip
   - team-event
   - Mermaid
 status: draft
-verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
+verified_at: c0f5a8c2bd5180c39a5e029024f061d7cf78dadc
 ---
 # 消息列表
 
@@ -99,7 +108,7 @@ verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
 - 零 DOM 测量：`vlist/zero-dom-measure.guard.test.ts` 扫 `measure/*`、`registry.ts`、`vlist-pipeline.ts`、`vlist-tail-meta.ts`、`vlist-live-patch.ts` 等纯路径文件，禁止 `getBoundingClientRect`/`offsetHeight`/`ResizeObserver`/`getComputedStyle`；布局内核在 `shared/pretext-layout/`，由其 `shared-core.guard.test.ts` 枚举扫描。例外：读者主动切换 Mermaid 实际尺寸、行内编辑的受控反馈（不允许异步公式、工具和表单把高度回写到行）、滚动容器外壳、`VListHarness.tsx`（开发期校准）。
 - 已提交行的高度只在用户操作后才变：`vlist-stable-height.guard.test.ts`（截断详情按完整上限预留高度、详情抓取要显式请求；反思通知不得渲染后再测量）。
 - 窗口级选择（`pretext-window-choices.ts`）：首次一同展示的块可分组；追加、前插、重验不能重新选择旧块的最近段、结束轮、任务板固定、卡片边框、团队芯片或重试序号。按当前会话和 LOD 管理，不以首行存储归属划界（可能是 fork 祖先）。不保留历史正文链。读者显式切换 LOD 重选默认项；按时间新插入的团队事件是新增行，不靠改高旧行显示。
-- `vlist-tool-occurrence.ts` 用消息、块、账本主键及执行尝试约束实时补丁；不能把未命中的块降级成按工具 ID 全匹配。`committed-tool-frame.ts` 按已提交的同一次终态调用复用详情视口，不复用旧正文。单卡和轨迹中的卡使用同一规则；窗口批量补拉（`mergeCatchUpWindow`）整包校验后一次发布，前缀不能抢先上屏。暖恢复的首屏自动补页先等规范重验；同游标失败暂停，仍可手动重试。
+- `vlist-tool-occurrence.ts` 用消息、块、账本主键及执行尝试约束实时补丁；不能把未命中的块降级成按工具 ID 全匹配。`committed-tool-frame.ts` 按已提交的同一次终态调用复用详情视口，不复用旧正文。单卡和轨迹中的卡使用同一规则。旧式 `mergeCatchUpWindow` 整包校验后一次发布；原生列表不靠这一批 WS 消息恢复历史。
 - Write 完成事件可能先于输入封口。实时流与快照都接收服务端文档描述符，按调用、文档和 epoch 匹配后只补齐缺失的封口，不倒退终态或覆盖权限编辑过的正文。旧尝试在导入文档前即被拒绝。
 - 异步推理翻译沿用原文分步和外框，普通正文在框内滚动，分步译文从末步查看整段。子代理活动、导航、嵌套代理与结果只更新内部滚动内容。全局测量缓存以修订摘要筛候选，命中时还要逐项比较不可变原文，连折叠态字符串也要算进保留预算。验证应比较行高与邻行起点，不能只比较滚动锚点。
 - 流式推理默认预览仍按 8192 字符、12 行限制。`measure-text-preview.ts` 仅在词法确认无样式的末段、按真实宽度换行已超限时跳过无用的富文本准备；有歧义、公式、特殊字距或读者展开时走正常路径。`RenderMarkdown` 复用测量时的纯文本句柄，保留完整源文。性能用 `VLIST_HISTORY_BENCH=1` 单独跑 `vlist-history-cost.benchmark.test.ts`，不以毫秒作为 CI 门槛。
@@ -116,7 +125,7 @@ verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
 - LOD 存取（`hooks/useNarratorLod.ts`）：每个叙述者各记一个 `narrafork_lod:<id>`；只有“设为默认”才写 `narrafork_lod_default`；打开时先用叙述者自己的，其次全局默认，再次 4。`narrafork_lod_schema`=4（v1→v2 把旧 1–6 迁到 1–5，v3→v4 把曾附加的 L6 收回 5）。
 - 左侧轮次导航轨（`vlist/round-rail/`）：
   - 叙述者正文左右各留 24px，桌面和移动端共用 `NARRATOR_ROW_GUTTER_PX`，左侧轮轨的点击区域与边距等宽。自定义 `dataSource` 仍用每侧 16px。
-  - 左侧轮次轨（`round-rail/RoundRail.tsx`）仅在真实叙述者（非自定义 `dataSource` 且非 `suspended`）且 `rounds.length >= 2` 时显示；首屏由 `pretext-document` 搭便车返回初始索引，WS 追加/编辑/删除统一失效刷新；点击跳转按 `align: "top"` 对齐视口顶部，桌面键盘激活（`detail === 0`）打开选择器并管理焦点。
+  - 左侧轮次轨（`round-rail/RoundRail.tsx`）仅在真实叙述者（非自定义 `dataSource` 且非 `suspended`）且 `rounds.length >= 2` 时显示；首屏由 `pretext-document` 搭便车返回初始索引。订阅后的核验完成时，`onRecoveredRounds` 用新尾页附带的索引更新查询缓存，缺失时才单独重取。WS 追加/编辑/删除统一失效刷新；点击跳转按 `align: "top"` 对齐视口顶部，桌面键盘激活（`detail === 0`）打开选择器并管理焦点。
   - 轨道按指针类型分流：鼠标划过即出摘要卡、点哪根跳哪根（`tapToOpen` 让窄屏下的点击改为弹列表）；触屏 / 触控笔按住上下拖动实时出摘要卡（卡片放在手指上方，`round-rail-geometry.ts:scrubCardTop`），松手跳转，往右拖离轨道超过 `SCRUB_CANCEL_DISTANCE_PX` 再松手取消，拖出窗口上下沿按距离持续翻页（`scrubEdgeDirection` / `scrubEdgeIntervalMs`）；轨道设 `touch-action: none`，拖动不滚正文，拖动中的 touch 事件不冒泡给消息列表（否则会解除贴底跟随），拖动松手后补发的 click 忽略。触屏轻点（`isScrubTap`：位移 ≤8px 且 ≤300ms）不在松手时跳，交给 click：窄屏照旧弹列表，收藏开关只在列表里。横条行高钉死为 `TICK_HEIGHT_PX`，收藏圆点只外溢，窗口按固定节距算的位置才与实际一致；摘要卡按窗口和各裁剪祖先（含消息滚动区）的可见交集定宽，折行后再量高；视口坐标按 CSS 缩放换算到轨道内，分屏变化或长文本到达时重新夹边。仅当卡片高于可用空间时允许卡片内部滚动；切到另一轮时从头显示，同轮异步补充内容或改宽不重置滚动位置。
   - 摘要卡（`RoundCard` 的 `preview` 形态）原话最多 4 行、回复缩略最多 5 行，宽度最多 360px、窄屏按可用宽度收窄；列表行仍是一行 / 两行。索引只带短文本，摘要卡的长文本在出卡时按轨道当前这一屏经 WebSocket 取（`round-rail/round-previews.ts:RoundPreviewLoader`、`useRoundPreviews.ts`，轨道的 `getPreview` / `onPreviewWindow`）：按 seq 缓存、在途去重；缓存项记下取时的短文本与回复时间，变了就作废重取；失败 / 超时（8s）/ 没连上时卡片用短文本，失败的轮冷却 15s 再试。
   - `round-rail.browser.test.ts` 在初次测量和缩放窗格后等待目标刻度进入可见范围且轨道平移动画结束，确认预览序号后才断言边界与点击目标。
@@ -128,8 +137,20 @@ verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
   - 工具完成、反思裁决、权限决策等生命周期事件不重载，走 `vlist-live-patch.ts` 原地补丁；补丁层拒绝终态回退成非终态（`vlist-live-events.ts` 头注释，防重连重放把完成卡片翻回转圈）。
   - 反思卡片的 `failed`（未完成检查）和 `cancelled`（明确拒绝）由 `reflectionResolvedStatus` 分开；`useVListLabels.ts:reflectionTitleLabels` 须同时提供 `Failed` 和 `Cancelled` 标题给测量与渲染。
 - canonical 窗口重验与纯几何重排分离（`pretext-layout-coordinator.ts`）：宽度/字体/头部等 rebuild 通过保留窗口读取来 retarget commit generation，不中止并重发相同 locate/page 链；完成时取最新 buildOptions、viewport 与 anchor。loadOlder/真实结构变更、强制 reload、会话/来源/授权变化仍取消旧数据读取；401/403 清无权缓存。`setSuspended` 取消 transport/older/refresh，但保留 loaded input 与滚动锚点。
-- `VListDataSource` 可由宿主提供 `refreshWindow/finalizeRefreshWindow/refreshFailurePolicy:retain/onWindowChange`：聊天用自己的 ACK+固定 seq 恢复，临时错误保留旧历史并报错，不能静默退化成新 tail；narrator 默认 locate+canonical 分页路径仍保留原 32 MiB/100 页/10 秒预算。
+- 原生列表（未传 `dataSource`）才接 `fetchManifest` 与 `onHistoryRecovery`。初订和重连等[本订阅的流式快照](../data-flow.md)后再核对历史，不能把布局版本、最新 WS 消息或暖缓存当成已读到尾的证明。暖恢复先画旧窗口，`isolateRestoredRows` 隔开未经核验的邻行，避免漏掉中间行时把两侧工具永久合组。
+- 已贴底、有更早页且整个窗口不超过单页上限时，先重读同大小的最新尾页。仍贴底且页内包含旧首行或已覆盖全部历史，直接以这份已授权的连续页替换；否则继续按清单核验，不拼接两段历史。
+- `pretext-window-recovery.ts:resolveRecoveryBounds` 根据已加载范围定位边界，`reconcileHistoryWindow` 按该范围核验。仍有更新页（`hasNext`）的窗口以原末行定位为上界；已加载到尾部的窗口取[清单](../../narrator/messages/refs-paging.md)首读的 `throughSeq`，不追随后续追加。按实际 `seq` 续读，不能假设序号连续。缺口超过行数预算时，贴底窗口取新的连续尾页，上滚窗口只发布已核对的连续部分，保留 `hasNext`，不拼接断开的两段。超过分页、字节或时限预算，下一轮改读有界尾页或当前阅读锚点附近的切片。
+- 清单标记可复用后，还要求原 REST 对象只含一个已封口的具名纯文本块，消息 ID、`seq`、正文与状态修订、`windowDisplayKey` 都匹配。旧末行、带嵌套行的消息、工具行、占位行或实时补丁替换过的对象等都从展示页重读，相邻缺口合并请求。
+  - 非空窗口补齐后复读同范围清单，核对成员次序及复用条件；不要求全局版本不变，也不承诺跨页强快照。
+  - 从历史中段开始查却已无可见行时，取一页尾部恢复可用游标。单条边界定位的 404 按原位置重新查询清单，仍须通过读权限检查。
+  - 旧服务端忽略清单参数返回 v2 页时复用同一定位结果，按版本固定的分页路径重读，不再查询已删除的首行 ID。若脱尾窗口末行已删除，保留原窗口并按阅读锚点缩窗重试，附近无可见行才回到尾页。单条位置 404 不代表撤权，展示页自身的 404 仍清空文档。
+  - 脱尾窗口末行发起的顺带提问（`ask_in_passing`）若不能凭相邻结构版本直接插入，HTTP 和 WS 共用的 `upsertMessage` 在延后结构更新前记下卡片 ID（最多 8 个）。按真实位置把核验区间延伸到卡片，不按回执中的旧 `seq` 拼接；窗口超限时围绕卡片缩窗并确认卡片存在。普通刷新不扩展原上界。
+- 清单与正文分页共用 100 页、32 MiB 和最长 10 秒预算。`HistoryRecovery` 同一窗口只跑一次在途重验；期间收到持久化追加就安排下一次核对，不把未经核对的尾行塞进分组和暖缓存。提交前 `mergeRecoveryPatches` 按消息、工具、账本 ID 与执行尝试合并读取期间的实时更新：保留同次调用的完成结果或最新流式输出与进度，不让旧输出覆盖新尝试或已完成的 REST 行。
+- 临时失败或无法确认完整窗口时保留已显示的历史，提示 `historyRecoveryRetrying`，自动退避重试并允许手动重试。
+- `subscribe_denied` 或原生历史页、清单返回 401/403/404 时，`denyCachedWindow` 撤下内容、使文档与尾页缓存失效，并停止重试。没有私有文档时同步撤下超大消息详情、工具检查器与全文查看器。
+- 自定义 `VListDataSource` 不接原生私有清单，仍可提供 `refreshWindow/finalizeRefreshWindow/refreshFailurePolicy:retain/onWindowChange`：聊天用自己的 ACK+固定 seq 恢复，临时错误保留旧历史并报错，不能静默退化成新 tail。
 - 宿主 finalizer 在最后一次异步 `prepareKatex` 与 current 检查后同步执行，再复查 current 并捕获最新锚点提交，finalizer 与 commit 之间无 await；用于聊天叠加读中到达的删除屏障，不能改成早于异步准备的旧投影（`pretext-layout-coordinator.ts:refreshCurrentWindow`）。
+- 首屏自动补页若遇到在途窗口重验，先等其成功并确认仍贴底；同游标补页失败暂停自动补页，仍可手动重试。
 - 更早历史的自动加载（`history/older-history-auto-load.ts`）：需要最近 2500ms 内有朝向历史的用户手势。分支：
   - 无手势、手势已过期、或在底部：不加载，清空手势记录。
   - 关闭自动加载、无更早数据、正在展开、scrollTop 超过触发像素：不加载，但保留手势记录。
@@ -162,6 +183,7 @@ verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
 - 从 vlist 之外引用 vlist 内容必须动态 import，否则 `vlist-isolation.guard.test.ts` 失败。
 - 移动 `vlist/*.ts` 前全仓搜旧路径：多个守卫测试用 `readFileSync` 读源文件（`guard-source.ts`）。
 - 改折叠逻辑要过 `every-call-addressable.guard.test.ts`。
+- 改历史恢复：`pretext-window-recovery.test.ts` 覆盖固定上界、成员变化、漏掉中间行时的分组与暖恢复中的输出合并。同步核对[清单复用条件](../../narrator/messages/refs-paging.md)和[订阅握手](../data-flow.md)。
 
 ## 相关
 - [输入框与交互](composer.md)

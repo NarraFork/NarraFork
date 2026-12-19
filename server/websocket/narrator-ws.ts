@@ -111,8 +111,9 @@ import {
 import { readDecisionTarget, recordTeamPersonDecision } from "../services/teams/team-decisions";
 import {
 	bufferRealtimeMessage,
+	CATCH_UP_BUFFER_MAX_BYTES,
 	type CatchUpBuffer,
-	collectMessageIds,
+	collectBroadcastEchoes,
 	createCatchUpBuffer,
 	drainCatchUpBuffer,
 } from "./catch-up-buffer";
@@ -456,11 +457,7 @@ export function broadcastToChatRoom(roomId: string, message: NarratorServerMessa
 	const payload = JSON.stringify(message);
 	for (const ws of subscribers) {
 		if (ws.data.publicShare && ws.data.publicShare.roomId !== roomId) continue;
-		try {
-			ws.send(payload);
-		} catch {
-			removeConnection(ws);
-		}
+		sendPayload(ws, payload);
 	}
 }
 
@@ -860,13 +857,23 @@ export function broadcastToNarrator(narratorId: string, message: NarratorServerM
 	let activityMessage: NarratorServerMessage | null | undefined;
 	let activityPayload: string | undefined;
 	// Protocol v2 frames (§8.2), built once per broadcast for each audience that needs them.
-	let blockFrames: Array<[NarratorServerMessage, string]> | undefined;
-	let publicBlockFrames: Array<[NarratorServerMessage, string]> | undefined;
-	const inBlockProtocol = (
-		frame: NarratorServerMessage,
-	): Array<[NarratorServerMessage, string]> => {
+	const serialize = (frame: NarratorServerMessage) => {
+		const payload = JSON.stringify(frame);
+		return { frame, payload, bytes: Buffer.byteLength(payload) };
+	};
+	type BlockFrames = ReturnType<typeof serialize>[];
+	let blockFrames: BlockFrames | undefined;
+	let publicBlockFrames: BlockFrames | undefined;
+	const inBlockProtocol = (frame: NarratorServerMessage): BlockFrames => {
 		try {
-			return toBlockFrames(frame).map((item) => [item, JSON.stringify(item)]);
+			return toBlockFrames(frame).map((item) => {
+				const serialized = serialize(item);
+				// Reconnecting cannot make a fixed oversize row fit. Its persisted state is
+				// recoverable over HTTP; notify every listener instead of losing the socket.
+				return item.type === "message_upserted" && serialized.bytes > MAX_NARRATOR_WS_BACKLOG_BYTES
+					? serialize({ type: "full_reload", narratorId })
+					: serialized;
+			});
 		} catch (error) {
 			// A broadcast never fails its emitter; the v2 client reloads what it missed.
 			logger.warn("Message protocol v2 frame failed; asking the client to reload", {
@@ -874,8 +881,7 @@ export function broadcastToNarrator(narratorId: string, message: NarratorServerM
 				type: frame.type,
 				error: String(error),
 			});
-			const reload: NarratorServerMessage = { type: "full_reload", narratorId };
-			return [[reload, JSON.stringify(reload)]];
+			return [serialize({ type: "full_reload", narratorId })];
 		}
 	};
 	for (const ws of connections) {
@@ -885,17 +891,21 @@ export function broadcastToNarrator(narratorId: string, message: NarratorServerM
 			if (activityMessage === undefined) activityMessage = projectNarratorActivityEvent(message);
 			if (!activityMessage) continue;
 			activityPayload ??= JSON.stringify(activityMessage);
-			try {
-				ws.send(activityPayload);
-			} catch {
-				removeConnection(ws);
-			}
+			sendPayload(ws, activityPayload);
 			continue;
 		}
-		let frames: Array<[NarratorServerMessage, string]>;
+		let frames: BlockFrames;
 		if (ws.data.publicShare) {
-			if (publicMessage === undefined)
+			if (publicMessage === undefined) {
 				publicMessage = projectPublicNarratorEvent(narratorId, message);
+				// The share projection can reject an entire oversized tree before encoding.
+				// Never fall back to its raw content, or silently skip a persisted change.
+				if (
+					!publicMessage &&
+					["message", "user_message", "message_updated", "message_upserted"].includes(message.type)
+				)
+					publicMessage = { type: "full_reload", narratorId };
+			}
 			if (!publicMessage) continue;
 			publicBlockFrames ??= inBlockProtocol(publicMessage);
 			frames = publicBlockFrames;
@@ -906,12 +916,11 @@ export function broadcastToNarrator(narratorId: string, message: NarratorServerM
 		if (ws.data.catchingUpNarrators.has(narratorId)) {
 			const buffer = ws.data.catchUpBuffers.get(narratorId);
 			if (buffer) {
-				for (const [frame, framePayload] of frames)
-					bufferRealtimeMessage(buffer, frame, framePayload.length);
+				for (const { frame, bytes } of frames) bufferRealtimeMessage(buffer, frame, bytes);
 				continue;
 			}
 		}
-		for (const [, framePayload] of frames) if (!sendPayload(ws, framePayload)) break;
+		for (const { payload, bytes } of frames) if (!sendPayload(ws, payload, bytes)) break;
 	}
 	eventBus.emit({ type: "narrator:message_broadcast", narratorId, message });
 }
@@ -959,45 +968,60 @@ function withSubscriptionRequestId<T extends Record<string, unknown>>(
 	return subscriptionRequestId ? { ...message, subscriptionRequestId } : message;
 }
 
-/** Send one serialized frame; a failed send drops the connection. */
-function sendPayload(ws: NarratorWS, payload: string): boolean {
+/** Leave room for both a bounded catch-up reply and its buffered live frames. */
+export const MAX_NARRATOR_WS_BACKLOG_BYTES = 4 * 1024 * 1024;
+
+function recoverNarratorSend(ws: NarratorWS, reason: string): false {
+	// Removing the index alone leaves a live socket that will never receive another
+	// broadcast. Make the client reconnect and establish a fresh subscription barrier.
+	removeConnection(ws);
+	if (!ws.data.publicShare) {
+		// Public readers are already closed by removeConnection, along with their lease.
+		try {
+			ws.close(1013, reason);
+		} catch {
+			/* Already closed. */
+		}
+	}
+	return false;
+}
+
+/** Bun's -1 is already queued, not a retry request. Only 0 means it dropped the frame. */
+function sendPayload(ws: NarratorWS, payload: string, bytes = Buffer.byteLength(payload)): boolean {
+	if (!connections.has(ws)) return false;
 	try {
-		ws.send(payload);
+		if ((ws.getBufferedAmount?.() ?? 0) + bytes > MAX_NARRATOR_WS_BACKLOG_BYTES)
+			return recoverNarratorSend(ws, "Narrator backpressure; reconnect");
+		const result = ws.send(payload);
+		if (result === 0) return recoverNarratorSend(ws, "Narrator frame dropped; reconnect");
+		if (result === -1 && (ws.getBufferedAmount?.() ?? 0) > MAX_NARRATOR_WS_BACKLOG_BYTES)
+			return recoverNarratorSend(ws, "Narrator backpressure; reconnect");
 		return true;
-	} catch {
-		removeConnection(ws);
-		return false;
+	} catch (error) {
+		logger.warn("Narrator WebSocket send failed", { bytes, error: String(error) });
+		return recoverNarratorSend(ws, "Narrator send failed; reconnect");
 	}
 }
 
-/**
- * Send one frame to one connection, projected for a public-share reader. `inProtocol`
- * maps the (projected) frame for a connection that negotiated message protocol v2.
- */
-function safeSend(
-	ws: NarratorWS,
-	message: Record<string, unknown>,
-	inProtocol?: (frame: Record<string, unknown> & { type: string }) => Record<string, unknown>,
-): boolean {
-	let outgoing = message;
-	if (ws.data.publicShare) {
-		if (typeof message.type !== "string") return true;
-		const projected = projectPublicNarratorEvent(
-			ws.data.publicShare.narratorId,
-			message as Record<string, unknown> & { type: string },
-		);
-		if (!projected) return true;
-		outgoing = projected;
-	}
-	if (inProtocol) outgoing = inProtocol(outgoing as Record<string, unknown> & { type: string });
-	if (outgoing.type === "tool_use_chunk" && outgoing.inputDocument)
-		return sendToolInputLane(ws, outgoing as unknown as ToolInputChunkMessage);
+/** Send one frame to one connection, projected for a public-share reader. */
+function safeSend(ws: NarratorWS, message: Record<string, unknown>): boolean {
 	try {
-		ws.send(JSON.stringify(outgoing));
-		return true;
-	} catch {
-		removeConnection(ws);
-		return false;
+		let outgoing = message;
+		if (ws.data.publicShare) {
+			if (typeof message.type !== "string") return true;
+			const projected = projectPublicNarratorEvent(
+				ws.data.publicShare.narratorId,
+				message as Record<string, unknown> & { type: string },
+			);
+			if (!projected) return true;
+			outgoing = projected;
+		}
+		if (outgoing.type === "tool_use_chunk" && outgoing.inputDocument)
+			return sendToolInputLane(ws, outgoing as unknown as ToolInputChunkMessage);
+		return sendPayload(ws, JSON.stringify(outgoing));
+	} catch (error) {
+		logger.warn("Narrator WebSocket frame failed", { type: message.type, error: String(error) });
+		return recoverNarratorSend(ws, "Narrator frame failed; reconnect");
 	}
 }
 
@@ -1499,26 +1523,49 @@ function sendRuntimeSnapshot(ws: NarratorWS, narratorIds: string[], requestId?: 
 
 function sendStreamingSnapshot(ws: NarratorWS, narratorIds: string[], requestId?: string): void {
 	for (const id of narratorIds) {
-		const snap = getStreamingSnapshot(id);
-		if (
-			!safeSend(
-				ws,
-				withSubscriptionRequestId(
-					{
-						type: "streaming_snapshot",
-						narratorId: id,
-						model: snap?.model,
-						provider: snap?.provider,
-						streamingBlocks: snap?.streamingBlocks ?? [],
-						toolChunks: [...(snap?.toolChunks.values() ?? [])],
-					},
-					requestId,
-				),
-				toBlockSnapshot,
-			)
-		) {
-			return;
+		const identity = withSubscriptionRequestId(
+			{ type: "streaming_snapshot", narratorId: id },
+			requestId,
+		);
+		try {
+			const snap = getStreamingSnapshot(id);
+			const frame = {
+				...identity,
+				model: snap?.model,
+				provider: snap?.provider,
+				streamingBlocks: snap?.streamingBlocks ?? [],
+				toolChunks: [...(snap?.toolChunks.values() ?? [])],
+			};
+			const projected = ws.data.publicShare
+				? projectPublicNarratorEvent(ws.data.publicShare.narratorId, frame)
+				: frame;
+			if (projected) {
+				const payload = JSON.stringify(toBlockSnapshot(projected));
+				const bytes = Buffer.byteLength(payload);
+				if (bytes <= MAX_NARRATOR_WS_BACKLOG_BYTES) {
+					if (!sendPayload(ws, payload, bytes)) return;
+					continue;
+				}
+			}
+		} catch (error) {
+			logger.warn("Narrator streaming snapshot unavailable", {
+				narratorId: id,
+				error: String(error),
+			});
 		}
+		// This is also the subscription-ready barrier. A fixed oversize or unprojectable
+		// snapshot would fail on every reconnect. Keep only the authorized identity;
+		// incomplete means the empty arrays must NOT replace an existing live stream.
+		if (
+			!safeSend(ws, {
+				...identity,
+				protocol: 2,
+				incomplete: true,
+				streamingBlocks: [],
+				toolChunks: [],
+			})
+		)
+			return;
 	}
 }
 
@@ -1530,7 +1577,14 @@ function hasMessageSubscription(ws: NarratorWS, narratorId: string): boolean {
 	);
 }
 
-function beginCatchUp(ws: NarratorWS, narratorId: string): CatchUpBuffer {
+// Limit both simultaneous historical reads and the number of 2 MB live buffers
+// a single socket can hold, even when it owns hundreds of list subscriptions.
+const MAX_CONCURRENT_CATCH_UPS = 16;
+
+function beginCatchUp(ws: NarratorWS, narratorId: string): CatchUpBuffer | undefined {
+	let pending = 0;
+	for (const count of ws.data.catchingUpNarrators.values()) pending += count;
+	if (pending >= MAX_CONCURRENT_CATCH_UPS) return;
 	const depth = ws.data.catchingUpNarrators.get(narratorId) ?? 0;
 	ws.data.catchingUpNarrators.set(narratorId, depth + 1);
 	const buffer = ws.data.catchUpBuffers.get(narratorId) ?? createCatchUpBuffer();
@@ -1554,13 +1608,19 @@ function endCatchUp(
 		ws.data.catchUpBuffers.delete(narratorId);
 	}
 	if (!buffer || !hasMessageSubscription(ws, narratorId)) return;
-	if (reload || buffer.overflowed) {
-		safeSend(ws, withSubscriptionRequestId({ type: "full_reload", narratorId }, requestId));
-		return;
+	// A failed observer still owes the shared live stream to every other handle,
+	// including documents which never requested catch-up in the first place.
+	if (reload && !buffer.overflowed) {
+		if (!safeSend(ws, withSubscriptionRequestId({ type: "full_reload", narratorId }, requestId)))
+			return;
 	}
 	if (depth > 1) return;
 	const drained = drainCatchUpBuffer(buffer);
-	if (drained.overflow) return;
+	if (drained.overflow) {
+		// The gap is in the broadcast stream. A scoped reply would miss every sibling.
+		safeSend(ws, { type: "full_reload", narratorId });
+		return;
+	}
 	for (const message of drained.messages) {
 		if (!safeSend(ws, message as unknown as Record<string, unknown>)) return;
 	}
@@ -1634,6 +1694,10 @@ async function sendCatchUpForAnchorUntracked(
 	// that was dropped or downgraded while the version read was in flight.
 	if (!hasMessageSubscription(ws, narratorId)) return;
 	const buffer = beginCatchUp(ws, narratorId);
+	if (!buffer) {
+		safeSend(ws, withSubscriptionRequestId({ type: "full_reload", narratorId }, requestId));
+		return;
+	}
 	let reload = false;
 	try {
 		// Read the version BEFORE its rows; a concurrent write must not be acknowledged
@@ -1660,7 +1724,10 @@ async function sendCatchUpForAnchorUntracked(
 			batches.push({ result: delta, messageVersion: latestVersion });
 		}
 
-		let sent = false;
+		// Check the final v2 wire size, not the database body size or JS code units.
+		// Reject the whole reply before sending a partial cursor if either batch is too large.
+		const frames: Array<{ payload: string; bytes: number; rows: unknown }> = [];
+		let totalBytes = 0;
 		for (const { result, messageVersion } of batches) {
 			const { topLevel, orphanChildren, subagentActivities, cursor } = result;
 			if (!topLevel.length && !orphanChildren.length && !subagentActivities.length) continue;
@@ -1676,12 +1743,27 @@ async function sendCatchUpForAnchorUntracked(
 				},
 				requestId,
 			);
-			if (!safeSend(ws, frame, toBlockCatchUp)) return;
-			collectMessageIds(topLevel, buffer.sentMessageIds);
-			collectMessageIds(orphanChildren, buffer.sentMessageIds);
-			sent = true;
+			const projected = ws.data.publicShare
+				? projectPublicNarratorEvent(ws.data.publicShare.narratorId, frame)
+				: frame;
+			if (!projected) {
+				reload = true;
+				return;
+			}
+			const payload = JSON.stringify(toBlockCatchUp(projected));
+			const bytes = Buffer.byteLength(payload);
+			totalBytes += bytes;
+			if (totalBytes > CATCH_UP_BUFFER_MAX_BYTES) {
+				reload = true;
+				return;
+			}
+			frames.push({ payload, bytes, rows: [topLevel, orphanChildren] });
 		}
-		if (!sent) {
+		for (const { payload, bytes, rows } of frames) {
+			if (!sendPayload(ws, payload, bytes)) return;
+			collectBroadcastEchoes(buffer, rows, requestId);
+		}
+		if (!frames.length) {
 			safeSend(
 				ws,
 				withSubscriptionRequestId(
@@ -1751,13 +1833,7 @@ export function broadcastToUser(userId: string, data: NarratorServerMessage): vo
 	const userConnections = connectionsByUserId.get(userId);
 	if (!userConnections) return;
 	const msg = JSON.stringify(data);
-	for (const ws of userConnections) {
-		try {
-			ws.send(msg);
-		} catch {
-			removeConnection(ws);
-		}
-	}
+	for (const ws of userConnections) sendPayload(ws, msg);
 }
 
 // Kept separate so hot-loading this bridge into an existing server registers it once.
@@ -1800,11 +1876,7 @@ function scheduleHumanAttentionBroadcast(event?: { userIds?: string[] }, delayMs
 		for (const ws of connections) {
 			if (!ws.data.userId) continue;
 			if (targets && !targets.has(ws.data.userId)) continue;
-			try {
-				ws.send(payload);
-			} catch {
-				removeConnection(ws);
-			}
+			sendPayload(ws, payload);
 		}
 	}, delayMs);
 }
@@ -1890,11 +1962,7 @@ export function broadcastToAll(message: Record<string, unknown>): void {
 	const payload = JSON.stringify(message);
 	for (const ws of connections) {
 		if (ws.data.publicShare) continue;
-		try {
-			ws.send(payload);
-		} catch {
-			removeConnection(ws);
-		}
+		sendPayload(ws, payload);
 	}
 }
 
@@ -1931,11 +1999,7 @@ export function broadcastToAdmins(message: Record<string, unknown>): void {
 	const payload = JSON.stringify(message);
 	for (const ws of connections) {
 		if (ws.data.publicShare || ws.data.userRole !== "admin") continue;
-		try {
-			ws.send(payload);
-		} catch {
-			removeConnection(ws);
-		}
+		sendPayload(ws, payload);
 	}
 }
 
