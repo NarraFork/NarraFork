@@ -93,9 +93,8 @@ function isLockError(error: unknown): boolean {
  */
 export function sampleWriteLock(connection: ProbeConnection): WriteLockSample {
 	if (connection.inTransaction) return "in_transaction";
-	const saved = Number(
-		(connection.query("PRAGMA busy_timeout").get() as { timeout?: unknown } | null)?.timeout,
-	);
+	const row = connection.query("PRAGMA busy_timeout").get() as { timeout?: unknown } | null;
+	const saved = Number(row?.timeout);
 	const restore = Number.isSafeInteger(saved) && saved >= 0 ? saved : 250;
 	connection.run("PRAGMA busy_timeout = 0");
 	try {
@@ -157,6 +156,26 @@ export interface WriteLockProbe {
 	readonly running: boolean;
 }
 
+function defaultSetTimer(run: () => void, ms: number): unknown {
+	const timer = setTimeout(run, ms);
+	(timer as { unref?: () => void }).unref?.();
+	return timer;
+}
+
+function defaultClearTimer(timer: unknown): void {
+	clearTimeout(timer as ReturnType<typeof setTimeout>);
+}
+
+/** One probe in progress. */
+interface ProbeRun {
+	readonly startedAt: number;
+	samples: number;
+	observedHeld: boolean;
+	readonly triggers: Set<string>;
+	readonly writers: Set<string>;
+	timer: unknown;
+}
+
 function errorLabel(error: unknown): string {
 	const name = error instanceof Error ? error.name : typeof error;
 	const code = (error as { code?: unknown } | null)?.code;
@@ -168,27 +187,10 @@ export function createWriteLockProbe(options: WriteLockProbeOptions): WriteLockP
 	const maxMs = options.maxMs ?? WRITE_LOCK_PROBE_MAX_MS;
 	const cooldownMs = options.cooldownMs ?? WRITE_LOCK_PROBE_COOLDOWN_MS;
 	const now = options.now ?? (() => performance.now());
-	const setTimer =
-		options.setTimer ??
-		((run: () => void, ms: number) => {
-			const timer = setTimeout(run, ms);
-			(timer as { unref?: () => void }).unref?.();
-			return timer;
-		});
-	const clearTimer =
-		options.clearTimer ??
-		((timer: unknown) => clearTimeout(timer as ReturnType<typeof setTimeout>));
+	const setTimer = options.setTimer ?? defaultSetTimer;
+	const clearTimer = options.clearTimer ?? defaultClearTimer;
 
-	let running:
-		| {
-				startedAt: number;
-				samples: number;
-				observedHeld: boolean;
-				triggers: Set<string>;
-				writers: Set<string>;
-				timer: unknown;
-		  }
-		| undefined;
+	let running: ProbeRun | undefined;
 	let lastEndedAt = Number.NEGATIVE_INFINITY;
 
 	function finish(outcome: WriteLockProbeReport["outcome"], error?: unknown): void {
@@ -231,22 +233,30 @@ export function createWriteLockProbe(options: WriteLockProbeOptions): WriteLockP
 		} catch {
 			connection = undefined;
 		}
-		if (!connection) return finish("unavailable");
+		if (!connection) {
+			finish("unavailable");
+			return;
+		}
 		let sample: WriteLockSample;
 		try {
 			sample = sampleWriteLock(connection);
 		} catch (error) {
-			return finish("failed", error);
+			finish("failed", error);
+			return;
 		}
 		if (sample === "free") {
 			state.samples++;
-			return finish("released");
+			finish("released");
+			return;
 		}
 		if (sample === "held") {
 			state.samples++;
 			state.observedHeld = true;
 		}
-		if (now() - state.startedAt >= maxMs) return finish("still_held");
+		if (now() - state.startedAt >= maxMs) {
+			finish("still_held");
+			return;
+		}
 		state.timer = setTimer(tick, intervalMs);
 	}
 
