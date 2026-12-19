@@ -11,16 +11,19 @@
  * marker string {@link ROW_TARGET} instead:
  *
  * - Writers pass the value through {@link compactStoredExecutionTargets} with the flat columns
- *   written in the same update. Only a target whose normalized form equals the flat
- *   reconstruction is replaced, so nothing the flat columns cannot rebuild is lost; any other
- *   endpoint (a multi-endpoint plan's secondary targets) keeps its full target.
+ *   written in the same update. A value is compacted only when EVERY target in it equals the
+ *   flat reconstruction (the usual single-target plan, array or bare target), so nothing the
+ *   flat columns cannot rebuild is lost. A value with any other target (a multi-endpoint plan
+ *   with a secondary target) is stored in full.
  * - Readers pass the stored value through {@link expandStoredExecutionTargets} with the same
  *   row's flat columns before interpreting it, and get the full value back.
  *
- * Builds that predate the marker read it as "no target" (it is not an object), and every one
- * of their readers then falls back to the flat columns, which describe the same primary
- * target. Plans keep their shape (kind, primaryKey, endpoint keys and operations), so the
- * marker only ever stands in for a target object.
+ * Builds that predate the marker read it as "no target" (it is not an object). Their readers
+ * fall back to the flat columns only when no target object survives, which is why a value is
+ * compacted all or nothing: a compacted value has no target object left, so an older build
+ * (after a downgrade, or importing an archive) reads exactly the primary target the flat
+ * columns describe. Plans keep their shape (kind, primaryKey, endpoint keys and operations), so
+ * the marker only ever stands in for a target object.
  *
  * No imports, so worker readers can use it.
  */
@@ -199,9 +202,9 @@ function mapStoredTargets(
 }
 
 /**
- * The value to store in `execution_targets_json` for a row whose flat columns are `row`:
- * every target those columns describe exactly becomes {@link ROW_TARGET}. Values without a
- * target, and targets the flat columns cannot rebuild, are stored as given.
+ * The value to store in `execution_targets_json` for a row whose flat columns are `row`: when
+ * every target in it is one those columns describe exactly, each becomes {@link ROW_TARGET};
+ * otherwise (no target, or any target the flat columns cannot rebuild) it is stored as given.
  */
 export function compactStoredExecutionTargets(
 	value: unknown,
@@ -209,7 +212,13 @@ export function compactStoredExecutionTargets(
 ): unknown {
 	const flat = flatExecutionTarget(row);
 	if (!flat) return value;
-	return mapStoredTargets(value, (target) => compactTarget(target, flat)).value;
+	let keepsFullTarget = false;
+	const mapped = mapStoredTargets(value, (target) => {
+		const next = compactTarget(target, flat);
+		if (isStoredExecutionTarget(next)) keepsFullTarget = true;
+		return next;
+	});
+	return mapped.changed && !keepsFullTarget ? mapped.value : value;
 }
 
 /**
