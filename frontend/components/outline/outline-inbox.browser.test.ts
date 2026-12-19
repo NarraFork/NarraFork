@@ -261,8 +261,8 @@ async function until(
 }
 
 async function openQuestionCard(page: Page, row: string) {
-	const start = '[data-attention-start=""]';
-	await until(page, "other sessions", (f, sel) => f.exists(sel as never), start);
+	const start = `[data-attention-start="${space.projectId}"]`;
+	await until(page, "the asking session’s project", (f, sel) => f.exists(sel as never), start);
 	await call(page, (f, sel) => f.click(sel as never), start);
 	await until(
 		page,
