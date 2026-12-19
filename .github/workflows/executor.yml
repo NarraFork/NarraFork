@@ -218,6 +218,10 @@ jobs:
       # Cross-builds cannot exercise Win32 permission merges or Darwin ACL APIs.
       # Windows tests also impersonate a restricted token: hosted Windows runners
       # run as administrators, which must not mask ordinary-user failures.
+      - name: Diagnose Git spawn timing (temporary)
+        env:
+          NF_GIT_SPAWN_DIAG: "1"
+        run: go test -count=1 -v -run TestDiagGitSpawnTiming ./internal/handlers
       - name: Run native filesystem and cancellation regressions
         run: go test -count=1 -timeout=5m ./internal/handlers ./internal/rpc -run "Conditional|Metadata|FileMutation|Windows|Darwin|Handoff"
       # Durable sessions run natively here: the disk store and journal, and on
@@ -240,6 +244,9 @@ jobs:
       - name: Install native Host test dependencies
         working-directory: .
         run: bun install --frozen-lockfile
+      - name: Diagnose Bun Git spawn timing (temporary)
+        working-directory: .
+        run: bun executor/diag/git-spawn-timing.ts
       - name: Test native executor install scripts
         working-directory: .
         run: bun test --isolate server/lib/__tests__/executor-install-script.test.ts
