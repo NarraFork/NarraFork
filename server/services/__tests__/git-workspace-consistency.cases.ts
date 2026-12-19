@@ -19,15 +19,8 @@
  *     deletes it. The discard-all case leaves staged additions out until one wins.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import {
-	existsSync,
-	mkdirSync,
-	mkdtempSync,
-	readFileSync,
-	realpathSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { GitBranches } from "@shared/git-branches";
@@ -102,9 +95,12 @@ export function describeGitWorkspaceConsistency(
 			return git$.getStatusSummary(root, { ttlMs: 0 });
 		};
 
-		beforeAll(() => {
-			// The canonical path, so the services' path checks compare like with like on macOS.
-			base = realpathSync(mkdtempSync(join(tmpdir(), "nf-git-consistency-")));
+		beforeAll(async () => {
+			// The canonical path, so the services' path checks compare like with like: macOS
+			// links /var to /private/var, and a Windows temp directory can hold an 8.3 alias
+			// (RUNNER~1) that the executor's own root does not. Bun's realpathSync keeps such
+			// aliases on Windows; the async call resolves them.
+			base = await realpath(mkdtempSync(join(tmpdir(), "nf-git-consistency-")));
 		});
 		afterAll(() => {
 			rmSync(base, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });

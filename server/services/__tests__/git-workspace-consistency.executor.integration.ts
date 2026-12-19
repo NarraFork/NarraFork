@@ -9,7 +9,8 @@
  *   bun test ./server/services/__tests__/git-workspace-consistency.executor.integration.ts
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { targetPathSemantics } from "../../lib/agent/execution/path-semantics";
@@ -78,16 +79,21 @@ describe("git.workspace status latency", () => {
 	const ROUNDS = 30;
 	let root = "";
 
-	beforeAll(() => {
-		root = realpathSync(mkdtempSync(join(tmpdir(), "nf-git-latency-")));
+	beforeAll(async () => {
+		// Canonical, as in the shared cases (no Windows 8.3 alias).
+		root = await realpath(mkdtempSync(join(tmpdir(), "nf-git-latency-")));
 		const git = (...args: string[]) => {
 			const result = Bun.spawnSync(["git", ...args], { cwd: root, stderr: "pipe" });
-			if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+			if (result.exitCode !== 0)
+				throw new Error(
+					`git ${args[0]} exited ${result.exitCode}: ${result.stderr.toString().slice(-2000)}`,
+				);
 		};
 		git("init", "-q", "-b", "main");
 		git("config", "user.name", "Latency");
 		git("config", "user.email", "latency@example.invalid");
 		git("config", "commit.gpgsign", "false");
+		git("config", "core.autocrlf", "false");
 		// A mid-sized tree: 2,000 tracked files in 40 folders, 50 of them edited, 10 new.
 		for (let dir = 0; dir < 40; dir++) {
 			mkdirSync(join(root, `d${dir}`));
@@ -100,7 +106,15 @@ describe("git.workspace status latency", () => {
 			writeFileSync(join(root, `d${file % 40}`, `f${file}.txt`), `edited ${file}\n`);
 		for (let file = 0; file < 10; file++) writeFileSync(join(root, `new${file}.txt`), "new\n");
 	});
-	afterAll(() => rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 }));
+	afterAll(() => {
+		try {
+			rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+		} catch (error) {
+			// On Windows the executor can still hold the tree until the file's afterAll stops
+			// it; it is a temporary directory, so leave it.
+			console.warn(`could not remove ${root}: ${String(error)}`);
+		}
+	});
 
 	async function measure(service: GitWorkspaceService) {
 		const times: number[] = [];
