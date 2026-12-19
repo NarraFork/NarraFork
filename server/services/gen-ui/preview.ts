@@ -1,20 +1,20 @@
 import type { ExecutionBackend } from "@server/lib/agent/execution/backend";
 import { resolveBackend } from "@server/lib/agent/execution/registry";
-import {
-	type GenUiFileReference,
-	type GenUiPreview,
-	GEN_UI_FILE_LIMITS as LIMITS,
-} from "@shared/gen-ui-files";
+import { type GenUiPreview, GEN_UI_FILE_LIMITS as LIMITS } from "@shared/gen-ui-files";
+import { GEN_UI_KIT_LIMITS as KIT_LIMITS } from "@shared/gen-ui-kit";
 import type { WorkspaceContext } from "@shared/workspace-context";
 import { compilePreview } from "./compiler";
 import {
-	assertReferenceWorkspace,
+	checkedIdentity,
 	collectSources,
+	type PreviewReference,
+	previewSourceWorkspace,
 	type SourceFile,
 	uiError,
 	validateDirectory,
+	workspaceKey,
 } from "./files";
-import { readKit } from "./kit";
+import { readKit, readKitBundle } from "./kit";
 
 export interface PreviewDependencies {
 	workspace(narratorId: string): Promise<WorkspaceContext>;
@@ -106,7 +106,7 @@ let activePreviews = 0;
 export async function buildGenUiPreview(
 	narratorId: string,
 	userId: string,
-	reference: GenUiFileReference,
+	reference: PreviewReference,
 	requestSignal: AbortSignal,
 	overrides: Partial<PreviewDependencies> = {},
 ): Promise<GenUiPreview> {
@@ -135,31 +135,61 @@ export async function buildGenUiPreview(
 				signal.throwIfAborted();
 				const workspace = structuredClone(await deps.workspace(narratorId));
 				signal.throwIfAborted();
-				const backend = deps.backend(reference.deviceId);
+				const backend = deps.backend(workspace.deviceId);
 				const generation = backend.runtimeGeneration;
-				assertReferenceWorkspace(reference, workspace, backend);
+				const checkCurrent = async (stage: string) => {
+					const current = await deps.workspace(narratorId);
+					signal.throwIfAborted();
+					if (
+						current.revision !== workspace.revision ||
+						current.deviceId !== workspace.deviceId ||
+						current.contextKey !== workspace.contextKey ||
+						current.git?.repositoryKey !== workspace.git?.repositoryKey ||
+						current.git?.rootPath !== workspace.git?.rootPath ||
+						workspaceKey(current) !== workspaceKey(workspace) ||
+						!backend.paths.equals(current.cwd, workspace.cwd) ||
+						deps.backend(workspace.deviceId).runtimeGeneration !== generation
+					)
+						throw uiError(`Workspace or device changed while ${stage}`, 409);
+				};
+				const authorize = async (path: string, readSignal: AbortSignal) => {
+					const canonical = await deps.authorize(
+						narratorId,
+						userId,
+						workspace.deviceId,
+						path,
+						readSignal,
+					);
+					if (!backend.paths.equals(path, canonical))
+						throw uiError("UI file identity changed", 409);
+					return canonical;
+				};
+				const sourceWorkspace = await previewSourceWorkspace(
+					reference,
+					workspace,
+					backend,
+					authorize,
+					signal,
+				);
 				const { directory, entryPath } = await validateDirectory(
 					backend,
-					workspace,
+					sourceWorkspace,
 					reference.directory,
 					signal,
 				);
 				// Authorize an entry before enumeration, then every file before its bytes cross devices.
-				await deps.authorize(narratorId, userId, reference.deviceId, entryPath, signal);
-				const sources = await collectSources(
-					backend,
-					directory,
-					(path, readSignal) =>
-						deps.authorize(narratorId, userId, reference.deviceId, path, readSignal),
-					signal,
-				);
-				const kit = await deps.kit(
-					backend,
-					workspace,
-					(path, readSignal) =>
-						deps.authorize(narratorId, userId, reference.deviceId, path, readSignal),
-					signal,
-				);
+				await authorize(entryPath, signal);
+				const sources = await collectSources(backend, directory, authorize, signal);
+				const historical = workspaceKey(sourceWorkspace) !== workspaceKey(workspace);
+				const kitPaths = new Set<string>();
+				const authorizeKit = historical
+					? async (path: string, readSignal: AbortSignal) => {
+							await checkedIdentity(backend, path, readSignal);
+							kitPaths.add(path);
+							return authorize(path, readSignal);
+						}
+					: authorize;
+				const kit = await deps.kit(backend, sourceWorkspace, authorizeKit, signal);
 				const key = compileCacheKey(sources, kit?.hash);
 				const hit = compiled.get(key);
 				if (hit) {
@@ -171,36 +201,22 @@ export async function buildGenUiPreview(
 					? { js: hit.js, css: hit.css }
 					: await deps.compile(sources, signal, kit ?? undefined);
 				signal.throwIfAborted();
-				const current = await deps.workspace(narratorId);
-				assertReferenceWorkspace(reference, current, backend);
-				if (
-					current.revision !== workspace.revision ||
-					deps.backend(reference.deviceId).runtimeGeneration !== generation
-				)
-					throw uiError("Workspace or device changed while compiling", 409);
-				await validateDirectory(backend, current, directory, signal);
+				await checkCurrent("compiling");
+				// The ordinary kit URL follows the active workspace. Never use it for a
+				// historical build, or cache an old workspace's runtime with compiled JS.
+				const bundle =
+					historical && kit
+						? await readKitBundle(backend, sourceWorkspace, authorizeKit, signal)
+						: undefined;
+				if (bundle && bundle.hash !== kit?.hash)
+					throw uiError("Component kit changed while compiling", 409);
+				await validateDirectory(backend, sourceWorkspace, directory, signal);
 				// Policy revocations during compilation must not release already-read source.
-				for (const source of sources) {
-					const path = backend.paths.resolve(directory, source.path);
-					const authorized = await deps.authorize(
-						narratorId,
-						userId,
-						reference.deviceId,
-						path,
-						signal,
-					);
-					if (!backend.paths.equals(path, authorized))
-						throw uiError("UI file identity changed", 409);
-				}
-				const latest = await deps.workspace(narratorId);
-				assertReferenceWorkspace(reference, latest, backend);
-				if (
-					latest.revision !== workspace.revision ||
-					deps.backend(reference.deviceId).runtimeGeneration !== generation
-				)
-					throw uiError("Workspace or device changed while authorizing preview", 409);
-				signal.throwIfAborted();
-				const preview = {
+				for (const source of sources)
+					await authorize(backend.paths.resolve(directory, source.path), signal);
+				for (const path of kitPaths) await authorize(path, signal);
+				await checkCurrent("authorizing preview");
+				const preview: GenUiPreview = {
 					...result,
 					directory,
 					entry: reference.entry,
@@ -210,6 +226,13 @@ export async function buildGenUiPreview(
 				};
 				if (Buffer.byteLength(JSON.stringify(preview)) > LIMITS.outputBytes)
 					throw uiError("UI preview JSON exceeds the 4 MiB output limit", 413);
+				if (bundle && preview.kit) {
+					// Separate wire budgets: compiled app (above) and the signed /kit/bundle payload.
+					const maxBytes = (KIT_LIMITS.bundleJsBytes + KIT_LIMITS.bundleCssBytes) * 2 + 64 * 1024;
+					if (Buffer.byteLength(JSON.stringify(bundle)) > maxBytes)
+						throw uiError("Component kit exceeds its response limit", 413);
+					preview.kit.bundle = bundle;
+				}
 				// Only a build that passed every check is kept.
 				if (!hit) remember(key, result);
 				return preview;

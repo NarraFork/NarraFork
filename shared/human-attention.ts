@@ -47,10 +47,15 @@ export interface HumanAttentionItem {
 	/** Actual answer/decision endpoint identity; reflection IDs can be synthetic. */
 	requestId: string;
 	toolCallId: string;
+	/** Identifies a frozen form's originating call together with toolCallId. */
+	toolUseId?: string;
 	toolName: string;
 	/** The decision owner, never the parent's broadcast target. */
 	narratorId: string;
 	narratorTitle: string | null;
+	/** The decision owner's readable primary project only; absent on outline/legacy rows. */
+	projectId?: string | null;
+	projectName?: string | null;
 	/** Only subagents inherit display grouping from their parent/root. */
 	parentNarratorId: string | null;
 	rootNarratorId: string | null;

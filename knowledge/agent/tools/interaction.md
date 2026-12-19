@@ -11,6 +11,7 @@ anchors:
   - server/services/bot-chat.ts
   - frontend/components/gen-ui/
   - server/routes/gen-ui.ts
+  - server/lib/validators/gen-ui.ts
   - server/services/agent-communication.ts
   - server/services/gen-ui/
   - server/services/legacy-send-await.ts
@@ -20,6 +21,8 @@ anchors:
   - shared/gen-ui-markup.ts
   - shared/gen-ui-preview-shell.ts
   - shared/gen-ui-public.ts
+  - shared/gen-ui-request.ts
+  - server/services/__tests__/gen-ui-input-request.test.ts
   - shared/gen-ui-tool-policy.ts
 keywords:
   - Send
@@ -40,7 +43,7 @@ keywords:
   - parent 选择器
   - send_await
 status: draft
-verified_at: 6540fc6844ef3e1dfffe6d9d1833382535f33789
+verified_at: 469a73619ec52591c2e6cf2bbff413f2b7524948
 ---
 # 与人交互的工具
 
@@ -52,7 +55,13 @@ verified_at: 6540fc6844ef3e1dfffe6d9d1833382535f33789
 - `show_to_user` 只改变代理间消息在概览里的展示（折叠成一行 vs 展开），不影响送达与权限；对 `Send({user})` 忽略。
 - Notification：`list_channels` 查询某个确切用户的钉钉/飞书渠道状态，`send` 主动发送；必须恰好给 `user_id` 或 `username` 之一，不能枚举用户；`title` ≤120、`message` ≤4000，`channels` 最多 2 个且去重，选中但不可用的渠道不发送也不改投。只读或严格计划模式、或叙述者已不存在时拒绝发送（`NotificationSendForbiddenError`，`notification-service.ts:assertNotificationSendAllowed` 每次发送都重读叙述者当前模式）；查用户、叙述者与偏好都在读 Worker 上（`worker-required`），Worker 不可用时发送失败，不回主线程；其他错误统一返回通用文案，避免泄露查询或 webhook 地址。
 - ShareFile：生成临时下载链接，默认有效期取 `settings.shares.defaultExpiryHours`，缺省 24 小时；目录自动打成 .tar.gz，单文件可选 gzip，传路径数组则打成 .zip（最多 128 个来源）。归档子进程有 5 分钟硬超时和 8KB 的 stderr 上限（`share-file.ts:runArchiver`）；分享前对来源做隐私扫描（`assertRecordingShareSource`，5 秒期限）；`preview: true` 让聊天卡片内联预览。链接任何持有 URL 的人都能访问。
-- GenUI：动作 `render`（以类 JSX 的“数据”渲染 Mantine/HTML，非代码；`bind` 保存控件状态，`sendPrompt`/`submit`/`openLink` 是唯一的回传手势，`wait:true` 时调用挂起直到用户 submit）、`create` + `show`（完整 React 应用，目录在 `GEN_UI_DIRECTORY`）、`inspect`、`kit_build`、`kit_status`。各动作的参数组合在入参校验里强制（`gen-ui.ts`）。人这一侧的路由（`routes/gen-ui.ts`）要会话写权限；回答 `wait:true` 的表单（`POST /:id/gen-ui/form/:toolUseId`，让挂起的调用继续）与批准构建 kit（`kit/approve`，唤醒会话）算驱动会话，`authorize(c, id, "drive")` 对团队协调者另要项目写权限（403 `TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED`，见[团队与成员](../../collaboration/teams/records.md)）；读 kit、取 bundle、驳回 kit 请求不受此限。这组路由挂在 `narratorRoutes` 之前，不经它的通用门。
+- GenUI：动作 `render`（以类 JSX 的“数据”渲染 Mantine/HTML，非代码；`bind` 保存控件状态，`sendPrompt`/`submit`/`openLink` 是唯一的回传手势，`wait:true` 时调用挂起直到提交、明确结束、超时或中止）、`request`（持久异步表单）、`create` + `show`（完整 React 应用，目录在 `GEN_UI_DIRECTORY`）、`inspect`、`kit_build`、`kit_status`。各动作的参数组合在入参校验里强制（`gen-ui.ts`）。人这一侧的路由（`routes/gen-ui.ts`）要会话写权限；查看或提交 `request`、回答 `wait:true` 的表单（`POST /:id/gen-ui/form/:toolUseId?toolCallId=…`，让挂起的调用继续）与批准构建 kit（`kit/approve`，唤醒会话）算驱动会话，`authorize(c, id, "drive")` 对团队协调者另要项目写权限（403 `TEAM_COORDINATOR_PROJECT_WRITE_REQUIRED`，见[团队与成员](../../collaboration/teams/records.md)）；读 kit、取 bundle、驳回 kit 请求不受此限。这组路由挂在 `narratorRoutes` 之前，不经它的通用门。
+
+- GenUI 文件预览按原目录读取**当前文件**，不是历史快照。本地建仓前的引用只接受同根建仓或能核实 Git 公共目录的同仓工作树；不跨设备或按同名目录猜测。原路径及依赖仍需通过当前 Read 权限与规范路径校验，返回前复查工作区和设备代次。没有结果引用时，只允许本会话、非历史副本的运行中 `render({path})` 在原执行设备和 cwd 解析。
+- 文件卡的项目组件库与源码取自同一个根。签名对应旧工作区时，`preview.ts` 随该次预览返回验签、核对过内容哈希的 `kit.bundle`，不放入编译缓存；`preview-loader.ts` 校验大小和哈希匹配，不去当前工作区取替代品。普通预览仍按需请求当前 kit。
+- `GenUICard` 可在会话侧栏或[独立窗口](../../frontend/panels.md)打开。同一页面的内联卡和展开视图同步绑定值；文件应用只恢复主动交给 `genUI.persist` 的草稿。`preview-target.ts` 按登录身份、代次、会话和可见调用区分草稿，新窗口不复制原页面的草稿。
+- 新的内置表单走 `GenUI({action:"request",title,context,source,size?})`：`request-definition.ts` 严格解析内置控件、绑定及提交按钮，拒绝未知字段、超限、重复、选项不匹配及非 submit 动作。不接受文件、项目 kit、wait。`input-request.ts` 核对提问权限、真实执行行与当前主体，冻结定义并立即返回 requestId 和状态，**不是答案**。独立工作可继续，答复由[异步问题链路](../../narrator/questions-plan.md)送达。同一调用重放返回原 ID 和当前状态；以 `Question` 查询、撤回或确认处理，不要重复发问。
+- 兼容的 `render({wait:true})` 仍在内存等候。提交和明确结束共用登录代次、会话、`toolUseId`、`toolCallId` 的在途和已答判定。缺行 ID 返回 400 而非 409，避免旧页面将回答改发聊天。项目组件包和文件应用都须先经宿主确认实际回答。收起不作答，失败不转聊天。
 
 ## 从哪读起
 - `server/lib/agent/tools/send.ts`、`server/services/bot-chat.ts`

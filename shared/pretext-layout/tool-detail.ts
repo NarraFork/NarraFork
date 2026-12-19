@@ -642,8 +642,14 @@ export interface ToolGenUiDetail {
 	 * call instead of sending a chat message.
 	 */
 	formToolUseId?: string;
+	/** Terminal wait:true rows must never be remounted as ordinary chat actions. */
+	formEnded?: boolean;
+	/** Frozen input requests resolve their content on the assignee-only endpoint. */
+	requestId?: string;
 	/** The `render` call's id: every frame drawing it shares what the reader entered. */
 	stateKey?: string;
+	/** Visible row, not the origin PK. File previews already carry it on file. */
+	toolCallId?: string;
 	/**
 	 * When a `show` call put its app in the chat. The card runs the app in place, and only
 	 * the most recent app starts without a click.
@@ -956,6 +962,7 @@ export type ClassifyToolDetailInput = ClassifyToolDetailFields &
 interface ClassifyToolDetailFields {
 	/** Actual visible historical row; COW copies have a new PK but unchanged output metadata. */
 	toolCallId?: string;
+	closedGenUiRequests?: ReadonlySet<string>;
 	/** Explicit producer-supplied attempt identity; never inferred from a viewport index. */
 	occurrence?: string | number;
 	toolName: string;
@@ -1089,10 +1096,50 @@ export function classifyToolDetail(input: ClassifyToolDetailInput): ToolDetailDa
 	// A render({path}) app draws from the call's own arguments as well: its card has to
 	// exist before the result, because the call is what waits for the reader.
 	const ui = uiInput ?? {};
+	const request = asObject(metadata?.genUiRequest);
+	if (toolName === "GenUI" && (ui.action === "request" || request != null)) {
+		// Streaming arguments, errors and malformed receipts must never mount as chat actions.
+		if (
+			ui.action === "request" &&
+			status === "success" &&
+			request?.version === 1 &&
+			typeof request.requestId === "string" &&
+			/^[a-zA-Z0-9_-]{1,128}$/.test(request.requestId) &&
+			typeof input.toolUseId === "string" &&
+			input.toolUseId &&
+			input.toolCallId
+		) {
+			return single("gen-ui", {
+				kind: "gen-ui",
+				file: null,
+				requestId: request.requestId,
+				toolCallId: input.toolCallId,
+				stateKey: input.toolUseId,
+				revision: `request:${request.requestId}`,
+				// Omit the expanded reserve for a receipt: use the existing compact GenUI height.
+				...(input.closedGenUiRequests?.has(request.requestId)
+					? {}
+					: { contentPx: GEN_UI_INLINE_HEIGHTS[readGenUiInlineSize(ui.size)] }),
+			});
+		}
+		return withErrorSection(
+			sections([textSection("output.main", output, "output")]),
+			input.errorMessage,
+			input.outputJson,
+		);
+	}
 	const renderPath = ui.action === "render" && typeof ui.path === "string" ? ui.path : undefined;
+	const formEnded =
+		toolName === "GenUI" &&
+		(metadata?.genUiForm != null ||
+			(ui.wait === true &&
+				(isTerminalToolStatus(status) || status === "failed" || status === "denied")));
 	const uiInline: ToolDetailData | null =
+		!formEnded &&
+		(ui.wait !== true || (typeof input.toolUseId === "string" && !!input.toolUseId)) &&
 		(typeof ui.source === "string" || renderPath !== undefined) &&
-		(ui.action === undefined || ui.action === "render") &&
+		// Provider fields can arrive out of order: an unfinished request is never a chat card.
+		(ui.action === "render" || (ui.action === undefined && isTerminalToolStatus(status))) &&
 		!uiUnusable
 			? single("gen-ui", {
 					kind: "gen-ui",
@@ -1103,10 +1150,8 @@ export function classifyToolDetail(input: ClassifyToolDetailInput): ToolDetailDa
 					...(!isTerminalToolStatus(status) && input.isStreaming === true ? { live: true } : {}),
 					...uiKitFields,
 					...(typeof input.toolUseId === "string" ? { stateKey: input.toolUseId } : {}),
-					...(ui.wait === true &&
-					status != null &&
-					!isTerminalToolStatus(status) &&
-					typeof input.toolUseId === "string"
+					...(input.toolCallId && !renderPath ? { toolCallId: input.toolCallId } : {}),
+					...(ui.wait === true && typeof input.toolUseId === "string"
 						? {
 								formToolUseId: input.toolUseId,
 								revision: `${uiKitFields.revision ?? ""}:form`,
@@ -1114,29 +1159,41 @@ export function classifyToolDetail(input: ClassifyToolDetailInput): ToolDetailDa
 						: {}),
 				})
 			: null;
-	const uiDetail: ToolDetailData | null = uiInline
-		? uiInline
-		: uiRef
-			? single("gen-ui", {
-					kind: "gen-ui",
-					// Select the visible copy, not an origin PK retained in immutable tool output.
-					// The server checks both visibility and the copy's trusted provenance column.
-					file: uiFile && input.toolCallId ? { ...uiFile, toolCallId: input.toolCallId } : uiFile,
-					...(uiShow && uiFile
-						? {
-								appShownAt: uiShow.shownAt,
-								contentPx: GEN_UI_INLINE_HEIGHTS[readGenUiInlineSize(uiShow.size)],
-							}
-						: {}),
-					...(metadata?.fileChangeHistoryUnavailable === true ? { historyUnavailable: true } : {}),
-					// 应用自己写的草稿按 tool call 存，展开/切会话回来时靠它恢复；没有 app 就没有草稿。
-					...(uiFile ? { stateKey: uiFile.toolUseId } : {}),
-					...uiKitFields,
-				})
-			: // A kit build the user must confirm is something to act on, not text to read.
-				uiKit?.request && !uiUnusable
-				? single("gen-ui", { kind: "gen-ui", file: null, ...uiKitFields })
-				: null;
+	const uiDetail: ToolDetailData | null = formEnded
+		? single("gen-ui", {
+				kind: "gen-ui",
+				file: null,
+				formEnded: true,
+				revision: "form-ended",
+				...(typeof ui.title === "string" ? { title: ui.title.slice(0, 80) } : {}),
+				...(typeof input.toolUseId === "string" ? { stateKey: input.toolUseId } : {}),
+				...(input.toolCallId ? { toolCallId: input.toolCallId } : {}),
+			})
+		: uiInline
+			? uiInline
+			: uiRef
+				? single("gen-ui", {
+						kind: "gen-ui",
+						// Select the visible copy, not an origin PK retained in immutable tool output.
+						// The server checks both visibility and the copy's trusted provenance column.
+						file: uiFile && input.toolCallId ? { ...uiFile, toolCallId: input.toolCallId } : uiFile,
+						...(uiShow && uiFile
+							? {
+									appShownAt: uiShow.shownAt,
+									contentPx: GEN_UI_INLINE_HEIGHTS[readGenUiInlineSize(uiShow.size)],
+								}
+							: {}),
+						...(metadata?.fileChangeHistoryUnavailable === true
+							? { historyUnavailable: true }
+							: {}),
+						// 应用自己写的草稿按 tool call 存，展开/切会话回来时靠它恢复；没有 app 就没有草稿。
+						...(uiFile ? { stateKey: uiFile.toolUseId } : {}),
+						...uiKitFields,
+					})
+				: // A kit build the user must confirm is something to act on, not text to read.
+					uiKit?.request && !uiUnusable
+					? single("gen-ui", { kind: "gen-ui", file: null, ...uiKitFields })
+					: null;
 	const base = withErrorSection(
 		toolName === "ImageGen"
 			? classifyToolImages(output)

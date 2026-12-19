@@ -1,22 +1,12 @@
 /**
  * A `render({path})` app has to draw before its tool result exists: the call is what waits
  * for the reader, so the card cannot depend on the result. The browser therefore asks for
- * a preview while the call is still running, and the only thing available then is the
- * call's own arguments.
- *
- * That keeps the existing rule intact — no client-chosen paths — because the resolved
- * directory must still sit inside this workspace's GenUI directory. Anything else is
- * refused, so a live preview can never widen what `show`/`render` may reach.
+ * a preview while the call is still running. Resolve its own argument only on the device
+ * and in the cwd frozen for that call, never against a replacement workspace.
  */
 import { resolveBackend } from "@server/lib/agent/execution/registry";
-import { GEN_UI_DIRECTORY, GEN_UI_ENTRY, type GenUiFileReference } from "@shared/gen-ui-files";
-import {
-	assertReferenceWorkspace,
-	uiError,
-	validateDirectory,
-	workspaceKey,
-	workspaceRoot,
-} from "./files";
+import { GEN_UI_ENTRY } from "@shared/gen-ui-files";
+import { type PreviewReference, uiError, validateDirectory, workspaceKey } from "./files";
 
 const TIMEOUT_MS = 10_000;
 
@@ -25,28 +15,34 @@ export async function resolveLiveGenUiReference(options: {
 	toolUseId: string;
 	toolCallId: string;
 	appPath: string;
-}): Promise<GenUiFileReference> {
+	executionDeviceId: string;
+	executionCwd: string;
+}): Promise<PreviewReference> {
 	const signal = AbortSignal.timeout(TIMEOUT_MS);
 	const { workspaceContextService } = await import("@server/services/workspace-context-service");
 	const workspace = structuredClone(await workspaceContextService.get(options.narratorId));
 	signal.throwIfAborted();
-	const backend = resolveBackend({ requested: workspace.deviceId });
-	const root = await workspaceRoot(backend, workspace, signal);
-	const uiRoot = backend.paths.resolve(root, GEN_UI_DIRECTORY);
+	const { executionDeviceId, executionCwd } = options;
+	if (executionDeviceId !== workspace.deviceId)
+		throw uiError("Workspace execution device changed", 409);
+	const backend = resolveBackend({ requested: executionDeviceId });
+	if (
+		!executionCwd ||
+		!backend.paths.isAbsolute(executionCwd) ||
+		!backend.paths.equals(executionCwd, workspace.cwd)
+	)
+		throw uiError("Workspace execution directory changed", 409);
 	const { directory } = await validateDirectory(backend, workspace, options.appPath, signal);
-	if (!backend.paths.contains(uiRoot, directory))
-		throw uiError("A live app preview must stay inside the GenUI directory", 403);
-	const reference: GenUiFileReference = {
+	return {
 		version: 1,
+		liveRevision: workspace.revision,
 		toolUseId: options.toolUseId,
 		toolCallId: options.toolCallId,
-		deviceId: backend.deviceId,
+		deviceId: executionDeviceId,
 		workspaceKey: workspaceKey(workspace),
-		cwd: workspace.cwd,
+		cwd: executionCwd,
 		directory,
 		entry: GEN_UI_ENTRY,
 		title: backend.paths.basename(directory),
 	};
-	assertReferenceWorkspace(reference, workspace, backend);
-	return reference;
 }

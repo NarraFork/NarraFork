@@ -7188,6 +7188,7 @@ narratorRoutes.get("/:id/questions", async (c) => {
 		return c.json(
 			await listQuestionSummaries({
 				signal: c.req.raw.signal,
+				questionnaireOnly: true,
 				narratorId: id,
 				filter: parsed.data.filter ?? "all",
 				cursor: parsed.data.cursor,
@@ -7202,7 +7203,10 @@ narratorRoutes.get("/:id/questions", async (c) => {
 		cursor: parsed.data.cursor,
 		limit: parsed.data.limit,
 	});
-	const openCount = await countOpenAsyncQuestions(id, { signal: c.req.raw.signal });
+	const openCount = await countOpenAsyncQuestions(id, {
+		signal: c.req.raw.signal,
+		questionnaireOnly: true,
+	});
 	return c.json({ items, nextCursor, openCount });
 });
 
@@ -7220,7 +7224,8 @@ narratorRoutes.get("/:id/questions/:questionId", async (c) => {
 	if (detail.tooLarge) {
 		return c.json({ error: "Question detail exceeds the byte limit", tooLarge: true }, 413);
 	}
-	if (!detail.record) return c.json({ error: "Question not found" }, 404);
+	if (!detail.record || detail.record.origin === "input_request")
+		return c.json({ error: "Question not found" }, 404);
 	const narrator = await readQueryFirst(
 		db.query.narrators.findMany({
 			limit: 1,

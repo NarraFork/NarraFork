@@ -1,20 +1,34 @@
 import { useRenderInteractive } from "@frontend/components/narrator/lod/RenderLodCtx";
-import { useMobileViewport } from "@frontend/hooks/useMobileViewport";
-import { onTokenChange } from "@frontend/lib/api/client";
-import { Box, Button, Drawer, Group, Loader, Modal, Text } from "@mantine/core";
+import { getAuthSnapshot, subscribeAuth } from "@frontend/lib/api/client";
+import { Box, Button, Group, Loader, Text } from "@mantine/core";
 import type { GenUiFileReference } from "@shared/gen-ui-files";
 import type { GenUiKitNotice } from "@shared/gen-ui-kit";
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import type { GenUiRequestDetail } from "@shared/gen-ui-request";
+import {
+	lazy,
+	Suspense,
+	useEffect,
+	useId,
+	useLayoutEffect,
+	useRef,
+	useState,
+	useSyncExternalStore,
+} from "react";
 import { useTranslation } from "react-i18next";
+import { useFormDelivery } from "./form-delivery";
+import { useDismissEndedForm, usePreview } from "./PreviewHost";
+import { PreviewWindowButton } from "./PreviewWindowButton";
+import { type PreviewTarget, previewDraftKey, previewIdentity } from "./preview-target";
+import { readUiState, writeUiState } from "./shared-state";
 
-const FilePreview = lazy(() =>
-	import("./FilePreview").then((module) => ({ default: module.FilePreview })),
+const GenUiRequestCard = lazy(() =>
+	import("./GenUiRequestCard").then((module) => ({ default: module.GenUiRequestCard })),
 );
 const InlineRender = lazy(() =>
 	import("./InlineRender").then((module) => ({ default: module.InlineRender })),
 );
-const AppFrame = lazy(() =>
-	import("./FilePreview").then((module) => ({ default: module.AppFrame })),
+const FilePreview = lazy(() =>
+	import("./FilePreview").then((module) => ({ default: module.FilePreview })),
 );
 const KitNoticeBar = lazy(() =>
 	import("./KitNoticeBar").then((module) => ({ default: module.KitNoticeBar })),
@@ -27,6 +41,14 @@ const NOTICE_ROW = 26;
 
 export interface GenUICardProps {
 	narratorId?: string;
+	toolCallId?: string;
+	/** Only an attested, successful request tool result supplies this identity. */
+	request?: {
+		requestId: string;
+		toolUseId: string;
+		onStatusChange?: (status: GenUiRequestDetail["status"]) => void;
+	};
+	endedForm?: { title?: string; toolUseId?: string };
 	file: GenUiFileReference | null;
 	publicSummary?: boolean;
 	historyUnavailable?: boolean;
@@ -54,159 +76,207 @@ export interface GenUICardProps {
 export function GenUICard(props: GenUICardProps) {
 	const interactive = useRenderInteractive();
 	const { t } = useTranslation("narrator");
-	// A render({path}) card has no result to time it: mounting is when it was shown.
-	const shownAtRef = useRef<string | undefined>(undefined);
-	shownAtRef.current ??= new Date().toISOString();
-	const liveShownAt = shownAtRef.current;
-	const usable = !props.publicSummary && interactive && !!props.narratorId;
-	if (usable && props.narratorId && props.inline?.source !== undefined) {
+	const [liveShownAt] = useState(() => new Date().toISOString());
+	const auth = useSyncExternalStore(subscribeAuth, getAuthSnapshot, getAuthSnapshot);
+	const [generation] = useState(auth.generation);
+	const { narratorId, toolCallId, request, endedForm, inline, file, kit, height } = props;
+	useDismissEndedForm(narratorId, endedForm?.toolUseId, toolCallId);
+	// A previous user's rows may outlive their credentials. Do not show their title or controls.
+	const usable =
+		interactive && !props.publicSummary && auth.hasToken && auth.generation === generation;
+	if (!usable || !narratorId)
+		return (
+			<Box h={height} p="xs">
+				<Text size="xs" c="dimmed">
+					{t("genUi.staticPreview")}
+				</Text>
+			</Box>
+		);
+	if (request) {
+		// An incomplete request must never fall through to the ordinary chat renderer.
+		if (!toolCallId || !request.toolUseId)
+			return (
+				<Text h={height} p="xs" size="xs" c="dimmed">
+					{t("genUi.request.unavailable")}
+				</Text>
+			);
+		return (
+			<Suspense fallback={<Box h={height} />}>
+				<GenUiRequestCard
+					{...request}
+					narratorId={narratorId}
+					toolCallId={toolCallId}
+					height={height}
+				/>
+			</Suspense>
+		);
+	}
+	if (endedForm)
+		return (
+			<Box h={height} p="xs" style={{ overflow: "hidden" }}>
+				<Text fw={600} size="sm" truncate>
+					{endedForm.title || t("genUi.title")}
+				</Text>
+				<Text size="xs" c="dimmed">
+					{t("genUi.formEnded")}
+				</Text>
+			</Box>
+		);
+	if (inline?.source !== undefined) {
+		const target: PreviewTarget = {
+			kind: "inline",
+			narratorId,
+			toolUseId: inline.stateKey ?? "",
+			toolCallId: toolCallId ?? "",
+			title: inline.title || t("genUi.title"),
+			source: inline.source,
+			live: inline.live,
+			runtime: inline.runtime,
+			formToolUseId: inline.formToolUseId,
+		};
 		return (
 			<InlineCard
-				key={props.narratorId}
-				narratorId={props.narratorId}
-				inline={{ ...props.inline, source: props.inline.source }}
-				kit={props.kit}
-				height={props.height}
+				key={JSON.stringify([narratorId, target.toolUseId])}
+				target={target}
+				kit={kit}
+				height={height}
 			/>
 		);
 	}
-	if (usable && props.narratorId && props.file) {
-		// A live app render has no shownAt in its result yet; the others do.
-		const shownAt = props.appShownAt ?? (props.inline ? liveShownAt : undefined);
-		return shownAt ? (
-			<AppCard
-				key={`${props.narratorId}:${props.file.toolCallId}`}
-				narratorId={props.narratorId}
-				file={props.file}
-				shownAt={shownAt}
-				historyUnavailable={props.historyUnavailable}
-				kit={props.kit}
-				height={props.height}
-				formToolUseId={props.inline?.formToolUseId}
-				stateKey={props.inline?.stateKey}
-			/>
-		) : (
-			<PrivateCard
-				key={`${props.narratorId}:${props.file.toolCallId}`}
-				narratorId={props.narratorId}
-				file={props.file}
-				historyUnavailable={props.historyUnavailable}
-				kit={props.kit}
-				height={props.height}
-				stateKey={props.inline?.stateKey}
-			/>
-		);
-	}
-	if (usable && props.narratorId && props.kit?.request) {
+	if (file) {
+		const target: PreviewTarget = {
+			kind: "file",
+			narratorId,
+			toolUseId: file.toolUseId,
+			toolCallId: file.toolCallId,
+			file,
+			title: file.title || t("genUi.title"),
+			formToolUseId: inline?.formToolUseId,
+		};
 		return (
-			<Box h={props.height} p="xs" style={{ overflow: "hidden" }}>
+			<FileCard
+				target={target}
+				key={previewIdentity(target)}
+				shownAt={props.appShownAt ?? (inline ? liveShownAt : undefined)}
+				live={inline?.live}
+				historyUnavailable={props.historyUnavailable}
+				kit={kit}
+				height={height}
+			/>
+		);
+	}
+	if (kit?.request) {
+		return (
+			<Box h={height} p="xs" style={{ overflow: "hidden" }}>
 				<Text fw={600} size="sm">
 					{t("genUi.kit.title")}
 				</Text>
 				<Text size="xs" c="dimmed" truncate>
-					{t(`genUi.kit.state.${props.kit.state}`)}
+					{t(`genUi.kit.state.${kit.state}`)}
 				</Text>
 				<Suspense fallback={null}>
-					<KitNoticeBar narratorId={props.narratorId} notice={props.kit} />
+					<KitNoticeBar narratorId={narratorId} notice={kit} />
 				</Suspense>
 			</Box>
 		);
 	}
 	return (
-		<Box h={props.height} p="xs">
-			<Text fw={600} size="sm">
-				{props.inline?.title || t("genUi.title")}
-			</Text>
-			<Text size="xs" c="dimmed">
-				{t(
-					props.publicSummary || !interactive || !props.narratorId
-						? "genUi.staticPreview"
-						: "genUi.unavailable",
-				)}
-			</Text>
-		</Box>
+		<Text h={height} p="xs" size="xs" c="dimmed">
+			{t("genUi.unavailable")}
+		</Text>
 	);
 }
 
-function InlineCard({
-	narratorId,
-	inline,
-	kit,
-	height,
-}: {
-	narratorId: string;
-	inline: NonNullable<GenUICardProps["inline"]> & { source: string };
+interface CardProps<T extends PreviewTarget["kind"]> {
+	target: Extract<PreviewTarget, { kind: T }>;
 	kit?: GenUiKitNotice;
 	height: number;
-}) {
+}
+
+function PreviewButtons({ target, open }: { target: PreviewTarget; open?: () => void }) {
 	const { t } = useTranslation("narrator");
-	const mobile = useMobileViewport();
-	const [expanded, setExpanded] = useState(false);
-	const [closing, setClosing] = useState(false);
-	const title = inline.title || t("genUi.title");
-	const form = inline.live ? undefined : inline.formToolUseId;
-	const formRef = useRef(form);
-	formRef.current = form;
-	// Kept out of the chat bundle: only a card that is waiting on its reader needs it.
-	const closeForm = () => {
-		if (!form) return;
-		setClosing(true);
-		// Like a submit, a close can come a moment before the call starts waiting.
-		const attempt = async (tries: number): Promise<void> => {
-			const client = await import("./kit-client");
-			const result = await client.answerGenUiForm(narratorId, form, { status: "closed" });
-			if (result === "not-waiting" && tries > 0 && formRef.current === form) {
-				await new Promise((done) => setTimeout(done, 1000));
-				return attempt(tries - 1);
-			}
-		};
-		void attempt(5)
-			.catch(() => undefined)
-			.finally(() => setClosing(false));
-	};
-	const notice = kit?.request ? NOTICE_ROW : 0;
-	const expandedFrame = expanded ? (
-		<Suspense fallback={<Loader size="sm" />}>
-			<InlineRender
-				narratorId={narratorId}
-				source={inline.source}
-				live={inline.live}
-				height="70dvh"
-				title={title}
-				runtime={inline.runtime}
-				formToolUseId={form}
-				stateKey={inline.stateKey}
-			/>
-		</Suspense>
-	) : null;
 	return (
-		<Box h={height} style={{ overflow: "hidden" }}>
+		<>
+			{open && (
+				<Button size="compact-xs" variant="subtle" onClick={open}>
+					{t("genUi.expand")}
+				</Button>
+			)}
+			<PreviewWindowButton target={target} />
+		</>
+	);
+}
+
+/** InlineCard is scoped to a single narrator and tool use. Only an unbound frame
+ * can become a bound one in place. Leaving a real row always starts a fresh frame. */
+function useInlineDraft(target: CardProps<"inline">["target"]) {
+	const { toolCallId, toolUseId } = target;
+	const [row, setRow] = useState({ id: toolCallId, frame: 0 });
+	if (row.id !== toolCallId) {
+		const handoff = !row.id && !!toolUseId;
+		setRow({ id: toolCallId, frame: handoff ? row.frame : row.frame + 1 });
+	}
+	// A provisional key belongs to this mount only, never to a reused provider ID.
+	const provisional = `stream:${useId()}:${row.frame}`;
+	const stateKey = toolCallId ? previewDraftKey(target) : provisional;
+	const previous = useRef<string | undefined>(undefined);
+	useLayoutEffect(() => {
+		if (previous.current === provisional && stateKey && stateKey !== provisional) {
+			const values = readUiState(provisional);
+			if (values) writeUiState(stateKey, values, null);
+		}
+		previous.current = stateKey;
+	}, [provisional, stateKey]);
+	return { frame: row.frame, stateKey };
+}
+
+function InlineCard({ target, kit, height }: CardProps<"inline">) {
+	const { t } = useTranslation("narrator");
+	const { narratorId, title, formToolUseId: form } = target;
+	const preview = usePreview(target);
+	const { frame, stateKey } = useInlineDraft(target);
+	const {
+		closeForm,
+		status,
+		formFailed: failed,
+	} = useFormDelivery({
+		narratorId,
+		formToolUseId: form,
+		toolCallId: target.toolCallId,
+		documentKey: stateKey ?? null,
+		onSubmitted: preview.submitted,
+	});
+	const ready = !target.live && !!target.toolCallId;
+	const notice = kit?.request ? NOTICE_ROW : 0;
+	return (
+		<Box key={frame} h={height} style={{ overflow: "hidden" }}>
 			<Group h={INLINE_HEADER} px="xs" gap="xs" wrap="nowrap" justify="space-between">
 				<Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
-					{inline.live && <Loader size={12} />}
+					{target.live && <Loader size={12} />}
 					<Text fw={600} size="xs" truncate title={title}>
-						{inline.live
+						{target.live
 							? t("genUi.streaming", { title })
-							: form
-								? t("genUi.formWaiting", { title })
-								: title}
+							: status === "answered"
+								? t("genUi.formEnded")
+								: form
+									? t("genUi.formWaiting", { title })
+									: title}
 					</Text>
 				</Group>
 				<Group gap={4} wrap="nowrap" style={{ flexShrink: 0 }}>
-					{form && (
+					{form && ready && (
 						<Button
 							size="compact-xs"
 							variant="subtle"
 							color="gray"
-							loading={closing}
+							loading={status === "pending"}
+							disabled={status === "answered"}
 							onClick={closeForm}
 						>
 							{t("genUi.formClose")}
 						</Button>
 					)}
-					<Button size="compact-xs" variant="subtle" onClick={() => setExpanded(true)}>
-						{t("genUi.expand")}
-					</Button>
+					{ready && !status && <PreviewButtons target={target} open={preview.open} />}
 				</Group>
 			</Group>
 			{kit?.request && (
@@ -216,124 +286,26 @@ function InlineCard({
 					</Suspense>
 				</Box>
 			)}
+			{form && failed && (
+				<Text role="alert" size="xs" h={NOTICE_ROW} c="red" truncate title={t("genUi.formFailed")}>
+					{t("genUi.formFailed")}
+				</Text>
+			)}
 			<Suspense fallback={null}>
 				<InlineRender
 					narratorId={narratorId}
-					source={inline.source}
-					live={inline.live}
-					height={Math.max(60, height - INLINE_HEADER - notice)}
+					toolCallId={target.toolCallId || undefined}
+					source={target.source}
+					live={target.live}
+					height={Math.max(60, height - INLINE_HEADER - notice - (form && failed ? NOTICE_ROW : 0))}
 					title={title}
-					runtime={inline.runtime}
+					runtime={target.runtime}
 					formToolUseId={form}
-					stateKey={inline.stateKey}
-					onSubmitted={() => setExpanded(false)}
+					stateKey={stateKey}
+					onSubmitted={preview.submitted}
 				/>
 			</Suspense>
-			{expanded &&
-				(mobile ? (
-					<Drawer
-						opened
-						onClose={() => setExpanded(false)}
-						title={title}
-						position="bottom"
-						size="90%"
-					>
-						{expandedFrame}
-					</Drawer>
-				) : (
-					<Modal opened onClose={() => setExpanded(false)} title={title} size="90%">
-						{expandedFrame}
-					</Modal>
-				))}
 		</Box>
-	);
-}
-
-function PrivateCard({
-	narratorId,
-	file,
-	height,
-	historyUnavailable,
-	kit,
-	stateKey,
-}: {
-	narratorId: string;
-	file: GenUiFileReference;
-	height: number;
-	historyUnavailable?: boolean;
-	kit?: GenUiKitNotice;
-	/** Keys the draft the app persists across frame rebuilds. */
-	stateKey?: string;
-}) {
-	const { t } = useTranslation("narrator");
-	const mobile = useMobileViewport();
-	const [opened, setOpened] = useState(false);
-	useEffect(() => {
-		if (!opened) return;
-		const unsubscribe = onTokenChange(() => setOpened(false));
-		const onStorage = (event: StorageEvent) => {
-			if (event.key === "narrafork_token" || event.key === null) setOpened(false);
-		};
-		window.addEventListener("storage", onStorage);
-		return () => {
-			unsubscribe();
-			window.removeEventListener("storage", onStorage);
-		};
-	}, [opened]);
-	const title = file.title || t("genUi.title");
-	const path = `${file.directory.replace(/[\\/]$/, "")}/${file.entry}`;
-	const preview = opened ? (
-		<Suspense fallback={<Loader size="sm" />}>
-			<FilePreview narratorId={narratorId} file={file} stateKey={stateKey} />
-		</Suspense>
-	) : null;
-	return (
-		<>
-			<Box h={height} p="xs" style={{ overflow: "hidden" }}>
-				<Group justify="space-between" gap="xs" wrap="nowrap">
-					<Text fw={600} size="sm" truncate style={{ minWidth: 0 }} title={title}>
-						{title}
-					</Text>
-					<Button
-						size="compact-xs"
-						variant="light"
-						onClick={() => setOpened(true)}
-						style={{ flexShrink: 0 }}
-					>
-						{t("genUi.open")}
-					</Button>
-				</Group>
-				<Text size="xs" c="dimmed" truncate title={path}>
-					{path}
-				</Text>
-				{kit?.request ? (
-					// Takes the status line's place: the card's height is fixed.
-					<Suspense fallback={null}>
-						<KitNoticeBar narratorId={narratorId} notice={kit} />
-					</Suspense>
-				) : (
-					<Text size="xs" c={historyUnavailable ? "orange" : "dimmed"} truncate>
-						{t(historyUnavailable ? "genUi.historyUnavailable" : "genUi.currentFiles")}
-					</Text>
-				)}
-			</Box>
-			{opened &&
-				(mobile ? (
-					<Drawer
-						opened
-						onClose={() => setOpened(false)}
-						title={title}
-						position="bottom"
-						size="90%"
-					>
-						{preview}
-					</Drawer>
-				) : (
-					<Modal opened onClose={() => setOpened(false)} title={title} size="90%">
-						{preview}
-					</Modal>
-				))}
-		</>
 	);
 }
 
@@ -359,31 +331,20 @@ function startsByItself(narratorId: string, shownAt: string): boolean {
 	return at === newestShown.get(narratorId) && Date.now() - at < AUTO_RUN_WINDOW_MS;
 }
 
-function AppCard({
-	narratorId,
-	file,
+function FileCard({
+	target,
 	shownAt,
+	live,
 	height,
 	historyUnavailable,
 	kit,
-	formToolUseId,
-	stateKey,
-}: {
-	narratorId: string;
-	file: GenUiFileReference;
-	shownAt: string;
-	height: number;
-	historyUnavailable?: boolean;
-	kit?: GenUiKitNotice;
-	/** Set while a render({path}) call waits for this app's submit. */
-	formToolUseId?: string;
-	/** Keys the draft the app persists across frame rebuilds. */
-	stateKey?: string;
-}) {
+}: CardProps<"file"> & { shownAt?: string; live?: boolean; historyUnavailable?: boolean }) {
 	const { t } = useTranslation("narrator");
-	const mobile = useMobileViewport();
+	const { narratorId, file, title, formToolUseId } = target;
+	const preview = usePreview(target);
 	const [running, setRunning] = useState(false);
 	useEffect(() => {
+		if (!shownAt) return;
 		registerShown(narratorId, shownAt);
 		const timer = setTimeout(() => {
 			if (startsByItself(narratorId, shownAt)) setRunning(true);
@@ -391,43 +352,47 @@ function AppCard({
 		return () => clearTimeout(timer);
 	}, [narratorId, shownAt]);
 	const [run, setRun] = useState(0);
-	const [expanded, setExpanded] = useState(false);
-	// 提交已经交回给正在等待的调用，卡片没有别的要问了：停下应用并收起展开视图。
 	const collapseAfterSubmit = () => {
 		setRunning(false);
-		setExpanded(false);
+		preview.submitted();
 	};
-	useEffect(() => {
-		if (!running && !expanded) return;
-		const stop = () => {
-			setRunning(false);
-			setExpanded(false);
-		};
-		const unsubscribe = onTokenChange(stop);
-		const onStorage = (event: StorageEvent) => {
-			if (event.key === "narrafork_token" || event.key === null) stop();
-		};
-		window.addEventListener("storage", onStorage);
-		return () => {
-			unsubscribe();
-			window.removeEventListener("storage", onStorage);
-		};
-	}, [running, expanded]);
-	const title = file.title || t("genUi.title");
 	const path = `${file.directory.replace(/[\\/]$/, "")}/${file.entry}`;
 	const notice = kit?.request ? NOTICE_ROW : 0;
 	const bodyHeight = Math.max(60, height - INLINE_HEADER - notice);
-	const preview = expanded ? (
-		<Suspense fallback={<Loader size="sm" />}>
-			<FilePreview
-				narratorId={narratorId}
-				file={file}
-				formToolUseId={formToolUseId}
-				onSubmitted={collapseAfterSubmit}
-				stateKey={stateKey}
-			/>
-		</Suspense>
-	) : null;
+	if (!shownAt) {
+		return (
+			<Box h={height} p="xs" style={{ overflow: "hidden" }}>
+				<Group gap="xs" wrap="nowrap">
+					<Text fw={600} size="sm" truncate style={{ flex: 1, minWidth: 0 }} title={title}>
+						{title}
+					</Text>
+					{preview.open && (
+						<Button
+							size="compact-xs"
+							variant="light"
+							onClick={preview.open}
+							style={{ flexShrink: 0 }}
+						>
+							{t("genUi.open")}
+						</Button>
+					)}
+					<PreviewWindowButton target={target} />
+				</Group>
+				<Text size="xs" c="dimmed" truncate title={path}>
+					{path}
+				</Text>
+				{kit?.request ? (
+					<Suspense fallback={null}>
+						<KitNoticeBar narratorId={narratorId} notice={kit} />
+					</Suspense>
+				) : (
+					<Text size="xs" c={historyUnavailable ? "orange" : "dimmed"} truncate>
+						{t(historyUnavailable ? "genUi.historyUnavailable" : "genUi.currentFiles")}
+					</Text>
+				)}
+			</Box>
+		);
+	}
 	return (
 		<Box h={height} style={{ overflow: "hidden" }}>
 			<Group h={INLINE_HEADER} px="xs" gap="xs" wrap="nowrap" justify="space-between">
@@ -446,9 +411,7 @@ function AppCard({
 					>
 						{t(running ? "genUi.reload" : "genUi.run")}
 					</Button>
-					<Button size="compact-xs" variant="subtle" onClick={() => setExpanded(true)}>
-						{t("genUi.expand")}
-					</Button>
+					{!live && <PreviewButtons target={target} open={preview.open} />}
 				</Group>
 			</Group>
 			{kit?.request && (
@@ -460,14 +423,14 @@ function AppCard({
 			)}
 			{running ? (
 				<Suspense fallback={null}>
-					<AppFrame
+					<FilePreview
 						key={run}
 						narratorId={narratorId}
 						file={file}
 						height={bodyHeight}
 						formToolUseId={formToolUseId}
 						onSubmitted={collapseAfterSubmit}
-						stateKey={stateKey}
+						stateKey={previewDraftKey(target)}
 					/>
 				</Suspense>
 			) : (
@@ -480,22 +443,6 @@ function AppCard({
 					</Text>
 				</Box>
 			)}
-			{expanded &&
-				(mobile ? (
-					<Drawer
-						opened
-						onClose={() => setExpanded(false)}
-						title={title}
-						position="bottom"
-						size="90%"
-					>
-						{preview}
-					</Drawer>
-				) : (
-					<Modal opened onClose={() => setExpanded(false)} title={title} size="90%">
-						{preview}
-					</Modal>
-				))}
 		</Box>
 	);
 }

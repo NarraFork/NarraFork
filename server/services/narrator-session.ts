@@ -158,7 +158,7 @@ import {
 } from "./agent-message-delivery";
 import { trackCommunicationWork } from "./agent-runtime/async-work";
 import { isCheckpointStop } from "./agent-runtime/checkpoint-stop";
-import { buildRuntimeHistory } from "./agent-runtime/history";
+import { buildRuntimeHistory, questionModelReceipts } from "./agent-runtime/history";
 import {
 	cancelDeferredSendWake,
 	claimInboxHead,
@@ -3369,6 +3369,7 @@ export function hasUnansweredTurnInput(messages: readonly ContinuableTopLevelMes
 export interface ContextManagementOptions {
 	narratorId: string;
 	locale: Locale;
+	questionReceipts?: ActiveNarrator["_questionAnswerModelReceipts"];
 	getReplyContext?: () => ReplyContext;
 	ensureRequestIdentity?: () => Promise<void>;
 	/** Adopt the durable identity after a lost claim so preparation can start over. */
@@ -3520,6 +3521,12 @@ export function buildContextManagementHooks(opts: ContextManagementOptions): {
 				systemPrompt = (await rebuildSystemPrompt?.(preparation)) ?? undefined;
 			}
 			signal?.throwIfAborted();
+			// Replayed answers replace their bounded inbox notices. Refresh candidates only;
+			// the loop still checks the actual provider input before acknowledging any ID.
+			if (opts.questionReceipts) {
+				for (const receipt of questionModelReceipts(result.modelMessages))
+					opts.questionReceipts.set(receipt.id, receipt);
+			}
 			return {
 				history: result.history,
 				rows: result.modelMessages,
@@ -5461,9 +5468,9 @@ export async function recoverPendingQuestionAnswerDeliveries(
 			let answerCursor = 0;
 			while (answerCursor < questionEnd) {
 				options.signal?.throwIfAborted();
-				// idx_narrator_questions_narrator_status also carries SQLite rowid,
-				// so equality on its two columns supports ordered cursor pagination.
-				const pending = await readQuery(
+				// Merge two ordered index ranges. A single status IN (...) would need
+				// to re-sort the remaining rows by rowid on every recovery page.
+				const pendingFor = (status: "answered" | "dismissed") =>
 					db
 						.select({
 							cursor: questionRowid,
@@ -5474,13 +5481,16 @@ export async function recoverPendingQuestionAnswerDeliveries(
 						.where(
 							and(
 								eq(narratorQuestions.narratorId, recipient.id),
-								eq(narratorQuestions.status, "answered"),
+								eq(narratorQuestions.status, status),
 								// 已结案不再唤醒，即使旧记录缺少模型消费回执。
 								isNull(narratorQuestions.resolutionJson),
 								gt(questionRowid, answerCursor),
 								sql`${questionRowid} <= ${questionEnd}`,
 							),
-						)
+						);
+				const pending = await readQuery(
+					pendingFor("answered")
+						.unionAll(pendingFor("dismissed"))
 						.orderBy(asc(questionRowid))
 						.limit(32),
 					pageRead(32),
@@ -5495,7 +5505,12 @@ export async function recoverPendingQuestionAnswerDeliveries(
 							question.messageId,
 							pageRead(),
 						);
-						if (questionReceiptAdopted(receiptState)) continue;
+						if (
+							receiptState?.questionId !== question.id ||
+							receiptState.questionResolved ||
+							questionReceiptAdopted(receiptState)
+						)
+							continue;
 						const principal = await getAsyncQuestionExecutionPrincipal(question.id, recipient.id);
 						if (!principal) continue;
 						const receipt = await getBoundedQuestionReceipt(question.messageId, recipient.id);
@@ -5700,7 +5715,7 @@ export async function retryDeferredQuestionAnswerDeliveries(
 			.where(
 				and(
 					eq(narratorQuestions.narratorId, narratorId),
-					eq(narratorQuestions.status, "answered"),
+					inArray(narratorQuestions.status, ["answered", "dismissed"]),
 					isNull(narratorQuestions.resolutionJson),
 					isNotNull(narratorQuestions.answerMessageId),
 					sql`NOT EXISTS (SELECT 1 FROM ${narratorBufferedMessages} WHERE ${narratorBufferedMessages.narratorId} = ${narratorQuestions.narratorId} AND ${narratorBufferedMessages.recipientMessageId} = ${narratorQuestions.answerMessageId})`,
@@ -6442,7 +6457,18 @@ async function readQuestionAnswerScope(
 				and(
 					eq(narratorQuestions.toolCallId, narratorToolCalls.id),
 					eq(narratorToolCalls.narratorId, narratorId),
-					eq(narratorToolCalls.toolName, "AskUserQuestion"),
+					eq(narratorToolCalls.toolUseId, narratorQuestions.toolUseId),
+					isNull(narratorToolCalls.executionOriginToolCallId),
+					or(
+						and(
+							eq(narratorQuestions.origin, "input_request"),
+							eq(narratorToolCalls.toolName, "GenUI"),
+						),
+						and(
+							inArray(narratorQuestions.origin, ["agent_async", "user_deferred"]),
+							eq(narratorToolCalls.toolName, "AskUserQuestion"),
+						),
+					),
 				),
 			)
 			.where(
@@ -6455,20 +6481,24 @@ async function readQuestionAnswerScope(
 		sessionReadOptions(),
 	);
 	if (!question && !wakePrincipal) return;
+	// A failed LEFT JOIN is a broken receipt, not an ordinary unscheduled user message.
+	if (!question?.messageId)
+		throw new ValidationError(
+			"Cannot continue the question answer: its original tool call could not be verified.",
+		);
 	const { parseQuestionExecutionPrincipal } = await import("./narrator-question-service");
-	const principal = parseQuestionExecutionPrincipal(question?.principal);
-	const originalTurn = question?.messageId
-		? await readRecallTurnScope(narratorId, question.messageId)
-		: undefined;
-	const origin = originalTurn?.scheduled;
+	const principal = parseQuestionExecutionPrincipal(question.principal);
+	const originalTurn = await readRecallTurnScope(narratorId, question.messageId);
+	const origin = originalTurn.scheduled;
 	if (
 		(wakePrincipal &&
 			(!principal ||
 				principal.userId !== wakePrincipal.userId ||
 				principal.scheduledTaskId !== wakePrincipal.scheduledTaskId ||
 				principal.crossRecallRestricted !== wakePrincipal.crossRecallRestricted)) ||
-		(principal?.scheduledTaskId && origin?.taskId !== principal.scheduledTaskId) ||
-		(origin && (!principal || origin.taskId !== principal.scheduledTaskId))
+		// A co-writer can take over mid-turn. The tool's captured user, not the
+		// turn's initial user, is authoritative; the scheduled task must still match.
+		origin?.taskId !== principal?.scheduledTaskId
 	)
 		throw new ValidationError(
 			"Cannot continue the question answer: its scheduled tool origin could not be verified.",
@@ -6476,7 +6506,7 @@ async function readQuestionAnswerScope(
 	return {
 		principal,
 		origin,
-		restricted: originalTurn?.restricted === true || principal?.crossRecallRestricted === true,
+		restricted: originalTurn.restricted || principal?.crossRecallRestricted === true,
 	};
 }
 

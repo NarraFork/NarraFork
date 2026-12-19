@@ -5,7 +5,13 @@ import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { z } from "zod/v4";
 import { db } from "../../../db";
-import { narratorMessages, narrators, narratorToolCalls, users } from "../../../db/schema";
+import {
+	narratorMessages,
+	narratorQuestions,
+	narrators,
+	narratorToolCalls,
+	users,
+} from "../../../db/schema";
 import {
 	compileDelegationPolicy,
 	resolveRuntimePolicy,
@@ -65,6 +71,7 @@ import { browserTool } from "../tools/browser";
 import { dangerCancelTool, dangerConfirmTool } from "../tools/danger-reflection";
 import { EXIT_PLAN_CONFIRM_COMPACT_TOOL_NAME } from "../tools/exit-plan-reflection";
 import { knowledgeCreateTool } from "../tools/knowledge-edit";
+import { questionTool } from "../tools/question";
 import { teamTool } from "../tools/team";
 import {
 	type AgentConfig,
@@ -152,6 +159,163 @@ function stubAdmissionPersistence(records: Array<Record<string, unknown>>): void
 		return input as never;
 	}) as typeof toolContinuationService.upsert;
 }
+
+describe("private input request hooks", () => {
+	test("pre can still block; neither phase transmits a form or a receipt", async () => {
+		const events: Record<string, unknown>[] = [];
+		const run = mock(async () => ({ output: "sensitive-receipt" }));
+		const config = makeConfig(async () => ({ behavior: "allow" }));
+		let blocked = true;
+		config.hookHandler = async (event, payload) => {
+			events.push({ event, ...payload });
+			return { outcome: blocked ? "blocked" : "success" };
+		};
+		for (const name of ["GenUI", "Question"]) {
+			const before = toolRegistry.get(name);
+			try {
+				toolRegistry.register({
+					name,
+					description: "hook fixture",
+					parameters: z.object({}).passthrough(),
+					execute: run,
+				});
+				const input =
+					name === "GenUI"
+						? { action: "request", context: "private context", source: "private form" }
+						: { action: "get", id: "id" };
+				if (blocked) {
+					const rejected = await executeTool({ name, toolUseId: "blocked", input }, config);
+					expect(rejected.isError).toBe(true);
+					expect(run).not.toHaveBeenCalled();
+					blocked = false;
+				}
+				const result = await executeTool({ name, toolUseId: `allowed-${name}`, input }, config);
+				expect(result.output).toBe("sensitive-receipt");
+			} finally {
+				if (before) toolRegistry.register(before);
+				else toolRegistry.unregister(name);
+			}
+		}
+		expect(events.map((e) => e.event)).toEqual([
+			"PreToolUse",
+			"PreToolUse",
+			"PostToolUse",
+			"PreToolUse",
+			"PostToolUse",
+		]);
+		for (const event of events.slice(0, 3)) expect(event.tool_input).toEqual({ action: "request" });
+		expect(JSON.stringify(events)).not.toContain("sensitive-receipt");
+	});
+
+	test("Question keeps legacy hook JSON but hides forms, mixed-page entries and free text", async () => {
+		const config = makeConfig(async () => ({ behavior: "allow" }));
+		const narratorId = "hook-questions";
+		config.narratorId = narratorId;
+		const createdAt = new Date().toISOString();
+		const events: Record<string, unknown>[] = [];
+		config.hookHandler = async (event, payload) => {
+			events.push({ event, ...payload });
+			return { outcome: "success" };
+		};
+		const call = async (input: Record<string, unknown>) => {
+			const toolUseId = `hook-${events.length}`;
+			const result = await executeTool({ name: "Question", toolUseId, input }, config);
+			expect(events.at(-1)).toMatchObject({ event: "PostToolUse", tool_use_id: toolUseId });
+			return { model: result.output, hook: events.at(-1)?.tool_output as string };
+		};
+		const before = toolRegistry.get("Question");
+		toolRegistry.register(questionTool);
+		try {
+			await db.insert(narrators).values({ id: narratorId, createdAt, updatedAt: createdAt });
+			await db.insert(narratorMessages).values({
+				id: "hook-msg",
+				narratorId,
+				role: "assistant",
+				contentJson: [],
+				createdAt,
+			});
+			for (const id of ["legacy", "form"]) {
+				const request = id === "form";
+				const toolCallId = `hook-row-${id}`;
+				const toolUseId = `hook-use-${id}`;
+				await db.insert(narratorToolCalls).values({
+					id: toolCallId,
+					narratorId,
+					messageId: "hook-msg",
+					toolUseId,
+					toolName: request ? "GenUI" : "AskUserQuestion",
+					status: "success",
+					createdAt,
+				});
+				const header = request ? "secret title" : "Should we use input_request?";
+				await db.insert(narratorQuestions).values({
+					id,
+					narratorId,
+					toolCallId,
+					toolUseId,
+					createdAt,
+					origin: request ? "input_request" : "agent_async",
+					questionsJson: request ? { title: header, source: "secret source" } : [{ id, header }],
+					summaryJson: [{ id, header }],
+					context: request ? "secret context" : null,
+					status: request ? "answered" : "open",
+					answerMessageId: request ? "answer-id" : null,
+					answersJson: request ? { fields: { note: "secret answer" } } : null,
+				});
+			}
+			const legacy = await call({ action: "get", id: "legacy" });
+			expect(legacy.hook).toBe(legacy.model);
+			expect(JSON.parse(legacy.hook).record.id).toBe("legacy");
+			const open = await call({ action: "list", filter: "open" });
+			expect(open.hook).toBe(open.model);
+			const detail = await call({ action: "get", id: "form", source: "secret unknown key" });
+			expect(detail.model).toContain("secret answer");
+			expect(detail.hook).toBe("");
+			const resolved = await call({
+				action: "resolve",
+				id: "form",
+				answerMessageId: "answer-id",
+				note: "secret note",
+			});
+			expect(resolved.model).toContain("secret note");
+			expect(resolved.hook).toBe("");
+			const mixed = await call({ action: "list" });
+			expect(JSON.parse(mixed.model).items).toHaveLength(2);
+			expect(mixed.hook).toBe(open.hook);
+			const withdrawn = await call({ action: "withdraw", id: "form", reason: "secret reason" });
+			expect(withdrawn.hook).toBe(withdrawn.model);
+			await db
+				.update(narratorQuestions)
+				.set({
+					status: "answered",
+					answerMessageId: "old-answer",
+					answersJson: { legacy: "secret old answer" },
+				})
+				.where(eq(narratorQuestions.id, "legacy"));
+			const handled = await call({
+				action: "resolve",
+				id: "legacy",
+				answerMessageId: "old-answer",
+				note: "secret old note",
+			});
+			expect(handled.model).toContain("secret old note");
+			expect(JSON.parse(handled.hook)).toMatchObject({ ok: true, record: { id: "legacy" } });
+			const after = await call({ action: "get", id: "legacy" });
+			expect(after.model).toContain("secret old answer");
+			expect(JSON.parse(after.hook).record.status).toBe("answered");
+			await call({ action: "list" });
+			const invalid = await call({ action: "get", note: "secret input" });
+			expect(invalid.hook).toBe("Question error: get requires id.");
+			expect(JSON.stringify(events)).not.toContain("secret");
+		} finally {
+			if (before) toolRegistry.register(before);
+			else toolRegistry.unregister("Question");
+			await db.delete(narratorToolCalls).where(eq(narratorToolCalls.narratorId, narratorId));
+			await db.delete(narratorMessages).where(eq(narratorMessages.id, "hook-msg"));
+			await db.delete(narrators).where(eq(narrators.id, narratorId));
+		}
+	});
+});
 
 describe("admin tool execution role gate", () => {
 	test("keeps a declared admin tool but blocks a non-admin before approval", async () => {

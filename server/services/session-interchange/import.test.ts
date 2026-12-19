@@ -6,6 +6,7 @@
  * the imported history builds a provider request without dangling tool calls.
  */
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { GEN_UI_PUBLIC_SUMMARY } from "@shared/gen-ui-public";
 import type { InterchangeSession } from "@shared/session-interchange/model";
 import { and, asc, eq, isNull } from "drizzle-orm";
 import { db } from "../../db";
@@ -196,6 +197,82 @@ async function expectSendByTitleSlug(callerNarratorId: string, slug: string, rec
 }
 
 describe("importInterchangeSession", () => {
+	test("external GenUI calls and their results become plain text, including in children", async () => {
+		const timestamp = "2026-01-01T00:00:00.000Z";
+		const form = {
+			type: "tool_use" as const,
+			id: "ui",
+			name: "GenUI",
+			input: { action: "request", source: "private-form-source" },
+		};
+		const receipt = {
+			role: "tool_result" as const,
+			timestamp,
+			toolUseId: form.id,
+			output: "private-request-receipt",
+			isError: false,
+		};
+		const result = await importInterchangeSession(
+			session({
+				messages: [
+					{ role: "user", timestamp, blocks: [{ type: "text", text: "GenUI user text" }] },
+					{
+						role: "assistant",
+						timestamp,
+						blocks: [
+							form,
+							{ type: "text", text: "ordinary prose" },
+							{ type: "tool_use", id: "agent", name: "Agent", input: { prompt: "review" } },
+						],
+					},
+					receipt,
+					{ ...receipt, toolUseId: "agent", output: "reviewed" },
+				],
+				subagents: [
+					{
+						ref: "child",
+						parentToolUseId: "agent",
+						messages: [
+							// An out-of-order result and a duplicate id must not make a UI receipt public.
+							receipt,
+							{
+								role: "assistant",
+								timestamp,
+								blocks: [
+									{ ...form, name: "Read", input: {} },
+									{ ...form, input: { action: "render", source: "private-child-source" } },
+									{ ...form, id: "unpaired" },
+									{ ...form, id: "alias", name: "Other", input: { _originalToolName: "GenUI" } },
+								],
+							},
+							receipt,
+						],
+					},
+				],
+			}),
+			{ ownerUserId: USER, source: { format: "codex" } },
+		);
+		const childId = result.subagentIds[0] ?? "";
+		const refs = await refsOf(result.narratorId);
+		const placeholder = { type: "text", text: GEN_UI_PUBLIC_SUMMARY };
+		expect(refs[0]?.contentJson).toEqual([{ type: "text", text: "GenUI user text" }]);
+		expect(refs[1]?.contentJson).toEqual([
+			placeholder,
+			{ type: "text", text: "ordinary prose" },
+			expect.objectContaining({ type: "tool_use", name: "Agent" }),
+		]);
+		expect((await refsOf(childId))[0]?.contentJson).toEqual(Array(4).fill(placeholder));
+		for (const id of [result.narratorId, childId]) {
+			const calls = await db
+				.select(toolCallRowColumns)
+				.from(narratorToolCalls)
+				.where(eq(narratorToolCalls.narratorId, id));
+			expect(calls.map((call) => call.outputJson)).toEqual(id === childId ? [] : ["reviewed"]);
+			const history = await narratorService.getModelHistorySinceLastCompact(id);
+			expect(JSON.stringify(history)).not.toContain("private-");
+		}
+	});
+
 	test("creates a standalone narrator with ordered messages, tool calls and images", async () => {
 		const result = await importInterchangeSession(session(), {
 			ownerUserId: USER,

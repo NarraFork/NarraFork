@@ -828,6 +828,27 @@ describe("the inbox's other outline rows", () => {
 		expect(await listOutlineAttention({ userId: w.alice, isAdmin: false })).toEqual([]);
 	});
 
+	test("a hidden asker never lends its project or session identity to an outline decision", async () => {
+		const w = await world();
+		await ask(w.ca, { questions: [{ question: "Which format?", recommend: "v2" }] });
+		// Alice can still decide in her space but no longer reads the asking session.
+		await db.update(narrators).set({ ownerUserId: w.bob }).where(eq(narrators.id, w.a));
+		const principal = { userId: w.alice, isAdmin: false };
+		const id = `outline:q:${w.task.blockId}`;
+		const item = (await listHumanAttentionForPrincipal(principal)).items.find((i) => i.id === id);
+		if (!item) throw new Error("Missing outline decision");
+		expect(item).toMatchObject({
+			narratorId: "",
+			narratorTitle: null,
+			canAct: true,
+			outline: { sessionHidden: true },
+		});
+		expect(item.projectId ?? null).toBeNull();
+		expect(item.projectName ?? null).toBeNull();
+		const { getHumanAttentionForPrincipal } = await import("../../human-attention-service");
+		expect(await getHumanAttentionForPrincipal(principal, id)).toEqual({ item });
+	});
+
 	test("outline rows page with the rest of the inbox; the detail of a row is the row", async () => {
 		const w = await world();
 		await ask(w.ca, { questions: [{ question: "One?", recommend: "yes" }] });

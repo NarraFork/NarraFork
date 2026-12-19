@@ -197,7 +197,7 @@ keywords:
   - task_backend
   - outline:committed
 status: draft
-verified_at: bf66df2e4d42b6b057f6fff9a7f808ea47782eae
+verified_at: 469a73619ec52591c2e6cf2bbff413f2b7524948
 ---
 # 大纲
 
@@ -232,6 +232,8 @@ verified_at: bf66df2e4d42b6b057f6fff9a7f808ea47782eae
 - 其他：`workspace-title-outline.ts` 在大纲提交后让受影响工作区的自动标题失效（只扫按 kind 索引的成员、分页让出）。
 
 前端：`frontend/components/outline/`（页面 `OutlineView`/`OutlineSurface`、`tree/`、`editor/`（Yjs 编辑器与 `live-*`）、`mindmap/`、`plan/`、`task-board/`、`digest/`、`QuickSwitcher`）、`outline-dock/`（会话旁的页面坞；桌面上大纲页本身也是一个 dock，填满外壳，WCO 下是标题栏页：页面主面板组的标签条是窗口标题栏，右侧的组下移到窗口按钮之下，见[前端通用工具](../frontend/utils.md)；标签菜单的关闭命令不关页面主面板，见[面板与布局](../frontend/panels.md)）、`routes/outline/`（`/outline`、`/outline/$spaceId[/$blockId]`、`digest`、`ref`）、设置页 `settings/outline-import`（`SpecImportAdminSection`/`SpecLossAdminSection`，仅管理员）与 `OutlineDigestSettingsSection`、`hooks/useOutline*.ts`、`lib/outline-*.ts`。共享类型在 `shared/outline*.ts` 与 `shared/outline/`（后者须保持纯净，守卫测试 `shared/outline/__tests__/purity.guard.test.ts`）。
+
+通知中心单卡仍使用 `OutlineQuestionsForm`、`PendingDetail`、`OutlineDigestInbox` 和 `OutlinePlanApproval` 的原请求。只读不开放决定；整组作答需回执覆盖提交的问题，确认汇报需所涉及的汇报与代确认两类标记都成功。仅看报告、打开差异或发生冲突不触发下一张。大纲来源会话不可见时不显示名称或原会话链接。
 
 ## 从哪读起
 - `server/services/outline/model.ts`：词汇与写入不变量。

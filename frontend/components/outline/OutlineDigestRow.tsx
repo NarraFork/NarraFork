@@ -18,10 +18,13 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { lazyWithRetry } from "../../lib/lazy-with-retry";
+import type { AttentionDecisionEvents } from "../narrator/question/GlobalQuestionInbox";
 
 interface InboxProps {
 	reportIds: readonly string[];
 	onOpen?: () => void;
+	attention?: AttentionDecisionEvents;
+	readOnly?: boolean;
 }
 type Importer = () => Promise<{ default: ComponentType<InboxProps> }>;
 
@@ -80,7 +83,7 @@ class DigestRowBoundary extends Component<
 		if (failed) return <Failed onRetry={this.retry} />;
 		return (
 			<Suspense fallback={<Loader size="xs" />}>
-				<Inbox reportIds={this.props.reportIds} onOpen={this.props.onOpen} />
+				<Inbox {...this.props} />
 			</Suspense>
 		);
 	}

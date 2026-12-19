@@ -90,7 +90,7 @@ import {
 	IconX,
 } from "@tabler/icons-react";
 import type { ComponentType, ReactNode } from "react";
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { createContext, Fragment, use, useEffect, useMemo, useRef, useState } from "react";
 import { RemoteUnsupported } from "../../RemoteUnsupported";
 import { resolveToolRowStatusMark, TraceRowStatusGlyph } from "./trace-row-status";
 import "../vlist-markdown.css";
@@ -2131,6 +2131,9 @@ function DetailRegion({
 	);
 }
 
+export const GenUiRequestLayoutContext = createContext<
+	((id: string, closed: boolean) => void) | null
+>(null);
 /** One dispatch over the original model; measurement only supplies local geometry. */
 export function RenderToolBody({
 	measured,
@@ -2171,13 +2174,26 @@ export function RenderToolBody({
 		}),
 		[blocks, frame, contentWidth, frame.contentHeight, frame.usedWidth],
 	);
-	if (model.kind === "gen-ui")
+	if (model.kind === "gen-ui") {
+		const { requestId } = model;
+		const report = requestId ? use(GenUiRequestLayoutContext) : null;
 		return REMOTE_BUILD ? (
 			<RemoteUnsupported />
 		) : (
 			<GenUICard
 				narratorId={narratorId}
 				file={model.file}
+				toolCallId={model.toolCallId}
+				request={
+					requestId && model.stateKey
+						? {
+								requestId,
+								toolUseId: model.stateKey,
+								onStatusChange: (status) => report?.(requestId, status !== "open"),
+							}
+						: undefined
+				}
+				endedForm={model.formEnded ? { title: model.title, toolUseId: model.stateKey } : undefined}
 				publicSummary={model.publicSummary}
 				historyUnavailable={model.historyUnavailable}
 				inline={
@@ -2199,6 +2215,7 @@ export function RenderToolBody({
 				height={height}
 			/>
 		);
+	}
 	if (model.kind === "change-rows")
 		return (
 			<ToolChangeRows
