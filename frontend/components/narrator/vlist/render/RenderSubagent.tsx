@@ -624,42 +624,52 @@ function SubagentModelBadge({
 export function RenderSubagent(props: RenderSubagentProps) {
 	const { measured, permissionSlot } = props;
 	const labels = { ...DEFAULT_LABELS, ...props.labels };
-	const inner = <SubagentInner {...props} labels={labels} />;
-	const hasPermission = permissionSlot !== undefined;
-
-	// A live permission form is a relative-flow block appended below the absolutely
-	// positioned card content, pushed down by the card's arithmetic height. It
-	// grows the card naturally; the shell measures the resulting row height and
-	// corrects geometry (onUnknownHeight), so the fixed-height/clip model is
-	// dropped only while a permission is pending.
-	const permissionRegion = hasPermission ? (
-		<div style={{ position: "relative", padding: "0 var(--mantine-spacing-xs)" }}>
-			{permissionSlot}
-		</div>
-	) : null;
-
-	// inRun (borderHeight 0) → no frame; else wrap in a bordered Paper.
-	if (measured.borderHeight === 0) {
-		return (
+	const hasPermission = measured.permissionFormHeight > 0;
+	// Keep the entire activity surface reachable, even if the button, session,
+	// nested agents or a result arrive after this row was first committed.
+	const inner = (
+		<>
 			<div
-				style={
-					hasPermission
-						? { position: "relative" }
-						: { position: "relative", height: measured.height }
-				}
+				data-vlist-subagent-viewport
+				style={{ height: measured.viewportHeight, overflow: "auto", scrollbarWidth: "thin" }}
 			>
-				<div style={{ position: "relative", height: measured.height }}>{inner}</div>
-				{permissionRegion}
+				<div style={{ position: "relative", height: measured.contentHeight }}>
+					<SubagentInner {...props} labels={labels} />
+				</div>
 			</div>
-		);
+			{hasPermission ? (
+				<div
+					data-vlist-subagent-permission
+					style={{
+						height: measured.permissionFormHeight,
+						overflow: "auto",
+						paddingInline: "var(--mantine-spacing-xs)",
+					}}
+				>
+					{permissionSlot}
+				</div>
+			) : null}
+			{measured.dividerHeight > 0 ? (
+				<div
+					style={{
+						height: measured.dividerHeight,
+						background: "var(--mantine-color-default-border)",
+					}}
+				/>
+			) : null}
+		</>
+	);
+
+	if (measured.borderHeight === 0) {
+		return <div style={{ height: measured.height }}>{inner}</div>;
 	}
 	return (
 		<Paper
 			withBorder
 			radius="sm"
 			style={{
-				overflow: hasPermission ? "visible" : "hidden",
-				...(hasPermission ? { minHeight: measured.height } : { height: measured.height }),
+				overflow: "hidden",
+				height: measured.height,
 				boxSizing: "border-box",
 				borderColor:
 					hasPermission || measured.selfPermissionBlockHeight > 0 || measured.pendingBlockHeight > 0
@@ -667,10 +677,7 @@ export function RenderSubagent(props: RenderSubagentProps) {
 						: undefined,
 			}}
 		>
-			<div style={{ position: "relative", height: measured.height - measured.borderHeight }}>
-				{inner}
-			</div>
-			{permissionRegion}
+			{inner}
 		</Paper>
 	);
 }
@@ -1131,24 +1138,7 @@ function SubagentInner({
 				/>
 			</div>
 		);
-		top += measured.expandedHeight;
 	}
-
-	// ── Divider (inRun && !isLast) ───────────────────────────────────────────────
-	const divider =
-		measured.dividerHeight > 0 ? (
-			<div
-				key="divider"
-				style={{
-					position: "absolute",
-					top,
-					left: 0,
-					right: 0,
-					height: measured.dividerHeight,
-					background: "var(--mantine-color-default-border)",
-				}}
-			/>
-		) : null;
 
 	return (
 		<>
@@ -1156,7 +1146,6 @@ function SubagentInner({
 			{recentCalls}
 			{nested}
 			{body}
-			{divider}
 		</>
 	);
 }

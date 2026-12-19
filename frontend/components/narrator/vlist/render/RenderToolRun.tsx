@@ -36,6 +36,7 @@
 
 import { useTraceRowShimmerKind } from "@frontend/hooks/useTraceRowShimmerKind";
 import { splitTraceRowTitle } from "@frontend/lib/trace-row-title";
+import { Modal } from "@mantine/core";
 import { normalizeFileReferenceContext } from "@shared/file-reference-context";
 import type { ReasoningTranslationEvidence } from "@shared/pretext-layout/reasoning-translation-sources";
 import { type ToolShimmerKind, TRACE_SHIMMER_CLASS } from "@shared/tool-shimmer";
@@ -44,6 +45,7 @@ import {
 	IconChevronDown,
 	IconChevronRight,
 	IconDots,
+	IconLanguage,
 	IconMessage,
 	IconTool,
 } from "@tabler/icons-react";
@@ -150,6 +152,7 @@ export interface TraceRenderLabels {
 	reasoningPending?: string;
 	/** A finished reasoning row whose provider supplied no visible summary. */
 	reasoningEmpty?: string;
+	showTranslated?: string;
 	/**
 	 * Timing popover strings for the per-row duration slot. Absent → the render
 	 * layer's English fallbacks. Height-neutral (portaled popover, fixed rows).
@@ -539,6 +542,7 @@ function RenderMeasuredToolRun({
 					liveTailChars={labels.liveTailChars}
 					reasoningPending={labels.reasoningPending}
 					reasoningEmpty={labels.reasoningEmpty}
+					showTranslated={labels.showTranslated}
 					// Only the row still being written may fade. `row.shimmer` is the
 					// adapter's own live marker, so a run that the answer text or a tool
 					// call already followed settles here too — the same moment its shimmer
@@ -765,6 +769,46 @@ function LiveTailText({
 	);
 }
 
+/** Translated headings can split, merge or reorder steps. Do not attach a
+ * guessed translation to any one of their bodies; offer the complete run. */
+function RunTranslation({ text, label = "Show translated" }: { text: string; label?: string }) {
+	const [opened, setOpened] = useState(false);
+	return (
+		<>
+			<button
+				type="button"
+				data-vlist-run-translation
+				title={label}
+				aria-label={label}
+				aria-haspopup="dialog"
+				onClick={(event) => {
+					event.stopPropagation();
+					setOpened(true);
+				}}
+				style={{
+					display: "grid",
+					placeItems: "center",
+					height: traceMetrics().rowHeight,
+					padding: "0 6px",
+					border: 0,
+					background: "none",
+					color: DIMMED,
+					cursor: "pointer",
+				}}
+			>
+				<IconLanguage size={14} />
+			</button>
+			{opened ? (
+				<Modal opened title={label} onClose={() => setOpened(false)} size="lg">
+					<div style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", userSelect: "text" }}>
+						{text}
+					</div>
+				</Modal>
+			) : null}
+		</>
+	);
+}
+
 function TraceRowView({
 	translationSource,
 	translationEvidence,
@@ -781,6 +825,7 @@ function TraceRowView({
 	liveTailChars,
 	reasoningPending,
 	reasoningEmpty,
+	showTranslated,
 	animateStreaming,
 	animKeyBase,
 	animScope,
@@ -809,6 +854,7 @@ function TraceRowView({
 	reasoningPending?: string;
 	/** Finished reasoning without a visible summary. */
 	reasoningEmpty?: string;
+	showTranslated?: string;
 	/** This row is the live one AND the fade is enabled (see RenderToolRunProps). */
 	animateStreaming?: boolean;
 	animKeyBase?: string;
@@ -1093,7 +1139,14 @@ function TraceRowView({
 			    row stays hidden until the transition ends. Painting both would double the
 			    line for the duration — and the drill morph is already sliding the incoming
 			    line into exactly this position. */}
-			{cardToPaint ? null : titleRow}
+			{cardToPaint ? null : row.translatedRunText ? (
+				<div style={{ display: "flex", alignItems: "center", height: row.rowHeight }}>
+					<div style={{ minWidth: 0, flex: 1 }}>{titleRow}</div>
+					<RunTranslation text={row.translatedRunText} label={showTranslated} />
+				</div>
+			) : (
+				titleRow
+			)}
 
 			{/* Expanded markdown body (left-bordered, indented). */}
 			{row.expanded && row.body ? (
@@ -1101,6 +1154,16 @@ function TraceRowView({
 					ref={visibleRef}
 					style={{
 						paddingBlock: rowSpacing(TRACE_BODY_PADDING_Y),
+						// A translation may cause a cache refresh, but never replace an
+						// expanded step's footprint with a new observer reading.
+						...(row.fixedReasoningFrame
+							? ({
+									height: row.blockHeight - row.rowHeight,
+									boxSizing: "border-box",
+									overflow: "auto",
+									scrollbarWidth: "thin",
+								} as const)
+							: {}),
 						position: "absolute",
 						top: traceMetrics().rowHeight,
 						left: 0,

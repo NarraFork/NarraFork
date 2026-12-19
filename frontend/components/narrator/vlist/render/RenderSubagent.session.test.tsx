@@ -41,6 +41,50 @@ beforeAll(() => {
 const WIDTH = 600;
 const RECENT_NAMES = ["Read", "Grep", "Bash"];
 
+it.each([
+	false,
+	true,
+])("reserves separate scrolling regions for updates and a live form (inRun=%s)", (inRun) => {
+	const data = { agentType: "explore", description: "Inspect", isTerminal: true };
+	const opts = { inRun, hasPendingPermission: true };
+	const first = measureSubagentCard(data, WIDTH, 1, opts);
+	const measured = measureSubagentCard(
+		{ ...data, recentCallCount: 3, hasRecentCallsButton: true, nestedTotal: 7 },
+		WIDTH,
+		1,
+		opts,
+	);
+	expect(measured.effectiveExpanded).toBe(true);
+	expect(measured.height).toBe(first.height);
+	expect(measured.contentHeight).toBeGreaterThan(measured.viewportHeight);
+	const root = parse(
+		renderToStaticMarkup(
+			<MantineProvider>
+				<RenderSubagent
+					measured={measured}
+					description="Inspect"
+					recentCallNames={RECENT_NAMES}
+					onOpenSession={() => {}}
+					permissionSlot={
+						<button type="button" style={{ marginTop: 600 }}>
+							Allow
+						</button>
+					}
+				/>
+			</MantineProvider>,
+		),
+	);
+	const viewport = root.querySelector<HTMLElement>("[data-vlist-subagent-viewport]");
+	const permission = root.querySelector<HTMLElement>("[data-vlist-subagent-permission]");
+	expect(viewport?.style.height).toBe(`${measured.viewportHeight}px`);
+	expect(viewport?.style.overflow).toBe("auto");
+	expect(viewport?.textContent).toContain("Open full session");
+	expect(viewport?.textContent).toContain("Bash");
+	expect(permission?.style.height).toBe(`${measured.permissionFormHeight}px`);
+	expect(permission?.style.overflow).toBe("auto");
+	expect(permission?.textContent).toBe("Allow");
+});
+
 function renderCard(opts: { onOpenSession?: () => void; hasButton?: boolean }): Element {
 	const measured = measureSubagentCard(
 		{

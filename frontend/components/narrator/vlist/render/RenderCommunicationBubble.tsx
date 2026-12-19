@@ -10,10 +10,8 @@ import type { MeasuredCommunicationBubble } from "../measure/measure-communicati
 import {
 	INJECTION_BUBBLE_PADDING,
 	INJECTION_HEADER_HEIGHT,
-	INJECTION_NOTE_GAP,
 } from "../measure/measure-injection-bubble";
 import { typographyMetrics } from "../pretext-fonts";
-import { hasUnpredictableBlock } from "../vlist-unpredictable-blocks";
 import { MermaidBodyPart, toolSectionMermaidPart } from "./MermaidBodyPart";
 import { RenderTextPreview, type TextPreviewLabels } from "./RenderTextPreview";
 
@@ -22,8 +20,6 @@ export interface RenderCommunicationBubbleProps {
 	fullTextLoading?: boolean;
 	fullTextError?: string;
 	onToggleTextExpanded?: (bodyKey?: string) => void;
-	/** Accepted for the shared host contract; expanded unknown rows use outer reporting. */
-	onUnknownHeight?: (height: number) => void;
 	measured: MeasuredCommunicationBubble;
 	data?: Partial<
 		Pick<
@@ -53,11 +49,9 @@ export function RenderCommunicationBubble({
 	onToggleTextExpanded,
 	fullTextLoading,
 	fullTextError,
-	onUnknownHeight,
 }: RenderCommunicationBubbleProps) {
 	const metrics = typographyMetrics();
 	const textExpanded = measured.textPreview?.expanded === true;
-	const dynamicBody = textExpanded && hasUnpredictableBlock(measured.blocks);
 	// Fetch state must not disable a local collapse. Only another expansion/fetch
 	// is blocked while the first payload request is still pending.
 	const toggleTextExpanded = fullTextLoading && !textExpanded ? undefined : onToggleTextExpanded;
@@ -75,11 +69,9 @@ export function RenderCommunicationBubble({
 	};
 	const footerLine: CSSProperties = {
 		...textLine,
-		position: dynamicBody ? "relative" : "absolute",
-		left: dynamicBody ? undefined : INJECTION_BUBBLE_PADDING,
-		right: dynamicBody ? undefined : INJECTION_BUBBLE_PADDING,
-		marginTop: dynamicBody ? INJECTION_NOTE_GAP : undefined,
-		display: dynamicBody ? "block" : undefined,
+		position: "absolute",
+		left: INJECTION_BUBBLE_PADDING,
+		right: INJECTION_BUBBLE_PADDING,
 		height: metrics.line.xs,
 	};
 	const chipStyle: CSSProperties = {
@@ -108,8 +100,7 @@ export function RenderCommunicationBubble({
 				style={{
 					position: "relative",
 					width: measured.usedWidth,
-					height: dynamicBody ? undefined : measured.height,
-					minHeight: dynamicBody ? measured.height : undefined,
+					height: measured.height,
 					padding: INJECTION_BUBBLE_PADDING,
 					borderRadius: 8,
 					// Outgoing messages are tinted; incoming injections keep their neutral frame.
@@ -194,17 +185,16 @@ export function RenderCommunicationBubble({
 				<div
 					data-vlist-communication-body
 					style={{
-						position: dynamicBody ? "relative" : "absolute",
-						top: dynamicBody ? undefined : measured.bodyTop,
-						left: dynamicBody ? undefined : INJECTION_BUBBLE_PADDING,
-						right: dynamicBody ? undefined : INJECTION_BUBBLE_PADDING,
-						marginTop: dynamicBody ? measured.bodyTop - INJECTION_BUBBLE_PADDING : undefined,
-						width: dynamicBody ? measured.contentWidth : undefined,
-						height: dynamicBody ? undefined : measured.bodyHeight,
-						// Expanded unknown content contributes its real height, including
-						// body controls and footers, to the host's outer row reporter.
-						overflowY: dynamicBody ? undefined : "hidden",
-						overflowX: dynamicBody ? undefined : "hidden",
+						position: "absolute",
+						top: measured.bodyTop,
+						left: INJECTION_BUBBLE_PADDING,
+						right: INJECTION_BUBBLE_PADDING,
+						height: measured.bodyHeight,
+						// A diagram may outgrow its estimate, but never displace a
+						// delivery warning or the disclosure beyond the measured frame.
+						overflowY: textExpanded || measured.fixedMessageFrame ? "auto" : "hidden",
+						overflowX: textExpanded || measured.fixedMessageFrame ? "auto" : "hidden",
+						scrollbarWidth: "thin",
 					}}
 				>
 					{/* Same diagram identity as the approval card's message section this row
@@ -222,7 +212,6 @@ export function RenderCommunicationBubble({
 									: textPreviewLabels
 							}
 							onToggleTextExpanded={toggleTextExpanded}
-							onUnknownHeight={dynamicBody ? undefined : onUnknownHeight}
 						/>
 					</MermaidBodyPart>
 				</div>
@@ -233,7 +222,7 @@ export function RenderCommunicationBubble({
 						title={measured.errorText || labels?.communicationError}
 						style={{
 							...footerLine,
-							top: dynamicBody ? undefined : measured.errorTop,
+							top: measured.errorTop,
 							color: "var(--mantine-color-red-6)",
 						}}
 					>
@@ -247,7 +236,7 @@ export function RenderCommunicationBubble({
 						title={measured.warningText}
 						style={{
 							...footerLine,
-							top: dynamicBody ? undefined : measured.warningTop,
+							top: measured.warningTop,
 							color: "var(--mantine-color-dimmed)",
 						}}
 					>
@@ -266,7 +255,7 @@ export function RenderCommunicationBubble({
 						}}
 						style={{
 							...footerLine,
-							top: dynamicBody ? undefined : measured.viewFullTop,
+							top: measured.viewFullTop,
 							border: 0,
 							padding: 0,
 							background: "none",

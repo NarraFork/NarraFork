@@ -270,6 +270,9 @@ export interface TraceItemData {
 	toolName?: string;
 	/** Resolved tool category for the glyph (renderer only). */
 	category?: string;
+	/** Translation of this whole reasoning run; viewer only, never used for layout. */
+	translatedRunText?: string;
+	fixedReasoningFrame?: boolean;
 	/** Markdown body for an expandable row; null/empty → non-expandable dot row. */
 	bodyText?: string | null;
 	sourceRanges?: boolean;
@@ -469,6 +472,8 @@ export interface MeasuredTraceToggle {
 }
 
 export interface MeasuredTraceRow {
+	translatedRunText?: string;
+	fixedReasoningFrame?: boolean;
 	/** Index into the original items[]. */
 	itemIndex: number;
 	/** Stable render key. */
@@ -921,6 +926,10 @@ export function measureCollapsibleTrace(
 			itemIndex,
 			key: item.key ?? String(itemIndex),
 			title: item.title,
+			...(item.translatedRunText ? { translatedRunText: item.translatedRunText } : {}),
+			...(variant === "reasoning-steps" || item.fixedReasoningFrame
+				? { fixedReasoningFrame: true }
+				: {}),
 			hasIcon: !!item.hasIcon,
 			iconColor: item.iconColor,
 			toolName: item.toolName,
@@ -1037,6 +1046,8 @@ export interface ActivityTraceItem {
 	 * none and stays non-expandable.
 	 */
 	bodyText?: string | null;
+	translatedRunText?: string;
+	fixedReasoningFrame?: boolean;
 }
 
 /**
@@ -1073,6 +1084,7 @@ export function measureActivityTrace(
 
 /** ReasoningStepsTrace step input — body is the step's markdown. */
 export interface ReasoningStepItem {
+	translatedRunText?: string;
 	sourceRanges?: boolean;
 	title: string;
 	/** Step markdown body; null/empty → a non-expandable title row. */
@@ -1107,6 +1119,7 @@ export function measureReasoningStepsTrace(
 				title: s.title,
 				hasIcon: false,
 				bodyText: s.body ?? null,
+				translatedRunText: s.translatedRunText,
 				sourceRanges: s.sourceRanges,
 				shimmer: s.shimmer,
 				key: s.key,

@@ -61,6 +61,10 @@ export const PLAN_TREE_MARKER_GAP = 6;
 export const PLAN_TREE_ROW_GAP = 2;
 /** Extra room under the background paragraph, before the first point (px). */
 export const PLAN_TREE_BACKGROUND_GAP = 4;
+/** An outline includes task rows and previews, not just a markdown excerpt.
+ * Allow up to 30 default body lines before the tree becomes a scrollport;
+ * never derive the cap or its scrollbar gutter from the live viewport. */
+export const PLAN_TREE_BOX_CAP = 720;
 /** The box's padding (px). */
 export const PLAN_TREE_PAD_X = 6;
 export const PLAN_TREE_PAD_Y = 4;

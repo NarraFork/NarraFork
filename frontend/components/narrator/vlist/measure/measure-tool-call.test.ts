@@ -504,7 +504,7 @@ describe("measureToolCall — expanded capped detail = min(content, cap)", () =>
 		expect(noDimsData.displayHeight).toBeUndefined();
 	});
 
-	it("plan cap = round(0.85 × viewportHeight), falling back to 400", async () => {
+	it("keeps the same 400px plan cap with or without a viewport height", async () => {
 		const { measureToolCall, DETAIL_CAPS, DETAIL_TOP_MARGIN } = await mod();
 		const withVp = measureToolCall(
 			baseCard({
@@ -523,9 +523,9 @@ describe("measureToolCall — expanded capped detail = min(content, cap)", () =>
 			5,
 			{ viewportHeight: 1000 },
 		);
-		// 0.85 × 1000 = 850.
-		expect(withVp.detail!.sections[0]!.measuredBody.appliedCap).toBe(850);
-		expect(withVp.detail!.height).toBe(DETAIL_TOP_MARGIN + 850);
+		expect(DETAIL_CAPS.plan).toBe(400);
+		expect(withVp.detail!.sections[0]!.measuredBody.appliedCap).toBe(DETAIL_CAPS.plan);
+		expect(withVp.detail!.height).toBe(DETAIL_TOP_MARGIN + DETAIL_CAPS.plan);
 		const noVp = measureToolCall(
 			baseCard({
 				category: "plan",
@@ -546,7 +546,7 @@ describe("measureToolCall — expanded capped detail = min(content, cap)", () =>
 	});
 
 	it("a server-truncated MARKDOWN body reserves the full cap, like a plain one", async () => {
-		const { measureToolCall, DETAIL_TOP_MARGIN } = await mod();
+		const { measureToolCall, DETAIL_CAPS, DETAIL_TOP_MARGIN } = await mod();
 		// The markdown branch used to size the box to whatever prefix the projection
 		// budget happened to include, so the height depended on the server's cut and a
 		// wider layout shrank the box while the rest of the (scrollable) body had
@@ -580,8 +580,8 @@ describe("measureToolCall — expanded capped detail = min(content, cap)", () =>
 			);
 		const prefix = card(true);
 		const whole = card();
-		// 0.85 × 1000 = 850, reserved in full despite the tiny prefix.
-		expect(prefix.detail!.height).toBe(DETAIL_TOP_MARGIN + 850);
+		// Reserved in full despite the tiny prefix.
+		expect(prefix.detail!.height).toBe(DETAIL_TOP_MARGIN + DETAIL_CAPS.plan);
 		// A complete body of the same text is measured exactly, so it stays far shorter.
 		expect(whole.detail!.height).toBeLessThan(prefix.detail!.height);
 		// And the flag travels out as a height-neutral output field, which is what
@@ -1010,17 +1010,17 @@ describe("measureToolCall — plan detail renders as markdown", () => {
 		);
 	});
 
-	it("still respects the 0.85 × viewport cap", async () => {
-		const { measureToolCall, DETAIL_TOP_MARGIN } = await mod();
+	it("still respects the fixed plan cap", async () => {
+		const { measureToolCall, DETAIL_TOP_MARGIN, DETAIL_CAPS } = await mod();
 		const longPlan = Array.from({ length: 400 }, (_, i) => `## Section ${i}\n\nbody text`).join(
 			"\n\n",
 		);
 		const measured = measureToolCall(planCard({ text: longPlan, contentLines: 1200 }), 600, 5, {
 			viewportHeight: 1000,
 		});
-		expect(measured.detail!.sections[0]!.measuredBody.appliedCap).toBe(850);
+		expect(measured.detail!.sections[0]!.measuredBody.appliedCap).toBe(DETAIL_CAPS.plan);
 		// Region = the outer mt gap + the clamped scroll box (cap never eats the gap).
-		expect(measured.detail!.height).toBe(DETAIL_TOP_MARGIN + 850);
+		expect(measured.detail!.height).toBe(DETAIL_TOP_MARGIN + DETAIL_CAPS.plan);
 	});
 
 	it("oversized plans parse a bounded prefix cut on a block boundary", async () => {
@@ -1071,7 +1071,7 @@ describe("measureToolCall — plan detail renders as markdown", () => {
 		const longDetail = measure(longer);
 		// The OUTER height is identical (both clamp at the cap)...
 		expect(shortDetail.height).toBe(longDetail.height);
-		expect(shortDetail.height).toBe(850);
+		expect(shortDetail.height).toBe(m.DETAIL_CAPS.plan);
 		// ...while the scrollable content really does double. Under the old early
 		// break both collapsed to the same 8K prefix and these were equal.
 		const contentOf = (d: { frame: { contentHeight: number } }) => d.frame.contentHeight;
@@ -1159,7 +1159,7 @@ describe("measureToolCall — plan detail renders as markdown", () => {
 			600,
 			1000,
 		);
-		// Well under the 850px cap → the escalation must not truncate or clamp it.
+		// A sub-cap body must not be truncated or clamped.
 		expect(measured.height).toBeLessThan(measured.appliedCap!);
 		expect(measured.height).toBeGreaterThan(DETAIL_TOP_MARGIN);
 	});
@@ -1339,8 +1339,7 @@ describe("resolveToolCallOpened — LOD gate mirrors ToolCallCard :5594", () => 
 	// shell's toggle writes `!effectiveOpened` into the `expanded` map, so the click
 	// stored `false` into a channel this function never read and the card kept its
 	// height with no feedback at all. Worst on the cards that most need folding — a
-	// denied ExitPlanMode measures ~1200px (a 0.85×viewport plan body plus its
-	// reflection notice), i.e. more than a screenful the reader could not put away.
+	// denied ExitPlanMode can fill a screen with the plan plus its reflection notice.
 	it("L5 honours an EXPLICIT fold", async () => {
 		const { resolveToolCallOpened } = await mod();
 		expect(

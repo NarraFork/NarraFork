@@ -67,6 +67,7 @@ import {
 } from "../subagent-result-text";
 import { type FileChangeTiming, resolveToolDisplayDurationMs } from "../tool-display-duration";
 import { formatProgressDuration } from "../tool-progress";
+import { TERMINAL_TOOL_ROW_STATUSES } from "../tool-row-status";
 
 type ToolTimingRecord = Partial<
 	Record<
@@ -149,9 +150,9 @@ import {
 	isTruncated,
 	resolveFileDiffStats,
 	type ToolCappedDetail,
+	type ToolDetailData,
 	toolInputFieldRange,
 	toolInputFieldView,
-	toolOutputValue,
 } from "./tool-detail";
 import { collectTruncatedLeaves, hasTruncatedLeaf, readLeafText } from "./tool-io-projection";
 import { resolveTurnUsageLines, type TurnUsageJson, type UsageNumberFormatter } from "./turn-usage";
@@ -352,6 +353,8 @@ function deliveryProjection(message?: AdapterMessage): Record<string, unknown> {
  * NOTE: the real `tc` is ToolCallData — it has toolName/status/inputJson but NO
  * `summary` field (a display summary is derived downstream from inputJson). */
 export interface AdapterToolItem {
+	/** Published task boards remain standalone even after a newer board arrives. */
+	pinnedSpecTasks?: boolean;
 	/** Already assigned by the producer to distinguish repeated tool-use occurrences. */
 	dedupeSuffix?: number;
 	blockIndex: number;
@@ -609,9 +612,10 @@ function nonEmptyTrimmed(value: unknown): string | undefined {
 	return value.trim() || undefined;
 }
 
-export type AdapterSegment =
+export type AdapterSegment = { layoutBatch?: number } & (
 	| { kind: "message"; msg: AdapterMessage; visibleBlockIndices?: number[] }
-	| { kind: "tool-run"; items: AdapterToolItem[]; sourceMessages: AdapterMessage[] };
+	| { kind: "tool-run"; items: AdapterToolItem[]; sourceMessages: AdapterMessage[] }
+);
 
 export type AdapterActivityInput =
 	| {
@@ -728,6 +732,9 @@ export interface AdapterTraceTextSource {
 }
 
 interface AdapterTraceItem {
+	fixedReasoningFrame?: boolean;
+	/** Whole run, only on its final row; no alignment to individual steps is assumed. */
+	translatedRunText?: string;
 	/** Folded assistant text only — see `AdapterTraceTextSource`. */
 	textSource?: AdapterTraceTextSource;
 	contentRole?: "auxiliary";
@@ -870,8 +877,14 @@ export interface AdapterRoundFold {
 	durationMs?: number;
 }
 
+export type PublishedCardFrame = "standalone" | "joined" | "last";
+
 export type AdapterRenderUnit =
-	| { kind: "segment"; seg: AdapterSegment }
+	| {
+			kind: "segment";
+			seg: AdapterSegment;
+			publishedFrames?: ReadonlyMap<string, PublishedCardFrame>;
+	  }
 	| {
 			kind: "activity";
 			key: string;
@@ -888,6 +901,8 @@ export type AdapterRenderUnit =
 
 /** One element to measure/render: which registry kind + its measure input. */
 export interface ElementSpec {
+	/** A previously joined card still needs an outer frame if its neighbour is gone. */
+	publishedInRun?: boolean;
 	kind: VListElementKind;
 	/** Stable key for React / virtualization. */
 	key: string;
@@ -1087,9 +1102,7 @@ export interface AdapterContext {
 	 *
 	 * Injected by the shell because eligibility depends on the current user's role
 	 * and the narrator's resolved provider — neither of which the pure adapter may
-	 * read. It is consulted during ADAPTATION rather than at paint time because the
-	 * fix is a labelled button on its own row and therefore changes the card's
-	 * measured height.
+	 * read. Availability changes the contents of the fixed action bar, not its height.
 	 */
 	canOfferProviderFix?: (errorText: string) => boolean;
 	/**
@@ -1097,8 +1110,7 @@ export interface AdapterContext {
 	 *
 	 * Same contract as `canOfferProviderFix`: admin-only and network-error-only, so
 	 * eligibility depends on the current user and the narrator's model — facts the
-	 * pure adapter may not read — and the control is a labelled button on the card's
-	 * optional button row, so the answer changes the measured height.
+	 * pure adapter may not read. Both controls share the same fixed bar.
 	 */
 	canOfferModelTest?: (errorText: string) => boolean;
 	/** Pure resolvers injected by the shell; deterministic fallbacks keep tests simple. */
@@ -1136,7 +1148,7 @@ export interface AdapterContext {
 	 * after paint; this flag only governs the expand decision + a revision string
 	 * so the card re-measures when the permission appears/disappears.
 	 */
-	resolveHasPendingPermission?: (toolUseId: string | undefined) => boolean;
+	resolveHasPendingPermission?: (toolUseId: string | undefined, toolCallId?: string) => boolean;
 	/**
 	 * ARITHMETIC height of the live permission form a card will host, for the first
 	 * frame: the shell predicts it from the pending request (`measureInlinePermission`
@@ -1147,7 +1159,7 @@ export interface AdapterContext {
 	 * one hosted some other way — AskUserQuestion's banner, a subagent card), in which
 	 * case the card keeps its previous behaviour.
 	 */
-	resolvePermissionFormPrediction?: (toolUseId: string | undefined) => unknown;
+	resolvePermissionFormPrediction?: (toolUseId: string | undefined, toolCallId?: string) => unknown;
 	/**
 	 * The painted height of that form once it has mounted (reported by the render
 	 * layer's observer, outer margin included). Wins over the prediction: the form can
@@ -1194,7 +1206,10 @@ export interface AdapterContext {
 	 * otherwise already present in the loaded message tree, so this resolver only
 	 * covers the in-flight window.
 	 */
-	resolvePendingPermissionSuggestions?: (toolUseId: string | undefined) => unknown[] | undefined;
+	resolvePendingPermissionSuggestions?: (
+		toolUseId: string | undefined,
+		toolCallId?: string,
+	) => unknown[] | undefined;
 	/**
 	 * Plan body carried by a pending permission request, when the tool call itself
 	 * has none yet.
@@ -1209,7 +1224,7 @@ export interface AdapterContext {
 	 * its identity changes when the plan text arrives; the document rebuild is what
 	 * makes the new text observable.
 	 */
-	resolvePendingPlan?: (toolUseId: string | undefined) => string | undefined;
+	resolvePendingPlan?: (toolUseId: string | undefined, toolCallId?: string) => string | undefined;
 	/**
 	 * Reader enabled "show token usage per turn". When false (the default) NO
 	 * turn-usage spec is emitted at all, so the item list — and therefore every
@@ -1425,15 +1440,7 @@ function canonicalReasoningRunTranslation(blocks: readonly AdapterContentBlock[]
 	return translated ? joinRunText(parts) : null;
 }
 
-/**
- * The exact string a run's STEPS are parsed from, at every level.
- *
- * A translated run displays its translation, and translation can change the step
- * structure (measured: a 2-step original whose translation parses to 3 steps). L3+
- * has always parsed `translatedText ?? text`; the fold parsed the raw original, so
- * `s1` addressed a different step on each side — a silent mis-pair that would morph
- * one step into an unrelated one. Both sides now resolve the text here.
- */
+/** Display only. Step identities, grouping and geometry always come from the source. */
 export function reasoningRunDisplayText(blocks: readonly AdapterContentBlock[]): string {
 	return canonicalReasoningRunTranslation(blocks) ?? canonicalReasoningRunText(blocks);
 }
@@ -1502,10 +1509,14 @@ function reasoningStepsData(
 	ctx: AdapterContext,
 	unitSource?: ReasoningStepUnitSource,
 	translationSteps?: ReadonlySet<number>,
+	translatedRunText?: string | null,
 ) {
 	return {
 		steps: segments.map((segment, index) => ({
 			title: reasoningStepTitle(segment),
+			// A translation need not have a one-to-one step mapping. Offer the
+			// entire run once, on the last row (also visible in the bounded tail).
+			...(translatedRunText && index === segments.length - 1 ? { translatedRunText } : {}),
 			body: segment.isEmpty ? null : segment.body,
 			shimmer: isStreaming && index === segments.length - 1,
 			key: `seg${index}`,
@@ -2342,19 +2353,14 @@ function adaptMessage(
 				!streamingMessage && entries.length === 1 ? reasoningTranslationSources(msg, entries) : [];
 			const translationEvidence =
 				!streamingMessage && entries.length > 1
-					? mergedReasoningTranslationEvidence(msg, entries)
+					? mergedReasoningTranslationEvidence(msg, entries, true)
 					: undefined;
 			const data = reasoningData(reasoningBlocks, streaming);
-			// A translated run displays its translation by default; the reader can flip
-			// it back to the original. Resolved HERE (not at paint time) because the two
-			// languages wrap to different heights and the exact path paints at the
-			// predicted geometry.
 			const hasBothTexts = !!data.translatedText && data.text.length > 0;
 			const showOriginal = hasBothTexts && (ctx.showOriginal?.(key) ?? false);
-			// The structured/plain choice is made on the DEFAULT text on purpose: only
-			// the plain card carries the language toggle, so letting the flip change the
-			// element kind could swap in a trace with no way back.
-			const displayText = data.translatedText ?? data.text;
+			// Translation patches can introduce or remove **titles** mid-run.
+			// Parse only the source, including the offsets used to prove visibility.
+			const displayText = data.text;
 			const lifecycleId = contentBlockLifecycleId(block);
 			const textExpanded = adapterTextExpanded(ctx, key, undefined, lifecycleId);
 			const stepEvidence: ReasoningTranslationEvidence[] = [];
@@ -2424,6 +2430,7 @@ function adaptMessage(
 						stepEvidence.length
 							? new Set(stepEvidence.map(({ step }) => step as number))
 							: undefined,
+						data.translatedText,
 					),
 					// No LOD input: a step trace has ONE shape at every level — titles
 					// visible, each step's body openable. A level that showed titles whose
@@ -2438,8 +2445,8 @@ function adaptMessage(
 				});
 			} else {
 				const bodyEvidence =
-					showOriginal && translationEvidence
-						? mergedReasoningTranslationEvidence(msg, entries, true)
+					hasBothTexts && !showOriginal && entries.length > 1 && !streamingMessage
+						? mergedReasoningTranslationEvidence(msg, entries)
 						: translationEvidence;
 				specs.push({
 					kind,
@@ -3940,12 +3947,7 @@ function adaptSystemTextData(
 			return { kind: "info", text: block.message ?? block.text ?? contentText };
 		case "error": {
 			const errorText = block.message ?? block.text ?? sysLabel(ctx, "unknownError");
-			// Both buttons are LABELLED controls on the card's one optional button row,
-			// so whether that row exists changes the card's height and must be decided
-			// here, during measurement — not painted in later by the render layer. The
-			// predicates are injected by the shell (they depend on the user's role and
-			// the narrator's resolved provider, neither of which belongs in the pure
-			// adapter); the error-text match itself is a pure predicate it applies.
+			// Actions may arrive after the card. Preserve the initial toolbar height.
 			//
 			// `buttonIds` names each label so the render layer binds handlers by MEANING
 			// rather than by position. With two conditional buttons, index-based binding
@@ -4136,7 +4138,10 @@ function isLatestSpecTasksToolItem(
 	item: AdapterToolItem,
 	latestSpecTasksToolUseId: string | null | undefined,
 ): boolean {
-	return latestSpecTasksToolUseId != null && item.tc.toolUseId === latestSpecTasksToolUseId;
+	return (
+		item.pinnedSpecTasks === true ||
+		(latestSpecTasksToolUseId != null && item.tc.toolUseId === latestSpecTasksToolUseId)
+	);
 }
 
 /** Split a tool run into chronological groups: active items stay standalone,
@@ -4184,9 +4189,13 @@ export function groupToolItemsForLod(
 	return groups;
 }
 
-function toolItemKey(item: AdapterToolItem): string {
+/** Resolve retry keys before reading expansion state or measuring a card. The
+ * manifest's legacy #dupN spelling and the folded row's #N are both public. */
+export function toolItemKey(item: AdapterToolItem, slot: "card" | "row" = "card"): string {
 	const fallback = `${item.msg?.id ?? "msg"}-${item.blockIndex}`;
-	return `tool-${item.tc.toolUseId ?? fallback}`;
+	const key = `tool-${item.tc.toolUseId ?? fallback}`;
+	if (!item.dedupeSuffix) return key;
+	return `${key}${slot === "row" ? "#" : "#dup"}${item.dedupeSuffix}`;
 }
 
 function isRecentToolItem(item: AdapterToolItem, ctx: AdapterContext): boolean {
@@ -4222,6 +4231,8 @@ export interface CommunicationBubbleData {
 	messageTruncated: boolean;
 	/** True upstream truncation, distinct from the bounded inline preview. */
 	sourceTruncated: boolean;
+	/** The original message requires an internally scrolling viewport, even after hydration. */
+	fixedMessageFrame?: boolean;
 	messageBody?: ToolCappedDetail;
 	labels?: Record<string, string>;
 	awaitReply: boolean;
@@ -4295,6 +4306,12 @@ function communicationWarning(
 	return [...sentences, ...details].join("\n");
 }
 
+/** A hard byte limit can omit a named field entirely rather than supplying a
+ * text prefix. An absent field in a complete input is not a truncation. */
+function projectedFieldMissing(input: Record<string, unknown>, field: string): boolean {
+	return !(field in input) && (isTruncated(input) || isTruncated(input._omitted));
+}
+
 function buildCommunicationBubbleData(
 	item: AdapterToolItem,
 	ctx: AdapterContext,
@@ -4305,7 +4322,11 @@ function buildCommunicationBubbleData(
 	const text = readLeafText(input.message) ?? "";
 	const preview = limitCommunicationPreview(text);
 	const message = preview.text;
-	const sourceTruncated = hasTruncatedLeaf(input.message);
+	const sourceTruncated =
+		hasTruncatedLeaf(input.message) || projectedFieldMissing(input, "message");
+	const projected = inputJson === item.tc.inputJson ? input : toolInputFieldView(item.tc.inputJson);
+	const fixedMessageFrame =
+		hasTruncatedLeaf(projected.message) || projectedFieldMissing(projected, "message");
 	const messageTruncated = sourceTruncated || preview.truncated;
 	const targets = resolveCommunicationTargets(metadata, asObject(item.tc)._sendDeliveryTargets);
 	const awaitReply =
@@ -4351,6 +4372,7 @@ function buildCommunicationBubbleData(
 		message,
 		messageTruncated,
 		sourceTruncated,
+		...(fixedMessageFrame ? { fixedMessageFrame: true } : {}),
 		labels: ctx.labels,
 		messageBody: describeToolBody(
 			{
@@ -4364,7 +4386,7 @@ function buildCommunicationBubbleData(
 				live: false,
 				cap: "code",
 				followTarget: { kind: "end" },
-				textTruncated: hasTruncatedLeaf(input.message),
+				textTruncated: sourceTruncated,
 			},
 			{
 				...(item.dedupeSuffix ? { occurrence: item.dedupeSuffix } : {}),
@@ -4395,7 +4417,7 @@ function adaptCommunicationBubble(item: AdapterToolItem, ctx: AdapterContext): E
 	return {
 		kind: "communication-bubble",
 		key,
-		unitId: key,
+		unitId: toolItemKey(item, "row"),
 		data: buildCommunicationBubbleData(item, ctx),
 		opts: {
 			opened: true,
@@ -4405,6 +4427,14 @@ function adaptCommunicationBubble(item: AdapterToolItem, ctx: AdapterContext): E
 			textExpanded: ctx.isTextExpanded?.(key) ?? false,
 		},
 	};
+}
+
+/** A historical namesake must not inherit a live permission, plan or gate. */
+function hasLivePermission(item: AdapterToolItem, ctx: AdapterContext): boolean {
+	return (
+		!TERMINAL_TOOL_ROW_STATUSES.has(item.tc.status ?? "") &&
+		ctx.resolveHasPendingPermission?.(item.tc.toolUseId, item.tc.id) === true
+	);
 }
 
 /** Adapt a single tool item to its full card (tool-call or subagent-card). */
@@ -4423,8 +4453,7 @@ function adaptToolItemFull(
 			item.tc,
 			compactsCommunication(ctx.compactAuxiliaryContent, ctx.lod),
 		);
-	const hasPendingPermission =
-		!cleared && (ctx.resolveHasPendingPermission?.(item.tc.toolUseId) ?? false);
+	const hasPendingPermission = !cleared && hasLivePermission(item, ctx);
 	// Approval controls only mount on a generic tool card. Once the decision lands,
 	// the same tool identity becomes its conversation bubble, never a subagent card.
 	if (isCommunication && !hasPendingPermission) return adaptCommunicationBubble(item, ctx);
@@ -4468,13 +4497,14 @@ function adaptToolItemFull(
 		...(hasPendingPermission ? { hasPendingPermission: true } : {}),
 		// Same contract for the pinned tasks card: it never collapses to a header,
 		// even at L3 or as an older card at L4.
-		...(isPinnedSpecTasks ? { forceExpanded: true } : {}),
+		...(isPinnedSpecTasks && opened !== false ? { forceExpanded: true } : {}),
 		...(ctx.compactAuxiliaryContent
 			? { preferOpen, compactAuxiliaryContent: true }
 			: preferOpen
 				? { preferOpen: true }
 				: {}),
 		collapsesByLod:
+			!isPinnedSpecTasks &&
 			!hasPendingPermission &&
 			!preferOpen &&
 			!isActiveToolItem(item) &&
@@ -4488,7 +4518,7 @@ function adaptToolItemFull(
 			kind: "subagent-card",
 			key,
 			// Pairs this card with the folded row it becomes at low LOD (ElementSpec.unitId).
-			unitId: key,
+			unitId: toolItemKey(item, "row"),
 			data,
 			opts: {
 				...opts,
@@ -4503,7 +4533,7 @@ function adaptToolItemFull(
 		key,
 		// Same value the folded trace row carries, so this card and the row it becomes
 		// at low LOD are pairable across a level change (see ElementSpec.unitId).
-		unitId: key,
+		unitId: toolItemKey(item, "row"),
 		data: buildToolCardData(item, ctx, runContext, hasPendingPermission),
 		opts,
 	};
@@ -4602,8 +4632,14 @@ function buildSubagentCardData(item: AdapterToolItem, ctx: AdapterContext) {
 	const input = toolInputFieldView(inputJson);
 	// Preserve projected prompt previews rather than dropping wrapper values.
 	const promptSource = "input.prompt";
-	const prompt = readLeafText(input.prompt);
-	const promptTruncated = hasTruncatedLeaf(input.prompt);
+	const missingPrompt = projectedFieldMissing(input, "prompt");
+	const prompt = readLeafText(input.prompt) ?? (missingPrompt ? "" : undefined);
+	const promptTruncated = hasTruncatedLeaf(input.prompt) || missingPrompt;
+	const projected = inputJson === item.tc.inputJson ? input : toolInputFieldView(item.tc.inputJson);
+	const projectedPrompt = readLeafText(projected.prompt);
+	const reservePromptCap =
+		hasTruncatedLeaf(projected.prompt) || projectedFieldMissing(projected, "prompt");
+	const reserveResultCap = hasTruncatedLeaf(item.tc.outputJson);
 	const bodyContext: ClassifyToolDetailInput = {
 		...(item.dedupeSuffix ? { occurrence: item.dedupeSuffix } : {}),
 		...(item.tc.toolUseId ? { toolUseId: item.tc.toolUseId } : { previewId: key }),
@@ -4636,10 +4672,14 @@ function buildSubagentCardData(item: AdapterToolItem, ctx: AdapterContext) {
 		);
 	const promptBody =
 		prompt === undefined ? undefined : makeBody(promptSource, prompt, promptTruncated);
+	// A byte-limited envelope may have no _text at all. Keep a real, addressable
+	// output slot until the viewer can recover it; never expose a launch receipt.
+	const resultTruncated = hasTruncatedLeaf(outputJson);
+	const missingResult = !launchSessionId && projectedFieldMissing(asObject(outputJson), "_text");
 	const resultBody =
-		resultContent === undefined
+		resultContent === undefined && !missingResult
 			? undefined
-			: makeBody("output.main", resultContent, hasTruncatedLeaf(outputJson));
+			: makeBody("output.main", resultContent ?? "", resultTruncated);
 	const isBackground = input.background === true || input.run_in_background === true;
 	// An agent sent with an outline task (`task`, outline P2 PR 9): the card names the task under
 	// its description and marks a late result, from the call's metadata (the server writes it;
@@ -4656,14 +4696,20 @@ function buildSubagentCardData(item: AdapterToolItem, ctx: AdapterContext) {
 		nonEmptyTrimmed(activity?.reasoningEffort) ??
 		readNonEmptyString(input, "reasoning_effort") ??
 		readNonEmptyString(input, "reasoningEffort");
-	// Description mirrors chunk's `input.description ?? (prompt-derived)`; falls
-	// back to the generic tool summary when neither is present.
+	// The header is a wrapping summary of the original call, not part of the
+	// prompt viewer. Hydrating its fallback text would change the header height.
 	const description =
-		readNonEmptyString(input, "description") ??
-		(prompt ? (prompt.includes("\n") ? prompt.slice(0, 80) : prompt) : toolSummary(item.tc, ctx));
+		readNonEmptyString(projected, "description") ??
+		(projectedPrompt
+			? projectedPrompt.includes("\n")
+				? projectedPrompt.slice(0, 80)
+				: projectedPrompt
+			: item.tc.toolName);
 	return {
 		agentType,
 		description,
+		...(reservePromptCap ? { reservePromptCap: true } : {}),
+		...(reserveResultCap ? { reserveResultCap: true } : {}),
 		// Identity passthrough (height-neutral) so the shell can bind the
 		// on-demand prompt fetch to this exact tool call.
 		...(item.tc.toolUseId
@@ -4679,7 +4725,7 @@ function buildSubagentCardData(item: AdapterToolItem, ctx: AdapterContext) {
 		// measure layer reserves the body only when the reader opened it. The key is
 		// the SAME `tool-<toolUseId>` the standalone card uses, so a prompt the reader
 		// opened inside a drilled-in row is still open after an LOD change.
-		...(prompt !== undefined && ctx.isPromptOpen?.(key) === true ? { promptOpen: true } : {}),
+		...(ctx.isPromptOpen?.(key) === true ? { promptOpen: true } : {}),
 		// Still a preview → the shell may fetch the real body while it is open.
 		...(promptTruncated ? { promptTruncated: true } : {}),
 		isBackground,
@@ -4689,9 +4735,7 @@ function buildSubagentCardData(item: AdapterToolItem, ctx: AdapterContext) {
 		...(activity?.fileChanges ? { fileChanges: activity.fileChanges } : {}),
 		// The reader's own expand state for that list, keyed by the SAME
 		// `tool-<toolUseId>` the prompt fold uses, so it survives an LOD change.
-		...(activity?.fileChanges && ctx.isFileChangesOpen?.(key) === true
-			? { fileChangesExpanded: true }
-			: {}),
+		...(ctx.isFileChangesOpen?.(key) === true ? { fileChangesExpanded: true } : {}),
 		// The helpers this child launched (its one nested level): one row each, bounded.
 		...nestedCardFields(activity?.nested),
 		recentCallCount: recentCallNames.length,
@@ -4746,7 +4790,7 @@ function permissionFormFields(
 ): { permissionForm?: { prediction: unknown; height?: number } } {
 	if (!hostsForm) return {};
 	const toolUseId = item.tc.toolUseId;
-	const prediction = ctx.resolvePermissionFormPrediction?.(toolUseId);
+	const prediction = ctx.resolvePermissionFormPrediction?.(toolUseId, item.tc.id);
 	if (prediction == null) return {};
 	const height = ctx.resolvePermissionFormHeight?.(toolUseId);
 	return {
@@ -4777,9 +4821,102 @@ function permissionFormFields(
  */
 function isAwaitingPermissionForm(item: AdapterToolItem, ctx: AdapterContext): boolean {
 	if (!item.tc.toolUseId) return false;
-	if (ctx.resolveHasPendingPermission?.(item.tc.toolUseId) !== true) return false;
+	if (hasLivePermission(item, ctx) !== true) return false;
 	const reflectionStatus = resolveToolReflectionStatus(item, ctx);
 	return reflectionStatus == null || reflectionStatus === "awaiting_user";
+}
+
+type DisplayToolDetail = ToolDetailData & { deferred?: boolean };
+export type ProjectedToolDetail = DisplayToolDetail & {
+	projection?: DisplayToolDetail;
+	/** Geometry only. The current snapshot remains the sole source of content. */
+	committedHeight?: number;
+};
+
+/** Some specialized cards have no text viewer at all for an omitted input
+ * (e.g. GenUI). Keep the real sections and a separate disclosure, never a
+ * fabricated JSON body or executable prefix. */
+function displayToolDetail(
+	input: ClassifyToolDetailInput,
+	incomplete: boolean,
+): DisplayToolDetail | null {
+	const detail = classifyToolDetail(input);
+	// The shell paints only `_text` for command output. Hidden diagnostic
+	// metadata may be shortened on WS but complete in HTTP; it must not mint a
+	// second disclosure viewport. The tool inspector still exposes the metadata.
+	if (
+		incomplete &&
+		input.category === "bash" &&
+		!hasTruncatedLeaf(input.inputJson) &&
+		typeof asObject(input.outputJson)._text === "string" &&
+		detail?.sections.some((part) => part.key === "output.main")
+	)
+		return detail;
+	if (
+		!incomplete ||
+		!input.toolUseId ||
+		detail?.sections.some(
+			({ body }) => body.kind === "capped" && body.format !== "media" && body.textTruncated,
+		)
+	)
+		return detail;
+	return { kind: "sections", sections: detail?.sections ?? [], deferred: true };
+}
+
+function detailMetadata(item: AdapterToolItem, metadata: unknown): unknown {
+	return isCommunicationTool(item.tc)
+		? {
+				...asObject(metadata),
+				_sendDeliveryTargets: asObject(item.tc)._sendDeliveryTargets,
+				targetCount: asObject(metadata).targetCount ?? asObject(item.tc)._sendDeliveryTargetCount,
+			}
+		: metadata;
+}
+
+/**
+ * The immutable page projection owns geometry. Resolved bytes own rendering and
+ * viewer completeness, NEVER the size of the reserved viewport. Re-derive the
+ * projection only on a substitution, not for every card in a history window.
+ * Keeping this on the detail also covers a card drilled into from a trace.
+ */
+function classifyCardDetail(
+	item: AdapterToolItem,
+	ctx: AdapterContext,
+	incomplete: boolean,
+	input: ClassifyToolDetailInput,
+): ProjectedToolDetail | null {
+	const inputReplaced =
+		input.inputJson !== item.tc.inputJson && hasTruncatedLeaf(item.tc.inputJson);
+	const outputReplaced =
+		input.outputJson !== item.tc.outputJson && hasTruncatedLeaf(item.tc.outputJson);
+	const detail = displayToolDetail(input, incomplete);
+	if (!inputReplaced && !outputReplaced) return detail;
+	const projection = displayToolDetail(
+		{
+			...input,
+			inputJson: applyPendingPlanFallback(item.tc.inputJson, item, ctx),
+			outputJson: item.tc.outputJson,
+			metadata: detailMetadata(item, resolveToolMetadata(item.tc)),
+		},
+		true,
+	);
+	if (!projection) return detail;
+	// A Write can hydrate to a pageable document. The document id addresses its
+	// ranges, but the already-open viewer still follows the original body id.
+	const sections = detail?.sections ?? [];
+	if (input.toolName === "Write") {
+		const prefix = projection.sections.find(({ key }) => key === "input.content")?.body;
+		const content = sections.find(({ key }) => key === "input.content");
+		if (
+			prefix?.kind === "capped" &&
+			prefix.textTruncated &&
+			content?.body.kind === "capped" &&
+			content.body.textDocument
+		) {
+			content.body = { ...content.body, id: prefix.id };
+		}
+	}
+	return { kind: "sections", ...detail, sections, projection };
 }
 
 function buildToolCardData(
@@ -4809,6 +4946,7 @@ function buildToolCardData(
 	const errorMessage = readNonEmptyString(item.tc, "errorMessage");
 	const denyMessage = nonEmptyTrimmed(item.tc.permissionDenyMessage);
 	const reflection = resolveToolReflection(item, ctx, hasPendingPermission);
+	const truncation = truncatedPayloadFields(inputJson, outputJson);
 	return {
 		toolName: item.tc.toolName,
 		summary: toolSummary(item.tc, ctx),
@@ -4836,22 +4974,16 @@ function buildToolCardData(
 			: {}),
 		...(errorMessage ? { errorMessage } : {}),
 		...toolTimingFields(item.tc, category, metadata),
-		// How much of this payload is STILL a preview (the full one has not been
-		// fetched). Counted AFTER the substitutions above, so a fetched payload
-		// reports zero — which is what makes the summary row disappear and the
-		// card shrink once the user loads the full content.
-		//
-		// A COUNT plus a byte total rather than a boolean: field-level truncation
-		// can cut several fields of one call, and the notice reports both.
-		// Height-affecting (it decides whether the notice row is reserved).
-		...truncatedPayloadFields(inputJson, outputJson),
+		// Completeness only: the fetch gate clears after substitution even if
+		// the original projection still reserves a full-height scroll box.
+		...truncation,
 		// Reflection notice (danger / plan / task / question gate). Replaces the
 		// permission area, and is MEASURED — the row's height is final on first
 		// paint instead of being corrected by a ResizeObserver afterwards.
 		reflection,
 		// Expanded detail region height model (line counts / body lines / px).
 		// null when the tool call has no meaningful detail body.
-		detail: classifyToolDetail({
+		detail: classifyCardDetail(item, ctx, !!truncation.truncatedLeafCount, {
 			toolCallId: resolveToolDetailRef(item).toolCallId,
 			...(item.dedupeSuffix ? { occurrence: item.dedupeSuffix } : {}),
 			...(item.tc.toolUseId ? { toolUseId: item.tc.toolUseId } : { previewId: toolItemKey(item) }),
@@ -4860,14 +4992,7 @@ function buildToolCardData(
 			status: item.tc.status,
 			inputJson: applyPendingPlanFallback(inputJson, item, ctx),
 			outputJson,
-			metadata: isCommunicationTool(item.tc)
-				? {
-						...asObject(metadata),
-						_sendDeliveryTargets: asObject(item.tc)._sendDeliveryTargets,
-						targetCount:
-							asObject(metadata).targetCount ?? asObject(item.tc)._sendDeliveryTargetCount,
-					}
-				: metadata,
+			metadata: detailMetadata(item, metadata),
 			isStreaming,
 			...(errorMessage ? { errorMessage } : {}),
 			// The reviewer's note on the permission decision lives in a TOP-LEVEL
@@ -5085,7 +5210,7 @@ function toolUpstreamPeer(item: AdapterToolItem, ctx: AdapterContext): ToolUpstr
 	return {
 		status: item.tc.status ?? null,
 		isStreaming: isStreamingToolItem(item),
-		hasPendingPermission: ctx.resolveHasPendingPermission?.(item.tc.toolUseId) ?? false,
+		hasPendingPermission: hasLivePermission(item, ctx),
 		reflectionStatus: resolveToolReflectionStatus(item, ctx) ?? null,
 		// Name + input let the detector ask whether this peer runs in the SAME parallel
 		// group as the call being judged. Without them a concurrent sibling is
@@ -5127,7 +5252,12 @@ function blockAsToolUpstreamPeer(
 		// A live request can exist before the row's status re-read; the explicit
 		// resolver is authoritative when it knows this id.
 		hasPendingPermission:
-			(toolUseId ? ctx.resolveHasPendingPermission?.(toolUseId) === true : false) ||
+			(!!toolUseId &&
+				!TERMINAL_TOOL_ROW_STATUSES.has(status ?? "") &&
+				ctx.resolveHasPendingPermission?.(
+					toolUseId,
+					typeof block.tcId === "string" ? block.tcId : undefined,
+				) === true) ||
 			status === "pending",
 		reflectionStatus: reflection?.status ?? null,
 		toolName:
@@ -5194,7 +5324,7 @@ function isQueuedBehindUpstreamTools(
 	return isToolQueuedBehindUpstream({
 		status: item.tc.status ?? null,
 		isStreaming: isStreamingToolItem(item),
-		hasPendingPermission: ctx.resolveHasPendingPermission?.(item.tc.toolUseId) ?? false,
+		hasPendingPermission: hasLivePermission(item, ctx),
 		reflectionStatus: resolveToolReflectionStatus(item, ctx) ?? null,
 		// This call's own name/input: the detector needs both sides to decide whether
 		// they land in one parallel group.
@@ -5209,7 +5339,9 @@ function resolveToolReflectionStatus(
 	ctx: AdapterContext,
 ): string | undefined {
 	const suggestions = item.tc.permissionSuggestions;
-	const live = ctx.resolvePendingPermissionSuggestions?.(item.tc.toolUseId);
+	const live = TERMINAL_TOOL_ROW_STATUSES.has(item.tc.status ?? "")
+		? undefined
+		: ctx.resolvePendingPermissionSuggestions?.(item.tc.toolUseId, item.tc.id);
 	if (!Array.isArray(live) && !Array.isArray(suggestions)) return undefined;
 	const parsed = getPermissionReflectionSuggestion({
 		suggestions: Array.isArray(live) ? live : null,
@@ -5236,7 +5368,9 @@ function resolveToolReflection(
 	hasPendingPermission: boolean,
 ): ReflectionNoticeData | null {
 	const suggestions = item.tc.permissionSuggestions;
-	const live = ctx.resolvePendingPermissionSuggestions?.(item.tc.toolUseId);
+	const live = TERMINAL_TOOL_ROW_STATUSES.has(item.tc.status ?? "")
+		? undefined
+		: ctx.resolvePendingPermissionSuggestions?.(item.tc.toolUseId, item.tc.id);
 	const parsed = getPermissionReflectionSuggestion({
 		suggestions: Array.isArray(live) ? live : null,
 		permissionSuggestions: Array.isArray(suggestions) ? suggestions : null,
@@ -5495,7 +5629,8 @@ function applyPendingPlanFallback(
 	// body must win over it rather than yield to it.
 	const existing = readLeafText(asObject(input).plan);
 	if (existing !== undefined && hasUsablePlanBody(existing)) return input;
-	const pendingPlan = ctx.resolvePendingPlan(item.tc.toolUseId);
+	if (TERMINAL_TOOL_ROW_STATUSES.has(item.tc.status ?? "")) return input;
+	const pendingPlan = ctx.resolvePendingPlan(item.tc.toolUseId, item.tc.id);
 	if (!pendingPlan?.trim()) return input;
 	return { ...asObject(input), plan: pendingPlan };
 }
@@ -5572,7 +5707,7 @@ function toolTraceItem(
 		iconColor: cleared ? "gray" : ctx.resolveToolColor?.(item.tc.toolName, item.tc.inputJson),
 		toolName: item.tc.toolName,
 		category,
-		key: toolItemKey(item),
+		key: toolItemKey(item, "row"),
 		summary,
 		status: item.tc.status ?? null,
 		// Height-neutral shimmer input — same contract as `reflectionStatus`.
@@ -5595,7 +5730,7 @@ function toolTraceItem(
 		identity: toolRowIdentity(item),
 		// Same value the standalone card carries, so the two renderings of this tool
 		// are pairable across an LOD change (see AdapterTraceItem.unitId).
-		unitId: toolItemKey(item),
+		unitId: toolItemKey(item, "row"),
 		...(canDrillDown ? { canDrillDown: true } : {}),
 		// The drilled-in card is the SAME card the call gets at L3+, including its
 		// permission area: a call blocked on a live request folds into the trace like
@@ -5622,7 +5757,7 @@ function toolTraceItem(
 								isSoleSubagent: false,
 								...(queuedBehindUpstream ? { queuedBehindUpstream: true } : {}),
 							},
-							ctx.resolveHasPendingPermission?.(item.tc.toolUseId) ?? false,
+							hasLivePermission(item, ctx),
 						),
 					}
 			: {}),
@@ -5960,11 +6095,13 @@ function adaptActivityItems(
 					runItems.push(candidate);
 				}
 			}
-			// Resolves the translation exactly as L3+ does, so both sides parse the same
-			// string and step `sN` means the same step. See reasoningRunDisplayText.
-			const text = reasoningRunDisplayText(
-				runItems.map((runItem) => runItem.block).filter((b): b is AdapterContentBlock => !!b),
-			);
+			// Folded and standalone rows parse the same original even when the
+			// translated run has a completely different number of headings.
+			const runBlocks = runItems
+				.map((entry) => entry.block)
+				.filter((b): b is AdapterContentBlock => !!b);
+			const text = canonicalReasoningRunText(runBlocks);
+			const translatedRunText = canonicalReasoningRunTranslation(runBlocks);
 			// The LIVE row is re-adapted on every stream delta (that is the cost of
 			// folding live content into the trace — see render-units.ts), and the plain
 			// parser is O(len), so a long reasoning stream would be O(len²) over the
@@ -6042,6 +6179,7 @@ function adaptActivityItems(
 				if (expanded) expandedIndices.push(traceItems.length);
 				traceItems.push({
 					title: reasoningStepTitle(row),
+					fixedReasoningFrame: true,
 					hasIcon: true,
 					iconColor: "grape",
 					key: rowKey,
@@ -6064,6 +6202,7 @@ function adaptActivityItems(
 						? reasoningStepUnitId(identity.messageId, identity.blockIndex, index)
 						: `reason-${keyBase}-${index}`,
 					...(bodyText != null ? { bodyText } : {}),
+					...(isLast && translatedRunText ? { translatedRunText } : {}),
 					...(liveTail && isLast ? { liveTail } : {}),
 				});
 			}
@@ -6097,9 +6236,7 @@ function adaptActivityItems(
 		// what the renderer paints and what the shell therefore records on a click. So
 		// the lookup has to use the same string; asking with the un-suffixed key would
 		// never match the reader's own second attempt.
-		const rowKey = item.dedupeSuffix
-			? `${toolItemKey(toolItem)}#${item.dedupeSuffix}`
-			: toolItemKey(toolItem);
+		const rowKey = toolItemKey(toolItem, "row");
 		// A call blocked on a live permission request is drilled open by the system:
 		// its card is the only host the approve/deny form has, and keeping the call a
 		// row of THIS trace (rather than splitting it out as a standalone card, which
@@ -6116,12 +6253,6 @@ function adaptActivityItems(
 			// Recorded by ITEM position, so the caller can tell whether it falls inside
 			// the trace's visible window (see `adaptActivityUnit`).
 			pinnedRowIndices.push(traceItems.length);
-		}
-		// `unitId` moves with the key: two calls sharing an id are still two distinct
-		// pieces of content.
-		if (item.dedupeSuffix) {
-			toolRow.key = rowKey;
-			if (toolRow.unitId) toolRow.unitId = `${toolRow.unitId}#${item.dedupeSuffix}`;
 		}
 		traceItems.push(toolRow);
 	}
@@ -6335,9 +6466,20 @@ function appendCardSpecs(
 	out: ElementSpec[],
 	specs: ElementSpec[],
 	previousCard: ElementSpec | undefined,
+	publishedFrames?: ReadonlyMap<string, PublishedCardFrame>,
 ): ElementSpec | undefined {
 	for (const spec of specs) {
 		if (isConnectableCardSpec(spec)) {
+			// A newly inserted team divider or a trimmed neighbour must not
+			// change either the inner wrapping width or the divider reservation.
+			const frame = publishedFrames?.get(spec.key);
+			if (frame) {
+				setCardRunContext(spec, frame !== "standalone", frame !== "joined");
+				if (frame !== "standalone") spec.publishedInRun = true;
+				previousCard = undefined;
+				out.push(spec);
+				continue;
+			}
 			setCardRunContext(spec, previousCard !== undefined, true);
 			if (previousCard) setCardRunContext(previousCard, true, false);
 			previousCard = spec;
@@ -6358,7 +6500,13 @@ export function adaptRenderUnits(
 ): ElementSpec[] {
 	const out: ElementSpec[] = [];
 	let previousCard: ElementSpec | undefined;
+	let previousBatch: number | undefined;
 	for (const unit of units) {
+		// Only cards first laid out together share a frame. A later page or
+		// streaming suffix cannot remove a published card's border or add a divider.
+		const batch = unit.kind === "segment" ? unit.seg.layoutBatch : undefined;
+		if (batch !== previousBatch) previousCard = undefined;
+		previousBatch = batch;
 		const unitFirstIndex = out.length;
 		if (unit.kind === "activity") {
 			out.push(adaptActivityUnit(unit.items, unit.key, ctx, unit.roundFold));
@@ -6367,7 +6515,12 @@ export function adaptRenderUnits(
 			out.push(unit.spec);
 			previousCard = undefined;
 		} else if (isAssistantCardSegment(unit.seg)) {
-			previousCard = appendCardSpecs(out, adaptSegment(unit.seg, ctx), previousCard);
+			previousCard = appendCardSpecs(
+				out,
+				adaptSegment(unit.seg, ctx),
+				previousCard,
+				unit.publishedFrames,
+			);
 		} else {
 			out.push(...adaptSegment(unit.seg, ctx));
 			previousCard = undefined;

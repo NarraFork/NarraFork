@@ -95,17 +95,9 @@ export interface VListErrorNoticeActions {
 	 * editor and the model probe. Rows are zero-DOM copies and cannot own a modal.
 	 */
 	ruleModal: ReactNode;
-	/**
-	 * Whether an error card with this text may offer the provider fix. Handed to
-	 * the document build as `canOfferProviderFix`: the fix is a labelled button on
-	 * its own row, so its presence changes the card's measured height and must be
-	 * known during adaptation, not at paint time.
-	 */
+	/** Eligibility determines which labels appear, not the fixed action strip's height. */
 	canOfferProviderFix: (errorText: string) => boolean;
-	/**
-	 * Whether an error card with this text may offer the model probe. Same measured-
-	 * row contract as `canOfferProviderFix` — it shares that button row.
-	 */
+	/** Whether the user may test the resolved model for this particular error. */
 	canOfferModelTest: (errorText: string) => boolean;
 }
 
@@ -183,7 +175,15 @@ export function useVListErrorNoticeActions(
 	const markRetryableLabel = t("markRetryable");
 
 	const resolve = useMemo<ErrorNoticeActionsResolver>(() => {
-		const cache = new Map<string, ErrorNoticeActions>();
+		const cache = new Map<
+			string,
+			{
+				text: string;
+				requestId?: string;
+				diagnostics?: ApiRequestDiagnostics;
+				actions: ErrorNoticeActions;
+			}
+		>();
 		return (
 			messageId: string | undefined,
 			errorText: string,
@@ -191,13 +191,18 @@ export function useVListErrorNoticeActions(
 		) => {
 			if (!enabled || !messageId) return undefined;
 			const cached = cache.get(messageId);
-			if (cached) return cached;
-			// Whether the fix BUTTON exists was already decided during adaptation (it
-			// occupies a measured row), so this only makes the painted button live for
-			// the rows that carry it.
+			const requestId = diagnostics?.recordingRequestId;
+			// A same-id replacement can change eligibility or the recorded request.
+			// Never reuse a privileged handler or request target from the previous row.
+			if (
+				cached &&
+				cached.text === errorText &&
+				cached.requestId === requestId &&
+				cached.diagnostics === diagnostics
+			)
+				return cached.actions;
 			const offerImageGenFix = imageGenFix.canFix(errorText);
 			const offerModelTest = modelTest.canTest(errorText);
-			const requestId = diagnostics?.recordingRequestId;
 			const target =
 				requestId && /^req_[A-Za-z0-9_-]{1,160}$/.test(requestId)
 					? { narratorId, requestId, errorText, diagnostics }
@@ -215,13 +220,19 @@ export function useVListErrorNoticeActions(
 				dismissing: dismissingId === messageId,
 				markRetryableLabel,
 				...(offerImageGenFix
-					? { onDisableImageGen: imageGenFix.run, disablingImageGen: imageGenFix.busy }
+					? {
+							onDisableImageGen: imageGenFix.run,
+							disableImageGenLabel: imageGenFix.label,
+							disablingImageGen: imageGenFix.busy,
+						}
 					: {}),
 				// The dialog opens for THIS row's text, so the probe reports against the
 				// error the reader clicked rather than whichever card rendered last.
-				...(offerModelTest ? { onTestModel: () => modelTest.open(errorText) } : {}),
+				...(offerModelTest
+					? { onTestModel: () => modelTest.open(errorText), testModelLabel: modelTest.label }
+					: {}),
 			};
-			cache.set(messageId, actions);
+			cache.set(messageId, { text: errorText, requestId, diagnostics, actions });
 			return actions;
 		};
 		// The whole resolver is rebuilt (dropping its cache) whenever the fix's
@@ -233,9 +244,11 @@ export function useVListErrorNoticeActions(
 		dismissingId,
 		markRetryableLabel,
 		imageGenFix.canFix,
+		imageGenFix.label,
 		imageGenFix.run,
 		imageGenFix.busy,
 		modelTest.canTest,
+		modelTest.label,
 		modelTest.open,
 		narratorId,
 		dump.download,

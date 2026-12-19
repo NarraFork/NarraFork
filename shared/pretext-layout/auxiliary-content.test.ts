@@ -323,7 +323,7 @@ describe("auxiliary content projection", () => {
 				{ kind: "tool-run", items: [ask], sourceMessages: [msg] },
 				{ lod: 3, compactAuxiliaryContent: true, resolveQuestionStatus: () => questionStatus },
 			);
-			expect(spec.opts?.preferOpen).toBe(questionStatus !== "answered");
+			expect(spec.opts?.preferOpen).toBe(true);
 		}
 	});
 

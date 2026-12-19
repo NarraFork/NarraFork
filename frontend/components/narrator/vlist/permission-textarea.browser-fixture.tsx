@@ -46,7 +46,9 @@ import {
 	planTextareaHeight,
 	xsTextareaHeight,
 } from "./measure/measure-permission";
+import { measureToolCall } from "./measure/measure-tool-call";
 import { RenderAskUserQuestion, RenderInlinePermission } from "./render/RenderPermission";
+import { RenderToolCall } from "./render/RenderToolCall";
 import { buildAsyncQuestionNode, buildPermissionNode } from "./vlist-permission-bridge";
 import { predictInlinePermission } from "./vlist-permission-prediction";
 
@@ -132,7 +134,7 @@ export interface TextareaReading {
 }
 
 export interface CardReading {
-	/** The card's painted outer height (px): what the vlist's form reporter reads. */
+	/** The form content's natural outer height, measured by the test only. */
 	rendered: number;
 	/** The model's height for the same card. */
 	measured: number;
@@ -140,7 +142,7 @@ export interface CardReading {
 	/**
 	 * The feedback box's rows: painted, and as the vlist predicts them for the request's first
 	 * frame (`predictInlinePermission`, the same placeholder the card shows); null for an
-	 * AskUserQuestion, whose height the vlist does not predict.
+	 * AskUserQuestion, which has no feedback box.
 	 */
 	feedback: { painted: number; predicted: number } | null;
 	/** The model's textarea row (`typographyMetrics().line.xsBase`) and xs size. */
@@ -184,8 +186,7 @@ export async function measure(
 									activePermissionId: permission.id,
 								}}
 							>
-								{/* The vlist's form reporter: a block formatting context, so the form's
-								    top margin is inside the height it reads. */}
+								{/* Include the form's top margin when testing the natural height. */}
 								<div data-testid="form" style={{ display: "flow-root" }}>
 									{host === "inbox" ? (
 										<InlinePermission permission={permission} />
@@ -480,6 +481,86 @@ export async function purePath(
 	} finally {
 		setTypography({ letterSpacingPercent: 0 });
 	}
+}
+
+/** The banner uses browser-only subscriptions. Exercise the actual scroll frame and
+ * submit button, not just the textarea metrics or a mock of the form. */
+export async function submitLongQuestion() {
+	ensureTypographyCssVars();
+	await instance.changeLanguage("en");
+	setTypography({ fontScalePercent: 100, lineHeightScalePercent: 100 });
+	const { container, mounted } = mountHost();
+	const permission = permissionOf("ask");
+	permission.inputJson = {
+		questions: [{ ...ASK_QUESTION, description: "Long prompt. ".repeat(300) }],
+	};
+	const prediction = predictInlinePermission(permission, { innerWidth: 338, canDecide: true });
+	const measured = measureToolCall(
+		{
+			toolName: "AskUserQuestion",
+			toolUseId: permission.toolUseId,
+			status: "pending",
+			category: "ask",
+			summary: ASK_QUESTION.header,
+			permissionForm: { prediction },
+		},
+		360,
+		1,
+		{ hasPendingPermission: true, opened: false },
+	);
+	const queryClient = new QueryClient({
+		defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+	});
+	queryClient.setQueryData(["settings"], { agent: { questionReflectionEnabled: false } });
+	let submission = "";
+	const node = buildPermissionNode(permission, {
+		onQuestionSubmit: (id, answers) => {
+			submission = `${id}:${Object.values(answers).join()}`;
+		},
+		onQuestionDeny: () => {},
+	});
+	flushSync(() =>
+		mounted.render(
+			<I18nextProvider i18n={instance}>
+				<MantineProvider theme={mantineTheme}>
+					<QueryClientProvider client={queryClient}>
+						<div style={{ width: 360 }}>
+							<RenderToolCall measured={measured} permissionSlot={node} />
+							<div data-next-row />
+						</div>
+					</QueryClientProvider>
+				</MantineProvider>
+			</I18nextProvider>,
+		),
+	);
+	await nextFrame();
+	const frame = container.querySelector<HTMLElement>("[data-nf-permission-form]");
+	const radio = frame?.querySelector<HTMLInputElement>('input[type="radio"]');
+	const next = container.querySelector<HTMLElement>("[data-next-row]");
+	if (!frame || !radio || !next) throw new Error("question not mounted");
+	const before = next.offsetTop;
+	flushSync(() => radio.click());
+	await nextFrame();
+	const submit = [...frame.querySelectorAll("button")].find((button) =>
+		button.textContent?.includes(instance.t("narrator:submitAnswer")),
+	);
+	if (!submit) throw new Error("missing submit");
+	submit.scrollIntoView({ block: "nearest" });
+	const rect = frame.getBoundingClientRect();
+	const control = submit.getBoundingClientRect();
+	const visible = control.top >= rect.top && control.bottom <= rect.bottom + 1;
+	const scrolled = frame.scrollTop > 0;
+	flushSync(() => submit.click());
+	await nextFrame();
+	return {
+		before,
+		after: next.offsetTop,
+		visible,
+		scrolled,
+		submission,
+		height: frame.clientHeight,
+		predicted: measured.permissionFormHeight,
+	};
 }
 
 /** The measure host, with a fresh root (the previous one unmounted). */

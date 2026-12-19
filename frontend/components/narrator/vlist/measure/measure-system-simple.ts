@@ -20,6 +20,7 @@
  * Chrome constants come from CONTRACT.md §3/§4 and pretext-fonts.ts.
  */
 
+import type { HistoryFallback } from "@shared/history-display";
 import {
 	accumulateFrame,
 	DEFAULT_RENDER_LOD,
@@ -49,7 +50,15 @@ export type SystemSimpleKind =
 	| "compact"
 	| "segment_compact"
 	| "merge_summary"
+	| "history_fallback"
 	| "publication_result";
+
+/** Address only: no text, block index, or permission to read the message payload. */
+export interface HistoryFallbackData extends HistoryFallback {
+	kind: "history_fallback";
+	messageId: string;
+	role: string;
+}
 
 /**
  * Render payload carried on the prepared block. Height is fully determined by
@@ -133,6 +142,7 @@ export const SYSTEM_SIMPLE_CARD_HEIGHTS: Record<SystemSimpleKind, number> = {
 	compact: COMPACT_CARD_HEIGHT,
 	segment_compact: SEGMENT_COMPACT_CARD_HEIGHT,
 	merge_summary: MERGE_SUMMARY_CARD_HEIGHT,
+	history_fallback: MERGE_SUMMARY_CARD_HEIGHT,
 };
 
 /**
@@ -169,7 +179,7 @@ const NO_TEXT_MEASURE: LineMetricsResolver = () => ({ lineCount: 1, maxLineWidth
  */
 export function measureSystemSimpleCard(
 	kind: SystemSimpleKind,
-	data: SystemSimpleData,
+	data: SystemSimpleData | HistoryFallbackData,
 	contentWidth: number,
 	_lod: RenderLod = DEFAULT_RENDER_LOD,
 ): MeasuredElement {

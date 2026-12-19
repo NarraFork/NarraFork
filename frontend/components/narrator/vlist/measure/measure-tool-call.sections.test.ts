@@ -569,7 +569,7 @@ describe("measureToolDetail — sections", () => {
 		expect(d.sections?.[0]?.measuredBody.markdown).toBe(true);
 	});
 
-	it("forwards the viewport height so a nested plan body uses the 0.85× cap", async () => {
+	it("keeps a nested plan at the same cap across viewport changes", async () => {
 		const m = await mod();
 		const planSection: Section[] = [
 			{
@@ -586,9 +586,8 @@ describe("measureToolDetail — sections", () => {
 		];
 		const tall = await measureSections(planSection, WIDTH, 1000);
 		const short = await measureSections(planSection, WIDTH, 400);
-		expect(tall.height).toBeGreaterThan(short.height);
-		expect(short.sections?.[0]?.measuredBody.appliedCap).toBe(Math.round(400 * 0.85));
-		void m;
+		expect(tall.height).toBe(short.height);
+		expect(short.sections?.[0]?.measuredBody.appliedCap).toBe(m.DETAIL_CAPS.plan);
 	});
 
 	it("an empty section list has no phantom body", async () => {

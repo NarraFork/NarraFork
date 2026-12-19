@@ -162,6 +162,47 @@ test("Outline Ask slots use the real row reporter for growth, answer shrink and 
 	}
 });
 
+test("an expanded specialized card never requests missing input until its disclosure is clicked", async () => {
+	const base = propsFor("unused");
+	const data: Parameters<typeof measureToolCall>[0] = {
+		toolName: "GenUI",
+		toolUseId: "unloaded",
+		summary: "form",
+		category: "generic",
+		status: "success",
+		truncatedLeafCount: 1,
+		detail: { kind: "sections", sections: [], deferred: true },
+	};
+	const measured = measureToolCall(data, 640, 5);
+	const request = mock(() => {});
+	const props: ExactRowProps = {
+		...base,
+		item: { spec: { key: "tool-unloaded", kind: "tool-call", data }, measured },
+		height: measured.height,
+		hitHeight: measured.height,
+		renderLabels: {
+			...base.renderLabels,
+			textPreview: { expand: "Expand", collapse: "Collapse" },
+			toolCall: { sections: {} },
+		} as ExactRowProps["renderLabels"],
+		viewControls: {
+			isWrapped: () => true,
+			isSourceShown: () => false,
+			toggleWrap: noop,
+			toggleSource: noop,
+			openFullscreen: noop,
+			requestDeferredDetail: request,
+		},
+	};
+	await act(async () => root.render(<Host rows={[{ props }]} />));
+	expect(request).not.toHaveBeenCalled();
+	const button = container.querySelector<HTMLButtonElement>("[data-vlist-load-detail]");
+	expect(button?.textContent).toContain("Expand");
+	await act(async () => button?.click());
+	expect(request).toHaveBeenCalledTimes(1);
+	expect(request).toHaveBeenCalledWith({ specKey: "tool-unloaded", traceItemIndex: undefined });
+});
+
 test("the real ExactRow memo receives a same-key content/measurement update", async () => {
 	const before = propsFor("original body");
 	await act(async () => root.render(<Host rows={[{ props: before }]} />));

@@ -22,6 +22,7 @@ export const COMMUNICATION_ERROR_MAX_CHARS = 2048;
 export interface MeasureCommunicationBubbleInput {
 	message: string;
 	messageBody?: { text?: string; textTruncated?: boolean };
+	fixedMessageFrame?: boolean;
 	sourceTruncated?: boolean;
 	messageTruncated?: boolean;
 	status?: string;
@@ -41,6 +42,7 @@ export interface MeasuredCommunicationBubble extends MeasuredElement {
 	warningText: string;
 	viewFullTop: number;
 	isTruncated: boolean;
+	fixedMessageFrame?: boolean;
 }
 
 export function measureCommunicationBubble(
@@ -57,7 +59,8 @@ export function measureCommunicationBubble(
 	const body = measureInjectionBubble({ markdown: sourceText }, contentWidth, lod, opts);
 	// True upstream truncation also needs an in-place fetch/disclosure affordance
 	// even when the available prefix happens to be short.
-	if (isTruncated) {
+	const fixedMessageFrame = input.fixedMessageFrame === true;
+	if (isTruncated || fixedMessageFrame) {
 		body.textPreview = {
 			...(body.textPreview ?? {
 				sourceText,
@@ -74,7 +77,12 @@ export function measureCommunicationBubble(
 				body.textPreview?.buttonHeight || typographyMetrics().line.xs + TEXT_PREVIEW_BUTTON_GAP,
 		};
 	}
-	const bodyHeight = body.frame.contentHeight + (body.textPreview?.buttonHeight ?? 0);
+	// Both the inline expansion and fullscreen can hydrate this message. In
+	// either state, scroll the real content *inside* the same disclosure frame.
+	const bodyHeight =
+		(fixedMessageFrame
+			? typographyMetrics().line.body * TEXT_PREVIEW_LINES
+			: body.frame.contentHeight) + (body.textPreview?.buttonHeight ?? 0);
 	const hasError =
 		Boolean(input.error) ||
 		input.status === "fail" ||
@@ -84,12 +92,15 @@ export function measureCommunicationBubble(
 	let bottom = body.bodyTop + bodyHeight;
 	const errorTop = hasError ? bottom + INJECTION_NOTE_GAP : -1;
 	const warningTop = !hasError && input.warning ? bottom + INJECTION_NOTE_GAP : -1;
-	if (hasError) bottom = errorTop + lineHeight;
-	else if (warningTop >= 0) bottom = warningTop + lineHeight;
+	// A receipt, warning or per-target failure may land alone after success.
+	// The status line is one shared slot; the text (or its absence) never owns it.
+	bottom += INJECTION_NOTE_GAP + lineHeight;
 	const viewFullTop = isTruncated ? bottom + INJECTION_NOTE_GAP : -1;
-	if (isTruncated) bottom = viewFullTop + lineHeight;
+	// Hide the obsolete loading/error action once fulfilled, not its slot.
+	if (isTruncated || fixedMessageFrame) bottom += INJECTION_NOTE_GAP + lineHeight;
 	return {
 		form: "communication",
+		...(fixedMessageFrame ? { fixedMessageFrame: true } : {}),
 		textPreview: body.textPreview,
 		height: bottom + INJECTION_BUBBLE_PADDING,
 		blocks: body.blocks,
