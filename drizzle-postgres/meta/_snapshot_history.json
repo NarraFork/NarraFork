@@ -816,6 +816,14 @@
 			"prevId": "a21f26d3-05a1-4f49-90bb-80e866ea7765",
 			"version": "7",
 			"snapshotDigest": "00b61a63e6e9d0563b347da647329bb5761add5e4edc81924fdb942b91ed591e"
+		},
+		{
+			"idx": 102,
+			"tag": "0102_drop-legacy-tool-output",
+			"id": "17b7717a-26dc-4932-a37c-37b840a2a865",
+			"prevId": "704b6f9e-7771-4251-9bbd-0b5899ce9e51",
+			"version": "7",
+			"snapshotDigest": "96bd7d0a0b7cc9ad3b3e29025c62aa66a3f633a28822bbd55d74b26b516e3aa6"
 		}
 	]
 }

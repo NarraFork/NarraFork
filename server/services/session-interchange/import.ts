@@ -124,9 +124,12 @@ export interface ImportSessionResult {
 	warnings: InterchangeWarning[];
 }
 
+/** A ledger row to insert, with the result that goes to its side row. */
+type ImportedToolCall = typeof narratorToolCalls.$inferInsert & { outputJson: unknown };
+
 type Insertable = {
 	message: typeof narratorMessages.$inferInsert;
-	toolCalls: Array<typeof narratorToolCalls.$inferInsert>;
+	toolCalls: ImportedToolCall[];
 	isCompact: boolean;
 };
 
@@ -177,7 +180,7 @@ function rowBytes(row: Insertable): number {
 	let bytes = JSON.stringify(row.message.contentJson ?? null).length;
 	for (const call of row.toolCalls) {
 		bytes += JSON.stringify(call.inputJson ?? null).length;
-		bytes += typeof call.legacyOutputJson === "string" ? call.legacyOutputJson.length : 0;
+		bytes += typeof call.outputJson === "string" ? call.outputJson.length : 0;
 	}
 	return bytes;
 }
@@ -299,7 +302,7 @@ function assistantRow(
 	ctx: BuildContext,
 ): Insertable {
 	const content: Array<Record<string, unknown>> = [];
-	const toolCalls: Array<typeof narratorToolCalls.$inferInsert> = [];
+	const toolCalls: ImportedToolCall[] = [];
 	for (const block of message.blocks) {
 		if (block.type === "text") {
 			content.push({ type: "text", text: clampText(block.text, ctx.warnings) });
@@ -346,7 +349,7 @@ function assistantRow(
 				toolUseId: block.id,
 				toolName: block.name,
 				inputJson: input,
-				legacyOutputJson: output,
+				outputJson: output,
 				status: result && !result.isError ? "success" : "fail",
 				errorMessage: result ? (result.isError ? output : null) : "Imported without a result",
 				executionAttempt: ownsSubagent ? 1 : 0,
@@ -412,11 +415,9 @@ async function insertRows(
 						isCompact: row.isCompact ? 1 : 0,
 					})
 					.run();
-				for (const { legacyOutputJson, ...call } of row.toolCalls) {
-					tx.insert(narratorToolCalls)
-						.values({ ...call, legacyOutputJson: null })
-						.run();
-					writeToolOutputSync(tx, call.id, legacyOutputJson);
+				for (const { outputJson, ...call } of row.toolCalls) {
+					tx.insert(narratorToolCalls).values(call).run();
+					writeToolOutputSync(tx, call.id, outputJson);
 				}
 			}
 		});

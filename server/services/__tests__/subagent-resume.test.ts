@@ -1,4 +1,5 @@
 /** Subsequent entries use the normal session path, even for a child with a historical Agent result. */
+
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,6 +7,7 @@ import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { modelInputText, rowsAsHistory } from "../../../tests/fixtures/model-input";
 import { cleanDb } from "../../../tests/setup";
+import { insertToolCalls, storedToolOutput } from "../../../tests/tool-output";
 import {
 	backgroundTasks,
 	narratorMessageRefs,
@@ -141,21 +143,19 @@ function seed(shape: (typeof shapes)[number] = shapes[0]) {
 	db.insert(narratorMessageRefs)
 		.values({ id: "origin-ref", narratorId: PARENT, messageId: "origin-message", seq: 1 })
 		.run();
-	db.insert(narratorToolCalls)
-		.values({
-			id: ORIGIN_ROW,
-			narratorId: PARENT,
-			messageId: "origin-message",
-			toolUseId: ORIGIN,
-			toolName: "Agent",
-			inputJson: {},
-			legacyOutputJson: "FIRST RESULT",
-			status: "success",
-			executionIdentityVersion: 1,
-			executionAttempt: 1,
-			createdAt: NOW,
-		})
-		.run();
+	insertToolCalls(db, {
+		id: ORIGIN_ROW,
+		narratorId: PARENT,
+		messageId: "origin-message",
+		toolUseId: ORIGIN,
+		toolName: "Agent",
+		inputJson: {},
+		outputJson: "FIRST RESULT",
+		status: "success",
+		executionIdentityVersion: 1,
+		executionAttempt: 1,
+		createdAt: NOW,
+	});
 	message("task", "user", "the task", ORIGIN);
 	message("first-reply", "assistant", "first answer", ORIGIN);
 }
@@ -221,9 +221,7 @@ function scriptPasses() {
 	});
 }
 
-const toolOutput = () =>
-	db.select().from(narratorToolCalls).where(eq(narratorToolCalls.id, ORIGIN_ROW)).get()
-		?.legacyOutputJson;
+const toolOutput = () => storedToolOutput(sqlite, ORIGIN_ROW);
 
 /** The parent's Send: a receipted tool call of the parent session. */
 function sendCall() {

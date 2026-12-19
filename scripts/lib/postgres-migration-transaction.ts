@@ -16,10 +16,9 @@ import { isDeepStrictEqual, stripVTControlCharacters } from "node:util";
 import {
 	appendGeneratedModelHistoryTriggers,
 	generatedModelHistoryTriggerContract,
-	MODEL_HISTORY_REVISION_CONTRACT,
-	modelHistoryContractInstalled,
 	modelHistoryContractOnlyContract,
 	modelHistoryContractOnlySql,
+	modelHistoryTriggerOnlyConflict,
 	modelHistoryTriggerSuffix,
 	renderModelHistoryContractSql,
 	splitGeneratedModelHistoryTriggers,
@@ -691,17 +690,16 @@ export async function executePostgresMigrations(
 		if (operation === "baseline" && before.mode === "baseline")
 			return result(operation, before, false);
 		// Refused before Drizzle runs: an installer's plain CREATE statements fail on a replay.
-		if (
-			triggersOnly &&
-			modelHistoryContractInstalled(
-				parseJournal(before.journalText).entries.map((prior) =>
-					readBounded(join(folder, `${prior.tag}.sql`), MAX_SQL_BYTES).toString(),
-				),
-				MODEL_HISTORY_REVISION_CONTRACT,
-			)
-		)
+		const installed = triggersOnly
+			? modelHistoryTriggerOnlyConflict(
+					parseJournal(before.journalText).entries.map((prior) =>
+						readBounded(join(folder, `${prior.tag}.sql`), MAX_SQL_BYTES).toString(),
+					),
+				)
+			: undefined;
+		if (installed)
 			throw new Error(
-				`An earlier migration already installs ${MODEL_HISTORY_REVISION_CONTRACT}; a trigger-only migration would install it twice`,
+				`An earlier migration already installs ${installed}; a trigger-only migration would install it twice`,
 			);
 		owned = makeStage(root);
 		let files: Record<string, string | Uint8Array>;
@@ -850,7 +848,7 @@ export async function executePostgresMigrations(
 				: undefined;
 			if (triggersOnly && (!onlyContract || rawSql !== DRIZZLE_CUSTOM_MIGRATION_PLACEHOLDER))
 				throw new Error(
-					"A trigger-only migration installs only the current model-history contract, once its schema is in place",
+					"A trigger-only migration installs only the model-history contract its schema reads, once its schema is in place",
 				);
 			const triggerContract =
 				onlyContract ??

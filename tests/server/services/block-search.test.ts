@@ -123,10 +123,13 @@ describe("global message search with block hits", () => {
 
 	it("excerpts a tool-only hit from the tool's stored output and names the tool call", async () => {
 		sqlite.run(
-			`INSERT INTO narrator_tool_calls (id, narrator_id, message_id, tool_use_id, tool_name, output_json, block_id, created_at)
-			 VALUES ('tc1', 'n1', 'tooling', 'call-tooling-call', 'Read', ?, 'tooling-call', ?)`,
-			[JSON.stringify({ text: 'line one\nexport const giraffe = "tall"' }), NOW],
+			`INSERT INTO narrator_tool_calls (id, narrator_id, message_id, tool_use_id, tool_name, block_id, created_at)
+			 VALUES ('tc1', 'n1', 'tooling', 'call-tooling-call', 'Read', 'tooling-call', ?)`,
+			[NOW],
 		);
+		sqlite.run("INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES ('tc1', ?)", [
+			JSON.stringify({ text: 'line one\nexport const giraffe = "tall"' }),
+		]);
 		const [group] = await searchService.search({
 			query: "giraffe",
 			entities: ["messages"],

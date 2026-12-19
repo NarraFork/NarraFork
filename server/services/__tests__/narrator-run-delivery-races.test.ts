@@ -1,17 +1,18 @@
 /** Races at independent run admission and settlement must not deliver a child result. */
+
 import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { and, eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
+import { insertToolCalls, storedToolOutput } from "../../../tests/tool-output";
 import {
 	backgroundTasks,
 	narratorBufferedMessages,
 	narratorMessageRefs,
 	narratorMessages,
 	narrators,
-	narratorToolCalls,
 	runtimePublicationOutbox,
 } from "../../db/schema";
 import type { ProviderAdapter } from "../../lib/agent/provider";
@@ -122,21 +123,19 @@ function seed() {
 	db.insert(narratorMessageRefs)
 		.values({ id: "origin-ref", narratorId: CALLER, messageId: "origin-message", seq: seq++ })
 		.run();
-	db.insert(narratorToolCalls)
-		.values({
-			id: ORIGIN_ROW,
-			narratorId: CALLER,
-			messageId: "origin-message",
-			toolUseId: ORIGIN,
-			toolName: "Agent",
-			inputJson: {},
-			legacyOutputJson: "PENDING",
-			status: "running",
-			executionIdentityVersion: 1,
-			executionAttempt: 1,
-			createdAt: NOW,
-		})
-		.run();
+	insertToolCalls(db, {
+		id: ORIGIN_ROW,
+		narratorId: CALLER,
+		messageId: "origin-message",
+		toolUseId: ORIGIN,
+		toolName: "Agent",
+		inputJson: {},
+		outputJson: "PENDING",
+		status: "running",
+		executionIdentityVersion: 1,
+		executionAttempt: 1,
+		createdAt: NOW,
+	});
 }
 
 /** Scripted model passes: each step may block, then replies with a persisted answer. */
@@ -169,11 +168,7 @@ function scriptPasses(
 	return calls;
 }
 
-const toolOutput = () =>
-	String(
-		db.select().from(narratorToolCalls).where(eq(narratorToolCalls.id, ORIGIN_ROW)).get()
-			?.legacyOutputJson,
-	);
+const toolOutput = () => String(storedToolOutput(sqlite, ORIGIN_ROW));
 const taskRow = () => db.select().from(backgroundTasks).where(eq(backgroundTasks.id, RUN)).get();
 const sessionRow = () => db.select().from(narrators).where(eq(narrators.id, RUN)).get();
 const notices = () =>

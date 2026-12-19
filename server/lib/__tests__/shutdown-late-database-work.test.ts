@@ -194,14 +194,8 @@ function sandbox(options: {
 		stopTableRetentionMaintenance: async () => {
 			trace.push("tableRetention.stop");
 		},
-		stopToolOutputClearedBackfill: async () => {
-			trace.push("toolOutputCleared.stop");
-		},
 		stopNarratorContextBlobsBackfill: async () => {
 			trace.push("narratorContextBlobs.stop");
-		},
-		stopToolOutputsBackfill: async () => {
-			trace.push("toolOutputs.stop");
 		},
 		stopNotificationBackgroundWork: (input: { deadlineAt: number }) => {
 			trace.push("notificationBackground.stop");

@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } 
 import { EventEmitter } from "node:events";
 import { eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
+import { storedToolOutput } from "../../../tests/tool-output";
 import {
 	narratorBufferedMessages,
 	narratorMessageRefs,
@@ -612,10 +613,7 @@ for (const recovery of [false, true])
 				]);
 			} finally {
 				if (saved) deleteUploadedMedia(ROOT, saved.mediaId);
-				const persisted = await db.query.narratorToolCalls.findFirst({
-					where: eq(narratorToolCalls.id, row.toolCallId),
-				});
-				for (const ref of toolMediaBlocks(persisted?.legacyOutputJson)) {
+				for (const ref of toolMediaBlocks(storedToolOutput(sqlite, row.toolCallId))) {
 					if (
 						ref &&
 						typeof ref === "object" &&

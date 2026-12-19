@@ -522,6 +522,8 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 		// way `narrator-service.ts` does for forked transcripts, rather than round-tripping
 		// every user row through JS during startup.
 		"blobFn",
+		// The batched move of legacy tool results before the column drop pages the ledger by rowid.
+		"rowid",
 	],
 	"server/db/schema.ts": ["drizzleDialect", "json1"],
 	// Recall dispatches through the search/read ports; dialect-specific access stays there.
@@ -777,14 +779,9 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	"server/services/subagent-file-changes.ts": ["drizzleDialect", "indexHint"],
 	// Retention runs only on SQLite; `alias` (self-join for child segments) is from sqlite-core.
 	"server/services/table-retention-maintenance.ts": ["drizzleDialect"],
-	// One-time sharded rowid walk that flags pre-column cleared tool outputs (SQLite-only).
-	"server/services/tool-output-cleared-backfill.ts": ["handle", "rowid"],
 	// One-time sharded rowid walk that moves legacy narrator blobs to their side table
 	// (SQLite-only; PostgreSQL moves them in its migration).
 	"server/services/narrator-context-blobs-backfill.ts": ["driver", "handle", "rowid"],
-	// One-time sharded rowid walk that moves legacy tool results to their side table
-	// (SQLite-only; PostgreSQL copies them in the migration that drops the column).
-	"server/services/tool-outputs-backfill.ts": ["driver", "handle", "rowid"],
 	// Side-table helpers: the `*Sync`/`*Native` executors are SQLite; `*Query` is portable.
 	"server/services/narrator-context-blobs.ts": ["driver", "drizzleDialect"],
 	"server/services/token-recalculation-sqlite.ts": ["driver"],

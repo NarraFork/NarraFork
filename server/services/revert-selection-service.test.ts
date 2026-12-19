@@ -2009,8 +2009,11 @@ describe("bounded metadata collection and drift", () => {
 	test("metadata is deterministic, no raw text/input/output returned, and database is not changed", async () => {
 		const t = tool(1, "Read");
 		sqlite
+			.query("UPDATE narrator_tool_calls SET input_json='private command input' WHERE id=?")
+			.run(t.id);
+		sqlite
 			.query(
-				"UPDATE narrator_tool_calls SET input_json='private command input',output_json='private raw output' WHERE id=?",
+				"INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES (?, 'private raw output') ON CONFLICT (tool_call_id) DO UPDATE SET output_json = excluded.output_json",
 			)
 			.run(t.id);
 		const before = sqlite.query<{ n: number }, []>("SELECT total_changes() AS n").get()?.n;

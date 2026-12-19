@@ -135,8 +135,12 @@ const failureOf = (promise: Promise<unknown>) => promise.catch((error: unknown) 
 					answers: { key: "answer\0😄" },
 				});
 				await client.sql.unsafe(
-					"INSERT INTO narrator_tool_calls(id,narrator_id,message_id,tool_use_id,tool_name,input_json,output_json,status,created_at) VALUES ('ask','fork','visible','ask-use','AskUserQuestion',$1,$2,'success','now')",
-					[ask, "output\0literal".replace("\0", "\\u0000")],
+					"INSERT INTO narrator_tool_calls(id,narrator_id,message_id,tool_use_id,tool_name,input_json,status,created_at) VALUES ('ask','fork','visible','ask-use','AskUserQuestion',$1,'success','now')",
+					[ask],
+				);
+				await client.sql.unsafe(
+					"INSERT INTO narrator_tool_outputs(tool_call_id,output_json) VALUES ('ask',$1)",
+					["output\0literal".replace("\0", "\\u0000")],
 				);
 				const legacyAskExtraction = await failureOf(
 					client.sql.unsafe(

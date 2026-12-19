@@ -3,6 +3,7 @@ import { clearedToolOutput, isClearedToolOutput } from "@shared/storage-retentio
 import { and, eq, inArray } from "drizzle-orm";
 import { Hono } from "hono";
 import { testEnvironment } from "../../../tests/preload";
+import { insertToolCalls, setStoredToolOutput } from "../../../tests/tool-output";
 import { db, sqlite } from "../../db";
 import {
 	narratorMessageRefs,
@@ -72,21 +73,19 @@ function tool(
 	db.insert(narratorMessageRefs)
 		.values({ id: generateId(), narratorId, messageId, seq: createdNarrators.length })
 		.run();
-	db.insert(narratorToolCalls)
-		.values({
-			id,
-			narratorId,
-			messageId,
-			toolUseId,
-			toolName: opts?.toolName ?? "Write",
-			inputJson: opts?.inputJson ?? { content: "allowed input" },
-			legacyOutputJson: opts?.outputJson ?? { content: "allowed output" },
-			outputCleared: isClearedToolOutput(opts?.outputJson),
-			executionIdentityVersion: 1,
-			status: "success",
-			createdAt: now,
-		})
-		.run();
+	insertToolCalls(db, {
+		id,
+		narratorId,
+		messageId,
+		toolUseId,
+		toolName: opts?.toolName ?? "Write",
+		inputJson: opts?.inputJson ?? { content: "allowed input" },
+		outputJson: opts?.outputJson ?? { content: "allowed output" },
+		outputCleared: isClearedToolOutput(opts?.outputJson),
+		executionIdentityVersion: 1,
+		status: "success",
+		createdAt: now,
+	});
 	return { id, messageId, toolUseId, narratorId };
 }
 
@@ -873,7 +872,7 @@ describe("tool detail unique selection and bounded payload reads", () => {
 		const own = narrator();
 		const allowed = tool(own.id, "oversized-detail");
 		sqlite.run(
-			"UPDATE narrator_tool_calls SET output_json = '\"' || printf('%.*c', ?, 'x') || '\"' WHERE id = ?",
+			"UPDATE narrator_tool_outputs SET output_json = '\"' || printf('%.*c', ?, 'x') || '\"' WHERE tool_call_id = ?",
 			[32 * 1024 * 1024 + 1, allowed.id],
 		);
 		const trace = traceToolReads();
@@ -944,9 +943,10 @@ describe("committed tool detail reads", () => {
 				new AbortController().signal,
 				async () => {
 					db.update(narratorToolCalls)
-						.set({ inputJson: null, legacyOutputJson: clearedToolOutput(now), outputCleared: true })
+						.set({ inputJson: null, outputCleared: true })
 						.where(eq(narratorToolCalls.id, stored.id))
 						.run();
+					setStoredToolOutput(sqlite, stored.id, JSON.stringify(clearedToolOutput(now)));
 				},
 			),
 		).rejects.toBeInstanceOf(NotFoundError);

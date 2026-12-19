@@ -22,10 +22,12 @@
  * the keyword matcher all exercised for real). No `mock.module`: the seams used here are
  * ordinary arguments, and Bun's module mocks are process-wide.
  */
+
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { knowledgeGrantRows } from "../../../tests/fixtures/knowledge-grants";
 import { historyStrings, sentHistory } from "../../../tests/fixtures/model-input";
+import { insertToolCalls } from "../../../tests/tool-output";
 import { db } from "../../db";
 import {
 	aclGrants,
@@ -468,7 +470,7 @@ describe("buffered knowledge hint reaches the resumed executor input", () => {
 			messageId,
 			seq: ++deliverySeq,
 		});
-		await db.insert(narratorToolCalls).values({
+		await insertToolCalls(db, {
 			id: toolCallId,
 			narratorId: parentNarratorId,
 			messageId,
@@ -477,7 +479,7 @@ describe("buffered knowledge hint reaches the resumed executor input", () => {
 			executionAttempt: 1,
 			executionIdentityVersion: 1,
 			status: "success",
-			legacyOutputJson: "Previous run result",
+			outputJson: "Previous run result",
 			createdAt: nowIso(),
 		});
 		await db.insert(narrators).values({

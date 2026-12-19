@@ -4,7 +4,11 @@ import { getTableColumns } from "drizzle-orm";
 import { migrate } from "drizzle-orm/bun-sql/migrator";
 import { withPostgres } from "../../../../tests/db/pg-test-harness";
 import { createPostgresClient } from "../../../db/postgres-client";
-import { narratorMessages, narratorToolCalls } from "../../../db/postgres-schema";
+import {
+	narratorMessages,
+	narratorToolCalls,
+	narratorToolOutputs,
+} from "../../../db/postgres-schema";
 import {
 	createPostgresNarratorDisplayPagePort,
 	readNarratorDisplayMessages,
@@ -130,7 +134,10 @@ test("PG display port invalid URL/connection errors never expose credential sent
 						"INSERT INTO narrator_message_refs(id,narrator_id,message_id,seq) VALUES ('owner-ref','owner','shared',0),('fork-ref','fork','shared',3),('private-ref','private','private-message',0)",
 					);
 					await client.sql.unsafe(
-						`INSERT INTO narrator_tool_calls(id,narrator_id,message_id,tool_use_id,tool_name,input_json,output_json,status,execution_attempt,created_at) VALUES ('old','owner','shared','use','Bash','{}',repeat('DISCARDED_BAD_JSON',1200000),'success',1,'now'),('a','owner','shared','use','Bash','{}','null','pending',10,'now'),('z','owner','shared','use','Bash','{}','{}','success',10,'now')`,
+						`INSERT INTO narrator_tool_calls(id,narrator_id,message_id,tool_use_id,tool_name,input_json,status,execution_attempt,created_at) VALUES ('old','owner','shared','use','Bash','{}','success',1,'now'),('a','owner','shared','use','Bash','{}','pending',10,'now'),('z','owner','shared','use','Bash','{}','success',10,'now')`,
+					);
+					await client.sql.unsafe(
+						"INSERT INTO narrator_tool_outputs(tool_call_id,output_json) VALUES ('old',repeat('DISCARDED_BAD_JSON',1200000)),('a','null'),('z','{}')",
 					);
 					await client.sql.unsafe(
 						"UPDATE narrator_tool_calls SET execution_identity_version=1,execution_origin_tool_call_id='origin',execution_segment_id='segment',execution_device_id='exact-device',execution_cwd='/真实/cwd',execution_path_flavor='posix',resolved_file_path='/真实/cwd/file',canonical_file_path='/canonical/file',runtime_generation=2,device_selection_source='explicit',is_background=true,permission_suggestions='[]',owned_paths_json='[]',cost_missing_fields='[]' WHERE id='z'",
@@ -141,12 +148,15 @@ test("PG display port invalid URL/connection errors never expose credential sent
 					] as const) {
 						const columns = getTableColumns(table) as Record<string, { name: string }>;
 						for (const descriptor of descriptors) {
-							// The DTO keeps outputJson; the ledger property is legacyOutputJson (same column).
-							const field =
+							// The DTO's outputJson is the call's narrator_tool_outputs row, and
+							// hasComposerDocument is a presence flag over composer_document.
+							const column =
 								table === narratorToolCalls && descriptor.field === "outputJson"
-									? "legacyOutputJson"
-									: descriptor.field;
-							expect(descriptor.column).toBe(columns[field].name);
+									? narratorToolOutputs.outputJson
+									: descriptor.field === "hasComposerDocument"
+										? columns.composerDocument
+										: columns[descriptor.field];
+							expect(descriptor.column).toBe(column.name);
 						}
 					}
 					const rows = await read();
@@ -195,9 +205,12 @@ test("PG display port invalid URL/connection errors never expose credential sent
 						"UPDATE narrator_messages SET content_json=$1 WHERE id='shared'",
 						[JSON.stringify(content)],
 					);
+					await client.sql.unsafe("UPDATE narrator_tool_calls SET input_json=$1 WHERE id='z'", [
+						JSON.stringify(input),
+					]);
 					await client.sql.unsafe(
-						"UPDATE narrator_tool_calls SET input_json=$1,output_json=$2 WHERE id='z'",
-						[JSON.stringify(input), JSON.stringify({ _text: cjk, _metadata: { ok: true } })],
+						"UPDATE narrator_tool_outputs SET output_json=$1 WHERE tool_call_id='z'",
+						[JSON.stringify({ _text: cjk, _metadata: { ok: true } })],
 					);
 					const originalParse = JSON.parse;
 					let mainRawParses = 0;
@@ -240,16 +253,19 @@ test("PG display port invalid URL/connection errors never expose credential sent
 						statusCode: 413,
 						code: "DISPLAY_PAGE_BUDGET_EXCEEDED",
 					});
+					await client.sql.unsafe("UPDATE narrator_tool_calls SET input_json=$1 WHERE id='z'", [
+						JSON.stringify({ dense: Array.from({ length: 17_000 }, () => false) }),
+					]);
 					await client.sql.unsafe(
-						"UPDATE narrator_tool_calls SET input_json=$1,output_json='null' WHERE id='z'",
-						[JSON.stringify({ dense: Array.from({ length: 17_000 }, () => false) })],
+						"UPDATE narrator_tool_outputs SET output_json='null' WHERE tool_call_id='z'",
 					);
 					expect(await failureOf(read())).toMatchObject({
 						statusCode: 413,
 						code: "DISPLAY_PAGE_BUDGET_EXCEEDED",
 					});
+					await client.sql.unsafe("UPDATE narrator_tool_calls SET input_json='{}' WHERE id='z'");
 					await client.sql.unsafe(
-						"UPDATE narrator_tool_calls SET input_json='{}',output_json='null' WHERE id='z'",
+						"UPDATE narrator_tool_outputs SET output_json='null' WHERE tool_call_id='z'",
 					);
 					await client.sql.unsafe(
 						"UPDATE narrator_messages SET content_json=$1 WHERE id='shared'",

@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
+import { insertToolCalls } from "../../../tests/tool-output";
 import {
 	narratorBufferedMessages,
 	narratorMessageRefs,
@@ -25,6 +26,7 @@ import {
 	runtimePublicationOutbox,
 } from "../../db/schema";
 import type { ProviderAdapter } from "../../lib/agent/provider";
+import { toolOutputJson } from "../tool-call-output";
 
 // Prefix/history workers need the same file-backed database as the run/compact paths.
 const { db, sqlite } = await import("../../db");
@@ -124,21 +126,19 @@ function callerCall() {
 		.set({ contentJson: [{ type: "tool_use", id: ORIGIN, name: "Agent", input: {} }] })
 		.where(eq(narratorMessages.id, "caller-turn"))
 		.run();
-	db.insert(narratorToolCalls)
-		.values({
-			id: ORIGIN_ROW,
-			narratorId: CALLER,
-			messageId: "caller-turn",
-			toolUseId: ORIGIN,
-			toolName: "Agent",
-			inputJson: {},
-			legacyOutputJson: "START RECEIPT",
-			status: "success",
-			executionIdentityVersion: 1,
-			executionAttempt: 1,
-			createdAt: NOW,
-		})
-		.run();
+	insertToolCalls(db, {
+		id: ORIGIN_ROW,
+		narratorId: CALLER,
+		messageId: "caller-turn",
+		toolUseId: ORIGIN,
+		toolName: "Agent",
+		inputJson: {},
+		outputJson: "START RECEIPT",
+		status: "success",
+		executionIdentityVersion: 1,
+		executionAttempt: 1,
+		createdAt: NOW,
+	});
 }
 
 /** Legacy history-placement metadata remains readable without authorizing delivery. */
@@ -247,10 +247,10 @@ for (const shape of shapes) {
 			expect(String(row?.substatus)).not.toContain("interrupted");
 			// A local failure never rewrites the independent caller's completed start receipt.
 			const output = db
-				.select()
+				.select({ outputJson: toolOutputJson })
 				.from(narratorToolCalls)
 				.where(eq(narratorToolCalls.id, ORIGIN_ROW))
-				.get()?.legacyOutputJson;
+				.get()?.outputJson;
 			expect(output).toBe("START RECEIPT");
 			expect(terminal.logicalRunId).toBeTruthy();
 			await getRuntimePublicationService().flushRecipient(CALLER);
@@ -285,8 +285,11 @@ for (const shape of shapes) {
 			expect(String(row?.errorMessage)).toContain("Compact failed");
 			// No run, so nothing is delivered to the caller.
 			expect(
-				db.select().from(narratorToolCalls).where(eq(narratorToolCalls.id, ORIGIN_ROW)).get()
-					?.legacyOutputJson,
+				db
+					.select({ outputJson: toolOutputJson })
+					.from(narratorToolCalls)
+					.where(eq(narratorToolCalls.id, ORIGIN_ROW))
+					.get()?.outputJson,
 			).toBe("START RECEIPT");
 		});
 	});

@@ -963,7 +963,7 @@ export const databaseCleanupService = {
 						// The WHERE clause mirrors the preview exactly, checkpoint exclusion
 						// included: a divergence here would clear rows the preview promised to
 						// keep, and the checkpoint rows are the file-history replay source.
-						// A result moved to narrator_tool_outputs goes with its ledger payload.
+						// The result lives in narrator_tool_outputs and goes with its ledger payload.
 						const cleared = sqlite.transaction(() => {
 							const moved = sqlite
 								.prepare(
@@ -975,10 +975,10 @@ export const databaseCleanupService = {
 							const ledger = sqlite
 								.prepare(
 									`UPDATE narrator_tool_calls
-								 SET input_json = NULL, output_json = NULL, output_cleared = FALSE
+								 SET input_json = NULL, output_cleared = FALSE
 								 WHERE created_at <= ?
 									 AND is_file_history_checkpoint = 0
-									 AND (input_json IS NOT NULL OR output_json IS NOT NULL)`,
+									 AND (input_json IS NOT NULL OR output_cleared)`,
 								)
 								.run(cutoffIso);
 							return numberFromRow(moved?.changes) + numberFromRow(ledger?.changes);

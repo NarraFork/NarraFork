@@ -12,6 +12,7 @@ import {
 import { drizzle } from "drizzle-orm/bun-sqlite";
 import { cleanDb, getTestDb } from "../../../tests/setup";
 import { openSchemaCopyAt } from "../../../tests/sqlite-schema-image";
+import { setStoredToolOutput } from "../../../tests/tool-output";
 import * as relations from "../../db/relations";
 import * as schema from "../../db/schema";
 import { toolOutputSql } from "../../lib/tool-output-sql";
@@ -786,10 +787,11 @@ describe("atomic storage history retention", () => {
 	test("clearing an obsolete attempt never removes the adopted attempt's input", async () => {
 		const { id, messageId } = await tool();
 		sqlite.run(
-			`INSERT INTO narrator_tool_calls (id,narrator_id,message_id,tool_use_id,tool_name,status,input_json,output_json,execution_attempt,created_at)
-			VALUES ('new-attempt','owner',?,'wire','Bash','success','{"command":"new attempt input"}','"new output"',99,?)`,
+			`INSERT INTO narrator_tool_calls (id,narrator_id,message_id,tool_use_id,tool_name,status,input_json,execution_attempt,created_at)
+			VALUES ('new-attempt','owner',?,'wire','Bash','success','{"command":"new attempt input"}',99,?)`,
 			[messageId, AT],
 		);
+		setStoredToolOutput(sqlite, "new-attempt", '"new output"');
 		sync.flushChangedEnvelopes();
 		expect((await clear(id, true)).cleared).toBe(true);
 		expect(

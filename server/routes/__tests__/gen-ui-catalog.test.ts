@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { GenUiFileReference } from "@shared/gen-ui-files";
 import { Hono } from "hono";
+import { insertToolCalls } from "../../../tests/tool-output";
 import { AppError } from "../../lib/errors";
 import { createGenUiRoutes, type GenUiRouteDependencies } from "../gen-ui";
 
@@ -209,7 +210,7 @@ describe("GenUI file preview route", () => {
 		await db
 			.insert(narratorMessageRefs)
 			.values({ id: "ui-cow-ref", narratorId: parent, messageId, seq: 0 });
-		await db.insert(narratorToolCalls).values({
+		insertToolCalls(db, {
 			id: original.toolCallId,
 			narratorId: parent,
 			messageId,
@@ -217,7 +218,7 @@ describe("GenUI file preview route", () => {
 			toolName: "GenUI",
 			status: "success",
 			createdAt: now,
-			legacyOutputJson: { _metadata: { genUi: original } },
+			outputJson: { _metadata: { genUi: original } },
 		});
 		const fork = await narratorService.forkNarrator(parent, null, { inheritMode: "full" });
 		const copiedMessage = await narratorPersistence.copyOnWriteMessage(fork.id, messageId, {
@@ -234,7 +235,6 @@ describe("GenUI file preview route", () => {
 		const copiedOutput = await db.query.narratorToolOutputs.findFirst({
 			where: eq(narratorToolOutputs.toolCallId, copy.id),
 		});
-		expect(copy.legacyOutputJson).toBeNull();
 		expect(copiedOutput?.outputJson).toEqual({ _metadata: { genUi: original } });
 		const seen: GenUiFileReference[] = [];
 		const app = createGenUiRoutes({

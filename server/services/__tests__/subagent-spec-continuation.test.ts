@@ -21,7 +21,8 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { historyStrings, sentHistory } from "../../../tests/fixtures/model-input";
-import { db } from "../../db";
+import { setStoredToolOutput } from "../../../tests/tool-output";
+import { db, sqlite } from "../../db";
 import { narrators, narratorToolCalls } from "../../db/schema";
 import { projectSenderText } from "../../lib/agent/sender-projection";
 import { generateId } from "../../lib/id";
@@ -822,10 +823,13 @@ describe("persisted continuation reaches the next executor request", () => {
 							],
 						},
 					});
-					await db
+					const completed = await db
 						.update(narratorToolCalls)
-						.set({ status: "success", legacyOutputJson: "TOOL_RESULT_MARKER" })
-						.where(eq(narratorToolCalls.toolUseId, completedToolId));
+						.set({ status: "success" })
+						.where(eq(narratorToolCalls.toolUseId, completedToolId))
+						.returning({ id: narratorToolCalls.id });
+					for (const { id } of completed)
+						setStoredToolOutput(sqlite, id, JSON.stringify("TOOL_RESULT_MARKER"));
 					if (options.hints) {
 						await input.config.deliverInjectionRow?.({
 							content: "FRESH_SYS_HINT",

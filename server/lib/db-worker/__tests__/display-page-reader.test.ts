@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Worker as NodeWorker } from "node:worker_threads";
 import { getTableColumns } from "drizzle-orm";
-import { narratorMessages, narratorToolCalls } from "../../../db/schema";
+import { narratorMessages, narratorToolCalls, narratorToolOutputs } from "../../../db/schema";
 import {
 	type NarratorDisplayPagePort,
 	readDisplayFixtureMessages,
@@ -50,11 +50,14 @@ const NUMERIC_TOOL_FIELDS = new Set(
 	),
 );
 
+/** The ledger's columns: a call's result (`outputJson`) is its narrator_tool_outputs row. */
+const LEDGER_TOOL_COLUMNS = DISPLAY_TOOL_COLUMNS.filter(({ field }) => field !== "outputJson");
+
 /** Standalone fixtures, no app bootstrap, migrations or production connection. */
 function createFixture(sqlite: Database): void {
 	for (const [table, descriptors, numeric] of [
 		["narrator_messages", DISPLAY_MESSAGE_COLUMNS, NUMERIC_MESSAGE_FIELDS],
-		["narrator_tool_calls", DISPLAY_TOOL_COLUMNS, NUMERIC_TOOL_FIELDS],
+		["narrator_tool_calls", LEDGER_TOOL_COLUMNS, NUMERIC_TOOL_FIELDS],
 	] as const) {
 		sqlite.run(
 			`CREATE TABLE ${table} (${descriptors
@@ -127,19 +130,27 @@ function message(
 }
 
 function tool(sqlite: Database, id = "tool-1", overrides: Record<string, unknown> = {}): void {
-	insert(sqlite, "narrator_tool_calls", DISPLAY_TOOL_COLUMNS, {
+	const { outputJson, ...row } = {
+		outputJson: { _text: "成功", _metadata: { ok: true } } as unknown,
+		...overrides,
+	};
+	insert(sqlite, "narrator_tool_calls", LEDGER_TOOL_COLUMNS, {
 		id,
 		narratorId: "execution-owner",
 		messageId: "message-1",
 		toolUseId: "call-1",
 		toolName: "Bash",
 		inputJson: { command: "pwd" },
-		outputJson: { _text: "成功", _metadata: { ok: true } },
 		status: "success",
 		executionAttempt: 1,
 		createdAt: "2026-01-01T00:00:00.000Z",
-		...overrides,
+		...row,
 	});
+	if (outputJson !== null && outputJson !== undefined)
+		sqlite.run("INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES (?, ?)", [
+			id,
+			JSON.stringify(outputJson),
+		]);
 }
 
 let directory: string;
@@ -552,10 +563,9 @@ describe("real readonly display page worker", () => {
 				.map((key) => (key === "composerDocument" ? "hasComposerDocument" : key))
 				.sort(),
 		);
-		// The ledger's own column is `legacyOutputJson`; the DTO field is the effective result.
-		const toolField = (key: string) => (key === "legacyOutputJson" ? "outputJson" : key);
+		// The DTO's outputJson is the call's result, from its narrator_tool_outputs row.
 		expect(DISPLAY_TOOL_COLUMNS.map((column) => column.field).sort()).toEqual(
-			Object.keys(getTableColumns(narratorToolCalls)).map(toolField).sort(),
+			[...Object.keys(getTableColumns(narratorToolCalls)), "outputJson"].sort(),
 		);
 		for (const [descriptors, table] of [
 			[DISPLAY_MESSAGE_COLUMNS, narratorMessages],
@@ -564,13 +574,11 @@ describe("real readonly display page worker", () => {
 			const actualColumns = getTableColumns(table) as Record<string, { name: string }>;
 			for (const descriptor of descriptors)
 				expect(descriptor.column).toBe(
-					actualColumns[
-						descriptor.field === "hasComposerDocument"
-							? "composerDocument"
-							: descriptor.field === "outputJson" && table === narratorToolCalls
-								? "legacyOutputJson"
-								: descriptor.field
-					].name,
+					descriptor.field === "outputJson" && table === narratorToolCalls
+						? narratorToolOutputs.outputJson.name
+						: actualColumns[
+								descriptor.field === "hasComposerDocument" ? "composerDocument" : descriptor.field
+							].name,
 				);
 		}
 	});
@@ -642,7 +650,7 @@ describe("real readonly display page worker", () => {
 		// The discarded attempt is deliberately too large for the raw budget and invalid
 		// JSON: neither its body nor its parsing belongs to a display page.
 		tool(writer, "old", { executionAttempt: 1 });
-		writer.run("UPDATE narrator_tool_calls SET output_json = ? WHERE id = 'old'", [
+		writer.run("INSERT OR REPLACE INTO narrator_tool_outputs VALUES ('old', ?)", [
 			"bad-json".repeat(3_000_000),
 		]);
 		tool(writer, "a", { executionAttempt: 10 });
@@ -980,11 +988,14 @@ describe("real readonly display page worker", () => {
 			code: "DISPLAY_PAGE_REFERENCES_CHANGED",
 		});
 		tool(writer);
-		writer.run("UPDATE narrator_tool_calls SET output_json = 'malformed SECRET_PASSWORD'");
+		writer.run(
+			"INSERT OR REPLACE INTO narrator_tool_outputs SELECT id, 'malformed SECRET_PASSWORD' FROM narrator_tool_calls",
+		);
 		const failure = await read().catch((error: unknown) => error);
 		expect(failure).toMatchObject({ statusCode: 500, code: "DISPLAY_PAGE_INVALID_JSON" });
 		expect((failure as Error).message).not.toContain("SECRET_PASSWORD");
 		writer.run("DELETE FROM narrator_tool_calls");
+		writer.run("DELETE FROM narrator_tool_outputs");
 		writer.transaction(() => {
 			for (let index = 0; index < DISPLAY_PAGE_LIMITS.maxRows; index++)
 				tool(writer, `t-${index}`, { toolUseId: `u-${index}` });

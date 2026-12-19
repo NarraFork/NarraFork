@@ -7,6 +7,7 @@ import { drizzle } from "drizzle-orm/bun-sqlite";
 import { drizzle as drizzlePg } from "drizzle-orm/pg-proxy";
 import { Hono } from "hono";
 import { cleanDb, getTestDb } from "../../tests/setup";
+import { insertToolCalls } from "../../tests/tool-output";
 import type { db as appDb } from "../db";
 import * as relations from "../db/relations";
 import * as schema from "../db/schema";
@@ -87,25 +88,22 @@ function seed(database: typeof db) {
 		})
 		.run();
 	for (let i = 0; i < 6; i++) {
-		database
-			.insert(schema.narratorToolCalls)
-			.values({
-				id: `call-${i}`,
-				narratorId: "n",
-				messageId: "m",
-				toolUseId: `use-${i}`,
-				toolName: i % 2 ? "Bash" : "RetiredTool",
-				provider: i === 5 ? "  " : i % 2 ? "codex" : null,
-				status: i % 2 ? "fail" : "success",
-				errorMessage: i % 2 ? "failure" : null,
-				isBackground: i % 2 === 0,
-				inputJson: { description: "test command", command: "echo hello" },
-				legacyOutputJson: { text: i % 2 ? "needle" : "other" },
-				model: "test-model",
-				createdAt: time,
-				executionStartedAt: new Date(Date.parse(time) + Math.floor(i / 2) * 1000).toISOString(),
-			})
-			.run();
+		insertToolCalls(database, {
+			id: `call-${i}`,
+			narratorId: "n",
+			messageId: "m",
+			toolUseId: `use-${i}`,
+			toolName: i % 2 ? "Bash" : "RetiredTool",
+			provider: i === 5 ? "  " : i % 2 ? "codex" : null,
+			status: i % 2 ? "fail" : "success",
+			errorMessage: i % 2 ? "failure" : null,
+			isBackground: i % 2 === 0,
+			inputJson: { description: "test command", command: "echo hello" },
+			outputJson: { text: i % 2 ? "needle" : "other" },
+			model: "test-model",
+			createdAt: time,
+			executionStartedAt: new Date(Date.parse(time) + Math.floor(i / 2) * 1000).toISOString(),
+		});
 	}
 }
 function seedBoth() {
