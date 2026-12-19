@@ -1,5 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
-import { decodeBlockFrame } from "@frontend/lib/block-protocol";
+import { segmentMessages } from "@frontend/components/narrator/message/message-segments";
+import type { NarratorMsg } from "@frontend/components/narrator/narrator-panel-types";
+import { decodeBlockFrame, decodeBlockPage } from "@frontend/lib/block-protocol";
 import { TOOL_IO_BUDGETS } from "@shared/pretext-layout/tool-io-projection";
 import {
 	buildSubagentSummarySqlExpr,
@@ -487,7 +489,7 @@ describe("narratorService message query regressions", () => {
 		expect(emergency).toBeNull();
 	});
 
-	it("getPretextDocumentPage 构建树、截断大输出并过滤 ExitPlan→plan compact 包装消息", async () => {
+	it("getPretextDocumentPage 保留 ExitPlan 的分页身份，组合展示时才与 plan compact 合并", async () => {
 		seedBase();
 
 		insertMessage({
@@ -535,8 +537,23 @@ describe("narratorService message query regressions", () => {
 		const result = await narratorService.getPretextDocumentPage("n1", { limit: 20 });
 		expect(result.hasPrev).toBe(false);
 		expect(result.hasNext).toBe(false);
-		expect(result.messages.map((m: { id: string }) => m.id)).toEqual(["m-plan", "m-read"]);
-		expect(result.messages.map((m: { seq?: number }) => m.seq)).toEqual([1, 2]);
+		// Transport must keep the same canonical ids and seq whether the plan
+		// marker shares this page or the budget puts it on the next one.
+		expect(result.messages.map((m) => m.id)).toEqual(["m-exit", "m-plan", "m-read"]);
+		expect(result.messages.map((m) => m.seq)).toEqual([0, 1, 2]);
+		expect(result).toMatchObject({ minSeq: 0, maxSeq: 2 });
+		const split = await narratorService.getPretextDocumentPage("n1", { beforeSeq: 1, limit: 1 });
+		expect(split.messages).toEqual([result.messages[0]]);
+		expect(split).toMatchObject({ minSeq: 0, maxSeq: 0, hasNext: true, hasPrev: false });
+
+		// Check the original visible result through the actual v2 display path.
+		const { toBlockPage } = await import("../../../server/services/narrator-block-page");
+		const rows = decodeBlockPage(toBlockPage(result)).messages as unknown as NarratorMsg[];
+		const visible = segmentMessages(rows).flatMap((segment) =>
+			segment.kind === "message" ? [segment.msg] : segment.sourceMessages,
+		);
+		expect(visible.map((row) => row.id)).toEqual(["m-plan", "m-read"]);
+		expect(visible.map((row) => row.seq)).toEqual([1, 2]);
 
 		const readMsg = result.messages.find((m: { id: string }) => m.id === "m-read");
 		expect(readMsg?.children?.map((c: { id: string }) => c.id)).toEqual(["c-read"]);

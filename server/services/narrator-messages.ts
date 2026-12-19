@@ -4487,6 +4487,9 @@ const narratorMessageQueriesUnlocked = {
 		// the version, and the page's own consistency check would otherwise fire on
 		// the backfill it itself triggered.
 		const readBudget = { signal: opts.signal, deadlineAt };
+		// Only SQLite has lazy fork refs. Optional discovery must not route a
+		// normal tail read through the SQLite-only backfill admission check.
+		const canProbeLineage = modelHistoryDatabase.activeDatabaseBackend === "sqlite";
 		if (opts.beforeSeq != null && Number.isFinite(opts.beforeSeq)) {
 			await ensureRefsCoverSeq(
 				narratorId,
@@ -4612,7 +4615,7 @@ const narratorMessageQueriesUnlocked = {
 			// a sparse fork). Find the nearest *visible top-level* ancestor off main,
 			// then materialize through it once. Retrying the same empty cursor would
 			// never make progress. The ordinary version check still fences this read.
-			if (!window.pageRows.length && !ascending && aroundTarget == null) {
+			if (canProbeLineage && !window.pageRows.length && !ascending && aroundTarget == null) {
 				const before = opts.beforeSeq ?? Number.MAX_SAFE_INTEGER;
 				for (const step of await resolveLazyLineage(narratorId, readBudget)) {
 					const [older] = await readQuery(
@@ -4707,7 +4710,9 @@ const narratorMessageQueriesUnlocked = {
 			// history, so "no more rows here" is not the same as "start of history" —
 			// the lazy-aware probe keeps hasPrev true until the lineage is exhausted.
 			const probeUnmaterializedBelow = async (): Promise<boolean> =>
-				minSeq != null && (await hasUnmaterializedRefsBelow(narratorId, minSeq, readBudget));
+				canProbeLineage &&
+				minSeq != null &&
+				(await hasUnmaterializedRefsBelow(narratorId, minSeq, readBudget));
 			if (aroundTarget != null) {
 				hasPrev = omittedOlder || hasOlderAround || (await probeUnmaterializedBelow());
 				hasNext = omittedNewer || hasMoreInDirection;
