@@ -40,7 +40,8 @@ beforeEach(route);
 beforeAll(async () => {
 	route();
 	const state = await supervisor.ensure();
-	if (state.status !== "ready") throw new Error(`local executor is ${state.status}`);
+	if (state.status !== "ready")
+		throw new Error(`local executor is ${state.status}: ${state.reason}`);
 }, 180_000);
 
 afterAll(async () => {

@@ -262,8 +262,16 @@ jobs:
         working-directory: .
         run: bun test ./server/lib/agent/execution/__tests__/backend-consistency.executor.integration.ts
       - name: Run the git.workspace consistency cases against the local executor
-        if: runner.os == 'Windows' || runner.os == 'macOS'
+        if: runner.os == 'Windows'
         working-directory: .
+        run: bun test ./server/services/__tests__/git-workspace-consistency.executor.integration.ts
+      # The test home lives under the temporary directory, and macOS's default one is
+      # too long for the executor's socket path (sun_path); /tmp keeps it short.
+      - name: Run the git.workspace consistency cases against the local executor (macOS)
+        if: runner.os == 'macOS'
+        working-directory: .
+        env:
+          TMPDIR: /tmp
         run: bun test ./server/services/__tests__/git-workspace-consistency.executor.integration.ts
       # This explicit remote peer is separate from the fresh Host, which forbids helper bootstrap.
       - name: Build controlled remote editor fixture
