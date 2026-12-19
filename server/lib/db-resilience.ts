@@ -9,7 +9,12 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { isIntegrityCorruption } from "../db/integrity-protocol";
-import { DbBusyError, runInDbRetryScope, safeDbOperationLabel } from "./db-busy";
+import {
+	DbBusyError,
+	noticeDbLockContention,
+	runInDbRetryScope,
+	safeDbOperationLabel,
+} from "./db-busy";
 import { sqliteLockCode, UNCODED_LOCK_ERROR, workerFailureDetails } from "./db-worker/failure";
 import { logger } from "./logger";
 
@@ -162,6 +167,8 @@ export async function withDbRetry<T>(
 				throw err;
 			}
 
+			// Lets the write-lock probe (`db/write-lock-probe.ts`) report who held the lock.
+			noticeDbLockContention(operation);
 			const elapsedMs = Math.round((clock.now() - startedAt) * 100) / 100;
 			const delayMs = nextDbRetryDelay(attempt, policy, () => clock.random());
 			const exhausted =
