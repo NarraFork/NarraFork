@@ -241,7 +241,7 @@ export class TokenDanceProvider implements ProviderAdapter {
 		const parsed = parseModelId(model);
 		if (parsed.provider && parsed.provider !== "tokendance")
 			throw new Error("Invalid TokenDance model namespace.");
-		const catalog = (this.config.models ?? getTokenDanceCatalogModels()).find(
+		const catalog = getTokenDanceCatalogModels(this.config.models).find(
 			(entry) => entry.id === parsed.model,
 		);
 		// 设置页为这个模型显式选的协议优先于目录推荐。模型仍必须在目录里，否则没有上下文长度。

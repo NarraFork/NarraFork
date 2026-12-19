@@ -42,7 +42,7 @@ import { captureResponseStream, sanitizeHeaders } from "./request-dump";
 import { stringifyRequestBody } from "./request-json";
 import { parseJsonTextWithBody } from "./response-body";
 import { geminiResponseSchema, structuredResult } from "./response-format";
-import { requireGeminiTextCompletion } from "./stream-completion";
+import { requireTextCompletion } from "./stream-completion";
 import type { ToolLoadingTarget } from "./tool-loading";
 import { resolveToolJsonSchema } from "./tool-registry";
 import { type AgentToolUse, ApiError, type ResolvedToolDefinition } from "./types";
@@ -437,7 +437,7 @@ export class GeminiProvider implements ProviderAdapter {
 				throw createGeminiHttpError(response, errText);
 			}
 			const events = this.parseSSEStream(tap.stream);
-			yield* params.textOnly ? requireGeminiTextCompletion(events) : events;
+			yield* params.textOnly ? requireTextCompletion(events, "Gemini") : events;
 		} catch (error) {
 			params.requestDump?.setResponseError(error);
 			throw error;

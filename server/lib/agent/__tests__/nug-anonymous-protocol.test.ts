@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { setOutboundFetchOverrideForTest } from "../../net/outbound-fetch";
 import { setNugCachedModels } from "../../nug-model-cache";
+import {
+	forgetCachedPrefixAnchor,
+	rememberCachedPrefixAnchor,
+	runCachedPrefixFork,
+} from "../cached-prefix-fork";
 import { NugProvider } from "../nug-provider";
 import type { ChatParams, DbMessage, ParsedStreamEvent } from "../provider";
 
@@ -102,6 +107,60 @@ describe("NUG anonymous protocol rejection", () => {
 		expect(history.length).toBeGreaterThan(0);
 	});
 
+	for (const channel of ["openai", "anthropic"]) {
+		test(`${channel} gateway replay rejects a partial summary at EOF`, async () => {
+			const { provider, model } = fixture(channel);
+			const id = `partial-${channel}`;
+			const anchor = rememberCachedPrefixAnchor(
+				id,
+				provider,
+				{
+					model,
+					conversationId: id,
+					cwd: ".",
+					content: "parent",
+					history: [],
+					tools: [],
+					toolResults: [],
+				},
+				"nug",
+			);
+			const frame =
+				channel === "openai"
+					? { choices: [{ delta: { content: "partial" } }] }
+					: {
+							type: "content_block_delta",
+							index: 0,
+							delta: { type: "text_delta", text: "partial" },
+						};
+			let tail = "";
+			setOutboundFetchOverrideForTest(
+				async () =>
+					new Response(`data: ${JSON.stringify(frame)}\n\n${tail}`, {
+						headers: { "content-type": "text/event-stream" },
+					}),
+			);
+			try {
+				const run = () =>
+					runCachedPrefixFork({
+						narratorId: id,
+						anchor,
+						kind: "compact",
+						prompt: "summarize",
+						recordApiRequest: false,
+					});
+				await expect(run()).rejects.toThrow("disconnected before completion");
+				tail =
+					channel === "openai"
+						? 'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'
+						: 'data: {"type":"message_stop"}\n\n';
+				expect((await run()).text).toBe("partial");
+			} finally {
+				forgetCachedPrefixAnchor(id);
+				setOutboundFetchOverrideForTest(null);
+			}
+		});
+	}
 	test("replay verifies the original channel and protocol without changing shared images or active route", async () => {
 		const { provider, model, setChannelType } = fixture("openai");
 		const url = "data:image/png;base64,Y2FjaGVkLWltYWdl";

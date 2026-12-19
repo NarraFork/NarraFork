@@ -34,8 +34,11 @@ export function registerTokenDanceRuntime(value: TokenDanceRuntime): () => void 
 export function getTokenDanceRuntimeConfig() {
 	return runtime?.getTokenDanceRuntimeConfig();
 }
-export function getTokenDanceCatalogModels(): TokenDanceCatalogModel[] {
-	return runtime?.getTokenDanceCatalogModels() ?? [];
+/** Explicit snapshots are only for workers with no runtime bridge. An empty live catalog is authoritative. */
+export function getTokenDanceCatalogModels(
+	offlineModels: TokenDanceCatalogModel[] = [],
+): TokenDanceCatalogModel[] {
+	return runtime?.getTokenDanceCatalogModels() ?? offlineModels;
 }
 export function setTokenDanceRecoveryAction(
 	action: TokenDanceRecoveryAction | undefined,

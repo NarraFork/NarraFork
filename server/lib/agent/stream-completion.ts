@@ -14,9 +14,10 @@ export function attemptedToolCall(event: ParsedStreamEvent): boolean {
 	);
 }
 
-/** Gemini text-only requests must not turn a clean SSE EOF into a successful partial summary. */
-export async function* requireGeminiTextCompletion(
+/** A clean SSE EOF alone is not evidence of a complete text response. */
+export async function* requireTextCompletion(
 	events: AsyncIterable<ParsedStreamEvent>,
+	protocol: "Gemini" | "Chat Completions" | "Anthropic",
 ): AsyncGenerator<ParsedStreamEvent> {
 	let ended = false;
 	for await (const event of events) {
@@ -24,14 +25,14 @@ export async function* requireGeminiTextCompletion(
 		if (
 			event.stopReason &&
 			!event.invalidState &&
-			!/^(stop|completed)$/i.test(event.stopReason) &&
+			!/^(stop|completed|end_turn|stop_sequence)$/i.test(event.stopReason) &&
 			!attemptedToolCall(event)
 		) {
 			yield {
 				...event,
 				invalidState: {
 					reason: event.stopReason,
-					message: `Gemini text response ended with ${event.stopReason}`,
+					message: `${protocol} text response ended with ${event.stopReason}`,
 				},
 			};
 		} else {

@@ -65,6 +65,7 @@ import {
 import { stringifyRequestBody } from "./request-json";
 import { parseJsonResponseWithBody } from "./response-body";
 import { extractReasoningSummary, parseToolArguments } from "./response-format";
+import { requireTextCompletion } from "./stream-completion";
 import type { StreamProgress } from "./stream-progress";
 import { ToolInputStream, toolInputStreamFor } from "./tool-input-stream";
 import type { ToolLoadingChange, ToolLoadingStrategy, ToolLoadingTarget } from "./tool-loading";
@@ -2063,10 +2064,12 @@ export class AnthropicProvider implements ProviderAdapter {
 				throw createAnthropicApiError(response, errText);
 			}
 			if (!response.body) throw new Error("Anthropic API returned no body");
-			yield* parseAnthropicSSEStream(
+			const events = parseAnthropicSSEStream(
 				response.body,
 				getAnthropicEffectiveContextWindow(model, this.config),
+				params.textOnly,
 			);
+			yield* params.textOnly ? requireTextCompletion(events, "Anthropic") : events;
 		} catch (error) {
 			params.requestDump?.setResponseError(error);
 			throw error;
@@ -2470,6 +2473,7 @@ async function collectWebSearchStream(
 export async function* parseAnthropicSSEStream(
 	body: ReadableStream<Uint8Array>,
 	contextWindow?: number | null,
+	emitMessageStop = false,
 ): AsyncGenerator<ParsedStreamEvent> {
 	const decoder = new TextDecoder();
 	let buffer = "";
@@ -2558,6 +2562,7 @@ export async function* parseAnthropicSSEStream(
 				// Track stream integrity
 				if (event.type === "message_start") receivedMessageStart = true;
 				if (event.type === "content_block_start") receivedAnyContentBlock = true;
+				if (emitMessageStop && event.type === "message_stop") yield { stopReason: "end_turn" };
 
 				const events = parseAnthropicEvent(
 					event,
@@ -2583,6 +2588,7 @@ export async function* parseAnthropicSSEStream(
 
 				if (event.type === "message_start") receivedMessageStart = true;
 				if (event.type === "content_block_start") receivedAnyContentBlock = true;
+				if (emitMessageStop && event.type === "message_stop") yield { stopReason: "end_turn" };
 
 				const events = parseAnthropicEvent(
 					event,

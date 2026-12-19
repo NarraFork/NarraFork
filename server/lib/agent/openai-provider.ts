@@ -102,6 +102,7 @@ import {
 	openAIResponsesTextFormat,
 	structuredResult,
 } from "./response-format";
+import { requireTextCompletion } from "./stream-completion";
 import {
 	isStructuredOutputRejection,
 	modelLacksNativeStructuredOutput,
@@ -1309,7 +1310,10 @@ export class OpenAIProvider implements ProviderAdapter {
 						yield stampReasoningSource(evt, this.getActiveReasoningSource());
 					}
 				} else {
-					for await (const evt of this.parseSSEStreamWithDetection(capture.stream)) {
+					const events = parseSSEStream(capture.stream, params.textOnly);
+					for await (const evt of params.textOnly
+						? requireTextCompletion(events, "Chat Completions")
+						: events) {
 						yieldedEvent = true;
 						yield evt;
 					}
@@ -1328,21 +1332,6 @@ export class OpenAIProvider implements ProviderAdapter {
 			} finally {
 				capture.finish();
 			}
-		}
-	}
-
-	/**
-	 * Wrap parseSSEStream to detect Responses API format from Codex gateways.
-	 * Only relevant for "codex" mode — completions mode ignores the marker.
-	 */
-	private async *parseSSEStreamWithDetection(
-		body: ReadableStream<Uint8Array>,
-	): AsyncGenerator<ParsedStreamEvent> {
-		for await (const evt of parseSSEStream(body)) {
-			if (evt._responsesApi && this.apiMode === "codex") {
-				logger.debug("Codex gateway confirmed Responses API format");
-			}
-			yield evt;
 		}
 	}
 
@@ -3507,6 +3496,7 @@ interface ToolAccumEntry {
 
 async function* parseSSEStream(
 	body: ReadableStream<Uint8Array>,
+	emitStopReason = false,
 ): AsyncGenerator<ParsedStreamEvent> {
 	const decoder = new TextDecoder();
 	let buffer = "";
@@ -3540,7 +3530,7 @@ async function* parseSSEStream(
 					});
 				}
 				lineCount++;
-				const events = parseSSELine(line, toolAccum, currentEventType);
+				const events = parseSSELine(line, toolAccum, currentEventType, emitStopReason);
 				currentEventType = "";
 				for (const evt of events) {
 					yield evt;
@@ -3549,7 +3539,7 @@ async function* parseSSEStream(
 		}
 		// Process any remaining data in the buffer after stream ends
 		if (buffer.trim()) {
-			const events = parseSSELine(buffer, toolAccum, "");
+			const events = parseSSELine(buffer, toolAccum, currentEventType, emitStopReason);
 			for (const evt of events) {
 				yield evt;
 			}
@@ -3596,14 +3586,16 @@ function parseSSELine(
 	line: string,
 	toolAccum: Map<number, ToolAccumEntry>,
 	eventType?: string,
+	emitStopReason = false,
 ): ParsedStreamEvent[] {
 	const trimmed = line.trim();
-	if (!trimmed || trimmed === "data: [DONE]") return [];
-	if (!trimmed.startsWith("data: ")) return [];
+	if (!trimmed.startsWith("data:")) return [];
+	const payload = trimmed.slice(5).trimStart();
+	if (payload === "[DONE]") return emitStopReason ? [{ stopReason: "stop" }] : [];
 
 	let data: Record<string, unknown>;
 	try {
-		data = JSON.parse(trimmed.slice(6));
+		data = JSON.parse(payload);
 	} catch {
 		return [];
 	}
@@ -3764,6 +3756,7 @@ function parseSSELine(
 				acc.emitted = true;
 			}
 		}
+		if (emitStopReason) results.push({ stopReason: "completed" });
 		return results;
 	}
 
@@ -3858,6 +3851,7 @@ function parseSSELine(
 
 	// On any finish_reason, finalize
 	if (choice.finish_reason) {
+		if (emitStopReason) result.stopReason = choice.finish_reason;
 		logger.debug("OpenAI stream finish", {
 			finishReason: choice.finish_reason,
 			accumulatedToolCalls: toolAccum.size,
@@ -3935,7 +3929,13 @@ function parseSSELine(
 		}
 	}
 
-	if (result.text || result.toolUses || result.invalidState || result.reasoning) {
+	if (
+		result.stopReason ||
+		result.text ||
+		result.toolUses ||
+		result.invalidState ||
+		result.reasoning
+	) {
 		results.push(result);
 	}
 	return results;
