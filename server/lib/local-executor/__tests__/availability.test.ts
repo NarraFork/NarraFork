@@ -7,9 +7,10 @@ let answer: { status: "ready" } | { status: "unavailable"; reason: string } | "p
 	reason: "no Go",
 };
 let ensured = 0;
+let predatesIsReady = false;
 mock.module("../supervisor", () => ({
 	localExecutorSupervisor: () => ({
-		isReady: () => ready,
+		...(predatesIsReady ? {} : { isReady: () => ready }),
 		ensure: () => {
 			ensured++;
 			return answer === "pending" ? new Promise(() => {}) : Promise.resolve(answer);
@@ -31,6 +32,7 @@ beforeEach(() => {
 	ready = false;
 	answer = { status: "unavailable", reason: "no Go" };
 	ensured = 0;
+	predatesIsReady = false;
 	resetLocalExecutorAvailability();
 });
 
@@ -77,4 +79,15 @@ test("switched off, it is disabled without asking the supervisor", async () => {
 	settings.workspace = { ...previousWorkspace, localExecutor: false };
 	expect(await localExecutorAvailability([], 10)).toEqual({ endpoint: null, reason: "disabled" });
 	expect(ensured).toBe(0);
+});
+
+test("a supervisor kept from before isReady existed (hot reload) still answers", async () => {
+	predatesIsReady = true;
+	answer = { status: "ready" };
+	expect((await localExecutorAvailability([], 10)).endpoint).toBe("local-executor");
+	answer = { status: "unavailable", reason: "gone" };
+	expect((await localExecutorAvailability([], 10)).endpoint).toBeNull();
+	// Within the window it counts as not connected, without calling a missing method.
+	expect((await localExecutorAvailability([], 10)).endpoint).toBeNull();
+	expect(ensured).toBe(2);
 });

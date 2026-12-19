@@ -41,9 +41,9 @@ export async function localExecutorAvailability(
 	const { localExecutorSupervisor } = await import("./supervisor");
 	const supervisor = localExecutorSupervisor();
 	if (
-		!supervisor.isReady() &&
 		unavailableAt !== undefined &&
-		Date.now() - unavailableAt < LOCAL_EXECUTOR_RETRY_AFTER_MS
+		Date.now() - unavailableAt < LOCAL_EXECUTOR_RETRY_AFTER_MS &&
+		!connected(supervisor)
 	)
 		return { endpoint: null, reason: "unavailable" };
 	const result = await Promise.race([supervisor.ensure(), Bun.sleep(waitMs).then(() => null)]);
@@ -58,6 +58,15 @@ export async function localExecutorAvailability(
 	return features.every((feature) => supervisor.hasFeature(feature))
 		? { endpoint: LOCAL_EXECUTOR_ENDPOINT_ID }
 		: { endpoint: null, reason: "missingFeature" };
+}
+
+/**
+ * Whether the supervisor is connected now. A supervisor kept across a hot reload
+ * (`hotSafe`) keeps its old prototype, which may predate `isReady`; it then counts
+ * as not connected, and is asked again once the window has passed.
+ */
+function connected(supervisor: { isReady?: () => boolean }): boolean {
+	return typeof supervisor.isReady === "function" && supervisor.isReady();
 }
 
 /** Forget an earlier "unavailable" answer (tests). */
