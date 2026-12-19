@@ -2,7 +2,7 @@ import { narratorsApi } from "@frontend/lib/api/narrators";
 import type { PretextDocumentPageResult, TreeMessage } from "@frontend/lib/api/types";
 import { narratorLoadingMetrics } from "@frontend/lib/narrator-loading-metrics";
 import type { NarratorRoundsPage } from "@shared/narrator-rounds";
-import { isNestedRow } from "../message/nested-rows";
+import { endOfNestedRows, isNestedRow } from "../message/nested-rows";
 import { peekCachedPretextDocument } from "./pretext-document-cache";
 import { onPretextSessionChange, pretextSessionEpoch } from "./pretext-session-scope";
 
@@ -76,6 +76,10 @@ export interface PretextDocumentInput {
 const DEFAULT_PAGE_SIZE = 100;
 const MAX_PAGE_SIZE = 100;
 const DEFAULT_MAX_MESSAGES = 50_000;
+const MAX_PAGE_BYTES = 8 * 1024 * 1024;
+const MAX_WINDOW_PAGES = 100;
+const MAX_WINDOW_ROWS = 10_000;
+const MAX_WINDOW_BYTES = 32 * 1024 * 1024;
 /**
  * Sentinel `afterSeq` for "from the very start". Top-level ref seq is always >= 0
  * (allocated as `(max ?? -1) + 1`), and no cursor now means the tail page, so the
@@ -83,8 +87,14 @@ const DEFAULT_MAX_MESSAGES = 50_000;
  */
 const FROM_START_AFTER_SEQ = -1;
 
-function resolvePageSize(pageSize: number | undefined): number {
-	return Math.min(Math.max(Math.trunc(pageSize ?? DEFAULT_PAGE_SIZE), 1), MAX_PAGE_SIZE);
+function resolvePageSize(pageSize = DEFAULT_PAGE_SIZE): number {
+	if (!Number.isFinite(pageSize)) return DEFAULT_PAGE_SIZE;
+	return Math.min(Math.max(Math.trunc(pageSize), 1), MAX_PAGE_SIZE);
+}
+
+function resolveMaxMessages(maxMessages = DEFAULT_MAX_MESSAGES): number {
+	if (!Number.isFinite(maxMessages)) return DEFAULT_MAX_MESSAGES;
+	return Math.max(1, Math.trunc(maxMessages));
 }
 
 /**
@@ -113,8 +123,35 @@ function resolveFetchPage(
 }
 
 function assertValidMessageVersion(version: number): void {
-	if (!Number.isInteger(version) || version < 0)
+	if (!Number.isSafeInteger(version) || version < 0)
 		throw new Error("pretext document page has an invalid message version");
+}
+
+/**
+ * The server can shorten a page at any top-level row. Never advance past an
+ * unreturned row on the strength of the requested limit or a claimed bound.
+ * Gaps in seq are legal (e.g. compacted history); nested rows are not cursors.
+ */
+function pageRange(page: PretextDocumentPageResult, limit: number) {
+	let minSeq: number | undefined;
+	let maxSeq = FROM_START_AFTER_SEQ;
+	let rows = 0;
+	const ids = new Set<string>();
+	for (const message of page.messages) {
+		if (!message.id || ids.has(message.id)) return undefined;
+		if (isNestedRow(message)) {
+			if (!ids.has(message.parentMessageId as string)) return undefined;
+		} else {
+			const seq = message.seq;
+			if (seq == null || !Number.isSafeInteger(seq) || seq <= maxSeq || ++rows > limit)
+				return undefined;
+			minSeq ??= seq;
+			maxSeq = seq;
+		}
+		ids.add(message.id);
+	}
+	if (minSeq == null || minSeq !== page.minSeq || maxSeq !== page.maxSeq) return undefined;
+	return { minSeq, maxSeq, ids };
 }
 
 function oldestSeqOf(messages: readonly TreeMessage[]): number | null {
@@ -252,18 +289,21 @@ function sharedTail(
 					fetchPage(narratorId, {
 						limit: resolvePageSize(options.firstScreenPageSize ?? options.pageSize),
 						signal: controller.signal,
-						maxResponseBytes: 8 * 1024 * 1024,
+						maxResponseBytes: MAX_PAGE_BYTES,
 					}),
 					aborted,
 				]);
 				if (controller.signal.aborted || epoch !== pretextSessionEpoch()) throw abortTailError();
 				assertValidMessageVersion(page.messageVersion);
+				const oldestLoadedSeq = oldestSeqOf(page.messages);
+				if (page.hasNext || (page.hasPrev && oldestLoadedSeq == null))
+					throw new Error("pretext document tail has invalid sequence bounds");
 				if (metricToken)
 					narratorLoadingMetrics.mark(metricToken, "tail-ready", { rows: page.messages.length });
 				return {
 					messages: [...page.messages],
 					messageVersion: page.messageVersion,
-					oldestLoadedSeq: oldestSeqOf(page.messages),
+					oldestLoadedSeq,
 					newestLoadedSeq: newestSeqOf(page.messages),
 					hasPrev: page.hasPrev,
 					hasNext: false,
@@ -344,13 +384,6 @@ export function preloadPretextDocumentTail(
 }
 if (import.meta.hot) import.meta.hot.dispose(unsubscribeTailSession);
 
-/**
- * Re-read the current window by stable first-message ID, not its shifted seq.
- * Budget follows the loaded window (+100 mutation slots), capped at 10,000 rows,
- * 100 pages, 32 MiB of wire JSON and a shared 10s cancellation budget. This covers
- * the normal 800–1200 row trim window AND several thousand browsed history rows.
- * No tail jump or unbounded history walk; a partial window is never committed.
- */
 function windowAbortReason(signal: AbortSignal): Error {
 	return signal.reason instanceof Error || signal.reason instanceof DOMException
 		? signal.reason
@@ -385,15 +418,64 @@ function isDocumentChangedError(error: unknown): boolean {
 	return failure?.status === 409 && failure.data?.code === "PRETEXT_DOCUMENT_CHANGED";
 }
 
+// Narrator HTTP reports streamed bytes. Embedders without a byte callback still
+// pay for their payload, but never allocate a second copy of a page or window.
+function unreportedPageBytes(page: PretextDocumentPageResult, budget: number): number {
+	const encoder = new TextEncoder();
+	const bytes = (value: unknown) => encoder.encode(JSON.stringify(value)).byteLength;
+	let size = bytes({ ...page, messages: [] }) + Math.max(0, page.messages.length - 1);
+	for (const row of page.messages) {
+		if (size > budget) break;
+		size += bytes(row);
+	}
+	return size;
+}
+
+class IncompleteWindow extends Error {}
+
+/**
+ * Re-read the current window by stable message IDs, not their shifted seqs.
+ * Only publish a complete revision. A lost boundary or a pinned 409 tells the
+ * coordinator to perform a structural reload; other transport failures propagate.
+ */
 export async function refreshPretextDocumentWindow(
 	narratorId: string,
 	previous: PretextDocumentInput,
 	options: PretextDocumentLoadOptions = {},
 ): Promise<PretextDocumentInput | undefined> {
-	const firstId = previous.messages[0]?.id;
-	if (!firstId || previous.messages.length > 10_000) return undefined;
-	const pageBudget = Math.min(100, Math.max(5, Math.ceil((previous.messages.length + 100) / 100)));
-	let remainingBytes = 32 * 1024 * 1024;
+	if (!previous.messages[0]?.id || previous.messages.length > MAX_WINDOW_ROWS) return undefined;
+	try {
+		return await readForwardWindow(narratorId, options, previous);
+	} catch (error) {
+		if (error instanceof IncompleteWindow || isDocumentChangedError(error)) return undefined;
+		throw error;
+	}
+}
+
+/**
+ * Window and legacy full-document reads share one deadline, byte allowance and
+ * 100-request ceiling. Bound growth separately in rows, not expected full pages:
+ * a budget-limited page may contain just one real conversation row.
+ */
+async function readForwardWindow(
+	narratorId: string,
+	options: PretextDocumentLoadOptions,
+	previous?: PretextDocumentInput,
+): Promise<PretextDocumentInput> {
+	const pageSize = resolvePageSize(options.pageSize);
+	// Retain the original 500-row minimum allowance and 100 mutation slots.
+	const maxMessages = previous
+		? Math.min(
+				resolveMaxMessages(options.maxMessages),
+				MAX_WINDOW_ROWS,
+				Math.max(500, previous.messages.length + 100),
+			)
+		: resolveMaxMessages(options.maxMessages);
+	const detachedEnd = previous?.hasNext
+		? previous.messages.findLast((message) => !isNestedRow(message))?.id
+		: undefined;
+	if (previous?.hasNext && !detachedEnd) throw new IncompleteWindow("missing detached boundary");
+	let remainingBytes = MAX_WINDOW_BYTES;
 	const controller = new AbortController();
 	const parentAbort = () => controller.abort(options.signal?.reason);
 	if (options.signal?.aborted) parentAbort();
@@ -401,98 +483,109 @@ export async function refreshPretextDocumentWindow(
 	const timeoutMs = Number.isFinite(options.windowTimeoutMs)
 		? Math.min(10_000, Math.max(1, options.windowTimeoutMs as number))
 		: 10_000;
-	const timer = setTimeout(
-		() => controller.abort(new DOMException("Window refresh timed out", "TimeoutError")),
-		timeoutMs,
-	);
+	const deadline = performance.now() + timeoutMs;
+	const timeout = () =>
+		controller.abort(new DOMException("Window refresh timed out", "TimeoutError"));
+	const timer = setTimeout(timeout, timeoutMs);
+	const checkDeadline = () => {
+		// A run of already-resolved custom reads can otherwise starve the timer.
+		if (performance.now() >= deadline) timeout();
+		if (controller.signal.aborted) throw windowAbortReason(controller.signal);
+	};
 	try {
-		const locate = options.locateMessage ?? narratorsApi.getMessageLocation;
-		const location = await readWithinWindowBudget(
-			() => locate(narratorId, firstId, controller.signal),
-			controller.signal,
-		);
-		if (!Number.isSafeInteger(location.seq) || location.seq < 0) return undefined;
+		let afterSeq = FROM_START_AFTER_SEQ;
+		if (previous) {
+			const locate = options.locateMessage ?? narratorsApi.getMessageLocation;
+			const location = await readWithinWindowBudget(
+				() => locate(narratorId, previous.messages[0].id, controller.signal),
+				controller.signal,
+			);
+			if (!Number.isSafeInteger(location.seq) || location.seq < 0)
+				throw new IncompleteWindow("invalid head location");
+			afterSeq = location.seq - 1;
+		}
 		const fetchPage = resolveFetchPage(options.fetchPage);
-		let afterSeq = location.seq - 1;
 		let version: number | undefined;
 		let hasPrev = false;
 		const messages: TreeMessage[] = [];
 		const messageIds = new Set<string>();
-		for (let pageIndex = 0; pageIndex < pageBudget; pageIndex++) {
-			if (controller.signal.aborted) throw windowAbortReason(controller.signal);
-			if (remainingBytes <= 0) return undefined;
+		for (let pageIndex = 0; pageIndex < MAX_WINDOW_PAGES; pageIndex++) {
+			checkDeadline();
+			if (remainingBytes <= 0) throw new IncompleteWindow("pretext document exceeds byte budget");
 			let reportedBytes: number | undefined;
-			let page: Awaited<ReturnType<typeof fetchPage>>;
-			try {
-				page = await readWithinWindowBudget(
-					() =>
-						fetchPage(narratorId, {
-							afterSeq,
-							limit: 100,
-							messageVersion: version,
-							signal: controller.signal,
-							maxResponseBytes: remainingBytes,
-							onResponseBytes: (bytes) => {
-								reportedBytes = bytes;
-							},
-						}),
-					controller.signal,
-				);
-			} catch (error) {
-				// The pinned revision moved on: the same "window no longer current"
-				// outcome as a version mismatch below, which the caller answers with a
-				// structural reload. Throwing instead skipped that reload entirely.
-				if (isDocumentChangedError(error)) return undefined;
-				throw error;
-			}
-			// Production reports actual streamed bytes before JSON parsing. Custom
-			// fetchers used by embedders/tests still pay the serialized-payload budget.
-			const pageBytes = reportedBytes ?? new TextEncoder().encode(JSON.stringify(page)).byteLength;
+			const page = await readWithinWindowBudget(
+				() =>
+					fetchPage(narratorId, {
+						afterSeq,
+						limit: pageSize,
+						messageVersion: version,
+						signal: controller.signal,
+						maxResponseBytes: remainingBytes,
+						onResponseBytes: (bytes) => {
+							reportedBytes = bytes;
+						},
+					}),
+				controller.signal,
+			);
+			const pageBytes = reportedBytes ?? unreportedPageBytes(page, remainingBytes);
+			if (!Number.isSafeInteger(pageBytes) || pageBytes <= 0 || pageBytes > remainingBytes)
+				throw new IncompleteWindow("pretext document exceeds byte budget");
 			remainingBytes -= pageBytes;
-			if (controller.signal.aborted) throw windowAbortReason(controller.signal);
-			if (remainingBytes < 0) return undefined;
+			checkDeadline();
 			assertValidMessageVersion(page.messageVersion);
-			if (version != null && version !== page.messageVersion) return undefined;
+			if (version != null && version !== page.messageVersion)
+				throw new IncompleteWindow("pretext document changed during pagination");
 			version = page.messageVersion;
-			if (pageIndex === 0) {
+			if (!previous && pageIndex === 0 && !page.messages.length && !page.hasNext)
+				return {
+					messages,
+					messageVersion: version,
+					oldestLoadedSeq: null,
+					newestLoadedSeq: null,
+					hasPrev,
+					hasNext: false,
+				};
+			const range = pageRange(page, pageSize);
+			if (!range || range.minSeq <= afterSeq)
+				throw new IncompleteWindow("pretext document pages overlap or did not advance");
+			if (previous && pageIndex === 0) {
 				// A concurrent insertion between locate and fetch can shift the boundary.
-				if (page.messages[0]?.id !== firstId) return undefined;
+				if (page.messages[0].id !== previous.messages[0].id || range.minSeq !== afterSeq + 1)
+					throw new IncompleteWindow("pretext document head changed");
 				hasPrev = page.hasPrev;
 			}
-			// The page limit counts the conversation's rows, not the rows nested under them.
-			const pageRows = page.messages.filter((message) => !isNestedRow(message)).length;
-			if (!Number.isFinite(pageBytes) || pageBytes < 0 || pageRows > 100) return undefined;
-			if (
-				page.messages.length > 0 &&
-				(page.minSeq == null ||
-					page.maxSeq == null ||
-					page.minSeq <= afterSeq ||
-					page.maxSeq < page.minSeq)
-			)
-				return undefined;
-			for (const message of page.messages) {
-				if (messageIds.has(message.id)) return undefined;
-				messageIds.add(message.id);
+			for (const id of range.ids) {
+				if (messageIds.has(id)) throw new IncompleteWindow("pretext document pages overlap");
+				messageIds.add(id);
 			}
-			messages.push(...page.messages);
-			const stopAtDetachedEnd =
-				Boolean(previous.hasNext) &&
-				previous.newestLoadedSeq != null &&
-				page.maxSeq != null &&
-				page.maxSeq >= previous.newestLoadedSeq;
-			if (!page.hasNext || stopAtDetachedEnd)
+			// A detached end can move after edits. Stop at its actual row (including
+			// its children), not a stale seq or the end of an arbitrary transport page.
+			const end = detachedEnd
+				? page.messages.findIndex((row) => row.id === detachedEnd && !isNestedRow(row))
+				: -1;
+			const take = end < 0 ? page.messages.length : endOfNestedRows(page.messages, end);
+			const count = messages.length + take;
+			if (count > maxMessages || (count === maxMessages && page.hasNext && end < 0))
+				throw new IncompleteWindow(
+					`pretext document exceeds the ${maxMessages}-message exact-layout limit`,
+				);
+			for (let i = 0; i < take; i++) messages.push(page.messages[i]);
+			if (!previous) options.onProgress?.(messages.length);
+			checkDeadline();
+			if (!page.hasNext || end >= 0) {
+				if (detachedEnd && end < 0) throw new IncompleteWindow("pretext document end changed");
 				return {
 					messages,
 					messageVersion: version,
 					oldestLoadedSeq: oldestSeqOf(messages),
 					newestLoadedSeq: newestSeqOf(messages),
 					hasPrev,
-					hasNext: page.hasNext,
+					hasNext: page.hasNext || take < page.messages.length,
 				};
-			if (page.maxSeq == null || page.maxSeq <= afterSeq) return undefined;
-			afterSeq = page.maxSeq;
+			}
+			afterSeq = range.maxSeq;
 		}
-		return undefined;
+		throw new IncompleteWindow("pretext document exceeds page budget");
 	} finally {
 		clearTimeout(timer);
 		options.signal?.removeEventListener("abort", parentAbort);
@@ -529,41 +622,62 @@ export async function loadPretextDocumentOlder(
 	previous: PretextDocumentInput,
 	options: PretextDocumentLoadOptions = {},
 ): Promise<PretextDocumentInput> {
+	return loadAdjacentPage(narratorId, previous, options, "older");
+}
+
+async function loadAdjacentPage(
+	narratorId: string,
+	previous: PretextDocumentInput,
+	options: PretextDocumentLoadOptions,
+	direction: "older" | "newer",
+): Promise<PretextDocumentInput> {
 	if (options.signal?.aborted) throw abortTailError();
-	if (!previous.hasPrev || previous.oldestLoadedSeq == null) return previous;
+	const older = direction === "older";
+	if (!(older ? previous.hasPrev : previous.hasNext)) return previous;
+	const cursor = older
+		? (previous.oldestLoadedSeq ?? oldestSeqOf(previous.messages))
+		: (previous.newestLoadedSeq ?? newestSeqOf(previous.messages));
+	if (cursor == null || !Number.isSafeInteger(cursor) || cursor < 0)
+		throw new Error("pretext document is missing a valid page cursor");
 	const pageSize = resolvePageSize(options.pageSize);
-	const maxMessages = Math.max(1, Math.trunc(options.maxMessages ?? DEFAULT_MAX_MESSAGES));
+	const maxMessages = resolveMaxMessages(options.maxMessages);
 	const fetchPage = resolveFetchPage(options.fetchPage);
 	const page = await fetchPage(narratorId, {
-		beforeSeq: previous.oldestLoadedSeq,
+		...(older ? { beforeSeq: cursor } : { afterSeq: cursor }),
 		limit: pageSize,
 		signal: options.signal,
+		maxResponseBytes: MAX_PAGE_BYTES,
 	});
 	if (options.signal?.aborted) throw abortTailError();
-	if (page.messages.length === 0) {
-		// The server has no older rows after all; close the upward window.
-		return { ...previous, hasPrev: false };
+	assertValidMessageVersion(page.messageVersion);
+	if (!page.messages.length) {
+		// A contradictory empty page must stay retryable, not latch off paging.
+		if (older ? page.hasPrev : page.hasNext)
+			throw new Error("pretext document pagination did not advance");
+		return older
+			? { ...previous, hasPrev: false }
+			: { ...previous, newestLoadedSeq: cursor, hasNext: false };
 	}
-	const pageMaxSeq = page.maxSeq;
-	if (pageMaxSeq != null && pageMaxSeq >= previous.oldestLoadedSeq)
-		throw new Error("pretext document pages overlap or are not strictly older");
-	const messages = [...page.messages, ...previous.messages];
-	if (messages.length > maxMessages)
+	const range = pageRange(page, pageSize);
+	if (
+		!range ||
+		(older ? range.maxSeq >= cursor : range.minSeq <= cursor) ||
+		previous.messages.some((row) => range.ids.has(row.id))
+	)
+		throw new Error(`pretext document pages overlap or are not strictly ${direction}`);
+	if (previous.messages.length + page.messages.length > maxMessages)
 		throw new Error(`pretext document exceeds the ${maxMessages}-message exact-layout limit`);
+	const messages = older
+		? [...page.messages, ...previous.messages]
+		: [...previous.messages, ...page.messages];
 	options.onProgress?.(messages.length);
 	return {
 		...previous,
 		messages,
-		// The loaded version is KEPT, not advanced to the server's. It is the
-		// measurement cache generation for the rows already on screen; adopting a
-		// newer one here would invalidate the whole window on every upward page — the
-		// exact cost the cache exists to avoid — without making anything more correct.
-		// A genuinely changed message arrives through the structural reload path, which
-		// replaces the window and its version together.
-		oldestLoadedSeq: oldestSeqOf(page.messages) ?? previous.oldestLoadedSeq,
-		newestLoadedSeq: previous.newestLoadedSeq ?? newestSeqOf(messages),
-		hasPrev: page.hasPrev,
-		hasNext: previous.hasNext ?? false,
+		oldestLoadedSeq: older ? range.minSeq : (previous.oldestLoadedSeq ?? oldestSeqOf(messages)),
+		newestLoadedSeq: older ? (previous.newestLoadedSeq ?? newestSeqOf(messages)) : range.maxSeq,
+		hasPrev: older ? page.hasPrev : previous.hasPrev,
+		hasNext: older ? (previous.hasNext ?? false) : page.hasNext,
 	};
 }
 
@@ -577,22 +691,27 @@ export async function loadPretextDocumentAround(
 	options: PretextDocumentLoadOptions = {},
 ): Promise<PretextDocumentInput> {
 	if (options.signal?.aborted) throw abortTailError();
+	if (!Number.isSafeInteger(targetSeq) || targetSeq < 0)
+		throw new Error("pretext document has an invalid target sequence");
 	const pageSize = resolvePageSize(options.firstScreenPageSize ?? options.pageSize);
 	const fetchPage = resolveFetchPage(options.fetchPage);
 	const page = await fetchPage(narratorId, {
-		aroundSeq: Math.trunc(targetSeq),
+		aroundSeq: targetSeq,
 		limit: pageSize,
 		signal: options.signal,
-		maxResponseBytes: 8 * 1024 * 1024,
+		maxResponseBytes: MAX_PAGE_BYTES,
 	});
 	if (options.signal?.aborted) throw abortTailError();
 	assertValidMessageVersion(page.messageVersion);
+	const range = pageRange(page, pageSize);
+	if (!range || !page.messages.some((row) => !isNestedRow(row) && row.seq === targetSeq))
+		throw new Error("pretext document page does not contain the target row");
 	options.onProgress?.(page.messages.length);
 	return {
 		messages: [...page.messages],
 		messageVersion: page.messageVersion,
-		oldestLoadedSeq: oldestSeqOf(page.messages),
-		newestLoadedSeq: newestSeqOf(page.messages),
+		oldestLoadedSeq: range.minSeq,
+		newestLoadedSeq: range.maxSeq,
 		hasPrev: page.hasPrev,
 		hasNext: page.hasNext,
 	};
@@ -609,35 +728,7 @@ export async function loadPretextDocumentNewer(
 	previous: PretextDocumentInput,
 	options: PretextDocumentLoadOptions = {},
 ): Promise<PretextDocumentInput> {
-	if (options.signal?.aborted) throw abortTailError();
-	const newestSeq = previous.newestLoadedSeq ?? newestSeqOf(previous.messages);
-	if (!previous.hasNext || newestSeq == null) return previous;
-	const pageSize = resolvePageSize(options.pageSize);
-	const maxMessages = Math.max(1, Math.trunc(options.maxMessages ?? DEFAULT_MAX_MESSAGES));
-	const fetchPage = resolveFetchPage(options.fetchPage);
-	const page = await fetchPage(narratorId, {
-		afterSeq: newestSeq,
-		limit: pageSize,
-		signal: options.signal,
-	});
-	if (options.signal?.aborted) throw abortTailError();
-	if (page.messages.length === 0) {
-		return { ...previous, newestLoadedSeq: newestSeq, hasNext: false };
-	}
-	const pageMinSeq = page.minSeq;
-	if (pageMinSeq != null && pageMinSeq <= newestSeq)
-		throw new Error("pretext document pages overlap or are not strictly newer");
-	const messages = [...previous.messages, ...page.messages];
-	if (messages.length > maxMessages)
-		throw new Error(`pretext document exceeds the ${maxMessages}-message exact-layout limit`);
-	options.onProgress?.(messages.length);
-	return {
-		...previous,
-		messages,
-		oldestLoadedSeq: previous.oldestLoadedSeq ?? oldestSeqOf(messages),
-		newestLoadedSeq: newestSeqOf(page.messages) ?? newestSeq,
-		hasNext: page.hasNext,
-	};
+	return loadAdjacentPage(narratorId, previous, options, "newer");
 }
 
 /**
@@ -652,49 +743,5 @@ export async function loadPretextDocument(
 	narratorId: string,
 	options: PretextDocumentLoadOptions = {},
 ): Promise<PretextDocumentInput> {
-	const pageSize = resolvePageSize(options.pageSize);
-	const maxMessages = Math.max(1, Math.trunc(options.maxMessages ?? DEFAULT_MAX_MESSAGES));
-	const fetchPage = resolveFetchPage(options.fetchPage);
-	const messages: TreeMessage[] = [];
-	let fromSeq: number | undefined = FROM_START_AFTER_SEQ;
-	let messageVersion: number | undefined;
-	let previousMaxSeq: number | undefined;
-	for (;;) {
-		const page = await fetchPage(narratorId, {
-			afterSeq: fromSeq,
-			limit: pageSize,
-			...(messageVersion == null ? {} : { messageVersion }),
-		});
-		if (messageVersion == null) {
-			assertValidMessageVersion(page.messageVersion);
-			messageVersion = page.messageVersion;
-		} else {
-			if (page.messageVersion !== messageVersion)
-				throw new Error("pretext document changed during pagination");
-		}
-		if (page.messages.length === 0) break;
-		const pageMinSeq = page.minSeq;
-		const pageMaxSeq = page.maxSeq;
-		if (pageMinSeq == null || pageMaxSeq == null || pageMaxSeq < pageMinSeq)
-			throw new Error("pretext document page has invalid sequence bounds");
-		if (previousMaxSeq != null && pageMinSeq <= previousMaxSeq)
-			throw new Error("pretext document pages overlap or are not strictly newer");
-		messages.push(...page.messages);
-		if (messages.length > maxMessages)
-			throw new Error(`pretext document exceeds the ${maxMessages}-message exact-layout limit`);
-		options.onProgress?.(messages.length);
-		if (!page.hasNext) break;
-		if (previousMaxSeq != null && pageMaxSeq <= previousMaxSeq)
-			throw new Error("pretext document pagination did not advance");
-		previousMaxSeq = pageMaxSeq;
-		fromSeq = pageMaxSeq;
-	}
-	return {
-		messages,
-		messageVersion: messageVersion ?? 0,
-		oldestLoadedSeq: oldestSeqOf(messages),
-		newestLoadedSeq: newestSeqOf(messages),
-		hasPrev: false,
-		hasNext: false,
-	};
+	return readForwardWindow(narratorId, options);
 }

@@ -92,11 +92,10 @@ export function isConnectedCardBoundary(
 }
 
 /**
- * Maximal consecutive runs (length ≥ 2) of frameless in-run tool/subagent cards.
- * Each run is drawn inside one decorative frame — parity with the legacy
- * ToolRunFrame's `isMultiRun && lod >= 3` grouping. Single in-run items never
- * occur (a lone tool-run item renders standalone with its own border), but the
- * ≥ 2 guard keeps this defensive.
+ * Maximal consecutive runs of frameless in-run tool/subagent cards. A new run
+ * needs at least two members. An already published run can be split by a late
+ * team event or a window trim: its last surviving member keeps the same external
+ * frame rather than gaining a height- and width-affecting internal border.
  */
 export function computeToolRunFrames(
 	items: readonly (VListItem | undefined)[],
@@ -113,7 +112,8 @@ export function computeToolRunFrames(
 			// across the very rebuild the fold transition has to diff. The first member's
 			// spec key survives a fold (only the toggled element's own key can change),
 			// which is exactly the pairing the FLIP needs.
-			if (j > i) runs.push({ key: `run:${items[i]?.spec.key ?? i}`, start: i, end: j });
+			if (j > i || items[i]?.spec.publishedInRun)
+				runs.push({ key: `run:${items[i]?.spec.key ?? i}`, start: i, end: j });
 			i = j + 1;
 		} else {
 			i++;

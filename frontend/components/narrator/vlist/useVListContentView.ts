@@ -157,6 +157,7 @@ export function useVListContentView(
 			},
 			openFullscreen,
 			requestFullPayload,
+			requestDeferredDetail: (owner) => requestFullPayloadRef.current?.(owner),
 		}),
 		[isWrapped, isSourceShown, defaultWrap, openFullscreen, requestFullPayload],
 	);
