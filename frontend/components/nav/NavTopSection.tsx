@@ -117,6 +117,13 @@ const NAV_BRAND_ROW_HEIGHT = 32;
  */
 const NAV_ACTIONS_GAP_ABOVE = 6;
 /**
+ * How the brand row gives way when the sidebar is too narrow for all of it, as flex-shrink
+ * factors. The brand never shrinks; the version gives way first, then the open workspace's
+ * name (its button keeps its icon, WorkspaceSwitcher). Flexbox weighs a factor by the item's
+ * width, so the version's is the larger one although it is the narrower item.
+ */
+const NAV_BRAND_ROW_SHRINK = { version: 10, workspace: 1 } as const;
+/**
  * Width the brand shrinks into when collapsed: the 72px column less 8px each side. It
  * sits at x = 20 (16px navbar padding + the row's 4px), so nav-collapsed.css also
  * shifts it 12px left, onto x = 8.
@@ -257,13 +264,18 @@ export function NavTopSection({
 				{/* Phones: pull down here to reload the app (the header row it lived on is
 				    gone; this is the drawer's top edge, which never scrolls). */}
 				<HeaderPullToRefresh targetRef={brandRowRef} enabled={isMobile && isTouch} />
+				{/* The row's items sit side by side, never on top of each other: the brand keeps
+				    its full width and the version, then the open workspace's name, give way when
+				    the sidebar is narrow (NAV_BRAND_ROW_SHRINK). They used to be two groups, the
+				    right one rigid: with a long workspace name it kept its 140px and pushed into
+				    the left one, whose brand then ran under the workspace button. */}
 				<Tooltip
 					label={t(storedCollapsed ? "expandSidebar" : "collapseSidebar")}
 					position="right"
 					openDelay={400}
 					disabled={isMobile}
 				>
-					<Group gap={6} wrap="nowrap" style={{ flexShrink: 1, minWidth: 0 }}>
+					<Group gap={6} wrap="nowrap" style={{ flexShrink: 0 }}>
 						<BrandTitle
 							ref={brandRef}
 							order={4}
@@ -273,20 +285,26 @@ export function NavTopSection({
 							style={{
 								cursor: "pointer",
 								userSelect: "none",
-								minWidth: 0,
 								flexShrink: 0,
 								// Collapsed: the name and its attribution line shrink together to fit
 								// the column (nav-collapsed.css). A transform, so the row keeps its height.
 								"--nf-nav-brand-scale": brandScale,
 							}}
 						/>
-						<NavVersionLink />
 					</Group>
 				</Tooltip>
-				<Group gap={2} wrap="nowrap" style={{ flexShrink: 0 }} className="nf-nav-expanded-only">
-					<WorkspaceSwitcher />
+				<NavVersionLink />
+				<WorkspaceSwitcher
+					className="nf-nav-expanded-only"
+					flexShrink={NAV_BRAND_ROW_SHRINK.workspace}
+				/>
+				{/* `-2px`: the bell sat 2px from the workspace button, inside its own group. */}
+				<div
+					className="nf-nav-expanded-only"
+					style={{ display: "flex", flexShrink: 0, marginInlineStart: -2 }}
+				>
 					<NotificationBell />
-				</Group>
+				</div>
 			</Group>
 			{/* Collapses to nothing when every badge renders null (see nav-collapsed.css). */}
 			<Group gap={6} wrap="wrap" px={4} className="nf-nav-status-row">
@@ -321,9 +339,17 @@ function NavVersionLink() {
 				className="nf-nav-expanded-only"
 				data-nav-version
 				// Never stretch: the blank space between the brand and the icons has to stay
-				// draggable (a link is `no-drag` in the WCO title bar). It may still shrink, so
-				// a narrow sidebar truncates it instead of pushing the icons out.
-				style={{ flexShrink: 1, minWidth: 0, textDecoration: "none" }}
+				// draggable (a link is `no-drag` in the WCO title bar), so the free space is its
+				// right margin, which pushes the workspace button and the bell to the row's end.
+				// It shrinks first, so a narrow sidebar truncates it instead of pushing the
+				// icons out. `6px` on its left: its gap to the brand.
+				style={{
+					flexShrink: NAV_BRAND_ROW_SHRINK.version,
+					minWidth: 0,
+					marginInlineStart: 2,
+					marginInlineEnd: "auto",
+					textDecoration: "none",
+				}}
 			>
 				v{release}
 			</Text>
