@@ -76,6 +76,11 @@ import { parseSubstatus } from "../lib/narrator-utils";
 import { forcesRelaxedPlan, type PermissionMode } from "../lib/permission-modes";
 import { policyDependentsWhere, runDeliverToOf } from "../lib/runtime-source";
 import { settings } from "../lib/settings";
+import {
+	compactStoredExecutionTargets,
+	expandStoredExecutionTargets,
+	flatColumnsForTarget,
+} from "../lib/tool-execution-plan-storage";
 import { dualBroadcastToNarrator } from "../websocket/narrator-dual-broadcast";
 import { broadcastToNarrator } from "../websocket/narrator-ws";
 import { createMailboxStore } from "./agent-runtime/mailbox";
@@ -543,7 +548,9 @@ function normalizeExecutionPlan(plan: ToolExecutionPlan): ToolExecutionPlan {
 
 /** Reconstruct complete target objects while remaining compatible with pre-identity rows. */
 export function reconstructToolExecutionTargets(row: ExecutionTargetRow): ToolExecutionTarget[] {
-	const stored = parseStoredExecutionTargets(row.executionTargetsJson);
+	const stored = parseStoredExecutionTargets(
+		expandStoredExecutionTargets(row.executionTargetsJson, row),
+	);
 	if (stored.length > 0) return stored;
 	// A missing executionCwd is NOT synthesized: an invented baseline would make the
 	// pre-granted drift check compare against fiction, so such rows are treated as
@@ -4854,10 +4861,6 @@ const sqliteNarratorPersistence = {
 
 		const normalizedTarget = normalizeExecutionTarget(target);
 		const previousTarget = reconstructToolExecutionTarget(existing);
-		const lexicalPath = normalizedTarget.lexicalPath ?? null;
-		const canonicalPath = normalizedTarget.canonicalPath ?? null;
-		const pathFlavor = normalizedTarget.pathFlavor ?? null;
-		const runtimeGeneration = normalizedTarget.runtimeGeneration ?? null;
 		const mayRefineBeforeApproval = existing.status === "initializing";
 
 		// Only identity axes that an approval can never legitimately re-resolve are hard-frozen.
@@ -4900,22 +4903,22 @@ const sqliteNarratorPersistence = {
 			);
 		}
 
-		const storedTargets = parseStoredExecutionTargets(existing.executionTargetsJson);
+		const storedTargets = parseStoredExecutionTargets(
+			expandStoredExecutionTargets(existing.executionTargetsJson, existing),
+		);
 		const executionTargets =
 			storedTargets.length > 1 ? [normalizedTarget, ...storedTargets.slice(1)] : [normalizedTarget];
+		// The flat columns describe the primary target (resolvedFilePath stays its lexical
+		// projection: old clients must not mistake a symlink/junction-canonical path for the
+		// path the user actually supplied), so the JSON column stores it as a marker.
+		const flat = flatColumnsForTarget(normalizedTarget);
 		await db
 			.update(narratorToolCalls)
 			.set({
-				executionDeviceId: normalizedTarget.deviceId,
-				executionCwd: normalizedTarget.cwd,
-				executionPathFlavor: pathFlavor,
-				// Keep this as the lexical projection: old clients must not mistake a
-				// symlink/junction-canonical path for the path the user actually supplied.
-				resolvedFilePath: lexicalPath,
-				canonicalFilePath: canonicalPath,
-				runtimeGeneration,
-				executionTargetsJson: executionTargets,
-				deviceSelectionSource: normalizedTarget.selectionSource,
+				...flat,
+				executionTargetsJson: compactStoredExecutionTargets(executionTargets, flat) as
+					| ToolExecutionPlan
+					| ToolExecutionTarget[],
 			})
 			.where(eq(narratorToolCalls.id, existing.id));
 	},
@@ -4955,7 +4958,18 @@ const sqliteNarratorPersistence = {
 				eq(narratorToolCalls.narratorId, narratorId),
 				eq(narratorToolCalls.toolUseId, toolUseId),
 			),
-			columns: { id: true, status: true, executionTargetsJson: true },
+			columns: {
+				id: true,
+				status: true,
+				executionDeviceId: true,
+				executionCwd: true,
+				executionPathFlavor: true,
+				resolvedFilePath: true,
+				canonicalFilePath: true,
+				runtimeGeneration: true,
+				executionTargetsJson: true,
+				deviceSelectionSource: true,
+			},
 		});
 		if (!existing) throw new NotFoundError("Tool call", toolUseId);
 		// Compare the ROUTING the column describes, not its raw JSON.
@@ -4974,7 +4988,10 @@ const sqliteNarratorPersistence = {
 		// array form — which never carried operations — is compared on targets, the only
 		// information it holds.
 		if (existing.status !== "initializing") {
-			const signatures = frozenRoutingSignature(existing.executionTargetsJson, normalizedPlan);
+			const signatures = frozenRoutingSignature(
+				expandStoredExecutionTargets(existing.executionTargetsJson, existing),
+				normalizedPlan,
+			);
 			if (signatures && signatures.frozen !== signatures.incoming) {
 				throw new ValidationError(
 					`Execution plan for tool call ${toolUseId} is already frozen and cannot change ` +
@@ -4983,9 +5000,16 @@ const sqliteNarratorPersistence = {
 			}
 		}
 		await this.updateToolCallExecutionTarget(narratorId, toolUseId, primary.target, binding);
+		// The target writer just stored the primary target in the flat columns.
+		const flat = flatColumnsForTarget(primary.target);
 		await db
 			.update(narratorToolCalls)
-			.set({ executionTargetsJson: normalizedPlan })
+			.set({
+				executionTargetsJson: compactStoredExecutionTargets(
+					normalizedPlan,
+					flat,
+				) as ToolExecutionPlan,
+			})
 			.where(eq(narratorToolCalls.id, existing.id));
 	},
 
