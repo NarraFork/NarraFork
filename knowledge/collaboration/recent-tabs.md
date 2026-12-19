@@ -125,6 +125,8 @@ verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
 - RecentTabs 缓存按已验证 userId、单调认证代际及访问代际分区；分页与兼容平铺数组共用作用域，异步请求/回滚/WS/拖动写回只接受起始作用域仍有效的结果。@ 补全只读当前作用域已加载的页，不为本地候选遍历全量分页；不再给每个 tab 盖 Symbol 或比较公开字段 JSON proof，本地改名/副标题/状态更新不会使候选失去归属。原始凭据不得进入 queryKey 或序列化快照。
 - 迟到 done 只保留通知意图：管理器将同 epoch 的过期 live done 转成本地 `status_notification`；被列表水位拒绝的旧 done 也走同一资格判断。`useRecentTabsWS.ts:recentTabsStatusNotification` 只有在本地已接受状态仍为同 epoch、同 `turnStartedAt` 的 `idle+unread` 时才产出 `notificationOnly`；新 working、换回合、已读、缺少回合证明都拒绝。`RecentTabsWSProvider` 对该事件只按原 `backgroundWorkActive` 与原回合调用 `triggerNotification` 后返回，沿用回合去重，绝不改缓存、favicon 或运行时围栏。
 
+- 在会话目录新建：`recent-tab-new-session.ts:tabSessionDirectory` 优先取已提交的 `workspaceContext` 设备和目录，回退到 `defaultDeviceId` 和 `cwd`。`RecentTabs.tsx:resolveTabTarget` 只有新建时才按 `navigationSummary.projectId` 查项目写权限，失败视作只读；复制工作目录不查项目。
+
 ## 从哪读起
 - `server/services/recent-tabs-service.ts:mutate`：所有写入的入口。
 - `server/routes/user-preferences.ts`：`/recent-tabs` 路由族（分页、state、runtime、upsert、batch、move、pin、clear、restore、folders）。

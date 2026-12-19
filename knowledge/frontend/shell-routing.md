@@ -15,6 +15,7 @@ anchors:
   - frontend/components/nav/NavHoverPanel.tsx
   - frontend/components/nav/NavOverflowMenu.tsx
   - frontend/components/nav/NavTopSection.tsx
+  - frontend/components/nav/nav-brand-row.browser-fixture.tsx
   - frontend/components/nav/NavUserMenu.tsx
   - frontend/components/nav/nav-bottom-bar-logic.ts
   - frontend/components/nav/nav-hover-expand.ts
@@ -91,6 +92,8 @@ verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
 - 侧栏导航项 id 来自 `shared/nav-layout.ts:CUSTOMIZABLE_NAV_IDS`（projects、messages、routines、scheduled-tasks、learn、knowledge、outline），前端 `nav-items.tsx` 用 `Record<CustomizableNavId, …>` 补展示细节，新增 id 漏补会编译失败；服务端校验器也从同一列表派生。用户布局存于 `user_preferences.nav_layout`，`__divider__` 之后的项收进“更多”菜单，未出现在已存布局中的 id 由 `useNavLayout` 自动补入。
 - 侧栏只扣留本服务器关掉的功能：`hooks/nav-layout.ts:projectNavLayout(entries, hidden)` 过滤 `hidden` 里的 id，`outline.enabled` 关闭时的 `outline`，以及始终扣留的 `projects`（`useNavLayout`）；被扣留的项仍留在已存布局里，用户重排后由 `restoreWithheldNavEntries` 按原下标放回，功能打开时原位出现。「项目」不在可定制区：它是侧栏顶部固定的第三行（`NavTopSection.tsx:NavProjectsLink`，在「搜索」「新会话」之下，通往项目列表、项目页与团队），所以布局里的 `projects` 被扣留，已存位置保留不动。`projectNavLayout` 本身不扣留 `projects`（`nav-layout.test.ts`）。
 
+- 侧栏品牌行（`NavTopSection.tsx`）的品牌名、版本号、当前工作区按钮（`WorkspaceSwitcher`）和通知铃是同一行里并排的弹性项，互不重叠：品牌名不收缩，窄侧栏里先收版本号、再截断工作区名（按钮最窄留图标 34px，`NAV_BRAND_ROW_SHRINK`）；只有长到连按钮都放不下的实例名（最多 40 字）才截断，品牌组最宽是整行减 `NAV_BRAND_ROW_RESERVED_PX`，版本号右侧的 `auto` 外边距把按钮和铃推到行尾，空白仍是 WCO 标题栏的拖拽区。以前右侧两个按钮放在不收缩的组里，长工作区名会压到品牌名上；`nav-brand-row.browser.test.ts` 在 180–480px 侧栏下量这几个框。
+
 - 部署前缀：`lib/base-path.ts:getAppBase` 由 `document.baseURI` 算出挂载根（只取目录部分，解析失败回退 `/`），`apiUrl`/`assetUrl` 据此拼地址，带 `api` 段的路径不会拼成 `/api/api`。`lib/app-path-classify.ts` 单独成模块，是因为 Service Worker 没有 `document`、要共用同一套“哪些相对路径是 API/WS 流量”的判断，两边必须一致（见 [PWA 与远程前端](pwa-remote.md)）。
 - 懒加载与错误隔离：`lib/lazy-with-retry.ts:lazyWithRetry` 只对“动态 import 取模块失败”（`Failed to fetch` 等消息）重试，默认再试 1 次、间隔 250ms，模块求值抛的错不重试；`lib/dom-mutation-guard.ts` 在 import 时给 `Node.prototype.removeChild/insertBefore` 打补丁（父节点不符时 `removeChild` 原样返回、`insertBefore` 退成 `appendChild`），防浏览器翻译插件改乱 DOM 后 React 崩溃；`lib/legacy-browser-polyfills.ts` 给旧 Safari 补内建方法，`lib/legacy-builtins.guard.test.ts` 扫 `frontend/` 与 `shared/`，用了清单里没有 shim 的禁用内建方法（构建目标 `es2020`/`safari14` 只降语法不补运行时）就失败。
 - 手势与历史：`lib/pinch-zoom-guard.ts` 拦截浏览器标签页里 Safari 仍会触发的多指缩放；`lib/history-state.ts`/`history-entry.ts` 管应用自己的 history 哨兵条目（`useMobileDrawerHistory` 用它让返回键先关抽屉），`AppHistoryState` 也声明应用写在历史项 state 上的标记（如 `botMonitorFromChat`、团队访问的 `teamArrival`，见[团队面板与审批](../collaboration/teams/page.md)）；`components/nav/HeaderPullToRefresh.tsx` 只在头部识别下拉刷新手势。
@@ -113,6 +116,7 @@ verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
 - 往 `App.tsx` 加导出：只能是组件，`lib/app-hmr-boundary.test.ts` 守着；入口副作用放 `main.tsx`，且 polyfill 保持第一个 import。
 - 用了新的运行时内建方法：先看 `legacy-builtins.guard.test.ts:GUARDED_BUILTINS`（每项要么已 shim 要么禁用），必要时补进 `legacy-browser-polyfills.ts`。
 - 改侧栏宽度相关：读 `components/nav-width-isolation.guard.test.ts`。
+- 往侧栏品牌行加东西：让它做这一行的直接弹性项，给它一个最小宽度和收缩系数（`NAV_BRAND_ROW_SHRINK`），不要再包进不收缩的组；跑 `nav-brand-row.browser.test.ts`。
 
 ## 相关
 - [国际化](i18n.md)：命名空间门与路径到命名空间的映射。

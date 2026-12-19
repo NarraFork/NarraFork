@@ -113,7 +113,7 @@ export interface ChatParams extends ProtocolChatParams {
 	 * the host's cache while keeping its own session identity. Defaults to `conversationId`.
 	 */
 	promptCacheKey?: string;
-	/** Codex-only session override; diagnostic forks keep cache and session independent. */
+	/** Codex-only session override, independent of the prompt cache key. */
 	codexSessionId?: string;
 	/** Stable identity of this agent-loop turn, shared by retries and in-turn reflections. */
 	turnId?: string;
@@ -125,11 +125,12 @@ export interface ChatParams extends ProtocolChatParams {
 	codexLineage?: CodexRequestLineage;
 	/** 只由宿主反思循环设置；不得从对话文本推断或携带待审输入。 */
 	dangerReflection?: { requestId: string; locale: import("@shared/i18n-locales").Locale };
-	/** Diagnostic calls are never allowed to run upstream-hosted tools. */
-	diagnostic?: boolean;
-	/** Opt-in adapters append this after projecting the unchanged anchor request. */
-	diagnosticFork?: {
-		suffix: string;
+	/** Additional text turns, ordered after the current input (including media and tool results). */
+	additionalMessages?: readonly { role: "user"; content: string }[];
+	/** One-shot text request: do not execute tools or advance a persistent session. */
+	textOnly?: boolean;
+	/** Replay routing only. User input always travels as ordinary messages. */
+	replay?: {
 		/** The source's Codex session may own a different cache than generic Responses. */
 		codexPromptCacheKey?: string;
 		credentialId?: string;
@@ -166,7 +167,9 @@ export interface ChatParams extends ProtocolChatParams {
 	 */
 	onRequestStart?: (info?: {
 		credentialId?: string;
-		validateDiagnosticCredential?: () => boolean;
+		validateCredential?: () => boolean;
+		/** When the adapter augments declarations, freeze what actually went on the wire. */
+		projectedTools?: unknown[];
 	}) => void;
 	/** Complete final input counts; await bounded numeric preparation before sending/consuming output. */
 	onInputCharacters?: (counts: ContextInputCharacters | null) => void | Promise<void>;
@@ -285,10 +288,8 @@ export interface GenerateMetaResult {
 export interface ProviderAdapter {
 	/** Synchronously prepare model-dependent routing before formatting or sending a request. */
 	prepareForModel?(model: string): void;
-	/** This adapter can append the diagnostic suffix without replacing the request prefix. */
-	supportsDiagnosticFork?(model: string, credentialId?: string): boolean;
 	/** Production configured adapters carry a read-only check against live settings. */
-	isDiagnosticConnectionCurrent?(): boolean;
+	isConnectionCurrent?(): boolean;
 	/** Native wire capability, intersected with effective model input metadata. */
 	supportsNativeMediaInput?(
 		media: Pick<NativeMediaInput, "type" | "mediaType" | "filename">,
@@ -582,8 +583,8 @@ function registerCredentialProviderSource<
 							? (key, value) => isEligible(withProviderKey(config, key), value)
 							: undefined,
 					);
-			// Also protects stream quota publication for families without diagnostic forks.
-			adapter.isDiagnosticConnectionCurrent = () => {
+			// A stale connection must not replay history or publish quota for its replacement.
+			adapter.isConnectionCurrent = () => {
 				const live = getConfig(prefix);
 				if (
 					!live ||

@@ -7,6 +7,7 @@ import {
 	Modal,
 	NumberInput,
 	Paper,
+	SegmentedControl,
 	Select,
 	Stack,
 	Switch,
@@ -133,6 +134,7 @@ export interface AgentSectionProps {
 	setFirstTokenTimeoutMs: (v: number) => void;
 	customRetryRules: Array<{
 		id: string;
+		match?: "error" | "output";
 		domain?: string;
 		statusCode?: number;
 		keyword?: string;
@@ -142,6 +144,7 @@ export interface AgentSectionProps {
 	setCustomRetryRules: (
 		v: Array<{
 			id: string;
+			match?: "error" | "output";
 			domain?: string;
 			statusCode?: number;
 			keyword?: string;
@@ -871,6 +874,7 @@ export function AgentSection(props: AgentSectionProps) {
 
 type RetryRule = {
 	id: string;
+	match?: "error" | "output";
 	domain?: string;
 	statusCode?: number;
 	keyword?: string;
@@ -886,24 +890,42 @@ function RetryRuleEditor({
 	onChange: (v: RetryRule[]) => void;
 }) {
 	const { t } = useTranslation("settings");
+	const [match, setMatch] = useState<"error" | "output">("error");
 	const [domain, setDomain] = useState("");
 	const [statusCode, setStatusCode] = useState<number | string>("");
 	const [keyword, setKeyword] = useState("");
 	const [note, setNote] = useState("");
+	const isOutputRule = match === "output";
 
 	const handleAdd = () => {
-		// Matching runs against the RAW provider message, which has no `Error: ` /
-		// `[Error] ` display prefix — strip it so a keyword pasted from an error card
-		// can actually fire (see shared/retry-rule-keyword.ts).
-		const d = stripErrorDisplayPrefix(domain) || undefined;
-		const k = stripErrorDisplayPrefix(keyword) || undefined;
-		const sc = typeof statusCode === "number" ? statusCode : undefined;
-		if (!d && !sc && !k) return;
 		const id = Math.random().toString(36).slice(2, 10);
-		onChange([
-			...rules,
-			{ id, domain: d, statusCode: sc, keyword: k, note: note.trim() || undefined, enabled: true },
-		]);
+		if (isOutputRule) {
+			const k = keyword.trim() || undefined;
+			if (!k) return;
+			onChange([
+				...rules,
+				{ id, match: "output", keyword: k, note: note.trim() || undefined, enabled: true },
+			]);
+		} else {
+			// Matching runs against the RAW provider message, which has no `Error: ` /
+			// `[Error] ` display prefix — strip it so a keyword pasted from an error card
+			// can actually fire (see shared/retry-rule-keyword.ts).
+			const d = stripErrorDisplayPrefix(domain) || undefined;
+			const k = stripErrorDisplayPrefix(keyword) || undefined;
+			const sc = typeof statusCode === "number" ? statusCode : undefined;
+			if (!d && !sc && !k) return;
+			onChange([
+				...rules,
+				{
+					id,
+					domain: d,
+					statusCode: sc,
+					keyword: k,
+					note: note.trim() || undefined,
+					enabled: true,
+				},
+			]);
+		}
 		setDomain("");
 		setStatusCode("");
 		setKeyword("");
@@ -935,6 +957,11 @@ function RetryRuleEditor({
 							style={{ flexShrink: 0 }}
 						/>
 						<Group gap={4} style={{ flex: 1, minWidth: 0 }} wrap="wrap">
+							{rule.match === "output" && (
+								<Badge size="xs" variant="light" color="teal">
+									{t("retryRuleMatchOutput")}
+								</Badge>
+							)}
 							{rule.domain && (
 								<Badge size="xs" variant="light" color="blue">
 									{t("retryRuleDomain")}: {rule.domain}
@@ -971,27 +998,42 @@ function RetryRuleEditor({
 			))}
 			<Paper p="xs" withBorder>
 				<Stack gap="xs">
+					<SegmentedControl
+						size="xs"
+						value={match}
+						onChange={(v) => setMatch(v === "output" ? "output" : "error")}
+						data={[
+							{ label: t("retryRuleMatchError"), value: "error" },
+							{ label: t("retryRuleMatchOutput"), value: "output" },
+						]}
+					/>
+					{!isOutputRule && (
+						<Group grow>
+							<TextInput
+								size="xs"
+								placeholder={t("retryRuleDomainPlaceholder")}
+								value={domain}
+								onChange={(e) => setDomain(e.currentTarget.value)}
+							/>
+							<NumberInput
+								size="xs"
+								placeholder={t("retryRuleStatusCodePlaceholder")}
+								value={statusCode}
+								onChange={setStatusCode}
+								min={100}
+								max={599}
+								allowDecimal={false}
+							/>
+						</Group>
+					)}
 					<Group grow>
 						<TextInput
 							size="xs"
-							placeholder={t("retryRuleDomainPlaceholder")}
-							value={domain}
-							onChange={(e) => setDomain(e.currentTarget.value)}
-						/>
-						<NumberInput
-							size="xs"
-							placeholder={t("retryRuleStatusCodePlaceholder")}
-							value={statusCode}
-							onChange={setStatusCode}
-							min={100}
-							max={599}
-							allowDecimal={false}
-						/>
-					</Group>
-					<Group grow>
-						<TextInput
-							size="xs"
-							placeholder={t("retryRuleKeywordPlaceholder")}
+							placeholder={
+								isOutputRule
+									? t("retryRuleOutputKeywordPlaceholder")
+									: t("retryRuleKeywordPlaceholder")
+							}
 							value={keyword}
 							onChange={(e) => setKeyword(e.currentTarget.value)}
 						/>
@@ -1002,11 +1044,20 @@ function RetryRuleEditor({
 							onChange={(e) => setNote(e.currentTarget.value)}
 						/>
 					</Group>
+					{isOutputRule && (
+						<Text size="xs" c="dimmed">
+							{t("retryRuleOutputHint")}
+						</Text>
+					)}
 					<ActionIcon
 						variant="light"
 						size="sm"
 						onClick={handleAdd}
-						disabled={!domain.trim() && !keyword.trim() && typeof statusCode !== "number"}
+						disabled={
+							isOutputRule
+								? !keyword.trim()
+								: !domain.trim() && !keyword.trim() && typeof statusCode !== "number"
+						}
 					>
 						<IconPlus size={14} />
 					</ActionIcon>

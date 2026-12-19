@@ -16,7 +16,7 @@ export interface CodexRequestLineage {
 export interface CodexRequestTurnContext {
 	turnId?: string;
 	rootTurnId?: string;
-	/** Explicit upstream session override for isolated diagnostic forks. */
+	/** Explicit upstream session override for isolated prefix replays. */
 	sessionId?: string;
 	promptCacheKey?: string;
 	lineage?: CodexRequestLineage;

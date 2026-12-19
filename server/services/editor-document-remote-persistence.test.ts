@@ -134,10 +134,12 @@ test.each([
 			}),
 		);
 		void owned.exited.then((code) => fail(new Error(`Host exited ${code}: ${logs}`)));
+		// A cold home runs all migrations (277+) before the Host announces ready;
+		// a busy Windows runner can take over 30s for that and the executor boot.
 		const timer = setTimeout(() => {
 			fail(new Error(`Host startup timed out: ${logs}`));
 			owned.kill();
-		}, 30_000);
+		}, 60_000);
 		try {
 			const result = await announced;
 			config.port = result.port;

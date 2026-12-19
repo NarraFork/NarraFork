@@ -8,13 +8,8 @@ import { TEXT_DOCUMENT_PACKET_BYTES } from "@shared/pretext-layout/text-document
 import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { getTestDb } from "../../tests/setup";
-import {
-	narratorMessageRefs,
-	narratorMessages,
-	narrators,
-	narratorToolCalls,
-	users,
-} from "../db/schema";
+import { insertToolCalls } from "../../tests/tool-output";
+import { narratorMessageRefs, narratorMessages, narrators, users } from "../db/schema";
 import { resetDbWorkerPoolForTest } from "../lib/db-worker/pool";
 import { AppError } from "../lib/errors";
 import { generateId } from "../lib/id";
@@ -154,20 +149,18 @@ describe("historical ensure source routes", () => {
 		db.insert(narratorMessageRefs)
 			.values({ id: generateId(), narratorId, messageId, seq: 1, isCompact: 0 })
 			.run();
-		db.insert(narratorToolCalls)
-			.values({
-				id: toolCallId,
-				narratorId,
-				messageId,
-				toolUseId,
-				toolName: "Write",
-				inputJson: { content: raw },
-				legacyOutputJson: { _text: "x".repeat(33 * 1024 * 1024) },
-				executionAttempt: 0,
-				status: "success",
-				createdAt: now,
-			})
-			.run();
+		insertToolCalls(db, {
+			id: toolCallId,
+			narratorId,
+			messageId,
+			toolUseId,
+			toolName: "Write",
+			inputJson: { content: raw },
+			outputJson: { _text: "x".repeat(33 * 1024 * 1024) },
+			executionAttempt: 0,
+			status: "success",
+			createdAt: now,
+		});
 		historyDatabase.run("INSERT INTO history_inputs VALUES (?, ?, ?, ?, ?, ?, ?)", [
 			toolCallId,
 			narratorId,
@@ -246,20 +239,18 @@ describe("historical ensure source routes", () => {
 		db.insert(narratorMessageRefs)
 			.values({ id: generateId(), narratorId, messageId, seq: 0, isCompact: 0 })
 			.run();
-		db.insert(narratorToolCalls)
-			.values({
-				id: toolCallId,
-				narratorId,
-				messageId,
-				toolUseId,
-				toolName: "Write",
-				inputJson: input,
-				legacyOutputJson: { _text: "output".repeat(6 * 1024 * 1024) },
-				executionAttempt: 2,
-				status: "success",
-				createdAt: now,
-			})
-			.run();
+		insertToolCalls(db, {
+			id: toolCallId,
+			narratorId,
+			messageId,
+			toolUseId,
+			toolName: "Write",
+			inputJson: input,
+			outputJson: { _text: "output".repeat(6 * 1024 * 1024) },
+			executionAttempt: 2,
+			status: "success",
+			createdAt: now,
+		});
 		historyDatabase.run("INSERT INTO history_inputs VALUES (?, ?, ?, ?, ?, ?, ?)", [
 			toolCallId,
 			narratorId,

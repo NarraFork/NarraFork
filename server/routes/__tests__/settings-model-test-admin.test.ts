@@ -444,6 +444,88 @@ describe("settings conditional admin guards", () => {
 		settings.auth.trustedProxyCidrs = original;
 	});
 
+	test("unrelated settings saves retain legacy oversized error rules without allowing new ones", async () => {
+		const original = structuredClone(settings);
+		const app = appForRole("admin");
+		const patch = (customRetryRules: unknown[]) =>
+			app.request("/settings", {
+				method: "PATCH",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ agent: { customRetryRules, firstTokenTimeoutMs: 23456 } }),
+			});
+		const long = "x".repeat(2100);
+		const keywordRule = { id: "legacy", keyword: `Error: ${long}` };
+		const domainRule = { id: "domain", match: "error" as const, domain: long };
+		const rules = [
+			keywordRule,
+			domainRule,
+			...Array.from({ length: 100 }, (_, i) => ({ id: String(i), statusCode: 503 })),
+		];
+		try {
+			saveSettings({ ...settings, agent: { ...settings.agent, customRetryRules: rules } });
+			expect((await patch(rules)).status).toBe(200);
+			expect(settings.agent.firstTokenTimeoutMs).toBe(23456);
+			expect(settings.agent.customRetryRules).toEqual(rules);
+			expect((await patch([...rules, { id: "extra", statusCode: 429 }])).status).toBe(400);
+			expect((await patch(rules.slice(0, 101))).status).toBe(200);
+			expect((await patch([{ ...keywordRule, keyword: long }])).status).toBe(400);
+			expect((await patch([{ ...domainRule, id: "new" }])).status).toBe(400);
+			expect((await patch([keywordRule, keywordRule])).status).toBe(400);
+			expect((await patch([{ ...keywordRule, match: "output" }])).status).toBe(400);
+			expect(
+				(await patch([domainRule, { id: "new", match: "output", keyword: "retry" }])).status,
+			).toBe(200);
+		} finally {
+			saveSettings(original);
+		}
+	});
+
+	test("retry rules validate and normalize both individual and batch writes", async () => {
+		const original = structuredClone(settings);
+		const app = appForRole("admin");
+		const write = (method: "PATCH" | "POST", body: unknown) =>
+			app.request(method === "PATCH" ? "/settings" : "/settings/retry-rules", {
+				method,
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify(body),
+			});
+		const patch = (customRetryRules: unknown[]) => write("PATCH", { agent: { customRetryRules } });
+		try {
+			for (const rule of [
+				{ match: "output", domain: "example.com", statusCode: 503 },
+				{ match: "output", keyword: "" },
+				{ match: "output", keyword: " \t " },
+				{ match: "output", keyword: "x".repeat(2049) },
+				{ keyword: "[Error] Error: " },
+			]) {
+				expect((await write("POST", rule)).status).toBe(400);
+				expect((await patch([{ id: "bad", ...rule }])).status).toBe(400);
+			}
+			expect(settings.agent.customRetryRules).toEqual(original.agent.customRetryRules);
+			const legacy = Array.from({ length: 99 }, (_, i) => ({ id: String(i), statusCode: 503 }));
+			expect((await patch([...legacy, ...legacy])).status).toBe(400);
+			expect((await patch(legacy)).status).toBe(200);
+			const output = { match: "output", keyword: " Error: retry " };
+			expect((await write("POST", output)).status).toBe(201);
+			expect(settings.agent.customRetryRules?.at(-1)?.keyword).toBe("Error: retry");
+			expect((await write("POST", output)).status).toBe(400);
+			expect(settings.agent.customRetryRules).toHaveLength(100);
+			const rules = [
+				{ id: "legacy", keyword: "[Error] Error: retry", enabled: false },
+				{ id: "domain", match: "error", domain: "example.com" },
+				{ id: "output", ...output },
+			];
+			expect((await patch(rules)).status).toBe(200);
+			expect(settings.agent.customRetryRules).toMatchObject([
+				{ id: "legacy", keyword: "retry", enabled: false },
+				rules[1],
+				{ id: "output", keyword: "Error: retry" },
+			]);
+		} finally {
+			saveSettings(original);
+		}
+	});
+
 	test("clears text settings when the patch sends an explicit empty string", async () => {
 		const original = structuredClone(settings);
 		try {

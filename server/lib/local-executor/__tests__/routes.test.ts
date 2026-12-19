@@ -55,13 +55,7 @@ describe("local executor routes", () => {
 	});
 
 	test("S0 capabilities stay in-process without asking for the executor", async () => {
-		for (const capability of [
-			"fs.read",
-			"fs.write",
-			"search",
-			"git.workspace",
-			"exec.foreground",
-		] as const) {
+		for (const capability of ["fs.read", "fs.write", "search", "exec.foreground"] as const) {
 			expect(EXECUTOR_ROUTES[capability].stage).toBe("S0");
 			expect(await localExecutorEndpointFor(capability)).toBeNull();
 		}
@@ -71,6 +65,39 @@ describe("local executor routes", () => {
 	test("choosing the executor for an S0 capability changes nothing", async () => {
 		settings.workspace.executorRoutes = { "fs.read": "executor" };
 		expect(await localExecutorEndpointFor("fs.read")).toBeNull();
+		expect(asked).toEqual([]);
+	});
+
+	test("an S1 capability runs on the executor only when chosen", async () => {
+		// No capability is at S1 now; check the stage's rule on a row moved back.
+		const route = EXECUTOR_ROUTES["git.workspace"] as { stage: string };
+		const stage = route.stage;
+		route.stage = "S1";
+		try {
+			expect(await localExecutorEndpointFor("git.workspace")).toBeNull();
+			expect(asked).toEqual([]);
+			settings.workspace.executorRoutes = { "git.workspace": "executor" };
+			expect(await localExecutorEndpointFor("git.workspace")).toBe("local-executor");
+			available = null;
+			await expect(localExecutorEndpointFor("git.workspace")).rejects.toBeInstanceOf(
+				LocalExecutorRouteUnavailableError,
+			);
+			expect(fallbacksOf("git.workspace")).toEqual({});
+		} finally {
+			route.stage = stage;
+		}
+	});
+
+	test("local Git runs on the executor by default and in-process when it is unavailable", async () => {
+		expect(EXECUTOR_ROUTES["git.workspace"].stage).toBe("S2");
+		expect(await localExecutorEndpointFor("git.workspace")).toBe("local-executor");
+		available = null;
+		expect(await localExecutorEndpointFor("git.workspace")).toBeNull();
+		expect(fallbacksOf("git.workspace")).toEqual({ unavailable: 1 });
+		settings.workspace.executorRoutes = { "git.workspace": "inProcess" };
+		available = "local-executor";
+		asked.length = 0;
+		expect(await localExecutorEndpointFor("git.workspace")).toBeNull();
 		expect(asked).toEqual([]);
 	});
 

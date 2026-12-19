@@ -554,8 +554,12 @@ if (process.env.NARRAFORK_BG_BASH_BINDING_FIXTURE !== "1") {
 			const binding = await seedCall();
 			// Malformed JSON would throw if any of these columns were deserialized.
 			sqlite.run(
-				"UPDATE narrator_tool_calls SET input_json = ?, output_json = ?, execution_targets_json = ? WHERE id = ?",
-				["{".repeat(1024 * 1024), "{".repeat(1024 * 1024), "{", binding.toolCallId],
+				"UPDATE narrator_tool_calls SET input_json = ?, execution_targets_json = ? WHERE id = ?",
+				["{".repeat(1024 * 1024), "{", binding.toolCallId],
+			);
+			sqlite.run(
+				"INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES (?, ?) ON CONFLICT (tool_call_id) DO UPDATE SET output_json = excluded.output_json",
+				[binding.toolCallId, "{".repeat(1024 * 1024)],
 			);
 			queries.length = 0;
 			await create(binding);

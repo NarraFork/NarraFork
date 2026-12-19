@@ -40,7 +40,7 @@ keywords:
   - /api/health
   - 503 Retry-After
 status: draft
-verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
+verified_at: dd5a080c525f206c997088b77d1cbe71d95fea0b
 ---
 # HTTP 路由与 WebSocket
 

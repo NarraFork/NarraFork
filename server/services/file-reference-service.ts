@@ -26,6 +26,7 @@ import {
 	getFileReferenceImageMimeType,
 	MAX_FILE_REFERENCE_IMAGE_BYTES,
 } from "@shared/file-reference-image";
+import { recordedDeviceDirectory } from "@shared/workspace-directories";
 import type { DeviceSummary, ExecutionBackend, FileStat } from "../lib/agent/execution/backend";
 import { AppError, NotFoundError, zodValidationError } from "../lib/errors";
 import { isPlanModeTrait } from "../lib/narrator-utils";
@@ -96,6 +97,10 @@ export interface FileReferenceScope {
 	userId: string;
 	cwd: string;
 	defaultDeviceId: string;
+	/** Per-device directories recorded by a directory switch. */
+	workspaceDirectories?: unknown;
+	/** Committed workspace context; the legacy source for a remote device's directory. */
+	workspaceContext?: { deviceId?: string | null; cwd?: string | null } | null;
 	devices: readonly DeviceSummary[];
 	permissionMode: string;
 	runtimePolicy?: OAuthNarratorRuntimePolicy | null;
@@ -121,6 +126,28 @@ export interface FileReferenceDependencies {
 		failed: boolean;
 		truncated: boolean;
 	}): void;
+}
+
+/** A remote device's workspace directory: the one recorded for it, else its default. */
+function remoteWorkspaceCwd(scope: FileReferenceScope, backend: ExecutionBackend): string | null {
+	return recordedDeviceDirectory(scope, backend.deviceId)?.cwd ?? backend.defaultCwd ?? null;
+}
+
+/**
+ * The workspace identity the editor compares canonical file paths against.
+ *
+ * A directory switch stores the spelling the user chose, which may be a symlink; a
+ * canonical file path would never be "inside" that spelling.
+ *
+ * The directory itself may be gone: a stored conflict version stays readable after
+ * deletion, and the executor still resolves the path from its allowed root, so only
+ * the runtime generation must hold here.
+ */
+async function remoteWorkspaceIdentity(backend: ExecutionBackend, cwd: string): Promise<string> {
+	const identity = await backend.resolvePathIdentity(cwd);
+	if (identity.runtimeGeneration !== backend.runtimeGeneration)
+		throw failure("IDENTITY_CHANGED", "Working directory identity is unavailable", 409);
+	return identity.canonicalPath;
 }
 
 function failure(code: string, message: string, status = 400): AppError {
@@ -464,7 +491,7 @@ export function createFileReferenceService(
 						"Upgrade the executor: canonical path, atomic read and fs.read.bounded.v1 capabilities are required",
 						422,
 					);
-				const cwd = backend.kind === "remote" ? backend.defaultCwd : scope.cwd;
+				const cwd = backend.kind === "remote" ? remoteWorkspaceCwd(scope, backend) : scope.cwd;
 				if (!cwd || !backend.paths.isAbsolute(cwd))
 					throw failure("INVALID_TARGET", "Execution device has no absolute working directory");
 				// Policy canonicalization must receive the same cancellation and deadline.
@@ -957,6 +984,8 @@ const productionDependencies: FileReferenceDependencies = {
 					contextProjectId: schema.narrators.contextProjectId,
 					cwd: schema.narrators.cwd,
 					defaultDeviceId: schema.narrators.defaultDeviceId,
+					workspaceDirectories: schema.narrators.workspaceDirectories,
+					workspaceContext: schema.narrators.workspaceContext,
 					permissionMode: schema.narrators.permissionMode,
 					traits: schema.narrators.traits,
 					relaxedPlan: schema.narrators.relaxedPlan,
@@ -997,6 +1026,8 @@ const productionDependencies: FileReferenceDependencies = {
 			userId,
 			cwd: resolveNarratorSessionCwd(row.cwd, project?.gitPath, getHome()),
 			defaultDeviceId: row.defaultDeviceId ?? "local",
+			workspaceDirectories: row.workspaceDirectories,
+			workspaceContext: row.workspaceContext,
 			devices: await getSessionDevices(projectId, userId),
 			permissionMode: strictPlan ? "readOnly" : permissionMode,
 			runtimePolicy,
@@ -1094,8 +1125,8 @@ export async function authorizeEditorReferenceContext(
 	path: string,
 	deviceId = "local",
 	need: "read" | "write" = "read",
+	deps: FileReferenceDependencies = productionDependencies,
 ) {
-	const deps = productionDependencies;
 	const scope = await deps.loadScope(narratorId, userId, need);
 	if (
 		scope.runtimePolicy &&
@@ -1121,9 +1152,11 @@ export async function authorizeEditorReferenceContext(
 		(deviceId === "local" ? backend.kind !== "local" : backend.kind !== "remote")
 	)
 		throw failure("IDENTITY_CHANGED", "Execution backend identity mismatch", 409);
-	const cwd = backend.kind === "remote" ? backend.defaultCwd : scope.cwd;
-	if (!cwd || !backend.paths.isAbsolute(cwd))
+	const recordedCwd = backend.kind === "remote" ? remoteWorkspaceCwd(scope, backend) : scope.cwd;
+	if (!recordedCwd || !backend.paths.isAbsolute(recordedCwd))
 		throw failure("INVALID_TARGET", "Execution device has no absolute working directory");
+	const cwd =
+		backend.kind === "remote" ? await remoteWorkspaceIdentity(backend, recordedCwd) : recordedCwd;
 	const context = await createExecutionTargetContext({
 		backend,
 		target: {

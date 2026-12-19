@@ -48,6 +48,9 @@ export const narratorStore = {
 	/** Drop what a discarded provider attempt wrote into an open step. */
 	discardAttempt: (...args: Parameters<Persistence["discardAttemptBlocks"]>) =>
 		narratorPersistence.discardAttemptBlocks(...args),
+	/** Delete an open step that holds nothing but a discarded attempt. */
+	retireDiscardedStep: (...args: Parameters<Persistence["retireDiscardedStep"]>) =>
+		narratorPersistence.retireDiscardedStep(...args),
 	/** Final metadata of a sealed step; its incomplete items become interrupted. */
 	sealStepMeta: (...args: Parameters<Persistence["patchStepMeta"]>) =>
 		narratorPersistence.patchStepMeta(...args),

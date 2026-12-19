@@ -189,8 +189,8 @@ describe("codex HTTP turn-state", () => {
 			const result = { type: "function_call_output", call_id: call.call_id, output: "result" };
 			await chat({ content: "", history: [call], toolResults: [result] });
 			expect(requests[1].body.input).toContainEqual(result);
-			await chat({ diagnostic: true });
-			await chat({ diagnosticFork: { suffix: "suffix" } });
+			await chat({ textOnly: true });
+			await chat({ replay: {}, additionalMessages: [{ role: "user", content: "suffix" }] });
 			await chat();
 			expect(requests.map((r) => r.headers["x-codex-turn-state"])).toEqual([
 				undefined,

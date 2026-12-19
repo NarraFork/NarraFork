@@ -30,7 +30,7 @@ test("shipped SQLite migration installs a cross-connection model/body/tool revis
 			"INSERT INTO narrator_message_refs (id,narrator_id,message_id,seq) VALUES ('owner-ref','owner','shared',0),('fork-ref','fork','shared',0)",
 		);
 		first.run(
-			`INSERT INTO narrator_tool_calls (id,narrator_id,message_id,tool_use_id,tool_name,input_json,output_json,status,execution_attempt,created_at) VALUES ('tool','owner','shared','use','Read','{}','null','pending',1,'now')`,
+			`INSERT INTO narrator_tool_calls (id,narrator_id,message_id,tool_use_id,tool_name,input_json,status,execution_attempt,created_at) VALUES ('tool','owner','shared','use','Read','{}','pending',1,'now')`,
 		);
 		expect(readSqliteModelHistorySignature(first, "fork").trusted).toBe(true);
 		const backend = { backend: "sqlite" as const, sqlite: first };
@@ -39,9 +39,15 @@ test("shipped SQLite migration installs a cross-connection model/body/tool revis
 		second.run(
 			`UPDATE narrator_messages SET sdk_message_uuid='final', content_json='[{"type":"text","text":"edited"}]' WHERE id='shared'`,
 		);
-		second.run(
-			`UPDATE narrator_tool_calls SET execution_attempt=2, status='success',output_json='"result"' WHERE id='tool'`,
-		);
+		// A writer stores the result on its side row and settles the call in one transaction.
+		second.transaction(() => {
+			second.run(
+				`INSERT INTO narrator_tool_outputs (tool_call_id,output_json) VALUES ('tool','"result"')`,
+			);
+			second.run(
+				`UPDATE narrator_tool_calls SET execution_attempt=2, status='success' WHERE id='tool'`,
+			);
+		})();
 		const edited = await loadModelHistorySource(backend, "fork");
 		expect(edited).not.toBe(original);
 		expect(edited.messages[0].messageUuid).toBe("final");
@@ -59,7 +65,8 @@ test("shipped SQLite migration installs a cross-connection model/body/tool revis
 					"SELECT model_revision FROM narrator_tool_calls WHERE id='tool'",
 				)
 				.get()?.model_revision,
-		).toBe(2);
+			// The result and the settle each count once.
+		).toBe(3);
 		second.run("UPDATE narrator_messages SET tokens_in=12 WHERE id='shared'");
 		expect(await loadModelHistorySource(backend, "fork")).toBe(edited);
 	} finally {

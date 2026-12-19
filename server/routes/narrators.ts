@@ -2121,7 +2121,9 @@ narratorRoutes.post("/", async (c) => {
 	// tri-state override and "inherit" is resolved against the user's
 	// fastModeDefault on every turn, so changing that default also affects
 	// narrators created before the change.
-	const input = { ...parsed.data, model: normalizeAutoModelValueForSave(parsed.data.model) };
+	const { deviceProjectId: requestedDeviceProjectId, ...parsedInput } = parsed.data;
+	const input = { ...parsedInput, model: normalizeAutoModelValueForSave(parsedInput.model) };
+	const deviceProjectId = requestedDeviceProjectId?.trim() || null;
 
 	// For specialized kinds (e.g. knowledge steward), the service preinstalls tools and a
 	// system prompt. Pass the creator's admin status (server-trusted, never from the body)
@@ -2130,25 +2132,33 @@ narratorRoutes.post("/", async (c) => {
 	// Ownership always comes from the authenticated session, never from the body:
 	// a client must not be able to create a narrator on someone else's behalf.
 	const ownerUserId = c.get("user").sub;
+	if (deviceProjectId && input.contextProjectId && deviceProjectId !== input.contextProjectId) {
+		throw new ValidationError("deviceProjectId must match contextProjectId when both are provided");
+	}
+	// A project-scoped device authorizes through its project, and that project stays on
+	// the session so runtime device resolution finds the same device. Only an explicit
+	// contextProjectId selects the project-page visibility defaults; a deviceProjectId
+	// keeps the session's own (auto => private) visibility.
+	const effectiveContextProjectId = input.contextProjectId ?? deviceProjectId;
 	let projectDir: string | undefined;
 	let expectedProject: { id: string; gitPath: string | null | undefined } | undefined;
-	if (input.contextProjectId) {
-		await requireProjectAccess(c, input.contextProjectId, "write");
+	if (effectiveContextProjectId) {
+		await requireProjectAccess(c, effectiveContextProjectId, "write");
 		const project = await readQueryFirst(
 			db.query.projects.findMany({
 				limit: 1,
-				where: eq(projects.id, input.contextProjectId),
+				where: eq(projects.id, effectiveContextProjectId),
 				columns: { gitPath: true },
 			}),
 			narratorSurfaceReadOptions({ signal: c.req.raw.signal }),
 		);
 		projectDir = project?.gitPath ?? undefined;
-		expectedProject = { id: input.contextProjectId, gitPath: project?.gitPath };
+		expectedProject = { id: effectiveContextProjectId, gitPath: project?.gitPath };
 	}
 	// The device comes first: it decides what the directory even means.
 	const deviceId = await resolveCreationDevice(
 		ownerUserId,
-		input.contextProjectId,
+		effectiveContextProjectId,
 		input.deviceId?.trim() || "local",
 	);
 	const resolvedCwd =
@@ -2174,6 +2184,7 @@ narratorRoutes.post("/", async (c) => {
 			{
 				...input,
 				...audiences,
+				contextProjectId: effectiveContextProjectId ?? null,
 				cwd: resolvedCwd,
 				defaultDeviceId: deviceId === "local" ? null : deviceId,
 				ownerUserId,
@@ -2189,6 +2200,7 @@ narratorRoutes.post("/", async (c) => {
 		{
 			...input,
 			...audiences,
+			contextProjectId: effectiveContextProjectId ?? null,
 			cwd: resolvedCwd,
 			defaultDeviceId: deviceId === "local" ? null : deviceId,
 			ownerUserId,

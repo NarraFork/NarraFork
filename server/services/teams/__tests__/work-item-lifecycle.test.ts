@@ -46,6 +46,7 @@ import {
 	cancelWorkItem,
 	cleanupWorkItem,
 	createWorkItem,
+	listWorkItems,
 	markReady,
 	recordReview,
 	reportMerged,
@@ -55,6 +56,7 @@ import {
 	updateBrief,
 	type WorkActor,
 	type WorkItemWorktreePorts,
+	workItemBranchName,
 	worktreePathOf,
 } from "../work-items";
 
@@ -611,6 +613,107 @@ describe("work item lifecycle", () => {
 		seedWorker("p3-plain");
 		attachWorker(LEAD, plain.id, "p3-plain", agent);
 		expect(await settleIsolatedWorkItem("p3-plain", { retry: false })).toBe("none");
+	});
+});
+
+describe("creation records the worktree whatever spelling the creation reports", () => {
+	const worktreeCount = async () =>
+		(await git(["worktree", "list", "--porcelain"]))
+			.split("\n")
+			.filter((line) => line.startsWith("worktree ")).length;
+	/** A worktree an older release made for `title` but never attached to an item. */
+	async function unrecordedWorktree(title: string, readyAt = "2026-11-01T00:00:00.000Z") {
+		const itemId = generateId();
+		const branchName = workItemBranchName(itemId, title);
+		const { path } = await fixturePorts().createWorktree({
+			coordinatorId: LEAD,
+			principal,
+			requestId: `team-${itemId}`,
+			branchName,
+			baseRef: await git(["rev-parse", "main"]),
+			signal: signal(),
+		});
+		sqlite.run(
+			"UPDATE narrator_worktree_resources SET updated_at = ? WHERE create_request_id = ?",
+			[readyAt, `team-${itemId}`],
+		);
+		return { itemId, branchName, path };
+	}
+
+	test("a creation that reports the path in another spelling (Windows D:/ against D:\\) is recorded", async () => {
+		const ports = fixturePorts();
+		const registered: string[] = [];
+		setWorkItemPortsForTests({
+			...ports,
+			async createWorktree(input) {
+				const { path } = await ports.createWorktree(input);
+				registered.push(path);
+				// Git for Windows prints `D:/a/b` where the registry stored `D:\a\b`.
+				return { path: path.replaceAll("/", "\\") };
+			},
+		});
+		const item = await create("Example task");
+		expect(item.state).toBe("queued");
+		expect(worktreePathOf(item)).toBe(registered[0] ?? "");
+		const created = events(item.id).find((event) => event.kind === "work.created");
+		expect(created?.detail).toMatchObject({ worktree: registered[0] });
+		expect(created?.detail).not.toHaveProperty("adopted");
+		expect(listWorkItems(LEAD).items.map((view) => view.id)).toEqual([item.id]);
+	});
+
+	test("the same title again takes over a worktree an earlier creation could not record", async () => {
+		const orphan = await unrecordedWorktree("Example task");
+		const before = await worktreeCount();
+		const item = await create("Example task");
+		expect(item.id).toBe(orphan.itemId);
+		expect(item.branchName).toBe(orphan.branchName);
+		expect(worktreePathOf(item)).toBe(orphan.path);
+		expect(await worktreeCount()).toBe(before);
+		const main = await git(["rev-parse", "main"]);
+		expect(item.start.commit).toBe(main);
+		const created = events(item.id).find((event) => event.kind === "work.created");
+		expect(created?.detail).toMatchObject({
+			adopted: true,
+			worktree: orphan.path,
+			startCommit: main,
+			head: main,
+		});
+		// Taken once: another item with the same title gets a worktree of its own.
+		const next = await create("Example task");
+		expect(next.id).not.toBe(orphan.itemId);
+		expect(await worktreeCount()).toBe(before + 1);
+	});
+
+	test("an earlier worktree on another checked-out branch, detached or changed is left alone", async () => {
+		const switched = await unrecordedWorktree("Example task");
+		await git(["switch", "-q", "-c", "investigation"], switched.path);
+		const detached = await unrecordedWorktree("Example task");
+		await git(["switch", "-q", "--detach"], detached.path);
+		const dirty = await unrecordedWorktree("Example task");
+		await writeFile(join(dirty.path, "tracked.txt"), "changed\n");
+		const before = await worktreeCount();
+		const item = await create("Example task");
+		expect([switched, detached, dirty].map((orphan) => orphan.itemId)).not.toContain(item.id);
+		expect(await worktreeCount()).toBe(before + 1);
+	});
+
+	test("an earlier worktree the base has moved past is left alone", async () => {
+		const behind = await unrecordedWorktree("Example task");
+		await commitFile(source, "tracked.txt", "moved\n", "base moves");
+		const item = await create("Example task");
+		expect(item.id).not.toBe(behind.itemId);
+		expect(worktreePathOf(item)).not.toBe(behind.path);
+	});
+
+	test("another title, a branch with its own commits, or a creation just finished is left alone", async () => {
+		const other = await unrecordedWorktree("Another task");
+		const worked = await unrecordedWorktree("Example task");
+		await commitFile(worked.path, "tracked.txt", "work\n", "work");
+		const fresh = await unrecordedWorktree("Example task", new Date().toISOString());
+		const before = await worktreeCount();
+		const item = await create("Example task");
+		expect([other.itemId, worked.itemId, fresh.itemId]).not.toContain(item.id);
+		expect(await worktreeCount()).toBe(before + 1);
 	});
 });
 

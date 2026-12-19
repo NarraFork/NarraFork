@@ -12,10 +12,10 @@ import {
 	appendGeneratedModelHistoryTriggers,
 	generatedModelHistoryTriggerSuffix,
 	MODEL_HISTORY_REVISION_CONTRACT,
-	modelHistoryContractInstalled,
 	modelHistoryContractOnlyContract,
 	modelHistoryContractOnlySql,
 	modelHistoryRendererFingerprint,
+	modelHistoryTriggerOnlyConflict,
 } from "./lib/generated-model-history-triggers";
 import { prependNarratorCounterRetirement } from "./lib/narrator-counter-retirement";
 import { acquireSqliteGenerationLock } from "./lib/sqlite-generation-lock";
@@ -187,12 +187,12 @@ async function generateLocked(
 			baselineSql.push(source);
 		}
 		// Refused before Drizzle runs: an installer's plain CREATE statements fail on a replay.
-		if (
-			isTriggerOnly(args) &&
-			modelHistoryContractInstalled(baselineSql, MODEL_HISTORY_REVISION_CONTRACT)
-		)
+		const installed = isTriggerOnly(args)
+			? modelHistoryTriggerOnlyConflict(baselineSql)
+			: undefined;
+		if (installed)
 			throw new Error(
-				`An earlier migration already installs ${MODEL_HISTORY_REVISION_CONTRACT}; a trigger-only migration would install it twice`,
+				`An earlier migration already installs ${installed}; a trigger-only migration would install it twice`,
 			);
 		pending = {
 			version: 1,
@@ -323,7 +323,7 @@ async function generateLocked(
 		const resumed = pending.phase === "validated" && original === sql;
 		if (!sql || (original !== DRIZZLE_CUSTOM_MIGRATION_PLACEHOLDER && !resumed))
 			throw new Error(
-				"A trigger-only migration installs only the current model-history contract, once its schema is in place",
+				"A trigger-only migration installs only the model-history contract its schema reads, once its schema is in place",
 			);
 		source = sql;
 	}

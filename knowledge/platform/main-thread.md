@@ -21,6 +21,9 @@ anchors:
   - server/lib/db-resilience.ts
   - server/lib/db-busy.ts
   - server/lib/db-worker/failure.ts
+  - server/db/write-lock-probe.ts
+  - server/db/write-lock-probe-runtime.ts
+  - server/db/write-lock-probe.test.ts
   - server/lib/__tests__/db-retry-policy.test.ts
   - server/lib/__tests__/db-busy.test.ts
   - server/lib/event-loop-monitor.test.ts
@@ -41,6 +44,9 @@ keywords:
   - database is locked
   - recordDbLockError
   - Database lock error outside retry
+  - Database write lock held by another connection
+  - runAtDbSite
+  - trackDbWriter
   - safeSpawn
   - DEFAULT_MAX_OUTPUT_BYTES
   - startEventLoopMonitor
@@ -63,6 +69,8 @@ HTTP/WS、`bun:sqlite`、JSON 序列化与同步 IO 共用一个 JS 线程，任
 - SQLite 锁等待很短：主库连接 `busy_timeout = 250`（毫秒），注释写明理由是同步执行会卡住整个服务（`server/db/connection.ts`，`sqlite-backend-baseline.test.ts` 钉住 250）。若干辅助库更短（`git-changelist-store.ts` 与 `git-staging-worker.ts` 为 20ms，`tool-input-stream-source-worker.ts` 为 0）。前缀快照 worker 写的是主库旁的独立文件（`db/prefix-snapshot-store.ts`），不再和主线程抢主库写锁。主库写事务默认 `BEGIN IMMEDIATE`（`server/db/immediate-transactions.ts`），锁冲突在 BEGIN 时等 `busy_timeout`，不会在读完再写时直接以 `SQLITE_BUSY_SNAPSHOT` 失败。
 - 锁冲突的应用层重试是 `withDbRetry`（`lib/db-resilience.ts`）：只重试锁错误，判定看 `db-worker/failure.ts:sqliteLockCode`——`SQLITE_BUSY*`/`SQLITE_LOCKED*`，沿 `cause` 链最多 4 层找，所以 Drizzle 0.45 包成 `Failed query: …` 的错误也算；带非锁 code 的错误即使文字里有 locked 也不重试；`retryLegacyMessages`（默认开）时，整条链都没有 code 而文字是 "database is locked" 之类的才算。重试间隔是带抖动的指数退避（`nextDbRetryDelay`：上限 `min(1000, 25·2^(n-1))` ms，实际取上限的一半到全部），限制是时间预算而不是次数：下一次等待会超过 `budgetMs`（默认 8000ms，`DEFAULT_DB_RETRY_POLICY`）就停；等待用的是主线程计时器，可能被同步 SQLite 调用拖晚，醒来时已过预算就不再开新尝试，直接停（日志带 `lateWakeMs`）；可选 `maxAttempts` 另加次数上限（生产里只有模型历史 worker 读 `model_history_read` 传 3）。停下时抛 `DbBusyError`（`lib/db-busy.ts`，`AppError` 子类，503，`code`/`messageCode` 均为 `DB_BUSY`，`message` 是目录英文句子，原始错误只在 `cause`）；非锁错误原样立即抛出。每次尝试在 `runInDbRetryScope` 里跑（AsyncLocalStorage）。日志 `Database operation retrying` / `Database operation gave up on lock contention` 带 operation（只收 `[a-zA-Z0-9_.:-]` 标签）、attempt、code、elapsedMs、budgetMs、delayMs，不带驱动文本。测试可用 `setDbRetryDefaultsForTests` 换时钟和策略（`db-retry-policy.test.ts`）。
 - 未走重试的锁错误有计数和限流日志（`lib/db-busy.ts:recordDbLockError`）：`immediate-transactions.ts` 的两个安装器（原生 `conn.transaction(fn)()` 和 Drizzle `db.transaction`）在事务抛错时记一次（来源 `transaction`，等待时间为事务开始到失败），全局 HTTP 处理器（`http`）、编排器收尾（`agent_loop`）和事件落库（`event_persistence`）在遇到仍是原始锁错误时也记。处在 `withDbRetry` 尝试里的、非锁的、已被内层记过的（按错误对象及其 `cause` 链去重）都跳过。按（来源、调用点、code）累计，调用点取栈里第一个不属于驱动/Drizzle/重试/事务包装的 `server/…` 或 `shared/…` 帧（`dbCallSiteFromStack`，取不到为 `unknown`），最多 256 个键；每个键第一次和之后每 60 秒最多一次记 `Database lock error outside retry`（source、site、code、attempt=1、waitMs、count、suppressedSinceLastLog），`getDbLockErrorStats()` 可读累计值（目前没有接口暴露它）。`.deferred()`/`.immediate()`/`.exclusive()` 显式变体不经过这层。
+- 发布版是压缩构建、没有 source map，栈里取不到 `server/…` 帧，调用点会是 `unknown`。补救有两层：`runAtDbSite(name, fn)`（`lib/db-busy.ts`，AsyncLocalStorage）给一段同步代码起固定名字，在它里面发生的未重试锁错误按这个名字记（块同步清扫用 `narrator-block-sync:sweep`）；仍是 `unknown` 时日志多一个 `frames`，是编译产物里最多 6 个 `文件名:行:列`（`dbBundleFramesFromStack`，只认 `$bunfs`/`~BUN` 下的帧，不带本机路径），要用同一提交带 source map 的构建对回源码。
+- 谁占着写锁（`db/write-lock-probe.ts`）：主线程的锁错误一定是别的连接拿着写锁。`withDbRetry` 每次锁失败、`recordDbLockError` 每次计数都调 `noticeDbLockContention(operation)`；服务端在后台维护启动时（`sqlite-lifecycle.ts` 的 `startBackgroundUpkeep`，和 WAL 检查点线程同一开关）装上探针（`write-lock-probe-runtime.ts`）。探针同一时间只跑一个，结束后冷却 60 秒；每 25ms 在主连接上把 `busy_timeout` 临时设 0、试一次 `BEGIN IMMEDIATE`，拿到就立刻 `ROLLBACK`（不写任何东西），连接在事务里就跳过这次；最多采样 30 秒。结束记一条 `Database write lock held by another connection`：outcome（released/still_held）、heldMs（从第一个锁错误到锁空出来）、samples、triggers（最多 8 个操作名）、inProcessWriters、holder、pid。holder 为 `outside_this_process` 表示期间进程内没有别的写连接在忙，锁在别的程序或进程手里（第二个实例、sqlite3、备份/同步/杀毒软件）；进程内另一连接上的写者用 `trackDbWriter(name)` 在主线程登记忙碌区间（目前是 token 重算 worker 的 `apply`）。WAL 检查点线程只做 PASSIVE，不拿写锁；只读连接拿不到写锁，都不登记。第一次采样锁就是空的只记 debug；没有连接或采样本身出错记 `Database write lock probe ended without a result`。
 - 大范围读走 Worker：`readQuery` 把查询交给只读 Worker 池，并有行数/字节预算（`server/db/worker-read.ts`、`lib/db-worker/read-budget.ts`、`protocol.ts` 的 `SELECT_ROWS_MAX_*`），详见 [Worker 隔离](workers.md)。
 - 日志写入不在调用栈上同步落盘：主线程 `logger` 批量异步追加，只有 error 与退出时同步刷（`lib/logger.ts:LogFileSink`）。文件监听在 parcel 子进程里，主线程只收去抖后的路径批次（`services/workspace-change-source.ts`）。
 - WAL 检查点不在主线程：主连接 `wal_autocheckpoint = 0`，否则 SQLite 会在跨过 1000 页的那次提交里同步做检查点。后台检查点线程（`db/wal-checkpointer-worker.ts`，主线程侧 `db/wal-checkpointer.ts`）开自己的只读连接，每秒读一次 `PRAGMA data_version`；有新提交且 WAL 自上次检查点长了 4 MiB，或距上次检查点满 10 秒，就跑一次 PASSIVE（`db/wal-checkpoint-loop.ts`）。所有连接设 `journal_size_limit = 64 MiB`，WAL 重新开始后第一次提交把文件截回这个大小。兜底：线程不健康（没有句柄或心跳超过 60 秒）且 WAL ≥ 128 MiB 时，每 15 秒最多拉起一个短命子进程（`server/index.ts` 按 `--narrafork-wal-checkpoint` 分流到 `db/wal-checkpoint-subprocess.ts`）跑一次 PASSIVE，同一时刻只有一个，2 分钟没结束就杀掉；主线程只 stat WAL 文件和拉起子进程，从不自己做检查点。子进程不依赖 Worker 线程，所以线程起不来时 WAL 也有上界。线程崩溃后按 1 秒到 5 分钟指数退避重启。测试环境（`NARRAFORK_TEST=1`）不开这个线程，主连接保留自动检查点（`db/index.ts`）。
@@ -86,7 +94,7 @@ HTTP/WS、`bun:sqlite`、JSON 序列化与同步 IO 共用一个 JS 线程，任
 - 新增高频 WebSocket 输出：参照 `git-workspace-ws.ts` 的 `getBufferedAmount` 阈值 + 关闭码 1013 做背压，不要每个 chunk 广播累计字符串。
 - 新增长时间读事务（尤其在事务里 `await`）会让检查点追不上、WAL 一直长：在快照里只做同步读，跨 `await` 前先结束事务；model-history worker 的 SQLite 分支因此不在事务内等父线程 ACK。
 - 调整 SQLite 锁等待：`connection.ts` 的 `busy_timeout` 不要提到秒级，冲突用应用层 `withDbRetry`；注意辅助库各有自己的值。降低主库的 250ms 要先确认没有 `withDbRetry` 保护的写路径（大多数写）能承受更快失败。
-- 改重试策略或锁判定：`db-retry-policy.test.ts`（注入时钟的退避/预算/Drizzle 包装/真实两连接争用）、`db-resilience-error-code.test.ts`、`db-busy.test.ts`；`detached-tool-result.test.ts` 用 `setDbRetryDefaultsForTests` 把预算耗尽跑成瞬时。
+- 改重试策略或锁判定：`db-retry-policy.test.ts`（注入时钟的退避/预算/Drizzle 包装/真实两连接争用）、`db-resilience-error-code.test.ts`、`db-busy.test.ts`；`detached-tool-result.test.ts` 用 `setDbRetryDefaultsForTests` 把预算耗尽跑成瞬时。 改写锁探针：`db/write-lock-probe.test.ts`（真实文件两连接，不依赖应用模块，可单独跑）。
 - 改诊断入口：`diagnostics.test.ts`（路由）、`cpu-profiler.test.ts`、`event-loop-monitor.test.ts`；`/api/diagnostics/cpu-profile` 在 `http-dispatcher.ts` 里被特判为关闭 Bun 请求超时，路径变了要同步。
 - Worker 失败不得回退主线程的守卫见 [Worker 隔离](workers.md)。
 

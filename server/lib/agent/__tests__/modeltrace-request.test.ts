@@ -103,8 +103,7 @@ describe("ModelTrace frozen request prefix", () => {
 
 	test("rejects a rotated credential before construction and before transport", () => {
 		let current = true;
-		const fake = { ...adapter, supportsDiagnosticFork: () => true };
-		rememberModelTraceRequest(id, fake, request(), "test", "credential", () => current);
+		rememberModelTraceRequest(id, adapter, request(), "test", "credential", () => current);
 		const anchor = requireModelTraceAnchor(id);
 		const probe = buildModelTraceProbeParams(
 			anchor,
@@ -117,7 +116,7 @@ describe("ModelTrace frozen request prefix", () => {
 		expect(() => buildModelTraceProbeParams(anchor, "child", probe.signal, "probe")).toThrow(
 			"credential changed",
 		);
-		expect(() => probe.diagnosticFork?.validateCredential?.()).toThrow("credential changed");
+		expect(() => probe.replay?.validateCredential?.()).toThrow("credential changed");
 	});
 
 	test("bounds retained request count and refreshes recently used keys", () => {

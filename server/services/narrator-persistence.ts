@@ -154,8 +154,8 @@ import {
 import {
 	copyToolOutputsSync,
 	decodeRelationalToolOutputs,
-	ledgerRowWithOutput,
 	toolCallRowQueryOptions,
+	toolOutputSideBytes,
 	writeToolOutputSync,
 } from "./tool-call-output";
 
@@ -1028,8 +1028,9 @@ export function snapshotMutableForkMessagesTx(
 		.where(inArray(narratorBlocks.messageId, messageIds))
 		.limit(FORK_SNAPSHOT_MAX_ROWS + 1)
 		.all();
+	// A call's result lives in its side row; count it with the ledger columns.
 	const calls = tx
-		.select({ bytes: storedBytes(narratorToolCalls) })
+		.select({ bytes: sql<number>`(${storedBytes(narratorToolCalls)} + ${toolOutputSideBytes})` })
 		.from(narratorToolCalls)
 		.where(inArray(narratorToolCalls.messageId, messageIds))
 		.limit(FORK_SNAPSHOT_MAX_ROWS + 1)
@@ -4806,7 +4807,7 @@ const sqliteNarratorPersistence = {
 						.all();
 					// The new attempt reopens its tool block in the same commit.
 					flushQueuedSince(queueMark);
-					return ledgerRowWithOutput(created);
+					return { ...created, outputJson: null };
 				},
 				{ behavior: "immediate" },
 			);
@@ -5065,7 +5066,6 @@ const sqliteNarratorPersistence = {
 						const updated = tx
 							.update(narratorToolCalls)
 							.set({
-								legacyOutputJson: null,
 								outputCleared: false,
 								outputChars: measureSerializedCharacters(
 									result.output ?? result.errorMessage ?? null,
@@ -5211,7 +5211,6 @@ const sqliteNarratorPersistence = {
 			const rows = tx
 				.update(narratorToolCalls)
 				.set({
-					legacyOutputJson: null,
 					outputCleared: false,
 					outputChars: measureSerializedCharacters(result.output ?? result.errorMessage ?? null),
 					status: result.status,
@@ -5524,6 +5523,57 @@ const sqliteNarratorPersistence = {
 			retainedExecutedCalls: kept,
 			removedToolUseIds: discardedToolUseIds.filter((id) => !executedToolUseIds.has(id)),
 		};
+	},
+
+	/**
+	 * Retire an open assistant step that holds nothing but a discarded attempt.
+	 *
+	 * An output-rule retry appends a side-car notice right after the discard; reusing
+	 * the truncated partial row would keep its earlier seq and place the notice AFTER
+	 * the regenerated reply in persisted history. This drops this narrator's ref (and
+	 * the message row plus its ledger rows when no other ref remains). Refuses to touch
+	 * a row that still carries content, an executed tool call, or a shared snapshot.
+	 */
+	async retireDiscardedStep(narratorId: string, messageId: string): Promise<boolean> {
+		const now = new Date().toISOString();
+		return db.transaction((tx) => {
+			const envelope = readEnvelope(tx, messageId);
+			if (!envelope) return false;
+			const blocks = Array.isArray(envelope.contentJson) ? envelope.contentJson : [];
+			if (blocks.length > 0 || envelope.contentText?.trim()) return false;
+			const refs = tx
+				.select({ id: narratorMessageRefs.id, narratorId: narratorMessageRefs.narratorId })
+				.from(narratorMessageRefs)
+				.where(eq(narratorMessageRefs.messageId, messageId))
+				.limit(2)
+				.all();
+			if (refs.length !== 1 || refs[0].narratorId !== narratorId) return false;
+			const executed = tx
+				.select({ id: narratorToolCalls.id })
+				.from(narratorToolCalls)
+				.where(
+					and(
+						eq(narratorToolCalls.messageId, messageId),
+						ne(narratorToolCalls.status, "initializing"),
+						ne(narratorToolCalls.status, "pending"),
+					),
+				)
+				.limit(1)
+				.get();
+			if (executed) return false;
+			tx.delete(narratorToolCalls).where(eq(narratorToolCalls.messageId, messageId)).run();
+			tx.delete(narratorMessageRefs).where(eq(narratorMessageRefs.id, refs[0].id)).run();
+			tx.delete(narratorMessages).where(eq(narratorMessages.id, messageId)).run();
+			bumpMessageVersionSync(tx, narratorId);
+			tx.update(narrators)
+				.set({
+					messageStructureVersion: sql`${narrators.messageStructureVersion} + 1`,
+					updatedAt: now,
+				})
+				.where(eq(narrators.id, narratorId))
+				.run();
+			return true;
+		});
 	},
 
 	/** Final metadata of a sealed step (upstream id, credential, turn usage). */

@@ -106,7 +106,7 @@ test("PG signature pre-cancellation skips SQL and driver failures stay sanitized
 					"INSERT INTO narrator_message_refs (id,narrator_id,message_id,seq) VALUES ('owner-ref','owner','shared',0),('fork-ref','fork','shared',0)",
 				);
 				await first.unsafe(
-					`INSERT INTO narrator_tool_calls (id,narrator_id,message_id,tool_use_id,tool_name,input_json,output_json,status,execution_attempt,created_at) VALUES ('tool','owner','shared','use','Read','{}','null','pending',1,'now')`,
+					`INSERT INTO narrator_tool_calls (id,narrator_id,message_id,tool_use_id,tool_name,input_json,status,execution_attempt,created_at) VALUES ('tool','owner','shared','use','Read','{}','pending',1,'now')`,
 				);
 				const signature = () => readPostgresModelHistorySignature(first, "fork");
 				expect((await signature()).trusted).toBe(true);
@@ -122,7 +122,8 @@ test("PG signature pre-cancellation skips SQL and driver failures stay sanitized
 				for (const mutation of [
 					`UPDATE narrator_messages SET content_json='[{"type":"text","text":"body edit"}]' WHERE id='shared'`,
 					"UPDATE narrator_messages SET sdk_message_uuid='final-uuid' WHERE id='shared'",
-					`UPDATE narrator_tool_calls SET input_json='{"path":"new"}',output_json='"result"',status='success',execution_attempt=2 WHERE id='tool'`,
+					`UPDATE narrator_tool_calls SET input_json='{"path":"new"}',status='success',execution_attempt=2 WHERE id='tool'`,
+					`INSERT INTO narrator_tool_outputs (tool_call_id,output_json) VALUES ('tool','"result"')`,
 					"UPDATE narrator_tool_calls SET created_at='later' WHERE id='tool'",
 					"UPDATE users SET username='Bob' WHERE id='human'",
 					"UPDATE narrators SET title='Renamed' WHERE id='owner'",
@@ -149,13 +150,13 @@ test("PG signature pre-cancellation skips SQL and driver failures stay sanitized
 				]) {
 					await second.unsafe(`CREATE TABLE other_tenant.${table} (LIKE public.${table})`);
 					await second.unsafe(
-						`CREATE TRIGGER model_history_v8_${kind} BEFORE UPDATE ON other_tenant.${table} FOR EACH ROW EXECUTE FUNCTION public.model_history_v8_${kind}()`,
+						`CREATE TRIGGER model_history_v9_${kind} BEFORE UPDATE ON other_tenant.${table} FOR EACH ROW EXECUTE FUNCTION public.model_history_v9_${kind}()`,
 					);
 				}
 				expect((await signature()).trusted).toBe(true);
 				expect(await loadModelHistorySource(backend, "fork")).toBe(changed);
 				await second.unsafe(
-					"ALTER TABLE narrator_tool_calls DISABLE TRIGGER model_history_v8_tool",
+					"ALTER TABLE narrator_tool_outputs DISABLE TRIGGER model_history_v9_tool_output",
 				);
 				expect((await signature()).trusted).toBe(false);
 				const hits = modelHistorySourceStats().hits;
@@ -163,10 +164,12 @@ test("PG signature pre-cancellation skips SQL and driver failures stay sanitized
 				expect(modelHistorySourceStats().hits).toBe(hits);
 				const disabledRevision = (await signature()).revision;
 				await second.unsafe(
-					`UPDATE narrator_tool_calls SET output_json='"disabled result"' WHERE id='tool'`,
+					`UPDATE narrator_tool_outputs SET output_json='"disabled result"' WHERE tool_call_id='tool'`,
 				);
 				expect((await signature()).revision).toBe(disabledRevision);
-				await second.unsafe("ALTER TABLE narrator_tool_calls ENABLE TRIGGER model_history_v8_tool");
+				await second.unsafe(
+					"ALTER TABLE narrator_tool_outputs ENABLE TRIGGER model_history_v9_tool_output",
+				);
 				const restored = await loadModelHistorySource(backend, "fork");
 				expect(restored.counters.reusedBodies ?? 0).toBe(0);
 				expect(restored.messages[0].toolCalls[0].outputJson).toBe("disabled result");
@@ -185,7 +188,7 @@ test("PG signature pre-cancellation skips SQL and driver failures stay sanitized
 					});
 				} catch {}
 				expect((await signature()).revision).toBe(before.revision);
-				await second.unsafe("DROP TRIGGER model_history_v8_tool ON narrator_tool_calls");
+				await second.unsafe("DROP TRIGGER model_history_v9_tool ON narrator_tool_calls");
 				expect((await signature()).trusted).toBe(false);
 				return { status: "verified" as const };
 			} catch (error) {
@@ -225,12 +228,12 @@ test("PG signature pre-cancellation skips SQL and driver failures stay sanitized
 					"INSERT INTO narrator_message_refs (id,narrator_id,message_id,seq) VALUES ('owner-ref','owner','shared',0),('fork-ref','fork','shared',0)",
 				);
 				await client.sql.unsafe(
-					`INSERT INTO narrator_tool_calls (id,narrator_id,message_id,tool_use_id,tool_name,input_json,output_json,status,execution_attempt,created_at) VALUES ('tool','owner','shared','use','Read','{}','null','pending',1,'now')`,
+					`INSERT INTO narrator_tool_calls (id,narrator_id,message_id,tool_use_id,tool_name,input_json,status,execution_attempt,created_at) VALUES ('tool','owner','shared','use','Read','{}','pending',1,'now')`,
 				);
-				// A result already moved to narrator_tool_outputs: the size and row queries must both
-				// read it on PostgreSQL, on the full load and on the incremental one below.
+				// A result on narrator_tool_outputs: the size and row queries must both read it on
+				// PostgreSQL, on the full load and on the incremental one below.
 				await client.sql.unsafe(
-					`INSERT INTO narrator_tool_calls (id,narrator_id,message_id,tool_use_id,tool_name,input_json,output_json,status,execution_attempt,created_at) VALUES ('moved','owner','shared','moved-use','Grep','{}',NULL,'pending',1,'now')`,
+					`INSERT INTO narrator_tool_calls (id,narrator_id,message_id,tool_use_id,tool_name,input_json,status,execution_attempt,created_at) VALUES ('moved','owner','shared','moved-use','Grep','{}','pending',1,'now')`,
 				);
 				await client.sql.unsafe(
 					`INSERT INTO narrator_tool_outputs (tool_call_id,output_json) VALUES ('moved','"side result"')`,
@@ -246,7 +249,10 @@ test("PG signature pre-cancellation skips SQL and driver failures stay sanitized
 					`UPDATE narrator_messages SET sdk_message_uuid='final',content_json='[{"type":"text","text":"edited"}]' WHERE id='shared'`,
 				);
 				await second.unsafe(
-					`UPDATE narrator_tool_calls SET execution_attempt=2,status='success',output_json='"result"' WHERE id='tool'`,
+					`INSERT INTO narrator_tool_outputs (tool_call_id,output_json) VALUES ('tool','"result"')`,
+				);
+				await second.unsafe(
+					"UPDATE narrator_tool_calls SET execution_attempt=2,status='success' WHERE id='tool'",
 				);
 				await second.unsafe("UPDATE narrator_tool_calls SET status='success' WHERE id='moved'");
 				const edited = await loadModelHistorySource(backend, "fork");
@@ -267,7 +273,8 @@ test("PG signature pre-cancellation skips SQL and driver failures stay sanitized
 							"SELECT model_revision FROM narrator_tool_calls WHERE id='tool'",
 						)
 					)[0].model_revision,
-				).toBe(2);
+					// The result and the settle each count once.
+				).toBe(3);
 				await second.unsafe("UPDATE narrator_messages SET tokens_in=12 WHERE id='shared'");
 				expect(await loadModelHistorySource(backend, "fork")).toBe(edited);
 				return { status: "verified" as const };
@@ -287,7 +294,7 @@ test("PG signature pre-cancellation skips SQL and driver failures stay sanitized
 );
 
 (process.env.PG_INTEGRATION === "1" ? test : test.skip)(
-	"v8: a result counts where readers see it, on its side row or its legacy column",
+	"v9: a result counts on its side row",
 	async () => {
 		let callbackError: unknown;
 		const result = await withPostgres(async ({ port, credentials }) => {
@@ -312,8 +319,9 @@ test("PG signature pre-cancellation skips SQL and driver failures stay sanitized
 					"INSERT INTO narrator_tool_calls (id,narrator_id,message_id,tool_use_id,tool_name,input_json,status,execution_attempt,block_id,created_at) VALUES ('a1','owner','m1','call-1','Read','{}','running',1,'t1','now')",
 				);
 				await run(
-					`UPDATE narrator_tool_calls SET status='success',output_json='"ok"' WHERE id='a1'`,
+					`INSERT INTO narrator_tool_outputs (tool_call_id,output_json) VALUES ('a1','"ok"')`,
 				);
+				await run("UPDATE narrator_tool_calls SET status='success' WHERE id='a1'");
 				const revision = async () =>
 					(await readPostgresModelHistorySignature(client.sql, "owner")).revision;
 				const bumps = async (statement: string) => {
@@ -328,15 +336,12 @@ test("PG signature pre-cancellation skips SQL and driver failures stay sanitized
 				expect((await readPostgresModelHistorySignature(client.sql, "owner")).trusted).toBe(true);
 				expect(await phase()).toBe("done");
 				await run("DELETE FROM narrator_block_sync_queue");
-				// Moving the same value, side row first, changes nothing readers see.
+				// Rewriting the same value changes nothing readers see.
 				expect(
 					await bumps(
-						`INSERT INTO narrator_tool_outputs (tool_call_id,output_json) VALUES ('a1','"ok"')`,
+						`UPDATE narrator_tool_outputs SET output_json='"ok"' WHERE tool_call_id='a1'`,
 					),
 				).toBe(false);
-				expect(await bumps("UPDATE narrator_tool_calls SET output_json=NULL WHERE id='a1'")).toBe(
-					false,
-				);
 				expect(await queued()).toBe(0);
 				expect(
 					await bumps(
@@ -346,10 +351,6 @@ test("PG signature pre-cancellation skips SQL and driver failures stay sanitized
 				expect(await queued()).toBe(1);
 				await run("DELETE FROM narrator_block_sync_queue");
 				expect(
-					await bumps(`UPDATE narrator_tool_calls SET output_json='"hidden"' WHERE id='a1'`),
-				).toBe(false);
-				expect(await queued()).toBe(0);
-				expect(
 					await bumps(
 						`UPDATE narrator_tool_outputs SET output_json='{"_text":"bad","_broken":true}' WHERE tool_call_id='a1'`,
 					),
@@ -358,11 +359,10 @@ test("PG signature pre-cancellation skips SQL and driver failures stay sanitized
 				expect(await bumps("DELETE FROM narrator_tool_outputs WHERE tool_call_id='a1'")).toBe(true);
 				expect(await phase()).toBe("done");
 				expect(
-					await bumps(`UPDATE narrator_tool_calls SET output_json='"again"' WHERE id='a1'`),
+					await bumps(
+						`INSERT INTO narrator_tool_outputs (tool_call_id,output_json) VALUES ('a1','"again"')`,
+					),
 				).toBe(true);
-				await run(
-					`INSERT INTO narrator_tool_outputs (tool_call_id,output_json) VALUES ('a1','"again"')`,
-				);
 				// Deleting the call cascades to its side row without failing.
 				await run("DELETE FROM narrator_tool_calls WHERE id='a1'");
 				expect(Number((await run("SELECT count(*) AS n FROM narrator_tool_outputs"))[0].n)).toBe(0);

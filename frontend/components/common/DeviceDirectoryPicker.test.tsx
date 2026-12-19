@@ -165,3 +165,22 @@ test("device options put local first and disable an offline device", () => {
 		{ value: "asleep", label: "asleep box · offline", disabled: true },
 	]);
 });
+
+test("device options can be disabled with an explicit reason", () => {
+	const data = deviceSelectData(
+		[
+			{
+				id: "win-box",
+				name: "windows box",
+				online: true,
+				disabled: true,
+				disabledReason: "project read-only",
+			},
+		],
+		{ local: "Local", offline: "offline" },
+	);
+	expect(data).toEqual([
+		{ value: LOCAL_DEVICE, label: "Local" },
+		{ value: "win-box", label: "windows box · project read-only", disabled: true },
+	]);
+});

@@ -235,8 +235,11 @@ describe("a ledger change re-derives only the tool blocks whose attempt moved", 
 	test("a ledger write outside the store is re-derived by its queued sync, content unread", async () => {
 		const { stepId, calls } = await parallelTools(2);
 		await blockIndex.drainBlockIndexQueue(readIndex);
-		sqlite.run("UPDATE narrator_tool_calls SET status = 'success', output_json = ? WHERE id = ?", [
-			JSON.stringify("quince jelly"),
+		sqlite.run(
+			"INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES (?, ?) ON CONFLICT (tool_call_id) DO UPDATE SET output_json = excluded.output_json",
+			[calls[1].toolCallId ?? "", JSON.stringify("quince jelly")],
+		);
+		sqlite.run("UPDATE narrator_tool_calls SET status = 'success' WHERE id = ?", [
 			calls[1].toolCallId ?? "",
 		]);
 		expect(queued()).toEqual([stepId]);

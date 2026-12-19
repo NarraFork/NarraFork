@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -83,4 +84,51 @@ func (g *workspaceGit) runStatus() (string, error) {
 	out := stdout.output.String()
 	g.remaining -= int64(len(out))
 	return out, nil
+}
+
+// gitStatusParts runs the branch and porcelain status reads of a status
+// operation in the background, each in its own workspaceGit.
+type gitStatusParts struct {
+	cancel          context.CancelFunc
+	done            chan struct{}
+	branch          string
+	branchCode      int
+	branchErr       error
+	branchTruncated bool
+	status          string
+	statusErr       error
+	statusTruncated bool
+}
+
+func startGitStatusParts(ctx context.Context, root string, env []string, maxBytes int64) *gitStatusParts {
+	partsCtx, cancel := context.WithCancel(ctx)
+	parts := &gitStatusParts{cancel: cancel, done: make(chan struct{})}
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		branchGit := &workspaceGit{ctx: partsCtx, root: root, remaining: 4096, env: env}
+		parts.branch, parts.branchCode, parts.branchErr = branchGit.run("symbolic-ref", "--quiet", "--short", "HEAD")
+		parts.branchTruncated = branchGit.lastTruncated
+	}()
+	go func() {
+		defer wg.Done()
+		statusGit := &workspaceGit{ctx: partsCtx, root: root, remaining: maxBytes, env: env}
+		parts.status, parts.statusErr = statusGit.runStatus()
+		parts.statusTruncated = statusGit.truncated
+	}()
+	go func() {
+		wg.Wait()
+		close(parts.done)
+	}()
+	return parts
+}
+
+// wait blocks until both reads have finished and their processes have exited.
+func (p *gitStatusParts) wait() { <-p.done }
+
+// stop cancels whatever is still running and waits for it.
+func (p *gitStatusParts) stop() {
+	p.cancel()
+	p.wait()
 }

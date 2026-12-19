@@ -8,6 +8,7 @@ import { eq } from "drizzle-orm";
 import { modelInputText } from "../../../tests/fixtures/model-input";
 import { wavBytes, webmBytes } from "../../../tests/fixtures/native-media";
 import { cleanDb, readTestMessageContent } from "../../../tests/setup";
+import { insertToolCalls } from "../../../tests/tool-output";
 import {
 	narratorBufferedMessages,
 	narratorMessageRefs,
@@ -2197,20 +2198,18 @@ describe("real shared orchestrator profile contract", () => {
 					db.insert(narratorMessageRefs)
 						.values({ id: "replay-ref", narratorId, messageId: "replay-message", seq: 1 })
 						.run();
-					db.insert(narratorToolCalls)
-						.values({
-							id: "replay-tool",
-							narratorId,
-							messageId: "replay-message",
-							toolUseId: "read-replay",
-							toolName: "Read",
-							status: "success",
-							executionIdentityVersion: 1,
-							executionAttempt: 2,
-							legacyOutputJson: "persisted replay output",
-							createdAt: now,
-						})
-						.run();
+					insertToolCalls(db, {
+						id: "replay-tool",
+						narratorId,
+						messageId: "replay-message",
+						toolUseId: "read-replay",
+						toolName: "Read",
+						status: "success",
+						executionIdentityVersion: 1,
+						executionAttempt: 2,
+						outputJson: "persisted replay output",
+						createdAt: now,
+					});
 					return {
 						...finished,
 						completedNaturally: false,

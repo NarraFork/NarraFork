@@ -63,6 +63,8 @@ Continue investigating or refining the plan there, then call ExitPlanMode to sub
 	noticeTurnNudge:
 		"[SYSTEM: You have used {turnIndex} of {maxTurns} turns. Please wrap up your work soon — summarize remaining steps if you cannot finish in time.]",
 	noticeContinue: "Continue.",
+	noticeOutputRuleRetry:
+		"[SYSTEM: Your previous reply contained content matching the configured output retry rule ({keyword}) and was discarded. Regenerate your reply without that content.]",
 	behavior_fenceHeading:
 		"Behavior fence (durable behavior constraints set by the user — you must obey them):",
 	tasksCurrentHeading:
@@ -120,6 +122,8 @@ const ZH: SideCarModelTemplates = {
 	noticeTurnNudge:
 		"[系统提示：你已使用 {turnIndex}/{maxTurns} 轮。请尽快收尾——如果无法及时完成，请总结剩余步骤。]",
 	noticeContinue: "继续。",
+	noticeOutputRuleRetry:
+		"[系统提示：你上一次的回复包含命中输出重试规则的内容（{keyword}），该回复已删除。请重新生成回复，不要再输出该内容。]",
 	behavior_fenceHeading: "行为护栏（用户设定的行为约束，务必遵守）：",
 	tasksCurrentHeading: "Dynamic Spec 当前任务节选（非完整列表，完整内容见 spec://tasks.json）：",
 	tasksCurrentUpdateNote:
@@ -220,6 +224,28 @@ You have completed 20 tool call(s) since your last visible text reply. Before ca
 
 	it("an unmapped notice source renders empty rather than a wrong reminder", () => {
 		expect(renderSideCarBodyToText("something_new", { kind: "notice" }, EN)).toBe("");
+	});
+
+	it("output_rule_retry interpolates the matched keyword in both locales", () => {
+		const body: SideCarBody = { kind: "notice", params: { keyword: "</｜DSML｜ parameter>" } };
+		for (const templates of [EN, ZH]) {
+			const text = renderSideCarBodyToText("output_rule_retry", body, templates);
+			expect(text).toContain("</｜DSML｜ parameter>");
+			expect(text).not.toContain("{keyword}");
+		}
+		expect(sideCarBodyToMarkdown("output_rule_retry", body)).toContain("</｜DSML｜ parameter>");
+	});
+
+	it("interpolates dollar-sign params literally in model text and reader projection", () => {
+		for (const keyword of ["$&", "$$"]) {
+			const body: SideCarBody = { kind: "notice", params: { keyword } };
+			for (const templates of [EN, ZH]) {
+				const text = renderSideCarBodyToText("output_rule_retry", body, templates);
+				expect(text).toContain(keyword);
+				expect(text).not.toContain("{keyword}");
+			}
+			expect(sideCarBodyToMarkdown("output_rule_retry", body)).toContain(keyword);
+		}
 	});
 
 	it("behavior_fence reproduces buildBehaviorFenceReminder", () => {

@@ -67,13 +67,17 @@ test("fork reads Unicode text independently of real-id tool pages, off-main with
 	const first = `${"\u0001".repeat(32767)}𐐀`;
 	seed(`${first}尾𐐀`, [{ type: "file_reference", snapshot: "SECRET".repeat(300_000) }]);
 	const add = sqlite.query(`INSERT INTO narrator_tool_calls
-		(id,narrator_id,message_id,tool_use_id,tool_name,status,is_file_history_checkpoint,is_internal,input_json,output_json,created_at)
-		VALUES (?,'author','shared',?,'Bash','success',?,?,?,?,'now')`);
-	add.run("a", "checkpoint", 1, 0, null, null);
-	add.run("b", "internal", 0, 1, null, null);
+		(id,narrator_id,message_id,tool_use_id,tool_name,status,is_file_history_checkpoint,is_internal,input_json,created_at)
+		VALUES (?,'author','shared',?,'Bash','success',?,?,?,'now')`);
+	add.run("a", "checkpoint", 1, 0, null);
+	add.run("b", "internal", 0, 1, null);
 	const raw = JSON.stringify({ nested: "SECRET".repeat(200_000) });
 	for (let i = 51; i >= 0; i--)
-		add.run(`tool-${String(i).padStart(2, "0")}`, `use-${i}`, 0, 0, i ? null : raw, i ? null : raw);
+		add.run(`tool-${String(i).padStart(2, "0")}`, `use-${i}`, 0, 0, i ? null : raw);
+	sqlite.run(
+		"INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES ('tool-00', ?)",
+		[raw],
+	);
 	const dispatch = spyOn(pool, "runReadTask");
 	const prepare = spyOn(sqlite, "prepare");
 	const query = spyOn(sqlite, "query");

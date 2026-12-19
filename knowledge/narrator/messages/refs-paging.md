@@ -65,7 +65,7 @@ keywords:
   - round_previews_request
   - resolveLazyLineage
 status: draft
-verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
+verified_at: dd5a080c525f206c997088b77d1cbe71d95fea0b
 ---
 # 消息与引用
 
@@ -81,7 +81,7 @@ verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
 - 引用存储有 SQLite 与 PostgreSQL 两种实现：`narrator-refs/store.ts:getNarratorMessageRefsPort` 在绑定了 PG 端口时返回它，否则为 `undefined` 走 SQLite 路径（`assertSqliteNarratorOperation` 在 PG 下拒绝仅 SQLite 的操作）。
 - 写入层：生产者经 `narrator-store.ts:narratorStore`（`appendInput`、`appendNotice`、`openStep`、`writeStepItem`、`appendStep`、`settleTool`、`patchState` 等）写模型可见的历史，每个操作一个事务；它转调 `narrator-persistence.ts:narratorPersistence`（实现所在，体量很大）。
 - 展示页读取：`narrator-display-page-reader.ts:readNarratorDisplayMessages` 只走 worker（SQLite 路径或 PG 端口），不可用时报 `DISPLAY_PAGE_READER_UNAVAILABLE`（503，“不允许主线程原始 JSON 回退”），并发 2、排队上限 32，满则 `DISPLAY_PAGE_READER_BUSY`（503）；单次最多 10000 行、原始 16 MiB、输出 4 MiB、10 秒（`DISPLAY_PAGE_LIMITS`，`lib/db-worker/display-page-protocol.ts`）。
-- 历史窗口和断线补拉开启 `boundedHistory`，每次 Worker 投影输出至多 1 MiB。`display-page-tool-io.ts` 在 SQL 内按字段固定上限取工具输入/输出，先选侧表，对超限值只解码安全文本前缀或标记。正文、块身份及清理墓碑在同一读取快照处理，模型历史不使用此投影。
+- 历史窗口和断线补拉开启 `boundedHistory`，每次 Worker 投影输出至多 1 MiB。`display-page-tool-io.ts` 在 SQL 内按字段固定上限取工具输入/输出，输出只读 `narrator_tool_outputs`，在子查询内对原列计量，对超限值只解码安全文本前缀或标记。正文、块身份及清理墓碑在同一读取快照处理，模型历史不使用此投影。
 - 仅顶层历史窗口传 `historyAnchor`，`DisplayWindow` 从锚点按元数据估算输出成本（目标 512 KiB，窗口输入上限 2 MiB）向两侧取连续引用后才读正文，尾页保最新、向后保最早、定位保目标。预算不足只缩页，不调单条预览；实际首尾 seq 与 `hasPrev/hasNext` 共同驱动续页，不能从短页推断到底。内联关系和 WS 补拉不接受残缺的批次。
 - 形状或聚合预算不足、正文无效时，`readHistoryWindow` 在同一截止时间内缩小窗口。单条仍失败才重验可见顶层引用，返回带真实 id、seq、角色、origin 和修订的 `historyFallback`（避免系统注入被误当新用户回合）；权限、归属变化、Worker 故障和取消不作占位。私有 `GET /api/narrators/:id/history-detail/:messageId` 以正文/状态修订校验，按字符取纯文本，按账本主键游标取工具列表。
 - 消息数：展示值来自精确引用数，详情数单个叙述者，列表只数当前页的 id（一条分组查询）；`message_count`（窄行 `narrator_runtime.message_count`，NULL 读作 0）只是只增不减的上界，仅供 `sortBy=messageCount` 排序，不回填，更不能冒充 UI 精确计数（`narrator-message-count.ts`）。`readNarratorMessageRefCountSnapshot` 用 worker-required 的单 SQL 同时观察 `{version,count}`；精确版本缓存最多 256 个会话，旧的 number 返回 API 仍保留。

@@ -6,10 +6,13 @@
  */
 
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { DEFAULT_CONTEXT_THRESHOLDS } from "@shared/context-thresholds";
 import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
 import { eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
 import { narratorMessages, narrators } from "../../db/schema";
+import { estimateTokens } from "../../lib/agent/estimate-tokens";
+import { AGG_MODEL_PREFIX, resolveAggregation } from "../../lib/settings/provider";
 import { closeRuntimeTestDb, getRuntimeTestDb } from "./agent-runtime-test-database";
 
 const fixture = getRuntimeTestDb();
@@ -43,7 +46,6 @@ const original = {
 
 function adapter(behaviour: { fail?: Error; onChat?: (params: ChatParams) => void }) {
 	return {
-		supportsDiagnosticFork: () => true,
 		formatTools: () => [],
 		buildHistory: async () => ({ history: [] }),
 		injectSystemPrompt: () => {},
@@ -154,7 +156,7 @@ describe("runCustomCompact with the cached primary-model prefix", () => {
 		let suffix = "";
 		rememberAnchor({
 			onChat: (params) => {
-				suffix = params.diagnosticFork?.suffix ?? "";
+				suffix = params.additionalMessages?.at(-1)?.content ?? "";
 			},
 		});
 		const fallback = spyOn(narratorContext, "generateCompactSummary");
@@ -173,6 +175,190 @@ describe("runCustomCompact with the cached primary-model prefix", () => {
 		expect(kept).not.toContain("turn 2");
 		// Compaction changed the history the prefix was built from.
 		expect(cachedPrefix.getCachedPrefixAnchor(narratorId)).toBeUndefined();
+	});
+
+	test("session opt-in can use the primary model at the standard auto-compact threshold", async () => {
+		settings.agent.compactUsePrimaryModel = false;
+		settings.agent.summaryModel = "openai:gpt-5.4";
+		await narratorService.updateReflectionOverrides(narratorId, {
+			compactUsePrimaryModelOverride: "on",
+		});
+		const requests: ChatParams[] = [];
+		const anchor = rememberAnchor({ onChat: (params) => requests.push(params) });
+		const contextWindow = 200_000;
+		const promptTokens = (contextWindow * DEFAULT_CONTEXT_THRESHOLDS.standard.compactStart) / 100;
+		cachedPrefix.noteCachedPrefixAnchorUsage(narratorId, anchor, { promptTokens, contextWindow });
+		const fallback = spyOn(narratorContext, "generateCompactSummary").mockResolvedValue({
+			summary: "Summary-model fallback",
+		});
+
+		await runCustomCompact(narratorId, "en", "m-3", { mode: "background" });
+
+		expect(fallback).not.toHaveBeenCalled();
+		expect(requests).toHaveLength(1);
+		const request = requests[0];
+		expect(request.model).toBe(narratorModel);
+		const suffixTokens = estimateTokens(request.additionalMessages?.at(-1)?.content ?? "");
+		expect(request.maxOutputTokens).toBeGreaterThan(0);
+		expect(promptTokens + suffixTokens + (request.maxOutputTokens ?? 0)).toBeLessThan(
+			contextWindow,
+		);
+		expect((await compactedMarker()).model).toBe(narratorModel);
+	});
+
+	test("a 1M default NUG Codex model preserves hosted tools but disables calls during compact replay", async () => {
+		const { NugProvider } = await import("../../lib/agent/nug-provider");
+		const { FOLLOW_DEFAULT_MODEL } = await import("../../lib/settings/provider");
+		const model = "nug:codex:gpt-test";
+		const provider = new NugProvider({
+			id: "nug-compact-test",
+			name: "NUG",
+			prefix: "nug",
+			defaultModel: "codex:gpt-test",
+			baseUrl: "https://gateway.example.test",
+			apiKey: "test-key",
+		});
+		await db
+			.update(narrators)
+			.set({ model: FOLLOW_DEFAULT_MODEL })
+			.where(eq(narrators.id, narratorId));
+		const fallback = spyOn(narratorContext, "generateCompactSummary").mockResolvedValue({
+			summary: "Summary-model fallback",
+		});
+		const originalFetch = globalThis.fetch;
+		const previousDefault = settings.agent.defaultModel;
+		const requests: {
+			headers: Headers;
+			body: {
+				tools: { type: string }[];
+				tool_choice: string;
+				prompt_cache_key: string;
+				client_metadata: { session_id: string; thread_id: string };
+				input: unknown[];
+				model: string;
+			};
+		}[] = [];
+		try {
+			settings.agent.defaultModel = model;
+			globalThis.fetch = (async (_input, init) => {
+				requests.push({
+					headers: new Headers(init?.headers),
+					body: JSON.parse(String(init?.body)),
+				});
+				return new Response(
+					'data: {"type":"response.output_text.delta","delta":"NUG primary summary"}\n\n' +
+						'data: {"type":"response.completed","response":{"status":"completed","output":[]}}\n\n',
+					{ headers: { "content-type": "text/event-stream" } },
+				);
+			}) as typeof fetch;
+			const params = {
+				model: resolveEffectiveModel(FOLLOW_DEFAULT_MODEL),
+				conversationId: "primary-session",
+				content: "turn 3",
+				cwd: ".",
+				history: [],
+				toolResults: [],
+				tools: [{ type: "function", name: "Read", parameters: { type: "object" } }],
+				signal: new AbortController().signal,
+				onRequestStart(info) {
+					const anchor = cachedPrefix.rememberCachedPrefixAnchor(
+						narratorId,
+						provider,
+						{ ...params, tools: info?.projectedTools ?? params.tools },
+						"nug",
+						info?.credentialId,
+						info?.validateCredential,
+						{ lastMessageId: "m-3", contextSummary: null },
+					);
+					cachedPrefix.noteCachedPrefixAnchorUsage(narratorId, anchor, {
+						promptTokens: 700_000,
+						contextWindow: 1_000_000,
+					});
+				},
+			} satisfies ChatParams;
+			for await (const _event of provider.chat(params)) {
+				/* Drain the parent request. */
+			}
+			expect(
+				cachedPrefix.getUsableCachedPrefixAnchor(narratorId, { model, contextSummary: null }),
+			).not.toBeNull();
+			await runCustomCompact(narratorId, "en", "m-3", { mode: "background" });
+			expect(fallback).not.toHaveBeenCalled();
+			expect(requests).toHaveLength(2);
+			const [parent, fork] = requests;
+			expect(parent.body.tools).toContainEqual(params.tools[0]);
+			expect(parent.body.tools.map((tool) => tool.type)).toContain("image_generation");
+			expect(fork.body.tools).toEqual(parent.body.tools);
+			expect(parent.body.tool_choice).toBe("auto");
+			expect(fork.body.tool_choice).toBe("none");
+			expect(fork.body.model).toBe(parent.body.model);
+			expect(parent.body.prompt_cache_key).toBe(params.conversationId);
+			expect(fork.body.prompt_cache_key).toBe(parent.body.prompt_cache_key);
+			const forkSession = fork.headers.get("session-id");
+			expect(forkSession).toStartWith("cached-fork:compact:");
+			expect(forkSession).not.toBe(parent.headers.get("session-id"));
+			expect(fork.headers.get("thread-id")).toBe(forkSession);
+			expect(fork.body.client_metadata).toMatchObject({
+				session_id: forkSession,
+				thread_id: forkSession,
+			});
+			expect(parent.body.input.at(-1)).toMatchObject({
+				role: "user",
+				content: [{ type: "input_text", text: params.content }],
+			});
+			expect(fork.body.input.slice(0, -1)).toEqual(parent.body.input);
+			expect(fork.body.input.at(-1)).toMatchObject({
+				role: "user",
+				content: [
+					{ type: "input_text", text: expect.stringContaining("kept_verbatim_after_compaction") },
+				],
+			});
+			expect(await compactedMarker()).toMatchObject({ model, summary: "NUG primary summary" });
+		} finally {
+			globalThis.fetch = originalFetch;
+			settings.agent.defaultModel = previousDefault;
+		}
+	});
+
+	test("session opt-out overrides the global switch even with a usable anchor", async () => {
+		await narratorService.updateReflectionOverrides(narratorId, {
+			compactUsePrimaryModelOverride: "off",
+		});
+		const onChat = mock(() => {});
+		rememberAnchor({ onChat });
+		const fallback = spyOn(narratorContext, "generateCompactSummary").mockResolvedValue({
+			summary: "Summary-model fallback",
+		});
+		await runCustomCompact(narratorId, "en");
+		expect(onChat).not.toHaveBeenCalled();
+		expect(fallback).toHaveBeenCalledTimes(1);
+	});
+
+	test("idle manual compaction stays on the cached balanced provider without rotating it", async () => {
+		const id = "compact-balanced-sticky";
+		const previous = settings.agent.modelAggregations;
+		const first = "openai:gpt-5.4";
+		settings.agent.modelAggregations = [
+			...(previous ?? []),
+			{ id, name: "Balanced", models: [first, narratorModel], routingMode: "balanced" },
+		];
+		try {
+			await db
+				.update(narrators)
+				.set({ model: `${AGG_MODEL_PREFIX}${id}` })
+				.where(eq(narrators.id, narratorId));
+			const onChat = mock(() => {});
+			rememberAnchor({ onChat });
+			const fallback = spyOn(narratorContext, "generateCompactSummary").mockResolvedValue({
+				summary: "Summary-model fallback",
+			});
+			await runCustomCompact(narratorId, "en");
+			expect(onChat).toHaveBeenCalledTimes(1);
+			expect(fallback).not.toHaveBeenCalled();
+			expect(resolveAggregation(id)).toBe(first);
+		} finally {
+			settings.agent.modelAggregations = previous;
+		}
 	});
 
 	test("a retryable primary failure stops after its own budget and leaves the summary model's", async () => {

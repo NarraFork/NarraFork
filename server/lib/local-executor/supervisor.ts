@@ -38,6 +38,7 @@
  * Connections go through `device-connection-service` under the reserved endpoint
  * id ({@link LOCAL_EXECUTOR_ENDPOINT_ID}).
  */
+
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { closeSync, openSync } from "node:fs";
@@ -57,7 +58,12 @@ import {
 import { connect } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { EXECUTOR_DRAIN_FEATURE, EXECUTOR_REEXEC_FEATURE } from "../../../shared/executor-protocol";
+import {
+	EXECUTOR_DRAIN_FEATURE,
+	EXECUTOR_PROXY_ENV_FEATURE,
+	EXECUTOR_PROXY_ENV_KEYS,
+	EXECUTOR_REEXEC_FEATURE,
+} from "../../../shared/executor-protocol";
 import {
 	getLocalExecutorDialState,
 	hasDeviceProtocolFeature,
@@ -72,6 +78,7 @@ import { eventBus } from "../event-bus";
 import { hotSafe } from "../hot-safe";
 import { logger } from "../logger";
 import { getNarraforkPath } from "../narrafork-home";
+import { envWithAmbientProxy, proxyEnvForSubprocess } from "../net/proxy-env";
 import { type LocalExecutorBinary, resolveLocalExecutorBinary } from "./binary";
 import {
 	LOCAL_EXECUTOR_DEVICE_REF,
@@ -241,9 +248,11 @@ export interface SupervisorDeps {
 	waitOffline?: (timeoutMs: number) => Promise<boolean>;
 	hasFeature?: (feature: string) => boolean;
 	rpc?: (
-		method: "executor.reexec" | "executor.drain",
+		method: "executor.reexec" | "executor.drain" | "executor.proxyEnv",
 		params: Record<string, unknown>,
 	) => Promise<unknown>;
+	/** The proxy variables this NarraFork's subprocesses get (sent to the executor). */
+	proxyEnv?: () => Record<string, string>;
 	fileSha256?: (path: string) => Promise<string>;
 	now?: () => number;
 	platform?: NodeJS.Platform;
@@ -412,6 +421,14 @@ function defaultLaunchPrefix(): Promise<string[]> {
 }
 
 /** setsid'd, output to the log, not referenced: it must outlive this process. */
+/**
+ * The executor runs the user's tools (Git push and fetch among them), so it gets the
+ * proxy variables this process started with; this process blanks its own copies.
+ */
+function executorEnv(): Record<string, string | undefined> {
+	return envWithAmbientProxy();
+}
+
 function defaultSpawnExecutor(
 	program: string,
 	args: string[],
@@ -423,7 +440,7 @@ function defaultSpawnExecutor(
 	try {
 		child = spawn(program, args, {
 			cwd: homedir(),
-			env: process.env,
+			env: executorEnv(),
 			stdio: ["ignore", logFd, logFd],
 			detached: true,
 		});
@@ -453,7 +470,7 @@ async function spawnDetachedOnWindows(
 ): Promise<SpawnedExecutor> {
 	const launcher = Bun.spawn([program, "detach", "--log", paths.log, "--", ...args], {
 		cwd: homedir(),
-		env: process.env,
+		env: executorEnv(),
 		stdin: "ignore",
 		stdout: "pipe",
 		stderr: "pipe",
@@ -650,6 +667,7 @@ export class LocalExecutorSupervisor {
 				deps.rpc ??
 				((method, params) =>
 					sendRpc(LOCAL_EXECUTOR_ENDPOINT_ID, method, params, { timeoutMs: 60_000 })),
+			proxyEnv: deps.proxyEnv ?? proxyEnvForSubprocess,
 			fileSha256: deps.fileSha256 ?? sha256File,
 			now: deps.now ?? Date.now,
 			platform,
@@ -668,6 +686,11 @@ export class LocalExecutorSupervisor {
 
 	private get listenTarget(): string {
 		return this.listenTargetOf(this.current);
+	}
+
+	/** Connected through this supervisor's own dial now: {@link ensure} would answer at once. */
+	isReady(): boolean {
+		return this.dial !== undefined && this.deps.isOnline();
 	}
 
 	/**
@@ -1271,12 +1294,33 @@ export class LocalExecutorSupervisor {
 			if (event.status === "online") {
 				clearTimeout(this.offlineTimer);
 				this.offlineTimer = undefined;
+				void this.sendProxyEnv();
 				return;
 			}
 			// An upgrade in place drops the connection on purpose and reconnects itself.
 			if (!this.execInProgress) this.scheduleOfflineCheck();
 		};
 		eventBus.on("device:status", this.onStatus);
+	}
+
+	/**
+	 * After every connection, hand the executor the proxy variables this
+	 * NarraFork's subprocesses get. One started, or replaced in place
+	 * (executor.reexec keeps its environment), by an older NarraFork lacks them,
+	 * and its Git push/fetch would then bypass the user's proxy.
+	 */
+	private async sendProxyEnv(): Promise<void> {
+		if (!this.deps.hasFeature(EXECUTOR_PROXY_ENV_FEATURE)) return;
+		const ambient = this.deps.proxyEnv();
+		const vars: Record<string, string> = {};
+		for (const key of EXECUTOR_PROXY_ENV_KEYS) if (ambient[key]) vars[key] = ambient[key];
+		try {
+			await this.deps.rpc("executor.proxyEnv", { vars });
+		} catch (error) {
+			logger.warn("Could not give the local executor its proxy settings", {
+				error: String(error),
+			});
+		}
 	}
 
 	/** Once the connection has stayed down for a moment, recover (start one if needed). */

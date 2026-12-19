@@ -927,14 +927,24 @@ export interface NarraForkSettings {
 		retryBackoffCeilMs: number;
 		/** Time to wait for the first meaningful AI API event before aborting and retrying. 0 = disabled. */
 		firstTokenTimeoutMs: number;
-		/** User-defined retryable error rules. Matched errors are treated as transient. */
+		/**
+		 * User-defined retry rules.
+		 * - `match: "error"` (default): matched errors are treated as transient and retried.
+		 * - `match: "output"`: when the model's visible reply text contains `keyword`,
+		 *   that reply is discarded and regenerated.
+		 */
 		customRetryRules?: Array<{
 			id: string;
+			/** What this rule matches: API errors (default) or the model's own reply text. */
+			match?: "error" | "output";
 			/** Domain keyword to match in error message (case-insensitive). */
 			domain?: string;
 			/** HTTP status code to match. */
 			statusCode?: number;
-			/** Content keyword to match in error message (case-insensitive). */
+			/**
+			 * Error rule: content keyword to match in the error message (case-insensitive).
+			 * Output rule: keyword to match in the model's visible reply text (case-insensitive).
+			 */
 			keyword?: string;
 			enabled?: boolean;
 			/** User note for this rule. */

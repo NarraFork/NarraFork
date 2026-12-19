@@ -11,7 +11,7 @@ anchors:
   - frontend/components/narrator/vlist/render/R*.tsx
   - frontend/components/narrator/vlist/render/[!R]*
   - frontend/components/narrator/vlist/vlist-{lod,morph,drill,fold,lifecycle,motion,stream-anim,swipe,width,resize,pointer,text-drag}*
-  - frontend/components/narrator/vlist/vlist-{exact,virtualization,height,visible,unpredictable,jump,visual,window,row,trace,token,typography,highlight,selection,block,copy}*
+  - frontend/components/narrator/vlist/vlist-{exact,virtualization,height,visible,scroll-pin,unpredictable,jump,visual,window,row,trace,token,typography,highlight,selection,block,copy}*
   - frontend/components/narrator/vlist/{pretext,prepared,measure-cache,usePretext,segment,source-slice,parse-markdown,katex,message-math,guard-source,registry,render-registry,ExactRow,PretextExact,VListHarness}*
   - frontend/components/narrator/vlist/{vlist-live,vlist-message,vlist-data,vlist-reload,vlist-pipeline,vlist-persisted,vlist-head,vlist-tail,vlist-tool,streaming,exact-streaming,useVList,useReasoning,reasoning-translation,compact-progress,communication-navigation}*
   - frontend/components/narrator/vlist/mermaid-height*
@@ -83,7 +83,7 @@ keywords:
   - team-event
   - Mermaid
 status: draft
-verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
+verified_at: dd5a080c525f206c997088b77d1cbe71d95fea0b
 ---
 # 消息列表
 
@@ -119,6 +119,7 @@ verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
   - 摘要卡（`RoundCard` 的 `preview` 形态）原话最多 4 行、回复缩略最多 5 行，宽度最多 360px、窄屏按可用宽度收窄；列表行仍是一行 / 两行。索引只带短文本，摘要卡的长文本在出卡时按轨道当前这一屏经 WebSocket 取（`round-rail/round-previews.ts:RoundPreviewLoader`、`useRoundPreviews.ts`，轨道的 `getPreview` / `onPreviewWindow`）：按 seq 缓存、在途去重；缓存项记下取时的短文本与回复时间，变了就作废重取；失败 / 超时（8s）/ 没连上时卡片用短文本，失败的轮冷却 15s 再试。
   - `round-rail.browser.test.ts` 在初次测量和缩放窗格后等待目标刻度进入可见范围且轨道平移动画结束，确认预览序号后才断言边界与点击目标。
 - LOD 手势（`vlist/vlist-lod-gesture.ts`）：Alt+滚轮（deltaY>0 降一级，否则升一级；`narrafork_lod_alt_gesture` 关闭时返回 null，不拦截滚动）、双指捏合（比例 >1.2 升、<1/1.2 降）；两次步进至少间隔 140ms。指示器 `lod/lod-indicator.ts`：按住 Alt 常驻，手势触发则短暂显示后淡出，指针在其上时不淡出。
+- 「从头阅读」：`VListContentViewHost` 的桌面悬浮栏和触屏按钮共用正文起点坐标。若滚动容器是列表视口，`PretextExactMessageList.readFromStart` 先取消贴底跟随，再用 `writeScrollTop` 同步更新视口和虚拟窗口，避免流式布局修正打断原生平滑滚动。内层独立滚动容器仍自行平滑滚动，不解除外层跟随。
 - 结构性变更（新消息、编辑、删除、压缩完成）触发整窗重载，规则在 `vlist-reload-policy.ts`：
   - 读者在底部：重载；合并窗口 `EXACT_RELOAD_COALESCE_MS`=120ms，从第一个待处理修订起最迟 `EXACT_RELOAD_MAX_DELAY_MS`=1000ms 必须提交。
   - 读者已上滚：推迟（`deferred`），驱动“有新消息”提示，回到底部再评估。

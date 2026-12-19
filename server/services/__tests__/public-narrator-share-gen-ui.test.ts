@@ -2,7 +2,8 @@ import { beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { GEN_UI_PUBLIC_SUMMARY_CODE } from "@shared/gen-ui-public";
 import { eq } from "drizzle-orm";
 import { Hono } from "hono";
-import { db } from "../../db";
+import { insertToolCalls, setStoredToolOutput } from "../../../tests/tool-output";
+import { db, sqlite } from "../../db";
 import {
 	narratorMessageRefs,
 	narratorMessages,
@@ -69,25 +70,23 @@ async function fixture(toolName = "GenUI") {
 	db.insert(narratorMessageRefs)
 		.values({ id: generateId(), narratorId, messageId, seq: 0, isCompact: 0 })
 		.run();
-	db.insert(narratorToolCalls)
-		.values({
-			id: toolCallId,
-			narratorId,
-			messageId,
-			toolUseId,
-			toolName,
-			status: "success",
-			createdAt: now,
-			inputJson: { action: "show", path: `.narrafork/gen_ui/${secret}/index.tsx` },
-			legacyOutputJson: {
-				text: secret,
-				_metadata: {
-					genUi: { version: 1, path: `${secret}/index.tsx`, title: secret },
-				},
+	insertToolCalls(db, {
+		id: toolCallId,
+		narratorId,
+		messageId,
+		toolUseId,
+		toolName,
+		status: "success",
+		createdAt: now,
+		inputJson: { action: "show", path: `.narrafork/gen_ui/${secret}/index.tsx` },
+		outputJson: {
+			text: secret,
+			_metadata: {
+				genUi: { version: 1, path: `${secret}/index.tsx`, title: secret },
 			},
-			errorMessage: secret,
-		})
-		.run();
+		},
+		errorMessage: secret,
+	});
 	const share = await createPublicShare(
 		narratorId,
 		{ userId: owner, isAdmin: false },
@@ -186,9 +185,10 @@ describe("GenUI anonymous read boundary", () => {
 				content: "export default function App() { return <p>ordinary UI source</p>; }",
 			};
 			db.update(narratorToolCalls)
-				.set({ inputJson: input, legacyOutputJson: { text: input.content } })
+				.set({ inputJson: input })
 				.where(eq(narratorToolCalls.id, f.toolCallId))
 				.run();
+			setStoredToolOutput(sqlite, f.toolCallId, JSON.stringify({ text: input.content }));
 			const detail = await f.get(`/tool-calls/${f.toolUseId}`);
 			expect(detail.status).toBe(200);
 			expect(await detail.text()).toContain("ordinary UI source");
@@ -518,18 +518,17 @@ describe("shared projection and live identity", () => {
 			toolName: "Bash",
 			outputJson: secret,
 		}));
-		db.insert(narratorToolCalls)
-			.values(
-				toolCalls.map(({ outputJson, ...call }) => ({
-					...call,
-					legacyOutputJson: outputJson,
-					narratorId: f.narratorId,
-					messageId: f.messageId,
-					status: "success" as const,
-					createdAt: now,
-				})),
-			)
-			.run();
+		insertToolCalls(
+			db,
+			toolCalls.map(({ outputJson, ...call }) => ({
+				...call,
+				outputJson: outputJson,
+				narratorId: f.narratorId,
+				messageId: f.messageId,
+				status: "success" as const,
+				createdAt: now,
+			})),
+		);
 		const snapshot = { toolCalls };
 		const select = spyOn(db, "select");
 		try {

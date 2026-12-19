@@ -75,8 +75,12 @@ export const EXECUTOR_ROUTES = {
 	},
 	/** glob, grep. */
 	search: { stage: "S0", features: [FEATURE_GLOB_BOUNDED_V1], fallback: "retry" },
-	/** The local Git workspace operations, gitStatus, gitDiff (pilot, P3). */
-	"git.workspace": { stage: "S0", features: [FEATURE_GIT_WORKSPACE_V1], fallback: "notSent" },
+	/**
+	 * Local Git management (status summary, diffs, stage and commit, history, branches,
+	 * push and fetch) and the workspace watcher. Change and staging lists stay in-process.
+	 * A call the executor cannot take runs in-process (services/local-executor-git.ts).
+	 */
+	"git.workspace": { stage: "S2", features: [FEATURE_GIT_WORKSPACE_V1], fallback: "notSent" },
 	/** execCommand in the foreground (P5). */
 	"exec.foreground": {
 		stage: "S0",

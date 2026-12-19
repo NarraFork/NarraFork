@@ -866,7 +866,6 @@ export const narratorToolCalls = pgTable(
 		toolName: text("tool_name").notNull(),
 		modelRevision: integer("model_revision").notNull().default(0),
 		inputJson: jsonText("input_json"),
-		legacyOutputJson: jsonText("output_json"),
 		inputChars: integer("input_chars").notNull().default(0),
 		outputChars: integer("output_chars").notNull().default(0),
 		outputCleared: boolean("output_cleared").notNull().default(false),
@@ -4808,7 +4807,7 @@ export const teamWorkEvents = pgTable(
 // biome-ignore format: coverage is parsed as strict JSON by parity tooling.
 export const POSTGRES_SCHEMA_COVERAGE = {
   "tableCount": 157,
-  "columnCount": 2014,
+  "columnCount": 2013,
   "tables": [
     {
       "exportName": "permissionRuleRequests",
@@ -9673,16 +9672,6 @@ export const POSTGRES_SCHEMA_COVERAGE = {
         {
           "property": "inputJson",
           "name": "input_json",
-          "kind": "text",
-          "mode": "json",
-          "pgType": "text",
-          "notNull": false,
-          "primary": false,
-          "unique": false
-        },
-        {
-          "property": "legacyOutputJson",
-          "name": "output_json",
           "kind": "text",
           "mode": "json",
           "pgType": "text",

@@ -38,7 +38,7 @@ keywords:
   - getToolMessage
   - 服务端文案
 status: draft
-verified_at: 4d69bf50aa11b8bfaf6cc4a12a71f118ace320d2
+verified_at: f3169cf3f8206da669ae60391dee88b4b48f18f1
 ---
 
 # 后端通用工具

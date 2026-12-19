@@ -73,7 +73,6 @@ import {
 import { resetSpecImportStateCache } from "@server/services/outline/spec-import/state";
 import { invalidateTaskBackend } from "@server/services/task-source/backend";
 import { forgetTeamSessions } from "@server/services/teams/team-session-memo";
-import { resetToolOutputsBackfill } from "@server/services/tool-outputs-backfill";
 import { addImportedRequestsToUsageDaily } from "@server/services/usage-daily";
 import { legacyClearedToolOutputSql } from "@shared/narrator-blocks/retention";
 import type { CommunicationImportReport } from "@shared/narrator-communication";
@@ -892,6 +891,38 @@ const DERIVED_IMPORT_COLUMNS: Record<string, Record<string, { sql: string; requi
 		output_cleared: { sql: legacyClearedToolOutputSql('"output_json"'), requires: "output_json" },
 	},
 };
+
+/**
+ * Archives carry each call's result on its call row (`narrator_tool_calls.output_json`, which
+ * the snapshot builder fills from narrator_tool_outputs so older versions can import them).
+ * The ledger has no such column, so `copyTable` leaves it behind: the result of each call this
+ * import added (rowid above `baseline`) goes to its side row here. A call that was already
+ * local keeps its own result.
+ *
+ * Readers trust `output_cleared` alone (they no longer probe the result), so every added call
+ * whose result is a cleared-output marker gets the flag here, whatever the archive said: an
+ * archive written while an older version was still flagging its cleared rows, or edited by hand,
+ * can carry the marker with a false flag, and the tool detail would then show the input that
+ * cleanup kept back.
+ */
+function copyImportedToolOutputs(attachName: string, baseline: number): void {
+	if (!tableColumns(attachName, "narrator_tool_calls").includes("output_json")) return;
+	sqlite.run(
+		`INSERT INTO main.narrator_tool_outputs (tool_call_id, output_json)
+		 SELECT s.id, s.output_json FROM ${attachName}.narrator_tool_calls s
+		 JOIN main.narrator_tool_calls m ON m.id = s.id
+		 WHERE m.rowid > ? AND s.output_json IS NOT NULL
+		 ON CONFLICT (tool_call_id) DO NOTHING`,
+		[baseline],
+	);
+	sqlite.run(
+		`UPDATE main.narrator_tool_calls SET output_cleared = TRUE
+		 WHERE rowid > ? AND output_cleared = FALSE AND EXISTS (
+			SELECT 1 FROM main.narrator_tool_outputs o
+			WHERE o.tool_call_id = narrator_tool_calls.id AND ${legacyClearedToolOutputSql("o.output_json")})`,
+		[baseline],
+	);
+}
 
 /** 列值表达式：被引用行存在则保留原值，否则置 NULL（NULL 本身也走 ELSE）。 */
 function columnValue(name: string, absentFks?: Record<string, string>): string {
@@ -1743,9 +1774,7 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 					nullAbsentFks: true,
 					excludeNarrators: excludedNarrators,
 				});
-				// Archives carry each result on its call row: readers fall back to that legacy
-				// column, and the background move (`tool-outputs-backfill.ts`) walks again for it.
-				resetToolOutputsBackfill(sqlite);
+				copyImportedToolOutputs(attachName, baselines.get("narrator_tool_calls") ?? 0);
 				copyTable(attachName, "narrator_blocks", { excludeNarrators: excludedNarrators });
 				copyTable(attachName, "recent_tab_archive_marks", {
 					excludeNarrators: excludedNarrators,

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { JsonValue, ProviderStreamEvent } from "@server/lib/plugins/protocol";
 import {
 	isHostTruncatedDump,
@@ -40,6 +41,7 @@ import {
 	sanitizeHeaders,
 } from "./request-dump";
 import { unsupportedResponseFormatReason } from "./response-format";
+import { isToolCallStopReason } from "./stream-completion";
 import { resolveToolJsonSchema } from "./tool-registry";
 import type {
 	ApiRequestDiagnostics,
@@ -117,6 +119,7 @@ export class RemoteProviderAdapter implements ProviderAdapter {
 	private readonly resolveConfig?: () => Promise<Record<string, JsonValue>>;
 	readonly modelCatalog: ReadonlyMap<string, ProviderModelDescriptor>;
 	private activeReasoningSource: string;
+	private activeChatConfigHash?: string;
 	private readonly mediaCapabilities: { inputAudio: boolean; inputVideo: boolean };
 
 	constructor(options: RemoteProviderAdapterOptions) {
@@ -299,6 +302,17 @@ export class RemoteProviderAdapter implements ProviderAdapter {
 		// Remote plugins, not the host's canonical DTO, know the actual model input.
 		await params.onInputCharacters?.(null);
 		const chatParams = await this.buildChatParams(params);
+		// The host billing ID names the plugin, not the resolved credentials. Compare
+		// only host-owned configuration, never a plugin's self-reported credentialId.
+		const configHash = this.resolveConfig
+			? createHash("sha256").update(JSON.stringify(chatParams.config)).digest("hex")
+			: undefined;
+		if (
+			params.replay &&
+			(params.replay.validateCredential?.() === false || configHash !== this.activeChatConfigHash)
+		) {
+			throw new ProviderRpcError("INVALID_REQUEST", "Plugin replay credential or config changed");
+		}
 		const operation = await this.rpc.chat(chatParams, {
 			signal: params.signal,
 		});
@@ -310,6 +324,19 @@ export class RemoteProviderAdapter implements ProviderAdapter {
 		const dumpTap = this.createDumpTap(params, chatParams);
 		let usage: ProviderUsage | undefined;
 		let requestStarted = false;
+		let activeReasoningSource = this.activeReasoningSource;
+		const markStarted = (info?: { credentialId?: string }) => {
+			requestStarted = true;
+			if (!params.replay && configHash) {
+				this.activeChatConfigHash = configHash;
+				params.onRequestStart?.({
+					...info,
+					validateCredential: () => this.activeChatConfigHash === configHash,
+				});
+			} else {
+				params.onRequestStart?.(info);
+			}
+		};
 		let cancelled = false;
 		try {
 			for await (const event of operation.events()) {
@@ -322,14 +349,22 @@ export class RemoteProviderAdapter implements ProviderAdapter {
 				}
 				if (event.type === "request_started") {
 					await params.onInputCharacters?.(event.inputCharacters ?? null);
-					requestStarted = true;
-					if (event.reasoningSource) this.activeReasoningSource = event.reasoningSource;
-					params.onRequestStart?.({ credentialId: event.credentialId });
+					if (event.reasoningSource) {
+						activeReasoningSource = event.reasoningSource;
+						if (!params.replay) this.activeReasoningSource = activeReasoningSource;
+					}
+					markStarted({ credentialId: event.credentialId });
 					continue;
 				}
-				if (!requestStarted && isVisibleEvent(event)) {
-					requestStarted = true;
-					params.onRequestStart?.();
+				if (!requestStarted && isVisibleEvent(event)) markStarted();
+				// RPC advertises local function definitions only, with no tool-choice
+				// field. Reject an attempted call rather than dropping it as a success.
+				if (
+					params.textOnly &&
+					(event.type.startsWith("tool_call.") ||
+						(event.type === "done" && isToolCallStopReason(event.stopReason)))
+				) {
+					throw new Error("Plugin returned a tool call for a text-only request");
 				}
 				let mergedEvent = event;
 				if ((event.type === "usage" || event.type === "done") && event.usage) {
@@ -341,7 +376,7 @@ export class RemoteProviderAdapter implements ProviderAdapter {
 					providerTypeId: this.providerTypeId,
 					providerInstanceId: this.providerInstanceId,
 					modelId: modelIdFor(params.model, this.providerPrefix),
-					activeReasoningSource: this.activeReasoningSource,
+					activeReasoningSource,
 				});
 				if (mapped === undefined) continue;
 				if (mapped === CANCELLED) {
@@ -670,7 +705,7 @@ export class RemoteProviderAdapter implements ProviderAdapter {
 
 	private async buildChatParams(params: ChatParams): Promise<ProviderChatParams> {
 		const history = canonicalHistory(params.history, this.activeReasoningSource);
-		const toolResults = (params.toolResults ?? [])
+		let toolResults = (params.toolResults ?? [])
 			.map(canonicalizeToolResult)
 			.filter(isProviderContentBlock);
 		let currentMedia = (params.media ?? []).map(canonicalNativeMedia);
@@ -679,9 +714,36 @@ export class RemoteProviderAdapter implements ProviderAdapter {
 			mediaType: mediaTypeFor(image.format),
 			dataBase64: image.base64,
 		}));
-		// The projected history already ends with the current turn. Plugins expect it in
-		// `current`, so the trailing user or tool message moves there.
-		if (!currentText && !currentImages.length && !currentMedia.length && !toolResults.length) {
+		// RPC has one `current` slot. Keep an already-projected last turn intact, and
+		// promote only explicit inputs to history, in tool → user → appended turns order.
+		if (params.additionalMessages?.length) {
+			if (toolResults.length) history.push({ role: "tool", content: toolResults });
+			toolResults = [];
+			const content = orderUserContent(currentText, params.images ?? [], "after").map(
+				(part): ProviderContentBlock =>
+					part.type === "text"
+						? part
+						: {
+								type: "image",
+								mediaType: mediaTypeFor(part.image.format),
+								dataBase64: part.image.base64,
+							},
+			);
+			content.push(...currentMedia);
+			if (content.length) history.push({ role: "user", content });
+			currentMedia = [];
+			currentImages = [];
+			for (const message of params.additionalMessages.slice(0, -1)) {
+				history.push({ role: "user", content: [{ type: "text", text: message.content }] });
+			}
+			currentText = params.additionalMessages[params.additionalMessages.length - 1].content;
+		} else if (
+			!currentText &&
+			!currentImages.length &&
+			!currentMedia.length &&
+			!toolResults.length
+		) {
+			// Without an appended turn the trailing user or tool message belongs in `current`.
 			const last = history.at(-1);
 			if (last?.role === "tool") {
 				history.pop();
@@ -712,8 +774,14 @@ export class RemoteProviderAdapter implements ProviderAdapter {
 			...(await this.baseParams(params.model)),
 			conversation: {
 				conversationId: params.conversationId,
-				...(params.stickySessionKey ? { stickySessionKey: params.stickySessionKey } : {}),
-				...(params.resetUpstreamSession ? { resetUpstreamSession: true } : {}),
+				// A plugin may key mutable upstream state by either field. Never give a
+				// fork the parent's sticky key, especially together with a reset.
+				...(params.replay
+					? { stickySessionKey: params.conversationId, resetUpstreamSession: true }
+					: {
+							...(params.stickySessionKey ? { stickySessionKey: params.stickySessionKey } : {}),
+							...(params.resetUpstreamSession ? { resetUpstreamSession: true } : {}),
+						}),
 			},
 			// The hint's presence doubles as protocol negotiation: a plugin may emit
 			// dump.request/dump.response events only for calls that carry it, so hosts

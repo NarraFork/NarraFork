@@ -4647,6 +4647,26 @@ export const PretextExactMessageList = memo(
 				visibleViewportRef.current.setPinned(false);
 				setPinnedToBottom(false);
 			}, [getSmoothFollower]);
+			const readFromStart = useCallback(
+				(scroller: HTMLElement, top: number) => {
+					if (scroller !== viewportRef.current) return false;
+					// Native smooth scrolling races both the tail chase and item-anchor
+					// corrections. Commit the reading position before the next stream update.
+					jumpTokenRef.current++;
+					setJumpedRoundSeq(null);
+					detachFromBottom();
+					textReadingDetachedRef.current = true;
+					loadedTopNarratorRef.current = null;
+					olderHistoryIntentAtRef.current = null;
+					writeScrollTop(top);
+					return true;
+				},
+				[detachFromBottom, writeScrollTop],
+			);
+			const viewControls = useMemo(
+				() => ({ ...contentView.controls, readFromStart }),
+				[contentView.controls, readFromStart],
+			);
 			const handleIOSScrollToTop = useCallback(() => {
 				setJumpedRoundSeq(null);
 				scrollExactListToLoadedTop({
@@ -5673,7 +5693,7 @@ export const PretextExactMessageList = memo(
 						compactCancelTitle: compact.cancelTitle,
 						askInPassingPending,
 						onOpenAskInPassingTarget: askInPassing.openByKey.get(item.spec.key),
-						viewControls: contentView.controls,
+						viewControls,
 						animateStreaming: animateStreamingRows && isStreamingRowKey(item.spec.key),
 						streamAnimMountEpoch,
 						// Accepted document snapshot, never the potentially newer streamingMsg.

@@ -22,6 +22,7 @@ import { compileExecutionPolicy } from "./execution-policy/compiler";
 import { normalizeExecutionPolicyRuleSet } from "./execution-policy/normalize";
 import type { ExecutionDeviceClass, LegacyExecutionPolicyRuleSet } from "./execution-policy/types";
 import {
+	authorizeEditorReferenceContext,
 	createFileReferenceService,
 	evaluateFileReferenceReadPolicy,
 	type FileReferenceDependencies,
@@ -49,6 +50,8 @@ function fixture(
 	options: {
 		remote?: boolean;
 		windows?: boolean;
+		/** The executor's reported default directory; `null` for one that reports none. */
+		defaultCwd?: string | null;
 		readTimeoutMs?: number;
 		searchTimeoutMs?: number;
 	} = {},
@@ -100,7 +103,7 @@ function fixture(
 		kind: options.remote ? ("remote" as const) : ("local" as const),
 		paths,
 		pathFlavor: paths.flavor,
-		defaultCwd: cwd,
+		defaultCwd: options.defaultCwd === undefined ? cwd : options.defaultCwd,
 		get runtimeGeneration() {
 			return generation;
 		},
@@ -237,6 +240,49 @@ describe("read-only large file panels", () => {
 		expect(f.access[0].deadlineAt).toBeGreaterThan(before);
 		expect(f.access[1].signal).toBe(f.access[0].signal);
 		expect(f.access[1].deadlineAt).toBe(f.access[0].deadlineAt);
+	});
+
+	test("a remote device without a default cwd uses the directory recorded for it", async () => {
+		const f = fixture({ remote: true, defaultCwd: null });
+		f.scope.workspaceDirectories = { [f.id]: { cwd: "/work", pathFlavor: "posix" } };
+		const info = await f.service.filePanelInfo("n", "visitor", {
+			deviceId: f.id,
+			path: "/work/file.ts",
+		});
+		expect(info.size).toBe(Buffer.byteLength("alpha\nbeta"));
+	});
+
+	test("editor authorization resolves a symlinked remote workspace to its identity", async () => {
+		const f = fixture({ remote: true, defaultCwd: null });
+		f.scope.workspaceDirectories = { [f.id]: { cwd: "/work/link", pathFlavor: "posix" } };
+		f.aliases.set("/work/link", "/work/real");
+		f.directories.add("/work/real");
+		f.files.set("/work/real/file.ts", "alpha\nbeta");
+		const context = await authorizeEditorReferenceContext(
+			"n",
+			"visitor",
+			"file.ts",
+			f.id,
+			"read",
+			f.deps,
+		);
+		expect(context.target.cwd).toBe("/work/real");
+		expect(context.target.canonicalPath).toBe("/work/real/file.ts");
+	});
+
+	test("editor authorization keeps a stored version readable after its workspace is deleted", async () => {
+		const f = fixture({ remote: true, defaultCwd: null });
+		f.scope.workspaceDirectories = { [f.id]: { cwd: "/work/gone", pathFlavor: "posix" } };
+		const context = await authorizeEditorReferenceContext(
+			"n",
+			"visitor",
+			"file.ts",
+			f.id,
+			"read",
+			f.deps,
+		);
+		expect(context.target.cwd).toBe("/work/gone");
+		expect(context.target.canonicalPath).toBe("/work/gone/file.ts");
 	});
 
 	for (const remote of [false, true]) {

@@ -70,6 +70,8 @@ export interface VListViewControls {
 	toggleSource: (target: VListViewTarget) => void;
 	/** Open the shell's single fullscreen modal on this target. */
 	openFullscreen: (target: VListViewTarget) => void;
+	/** Return true if the list owns this scroller and handled the jump. */
+	readFromStart?: (scroller: HTMLElement, top: number) => boolean;
 	/**
 	 * Fetch this body's un-truncated payload.
 	 *
@@ -154,6 +156,7 @@ function resolveScroller(node: HTMLElement | null): HTMLElement | null {
 function useFloatState(
 	hostRef: React.RefObject<HTMLDivElement | null>,
 	enabled: boolean,
+	readFromStart: VListViewControls["readFromStart"],
 ): { state: FloatState; scrollToBodyTop: () => void } {
 	const [state, setState] = useState<FloatState>(PARKED);
 
@@ -222,11 +225,11 @@ function useFloatState(
 	const scrollToBodyTop = useCallback(() => {
 		const geometry = readGeometry();
 		if (!geometry) return;
-		geometry.scroller.scrollTo({
-			top: resolveScrollToBodyTop(geometry, geometry.scroller.scrollTop),
-			behavior: "smooth",
-		});
-	}, [readGeometry]);
+		const { scroller } = geometry;
+		const top = resolveScrollToBodyTop(geometry, scroller.scrollTop);
+		if (readFromStart?.(scroller, top)) return;
+		scroller.scrollTo({ top, behavior: "smooth" });
+	}, [readFromStart, readGeometry]);
 
 	return { state, scrollToBodyTop };
 }
@@ -305,6 +308,7 @@ export function VListContentViewHost({
 	const { state: float, scrollToBodyTop } = useFloatState(
 		hostRef,
 		enabled && ((hovered && !isMobile) || touchPointer),
+		controls?.readFromStart,
 	);
 	const onReaderProgress = useReaderProgress(target, controls, interactive);
 

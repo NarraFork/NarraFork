@@ -128,6 +128,7 @@
   ],
   "patchedDependencies": {
     "@cypress/request-promise@5.0.0": "patches/@cypress%2Frequest-promise@5.0.0.patch",
+    "prosemirror-view@1.42.3": "patches/prosemirror-view@1.42.3.patch",
   },
   "overrides": {
     "katex": "0.18.2",

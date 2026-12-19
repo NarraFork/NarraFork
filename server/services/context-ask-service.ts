@@ -14,6 +14,7 @@ import {
 } from "../lib/agent/cached-prefix-fork";
 import { isCompletionLimitReason } from "../lib/agent/error-handling";
 import { estimateTokens } from "../lib/agent/estimate-tokens";
+import { isToolCallStopReason } from "../lib/agent/stream-completion";
 import { generateId, generateShortId } from "../lib/id";
 import { logger } from "../lib/logger";
 import { getPrompt } from "../lib/prompts/core";
@@ -67,7 +68,7 @@ export interface ContextAskInput {
 	signal?: AbortSignal;
 	/**
 	 * Execution strategy:
-	 * - "auto" (default): reuse target's primary model & prompt cache via diagnosticFork when available,
+	 * - "auto" (default): replay the target's cached primary-model prefix when available,
 	 *   falling back automatically to the configured summary model map/reduce path.
 	 * - "primary_cached": require primary-model cached execution.
 	 * - "summary_model": force the summary-model chunked map/reduce path.
@@ -552,16 +553,13 @@ async function publishTaskOutcomeWithRetry(
 function incompletePrimaryCachedReason(
 	result: Awaited<ReturnType<typeof runCachedPrefixFork>>,
 ): string | null {
-	if (result.attemptedToolCall) {
-		return "Primary cached ContextBrief attempted a tool call instead of answering directly";
-	}
 	if (result.invalidState) {
 		return `Primary cached ContextBrief ended in invalid state (${result.invalidState.reason})`;
 	}
 	const stopReason = result.stopReason?.trim();
 	if (stopReason) {
 		const normalized = stopReason.toLowerCase();
-		if (normalized === "tool_use" || normalized === "tool_calls") {
+		if (isToolCallStopReason(normalized)) {
 			return `Primary cached ContextBrief stopped for tool use (${stopReason})`;
 		}
 		if (isCompletionLimitReason(normalized)) {

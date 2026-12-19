@@ -264,8 +264,11 @@ function splitTextEntryForContextOverflow(entry: CompactEntry): CompactEntry[][]
 
 /** Total requests the primary-model path may send before falling back (never shared). */
 export const PRIMARY_COMPACT_MAX_ATTEMPTS = 2;
-/** Output room kept free when checking that a primary-model fork fits the window. */
-const PRIMARY_COMPACT_OUTPUT_RESERVE_TOKENS = 16_384;
+// At the default 95% trigger a 200k window has only 10k left. Size the fork to
+// the remaining room, allowing for suffix estimation error and message framing.
+const PRIMARY_COMPACT_INPUT_MARGIN = 512;
+const PRIMARY_COMPACT_MIN_OUTPUT_TOKENS = 2_048;
+const PRIMARY_COMPACT_MAX_OUTPUT_TOKENS = 16_384;
 
 export interface PrimaryCompactSummaryOptions {
 	/** The usable anchor to fork; the caller checks model, credential and summary freshness. */
@@ -300,7 +303,12 @@ function compactBoundaryInstruction(locale: Locale): string {
 function primaryCompactFit(
 	anchor: CachedPrefixForkAnchor,
 	suffix: string,
-): { fits: boolean; estimatedTokens: number; contextWindow: number } | null {
+): {
+	fits: boolean;
+	estimatedTokens: number;
+	contextWindow: number;
+	maxOutputTokens: number;
+} | null {
 	if (!anchor.promptTokens) return null;
 	let contextWindow = anchor.contextWindow;
 	if (!contextWindow) {
@@ -310,9 +318,20 @@ function primaryCompactFit(
 			return null;
 		}
 	}
-	const reserve = Math.min(PRIMARY_COMPACT_OUTPUT_RESERVE_TOKENS, Math.floor(contextWindow / 4));
-	const estimatedTokens = anchor.promptTokens + estimateTokens(suffix) + reserve;
-	return { fits: estimatedTokens <= contextWindow, estimatedTokens, contextWindow };
+	const estimatedTokens =
+		anchor.promptTokens + estimateTokens(suffix) + PRIMARY_COMPACT_INPUT_MARGIN;
+	const available = Math.max(0, Math.floor(contextWindow - estimatedTokens));
+	const maxOutputTokens = Math.min(
+		available,
+		PRIMARY_COMPACT_MAX_OUTPUT_TOKENS,
+		anchor.params.maxOutputTokens ?? Infinity,
+	);
+	return {
+		fits: available >= PRIMARY_COMPACT_MIN_OUTPUT_TOKENS,
+		estimatedTokens,
+		contextWindow,
+		maxOutputTokens,
+	};
 }
 
 // ── Compact summary generation ────────────────────────────────────────────────
@@ -485,7 +504,7 @@ export const narratorContext = {
 		// this suffix would overflow again. Skip straight to the summary model then.
 		const fit = primaryCompactFit(anchor, forkPrompt);
 		if (fit && !fit.fits) {
-			logger.info("Primary-model cached compact skipped: fork would exceed the context window", {
+			logger.info("Primary-model cached compact skipped: insufficient room for summary output", {
 				narratorId,
 				model,
 				...fit,
@@ -511,6 +530,7 @@ export const narratorContext = {
 					anchor,
 					kind: "compact",
 					prompt: forkPrompt,
+					maxOutputTokens: fit?.maxOutputTokens,
 					signal: requestSignal,
 					userId: options.userId,
 					onTextDelta:

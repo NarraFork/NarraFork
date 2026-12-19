@@ -116,6 +116,49 @@ export function readDeviceDirectory(
 	return { cwd: entry.cwd, pathFlavor: normalizeWorkspacePathFlavor(entry.pathFlavor) };
 }
 
+/** Fields of a narrator row that decide which directory one device last used. */
+export interface DeviceDirectorySource {
+	cwd?: string | null;
+	defaultDeviceId?: string | null;
+	workspaceContext?: { deviceId?: string | null; cwd?: string | null } | null;
+	workspaceDirectories?: unknown;
+}
+
+/**
+ * The directory recorded for one device, including the legacy fallback.
+ *
+ * Rows written before `workspaceDirectories` existed keep their effective
+ * directory in `cwd`, owned by the device `defaultDeviceId` names; an older
+ * remote row never overwrote that column and carries its directory in the
+ * committed `workspaceContext` instead. Anything else means the device has no
+ * directory yet.
+ */
+export function recordedDeviceDirectory(
+	row: DeviceDirectorySource,
+	deviceId: string,
+	/** Path grammar for a legacy directory; the recorded map's own flavor wins. */
+	flavorOf?: () => WorkspacePathFlavor,
+): WorkspaceDirectoryEntry | null {
+	const recorded = readDeviceDirectory(
+		parseWorkspaceDirectoryMap(row.workspaceDirectories),
+		deviceId,
+	);
+	if (recorded) return recorded;
+	if ((row.defaultDeviceId ?? "local") !== deviceId) return null;
+	const cwd = (
+		row.workspaceContext?.deviceId === deviceId
+			? row.workspaceContext.cwd
+			: deviceId === "local"
+				? row.cwd
+				: null
+	)?.trim();
+	if (!cwd) return null;
+	return {
+		cwd,
+		pathFlavor: normalizeWorkspacePathFlavor(flavorOf?.() ?? inferWorkspacePathFlavor(cwd)),
+	};
+}
+
 /** Immutable upsert; returns a new map and never mutates the input. */
 export function withDeviceDirectory(
 	map: WorkspaceDirectoryMap | null | undefined,

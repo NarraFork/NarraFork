@@ -1,9 +1,10 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { db, sqlite } from "../../../server/db";
-import { narratorMessages, narrators, narratorToolCalls } from "../../../server/db/schema";
+import { narratorMessages, narrators } from "../../../server/db/schema";
 import { recallTool } from "../../../server/lib/agent/tools/recall";
 import * as pool from "../../../server/lib/db-worker/pool";
 import { generateId } from "../../../server/lib/id";
+import { insertToolCalls } from "../../tool-output";
 
 const createdAt = "2026-07-01T00:00:00.000Z";
 
@@ -20,20 +21,18 @@ function toolCall(narratorId: string, outputJson: Record<string, string>) {
 	db.insert(narratorMessages)
 		.values({ id: messageId, narratorId, role: "assistant", contentJson: [], createdAt })
 		.run();
-	db.insert(narratorToolCalls)
-		.values({
-			id,
-			narratorId,
-			messageId,
-			toolUseId,
-			toolName: "Read",
-			status: "success",
-			durationMs: 123,
-			inputJson: { path: "/some/path/example.txt" },
-			legacyOutputJson: outputJson,
-			createdAt,
-		})
-		.run();
+	insertToolCalls(db, {
+		id,
+		narratorId,
+		messageId,
+		toolUseId,
+		toolName: "Read",
+		status: "success",
+		durationMs: 123,
+		inputJson: { path: "/some/path/example.txt" },
+		outputJson: outputJson,
+		createdAt,
+	});
 	return { id, toolUseId };
 }
 
@@ -97,7 +96,11 @@ test("uses a Worker for scoped Recall details and exposes resumable stored-JSON 
 test("returns raw invalid JSON in the preview without changing metadata", async () => {
 	const owner = narrator("Owner");
 	const { id, toolUseId } = toolCall(owner, {});
-	sqlite.query("UPDATE narrator_tool_calls SET output_json = ? WHERE id = ?").run("raw output", id);
+	sqlite
+		.query(
+			"INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES (?, ?) ON CONFLICT (tool_call_id) DO UPDATE SET output_json = excluded.output_json",
+		)
+		.run(id, "raw output");
 	const result = await read(owner, toolUseId);
 	expect(result.output).toContain("raw output");
 	expect(result.metadata?.pages).toMatchObject({ output: { text: "raw output", hasMore: false } });
@@ -109,8 +112,10 @@ test("oversized payloads are rejected after scope filtering instead of returned 
 	const other = narrator("Other");
 	const { id, toolUseId } = toolCall(owner, {});
 	sqlite
-		.query("UPDATE narrator_tool_calls SET output_json = CAST(zeroblob(?) AS TEXT) WHERE id = ?")
-		.run(40 * 1024 * 1024, id);
+		.query(
+			"INSERT INTO narrator_tool_outputs (tool_call_id, output_json) VALUES (?, CAST(zeroblob(?) AS TEXT)) ON CONFLICT (tool_call_id) DO UPDATE SET output_json = excluded.output_json",
+		)
+		.run(id, 40 * 1024 * 1024);
 	expect(await read(other, toolUseId)).toMatchObject({ isError: true });
 	const failure = await read(owner, toolUseId).then(
 		() => null,

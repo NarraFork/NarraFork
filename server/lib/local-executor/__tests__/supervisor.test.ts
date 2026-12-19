@@ -63,6 +63,9 @@ async function harness(options: {
 	platform?: NodeJS.Platform;
 	/** Windows: what the started executor writes to listen.json. */
 	listenAddress?: string;
+	/** Features the executor declares besides executor.reexec.v1. */
+	features?: string[];
+	proxyEnv?: Record<string, string>;
 }) {
 	const paths = localExecutorPaths(join(options.dir ?? (await tempDir()), "executor"));
 	let online = false;
@@ -97,7 +100,10 @@ async function harness(options: {
 		isOnline: () => online,
 		waitOnline: options.waitOnline ?? (async () => online),
 		waitOffline: options.waitOffline ?? (async () => true),
-		hasFeature: (feature) => options.reexec === true && feature === "executor.reexec.v1",
+		hasFeature: (feature) =>
+			(options.reexec === true && feature === "executor.reexec.v1") ||
+			(options.features ?? []).includes(feature),
+		proxyEnv: () => options.proxyEnv ?? {},
 		rpc: async (method, params) => {
 			rpcCalls.push({ method, params });
 			return options.rpc ? options.rpc(method, params) : {};
@@ -130,6 +136,41 @@ describe("local executor supervisor", () => {
 		});
 		expect(h.spawned).toEqual([]);
 		expect(h.dials[0]?.url).toBe(`ws+unix://${h.paths.socket}:/ws/device`);
+	});
+
+	test("hands the executor this NarraFork's proxy variables whenever it connects", async () => {
+		const h = await harness({
+			running: true,
+			features: ["executor.proxy-env.v1"],
+			proxyEnv: { HTTPS_PROXY: "http://proxy.example:8080", no_proxy: "localhost", OTHER: "x" },
+		});
+		expect((await h.supervisor.ensure()).status).toBe("ready");
+		const online = () =>
+			eventBus.emit({
+				type: "device:status",
+				deviceId: LOCAL_EXECUTOR_ENDPOINT_ID,
+				status: "online",
+			});
+		online();
+		online();
+		await Bun.sleep(0);
+		const sent = h.rpcCalls.filter((call) => call.method === "executor.proxyEnv");
+		expect(sent).toHaveLength(2);
+		expect(sent[0]?.params).toEqual({
+			vars: { HTTPS_PROXY: "http://proxy.example:8080", no_proxy: "localhost" },
+		});
+	});
+
+	test("sends no proxy variables to an executor that cannot take them", async () => {
+		const h = await harness({ running: true, proxyEnv: { HTTPS_PROXY: "http://p:1" } });
+		await h.supervisor.ensure();
+		eventBus.emit({
+			type: "device:status",
+			deviceId: LOCAL_EXECUTOR_ENDPOINT_ID,
+			status: "online",
+		});
+		await Bun.sleep(0);
+		expect(h.rpcCalls.filter((call) => call.method === "executor.proxyEnv")).toEqual([]);
 	});
 
 	test("starts one when nothing listens, and records it", async () => {

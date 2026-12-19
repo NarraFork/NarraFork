@@ -65,6 +65,7 @@ const REASON_KEYS: Record<string, string> = {
 	empty_response_nameless_tool_call: "emptyResponseNamelessToolCall",
 	empty_response_stop_without_content: "emptyResponseStopWithoutContent",
 	reasoning_only_exhausted: "reasoningOnlyExhausted",
+	output_rule_exhausted: "outputRuleExhausted",
 };
 
 const CONTEXT_KEYS: Record<string, string> = {

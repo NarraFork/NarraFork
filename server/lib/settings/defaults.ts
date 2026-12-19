@@ -777,7 +777,7 @@ export const SETTING_DOCS: Record<string, FieldDoc> = {
 		valid: "0-600000，0 = 禁用，默认 300000",
 	},
 	"agent.customRetryRules": {
-		desc: "用户自定义可重试错误规则。匹配到的错误视为 transient 进行重试。每项含 id、domain(域名关键字)、statusCode、keyword、enabled、note。",
+		desc: '用户自定义重试规则。每项含 id、match("error"|"output"，缺省 error)、domain(域名关键字)、statusCode、keyword、enabled、note。match 为 "error" 时匹配到的错误视为 transient 进行重试；match 为 "output" 时 keyword 匹配模型可见回复文本（大小写不敏感），命中后删除该回复、写入侧车提示并重新生成（上限 3 次）。',
 		type: "array",
 	},
 	"agent.whitelistDirs": {

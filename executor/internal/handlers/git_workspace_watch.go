@@ -66,7 +66,7 @@ func (h *Handlers) gitWorkspaceWatch(g *workspaceGit, head string) (result any, 
 			count++
 			if err := validateGitFilePath(path); err != nil {
 				// Git can report legal host filenames rejected by our stricter
-				// write-path policy (e.g. ':' or '\\' on Linux). Do not inspect
+				// write-path policy (e.g. ':' or '\\' on Windows). Do not inspect
 				// those entries, but keep sampling other files and categories.
 				uncertain = true
 				continue

@@ -1,22 +1,30 @@
 /** Pure migration input. No runtime DDL and no imports of a live database. */
 /**
- * The contract the runtime trusts: v8 is v7 reading a tool call's result where it now lives.
+ * The contract the runtime trusts: v9 is v8 without the ledger's legacy `output_json`. A tool
+ * call's result lives only in its `narrator_tool_outputs` row (no row: no result), so the
+ * migration that installs v9 first copies every legacy result readers still saw into a side
+ * row, then drops the column. Each trigger compares the side row alone: a side-row write that
+ * changes the result bumps the call and its holders, settles the tool block's phase and queues
+ * the block sync.
+ */
+export const MODEL_HISTORY_REVISION_CONTRACT = "model-history-v9";
+/**
+ * Frozen: v7 reading a tool call's result where it now lives.
  * A result moves to `narrator_tool_outputs` (tool-call-output.ts), and readers see the side
  * row's value, or the ledger's legacy `output_json` where there is no side row. Each trigger
  * compares what a reader sees, as v5 does for the summary: a side-row write that changes the
  * result bumps the call and its holders, settles the tool block's phase and queues the block
  * sync, and a legacy write under a side row (or moving a value between the two) bumps nothing.
- *
- * v7 is v6 without the legacy seed. The revision lives only in
- * the narrow `narrator_runtime` row, so the migration that installs v7 first copies every
- * legacy `narrators.model_history_revision` a reader still saw into it, then drops that column.
- * A narrator with no runtime row reads 0, and its first bump creates the row at 1. Which writes
- * bump, and for whom, is v5's.
+ * The published trigger-only migration (0284, PG 0101) was rendered from it.
  */
-export const MODEL_HISTORY_REVISION_CONTRACT = "model-history-v8";
+export const MODEL_HISTORY_REVISION_CONTRACT_V8 = "model-history-v8";
 /**
- * Frozen: v6 without the legacy seed. The published counter-retirement migration (0282, PG 0099)
- * was rendered from it.
+ * Frozen: v6 without the legacy seed. The revision lives only in the narrow `narrator_runtime`
+ * row, so the migration that installs v7 first copies every legacy
+ * `narrators.model_history_revision` a reader still saw into it, then drops that column. A
+ * narrator with no runtime row reads 0, and its first bump creates the row at 1. Which writes
+ * bump, and for whom, is v5's. The published counter-retirement migration (0282, PG 0099) was
+ * rendered from it.
  */
 export const MODEL_HISTORY_REVISION_CONTRACT_V7 = "model-history-v7";
 /**
@@ -77,7 +85,7 @@ const toolColumns = [
 	"execution_attempt",
 	"created_at",
 ];
-/** v8: the ledger columns that count by themselves; `output_json` counts only under no side row. */
+/** v8: the ledger columns that count by themselves; `output_json` counts only under no side row. v9: all of them. */
 const toolColumnsV8 = toolColumns.filter((column) => column !== "output_json");
 const refColumns = ["id", "narrator_id", "message_id", "seq", "is_compact", "segment_compact_id"];
 /** v8: no side row holds this call's result, so its legacy column is what readers see. */
@@ -292,6 +300,8 @@ const blockColumnsV2 = [
 /** Stored envelope / ledger columns whose change leaves a block-format envelope to re-sync. */
 const syncMessageColumns = ["content_json", "content_text", "role", "origin", "body_format"];
 const syncToolColumns = ["input_json", "output_json", "status", "execution_attempt"];
+/** v9: the ledger has no result column; its side row queues the sync itself. */
+const syncToolColumnsV9 = syncToolColumns.filter((column) => column !== "output_json");
 /** v8: every synced ledger column but the result kept its value. */
 function syncToolUnchangedV8(old: string, row: string, same: string): string {
 	return syncToolColumns
@@ -362,6 +372,10 @@ function visibleToolOutput(toolCallId: string, legacyOutput: string): string {
 function visibleSideOutput(side: string, toolCallId: string): string {
 	return `COALESCE(${side}, ${legacyToolOutput(toolCallId)})`;
 }
+/** v9: a call's result, which lives only in its side row. */
+function sideToolOutput(toolCallId: string): string {
+	return `(SELECT output_json FROM narrator_tool_outputs WHERE tool_call_id = ${toolCallId})`;
+}
 function legacyToolOutput(toolCallId: string): string {
 	return `(SELECT output_json FROM narrator_tool_calls WHERE id = ${toolCallId})`;
 }
@@ -391,9 +405,28 @@ function envelopeOwner(messageId: string): string {
  * (patchState), which keeps the block rows in sync itself and changes only reader-only
  * fields of `content_json`. Its body-column change neither bumps nor queues a sync.
  */
+/**
+ * The SQLite trigger names of every contract older than `version` (v1 to v`version - 1`), in the
+ * order a block-contract install drops them.
+ */
+export function supersededModelHistorySqliteTriggers(
+	version: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9,
+): string[] {
+	return [
+		...V1_SQLITE_TRIGGERS,
+		...(version >= 3 ? MODEL_HISTORY_V2_SQLITE_TRIGGERS : []),
+		...(version >= 4 ? MODEL_HISTORY_V3_SQLITE_TRIGGERS : []),
+		...(version >= 5 ? MODEL_HISTORY_V4_SQLITE_TRIGGERS : []),
+		...(version >= 6 ? MODEL_HISTORY_V5_SQLITE_TRIGGERS : []),
+		...(version >= 7 ? MODEL_HISTORY_V6_SQLITE_TRIGGERS : []),
+		...(version >= 8 ? MODEL_HISTORY_V7_SQLITE_TRIGGERS : []),
+		...(version >= 9 ? MODEL_HISTORY_V8_SQLITE_TRIGGERS : []),
+	];
+}
+
 function renderBlockContract(
 	dialect: "sqlite" | "postgres",
-	version: 2 | 3 | 4 | 5 | 6 | 7 | 8,
+	version: 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9,
 ): string {
 	const installed =
 		version === 2
@@ -408,12 +441,14 @@ function renderBlockContract(
 							? MODEL_HISTORY_REVISION_CONTRACT_V6
 							: version === 7
 								? MODEL_HISTORY_REVISION_CONTRACT_V7
-								: MODEL_HISTORY_REVISION_CONTRACT;
+								: version === 8
+									? MODEL_HISTORY_REVISION_CONTRACT_V8
+									: MODEL_HISTORY_REVISION_CONTRACT;
 	const contract = `INSERT INTO model_history_revision_contracts (id, installed_version) VALUES ('model-history', '${installed}') ON CONFLICT (id) DO UPDATE SET installed_version = excluded.installed_version;`;
 	const name = (suffix: string) => `model_history_v${version}_${suffix}`;
-	// v2 to v7 stay byte for byte as published; v4 on skips tombstoned holders, v6 writes the
+	// v2 to v8 stay byte for byte as published; v4 on skips tombstoned holders, v6 writes the
 	// revision to the narrow runtime row, v7 without the legacy seed, v8 reads a call's result
-	// from its side row first.
+	// from its side row first, v9 only from there.
 	const bump = (update: string) => (version >= 6 ? runtimeBump(dialect, update, version) : update);
 	const holders = (messageIds: string[], narratorIds: string[]) =>
 		bump((version >= 4 ? liveHolderUpdate : holderUpdate)(messageIds, narratorIds));
@@ -421,15 +456,9 @@ function renderBlockContract(
 	const blockBump = (messageIds: string[]) =>
 		`UPDATE narrator_messages SET body_revision = body_revision + 1 WHERE id IN (${messageIds.join(", ")});\n${holders(messageIds, messageIds.map(envelopeOwner))}`;
 	if (dialect === "sqlite") {
-		const statements = [
-			...V1_SQLITE_TRIGGERS,
-			...(version >= 3 ? MODEL_HISTORY_V2_SQLITE_TRIGGERS : []),
-			...(version >= 4 ? MODEL_HISTORY_V3_SQLITE_TRIGGERS : []),
-			...(version >= 5 ? MODEL_HISTORY_V4_SQLITE_TRIGGERS : []),
-			...(version >= 6 ? MODEL_HISTORY_V5_SQLITE_TRIGGERS : []),
-			...(version >= 7 ? MODEL_HISTORY_V6_SQLITE_TRIGGERS : []),
-			...(version >= 8 ? MODEL_HISTORY_V7_SQLITE_TRIGGERS : []),
-		].map((trigger) => `DROP TRIGGER IF EXISTS ${trigger};`);
+		const statements = supersededModelHistorySqliteTriggers(version).map(
+			(trigger) => `DROP TRIGGER IF EXISTS ${trigger};`,
+		);
 		const trigger = (name: string, event: string, table: string, body: string, condition = "") => {
 			statements.push(
 				`CREATE TRIGGER ${name} ${event} ON ${table}${condition ? ` WHEN ${condition}` : ""} BEGIN\n${body}\nEND;`,
@@ -463,9 +492,11 @@ function renderBlockContract(
 					: `UPDATE narrator_tool_calls SET model_revision = ${event === "INSERT" ? "NEW.model_revision" : "OLD.model_revision"} + 1 WHERE id = NEW.id;\n`) +
 					holders(both ? ["OLD.message_id", "NEW.message_id"] : [`${row}.message_id`], owners),
 				both
-					? version >= 8
-						? `(${sqliteChanged(toolColumnsV8)}) OR (OLD.output_json IS NOT NEW.output_json AND ${sideToolOutputMissing("NEW.id")})`
-						: sqliteChanged(toolColumns)
+					? version >= 9
+						? sqliteChanged(toolColumnsV8)
+						: version === 8
+							? `(${sqliteChanged(toolColumnsV8)}) OR (OLD.output_json IS NOT NEW.output_json AND ${sideToolOutputMissing("NEW.id")})`
+							: sqliteChanged(toolColumns)
 					: "",
 			);
 			trigger(
@@ -491,9 +522,11 @@ function renderBlockContract(
 		// many modules (cleanup, recovery, permission), never all through the store.
 		const newestAttempt = `NEW.block_id IS NOT NULL AND NEW.is_internal = 0 AND NEW.execution_attempt >= (SELECT max(execution_attempt) FROM narrator_tool_calls WHERE block_id = NEW.block_id)`;
 		const settledPhase =
-			version >= 8
-				? sqliteSettledPhase("NEW.status", visibleToolOutput("NEW.id", "NEW.output_json"))
-				: `CASE WHEN NEW.status IN ('success', 'fail') AND (CASE WHEN json_valid(NEW.output_json) THEN json_extract(NEW.output_json, '$._broken') END) = 1 THEN 'failed' WHEN NEW.status IN ('success', 'fail') THEN 'done' ELSE 'open' END`;
+			version >= 9
+				? sqliteSettledPhase("NEW.status", sideToolOutput("NEW.id"))
+				: version === 8
+					? sqliteSettledPhase("NEW.status", visibleToolOutput("NEW.id", "NEW.output_json"))
+					: `CASE WHEN NEW.status IN ('success', 'fail') AND (CASE WHEN json_valid(NEW.output_json) THEN json_extract(NEW.output_json, '$._broken') END) = 1 THEN 'failed' WHEN NEW.status IN ('success', 'fail') THEN 'done' ELSE 'open' END`;
 		trigger(
 			name("tool_phase_insert"),
 			"AFTER INSERT",
@@ -503,7 +536,7 @@ function renderBlockContract(
 		);
 		trigger(
 			name("tool_phase_update"),
-			"AFTER UPDATE OF status, output_json",
+			version >= 9 ? "AFTER UPDATE OF status" : "AFTER UPDATE OF status, output_json",
 			"narrator_tool_calls",
 			`UPDATE narrator_blocks SET phase = ${settledPhase} WHERE id = NEW.block_id AND phase <> ${settledPhase};`,
 			newestAttempt,
@@ -538,10 +571,10 @@ function renderBlockContract(
 		);
 		trigger(
 			name("sync_tool_update"),
-			`AFTER UPDATE OF ${syncToolColumns.join(", ")}`,
+			`AFTER UPDATE OF ${(version >= 9 ? syncToolColumnsV9 : syncToolColumns).join(", ")}`,
 			"narrator_tool_calls",
 			enqueue("NEW.message_id"),
-			version >= 8
+			version === 8
 				? // Under a side row the legacy result is invisible: moving it queues nothing.
 					`(SELECT body_format FROM narrator_messages WHERE id = NEW.message_id) = 2 AND NOT (${syncToolUnchangedV8("OLD", "NEW", "IS")} AND NOT ${sideToolOutputMissing("NEW.id")})`
 				: "(SELECT body_format FROM narrator_messages WHERE id = NEW.message_id) = 2",
@@ -594,7 +627,7 @@ function renderBlockContract(
 				const newest = `SELECT t.block_id FROM narrator_tool_calls t WHERE t.id = ${id} AND t.block_id IS NOT NULL AND t.is_internal = 0 AND t.execution_attempt >= (SELECT max(execution_attempt) FROM narrator_tool_calls WHERE block_id = t.block_id)`;
 				const phase = sqliteSettledPhase(
 					call("status"),
-					visibleToolOutput(id, call("output_json")),
+					version >= 9 ? sideToolOutput(id) : visibleToolOutput(id, call("output_json")),
 				);
 				trigger(
 					name(`tool_output_${event.toLowerCase()}`),
@@ -607,9 +640,13 @@ function renderBlockContract(
 						// No OR IGNORE: an outer upsert's conflict policy overrides a trigger's own.
 						`INSERT INTO narrator_block_sync_queue (message_id) SELECT t.message_id FROM narrator_tool_calls t WHERE t.id = ${id} AND (SELECT body_format FROM narrator_messages WHERE id = t.message_id) = 2 AND NOT EXISTS (SELECT 1 FROM narrator_block_sync_queue q WHERE q.message_id = t.message_id);`,
 					].join("\n"),
-					event === "UPDATE"
-						? `${visibleSideOutput("OLD.output_json", "OLD.tool_call_id")} IS NOT ${visibleSideOutput("NEW.output_json", "NEW.tool_call_id")}`
-						: `${visibleSideOutput(`${row}.output_json`, id)} IS NOT ${legacyToolOutput(id)}`,
+					version >= 9
+						? event === "UPDATE"
+							? "OLD.output_json IS NOT NEW.output_json"
+							: `${row}.output_json IS NOT NULL`
+						: event === "UPDATE"
+							? `${visibleSideOutput("OLD.output_json", "OLD.tool_call_id")} IS NOT ${visibleSideOutput("NEW.output_json", "NEW.tool_call_id")}`
+							: `${visibleSideOutput(`${row}.output_json`, id)} IS NOT ${legacyToolOutput(id)}`,
 				);
 			}
 		}
@@ -624,6 +661,7 @@ function renderBlockContract(
 		...(version >= 6 ? MODEL_HISTORY_V5_PG_TRIGGERS : []),
 		...(version >= 7 ? MODEL_HISTORY_V6_PG_TRIGGERS : []),
 		...(version >= 8 ? MODEL_HISTORY_V7_PG_TRIGGERS : []),
+		...(version >= 9 ? MODEL_HISTORY_V8_PG_TRIGGERS : []),
 	].flatMap(([trigger, table]) => [
 		`DROP TRIGGER IF EXISTS ${trigger} ON ${table};`,
 		`DROP FUNCTION IF EXISTS ${trigger}();`,
@@ -672,9 +710,11 @@ function renderBlockContract(
 			NEW.model_revision := NEW.model_revision + 1;
 			${holders(["NEW.message_id"], ["NEW.narrator_id"])} RETURN NEW;
 		ELSIF ${
-			version >= 8
-				? `(${pgChanged(toolColumnsV8)}) OR (OLD.output_json IS DISTINCT FROM NEW.output_json AND ${sideToolOutputMissing("NEW.id")})`
-				: pgChanged(toolColumns)
+			version >= 9
+				? pgChanged(toolColumnsV8)
+				: version === 8
+					? `(${pgChanged(toolColumnsV8)}) OR (OLD.output_json IS DISTINCT FROM NEW.output_json AND ${sideToolOutputMissing("NEW.id")})`
+					: pgChanged(toolColumns)
 		} THEN
 			NEW.model_revision := OLD.model_revision + 1;
 			${holders(["OLD.message_id", "NEW.message_id"], ["OLD.narrator_id", "NEW.narrator_id"])}
@@ -730,14 +770,16 @@ function renderBlockContract(
 		ELSE
 			target_phase := 'done';
 			BEGIN
-				IF (${version >= 8 ? `${visibleToolOutput("NEW.id", "NEW.output_json")}::jsonb` : "NEW.output_json::jsonb"} ->> '_broken') = 'true' THEN target_phase := 'failed'; END IF;
+				IF (${version >= 9 ? `${sideToolOutput("NEW.id")}::jsonb` : version === 8 ? `${visibleToolOutput("NEW.id", "NEW.output_json")}::jsonb` : "NEW.output_json::jsonb"} ->> '_broken') = 'true' THEN target_phase := 'failed'; END IF;
 			EXCEPTION WHEN others THEN
 				NULL;
 			END;
 		END IF;
 		UPDATE narrator_blocks SET phase = target_phase WHERE id = NEW.block_id AND phase <> target_phase;
 		RETURN NEW;`,
-		"AFTER INSERT OR UPDATE OF status, output_json",
+		version >= 9
+			? "AFTER INSERT OR UPDATE OF status"
+			: "AFTER INSERT OR UPDATE OF status, output_json",
 		"target_phase text;",
 	);
 	// Block-format envelopes whose stored body or ledger changed are queued for the block sync.
@@ -765,7 +807,7 @@ function renderBlockContract(
 	functionAndTrigger(
 		name("sync_tool"),
 		"narrator_tool_calls",
-		version >= 8
+		version === 8
 			? // Under a side row the legacy result is invisible: moving it queues nothing.
 				`
 		IF TG_OP = 'UPDATE' AND ${syncToolUnchangedV8("OLD", "NEW", "IS NOT DISTINCT FROM")} AND NOT ${sideToolOutputMissing("NEW.id")} THEN
@@ -780,7 +822,7 @@ function renderBlockContract(
 			INSERT INTO narrator_block_sync_queue (message_id) VALUES (NEW.message_id) ON CONFLICT DO NOTHING;
 		END IF;
 		RETURN NEW;`,
-		`AFTER INSERT OR UPDATE OF ${syncToolColumns.join(", ")}`,
+		`AFTER INSERT OR UPDATE OF ${(version >= 9 ? syncToolColumnsV9 : syncToolColumns).join(", ")}`,
 	);
 	functionAndTrigger(
 		name("sender"),
@@ -844,7 +886,50 @@ function renderBlockContract(
 			"AFTER INSERT OR UPDATE OF context_summary OR DELETE",
 		);
 	}
-	if (version >= 8) {
+	if (version >= 9) {
+		// A call's result, on its side row alone: a change is a ledger change (see the SQLite
+		// triggers). The ledger row is read back; a cascade delete finds none.
+		const id = "COALESCE(NEW.tool_call_id, OLD.tool_call_id)";
+		functionAndTrigger(
+			name("tool_output"),
+			"narrator_tool_outputs",
+			`
+		IF (CASE WHEN TG_OP = 'INSERT' THEN NULL ELSE OLD.output_json END)
+			IS NOT DISTINCT FROM
+			(CASE WHEN TG_OP = 'DELETE' THEN NULL ELSE NEW.output_json END) THEN
+			RETURN NULL;
+		END IF;
+		SELECT t.message_id, t.narrator_id, t.block_id, t.status,
+			t.block_id IS NOT NULL AND NOT t.is_internal AND t.execution_attempt >=
+				(SELECT max(execution_attempt) FROM narrator_tool_calls WHERE block_id = t.block_id)
+			INTO call_message, call_owner, call_block, call_status, newest
+			FROM narrator_tool_calls t WHERE t.id = ${id};
+		IF NOT FOUND THEN
+			RETURN NULL;
+		END IF;
+		UPDATE narrator_tool_calls SET model_revision = model_revision + 1 WHERE id = ${id};
+		${holders(["call_message"], ["call_owner"])}
+		IF newest THEN
+			IF call_status NOT IN ('success', 'fail') THEN
+				target_phase := 'open';
+			ELSE
+				target_phase := 'done';
+				BEGIN
+					IF (${sideToolOutput(id)}::jsonb ->> '_broken') = 'true' THEN target_phase := 'failed'; END IF;
+				EXCEPTION WHEN others THEN
+					NULL;
+				END;
+			END IF;
+			UPDATE narrator_blocks SET phase = target_phase WHERE id = call_block AND phase <> target_phase;
+		END IF;
+		IF ${nativeEnvelope("call_message")} THEN
+			INSERT INTO narrator_block_sync_queue (message_id) VALUES (call_message) ON CONFLICT DO NOTHING;
+		END IF;
+		RETURN NULL;`,
+			"AFTER INSERT OR UPDATE OF output_json OR DELETE",
+			"call_message text; call_owner text; call_block text; call_status text; newest boolean; target_phase text;",
+		);
+	} else if (version >= 8) {
 		// A call's result on its side row: a change readers see is a ledger change (see the
 		// SQLite triggers). The ledger row is read back; a cascade delete finds none.
 		const id = "COALESCE(NEW.tool_call_id, OLD.tool_call_id)";
@@ -895,11 +980,17 @@ function renderBlockContract(
 /**
  * The block-storage contracts (v2; v3 for state-only writes; v4 skipping tombstoned holders;
  * v5 reading the summary from its side row; v6 writing the revision to the narrow runtime row;
- * v7 with no legacy seed left; v8, the current one, reading a call's result from its side row).
+ * v7 with no legacy seed left; v8 reading a call's result from its side row first; v9, the
+ * current one, reading it only from there).
  * Self-contained: each drops whatever an older contract left (absent on a fresh database) and
  * upserts the contract row, so the same text installs and reinstalls.
  */
 export function renderModelHistoryRevisionSql(dialect: "sqlite" | "postgres"): string {
+	return renderBlockContract(dialect, 9);
+}
+
+/** Frozen: the published trigger-only migration (0284, PG 0101) and its install proof. */
+export function renderModelHistoryRevisionSqlV8(dialect: "sqlite" | "postgres"): string {
 	return renderBlockContract(dialect, 8);
 }
 
@@ -1007,8 +1098,8 @@ export const MODEL_HISTORY_V7_PG_TRIGGERS = MODEL_HISTORY_V5_PG_TRIGGERS.map(
 	([name, table]) => [name.replace("model_history_v5_", "model_history_v7_"), table] as const,
 );
 
-/** Trigger names of the installed (v8) contract, by dialect (runtime signature checks). */
-export const MODEL_HISTORY_SQLITE_TRIGGERS = [
+/** Trigger names of the v8 contract, by dialect: what a v9 install drops. */
+export const MODEL_HISTORY_V8_SQLITE_TRIGGERS = [
 	...MODEL_HISTORY_V5_SQLITE_TRIGGERS.map((name) =>
 		name.replace("model_history_v5_", "model_history_v8_"),
 	),
@@ -1016,12 +1107,20 @@ export const MODEL_HISTORY_SQLITE_TRIGGERS = [
 	"model_history_v8_tool_output_update",
 	"model_history_v8_tool_output_delete",
 ];
-export const MODEL_HISTORY_PG_TRIGGERS = [
+export const MODEL_HISTORY_V8_PG_TRIGGERS = [
 	...MODEL_HISTORY_V5_PG_TRIGGERS.map(
 		([name, table]) => [name.replace("model_history_v5_", "model_history_v8_"), table] as const,
 	),
 	["model_history_v8_tool_output", "narrator_tool_outputs"] as const,
 ];
+
+/** Trigger names of the installed (v9) contract, by dialect (runtime signature checks). */
+export const MODEL_HISTORY_SQLITE_TRIGGERS = MODEL_HISTORY_V8_SQLITE_TRIGGERS.map((name) =>
+	name.replace("model_history_v8_", "model_history_v9_"),
+);
+export const MODEL_HISTORY_PG_TRIGGERS = MODEL_HISTORY_V8_PG_TRIGGERS.map(
+	([name, table]) => [name.replace("model_history_v8_", "model_history_v9_"), table] as const,
+);
 
 /**
  * The versioned reinstall of the current contract around a SQLite table rebuild (Drizzle's
@@ -1044,6 +1143,20 @@ export function renderModelHistoryReinstallSql(dialect: "sqlite"): {
 	return {
 		before,
 		after: `${before}\n--> statement-breakpoint\n${renderModelHistoryRevisionSql(dialect)}`,
+	};
+}
+
+/** Frozen: the v8 reinstall for rebuilds generated before the legacy result column was dropped (v9). */
+export function renderModelHistoryReinstallSqlV8(dialect: "sqlite"): {
+	before: string;
+	after: string;
+} {
+	const before = MODEL_HISTORY_V8_SQLITE_TRIGGERS.map(
+		(name) => `DROP TRIGGER IF EXISTS ${name};`,
+	).join("\n--> statement-breakpoint\n");
+	return {
+		before,
+		after: `${before}\n--> statement-breakpoint\n${renderModelHistoryRevisionSqlV8(dialect)}`,
 	};
 }
 

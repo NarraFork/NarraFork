@@ -123,6 +123,30 @@ describe("GET /api/executor/download/:platform", () => {
 		expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array(BINARY));
 	});
 
+	test("sends the binary gzip-compressed to a client that accepts it", async () => {
+		const ticket = issueExecutorTicket("linux-amd64", { deviceId: "dev-1" });
+		const instance = app();
+		const compressed = await instance.request(
+			`/api/executor/download/linux-amd64?ticket=${ticket.ticket}`,
+			{ headers: { "Accept-Encoding": "gzip, deflate" } },
+		);
+		expect(compressed.status).toBe(200);
+		expect(compressed.headers.get("content-encoding")).toBe("gzip");
+		expect(compressed.headers.get("vary")).toBe("Accept-Encoding");
+		expect(compressed.headers.get("x-executor-sha256")).toBe(SHA256);
+		const body = new Uint8Array(await compressed.arrayBuffer());
+		expect(compressed.headers.get("content-length")).toBe(String(body.byteLength));
+		expect(Bun.gunzipSync(body)).toEqual(new Uint8Array(BINARY));
+
+		// Refused (q=0) or not offered: the binary as it is.
+		const refused = await instance.request(
+			`/api/executor/download/linux-amd64?ticket=${ticket.ticket}`,
+			{ headers: { "Accept-Encoding": "gzip;q=0, identity" } },
+		);
+		expect(refused.headers.get("content-encoding")).toBeNull();
+		expect(new Uint8Array(await refused.arrayBuffer())).toEqual(new Uint8Array(BINARY));
+	});
+
 	test("rejects a missing or unknown ticket with one generic message", async () => {
 		const instance = app();
 		const noTicket = await instance.request("/api/executor/download/linux-amd64");

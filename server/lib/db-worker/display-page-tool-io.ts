@@ -34,9 +34,9 @@ const CARD_OUTPUT = new Set([
 type IoField = "inputJson" | "outputJson";
 
 /**
- * The preflight and SELECT must take the same branch on the same snapshot. Apply the CASE
- * to each plain column BEFORE coalescing: measuring a COALESCE in SQLite reads the whole
- * value. A huge side row must yield a non-null sentinel, never expose a stale legacy result.
+ * The preflight and SELECT must take the same branch on the same snapshot.
+ * Put the size check inside the output subquery, directly on the column, so
+ * neither engine has to transfer a full result just to determine its cost.
  */
 export function boundedToolColumnSql(
 	alias: string,
@@ -51,7 +51,7 @@ export function boundedToolColumnSql(
 	const size = (c: string) => `octet_length(${text(c)})`;
 	const output = (project: (c: string) => string) => {
 		const side = TOOL_OUTPUT_SIDE_ALIAS;
-		return `COALESCE((SELECT ${project(`${side}.output_json`)} FROM narrator_tool_outputs ${side} WHERE ${side}.tool_call_id = ${alias}.id), ${project(`${alias}.output_json`)})`;
+		return `(SELECT ${project(`${side}.output_json`)} FROM narrator_tool_outputs ${side} WHERE ${side}.tool_call_id = ${alias}.id)`;
 	};
 	const effective = (project: (c: string) => string) =>
 		input ? project(`${alias}.input_json`) : output(project);
@@ -70,10 +70,7 @@ export function boundedToolColumnSql(
 	if (input) {
 		// Retention may have kept an input for file replay. Suppress it at the SQL boundary
 		// even for old markers that have not yet acquired the output_cleared flag.
-		const legacy = output(
-			(c) =>
-				`CASE WHEN ${size(c)} <= 512 THEN ${legacyClearedToolOutputSql(c)} WHEN ${c} IS NOT NULL THEN FALSE END`,
-		);
+		const legacy = output(legacyClearedToolOutputSql);
 		value = `CASE WHEN ${alias}.output_cleared OR ${legacy} THEN NULL ELSE ${value} END`;
 		// A legacy marker can only lower this bound; keep the preflight header-only.
 		charged = `CASE WHEN ${alias}.output_cleared THEN 0 ELSE ${charged} END`;
