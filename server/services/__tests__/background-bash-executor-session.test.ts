@@ -6,6 +6,7 @@ import { backgroundTasks, executorSessionCleanups, narrators } from "../../db/sc
 import { localBackend } from "../../lib/agent/execution/registry";
 import { detectShell } from "../../lib/agent/shell";
 import { eventBus } from "../../lib/event-bus";
+import { resetLocalExecutorAvailability } from "../../lib/local-executor/availability";
 import { LOCAL_EXECUTOR_ENDPOINT_ID } from "../../lib/local-executor/endpoint";
 import { localExecutorSupervisor } from "../../lib/local-executor/supervisor";
 import { settings } from "../../lib/settings";
@@ -135,6 +136,8 @@ describe("local background Bash in sessions of the local executor", () => {
 	let ensure: ReturnType<typeof spyOn<typeof supervisor, "ensure">> | undefined;
 	beforeEach(() => {
 		settings.workspace.localExecutor = true;
+		// Each test answers for itself, not after an earlier one's "unavailable".
+		resetLocalExecutorAvailability();
 		features = ["session.durable.v1", "session.exec.v1", "session.exec.exact.v1"];
 		ensure = spyOn(supervisor, "ensure").mockResolvedValue({
 			status: "ready",

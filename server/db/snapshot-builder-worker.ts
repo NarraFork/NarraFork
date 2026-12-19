@@ -172,13 +172,28 @@ function fillLegacyContextBlobColumns(out: Database): void {
 }
 
 /**
- * A tool call's result may live in `narrator_tool_outputs` instead of its own `output_json`.
- * The archive carries no side table: the effective result is written back into the archive's
- * `narrator_tool_calls.output_json`, so the archive format stays the same and an older importer,
- * which reads only that column, still gets every result. Runs inside the copy's transaction so
- * the side rows read are the ones of the copied ledger rows. Only the snapshot changes.
+ * A tool call's result lives in `narrator_tool_outputs`, and the ledger has no `output_json`
+ * column. The archive carries no side table: it keeps `narrator_tool_calls.output_json`, added
+ * back here and filled with each call's result, so the archive format stays the same and an
+ * older importer, which reads only that column, still gets every result (the current importer
+ * moves it to side rows). The column is added whether or not sessions were selected, since an
+ * older importer names it even when the table is empty.
  */
-function fillLegacyToolOutputs(out: Database): void {
+function restoreArchiveToolOutputColumn(out: Database): void {
+	const columns = out.query("PRAGMA main.table_info(narrator_tool_calls)").all() as {
+		name: string;
+	}[];
+	if (columns.length > 0 && !columns.some((row) => row.name === "output_json"))
+		out.run("ALTER TABLE main.narrator_tool_calls ADD COLUMN output_json TEXT");
+}
+
+/**
+ * Fills the archive's results from the side table. Runs inside the copy's transaction so the
+ * side rows read are the ones of the copied ledger rows. Only the snapshot changes.
+ */
+function fillArchiveToolOutputs(out: Database): void {
+	restoreArchiveToolOutputColumn(out);
+	// A source without the side table (a minimal or pre-0283 copy) has no results to fill.
 	const hasSide = out
 		.query(
 			"SELECT 1 FROM src.sqlite_master WHERE type = 'table' AND name = 'narrator_tool_outputs'",
@@ -266,11 +281,14 @@ function build(): SnapshotBuildResult {
 				captureTombstones(out as Database);
 				for (const table of copied) {
 					out?.run(`INSERT INTO main.${table} SELECT * FROM src.${table}`);
-					if (table === "narrator_tool_calls") fillLegacyToolOutputs(out as Database);
+					if (table === "narrator_tool_calls") fillArchiveToolOutputs(out as Database);
 				}
 			})();
 			out.transaction(() => dropDeletedSessions(out as Database))();
-			out.transaction(() => restoreArchiveCounterColumns(out as Database))();
+			out.transaction(() => {
+				restoreArchiveCounterColumns(out as Database);
+				restoreArchiveToolOutputColumn(out as Database);
+			})();
 			if (copied.includes("narrators") && copied.includes("narrator_context_blobs")) {
 				out.transaction(() => fillLegacyContextBlobColumns(out as Database))();
 			}

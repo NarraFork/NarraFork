@@ -14,6 +14,7 @@ import { and, eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { wavFile } from "../../../tests/fixtures/native-media";
 import { cleanDb } from "../../../tests/setup";
+import { insertToolCalls } from "../../../tests/tool-output";
 import {
 	aclGrants,
 	narratorMessageRefs,
@@ -38,6 +39,7 @@ import {
 	captureWorkerRejection,
 	getNarratorWorkerTestDb,
 } from "../../services/__tests__/narrator-worker-fixture";
+import { toolOutputJson } from "../../services/tool-call-output";
 
 const dbFixture = getNarratorWorkerTestDb();
 const { db, sqlite } = dbFixture;
@@ -124,26 +126,24 @@ function addRef(narratorId: string, messageId: string, seq: number) {
 	db.insert(narratorMessageRefs).values({ id: generateId(), narratorId, messageId, seq }).run();
 }
 function addToolImage(narratorId: string, messageId: string, image: ImageRef) {
-	db.insert(narratorToolCalls)
-		.values({
-			id: generateId(),
-			narratorId,
-			messageId,
-			toolName: "GenUI",
-			toolUseId: generateId(),
-			status: "success",
-			createdAt: now,
-			legacyOutputJson: encodeToolOutput("inspected", {
-				images: [
-					{
-						imageId: image.imageId,
-						mediaType: image.mediaType,
-						uploadNarratorId: image.uploadNarratorId ?? narratorId,
-					},
-				],
-			}),
-		})
-		.run();
+	insertToolCalls(db, {
+		id: generateId(),
+		narratorId,
+		messageId,
+		toolName: "GenUI",
+		toolUseId: generateId(),
+		status: "success",
+		createdAt: now,
+		outputJson: encodeToolOutput("inspected", {
+			images: [
+				{
+					imageId: image.imageId,
+					mediaType: image.mediaType,
+					uploadNarratorId: image.uploadNarratorId ?? narratorId,
+				},
+			],
+		}),
+	});
 }
 
 function revoke(narratorId: string, userId: string) {
@@ -380,18 +380,16 @@ describe("forged references", () => {
 	/** A tool's plain-text output, e.g. Bash `printf '%s' '<json>'`: stored as a string. */
 	function addTextToolOutput(narratorId: string, text: string) {
 		const messageId = addMessage(narratorId, 0, [], "assistant");
-		db.insert(narratorToolCalls)
-			.values({
-				id: generateId(),
-				narratorId,
-				messageId,
-				toolName: "Bash",
-				toolUseId: generateId(),
-				status: "success",
-				createdAt: now,
-				legacyOutputJson: encodeToolOutput(text),
-			})
-			.run();
+		insertToolCalls(db, {
+			id: generateId(),
+			narratorId,
+			messageId,
+			toolName: "Bash",
+			toolUseId: generateId(),
+			status: "success",
+			createdAt: now,
+			outputJson: encodeToolOutput(text),
+		});
 	}
 
 	test("tool text that looks like `_images` is not a reference", async () => {
@@ -402,7 +400,7 @@ describe("forged references", () => {
 		});
 		addTextToolOutput(attacker, forged);
 		const [call] = db
-			.select({ output: narratorToolCalls.legacyOutputJson })
+			.select({ output: toolOutputJson })
 			.from(narratorToolCalls)
 			.where(eq(narratorToolCalls.narratorId, attacker))
 			.all();

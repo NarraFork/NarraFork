@@ -1647,21 +1647,15 @@ export const narratorToolCalls = sqliteTable(
 		/** Incremented transactionally for input/output/status/attempt ordering changes. */
 		modelRevision: integer("model_revision").notNull().default(0),
 		inputJson: text("input_json", { mode: "json" }),
-		/**
-		 * LEGACY home of a call's result: results are moving to `narrator_tool_outputs`, so this
-		 * column is NULL once a row's result lives there. Nothing outside `tool-call-output.ts`
-		 * reads it; everyone else reads the effective result through that module.
-		 */
-		legacyOutputJson: text("output_json", { mode: "json" }),
+		// A call's result lives in `narrator_tool_outputs` (tool-call-output.ts), not here.
 		inputChars: integer("input_chars").notNull().default(0),
 		outputChars: integer("output_chars").notNull().default(0),
 		/**
-		 * True when retention replaced `output_json` with the `clearedToolOutput()` marker.
-		 * Set in the same statement as that write and reset by every other output write, so
-		 * "is this payload cleared" never reads `output_json` (which can be megabytes).
-		 * Rows cleared before the column existed are flagged by a one-time background backfill
-		 * (`tool-output-cleared-backfill.ts`, cursor in `maintenance_jobs`); snapshots without the
-		 * column derive it on import.
+		 * True when retention replaced the call's result with the `clearedToolOutput()` marker.
+		 * Set in the same transaction as that write and reset by every other result write, so
+		 * "is this payload cleared" never reads the result (which can be megabytes). The migration
+		 * that dropped the ledger's legacy result column flagged the markers still there;
+		 * snapshots without the column derive it on import.
 		 */
 		outputCleared: integer("output_cleared", { mode: "boolean" }).notNull().default(false),
 		/**
@@ -1851,8 +1845,7 @@ export const narratorToolCalls = sqliteTable(
  * A tool call's result, kept off the `narrator_tool_calls` ledger row. Results are most of that
  * table's bytes (file reads, grep and shell output), and SQLite stores a row's columns in order,
  * so on the ledger every status, revision or metadata read of a large call walked past the
- * result first. One row per call that has a result here; a call without one reads its legacy
- * column (`tool-call-output.ts` is the only module that knows both homes).
+ * result first. One row per call that has a result; a call without one has none.
  */
 export const narratorToolOutputs = sqliteTable("narrator_tool_outputs", {
 	toolCallId: text("tool_call_id")

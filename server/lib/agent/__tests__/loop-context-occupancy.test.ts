@@ -154,7 +154,7 @@ describe("independent upstream context occupancy", () => {
 		});
 		expect(ends.at(-1)?.contextSnapshot?.percentage).toBeCloseTo(110, 10);
 	});
-	test("upstream 92.6% on a raw 1M window is 926K, independent of billed 510800", async () => {
+	test("measured 510800 on a 1M window wins over a gateway 92.6%", async () => {
 		inputPlans = [{ totalChars: 1_000_000, systemChars: 0, toolsChars: 0 }];
 		const { ends, contexts } = await run([
 			{
@@ -165,12 +165,15 @@ describe("independent upstream context occupancy", () => {
 		]);
 		expect(ends.at(-1)?.usage?.promptTokens).toBe(510800);
 		expect(ends.at(-1)?.contextSnapshot).toMatchObject({
-			source: "upstream",
-			percentage: 92.6,
+			source: "usage",
 			contextWindow: 1_000_000,
-			occupiedTokens: 926000,
+			occupiedTokens: 510800,
 			inputCharacters: { totalChars: 1_000_000 },
 		});
+		expect(ends.at(-1)?.contextSnapshot?.percentage).toBeCloseTo(51.08, 10);
+		expect(ends.at(-1)?.contextPercent).toBeCloseTo(51.08, 10);
+		// The gateway percentage never reaches the compaction hook.
+		expect(contexts).toHaveLength(1);
 		expect(contexts.at(-1)?.snapshot).toEqual(ends.at(-1)?.contextSnapshot);
 	});
 	test("real input-only usage yields 51.08% and clears estimated flag", async () => {
@@ -235,7 +238,7 @@ describe("independent upstream context occupancy", () => {
 	});
 
 	for (const order of ["before", "after", "same"] as const) {
-		test(`measured usage ${order} occupancy preserves both signals`, async () => {
+		test(`measured usage ${order} gateway occupancy wins and is the only signal`, async () => {
 			const stream =
 				order === "before"
 					? [measured, occupancy]
@@ -243,9 +246,17 @@ describe("independent upstream context occupancy", () => {
 						? [occupancy, measured]
 						: [{ ...occupancy, ...measured }];
 			const { ends, contexts } = await run([...stream, placeholder, text]);
-			expect(ends.at(-1)?.contextPercent).toBe(80);
+			expect(ends.at(-1)?.contextPercent).toBe((1200 / windowSize) * 100);
 			expect(ends.at(-1)?.usage).toMatchObject(measured.usage);
-			expect(contexts.at(-1)).toMatchObject({ percentage: 80, isEstimated: true });
+			expect(ends.at(-1)?.contextSnapshot).toMatchObject({
+				source: "usage",
+				occupiedTokens: 1200,
+			});
+			expect(contexts).toHaveLength(1);
+			expect(contexts[0]).toMatchObject({
+				percentage: (1200 / windowSize) * 100,
+				isEstimated: false,
+			});
 		});
 	}
 
@@ -298,7 +309,7 @@ describe("independent upstream context occupancy", () => {
 				reasoningTokens: 20,
 				cacheCreation5mTokens: 35,
 			});
-			expect(ends.at(-1)?.contextPercent).toBe(withOccupancy ? 80 : (2000 / windowSize) * 100);
+			expect(ends.at(-1)?.contextPercent).toBe((2000 / windowSize) * 100);
 		});
 	}
 
@@ -347,16 +358,20 @@ describe("independent upstream context occupancy", () => {
 		expect(ends.at(-1)?.contextSnapshot?.occupiedTokens).toBe(Math.round(windowSize * 0.8));
 	});
 
-	test("non-finite events cannot replace an accepted occupancy", async () => {
+	test("non-finite events cannot replace an accepted gateway occupancy", async () => {
 		const { ends, contexts } = await run([
 			occupancy,
 			{ contextUsagePercentage: Number.NaN },
 			{ contextUsagePercentage: Number.POSITIVE_INFINITY },
-			measured,
 			text,
 		]);
 		expect(ends.at(-1)?.contextPercent).toBe(80);
 		expect(contexts).toHaveLength(1);
+	});
+
+	test("gateway occupancy is held until request end, so a later measurement replaces it", async () => {
+		const { contexts } = await run([occupancy, { text: "partial " }, measured, text]);
+		expect(contexts.map((event) => event.source)).toEqual(["usage"]);
 	});
 
 	test("retry clears measured counts before an estimate-only response", async () => {

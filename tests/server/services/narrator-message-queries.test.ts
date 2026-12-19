@@ -23,6 +23,7 @@ import { getNarratorWorkerTestDb } from "../../../server/services/__tests__/narr
 import { readNarratorContextBlobSync } from "../../../server/services/narrator-context-blobs";
 import { messageVersionOf as runtimeMessageVersionOf } from "../../../server/services/narrator-runtime-counters";
 import { cleanDb } from "../../setup";
+import { insertToolCalls } from "../../tool-output";
 
 const fixture = getNarratorWorkerTestDb();
 const { db, sqlite } = fixture;
@@ -168,21 +169,19 @@ function insertToolCall(params: {
 	narratorId?: string;
 }) {
 	const narratorId = params.narratorId ?? "n1";
-	db.insert(narratorToolCalls)
-		.values({
-			id: `tc-${params.toolUseId}`,
-			narratorId,
-			messageId: params.messageId,
-			toolUseId: params.toolUseId,
-			toolName: params.toolName,
-			// These fixtures represent newly recorded calls, not legacy origin evidence.
-			executionIdentityVersion: 1,
-			status: params.status ?? "success",
-			inputJson: params.inputJson,
-			legacyOutputJson: params.outputJson,
-			createdAt: ts(),
-		})
-		.run();
+	insertToolCalls(db, {
+		id: `tc-${params.toolUseId}`,
+		narratorId,
+		messageId: params.messageId,
+		toolUseId: params.toolUseId,
+		toolName: params.toolName,
+		// These fixtures represent newly recorded calls, not legacy origin evidence.
+		executionIdentityVersion: 1,
+		status: params.status ?? "success",
+		inputJson: params.inputJson,
+		outputJson: params.outputJson,
+		createdAt: ts(),
+	});
 }
 
 function insertSubagentNarrator(params: {

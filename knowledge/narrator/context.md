@@ -31,6 +31,7 @@ anchors:
   - shared/context-usage.ts
   - server/services/narrator-conversation-identity.ts
   - server/services/narrator-history-token-estimate.ts
+  - server/lib/agent/__tests__/loop-context-configured-window.test.ts
 keywords:
   - 压缩
   - compact
@@ -55,7 +56,7 @@ keywords:
   - api_conversation_id
   - model_history_revision
 status: draft
-verified_at: d86acbf861c5b296b95d2997c1c7c6bd97f6eddb
+verified_at: a8239cd2be8863f99ac4a33ef3460233be89c27f
 ---
 # 上下文与压缩
 
@@ -72,7 +73,7 @@ verified_at: d86acbf861c5b296b95d2997c1c7c6bd97f6eddb
 - 压缩流式进度：`compact-live-state.ts` 在内存中按消息分别缓存思考与输出两个通道的前 200k 字符，每个增量不超过 32k 字符；多个查看器的队列独立。
 - 摘要生成：`narrator-context.ts:narratorContext.generateContextSummary` 取“上次压缩以来”的模型历史，已有 `contextSummary` 时一并带入，避免更早的内容丢失；compressed 分叉用同一个摘要（见 [分叉](fork.md)）。
 - 上下文占用统计：`narrator-context-composition.ts:getNarratorContextComposition` 按类别（system / summary / tools / 历史各段）汇总字符数，`freezeNarratorContextComposition` 在每次请求时冻结输入字符计数（pins 立即发布）。用量快照（`context_usage_snapshot_json`）在请求期间只留在内存：冻结和流中的 `context_usage` 事件经 `noteNarratorContextUsage` 更新内存里的那份，`getNarratorContextComposition` 优先读它；请求结束（`api_request_end`，`storeNarratorContextUsage` 写最终快照，没有快照时 `flushNarratorContextUsage`）或一次运行结束（orchestrator 的 `finally`）才写库一次，写进侧表 `narrator_context_blobs`（经 `narrator-context-blobs.ts:writeNarratorContextBlobsQuery`，SQLite 与 PG 同一套语句），不写宽表 `narrators`（见[表结构](../data/schema.md)）。历史读取在 `context-composition-history.ts` 中分批并让出事件循环（`CONTEXT_COMPOSITION_LIMITS`：批 64、切片 4ms、响应 256KiB），单次扫描最多 4096 段；PG 后端不可用时返回 503 `CONTEXT_COMPOSITION_UNAVAILABLE`。
-- 主模型压缩：`settings.agent.compactUsePrimaryModel`（默认 false）可被会话的 `compactUsePrimaryModelOverride`（inherit/on/off）覆盖；开启后用主模型缓存前缀分叉生成摘要，锚点不可用、越界、预估剩余输出空间不足 2048 token或两次可重试失败后回退摘要模型（`narrator-context.ts:generatePrimaryModelCompactSummary`，细节见[一次上下文压缩](../flows/compaction.md)）。
+- 主模型压缩：`settings.agent.compactUsePrimaryModel`（默认 false）可被会话的 `compactUsePrimaryModelOverride`（inherit/on/off）覆盖；开启后用主模型缓存前缀分叉生成摘要，锚点不可用、越界、预估剩余输出空间不足 2048 token 或两次可重试失败后回退摘要模型（`narrator-context.ts:generatePrimaryModelCompactSummary`，细节见[一次上下文压缩](../flows/compaction.md)）。
 - ContextBrief（旧名 ContextAsk）的执行在 `context-ask-service.ts:contextAskService.ask`，`mode` 默认 `auto`：先试 primary_cached，再回退摘要模型。
   - primary_cached 复用目标的[缓存前缀分叉](../agent/cached-prefix-fork.md)：锚点要对得上目标当前模型、提供商（活跃会话取内存值，否则解析持久化模型）与 `contextSummary`（`isCachedPrefixAnchorUsable`）；用 `selectMessagesAfterCachedPrefix` 在有界快照里只取锚点 `lastMessageId` 之后的消息拼进只读、禁止调工具的后缀，返回 null（那条消息已被压缩、回退或超出快照）就不用前缀。
   - primary_cached 还要求调用方的执行主体和计费用户都对目标有写和读权限，与 ModelTrace 重放同一锚点的规则相同（`modeltrace-service.ts:requireReadWriteAccess`）；只有读权限时只读持久化消息，走摘要模型。没有单独的凭证归属检查，ModelTrace 也没有。
@@ -83,6 +84,7 @@ verified_at: d86acbf861c5b296b95d2997c1c7c6bd97f6eddb
   - 摘要模型：对历史做分块 map/reduce，并发上限 4、输出上限 16000 字符、历史最多 `CONTEXT_ASK_HISTORY_MESSAGE_LIMIT`=400 条，`api_requests` 的 `kind` 也是 `context_brief`。
 
 - 触发阈值：按模型上下文窗口分档——大于 `LARGE_CONTEXT_BOUNDARY`（600000）为 large，否则 standard；阈值取 `settings.agent.contextThresholds[tier]`，缺省 `DEFAULT_CONTEXT_THRESHOLDS`（standard 95%、large 75%）（`lib/settings/provider.ts:getContextThresholds`、`shared/context-thresholds.ts`）。`context_usage` 事件把 `compactStart` 发给前端，并调用 `hooks.onContextUsage`；真正的触发判断在 `narrator-session.ts:buildContextManagementHooks`（测试 `context-usage-compact-guard.test.ts` 注入固定阈值）。
+- 占用的来源优先级（`loop.ts` 每次请求）：provider 报了正的 promptTokens 时，占用 = promptTokens ÷ 本地生效窗口（`usage.contextWindow` 优先，否则 `getModelContextWindow`，含用户对来源/模型的覆盖），`source: "usage"`；网关的 `contextUsageEvent` 百分比是按网关自己的窗口算的，只在这次请求没有实测 token 时才用，并且压到请求结束（`finishRequest`）才发出，避免先到的网关百分比立刻触发压缩；两者都没有才用字符估算（`chars × 0.3`）。网关百分比换算成 token 时乘的是本地窗口，只是估计（测试 `loop-context-configured-window.test.ts`、`loop-context-occupancy.test.ts`）。
 - 占用快照有硬上限：序列化超过 16 KiB（`CONTEXT_USAGE_SNAPSHOT_MAX_BYTES`）或输入构成与总量对不上就整体丢弃，读时同样校验（`context-usage-snapshot.ts:boundedContextSnapshot`）；构成分段最多 2048 段，各段字符数之和必须恰好等于总量，否则整组作废（`shared/context-usage.ts:readInputCompositionSegments`）；字符数一律是 UTF-16 `length`，不是 token 或字节（`lib/context-characters.ts`）。类别固定为 system / summary / toolDefinition / user / assistant / reasoning / toolCall / toolResult / attachment / other（`shared/context-composition.ts`）。`context-numeric-cache.ts` 只缓存数值（最多 32 个 actor、8 MiB），从不保留正文。
 - 上下文变化摘要：`context_update` 行写入时可注册 refiner，用上一行与当前值生成“变了什么”的读者摘要（`context-display-refiners.ts:registerContextDisplayRefiner`）。
 - 压缩状态消息：`status` 为 compacting / compacted / failed；最多保留 10 条历史尝试记录、每条错误文本最多 2000 字符。该历史长度不是重试次数上限。复用旧标记重试时，详情从当前尝试开始计时。

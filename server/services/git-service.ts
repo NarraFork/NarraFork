@@ -1271,13 +1271,22 @@ export const gitService = {
 			);
 			const tracked: string[] = [];
 			const untracked: string[] = [];
+			const added: string[] = [];
 			for (const line of statusResult.stdout.split("\n").filter(Boolean)) {
 				const path = line.slice(3);
 				if (line[0] === "?" && line[1] === "?") {
 					untracked.push(path);
+				} else if (line[0] === "A") {
+					// A staged addition only loses its unstaged edits: the worktree goes back
+					// to the staged version and the index entry stays. HEAD has no copy.
+					added.push(path);
 				} else {
 					tracked.push(path);
 				}
+			}
+			if (added.length > 0) {
+				const r = await exec(["checkout", "--", ...added], worktreePath);
+				if (r.exitCode !== 0) throw new GitError(`git checkout failed: ${r.stderr}`);
 			}
 			if (tracked.length > 0) {
 				const r = await exec(["checkout", "HEAD", "--", ...tracked], worktreePath);
@@ -1293,7 +1302,13 @@ export const gitService = {
 	async discardAll(worktreePath: string): Promise<void> {
 		return withOrdinaryGitWrite(worktreePath, async () => {
 			const r1 = await exec(["checkout", "HEAD", "--", "."], worktreePath);
-			if (r1.exitCode !== 0) throw new GitError(`git checkout failed: ${r1.stderr}`);
+			// An empty HEAD tree (a project's empty first commit) matches no path, so
+			// checkout fails with nothing to restore; only the clean below is left.
+			if (r1.exitCode !== 0) {
+				const size = await exec(["cat-file", "-s", "HEAD^{tree}"], worktreePath);
+				if (size.exitCode !== 0 || size.stdout.trim() !== "0")
+					throw new GitError(`git checkout failed: ${r1.stderr}`);
+			}
 			const r2 = await exec(["clean", "-fd"], worktreePath);
 			if (r2.exitCode !== 0) throw new GitError(`git clean failed: ${r2.stderr}`);
 		});
@@ -1311,6 +1326,33 @@ export const gitService = {
 			const result = await exec(args, root, { identity: identity ?? null });
 			if (result.exitCode !== 0) throw new GitError(`git stash failed: ${result.stderr}`);
 		});
+	},
+
+	/**
+	 * The author and committer Git itself would use for a write in this tree with no
+	 * identity given: repository, global and system config, then the host defaults.
+	 * Null when Git has no usable name and email (none configured with
+	 * `user.useConfigOnly`, or an empty email), so a caller that must send an identity
+	 * fails instead of guessing one.
+	 */
+	async hostIdentity(worktreePath: string): Promise<GitIdentityEnv | null> {
+		const ident = async (variable: string) => {
+			const result = await execRead(["var", variable], worktreePath, true);
+			if (result.exitCode !== 0) return null;
+			const match = /^(.*) <([^<>]*)> \d+ [+-]\d{4}$/.exec(result.stdout.trim());
+			return match?.[1] && match[2] ? { name: match[1], email: match[2] } : null;
+		};
+		const [author, committer] = await Promise.all([
+			ident("GIT_AUTHOR_IDENT"),
+			ident("GIT_COMMITTER_IDENT"),
+		]);
+		if (!author || !committer) return null;
+		return {
+			GIT_AUTHOR_NAME: author.name,
+			GIT_AUTHOR_EMAIL: author.email,
+			GIT_COMMITTER_NAME: committer.name,
+			GIT_COMMITTER_EMAIL: committer.email,
+		};
 	},
 
 	async stashPop(worktreePath: string): Promise<{ hasConflicts: boolean }> {

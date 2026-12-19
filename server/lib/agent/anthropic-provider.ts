@@ -1115,6 +1115,7 @@ async function parseAnthropicGenerateResponse(
 		let usage: GenerateMetaResult["usage"] = null;
 		let contextPercent: number | undefined;
 		let reportedContextPercent: number | undefined;
+		let measuredContextPercent: number | undefined;
 		let outputTruncated = false;
 		const contextWindow = getAnthropicEffectiveContextWindow(model, config);
 		for await (const event of parseAnthropicSSEStream(response.body, contextWindow)) {
@@ -1142,16 +1143,17 @@ async function parseAnthropicGenerateResponse(
 				usage = parsedAnthropicUsageToUsageData(event.usage);
 				const promptTokens = event.usage.promptTokens;
 				const effectiveWindow = event.usage.contextWindow ?? contextWindow;
-				if (reportedContextPercent == null && promptTokens != null && effectiveWindow) {
-					contextPercent = Math.min((promptTokens / effectiveWindow) * 100, 100);
+				// Measured prompt tokens against the configured window win over a gateway
+				// percentage, which is measured against the gateway's own window. A zero
+				// placeholder is not a measurement and cannot replace either.
+				if (promptTokens != null && promptTokens > 0 && effectiveWindow) {
+					measuredContextPercent = Math.min((promptTokens / effectiveWindow) * 100, 100);
 				}
 			}
-			// Window occupancy is independent of token accounting. In particular,
-			// trailing placeholder usage must not replace a gateway measurement.
 			if (event.contextUsagePercentage != null && Number.isFinite(event.contextUsagePercentage)) {
 				reportedContextPercent = Math.min(Math.max(event.contextUsagePercentage, 0), 100);
-				contextPercent = reportedContextPercent;
 			}
+			contextPercent = measuredContextPercent ?? reportedContextPercent;
 			if (event.invalidState) {
 				if (text && isCompletionLimitReason(event.invalidState.reason)) {
 					// Keep paid-for output and drain trailing usage instead of failing the helper.

@@ -2,6 +2,7 @@ import type { SQLQueryBindings } from "bun:sqlite";
 import { afterAll, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
+import { insertToolCalls } from "../../../tests/tool-output";
 import {
 	narratorMessageRefs,
 	narratorMessages,
@@ -174,14 +175,14 @@ describe("narrator model history projection", () => {
 			contentText: "new",
 			contentJson: [{ type: "tool_use", id: "tu-1", name: "Bash", input: { command: "pwd" } }],
 		});
-		await db.insert(narratorToolCalls).values({
+		await insertToolCalls(db, {
 			id: "tc-1",
 			narratorId: "n1",
 			messageId: "m-after",
 			toolUseId: "tu-1",
 			toolName: "Bash",
 			inputJson: { command: "pwd" },
-			legacyOutputJson: { stdout: "/workspace" },
+			outputJson: { stdout: "/workspace" },
 			status: "success",
 			createdAt: now,
 		});
@@ -228,14 +229,14 @@ describe("narrator model history projection", () => {
 				{ type: "tool_use", id: "tu-continue", name: "Read", input: { file_path: "a.ts" } },
 			],
 		});
-		await db.insert(narratorToolCalls).values({
+		await insertToolCalls(db, {
 			id: "tc-continue",
 			narratorId: "n1",
 			messageId: "m-tool",
 			toolUseId: "tu-continue",
 			toolName: "Read",
 			inputJson: { file_path: "a.ts" },
-			legacyOutputJson: { content: "file contents" },
+			outputJson: { content: "file contents" },
 			status: "success",
 			createdAt: now,
 		});
@@ -288,14 +289,14 @@ describe("narrator model history projection", () => {
 				{ type: "tool_use", id: "tu-preserved", name: "Read", input: {} },
 			],
 		});
-		await db.insert(narratorToolCalls).values({
+		await insertToolCalls(db, {
 			id: "tc-preserved",
 			narratorId: "n1",
 			messageId: "m-reasoning-tool",
 			toolUseId: "tu-preserved",
 			toolName: "Read",
 			inputJson: {},
-			legacyOutputJson: {},
+			outputJson: {},
 			status: "success",
 			createdAt: now,
 		});
@@ -348,14 +349,14 @@ describe("narrator model history projection", () => {
 			contentText: "inactive compact marker",
 			contentJson: [{ type: "compact", status: "error", summary: "ignored" }],
 		});
-		await db.insert(narratorToolCalls).values({
+		await insertToolCalls(db, {
 			id: "tc-long",
 			narratorId: "n1",
 			messageId: "m-long",
 			toolUseId: "tu-long",
 			toolName: "Bash",
 			inputJson: { command: "x".repeat(2_000) },
-			legacyOutputJson: { stdout: "y".repeat(4_000) },
+			outputJson: { stdout: "y".repeat(4_000) },
 			status: "success",
 			createdAt: now,
 		});

@@ -4,6 +4,7 @@ import { cleanDb } from "../../../tests/setup";
 import { db, sqlite } from "../../db";
 import { backgroundTasks, executorSessionCleanups, narrators, terminals } from "../../db/schema";
 import { eventBus } from "../../lib/event-bus";
+import { resetLocalExecutorAvailability } from "../../lib/local-executor/availability";
 import { LOCAL_EXECUTOR_ENDPOINT_ID } from "../../lib/local-executor/endpoint";
 import * as supervisorModule from "../../lib/local-executor/supervisor";
 import { logger } from "../../lib/logger";
@@ -1134,6 +1135,8 @@ describe("local terminals backed by the local executor", () => {
 
 	beforeEach(() => {
 		settings.workspace.localExecutor = true;
+		// Each test answers for itself, not after an earlier one's "unavailable".
+		resetLocalExecutorAvailability();
 		ensure = spyOn(supervisor, "ensure").mockResolvedValue({
 			status: "ready",
 			endpointId: LOCAL_EXECUTOR_ENDPOINT_ID,

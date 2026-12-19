@@ -60,6 +60,7 @@ import type { EnvelopeRole } from "@shared/narrator-blocks/types";
 import * as database from "../db";
 import { removeBlockIndexText } from "../db/fts";
 import { measureMessageCharacters, queueContextCharacterRefresh } from "../lib/context-characters";
+import { runAtDbSite } from "../lib/db-busy";
 import { projectionVerdict } from "../lib/db-worker/block-backfill-query";
 import { hotSafe } from "../lib/hot-safe";
 import { generateId } from "../lib/id";
@@ -526,6 +527,8 @@ const SWEEP_BACKLOG_DELAY_MS = 100;
 /** After a sweep of T ms with a backlog left, the next waits at least this many times T. */
 const SWEEP_PACE_FACTOR = 3;
 const SWEEP_BATCH = 20;
+/** The sweep's name in lock diagnostics (`lib/db-busy.ts:runAtDbSite`). */
+const SWEEP_SITE = "narrator-block-sync:sweep";
 /** Main-thread time one sweep may spend; each batch is its own short transaction. */
 const SWEEP_BUDGET_MS = 25;
 /** A single envelope's sync past this is logged (at most once a minute). */
@@ -578,7 +581,8 @@ function runSweep(): void {
 	let next = SWEEP_INTERVAL_MS;
 	try {
 		const started = performance.now();
-		const { synced, more } = drainQueue(SWEEP_BUDGET_MS);
+		// Named for lock diagnostics: release builds cannot name this call site from the stack.
+		const { synced, more } = runAtDbSite(SWEEP_SITE, () => drainQueue(SWEEP_BUDGET_MS));
 		if (synced) logger.debug("Synced queued block rows", { synced, more });
 		settleIdleStepText();
 		if (more)

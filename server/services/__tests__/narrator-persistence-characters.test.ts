@@ -6,6 +6,7 @@ import {
 	measureSerializedCharacters,
 	queueContextCharacterRefresh,
 } from "../../lib/context-characters";
+import { toolOutputSql } from "../../lib/tool-output-sql";
 import { getNarratorWorkerTestDb } from "./narrator-worker-fixture";
 
 const fixture = getNarratorWorkerTestDb();
@@ -73,7 +74,7 @@ function charsOf(id: string): ContextCharStats | null {
 function toolOf(id: string) {
 	return sqlite
 		.prepare(
-			"SELECT input_chars AS input, output_chars AS output, output_json AS body FROM narrator_tool_calls WHERE id = ?",
+			`SELECT input_chars AS input, output_chars AS output, ${toolOutputSql()} AS body FROM narrator_tool_calls WHERE id = ?`,
 		)
 		.get(id) as { input: number; output: number; body: string | null };
 }

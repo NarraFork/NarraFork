@@ -10,6 +10,7 @@ import {
 import * as pool from "../../../server/lib/db-worker/pool";
 import { generateId } from "../../../server/lib/id";
 import { narratorService } from "../../../server/services/narrator-service";
+import { insertToolCalls } from "../../tool-output";
 
 const now = "2026-08-01T00:00:00.000Z";
 
@@ -108,24 +109,22 @@ function fixture() {
 			{
 				toolUseId: "cleared",
 				inputJson: { description: "deleted" },
-				legacyOutputJson: clearedToolOutput(now),
+				outputJson: clearedToolOutput(now),
 				outputCleared: true,
 			},
 			{ toolUseId: "checkpoint", isFileHistoryCheckpoint: true },
 			{ toolUseId: "not-a-member", messageId: hiddenMessage },
 		];
 		rows.forEach((row, index) => {
-			tx.insert(narratorToolCalls)
-				.values({
-					id: `${childId}-${index}`,
-					narratorId: childId,
-					messageId: childMessage,
-					toolName: "Read",
-					status: "success",
-					createdAt: now,
-					...row,
-				})
-				.run();
+			insertToolCalls(tx, {
+				id: `${childId}-${index}`,
+				narratorId: childId,
+				messageId: childMessage,
+				toolName: "Read",
+				status: "success",
+				createdAt: now,
+				...row,
+			});
 		});
 		sqlite
 			.query("UPDATE narrator_tool_calls SET input_json = 'malformed' WHERE id = ?")

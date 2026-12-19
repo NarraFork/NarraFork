@@ -9286,7 +9286,6 @@ async function markInterruptedToolCallsForMessageUnlocked(
 			.set({
 				status: "fail",
 				errorMessage: "Narrator interrupted by user",
-				legacyOutputJson: null,
 				outputCleared: false,
 				outputChars: measureSerializedCharacters(output),
 				completedAt: new Date().toISOString(),
@@ -9325,7 +9324,6 @@ async function cleanupOrphanedToolCallsUnlocked(narratorId: string, locale: Loca
 			.set({
 				status: "fail",
 				errorMessage: "Narrator interrupted by user",
-				legacyOutputJson: null,
 				outputCleared: false,
 				outputChars: measureSerializedCharacters(output),
 				completedAt: new Date().toISOString(),

@@ -197,6 +197,12 @@ export function modelHistoryRuntimeOnlySnapshot(): ResourceMigrationSnapshot {
 /** The v8 contract's schema: tool results in their side row beside the ledger. */
 export function modelHistoryToolOutputSnapshot(): ResourceMigrationSnapshot {
 	const snapshot = modelHistoryRuntimeOnlySnapshot();
+	snapshot.tables.narrator_tool_calls.columns.output_cleared = {
+		name: "output_cleared",
+		type: "integer",
+		notNull: true,
+		default: 0,
+	};
 	snapshot.tables.narrator_tool_outputs = {
 		columns: {
 			tool_call_id: { name: "tool_call_id", type: "text", primaryKey: true },
@@ -204,5 +210,12 @@ export function modelHistoryToolOutputSnapshot(): ResourceMigrationSnapshot {
 		},
 		foreignKeys: {},
 	};
+	return snapshot;
+}
+
+/** The v9 contract's schema: tool results only in their side row, the ledger column gone. */
+export function modelHistoryToolOutputOnlySnapshot(): ResourceMigrationSnapshot {
+	const snapshot = modelHistoryToolOutputSnapshot();
+	delete snapshot.tables.narrator_tool_calls.columns.output_json;
 	return snapshot;
 }

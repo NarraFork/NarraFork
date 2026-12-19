@@ -24,7 +24,21 @@ interface WorkspaceSummary {
 
 const WORKSPACE_PATH = /^\/narrators\/workspace\/([^/]+)/;
 
-export function WorkspaceSwitcher() {
+/**
+ * The open workspace's button at its narrowest: the icon and the button's padding and
+ * border (8 + 16 + 8 + 2 px). Its name gives way before it does, down to nothing.
+ */
+const CURRENT_WORKSPACE_MIN_WIDTH = 34;
+
+export function WorkspaceSwitcher({
+	className,
+	flexShrink = 1,
+}: {
+	/** On the control itself: it is an item of the sidebar's brand row (NavTopSection). */
+	className?: string;
+	/** How readily the open workspace's name gives way in that row. */
+	flexShrink?: number;
+} = {}) {
 	const { t } = useTranslation("nav");
 	const navigate = useNavigate();
 	const pathname = useRouterState({ select: (state) => state.location.pathname });
@@ -70,7 +84,10 @@ export function WorkspaceSwitcher() {
 								px={8}
 								leftSection={<IconLayoutColumns size={16} />}
 								styles={{ section: { marginInlineEnd: 0 } }}
-								style={{ maxWidth: 140, flexShrink: 1, minWidth: 0 }}
+								className={className}
+								// The name truncates as the row narrows. Not below the icon: a
+								// narrower button would spill its icon out of its own box.
+								style={{ maxWidth: 140, flexShrink, minWidth: CURRENT_WORKSPACE_MIN_WIDTH }}
 								aria-label={t("workspaces")}
 							>
 								<Text size="xs" truncate ml={6} className="nf-workspace-switcher-title">
@@ -79,7 +96,13 @@ export function WorkspaceSwitcher() {
 							</Button>
 						) : (
 							// Kept on phones too: it is the only way to reach a workspace there.
-							<ActionIcon variant="subtle" color="gray" aria-label={t("workspaces")}>
+							<ActionIcon
+								variant="subtle"
+								color="gray"
+								className={className}
+								style={{ flexShrink: 0 }}
+								aria-label={t("workspaces")}
+							>
 								<IconLayoutColumns size={20} />
 							</ActionIcon>
 						)}

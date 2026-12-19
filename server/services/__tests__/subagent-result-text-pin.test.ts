@@ -1,7 +1,9 @@
 /** The Agent receipt is a stable selector/reference; only the child's session owns later results. */
+
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { eq, inArray } from "drizzle-orm";
-import { db } from "../../db";
+import { setStoredToolOutput, storedToolOutput } from "../../../tests/tool-output";
+import { db, sqlite } from "../../db";
 import {
 	backgroundTasks,
 	fileChangeExecutionSegments,
@@ -190,9 +192,7 @@ async function launch(signal = new AbortController().signal) {
 	return { output, childId: child.id, call };
 }
 
-const toolOutput = async (callId: string) =>
-	(await db.query.narratorToolCalls.findFirst({ where: eq(narratorToolCalls.id, callId) }))
-		?.legacyOutputJson;
+const toolOutput = async (callId: string) => storedToolOutput(sqlite, callId);
 
 const receipt = (id: string, alias = "pin-run") =>
 	`<subagent_id>${alias}</subagent_id>\n\n[Pin run](nf-agent://open?id=${id})`;
@@ -210,8 +210,9 @@ describe("Agent receipt text", () => {
 			// Model the tool executor persisting the receipt it got from Agent.
 			await db
 				.update(narratorToolCalls)
-				.set({ status: "success", legacyOutputJson: output })
+				.set({ status: "success" })
 				.where(eq(narratorToolCalls.id, call.binding.toolCallId));
+			setStoredToolOutput(sqlite, call.binding.toolCallId, JSON.stringify(output));
 		} finally {
 			gate.resolve();
 		}

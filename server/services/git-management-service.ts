@@ -9,6 +9,7 @@ import type { GitLineStats } from "../../shared/git-line-stats";
 import type { PathFlavor } from "../lib/agent/execution/path-semantics";
 import { AppError, ValidationError } from "../lib/errors";
 import { eventBus } from "../lib/event-bus";
+import { LOCAL_EXECUTOR_ENDPOINT_ID } from "../lib/local-executor/endpoint";
 import { gitDiscoveryCache } from "./git-discovery-cache";
 import { getGitLineStats } from "./git-line-stats";
 import {
@@ -17,7 +18,7 @@ import {
 	invalidateLocalGitLineStats,
 	validateGitLineStatsCache,
 } from "./git-line-stats-cache";
-import { gitService, withGitRequestContext } from "./git-service";
+import { gitService, withGitRequestContext, withWorktreeLock } from "./git-service";
 import { invalidateStatus } from "./git-status-cache";
 import {
 	assertGitStatusPageScope,
@@ -39,6 +40,11 @@ import {
 	validateGitStatusQuery,
 } from "./git-status-query";
 import { type GitWorkspaceTarget, normalizeWorkspacePath } from "./git-workspace";
+import {
+	localExecutorGitBackend,
+	localExecutorGitFallsBack,
+	withInProcessGitFallback,
+} from "./local-executor-git";
 import { createRemoteGitService, getRemoteGitStatusQueryKey } from "./remote-git-service";
 import type { WorkspaceAttributionScope } from "./workspace-modification-view";
 
@@ -49,11 +55,46 @@ eventBus.on("git:workspace_invalidated", ({ queryKey }) => {
 	invalidateGitStatusPageStats(queryKey);
 });
 
-export function gitManagementService(target: GitWorkspaceTarget, signal?: AbortSignal) {
+/**
+ * The Git service for an authorized target. A local target runs in this process, or
+ * on the local executor when `git.workspace` routes there (`workspace.executorRoutes`
+ * and the route's stage). On the `auto` route a call the executor could not serve
+ * (a write it never received, a read whose executor went away) runs in this process
+ * instead; set to `executor`, such a call fails rather than quietly running here.
+ */
+export async function gitManagementService(target: GitWorkspaceTarget, signal?: AbortSignal) {
 	if (!target.backend)
 		throw new AppError("Git execution device unavailable", 409, "GIT_WORKSPACE_UNAVAILABLE");
-	if (target.backend.kind !== "remote") return gitService;
-	return createRemoteGitService(target.backend, signal, target.beforeWrite);
+	if (target.backend.kind === "remote")
+		return createRemoteGitService(target.backend, signal, target.beforeWrite);
+	const executor = await localExecutorGitBackend();
+	if (!executor) return gitService;
+	const fallBack = await localExecutorGitFallsBack();
+	const service = createRemoteGitService(
+		executor,
+		{
+			signal,
+			local: {
+				statusKey: localExecutorGitStatusQueryKey,
+				serializeWrite: withWorktreeLock,
+				afterWrite: invalidateStatus,
+				hostIdentity: (cwd) => gitService.hostIdentity(cwd),
+				fallBack,
+			},
+		},
+		target.beforeWrite,
+	);
+	return fallBack ? withInProcessGitFallback(service, gitService) : service;
+}
+
+/**
+ * Status results the local executor produced for a local tree. Scoped like a local
+ * key, so every local invalidation of the tree reaches it, but never shared with the
+ * in-process results, whose statistics an executor's summary may lack.
+ */
+export function localExecutorGitStatusQueryKey(cwd: string): string {
+	const [scope, path] = JSON.parse(getLocalGitStatusQueryKey(cwd)) as [string, string];
+	return JSON.stringify([scope, path, LOCAL_EXECUTOR_ENDPOINT_ID]);
 }
 
 /** Caller must authorize the workspace on every request, before any cache lookup. */
@@ -65,7 +106,8 @@ export function getGitWorkspaceStatus(
 	if (!target.backend || !target.workspace.rootPath)
 		throw new AppError("Git execution device unavailable", 409, "GIT_WORKSPACE_UNAVAILABLE");
 	const path = target.workspace.rootPath;
-	const read = () => gitManagementService(target, signal).getStatusSummary(path, { ttlMs });
+	const read = async () =>
+		(await gitManagementService(target, signal)).getStatusSummary(path, { ttlMs });
 	return signal ? withGitRequestContext(signal, read) : read();
 }
 

@@ -11,6 +11,7 @@ import {
 	toolCallRowQueryOptions,
 } from "../../../server/services/tool-call-output";
 import { cleanDb, getTestDb } from "../../setup";
+import { insertToolCalls } from "../../tool-output";
 
 // Replay the complete production migration chain, including import-time runtime outbox tables.
 const { db, sqlite } = getTestDb();
@@ -60,19 +61,17 @@ function seedToolCall(params: {
 	inputJson?: unknown;
 	outputJson?: unknown;
 }) {
-	db.insert(narratorToolCalls)
-		.values({
-			id: params.id,
-			narratorId: "n1",
-			messageId: params.messageId,
-			toolUseId: params.toolUseId,
-			toolName: params.toolName ?? "Read",
-			status: params.status,
-			inputJson: params.inputJson ?? { file_path: "a.ts" },
-			legacyOutputJson: params.outputJson ?? null,
-			createdAt: now,
-		})
-		.run();
+	insertToolCalls(db, {
+		id: params.id,
+		narratorId: "n1",
+		messageId: params.messageId,
+		toolUseId: params.toolUseId,
+		toolName: params.toolName ?? "Read",
+		status: params.status,
+		inputJson: params.inputJson ?? { file_path: "a.ts" },
+		outputJson: params.outputJson ?? null,
+		createdAt: now,
+	});
 }
 
 afterEach(() => {

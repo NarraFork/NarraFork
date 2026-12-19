@@ -691,7 +691,6 @@ async function finalizeInterruptedRecoveryParent(
 				.set({
 					status: "fail",
 					errorMessage,
-					legacyOutputJson: null,
 					outputCleared: false,
 					outputChars: measureSerializedCharacters(output),
 					completedAt: new Date().toISOString(),

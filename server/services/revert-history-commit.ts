@@ -96,7 +96,8 @@ export interface RevertHistoryApplyResult {
 
 type Value = string | number | null;
 type Row = Record<string, Value>;
-type Statement = { text: string; values: SQLQueryBindings[] };
+/** `copiedBytes`: what the statement copies from stored rows that `values` do not carry. */
+type Statement = { text: string; values: SQLQueryBindings[]; copiedBytes?: number };
 type Check = Statement & { count: number; code?: "HISTORY_LAZY_DEPENDENCY_CHANGED" };
 type Target = { row: Row; count: number };
 type StoredColumns = { message: string[]; tool: string[] };
@@ -693,12 +694,14 @@ export class RevertHistoryCommitService {
 				if (!action)
 					throw fail("MANIFEST_INVALID", "A message tool is absent from the fixed manifest");
 				if (action === "copy") {
-					const size = this.one<{ id: string; rowBytes: number }>(
+					const size = this.one<{ id: string; rowBytes: number; sideBytes: number | null }>(
 						work,
-						`SELECT id,${rowLength(stored.tool)} AS rowBytes FROM narrator_tool_calls WHERE id=? LIMIT 1`,
+						`SELECT id,${rowLength(stored.tool)} AS rowBytes,${sideOutputBytes("narrator_tool_calls")} AS sideBytes FROM narrator_tool_calls WHERE id=? LIMIT 1`,
 						[tool.id],
 					);
 					capture(toolRows, tool.id, size);
+					// The copy carries its result's side row too.
+					reserveRow(Math.max(size.sideBytes ?? 0, 0));
 					toolSizes.set(tool.id, reserveRow(size.rowBytes));
 				}
 			}
@@ -964,6 +967,7 @@ export class RevertHistoryCommitService {
 							messageProgram.push({
 								text: "INSERT INTO narrator_tool_outputs (tool_call_id, output_json) SELECT ?, output_json FROM narrator_tool_outputs WHERE tool_call_id=?",
 								values: [copyId, toolId],
+								copiedBytes: Math.max(Number(copy.sideBytes), 0),
 							});
 					}
 				work.result.replacements.push({
@@ -980,6 +984,7 @@ export class RevertHistoryCommitService {
 		for (let i = 0; i < messageProgram.length; i++) {
 			for (const value of messageProgram[i].values)
 				materialBytes += value == null ? 0 : Buffer.byteLength(String(value));
+			materialBytes += messageProgram[i].copiedBytes ?? 0;
 			bound(materialBytes, FILE_CHANGE_LIMITS.historyCowBytes, "prepared rewrite/COW row bytes");
 			if ((i + 1) % PAGE === 0) await this.pause(work);
 		}

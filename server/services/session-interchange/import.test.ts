@@ -222,7 +222,7 @@ describe("importInterchangeSession", () => {
 		expect(assistant[0]?.providerMetadata).toEqual({ anthropic: { signature: "SIG" } });
 
 		const calls = await db
-			.select({ ...toolCallRowColumns, legacyOutputJson: narratorToolCalls.legacyOutputJson })
+			.select(toolCallRowColumns)
 			.from(narratorToolCalls)
 			.where(eq(narratorToolCalls.narratorId, result.narratorId));
 		const byName = new Map(calls.map((c) => [c.toolName, c]));
@@ -230,7 +230,6 @@ describe("importInterchangeSession", () => {
 		expect(byName.get("Bash")).toMatchObject({
 			status: "success",
 			outputJson: "a.txt",
-			legacyOutputJson: null,
 			executionAttempt: 0,
 			executionIdentityVersion: 0,
 		});

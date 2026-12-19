@@ -715,6 +715,13 @@
 			"when": 1797510727930,
 			"tag": "0101_tool-outputs-v8",
 			"breakpoints": true
+		},
+		{
+			"idx": 102,
+			"version": "7",
+			"when": 1797522518718,
+			"tag": "0102_drop-legacy-tool-output",
+			"breakpoints": true
 		}
   ]
 }
