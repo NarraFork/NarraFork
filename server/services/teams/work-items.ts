@@ -41,7 +41,19 @@ import {
 	type TeamWorkEventKind,
 	type TeamWorkItemState,
 } from "@shared/project-teams";
-import { and, asc, desc, eq, gte, inArray, isNotNull, notInArray } from "drizzle-orm";
+import {
+	and,
+	asc,
+	desc,
+	eq,
+	gte,
+	inArray,
+	isNotNull,
+	isNull,
+	like,
+	lt,
+	notInArray,
+} from "drizzle-orm";
 import { activeDatabaseBackend, db } from "../../db";
 import {
 	narrators,
@@ -552,11 +564,135 @@ export interface WorkItemStart {
 	originAhead?: OriginAhead;
 }
 
+/** The worktree creation request of an item: also how its resource row names it. */
+function workItemRequestId(itemId: string): string {
+	return `team-${itemId}`;
+}
+
+/** An item's worktree resource row: its id and the path as the registry recorded it. */
+interface RecordedWorktree {
+	id: string;
+	path: string;
+}
+
+/**
+ * The resource row the worktree registry wrote for an item's creation request. Found by the
+ * request (owner, device and request id) first, so a path the creation reported in another
+ * spelling than the one registered (Git's `D:/a/b` against the native `D:\a\b` on Windows, a
+ * trailing separator) cannot lose it; the path as reported is the fallback.
+ */
+function recordedWorktree(teamId: string, itemId: string, path: string): RecordedWorktree | null {
+	const columns = {
+		id: narratorWorktreeResources.id,
+		path: narratorWorktreeResources.worktreePath,
+	};
+	const local = eq(narratorWorktreeResources.deviceId, "local");
+	return (
+		db
+			.select(columns)
+			.from(narratorWorktreeResources)
+			.where(
+				and(
+					local,
+					eq(narratorWorktreeResources.ownerNarratorId, teamId),
+					eq(narratorWorktreeResources.createRequestId, workItemRequestId(itemId)),
+				),
+			)
+			.limit(1)
+			.get() ??
+		db
+			.select(columns)
+			.from(narratorWorktreeResources)
+			.where(and(local, eq(narratorWorktreeResources.worktreePath, path)))
+			.limit(1)
+			.get() ??
+		null
+	);
+}
+
+/** Most unrecorded team worktrees looked at when a new item could take one over. */
+const ORPHAN_WORKTREE_SCAN_MAX = 20;
+/**
+ * How long a worktree must have been ready before a new item may take it over: a creation that
+ * finished a moment ago is still recording its own item.
+ */
+const ORPHAN_WORKTREE_MIN_AGE_MS = 60_000;
+
+interface OrphanWorktree {
+	itemId: string;
+	branchName: string;
+	resource: RecordedWorktree;
+	head: string;
+}
+
+/**
+ * A worktree an earlier `work.create` of this team made for the same title (and branch hint) but
+ * never attached to an item: ready, made by an item creation request whose item does not exist,
+ * still on the branch that request named (the same title gives the same branch for that item id),
+ * starting at or behind `startCommit`, so the base it was made from is the one asked for now, and
+ * ready for a minute at least (not a creation still recording its item). The item takes the
+ * earlier id, so its branch name stays true. Null when there is none.
+ */
+async function orphanWorktreeFor(
+	teamId: string,
+	title: string,
+	branchHint: string | undefined,
+	startCommit: string,
+): Promise<OrphanWorktree | null> {
+	const rows = db
+		.select({
+			id: narratorWorktreeResources.id,
+			path: narratorWorktreeResources.worktreePath,
+			requestId: narratorWorktreeResources.createRequestId,
+		})
+		.from(narratorWorktreeResources)
+		.leftJoin(teamWorkItems, eq(teamWorkItems.worktreeResourceId, narratorWorktreeResources.id))
+		.where(
+			and(
+				eq(narratorWorktreeResources.ownerNarratorId, teamId),
+				eq(narratorWorktreeResources.deviceId, "local"),
+				eq(narratorWorktreeResources.state, "ready"),
+				lt(
+					narratorWorktreeResources.updatedAt,
+					new Date(Date.now() - ORPHAN_WORKTREE_MIN_AGE_MS).toISOString(),
+				),
+				like(narratorWorktreeResources.createRequestId, "team-%"),
+				isNull(teamWorkItems.id),
+			),
+		)
+		.orderBy(desc(narratorWorktreeResources.createdAt), desc(narratorWorktreeResources.id))
+		.limit(ORPHAN_WORKTREE_SCAN_MAX)
+		.all();
+	for (const row of rows) {
+		const itemId = row.requestId.slice("team-".length);
+		if (!itemId || workItemRequestId(itemId) !== row.requestId) continue;
+		const taken = db
+			.select({ id: teamWorkItems.id })
+			.from(teamWorkItems)
+			.where(eq(teamWorkItems.id, itemId))
+			.limit(1)
+			.get();
+		if (taken) continue;
+		const branchName = workItemBranchName(itemId, title, branchHint);
+		const git = teamGit(row.path);
+		const [head, tip] = await Promise.all([
+			git.resolveCommit("HEAD").catch(() => null),
+			git.resolveCommit(`refs/heads/${branchName}`).catch(() => null),
+		]);
+		if (!head || head !== tip) continue;
+		if (!(await git.isAncestor(head, startCommit).catch(() => false))) continue;
+		return { itemId, branchName, resource: { id: row.id, path: row.path }, head };
+	}
+	return null;
+}
+
 /**
  * Create a work item: its branch (from the commit the team's base branch, or the item's own
  * `base`, names now; never fetched) and worktree through the existing creation path, then the row
  * and its event. The worktree is made first: if the row could not be written afterwards, the
- * worktree is still recorded by the worktree registry, never orphaned.
+ * worktree is still recorded by the worktree registry, and a later creation with the same title
+ * (and branch hint) from the same base takes it over instead of making another
+ * (`orphanWorktreeFor`).
  */
 export async function createWorkItem(
 	input: CreateWorkItemInput,
@@ -568,8 +704,8 @@ export async function createWorkItem(
 		throw new ValidationError(
 			`A work item title is at most ${TEAM_WORK_TITLE_MAX_LENGTH} characters`,
 		);
-	const id = generateId();
-	const branchName = workItemBranchName(id, title, input.branchHint);
+	let id = generateId();
+	let branchName = workItemBranchName(id, title, input.branchHint);
 	const kind = input.kind ?? TEAM_DEFAULT_WORK_KIND;
 	// D: checked before anything is made, so a refused set leaves no worktree behind.
 	let dependsOn = normalizeDependencyIds(input.dependsOn ?? []);
@@ -595,41 +731,50 @@ export async function createWorkItem(
 	checkDependencies(db, team.teamId, null, dependsOn);
 	// From the commit the base names now (a local branch as it is, origin/<b> as last fetched):
 	// nothing is fetched, the coordinator fetches origin itself.
-	const start = ownBase
+	const proposed = ownBase
 		? await ownBaseStartPoint(team.projectId, base)
 		: await teamBaseStartPoint(team.projectId, base);
-	await assertStartNotReplaced(team.projectId, start);
-	const port = await ports();
-	const created = await port.createWorktree({
-		coordinatorId: team.teamId,
-		principal: input.principal,
-		requestId: `team-${id}`,
-		branchName,
-		// The commit itself: a remote-tracking ref would also set the branch's upstream.
-		baseRef: start.commit,
-		signal: input.signal,
-	});
-	const resource = db
-		.select({ id: narratorWorktreeResources.id })
-		.from(narratorWorktreeResources)
-		.where(
-			and(
-				eq(narratorWorktreeResources.deviceId, "local"),
-				eq(narratorWorktreeResources.worktreePath, created.path),
-			),
-		)
-		.limit(1)
-		.get();
-	if (!resource)
-		throw new AppError(
-			`The worktree at ${created.path} was created but has no resource record; it was not attached to a work item`,
-			500,
-			"TEAM_WORKTREE_UNRECORDED",
-		);
-	const head = await teamGit(created.path)
+	await assertStartNotReplaced(team.projectId, proposed);
+	let start = proposed;
+	let resource: RecordedWorktree;
+	// A worktree an earlier call made for this same title but could not record (an older release
+	// compared Windows path spellings exactly) is taken over instead of making another one.
+	const orphan = await orphanWorktreeFor(team.teamId, title, input.branchHint, proposed.commit);
+	if (orphan) {
+		id = orphan.itemId;
+		branchName = orphan.branchName;
+		resource = orphan.resource;
+		// The branch starts where it was made, at or behind the base now.
+		start = { ...proposed, commit: orphan.head };
+		logger.info("Team work item adopts an unrecorded worktree", {
+			teamId: team.teamId,
+			workItemId: id,
+			branchName,
+		});
+	} else {
+		const port = await ports();
+		const created = await port.createWorktree({
+			coordinatorId: team.teamId,
+			principal: input.principal,
+			requestId: workItemRequestId(id),
+			branchName,
+			// The commit itself: a remote-tracking ref would also set the branch's upstream.
+			baseRef: start.commit,
+			signal: input.signal,
+		});
+		const recorded = recordedWorktree(team.teamId, id, created.path);
+		if (!recorded)
+			throw new AppError(
+				`The worktree at ${created.path} was created but has no resource record; it was not attached to a work item`,
+				500,
+				"TEAM_WORKTREE_UNRECORDED",
+			);
+		resource = recorded;
+	}
+	const head = await teamGit(resource.path)
 		.resolveCommit("HEAD")
 		.catch(() => null);
-	const committedAt = await teamGit(created.path)
+	const committedAt = await teamGit(resource.path)
 		.commitTime(start.commit)
 		.catch(() => null);
 	const now = new Date().toISOString();
@@ -665,7 +810,8 @@ export async function createWorkItem(
 				...(stackedOn ? { stackedOn: stackedOn.id } : {}),
 				startFrom: start.label,
 				startCommit: start.commit,
-				worktree: created.path,
+				worktree: resource.path,
+				...(orphan ? { adopted: true } : {}),
 				head,
 			},
 			at: now,
