@@ -738,6 +738,8 @@
 	"subagentPromptCharsTooltip": "Prompt length",
 	"workspaceCreate": "Create worktree",
 	"workspaceAttach": "Attach worktree",
+	"workspaceRemovePreview": "Preview worktree removal",
+	"workspaceRemove": "Remove worktree",
 	"workspaceOperation": "Get worktree operation",
 	"workspaceList": "List worktrees",
 	"workspaceSwitch": "Switch directory",

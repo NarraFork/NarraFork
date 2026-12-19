@@ -83,7 +83,7 @@ keywords:
   - team-event
   - Mermaid
 status: draft
-verified_at: b9ee9018d5d648fde8e240f1d95b52d12fdec183
+verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
 ---
 # 消息列表
 

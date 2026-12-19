@@ -29,6 +29,7 @@ import {
 	reflectionTitleKeyPrefix,
 	reflectionTitleKeySuffix,
 } from "@shared/pretext-layout/reflection";
+import { worktreeRemovalLabel } from "@shared/pretext-layout/workspace-tool-display";
 import { IconClockPause, IconInbox } from "@tabler/icons-react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
@@ -603,6 +604,9 @@ function PermissionReviewContext({
 		old_string: "humanAttentionOld",
 		new_string: "humanAttentionNew",
 	};
+	// A worktree path is the directory the reviewer would remove, not the execution cwd.
+	const removal = permission.toolName === "RemoveWorktree" && typeof record?.path === "string";
+	if (removal) labels.path = worktreeRemovalLabel(record);
 	const fields = inputOwnedByForm
 		? []
 		: Object.entries(labels).filter(([key]) => typeof record?.[key] === "string");
@@ -611,6 +615,7 @@ function PermissionReviewContext({
 			? Object.entries(record).filter(
 					([key, value]) =>
 						!(key === "plan" && plan !== null) &&
+						!(removal && key === "preview" && typeof value === "boolean") &&
 						!(key in labels) &&
 						(typeof value === "string" || typeof value === "number" || typeof value === "boolean"),
 				)

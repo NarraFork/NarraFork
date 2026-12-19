@@ -1399,6 +1399,8 @@ export class NarratorWorktreeService<Principal> {
 		narratorId: string,
 		input: unknown,
 		signal: AbortSignal,
+		/** Host-only restrictions on the locked plan, before any retirement side effect. */
+		assertPlan?: (plan: WorktreeRemovalPlan) => void,
 	): Promise<WorktreeRemovalResult> {
 		const request = worktreeRemovalRequestSchema.parse(input);
 		signal.throwIfAborted();
@@ -1417,7 +1419,7 @@ export class NarratorWorktreeService<Principal> {
 		// The same lock every Git write in this repository takes, held for the whole
 		// retirement: a creation must not register this path while it is being removed.
 		return this.ports.withRepositoryLock(target.workspace.repositoryKey ?? "", () =>
-			this.removeLocked(target, narratorId, request, retirement, effects, signal),
+			this.removeLocked(target, narratorId, request, retirement, effects, signal, assertPlan),
 		);
 	}
 
@@ -1608,6 +1610,7 @@ export class NarratorWorktreeService<Principal> {
 		retirement: WorktreeRetirementPorts,
 		effects: WorktreeRemovalEffects,
 		signal: AbortSignal,
+		assertPlan?: (plan: WorktreeRemovalPlan) => void,
 	): Promise<WorktreeRemovalResult> {
 		// Reality is re-read under the lock: the plan the client saw was taken outside it.
 		const plan = await this.buildRemovalPlan(target, narratorId, request.path, retirement, signal);
@@ -1675,6 +1678,7 @@ export class NarratorWorktreeService<Principal> {
 				"No other worktree of this repository can host the dependent sessions",
 				409,
 			);
+		assertPlan?.(plan);
 		// 1. Runtime and sessions. Terminals must go before the owner row: their foreign
 		//    key is `onDelete: restrict`, and a background task would keep writing into a
 		//    directory that is about to disappear.

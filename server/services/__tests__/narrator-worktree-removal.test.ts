@@ -6,6 +6,8 @@ import { join } from "node:path";
 import type { WorktreeDependent } from "@shared/narrator-worktrees";
 import { sqlite } from "../../db";
 import { LocalBackend } from "../../lib/agent/execution/local-backend";
+import { createAgentWorktreeTools } from "../../lib/agent/tools/worktree";
+import type { ToolContext } from "../../lib/agent/types";
 import { getNarraforkPath } from "../../lib/narrafork-home";
 import { safeSpawn } from "../../lib/spawn";
 import {
@@ -192,6 +194,83 @@ afterEach(async () => {
 const run = <T>(action: () => Promise<T>): Promise<T> =>
 	withLifecycleGuardPorts(guardPorts, action);
 
+describe("RemoveWorktree agent tool", () => {
+	async function invoke(
+		preview = false,
+		fence = () => {
+			calls.push("approved");
+		},
+	) {
+		const tool = createAgentWorktreeTools(service, async (ctx) => ctx.userId ?? "").find(
+			(item) => item.name === "RemoveWorktree",
+		);
+		if (!tool) throw new Error("Missing RemoveWorktree");
+		const ctx: ToolContext = {
+			narratorId: "narrator",
+			userId: "actor",
+			cwd: source,
+			locale: "en",
+			signal: signal(),
+			requestPermission: async () => ({ behavior: "deny" }),
+			assertFinalExecutionPermission: fence,
+			workspaceContext: {
+				revision: 4,
+				deviceId: "local",
+				cwd: source,
+				pathFlavor: process.platform === "win32" ? "windows" : "posix",
+				contextKey: "context",
+				git: { workspaceKey: "workspace", repositoryKey: "repository", rootPath: source },
+				capabilities: { switchDirectory: true },
+			},
+		};
+		const result = await run(async () => tool.execute({ path: worktreePath, preview }, ctx));
+		return JSON.parse(result.output);
+	}
+	test("previews without writing and retires only the exact checkout, keeping its branch", async () => {
+		const head = await git(["rev-parse", "feature"]);
+		expect(await invoke(true)).toMatchObject({
+			preview: true,
+			canRemove: true,
+			worktree: { path: worktreePath, head },
+		});
+		expect(calls).toEqual(["inspect"]);
+		expect(await invoke()).toMatchObject({ outcome: "removed", worktree: { path: worktreePath } });
+		expect(calls.slice(0, 4)).toEqual(["inspect", "inspect", "approved", "releaseAttachments"]);
+		expect(await lstat(worktreePath).catch(() => null)).toBeNull();
+		expect(await git(["rev-parse", "feature"])).toBe(head);
+	});
+	test("rejects changed, unregistered and uncertain worktrees without a force path", async () => {
+		expect((await invoke(true)).canRemove).toBe(true);
+		registration = null;
+		expect((await invoke(true)).canRemove).toBe(false);
+		expect((await invoke()).error.code).toBe("WORKTREE_REMOVAL_ACKNOWLEDGEMENT_REQUIRED");
+		registration = { id: "registration", state: "unknown" };
+		expect((await invoke()).error.code).toBe("WORKTREE_REMOVAL_REVIEW_REQUIRED");
+		registration.state = "ready";
+		await writeFile(join(worktreePath, "new.txt"), "new");
+		expect((await invoke()).error.code).toBe("WORKTREE_REMOVAL_FORCE_REQUIRED");
+		expect(calls.every((step) => step === "inspect")).toBe(true);
+	});
+	test("rechecks the human approval, workspace revision and live inventory before retirement", async () => {
+		const result = await invoke(false, () => {
+			throw new Error("approval revoked");
+		});
+		expect(result.error).toBeDefined();
+		revision++;
+		expect((await invoke()).error.code).toBe("WORKTREE_REMOVAL_STALE");
+		revision--;
+		const retirement = ports.retirement;
+		if (!retirement) throw new Error("Missing retirement fixture");
+		const inspect = retirement.inspect;
+		retirement.inspect = async (input) => {
+			const plan = await inspect(input);
+			plan.inventory.terminals = 1;
+			return plan;
+		};
+		expect((await invoke()).error.code).toBe("WORKTREE_REMOVAL_BUSY");
+		expect(calls).toEqual(["inspect", "inspect", "inspect"]);
+	});
+});
 describe("worktree removal plan", () => {
 	test("reports state, effects and dependents without writing anything", async () => {
 		dependents = [
