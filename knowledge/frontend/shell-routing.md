@@ -74,7 +74,7 @@ keywords:
   - 设置导航
   - settings-nav
 status: draft
-verified_at: 9971136b2155fccc682801bff1726fb9970c9588
+verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
 ---
 # 应用框架与路由
 
@@ -86,6 +86,7 @@ verified_at: 9971136b2155fccc682801bff1726fb9970c9588
 - 路由器在 `App.tsx:createAppRouter` 创建：`basepath` 取自 `getRouterBasepath()`（支持反向代理子路径）、每条路由默认带 `RouteChunkErrorBoundary`（叶子路由出错不卸载侧栏）、`defaultPreload: "intent"`、挂起 400ms 后显示 `RoutePendingIndicator`。
 - 路由文件由 `TanStackRouterVite`（`autoCodeSplitting: true`，`frontend/vite.config.ts`）生成 `routeTree.gen.ts`；该文件不入库，CI 先 `bun run build` 再类型检查。
 - 根路由 `frontend/routes/__root.tsx` 在 `beforeLoad` 里预取当前路径所需的 i18n 命名空间（失败不阻塞），布局为 `AppRootLayout.tsx:RootLayout`。
+- 登录后主壳与独立窗均在 `I18nNamespaceGate` 内向路由内容提供 `HistoryAppearanceContext`。只限制历史首帧测量，不把账户请求加进公开分享页的启动路径。
 - `RootLayout` 分流：独立窗口路径（`/windows/*`）直接 `<Outlet/>`；`/login`、`/oauth/authorize`、公开叙述者分享页、以及未登录访问 `/licenses`、`/changelog` 走无外壳的 `I18nNamespaceGate`；其余路径懒加载 `AuthenticatedLayout`（`AuthenticatedAppLayout.tsx`），外面套 `APP_SHELL_NAMESPACES` 的命名空间门。
 - 侧栏导航项 id 来自 `shared/nav-layout.ts:CUSTOMIZABLE_NAV_IDS`（projects、messages、routines、scheduled-tasks、learn、knowledge、outline），前端 `nav-items.tsx` 用 `Record<CustomizableNavId, …>` 补展示细节，新增 id 漏补会编译失败；服务端校验器也从同一列表派生。用户布局存于 `user_preferences.nav_layout`，`__divider__` 之后的项收进“更多”菜单，未出现在已存布局中的 id 由 `useNavLayout` 自动补入。
 - 侧栏只扣留本服务器关掉的功能：`hooks/nav-layout.ts:projectNavLayout(entries, hidden)` 过滤 `hidden` 里的 id，`outline.enabled` 关闭时的 `outline`，以及始终扣留的 `projects`（`useNavLayout`）；被扣留的项仍留在已存布局里，用户重排后由 `restoreWithheldNavEntries` 按原下标放回，功能打开时原位出现。「项目」不在可定制区：它是侧栏顶部固定的第三行（`NavTopSection.tsx:NavProjectsLink`，在「搜索」「新会话」之下，通往项目列表、项目页与团队），所以布局里的 `projects` 被扣留，已存位置保留不动。`projectNavLayout` 本身不扣留 `projects`（`nav-layout.test.ts`）。

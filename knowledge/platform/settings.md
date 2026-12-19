@@ -69,7 +69,7 @@ keywords:
   - installationId
   - UPDATE_SOURCE_CHANGED
 status: draft
-verified_at: 5bf49b69388e09aa9172746286041251bb7459f6
+verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
 ---
 # 设置与数据目录
 
@@ -87,6 +87,7 @@ verified_at: 5bf49b69388e09aa9172746286041251bb7459f6
 - `/api/user-preferences` 读偏好行走读 Worker（`prefsRead`：`worker-required`、带请求 signal、`maxRows: 1`，不回退主线程）；所有写合并 JSON 列的路由（完整 PATCH、`graph-viewports`、`plugin-overlays`、Spec 布局等）都持 `userPreferencesLock`，锁内读到的值不会被别的写覆盖（`routes/user-preferences.ts`）。
 - 用户 UI 偏好用 `GET/PATCH /api/user-preferences/ui`（本地兼容 `?view=ui`）：路由最先分支，SQL 显式选 UI 列，不读取整行或 legacy tabs/enrichTabs；白名单包含外观/语言/输入队列/长文本粘贴转附件阈值（`composerPasteAttachmentChars`，范围取自 `shared/composer-paste.ts`）/通知开关/导航与工具栏，排除命令正文、网关、webhook/secret、全会话 Spec 布局与日报。实际合并 DTO 写前校验，读写响应预算 64 KiB；完整编辑接口保留。
 - 前端 `useUserPreferences` 使用独立 `[user-preferences, ui, userId, authGeneration]` 与 30 秒 stale；完整编辑页用 `useUserPreferencesDetail/useUpdateUserPreferencesDetail`，瘦 DTO 不写进完整缓存，未载入字段不靠默认值保存。认证代际变化取消并移除旧偏好/身份查询；账户偏好事件使 UI/detail/当前 Spec 布局一起失效。runtime 用独立 `[settings-runtime, authGeneration]`（30 秒 stale/60 秒 GC），更新成功只写该瘦缓存；鉴权外壳的 `useRuntimeProjectionSync` 接 settings/catalog 标记与重连失效，换认证取消旧读并移除旧 runtime/options，关闭菜单不因失效发 GET。缓存键及单飞身份只包含非秘密代际，不序列化原始凭据。
+- `useUserPreferences` 提供 `appearanceReady` 作为当前身份的有效外观数据就绪信号。历史首次布局还要等排版和语言实际应用，超时策略见[通用组件与主题](../frontend/components-theme.md)。
 - WS 首连仅给已登录非公开分享发送 `settings_runtime_changed {revision,initial:true}`；`useRuntimeProjectionSync` 把 initial revision 当待核对下界，无数据/HTTP 在途时先等该 GET 完成，同版不强制第二 GET，落后才补读。普通 settings/catalog 标记合并 burst，一批取消旧初读，读中变更补尾读；旧 token 的 runtime/settings/options 不参与失效。真实 reconnect 调 `resetEpoch` 清最高 revision/initial 下界与待刷标记，并用 epoch fence 退休旧队列和在途后续动作；新进程 revision 可从 100 降至 0 后继续接受 1，不能沿用旧高水位压掉新配置（`useModelCatalog.runtime.test.tsx`）。
 - 单会话 Spec 布局 `GET /api/user-preferences/spec-tab-layout?narratorId=` 在 SQL `json_extract` 只取该 key，PATCH 在用户锁内用 `json_set` 原位合并，不把历史大 map 带到 JS；路径用 JSON 编码保留 id 的字面含义。前端缓存按认证代际/user/narrator 隔离，保持串行保存最新布局；更多见[会话外框](../frontend/narrator-ui/session-chrome.md)。
 - 设置向导是否完成存在 `settings.setupWizardCompleted`；首次读取时若为空，从 `user_preferences.setup_wizard_completed` 迁移并写回，之后不再扫库（`routes/user-preferences.ts:instanceSetupWizardCompleted`）。向导步骤 `WIZARD_STEPS = provider → basic → deps → network → complete`（`frontend/components/settings/SetupWizard.tsx`）。

@@ -8,7 +8,7 @@
 1. **不得影响开关关闭时的原有路径。** 只在 `frontend/components/narrator/vlist/` 内新增文件。除唯一接线点（NarratorPanel 的开关分支，由主 agent 负责）外，**不改动 vlist/ 外任何现有文件**。开关关闭时新代码根本不 import。
    - **接线点必须用动态 `import()` 懒加载 `PretextMessageList`**（flag-guarded），使开关关闭时浏览器连 vlist chunk 都不会请求。**禁止任何 vlist 外文件静态 `import`/`export … from` vlist/**。
    - 该不变量由 `vlist-isolation.guard.test.ts` 自动强制：它扫描整个 `frontend/`（排除 vlist 自身），发现任何静态 import vlist 即失败（动态 `import()` 放行）。接入阶段泄漏静态 import 会立刻变红。
-2. **零 DOM 测量。** measure 函数内**禁止** `getBoundingClientRect` / `offsetHeight` / `offsetWidth` / `scrollHeight` / `clientHeight` / `ResizeObserver` / `getComputedStyle`。高度只能来自：固定常量 + pretext 纯算术行数。唯一受控例外：mermaid / katex / 未知宽高图片 → `PreparedUnknownBlock`（占位 + 渲染层一次性局部测量修正）。VListHarness 是唯一允许 DOM 测量的地方（仅用于开发期校准）。
+2. **零 DOM 测量。** measure 函数内**禁止** `getBoundingClientRect` / `offsetHeight` / `offsetWidth` / `scrollHeight` / `clientHeight` / `ResizeObserver` / `getComputedStyle`。高度只能来自：固定常量 + pretext 纯算术行数。渲染层仅在读者切换图表实际大小、编辑等受控场景反馈高度；公式、图片和异步数据使用首次确定的槽位。VListHarness 可读取 DOM 作开发期校准。
    - 该不变量由**两道守卫**共同强制，职责按代码所在目录划分（见 §8：内核已迁到 `shared/pretext-layout/`）：
      - `vlist/zero-dom-measure.guard.test.ts` — 扫描 `vlist/` 侧纯路径模块（`measure/*` + registry/vlist-pipeline/vlist-tail-meta/vlist-live-patch 等）。注意其清单里有若干项如今只是转发壳，扫壳查不出问题，真正的实现体由下面那道守卫负责。
      - `shared/pretext-layout/shared-core.guard.test.ts` — 用 `readdirSync` **枚举**该目录全部非测试模块（新增模块自动纳入，不需要维护清单），断言无 React/Mantine/`@frontend` 依赖、无 DOM 测量、无 `document.*` / `window.*`。
@@ -200,21 +200,23 @@ GFM 表格**不渲染真 `<table>`**。CSS `table-layout: auto` 的列宽算法�
   - 上限内的高度按**有界换行测量**得出（见 §4 开头 🟡 说明）：携带正文的详情一律测量换行，不再只数硬换行。
   - **media 详情（截图/图片）带 `media.width/height` 时按宽高比预留**（`fitImageBox` 进 可用宽×cap，纯算术，见 measure-tool-call 的 `mediaContentPx`）：截图 metadata 自带宽高，无尺寸时回落固定 200px。
   - **需测量🔴**：SpecTasks 列表(任务数×行高)、Recall/Send/Pipeline/WebSearch 结构化列表段、各 badge 头部行、error 文本、AskUserQuestionBanner、ReflectionNotice、InlinePermission 的 Textarea(1-3/8-30 行)+动态按钮行。
-  - isPlan 的 `vpHeight`=0.85×视口高 → **用视口高公式替代，不测 DOM**。plan 正文按 **markdown** 测量/渲染（与 chunked 路径的 `ContentViewer markdown` 对齐），并可前置一行 `_planFile` 来源提示；正文解析同样走有界前缀（块边界截断）。plan 详情**不向上转发 `onUnknownHeight`** —— 外框高度由 cap 决定，转发会让虚拟列表与滚动框互相打架。
+  - Markdown 计划使用固定 400px 上限，不随视口高度变化。plan 正文按 **markdown** 测量/渲染（与 chunked 路径的 `ContentViewer markdown` 对齐），并可前置一行 `_planFile` 来源提示；正文解析同样走有界前缀（块边界截断）。plan 详情**不向上转发 `onUnknownHeight`** —— 外框高度由 cap 决定，转发会让虚拟列表与滚动框互相打架。
   - **大纲计划画成大纲（`plan-tree`，计划可读性）**：大纲会话的 ExitPlanMode（输入声明 `mode: "outline"` 或带服务端写的 `_planRoot`）、计划文本完整（不是服务端前缀）且能解析成一棵树（`@shared/outline-plan-tree`）时，正文不是 markdown 而是 `ToolPlanTreeDetail`，按计划格式画：标题行（根）；根下第一块（跳过向人提的问题——渲染里每个 Ask 块下有一行 `‹question …›`——和给代理的意见块，和提交检查同一条规则）若是不带复选框、除问题外不挂子块、不超过 2×400 字的一段话就是**背景**，紧挨标题、对齐标题文字、无箭头无标记、整段显示（从不截断）；深度 1（大点）和深度 2（小点）默认可见，文字超过 3 行截断加省略号、点文字看全文；**关着的有子块的节点不画子块而画一行预览**：第一个子块的第一行，截成一视觉行，后接「…」和「还有 N 条 ▸」（N = 其余直接子块数；只有一个子块但一行放不下 / 有多行 / 有子块时是「展开 ▸」；放得下且没有更多时不带省略号和标签）——默认关着的是深度 ≥2 的节点，所以每个小点的实施细节只占一行；「特别值得注意的点」（按标题文字识别，不是任务）的条目和实施细节整段显示。
     - **控件**：箭头开合单个节点；Alt+点击箭头（或焦点在箭头上按 Alt+Enter / Alt+Space）= 展开/收起该节点内的全部；有折叠内容的行右侧常显一个快捷按钮（名字固定为「其中全部」，状态在 `aria-expanded`，同一动作，不靠 hover，触屏可用）；点预览行 = 展开该节点内的全部（每条细节整段、连同其子块），之后焦点移到这一行的快捷按钮（没有就到箭头），不会掉到页面上；工具行「全部展开 / 全部收起」= 根的同一动作，收起回到默认视图。子树和全部的动作带上按钮当时显示的方向（`open`），按钮说什么就做什么。
     - **键盘和点击归控件自己**：箭头、快捷按钮、工具行按钮、预览行、可点的文字上的 Enter / Space 由控件处理并 `preventDefault` + `stopPropagation`，等待中的审批在 window 上的 Enter 快捷键（`usePermissionFocusNav`）不会越过它们执行「按草稿执行」；那个快捷键本身也不再处理焦点在按钮、链接、`role=button`、`role=tab` 等控件上（或已被处理过、或有模态框开着）的 Enter——判断和输入框「Enter 回到输入框」用同一条规则（`interaction/enter-ownership.ts`）——只在页面本身、空的输入框和审批自己的按钮行里生效；在按钮行里它照旧执行高亮的那个（`PermButtonBar` 让真实焦点和 ⏎ 高亮保持在同一个按钮上），焦点在别处的控件上时 ⏎ 提示隐藏。按住不放的重复按键只算一次。Ctrl/Cmd/Shift 点击是列表的选中，不是开合。箭头和快捷按钮的点击区宽 24px（箭头向缩进和标记各借 3px，不改布局；标记 `pointer-events: none`）。快捷按钮的可访问名称写出它这一行（「展开/收起『…』里的全部」），预览行的名称带上它显示的那一行。
     - **工具行**：有预览、有比截断更长的文字、或读者开合过节点/子树时出现（只翻转过文字、而卡片变宽后什么都不截断了，就不再出现）；「全部收起」在全部展开、或画出来的内容已经什么都没藏（没有预览、没有截断、没有关着的节点）时出现。
     - **盒子滚动用列表的覆盖式滚动条**（`AutoFollowScroll` 声明布局：`scrollbarWidth: none` + `ContentScrollbars`），滚动条不占行的宽度；盒子要滚动时（内容高过 cap），行按少 8px（滚动条的条带，`PLAN_TREE_SCROLL_GUTTER`）的宽度重新排，右侧的快捷按钮不在滑块下面。
     - **读者的开合是交互状态，不是渲染态**：`VListInteractionState.planTrees`（按卡片 key，`applyVListPlanTreeAction`），视图 = `scopes`（某子树全部展开 `x` / 在展开的子树里回到默认 `d`，最近的祖先说了算）+ 节点、文字的单独翻转；经 `ctx.planTreeView` 在适配时进 `classifyToolDetail` 的 `planView`，所以开合一次就重新测量；`extractDataRevision` 的 `|ptv:`（视图签名）、`|ptx:`（计划文本签名）、`|ptl:`（预览标签）进缓存键，`rowInteractionSig` 也带上视图签名；换 LOD 保留。预览标签（「还有 {n} 条 ▸」「展开 ▸」）和预览文字共用一行、参与测量，所以是适配器标签 `planTreeDetailsMore` / `planTreeDetailsOne`（随 `labelsRevision` 失效），不是渲染层标签。
-    - **高度纯算术**（`measure/measure-plan-tree.ts`）：工具行（一行 xs，只在有预览/截断或读者改过视图时出现）+ 间距 + 盒子 `min(行高之和 + 上下内边距, 0.85×视口)`；每行 = 显示的视觉行数 × `line.body`（+ 有预览时 2px + 一行），行间 2px，背景下面再多 4px。文字按硬换行一段一个 rich-inline flow，宽度 = 盒内宽 − 缩进（深度 × 16，超过 6 层不再缩进）− 箭头槽 − 复选框槽 − 有快捷按钮时的 24+4px；预览文字从子块文字的左边开始，宽度 = 剩余宽 − 标签宽（正文字体量出）− 8px − 省略号宽。截断行和预览行在渲染层按「宽度 − 省略号宽（− 标签）」重新排，**高度不变**。
+    - **高度纯算术**（`measure/measure-plan-tree.ts`）：工具行（一行 xs，只在有预览/截断或读者改过视图时出现）+ 间距 + 盒子 `min(行高之和 + 上下内边距, PLAN_TREE_BOX_CAP（720px）)`；每行 = 显示的视觉行数 × `line.body`（+ 有预览时 2px + 一行），行间 2px，背景下面再多 4px。文字按硬换行一段一个 rich-inline flow，宽度 = 盒内宽 − 缩进（深度 × 16，超过 6 层不再缩进）− 箭头槽 − 复选框槽 − 有快捷按钮时的 24+4px；预览文字从子块文字的左边开始，宽度 = 剩余宽 − 标签宽（正文字体量出）− 8px − 省略号宽。截断行和预览行在渲染层按「宽度 − 省略号宽（− 标签）」重新排，**高度不变**。
     - 全屏查看仍是计划的 markdown（`ToolPlanTreeDetail.markdown`，同一个 body id），但这张卡不画源码视图，所以不声明 `sourceInline`。被截断成前缀的计划、计划文件、不是一棵树的文本都照旧走 markdown。
 - **服务端截断的正文（`textTruncated`）预留整个 cap，且不占任何额外行**：
   - 无论普通 capped 正文（`cappedBodyHeight`）还是 markdown 正文（`measureMarkdownDetail`），只要正文是服务端前缀就把盒高钉在 `cap`，**不测前缀**。测前缀会让高度取决于服务端预算切在哪里（更宽的布局把前缀折成更少行 → 盒子变矮，剩余可滚内容无处安放）；cap 永不裁切，因为盒子本身 `overflow:auto`。
-  - **没有"内容已截断"提示行**：完整 payload 由读者在正文盒内滚过一半时自动取（`VListContentViewHost` 的 capture 阶段 scroll 监听），或打开全屏查看器时取。两条路都经同一个 `fullPayloadRequested` 门控，所以仍是用户动作；又因为盒高已钉在 cap，落地的完整正文测得 `min(exact, cap)` —— 对任何溢出盒子的正文（每个服务端前缀都溢出）逐像素相同。
+  - **详情补全不改变已提交的外框**：读者在正文盒内滚过一半，或打开全屏查看器时，经 `fullPayloadRequested` 请求完整数据。回填后即使正文比 cap 短，也保留原投影的几何；不把保留高度的标志冒充内容仍截断。没有可滚动正文的特殊卡片需要独立的显式入口。
+  - **分页不参与高度计算**：相同内容修订、布局环境与交互状态下，无论首屏、定位、翻页或重连，都按单条投影测量。整条消息无法安全投影时，`historyFallback` 仍以真实消息 ID 进入定高行；只读详情在列表外分页，不把摘要或错误当成正文。
+  - **首次展示的选择也属于几何**：同一会话和 LOD 下，最近段、结束轮、任务板、分组与卡片边框不随补页或新消息变化。状态补齐、重连、译文、子代理活动、表单和错误按钮只能更新框内内容。检查实际行高与下一行起点，锚点恢复不能代替它们。
   - `truncatedLeafCount` / `truncatedTotalBytes` 因此是**纯 payload 完整性信号**，不带几何：shell 用它判断哪些行可以取数、哪些请求在飞，measure cache 用它做 `|tp:` revision（payload 落地时唯一会动的字段）。
 - **effectiveOpened**：lodExempt(running/streaming/pendingPermission)恒展开；**最近一次 `spec://tasks.json` 调用的卡（latestSpecTasksToolUseId）恒展开**（`opts.forceExpanded`，由 adapter 从 shell 注入的 `resolveLatestSpecTasksToolUseId` 派生，任务板是叙述者的实时工作状态）；**preferOpen（AskUserQuestion 等操作型卡）在所有 LOD 默认展开，但读者显式折叠（`userCollapsed`）时仍可收起**；**L5 默认展开，但读者显式折叠（`userCollapsed`）时折叠**；L4 近卡随 opened、旧卡折叠；L3 全折叠 header；L1/L2 上游 gate 处理。
-  - **⚠️ L5 不是"恒展开"**：早先这里 `return true`，于是 L5 的表头 chevron 是**死的**——shell 的 toggle 把 `!effectiveOpened` 写进 `expanded`，而该分支从不读这个通道，点击存进了没人读的状态，卡片高度毫无变化且没有任何反馈。最难受的正是最需要折叠的卡：被拒的 ExitPlanMode 实测 ~1200px（`0.85×视口`的 plan 正文 + 反思通知），超过一屏却收不起来。
+  - **⚠️ L5 不是"恒展开"**：早先这里 `return true`，于是 L5 的表头 chevron 是**死的**——shell 的 toggle 把 `!effectiveOpened` 写进 `expanded`，而该分支从不读这个通道，点击存进了没人读的状态，卡片高度毫无变化且没有任何反馈。最难受的正是最需要折叠的卡：被拒的 ExitPlanMode 实测 ~1200px（旧版计划正文 + 反思通知），超过一屏却收不起来。
   - **`userCollapsed` 必须与"派生出的 `opened === false`"区分**。后者来自 `computeDefaultOpen`，不代表读者的意图；在 L5 读它会把所有非自动展开类别的卡全部折叠。因此只有 shell 存有该 key 的偏好时才算显式折叠。
   - **`lodExempt` 优先于显式折叠**：待审批的卡折叠后权限表单无处可去。`resolveSubagentExpanded` 同一套语义（同样的缺陷、同样的修法）。
   - **`preferOpen` ≠ `lodExempt`/`forceExpanded`**：AskUserQuestion 的选项/表单、ExitPlanMode 的 plan 正文是操作内容，低 LOD 也必须默认可见；但读者应能点 chevron 收起。因此 preferOpen 只改默认（`userCollapsed !== true` 时展开），且 adapter 把这类卡的 `collapsesByLod` 设为 false——header toggle 走 `expanded` 通道（可写 false），而不是 `lodUserOverride`（只会强制展开，点不下去）。L1/L2 activity fold 同步豁免 prefer-open 工具：`isKeptToolItem` / `groupToolItemsForLod` / `groupToolRunItemsForLod` 都把它们当 active 留下完整卡。
@@ -239,40 +241,40 @@ GFM 表格**不渲染真 `<table>`**。CSS `table-layout: auto` 的列宽算法�
 - **ReasoningStepsTrace**（L3–L5）：表头 + min(N,5)×18.8 + 展开 step markdown🔴。**不读 LOD**：不存在"标题可见但正文打不开"的档位（旧 `titlesOnly` 已下线），L3/L4/L5 形态一致，只有读者展开了哪些步骤不同。
 
 ### SubagentCard（唯一直接读 useRenderLod）
-- Header：p=xs(20) + 徽标行（`badgeRowHeight()` = max(16, line.xs)，默认排版 20）+ mt2 + description(折叠 truncate🟢 一行 line.xs / 展开换行🔴) + 可选任务行 + 可选结果预览行（mt2 + line.xs）。默认排版 line.xs = round(12 × 1.4 × 120%) = 20：折叠 62px（无结果预览）/ 84px（有结果预览），任务行再 +(2 + line.xs) = +22，带任务行和结果预览 106px。
-  - **任务行**（outline P2 PR 9b）：`Agent` 带 `task` 派出时，description 下面一行「任务：标题」🟢，mt2 + 一行 xs（`DELEGATION_ROW_MARGIN_TOP + line.xs`），**不论展开折叠都在**，高度只由它在不在决定（`delegationRowHeight`）；渲染层把这一行的 `height` / `lineHeight` 钉在 `line.xs`，任何排版设置下画出来都正好是测量的那一行。标题和地址先读调用结果的 metadata（`_metadata.outlineDelegation`：Agent 工具写入任务地址、标题、认领代数，前台结果交付后再带附注头的 status/reason），它不受任何投影截断；没有 metadata（旧调用）才退回读文本：结果末尾的附注（`<outline_report …>` 头、正文、闭合 `</outline_report>` 三行，先去掉 run service 追加在附注后的 `<subagent_file_changes>` 块）或文本开头 `<background_task_id>` 之后那行「Delegated [[key/sid|标题]]」，都读不到时用调用写的 `task`；地址能解析时标题是大纲链接（`useOutlineLinkProps`，会话宿主里开大纲面板，服务端按读者权限解析，宿主外是纯文字）。
+- **外框不由最近活动决定**：`measureSubagentCard` 将内容高度和滚动视口分开。按徽标、描述和导航预留；活动区展开预留三行，折叠预留一行。用户打开 prompt 或文件列表才增加视口预算。待批表单独立预留 240px。委派、结果预览、嵌套和最近调用改变内部内容，不回写整卡高度。
+  - **任务行**（outline P2 PR 9b）：`Agent` 带 `task` 派出时，description 下面一行「任务：标题」🟢，mt2 + 一行 xs（`DELEGATION_ROW_MARGIN_TOP + line.xs`），**不论展开折叠都在**，高度只由它在不在决定（`delegationRowHeight`）；渲染层把这一行的 `height` / `lineHeight` 钉在 `line.xs`，任何排版设置下画出来都正好是测量的那一行。标题和地址先读调用结果的 metadata（`_metadata.outlineDelegation`：Agent 工具写入任务地址、标题、认领代数，前台结果交付后再带附注头的 status/reason）；没有 metadata（旧调用或受限预览）才退回读文本：结果末尾的附注（`<outline_report …>` 头、正文、闭合 `</outline_report>` 三行，先去掉 run service 追加在附注后的 `<subagent_file_changes>` 块）或文本开头 `<background_task_id>` 之后那行「Delegated [[key/sid|标题]]」，都读不到时用调用写的 `task`；地址能解析时标题是大纲链接（`useOutlineLinkProps`，会话宿主里开大纲面板，服务端按读者权限解析，宿主外是纯文字）。
   - **迟到徽标**：metadata（或退回时的附注）说迟到时，徽标行加一个「迟到」徽标（橙色，tooltip 写原因），徽标行高度不变。新调用只记录启动回执，不因子代理稍后完成而改写。
-  - 三者（标题、地址、迟到原因）都从缓存的 payload 画出来，且保存或投影的工具 metadata 可以单独带来它们（`tool_completed` patch 带 `_metadata`），所以都进 `subagentRevision`（`gtk:` / `gta:` / `gtl:`）。metadata 随实时帧（文本截到 2000 字）和分页投影（8K）都完整到达，所以截断的结果照样有任务链接和迟到徽标。只有退回读文本时截断才有影响：附注被截掉就只显示调用写的 `task`、没有迟到徽标，直到 shell 取回全文——**展开卡片不会取全文**，只有全屏打开结果、或在内联查看器里读过一半时才取（`useVListContentView.ts` 的 `requestFullPayload`）。
+  - 三者（标题、地址、迟到原因）都从缓存的 payload 画出来，且保存或投影的工具 metadata 可以单独带来它们（`tool_completed` patch 带 `_metadata`），所以都进 `subagentRevision`（`gtk:` / `gta:` / `gtl:`）。若投影保留了 metadata，可直接画出任务链接和迟到徽标；若只得到前缀，附注被截掉就只显示调用写的 `task`、没有迟到徽标，直到 shell 取回全文——**展开卡片不会取全文**，只有全屏打开结果、或在内联查看器里读过一半时才取（`useVListContentView.ts` 的 `requestFullPayload`）。
 - Recent Calls：≤3 行 × **18.8px（= `TRACE_ROW_HEIGHT`）🟢，行间无缝**（`RECENT_STACK_GAP = 0`）。这些行就是 trace 行：dot + 14px 类别 chip + 单行 `Tool · summary` + 状态槽 + 耗时，高度直接引用 `measure-tool-run` 而不是自己再算一遍；成功不画勾与"耗时紧贴标题"的规则同上，两条渲染路径的一致性由 `RenderSubagent.traceparity.test.tsx` 逐项比对守住。
   `recentCallSummaries` / `recentCallCategories` 是 render-only（切到 `recentRowCount`），summary 由 shell 注入的 `resolveSubagentRecentSummary` 从 header 的 `inputSummary` 得出；两者都进 `subagentRevision`（`gs:` / `gc:`），因为流式补全 `inputSummary` 时行数/名字/状态都不动，它们是唯一增量。
 - 展开体：prompt ContentViewer **maxHeight:200🟡**、result ContentViewer **maxHeight:300🟡**、permission 子块。
 - effectiveExpanded：lodExempt 恒展开；**L5 默认展开、显式折叠（`userCollapsed`）时折叠**（与 `effectiveOpened` 同一语义，见 §4 那条 ⚠️）；L4 近卡随 opened、旧卡折叠；L3 折叠。
 
 ### 其它列表级元素
-- AskUserQuestionBanner（Alert，**高度强动态**）：Alert padding + Stack gap md × 问题数 + 每问题(header🔴 + 选项Σ(label+desc)🔴 + Textarea 1-3行) + 倒计时行(条件) + 按钮行30。只读模式去掉输入/按钮。无折叠、不读 LOD。
+- 问答组件内部内容随表单和答案变化。历史问题和大纲提问使用初始投影决定的 192–420px 视口，待批 AskUserQuestion 使用 320px 视口。溢出在框内滚动，不通过 ResizeObserver 让列表改高。
 
-## 4.5 Live patch —— 由服务端事件驱动的高度变更（新增来源）
+## 4.5 Live patch —— 实时生成与已提交历史分离
 
-§4 列举的高度来源都由**本地输入**决定：数据一次装载、宽度/LOD 变化、用户展开折叠。`PretextLayoutCoordinator.applyLivePatch`（配套 `vlist-live-patch.ts` / `vlist-live-events.ts` / `useVListLivePatches.ts`）引入了第四种：**服务端 WS 生命周期事件在已装载的消息上原地改字段**，卡片因此变高变矮（工具完成长出输出体、reflection gate 推进换标题、subagent 卡片长出 recent calls 行）。
+`PretextLayoutCoordinator.applyLivePatch` 在原位更新字段。生成中的行可因自身真实内容和审批生命周期改变而增长或收起；已提交历史只能更新框内内容。异步数据到达不构成用户操作。补丁必须匹配消息、块、账本和尝试身份；缺失指定块或匹配歧义不允许改写同名历史调用。
 
 它与用户操作触发的高度变化性质不同：没有用户动作、随时可能发生、可能一帧内来一批。因此有三条硬约束：
 
-1. **必须捕获 anchor。** 铁律"已提交的行不得在无用户动作时视觉跳动"在这里最容易被破坏。`applyLivePatch` 必须在 rebuild 前 `captureCoordinatorAnchor`、之后恢复 scrollTop。压缩进度不再进入 layout rebuild，而是由固定高度 marker 的渲染态 store 局部重绘。
+1. **先保证历史行几何，再处理阅读位置。** 同布局环境、同一次调用的旧行不得因后台补齐或新消息到达重排；连续旧行间距也不能改变。`applyLivePatch` 仍捕获并恢复 anchor，用于实时行增长，不能用它掩盖历史行改高。压缩进度仅重绘定高标记。
 2. **必须保持 `messageVersion` 与消息数不变。** 这是 field patch 不是结构变化。版本一动，全窗口的 measure 缓存条目全部失效，一张卡的更新会变成整窗重测。
-3. **`extractDataRevision` 必须覆盖所写入的每一个影响高度的字段。** 这是 1 和 2 的直接代价，也是最容易漏的一条：patch 不改 `spec.key`（`tool-<toolUseId>` 恒定）、不改 `messageVersion`（约束 2 要求）、通常不改 `opts`，于是**缓存键唯一可动的部分就是 `extractDataRevision`**。漏一个字段 ⇒ 键完全相同 ⇒ 命中 patch 之前的高度条目 ⇒ 新内容被塞进旧尺寸的盒子里（被裁掉，或反向留出空洞）。
+3. **`captureMeasureRevision` 必须覆盖所有参与测量和缓存绘制的字段。** 复用同一个 spec.key 与 messageVersion 时，也必须以最新内容绘制，不能让旧正文、旧操作或旧高度命中。
 
-   已发生过的实例：`patchSubagentActivity` 只写 `_subagentActivity`，adapter 把它派生成 `recentCallCount`，而 revision 当时既不认识前者也不认识后者 —— 卡片一直服用 0 行的高度，recent calls 区域被完全裁掉。启动回执也可能只补入真实会话 ID：即使没有 recent calls，adapter 也要派生 `hasRecentCallsButton` 并进入 revision，才能为导航按钮预留高度。
+   `patchSubagentActivity` 写入 `_subagentActivity` 后，`recentCallCount` 和 `hasRecentCallsButton` 等派生字段必须更新内部滚动内容，不能因此扩大视口。
 
    派生字段尤其危险：patch 写的字段名和 measure 读的字段名往往不是同一个（`_subagentActivity` → `recentCallCount`），所以审计要顺着 **patch → adapter → measure** 整条链走，不能只看 patch 写了什么。
 
    历史上这条链最长的一例是 sidecar 的 `appendMessageSidecars` / `toolCompletedPatch`（往别人消息或工具卡上追加注入记录，既不新增消息也不动 `messageVersion`，却让 adapter 派生出自带高度的新元件）。**那套机制已整条删除**，但它留下的教训仍然适用于任何"派生出新元件"的 patch：
 
    - 判别 payload 要靠**显式标记**，不要嗅探字段形状（当年用"有 `fullText` 且有 `source`"来认，任何将来带这两个字段名的 payload 都会误入该分支、拿到描述别的东西的 revision）。
-   - revision 的签名口径取**源文本**而不是投影产物：投影是源文本的纯函数，源文本签名已经覆盖它，而遍历投影结果会让成本随内容规模增长，违反本节开头的 O(1) 要求。
+   - revision 的签名口径取**源文本**而不是投影产物：投影是源文本的纯函数，源文本签名已经覆盖它，而遍历投影结果会让成本随内容规模增长，拖慢流式更新。
 
-   revision 在**每次 measure 时都会调用**，所以必须保持 O(1)：只读基元字段，文本走 `textSignature`（长度 + 定量采样哈希），禁止 `JSON.stringify` 整个 payload、禁止随内容规模增长的遍历。
+   文本摘要只能筛选候选，不能证明正文相等。长字符串先用长度筛选，命中时逐项比较不可变原文；不对逐帧增长的正文做全量哈希。原文引用也计入缓存预算。
 
-**回归防线：** `live-patch-measure-audit.test.ts` 的 EXHAUSTIVE 组对每个 patch 函数跑真实的 segmentMessages → adaptSegments → measure，断言"高度变了的行，缓存键必须也变"。新增 patch 时把它加进那份列表即可自动获得覆盖，不需要手工列字段。
+**回归防线：** `live-patch-measure-audit.test.ts` 验证补丁到测量的字段覆盖。`pretext-layout-coordinator.test.ts` 订阅 L1–L5 每次提交，比对旧行 key、高度、起止像素和邻行起点，覆盖流式追加、补拉、状态晚到、视口分桶和缓存清空。
 
 ## 4.5.1 历史删改的就地通道（删除 / 尾部截断 / 中段插入 / marker 整条替换）
 
@@ -324,7 +326,7 @@ GFM 表格**不渲染真 `<table>`**。CSS `table-layout: auto` 的列宽算法�
 
 因此 `extractDataRevision` 为 system 卡补了一条 `data.text` 的内容签名（`|sx:` + `textSignature`，O(1)，与 `detailTextRevision` 同一口径；后者只走 `d.detail`，system 卡没有 detail 所以进不去）。**这是这条通道成立的前提**，不是可选优化：没有它，就必须把这类更新退回 `reload`。
 
-覆盖：`measure-cache.test.ts` 断言同 status 不同正文（含等长不同换行）必须换 revision；`pretext-layout-coordinator.test.ts` 用真实 `applyLivePatch` 断言 version 不动时卡片高度确实跟着正文变高。
+覆盖：`measure-cache.test.ts` 断言同状态、不同正文（包括等长而换行位置不同）不得复用旧测量。`pretext-layout-coordinator.test.ts` 用真实 `applyLivePatch` 验证进行中的卡片可响应自身正文变化。
 
 ### rollback 会发出两个事件，必须都接
 

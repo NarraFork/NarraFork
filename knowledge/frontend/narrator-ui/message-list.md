@@ -7,6 +7,7 @@ anchors:
   - frontend/components/narrator/composer/image-caption.ts
   - frontend/components/narrator/composer/composer-quotes.ts
   - frontend/components/narrator/vlist/measure/
+  - frontend/components/narrator/vlist/committed-tool-frame.ts
   - frontend/components/narrator/vlist/render/R*.tsx
   - frontend/components/narrator/vlist/render/[!R]*
   - frontend/components/narrator/vlist/vlist-{lod,morph,drill,fold,lifecycle,motion,stream-anim,swipe,width,resize,pointer,text-drag}*
@@ -82,7 +83,7 @@ keywords:
   - team-event
   - Mermaid
 status: draft
-verified_at: df8b52f4e532679dc15a514239c6ae4829863214
+verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
 ---
 # 消息列表
 
@@ -95,12 +96,18 @@ verified_at: df8b52f4e532679dc15a514239c6ae4829863214
 - 懒加载边界：`NarratorPanel.tsx` 用 `lazy(() => import("./vlist/PretextExactMessageList"))`；`vlist/vlist-isolation.guard.test.ts` 扫描 `frontend/`，vlist 之外任何文件静态 import vlist 即失败（动态 `import()`、`*.test.*`、`*.browser-fixture.*` 放行）。`PretextExactMessageList.tsx` 文件头自称“experimental/opt-in”，已与此不符（以懒加载与守卫测试为准）。
 - 列表外的缓存失效只能经零依赖 `lib/pretext-document-cache-invalidation.ts` facade，不为清缓存静态 import vlist。未加载 lazy cache 时同步 no-op；cache 真正加载后安装唯一 owner，聊天撤权仍同步失效。HMR dispose 注销 owner/会话监听并清旧缓存；旧 cleanup 只能移除自己的 registration，不能卸掉新 owner（`pretext-document-cache-invalidation.test.ts`），OFF/未加载路径不因此拉取 vlist chunk。
 - 尾部摘要（`vlist/vlist-tail-meta.ts:buildTailMeta`，供重试/继续按钮与状态栏）从末尾往前找最后一条真实消息，跳过流式占位、错误卡、隐藏 epoch 标记，以及宿主写的非回合行（团队升级/解散说明、重建工具声明通知，`continue-tail.ts:isNonTurnHostRow`，见[中断与恢复](../../narrator/recovery.md)）。
-- 零 DOM 测量：`vlist/zero-dom-measure.guard.test.ts` 扫 `measure/*`、`registry.ts`、`vlist-pipeline.ts`、`vlist-tail-meta.ts`、`vlist-live-patch.ts` 等纯路径文件，禁止 `getBoundingClientRect`/`offsetHeight`/`ResizeObserver`/`getComputedStyle`；布局内核在 `shared/pretext-layout/`，由其 `shared-core.guard.test.ts` 枚举扫描。例外：渲染层对 mermaid/katex/未知尺寸图片的一次性局部修正（`PreparedUnknownBlock`）、滚动容器外壳、`VListHarness.tsx`（开发期校准）。
+- 零 DOM 测量：`vlist/zero-dom-measure.guard.test.ts` 扫 `measure/*`、`registry.ts`、`vlist-pipeline.ts`、`vlist-tail-meta.ts`、`vlist-live-patch.ts` 等纯路径文件，禁止 `getBoundingClientRect`/`offsetHeight`/`ResizeObserver`/`getComputedStyle`；布局内核在 `shared/pretext-layout/`，由其 `shared-core.guard.test.ts` 枚举扫描。例外：读者主动切换 Mermaid 实际尺寸、行内编辑的受控反馈（不允许异步公式、工具和表单把高度回写到行）、滚动容器外壳、`VListHarness.tsx`（开发期校准）。
 - 已提交行的高度只在用户操作后才变：`vlist-stable-height.guard.test.ts`（截断详情按完整上限预留高度、详情抓取要显式请求；反思通知不得渲染后再测量）。
+- 窗口级选择（`pretext-window-choices.ts`）：首次一同展示的块可分组；追加、前插、重验不能重新选择旧块的最近段、结束轮、任务板固定、卡片边框、团队芯片或重试序号。按当前会话和 LOD 管理，不以首行存储归属划界（可能是 fork 祖先）。不保留历史正文链。读者显式切换 LOD 重选默认项；按时间新插入的团队事件是新增行，不靠改高旧行显示。
+- `vlist-tool-occurrence.ts` 用消息、块、账本主键及执行尝试约束实时补丁；不能把未命中的块降级成按工具 ID 全匹配。`committed-tool-frame.ts` 按已提交的同一次终态调用复用详情视口，不复用旧正文。单卡和轨迹中的卡使用同一规则；窗口批量补拉（`mergeCatchUpWindow`）整包校验后一次发布，前缀不能抢先上屏。暖恢复的首屏自动补页先等规范重验；同游标失败暂停，仍可手动重试。
+- 异步推理翻译沿用原文分步和外框，普通正文在框内滚动，分步译文从末步查看整段。子代理活动、导航、嵌套代理与结果只更新内部滚动内容。全局测量缓存以修订摘要筛候选，命中时还要逐项比较不可变原文，连折叠态字符串也要算进保留预算。验证应比较行高与邻行起点，不能只比较滚动锚点。
+- 流式推理默认预览仍按 8192 字符、12 行限制。`measure-text-preview.ts` 仅在词法确认无样式的末段、按真实宽度换行已超限时跳过无用的富文本准备；有歧义、公式、特殊字距或读者展开时走正常路径。`RenderMarkdown` 复用测量时的纯文本句柄，保留完整源文。性能用 `VLIST_HISTORY_BENCH=1` 单独跑 `vlist-history-cost.benchmark.test.ts`，不以毫秒作为 CI 门槛。
+- 页面预算不参与单行测量。截断卡片的初始外框在详情交付后仍保留；卡片展开、LOD 默认展开和主动请求详情是不同通道。`historyFallback` 不是正文：各档位保留可定位定高行，私有会话点击后在 `VListHistoryDetail` 独立查看分页文本和工具，外部数据源不访问私有 API。无法取得一致历史时 `HistoryRecoveryPanel` 只提示重试，不扫描或删除。
+- `pretext-document-loader.ts` 按实际游标续读短页，重验服从总页数、字节、时间及版本约束。`pretext-document-cache.ts` 除 4 个会话、每个 400 条外，还限制每会话估算 8 MiB、全局 16 MiB。
 - 每个 LOD 下每个工具调用都必须可寻址（有自己的卡片，或是轨迹里的具名行，不能只落进“工具调用 ×N”计数行）：`every-call-addressable.guard.test.ts`。
 - LOD 取值 1–5，默认 4（`lod/RenderLodCtx.ts`）：
   - L5：未被用户手动折叠的工具卡片都展开（`measure-tool-call.ts:resolveToolCallOpened`，`lod >= 5` 返回 `!userCollapsed`）。
-  - L4：最近两个 assistant run-segment（`trace/run-segments.ts:recentRunSegmentMessageIds`，count=2，在 `PretextExactMessageList.tsx` 调用）里的卡片按各自默认展开态，更早的折叠为头部。
+  - L4：首次展示时最近两个 assistant run-segment（`trace/run-segments.ts:recentRunSegmentMessageIds`，count=2，在 `PretextExactMessageList.tsx` 调用）里的卡片按各自默认展开态，更早的折叠为头部。
   - L3：所有工具卡片折叠为头部（lodExempt / lodUserOverride 的卡片除外，恒展开）。
   - L2：推理与已完成工具合并成一条活动轨迹（`trace/render-units.ts`），文本完整。
   - L1：活动轨迹默认折叠（最近的 run 仍展开行）；`measure-reasoning.ts` 在 `lod <= 2` 时推理走计数行。RenderLodCtx 注释所说的“L1 长助手文本截断”未核实。
