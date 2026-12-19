@@ -125,6 +125,8 @@ export interface ChatParams extends ProtocolChatParams {
 	codexLineage?: CodexRequestLineage;
 	/** 只由宿主反思循环设置；不得从对话文本推断或携带待审输入。 */
 	dangerReflection?: { requestId: string; locale: import("@shared/i18n-locales").Locale };
+	/** Wire-only nudge if projecting a compacted conversation leaves just the system prompt. */
+	compactContinuation?: string;
 	/** Additional text turns, ordered after the current input (including media and tool results). */
 	additionalMessages?: readonly { role: "user"; content: string }[];
 	/** One-shot text request: do not execute tools or advance a persistent session. */

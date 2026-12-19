@@ -95,6 +95,7 @@ function limitDiagnosticJsonSize(result: ApiRequestDiagnostics): ApiRequestDiagn
 		"provider",
 		"model",
 		"phase",
+		"category",
 		"reason",
 		"errorType",
 		"code",
@@ -139,6 +140,7 @@ export function normalizeApiRequestDiagnostics(
 	const stringFields = [
 		"source",
 		"phase",
+		"category",
 		"reason",
 		"errorType",
 		"message",
@@ -419,6 +421,7 @@ export function parseErrorDiagnostics(
 		...supplied,
 		statusCode: numberValue(statusCode),
 		code: typeof code === "string" || typeof code === "number" ? code : undefined,
+		category: firstValue(supplied?.category, data.category, nested?.category) as string | undefined,
 		reason: typeof reason === "string" ? reason : undefined,
 		errorType: firstValue(supplied?.errorType, nested?.type, suppliedError?.type) as
 			| string
@@ -434,8 +437,12 @@ export function parseErrorDiagnostics(
 		providerRequestId: firstValue(supplied?.providerRequestId, data.providerRequestId) as
 			| string
 			| undefined,
-		retryable: booleanValue(firstValue(supplied?.retryable, data.retryable)),
-		resumable: booleanValue(firstValue(supplied?.resumable, data.resumable)),
+		retryable: booleanValue(
+			firstValue(supplied?.retryable, data.retryable, nested?.retryable, suppliedError?.retryable),
+		),
+		resumable: booleanValue(
+			firstValue(supplied?.resumable, data.resumable, nested?.resumable, suppliedError?.resumable),
+		),
 		responseHeaders: normalizeDiagnosticHeaders(
 			firstValue(supplied?.responseHeaders, data.responseHeaders),
 		),

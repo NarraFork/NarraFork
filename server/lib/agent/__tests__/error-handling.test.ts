@@ -337,6 +337,33 @@ describe("agent error handling", () => {
 		).toBe(true);
 	});
 
+	test("a permanent bad request vetoes matching rules on both stream and thrown errors", () => {
+		const rules = [{ id: "invalid", keyword: "rejected", enabled: true }];
+		for (const reason of ["bad_request", "invalid_request_body", "400"]) {
+			expect(classifyInvalidState(reason, "rejected", { retryable: false }, rules)).toMatchObject({
+				retryable: false,
+				resumable: false,
+			});
+			expect(isRetryableError({ reason, message: "rejected", retryable: false }, rules)).toBe(
+				false,
+			);
+		}
+		expect(isRetryableError({ status: 400, message: "rejected" }, rules)).toBe(false);
+		expect(isRetryableError({ category: "bad_request", message: "rejected" }, rules)).toBe(false);
+		expect(
+			classifyInvalidState("api_error", "rejected", { statusCode: 400, retryable: true }, rules)
+				.retryable,
+		).toBe(true);
+		expect(
+			classifyInvalidState(
+				"invalid_request_body",
+				"prompt is too long",
+				{ statusCode: 400, retryable: false },
+				rules,
+			).category,
+		).toBe("context_overflow");
+	});
+
 	test("provider retryable:false still wins when no custom rule matches", () => {
 		expect(
 			isRetryableError(

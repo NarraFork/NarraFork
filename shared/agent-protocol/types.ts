@@ -39,6 +39,7 @@ export interface ApiRequestDiagnostics {
 	phase?: string;
 	statusCode?: number;
 	code?: string | number;
+	category?: string;
 	reason?: string;
 	errorType?: string;
 	message?: string;

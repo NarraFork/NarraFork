@@ -28,7 +28,7 @@ keywords:
   - 主模型压缩
   - generatePrimaryModelCompactSummary
 status: draft
-verified_at: dd5a080c525f206c997088b77d1cbe71d95fea0b
+verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
 ---
 # 一次上下文压缩
 
@@ -53,6 +53,7 @@ verified_at: dd5a080c525f206c997088b77d1cbe71d95fea0b
 8. 分支，失败 / 取消 / 超时：标记被定为 failed（带原因）或还原，广播 `compact_failed`，`contextSummary` 不变。
 9. 之后的请求怎么读：`model-history-query.ts` 查最近一个 `is_compact = 1` 的 `seq` 作为游标，只读 `seq` 大于它、未被分段压缩隐藏、非 `disp` 的消息；摘要不在消息里，而是随 `contextSummary` 进入 `buildSystemPrompt`。见 [模型历史](../narrator/runtime/model-history.md)、[提示词与注入](../narrator/prompts.md)。
 10. 运行中的循环：下一次请求前，`rebuildRequestHistory` / `onBeforeTurn` 钩子重建历史与系统提示词（并 `clearActiveHistoryCompactPending`）；本轮已发出的请求不受影响。
+   - `orchestrator.ts` 的 `compact-restart` 只续接未完成的 pass，不补写用户输入。若压缩后只剩系统提示中的摘要，`agentLoop` 提供本地化的 `compactContinuation`，由 [Anthropic 适配器](../agent/providers/adapters.md) 在投影为空时补一条仅用于请求的 user 续接，不改变持久历史。
 11. 排队消息：压缩期间用户输入只入队；每次压缩退出（成功、失败、取消、超时）都调 `drainQueuedMessagesAfterCompact` 重查队列并唤醒，见 [一轮对话](turn.md) 的排队分支。
 12. 撤回或编辑：`DELETE /:id/compact/:messageId` 只删本叙述者对该标记的引用；编辑摘要后 `refreshCompactContextPercentAfter` 重新测占用。压缩前后占用（`contextPercentBefore/After`）经 `narrator-persistence.ts:setCompactContextPercent` 以块 state 补丁写入，不改正文版本、不进同步队列。压缩、计划压缩、撤回/回退、清除上下文都经 `resetActiveUpstreamSession`，它统一遗忘缓存前缀锚点。
 

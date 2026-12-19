@@ -20,7 +20,7 @@ keywords:
   - 缓存前缀
   - 主模型压缩
 status: draft
-verified_at: d86acbf861c5b296b95d2997c1c7c6bd97f6eddb
+verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
 ---
 # 缓存前缀分叉
 
@@ -31,7 +31,7 @@ verified_at: d86acbf861c5b296b95d2997c1c7c6bd97f6eddb
 - 锚点额外字段（`rememberCachedPrefixAnchor` 的 `source` 参数，来自 `LoopTranscript.lastHostRow()` 与 `config.contextSummary`）：
   - `lastMessageId`：前缀投影自的最后一条持久化消息；`null` 表示前缀里没有持久化消息，`undefined` 只出现在旧锚点上。
   - `lastMessageSeq`：仅供参考；压缩标记插在边界处会顺延后面的 seq，所以不拿它比对。
-  - `contextSummary`：系统提示所基于的压缩摘要，空串归一为 `null`。
+  - `contextSummary`：系统提示所基于的压缩摘要，空串归一为 `null`。锚点的 `params` 还保留 `compactContinuation`，使 Anthropic 重放只剩摘要的前缀时，仍在缓存断点和 `additionalMessages` 之前补同一条续接消息。
   - `promptTokens` / `contextWindow`：用量到达后由 `noteCachedPrefixAnchorUsage` 补上，锚点已被替换则忽略。
 - `buildCachedPrefixForkParams` 用独立 `transportSessionKey` 设置 `conversationId`、`codexSessionId`、`turnId` 和 `rootTurnId`，清除 `codexLineage`。`promptCacheKey` 保留父请求显式键或原会话 ID；Codex 优先用父请求实际 session 覆盖值。`replay` 只携带路由和凭证校验，不含业务指令。凭证变化时阻止发送，不切换账号。
 - `textOnly` 要求只返回文本，不运行工具。Codex 在 `onRequestStart` 用 `projectedTools` 保存含原生工具的实际声明，重放不重新注入，使用 `tool_choice: "none"`；网关拒绝该限制时不能删除它再重试。若仍收到工具、搜索或生图调用，拒绝部分文本，不作为摘要或简报。缓存键相同不代表命中，实际缓存读取以上游用量为准。
