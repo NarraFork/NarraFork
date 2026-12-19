@@ -254,3 +254,118 @@ test("a deleted lazy fork is purged before the deleted source a live fork still 
 			.all(),
 	).toHaveLength(5);
 });
+
+test("a session with more children than one read deletes: forks detach and subagents go with it", async () => {
+	const parent = addNarrator();
+	const subagents = [
+		addNarrator({
+			type: "subagent",
+			variant: "subagent:general",
+			parentNarratorId: parent,
+			aclRootNarratorId: parent,
+			policySourceNarratorId: parent,
+		}),
+		addNarrator({
+			type: "subagent",
+			variant: "subagent:explore",
+			parentNarratorId: parent,
+			aclRootNarratorId: parent,
+			policySourceNarratorId: parent,
+		}),
+	];
+	const forkIds = Array.from({ length: 1001 }, () => generateId());
+	const insertFork = sqlite.query(
+		"INSERT INTO narrators (id, owner_user_id, cwd, parent_narrator_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+	);
+	sqlite.transaction(() => {
+		for (const id of forkIds) insertFork.run(id, owner, home, parent, now, now);
+	})();
+
+	// The old single read rejected more than 1000 children outright.
+	await narratorService.remove(parent);
+
+	const rows = db
+		.select({
+			id: narrators.id,
+			deletedAt: narrators.deletedAt,
+			parent: narrators.parentNarratorId,
+		})
+		.from(narrators)
+		.all();
+	expect(rows.find((row) => row.id === parent)?.deletedAt).toBeString();
+	for (const sub of subagents) expect(rows.find((row) => row.id === sub)?.deletedAt).toBeString();
+	const forkIdSet = new Set(forkIds);
+	const forks = rows.filter((row) => forkIdSet.has(row.id));
+	expect(forks).toHaveLength(1001);
+	for (const fork of forks) expect(fork).toMatchObject({ deletedAt: null, parent: null });
+
+	const purged = await drainNarratorPurge();
+	expect(new Set(purged.slice(0, -1))).toEqual(new Set(subagents));
+	expect(purged.at(-1)).toBe(parent);
+	expect(db.select({ id: narrators.id }).from(narrators).all()).toHaveLength(1001);
+});
+
+test("deleting a policy source skips tombstoned dependents and pages live ones", async () => {
+	const source = addNarrator();
+	const tombstonedIds = Array.from({ length: 1001 }, () => generateId());
+	const liveIds = Array.from({ length: 250 }, () => generateId());
+	const insertDependent = sqlite.query(
+		"INSERT INTO narrators (id, owner_user_id, cwd, policy_source_narrator_id, deleted_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+	);
+	sqlite.transaction(() => {
+		for (const id of tombstonedIds) insertDependent.run(id, owner, home, source, now, now, now);
+		for (const id of liveIds) insertDependent.run(id, owner, home, source, null, now, now);
+	})();
+
+	await narratorService.remove(source);
+
+	const rows = db
+		.select({
+			id: narrators.id,
+			deletedAt: narrators.deletedAt,
+			policySource: narrators.policySourceNarratorId,
+		})
+		.from(narrators)
+		.all();
+	for (const id of liveIds) {
+		expect(rows.find((row) => row.id === id)).toMatchObject({
+			deletedAt: null,
+			policySource: null,
+		});
+	}
+	// Tombstoned dependents keep their link until the source's row is purged (FK SET NULL).
+	for (const id of tombstonedIds) {
+		expect(rows.find((row) => row.id === id)?.policySource).toBe(source);
+	}
+});
+
+test("a source with more than 1000 lazy forks pages inherited readers and purges", async () => {
+	const source = addNarrator();
+	const [messageId] = addHistory(source, 1);
+	const childIds = Array.from({ length: 1001 }, () => generateId());
+	const insertChild = sqlite.query(
+		"INSERT INTO narrators (id, owner_user_id, cwd, parent_narrator_id, refs_inherited_from, refs_backfill_cursor, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+	);
+	sqlite.transaction(() => {
+		for (const id of childIds) insertChild.run(id, owner, home, source, source, 1, now, now);
+	})();
+
+	await narratorService.remove(source);
+	expect(await drainNarratorPurge()).toEqual([source]);
+	expect(db.select().from(narrators).where(eq(narrators.id, source)).get()).toBeUndefined();
+	expect(rowCount("narrator_message_refs", "message_id", messageId)).toBe(1001);
+	expect(
+		db
+			.select({ id: narratorMessages.id })
+			.from(narratorMessages)
+			.where(eq(narratorMessages.id, messageId))
+			.get(),
+	).toBeDefined();
+	expect(
+		db
+			.select({ id: narrators.id })
+			.from(narrators)
+			.where(eq(narrators.refsInheritedFrom, source))
+			.all(),
+	).toHaveLength(0);
+}, 60_000);

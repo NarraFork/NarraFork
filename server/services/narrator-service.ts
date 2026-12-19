@@ -16,7 +16,20 @@ import {
 	type WorkspacePathFlavor,
 	withDeviceDirectory,
 } from "@shared/workspace-directories";
-import { and, desc, eq, gt, inArray, isNotNull, isNull, notInArray, or, sql } from "drizzle-orm";
+import {
+	and,
+	asc,
+	desc,
+	eq,
+	gt,
+	inArray,
+	isNotNull,
+	isNull,
+	like,
+	notInArray,
+	or,
+	sql,
+} from "drizzle-orm";
 import { db } from "../db";
 import {
 	aclGrants,
@@ -237,6 +250,8 @@ export { narratorPersistence } from "./narrator-persistence";
 const REFS_INSERT_BATCH = 500;
 /** Bound on the executor-backed terminals one narrator delete stops (each is one shell). */
 const MAX_DELETED_EXECUTOR_TERMINALS = 1_000;
+/** Children and policy dependents one delete reads per page; a session may have many more. */
+const DELETE_DEPENDENT_PAGE = 200;
 const MAX_INHERITED_FULL_FORK_REFS = 500;
 
 /**
@@ -1398,39 +1413,48 @@ async function forkTraits(parent: NarratorRecord): Promise<string[]> {
  * A surviving session must never be widened by losing its policy source: freeze the
  * source's effective ceiling into each dependent's own traits (narrow-only), then
  * clear the source. Delegated children are deleted with the source before this runs.
+ * Tombstoned dependents need no ceiling (they can never run again; their dangling source
+ * is cleared by the FK when the source row is purged), and live dependents are read in
+ * pages because a deleted session may have had more than one read should carry.
  */
 async function freezePolicyDependents(sourceId: string): Promise<void> {
-	const dependents = await readQuery(
-		db.query.narrators.findMany({
-			where: eq(narrators.policySourceNarratorId, sourceId),
-			columns: { id: true, traits: true, policySourceNarratorId: true },
-			limit: 1001,
-		}),
-		narratorSurfaceReadOptions(),
-	);
-	if (dependents.length > 1000) throw new ValidationError("Policy dependent listing exceeds limit");
-	if (!dependents.length) return;
-	const { resolveNarratorCapabilities } = await import("./trait-layer-service");
-	const ceilings = parseRuntimePolicyTraits(
-		(await resolveNarratorCapabilities(sourceId)).traits.traits,
-	);
-	for (const row of dependents) {
-		await narratorTraitsLock.acquire(row.id, async () => {
-			const traits = ceilings.reduce<unknown>(appendRuntimePolicyTrait, row.traits);
-			db.transaction((tx) => {
-				const current = tx.query.narrators
-					.findFirst({
-						where: eq(narrators.id, row.id),
-						columns: { id: true, traits: true, policySourceNarratorId: true },
-					})
-					.sync();
-				assertNarratorSurfaceObservation(row, current, ["traits", "policySourceNarratorId"]);
-				tx.update(narrators)
-					.set({ traits: parseTraits(traits), policySourceNarratorId: null })
-					.where(eq(narrators.id, row.id))
-					.run();
+	let ceilings: ReturnType<typeof parseRuntimePolicyTraits> | undefined;
+	for (;;) {
+		const dependents = await readQuery(
+			db.query.narrators.findMany({
+				where: and(eq(narrators.policySourceNarratorId, sourceId), isNull(narrators.deletedAt)),
+				columns: { id: true, traits: true, policySourceNarratorId: true },
+				limit: DELETE_DEPENDENT_PAGE,
+			}),
+			narratorSurfaceReadOptions(),
+		);
+		if (!dependents.length) return;
+		if (!ceilings) {
+			const { resolveNarratorCapabilities } = await import("./trait-layer-service");
+			ceilings = parseRuntimePolicyTraits(
+				(await resolveNarratorCapabilities(sourceId)).traits.traits,
+			);
+		}
+		const activeCeilings = ceilings;
+		// Freezing a row clears its policy source, so the next page starts on what is left.
+		for (const row of dependents) {
+			await narratorTraitsLock.acquire(row.id, async () => {
+				const traits = activeCeilings.reduce<unknown>(appendRuntimePolicyTrait, row.traits);
+				db.transaction((tx) => {
+					const current = tx.query.narrators
+						.findFirst({
+							where: eq(narrators.id, row.id),
+							columns: { id: true, traits: true, policySourceNarratorId: true },
+						})
+						.sync();
+					assertNarratorSurfaceObservation(row, current, ["traits", "policySourceNarratorId"]);
+					tx.update(narrators)
+						.set({ traits: parseTraits(traits), policySourceNarratorId: null })
+						.where(eq(narrators.id, row.id))
+						.run();
+				});
 			});
-		});
+		}
 	}
 }
 
@@ -2855,22 +2879,36 @@ export const narratorService = {
 			return;
 		}
 		const title = current.title ?? null;
-		const children = await readQuery(
-			db.query.narrators.findMany({
-				where: and(eq(narrators.parentNarratorId, narratorId), isNull(narrators.deletedAt)),
-				columns: { id: true, type: true, variant: true },
-				limit: 1001,
-			}),
-			narratorSurfaceReadOptions({}),
-		);
-		if (children.length > 1000) throw new ValidationError("Narrator child listing exceeds limit");
-		// A primary fork is an independent history owner, not a disposable subagent.
-		// Its history stays: the purge moves every message it still reads to it.
-		const survivingForks = children.filter(
-			(child) => child.type !== "subagent" && !isSubagentVariant(child.variant),
-		);
-		for (const child of children) {
-			if (!survivingForks.some((fork) => fork.id === child.id)) await this.remove(child.id);
+		// A primary fork is an independent history owner, not a disposable subagent. Its history
+		// stays: the purge moves every message it still reads to it. A long-lived session can
+		// have more children than one read should carry, so they are walked by id: subagents
+		// are removed as they are met, forks are only remembered for the detach below.
+		const survivingForkIds: string[] = [];
+		let afterChildId: string | undefined;
+		for (;;) {
+			const page = await readQuery(
+				db.query.narrators.findMany({
+					where: and(
+						eq(narrators.parentNarratorId, narratorId),
+						isNull(narrators.deletedAt),
+						...(afterChildId ? [gt(narrators.id, afterChildId)] : []),
+					),
+					columns: { id: true, type: true, variant: true },
+					orderBy: asc(narrators.id),
+					limit: DELETE_DEPENDENT_PAGE,
+				}),
+				narratorSurfaceReadOptions({}),
+			);
+			if (!page.length) break;
+			for (const child of page) {
+				if (child.type !== "subagent" && !isSubagentVariant(child.variant)) {
+					survivingForkIds.push(child.id);
+					continue;
+				}
+				await this.remove(child.id);
+			}
+			if (page.length < DELETE_DEPENDENT_PAGE) break;
+			afterChildId = page[page.length - 1].id;
 		}
 		await freezePolicyDependents(narratorId);
 		// The rows below go with the narrator; a subagent's running shells and browser tabs
@@ -2882,30 +2920,26 @@ export const narratorService = {
 		// recorded in the same transaction and delivered after it (as a terminal close does).
 		let stoppedSessions: { terminalId: string; endpoint: string; sessionId: string }[] = [];
 		const bindingTransition = db.transaction((tx) => {
-			const currentChildren = tx.query.narrators
-				.findMany({
-					where: and(eq(narrators.parentNarratorId, narratorId), isNull(narrators.deletedAt)),
-					columns: { id: true, type: true, variant: true },
-					limit: 1001,
-				})
-				.sync();
-			const ordered = (rows: typeof currentChildren) =>
-				rows.slice().sort((a, b) => a.id.localeCompare(b.id));
-			assertNarratorSurfaceObservation(
-				{ children: ordered(survivingForks) },
-				{ children: ordered(currentChildren) },
-				["children"],
-			);
-			if (survivingForks.length)
-				tx.update(narrators)
-					.set({ parentNarratorId: null })
-					.where(
-						inArray(
-							narrators.id,
-							survivingForks.map((child) => child.id),
-						),
-					)
-					.run();
+			// Subagent children were removed above; one that appeared since is a conflict, not a
+			// fork to detach. Every other live child is a primary fork, detached in one statement
+			// below so even thousands of them never become one SQL parameter list.
+			const subagentChild = tx
+				.select({ id: narrators.id })
+				.from(narrators)
+				.where(
+					and(
+						eq(narrators.parentNarratorId, narratorId),
+						isNull(narrators.deletedAt),
+						or(eq(narrators.type, "subagent"), like(narrators.variant, "subagent:%")),
+					),
+				)
+				.limit(1)
+				.get();
+			if (subagentChild) throw new RuntimeReadConflictError();
+			tx.update(narrators)
+				.set({ parentNarratorId: null })
+				.where(and(eq(narrators.parentNarratorId, narratorId), isNull(narrators.deletedAt)))
+				.run();
 			const transition = integrationResourceBindingService.markDeletedInTransaction(
 				tx,
 				"narrator",
@@ -2979,7 +3013,7 @@ export const narratorService = {
 		noteNarratorTombstoned(narratorId);
 		publishCommunicationChanged([narratorId]);
 		backgroundOccupancyStore.removeNarrators([narratorId]);
-		backgroundOccupancyStore.refreshNarrators(survivingForks.map((child) => child.id));
+		backgroundOccupancyStore.refreshNarrators(survivingForkIds);
 		// Its open questions and prompts are no longer anyone's to answer (they are read through
 		// the narrator, which is now hidden); the purge's cascade removes the rows.
 		eventBus.emit({ type: "human_attention:changed" });

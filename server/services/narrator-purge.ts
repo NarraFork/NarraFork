@@ -76,6 +76,12 @@ const APPLY_TARGET_MS = 50;
 /** After a write transaction of T ms the next waits this many times T. */
 const APPLY_PACE_FACTOR = 3;
 const MAX_PACE_MS = 30_000;
+/**
+ * Lazy forks one purge attempt may materialize before handing back to the retry. Each reader
+ * needs its own budget page; the row and time budgets still bound the attempt, and every
+ * detached reader clears its link, so a later attempt continues on what is left.
+ */
+const MATERIALIZE_PAGES = 10_000;
 
 /**
  * Child tables removed in shards before the narrators row, in order: those the session can fill
@@ -255,7 +261,7 @@ async function purgeNarrator(
 
 	// Live sessions that still borrow this one's pre-compact refs copy what they keep first:
 	// the refs go next, and the self-FK would abort the final delete.
-	await materializeChildrenOf(narratorId);
+	await materializeChildrenOf(narratorId, { maxPages: MATERIALIZE_PAGES });
 
 	// The session's own place in histories. A message it owns that other sessions still read is
 	// then exactly one with a ref left.
