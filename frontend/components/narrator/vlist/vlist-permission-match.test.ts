@@ -94,8 +94,23 @@ describe("findPendingForKey", () => {
 		expect(findPendingForKey("tool-tu-2", pendings)?.id).toBe("r2");
 	});
 
-	it("matches through a dedup suffix", () => {
-		expect(findPendingForKey("tool-tu-1#dup2", pendings)?.id).toBe("r1");
+	it("requires ledger identity for duplicate keys; historical/child cards cannot host the form", () => {
+		const key = "tool-tu-1#dup2";
+		expect(findPendingForKey(key, pendings)).toBeNull();
+		const host = { toolDetailRef: { toolCallId: "r1" } };
+		expect(findPendingForKey(key, pendings, host)?.id).toBe("r1");
+		expect(
+			findPendingForKey("tool-tu-1", pendings, { toolDetailRef: { toolCallId: "old" } }),
+		).toBeNull();
+		expect(findPendingForKey(key, pendings, { ...host, status: "success" })).toBeNull();
+		expect(
+			findPendingForKey("tool-tu-1", [{ ...pendings[0], parentToolUseId: "parent" }]),
+		).toBeNull();
+		const concurrent = [...pendings, perm({ id: "r3", toolUseId: "tu-1" })];
+		expect(findPendingForKey("tool-tu-1", concurrent)).toBeNull();
+		expect(decidePermissionSlot("tool-call", key, concurrent, undefined, host).pending?.id).toBe(
+			"r1",
+		);
 	});
 
 	it("returns null when no permission matches", () => {

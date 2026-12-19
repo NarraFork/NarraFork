@@ -46,7 +46,12 @@ import {
 	applyExactStreamingSnapshotUpdate,
 	type StreamDeltaEvent,
 } from "./exact-streaming-accumulator";
-import { type HandoffMessage, projectStreamingMessage } from "./streaming-handoff";
+import {
+	type HandoffMessage,
+	isStreamingToolPersisted,
+	persistedToolOwners,
+	projectStreamingMessage,
+} from "./streaming-handoff";
 import {
 	applyStreamingSendDelivery,
 	applyStreamingToolChunk,
@@ -57,7 +62,6 @@ import {
 	applyStreamingToolProgress,
 	applyStreamingToolStarted,
 	collectPersistedDocumentPins,
-	collectPersistedToolUseIds,
 	createStreamingToolStore,
 	dropDiscardedStreamingTools,
 	dropPersistedStreamingTools,
@@ -66,6 +70,7 @@ import {
 	streamingToolChunks,
 } from "./streaming-tool-chunks";
 import { nextStreamAnimEpoch } from "./vlist-stream-anim-extra";
+import type { ToolBinding } from "./vlist-tool-occurrence";
 
 const EMPTY_MESSAGES: readonly HandoffMessage[] = [];
 
@@ -86,7 +91,7 @@ export interface UseVListStreamingMessageOptions {
 	onPersistedToolLive?: (update: PersistedToolLiveUpdate) => void;
 }
 
-export interface PersistedToolLiveUpdate {
+export interface PersistedToolLiveUpdate extends ToolBinding {
 	toolUseId: string;
 	output?: string;
 	progress?: ToolProgressPayload;
@@ -118,13 +123,21 @@ export function useVListStreamingMessage(
 	 * its committed card until it completes.
 	 */
 	const forwardPersistedLive = useCallback(
-		(toolUseId: string, output: unknown, progress: ToolProgressPayload | undefined) => {
+		(
+			toolUseId: string,
+			output: unknown,
+			progress: ToolProgressPayload | undefined,
+			binding: ToolBinding,
+		) => {
 			const sink = persistedLiveRef.current;
 			if (!sink) return;
 			const text = typeof output === "string" ? getToolOutputPreview(output) : undefined;
 			if (text === undefined && !progress) return;
 			sink({
 				toolUseId,
+				...(binding.blockId ? { blockId: binding.blockId } : {}),
+				...(binding.toolCallId ? { toolCallId: binding.toolCallId } : {}),
+				...(binding.executionAttempt != null ? { executionAttempt: binding.executionAttempt } : {}),
 				...(text !== undefined ? { output: text } : {}),
 				...(progress ? { progress } : {}),
 			});
@@ -247,10 +260,8 @@ export function useVListStreamingMessage(
 	// carrying its tool-use id lands. Independent of the row-level hand-off because a
 	// turn persists its tools progressively — an early tool's real card can exist
 	// while later ones are still streaming.
-	const persistedToolUseIds = useMemo(
-		() => collectPersistedToolUseIds(committedMessages),
-		[committedMessages],
-	);
+	const owners = useMemo(() => persistedToolOwners(committedMessages), [committedMessages]);
+	const persistedToolUseIds = useMemo(() => new Set(owners.keys()), [owners]);
 	const persistedDocumentPins = useMemo(
 		() => collectPersistedDocumentPins(committedMessages),
 		[committedMessages],
@@ -262,20 +273,27 @@ export function useVListStreamingMessage(
 				toolStoreRef.current,
 				persistedToolUseIds,
 				(chunk) =>
-					!!chunk.textDocument &&
-					isTextDocumentPersisted(chunk.textDocument, persistedDocumentPins),
+					isStreamingToolPersisted(owners, chunk) &&
+					(!chunk.textDocument ||
+						isTextDocumentPersisted(chunk.textDocument, persistedDocumentPins)),
 			)
 		) {
 			// A retiring card's live body moves to its committed card (which refuses it
 			// once terminal), so output that arrived before the document loaded is kept.
 			for (const [toolUseId, chunk] of before) {
 				if (toolStoreRef.current.has(toolUseId)) continue;
-				forwardPersistedLive(toolUseId, chunk._streamingOutput, chunk._structuredProgress);
+				forwardPersistedLive(toolUseId, chunk._streamingOutput, chunk._structuredProgress, chunk);
 			}
 			retireMissingDocuments();
 			setVersion((value) => value + 1);
 		}
-	}, [persistedToolUseIds, persistedDocumentPins, retireMissingDocuments, forwardPersistedLive]);
+	}, [
+		owners,
+		persistedToolUseIds,
+		persistedDocumentPins,
+		retireMissingDocuments,
+		forwardPersistedLive,
+	]);
 
 	// Final message events seal ids, but only the actual document may release their
 	// raw bodies. A late final/checkpoint cannot clear a newer revision or NEW id.
@@ -424,13 +442,18 @@ export function useVListStreamingMessage(
 				for (const chunk of snapshot.toolChunks) {
 					if (chunk.parentToolUseId) continue;
 					if (
-						chunk.inputDocument
-							? isTextDocumentPersisted(chunk.inputDocument.ref, persistedDocumentPins)
-							: persistedToolUseIds.has(chunk.toolUseId)
+						isStreamingToolPersisted(owners, chunk) &&
+						(!chunk.inputDocument ||
+							isTextDocumentPersisted(chunk.inputDocument.ref, persistedDocumentPins))
 					) {
 						// The committed card owns this tool: give it the snapshot's buffered body,
 						// since a quiet tool may send no further frame before it completes.
-						forwardPersistedLive(chunk.toolUseId, chunk.streamingOutput, chunk.structuredProgress);
+						forwardPersistedLive(
+							chunk.toolUseId,
+							chunk.streamingOutput,
+							chunk.structuredProgress,
+							chunk,
+						);
 						continue;
 					}
 					if (
@@ -604,7 +627,15 @@ export function useVListStreamingMessage(
 				if (rawParentToolUseId) return;
 				// A late consumption frame belongs to the persisted patch channel once
 				// hand-off retired this tool; do not resurrect a duplicate synthetic Send.
-				if (persistedToolUseIds.has(toolUseId) && !toolStoreRef.current.has(toolUseId)) return;
+				if (
+					isStreamingToolPersisted(owners, {
+						toolUseId,
+						toolCallId: toolCallBinding?.toolCallId,
+						executionAttempt: toolCallBinding?.attempt,
+					}) &&
+					!toolStoreRef.current.has(toolUseId)
+				)
+					return;
 				if (
 					applyStreamingSendDelivery(toolStoreRef.current, {
 						toolUseId,
@@ -625,7 +656,7 @@ export function useVListStreamingMessage(
 				extractedFields,
 				metadata,
 				streamingField,
-				_meta,
+				meta,
 				inputDocument,
 			) => {
 				if (rawParentToolUseId) return;
@@ -651,6 +682,9 @@ export function useVListStreamingMessage(
 					applyStreamingToolChunk(toolStoreRef.current, {
 						toolUseId,
 						toolName,
+						blockId: meta?.blockId,
+						toolCallId: meta?.toolCallId,
+						executionAttempt: meta?.executionAttempt,
 						inputCharsTotal,
 						...(extractedFilePath !== undefined ? { extractedFilePath } : {}),
 						...(contentCharsReceived !== undefined ? { contentCharsReceived } : {}),
@@ -686,6 +720,7 @@ export function useVListStreamingMessage(
 					applyStreamingToolStarted(toolStoreRef.current, {
 						toolUseId,
 						toolName,
+						blockId: meta?.blockId,
 						toolCallId: meta?.toolCallId,
 						executionAttempt: meta?.executionAttempt,
 						...(streamStartedAt != null ? { streamStartedAt } : {}),
@@ -725,11 +760,15 @@ export function useVListStreamingMessage(
 				updatedInput,
 				metadata,
 				rawParentToolUseId,
+				meta,
 			) => {
 				if (rawParentToolUseId) return;
 				if (
 					applyStreamingToolCompleted(toolStoreRef.current, {
 						toolUseId,
+						toolCallId: meta?.toolCallId,
+						blockId: meta?.blockId,
+						executionAttempt: meta?.executionAttempt,
 						status,
 						...(output !== undefined ? { output } : {}),
 						...(durationMs != null ? { durationMs } : {}),

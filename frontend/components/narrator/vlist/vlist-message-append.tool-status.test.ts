@@ -146,6 +146,29 @@ describe("upsertLoadedMessage preserves subagent file evidence", () => {
 	});
 });
 describe("upsertLoadedMessage preserves live tool lifecycle", () => {
+	it("does not inherit terminal data across new blocks or ledger rows with the same wire id", () => {
+		const snapshot = (blockId: string, pk: string, status: string, sparse = false) => {
+			const row = toolMessage("m1", status, {
+				tcId: pk,
+				...(status === "success" ? { outputJson: "old" } : {}),
+			});
+			return {
+				...row,
+				blocks: row.blocks?.map((b) => ({ ...b, named: true, id: blockId })),
+				toolCalls: sparse ? [] : row.toolCalls?.map((call) => ({ ...(call as object), id: pk })),
+			};
+		};
+		const old = snapshot("b1", "tc1", "success");
+		for (const incoming of [
+			snapshot("b2", "tc1", "running"),
+			snapshot("b1", "tc2", "running"),
+			snapshot("b1", "tc2", "running", true),
+		]) {
+			const next = upsertLoadedMessage([old], incoming).messages[0];
+			expect(messageBody(next)).toEqual(messageBody(incoming));
+			expect(next.toolCalls).toEqual(incoming.toolCalls);
+		}
+	});
 	it("does not overwrite success with a stale running snapshot", () => {
 		const previous = toolMessage("m1", "success", {
 			durationMs: 15_000,

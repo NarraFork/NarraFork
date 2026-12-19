@@ -25,15 +25,14 @@
  *    (the backend's `enrichToolUseBlocks` copies the row onto the block). The
  *    layout adapter reads the BLOCK FIRST (`segment-adapter.mergeSource`), so
  *    patching only the row leaves the adapter seeing the stale status and the
- *    fix silently does nothing. The shared row helpers reused below already
- *    write both (`syncToolElementFields`), which is precisely why they are
- *    reused rather than reimplemented.
+ *    fix silently does nothing. Join both by ledger identity before merging
+ *    the exact indexes; writing an entire message still aliases repeated ids.
  * 2. NO-OP MUST BE REFERENTIALLY DETECTABLE. When nothing matched we return the
  *    original array reference and `changed: false`, so the caller can skip the
  *    rebuild entirely (a narrator with no loaded occurrence of the toolUseId
  *    must not pay for a layout pass on every event).
  *
- * Reuse note: the row walkers come from `../message-tree-utils`, the same pure
+ * Reuse note: field merges come from `../message/message-tree-utils`, the same pure
  * (DOM-free, React-free) helpers the chunked path uses. Sharing them is
  * deliberate — a second implementation would be free to drift from the chunked
  * path's semantics, which is the class of bug this whole module is fixing. The
@@ -56,7 +55,7 @@ import {
 	type SendDeliveryTarget,
 } from "@shared/communication-tool";
 import type { SubagentModelInheritance } from "@shared/model-inheritance";
-import { messageBlocks, messageBody } from "@shared/narrator-blocks/message-blocks";
+import { mapRowElements } from "@shared/narrator-blocks/message-blocks";
 import {
 	ACTIVE_REFLECTION_STATUSES,
 	getPermissionReflectionSuggestion,
@@ -65,15 +64,19 @@ import type { SubagentNestedSummary } from "@shared/subagent-nested";
 import { normalizeSubagentToolInputSummary } from "@shared/subagent-tool-summary";
 import {
 	activityForSubagent,
-	getNewestReflectionToolOccurrence,
-	mergeFieldsIntoNewestToolOccurrence,
-	mergeToolCallFieldsInRows,
+	getLatestReflectionSuggestionId,
+	mergeToolFields,
 	replaceSubagentActivitySnapshot,
 	subagentToolCallOrder,
-	updateSubagentActivityInMessages,
 	upsertSubagentToolCallHeader,
 } from "../message/message-tree-utils";
 import { isLiveToolStatusRegression } from "./streaming-tool-chunks";
+import {
+	matchingToolOccurrences,
+	occurrenceStatus,
+	type ToolBinding,
+	type ToolOccurrence,
+} from "./vlist-tool-occurrence";
 
 /** Result of one patch attempt over the loaded document. */
 export interface LivePatchResult {
@@ -86,6 +89,8 @@ export interface LivePatchResult {
 	messages: readonly TreeMessage[];
 	/** False ⇒ `messages` is the ORIGINAL reference; the caller must skip the rebuild. */
 	changed: boolean;
+	/** An ambiguous event must not become applicable just because one row is later evicted. */
+	ambiguous?: boolean;
 }
 
 /** A patch is a pure function over the loaded list (what the coordinator accepts). */
@@ -118,29 +123,62 @@ export function isTerminalToolStatus(status: unknown): boolean {
 	return typeof status === "string" && TERMINAL_TOOL_STATUSES.has(status.toLowerCase());
 }
 
-/**
- * Current status of the NEWEST loaded occurrence of `toolUseId`, read from the
- * enriched `tool_use` block first (the side the layout adapter reads) and falling
- * back to the `toolCalls[]` row.
- */
-function newestToolStatus(messages: readonly TreeMessage[], toolUseId: string): unknown {
-	for (let i = messages.length - 1; i >= 0; i--) {
-		const msg = messages[i];
-		if (!msg) continue;
-		const blocks = messageBody(msg);
-		for (let b = blocks.length - 1; b >= 0; b--) {
-			const block = blocks[b];
-			if (block?.type === "tool_use" && block.id === toolUseId) {
-				return (block as { status?: unknown }).status;
-			}
-		}
-		const rows = Array.isArray(msg.toolCalls) ? msg.toolCalls : [];
-		for (let r = rows.length - 1; r >= 0; r--) {
-			const row = rows[r];
-			if (row?.toolUseId === toolUseId) return row.status;
-		}
+type Target = ToolOccurrence & { messageIndex: number };
+
+/** Write both carriers of one proven occurrence, never all tools in its enclosing row. */
+function mergeOccurrence(
+	messages: readonly TreeMessage[],
+	target: Target,
+	fields: Record<string, unknown>,
+): LivePatchResult {
+	if (Object.keys(fields).length === 0) return unchanged(messages);
+	const { messageIndex, elementIndex, callIndex, call } = target;
+	const updated = [...messages];
+	let row = updated[messageIndex];
+	if (elementIndex != null) {
+		row = mapRowElements(row, (block, index) =>
+			index === elementIndex ? mergeToolFields(block, fields) : block,
+		);
 	}
-	return undefined;
+	if (call && callIndex != null) {
+		const toolCalls = [...row.toolCalls];
+		toolCalls[callIndex] = mergeToolFields(call, fields);
+		row = { ...row, toolCalls };
+	}
+	updated[messageIndex] = row;
+	return { messages: updated, changed: true };
+}
+
+function activityOf(target: ToolOccurrence) {
+	return target.element?._subagentActivity ?? target.call?._subagentActivity;
+}
+
+/** A reused parent id alone does not identify which child owns these headers. */
+function updateBoundActivity(
+	messages: readonly TreeMessage[],
+	parentToolUseId: string,
+	childId: string | null | undefined,
+	updater: (activity: SubagentActivitySummary | undefined) => SubagentActivitySummary | undefined,
+): LivePatchResult {
+	const occurrences = matchingToolOccurrences(messages, parentToolUseId);
+	const targets =
+		occurrences.length <= 1
+			? occurrences
+			: occurrences.filter((item) => childId && activityOf(item)?.subagentNarratorId === childId);
+	if (targets.length !== 1) return unchanged(messages);
+	const target = targets[0];
+	const current = activityOf(target);
+	if (
+		childId &&
+		current?.subagentNarratorId &&
+		current.subagentNarratorId !== childId &&
+		isTerminalToolStatus(occurrenceStatus(target))
+	)
+		return unchanged(messages);
+	const activity = updater(current);
+	return current === activity
+		? unchanged(messages)
+		: mergeOccurrence(messages, target, { _subagentActivity: activity });
 }
 
 /**
@@ -177,23 +215,24 @@ function newestToolStatus(messages: readonly TreeMessage[], toolUseId: string): 
  * protects the activity header's status this same way, just not the main one.
  */
 function withoutTerminalRegression(
-	messages: readonly TreeMessage[],
-	toolUseId: string,
+	target: Target,
 	fields: Record<string, unknown>,
 ): Record<string, unknown> {
 	if (!("status" in fields) || isTerminalToolStatus(fields.status)) return fields;
-	const newest = newestToolStatus(messages, toolUseId);
+	const current = occurrenceStatus(target);
+	// A replayed tool_started is stale in its entirety, including input, timeout and stamps.
+	if (fields.status === "initializing" && isTerminalToolStatus(current)) return {};
 	// A NON-terminal regression, e.g. `running` → `initializing`. The server yields
 	// `tool_call` after starting eager execution (loop.ts:3514-3538), so for most tools
 	// `tool_executing` lands FIRST and the later `tool_started` would otherwise demote a
 	// card that is demonstrably executing back to the pre-permission phase. Only the
 	// lifecycle position is dropped; the frame's input / timestamps still merge, because
 	// `tool_started` is the sole carrier of the resolved input.
-	if (!isTerminalToolStatus(newest) && isLiveToolStatusRegression(newest, fields.status)) {
+	if (!isTerminalToolStatus(current) && isLiveToolStatusRegression(current, fields.status)) {
 		const { status: _demoted, ...keptFields } = fields;
 		return keptFields;
 	}
-	if (!isTerminalToolStatus(newest)) return fields;
+	if (!isTerminalToolStatus(current)) return fields;
 	const { status: _status, startedAt: _startedAt, ...rest } = fields;
 	if (hasActiveReflectionSuggestion(rest.permissionSuggestions)) {
 		const { permissionSuggestions: _suggestions, ...withoutSuggestions } = rest;
@@ -218,14 +257,6 @@ function hasActiveReflectionSuggestion(suggestions: unknown): boolean {
 	);
 }
 
-/**
- * Merge `fields` into EVERY loaded occurrence of `toolUseId` (row + enriched
- * block). Used for the plain tool lifecycle (`tool_started` / `tool_completed` /
- * permission decisions / background-task terminals).
- *
- * A duplicate provider toolUseId collapses to one `tool-<id>` vlist row anyway,
- * so writing every occurrence cannot make two rows disagree.
- */
 /** Navigation seeds only the newest attempt; consumed receipts may enrich an exact finished attempt. */
 export function patchSendDeliveryTargets(
 	messages: readonly TreeMessage[],
@@ -240,115 +271,100 @@ export function patchSendDeliveryTargets(
 	);
 	const unboundConsumption =
 		!toolCallBinding && incoming.some((target) => target.injectionConsumedAt !== undefined);
-	let sawNewest = false;
-	function patch(rows: readonly TreeMessage[]): LivePatchResult {
-		for (let i = rows.length - 1; i >= 0; i--) {
-			const row = rows[i];
-			const block = [...messageBody(row)]
-				.reverse()
-				.find((value) => value.type === "tool_use" && value.id === toolUseId);
-			const tc = [...(row.toolCalls ?? [])]
-				.reverse()
-				.find((value) => value.toolUseId === toolUseId);
-			if (!block && !tc) continue;
-			const isNewest = !sawNewest;
-			sawNewest = true;
-			const current = { ...tc, ...block } as Record<string, unknown>;
-			if (
-				!isCommunicationTool({
-					toolName: String(current.name ?? current.toolName ?? ""),
-					inputJson: current.inputJson ?? current.input,
-				})
-			)
-				continue;
-			const knownId = block?.tcId ?? tc?.id;
-			const knownAttempt = current.executionAttempt;
-			const matchesBinding =
-				!!toolCallBinding &&
-				knownId === toolCallBinding.toolCallId &&
-				knownAttempt === toolCallBinding.attempt;
-			if (
-				toolCallBinding &&
-				((knownId != null && knownId !== toolCallBinding.toolCallId) ||
-					(typeof knownAttempt === "number" && knownAttempt !== toolCallBinding.attempt))
-			)
-				continue;
-			const terminal = isTerminalToolStatus(current.status) || current.outputJson != null;
-			// Never seed old rows or infer finished-attempt identity from a reused toolUseId.
-			if ((!isNewest && !terminal) || (terminal && !matchesBinding)) continue;
-			const prior = knownSendDeliveryTargets({
-				_metadata: current._metadata,
-				outputJson: current.outputJson,
-				_sendDeliveryTargets: mergeSendDeliveryTargets(
-					tc?._sendDeliveryTargets ?? [],
-					Array.isArray(current._sendDeliveryTargets)
-						? (current._sendDeliveryTargets as SendDeliveryTarget[])
-						: [],
+	const occurrences = matchingToolOccurrences(messages, toolUseId);
+	const targetsForEvent =
+		occurrences.length <= 1
+			? occurrences
+			: occurrences.filter(
+					(item) =>
+						toolCallBinding &&
+						item.toolCallId === toolCallBinding.toolCallId &&
+						item.executionAttempt === toolCallBinding.attempt,
+				);
+	if (targetsForEvent.length !== 1) return unchanged(messages);
+	for (const occurrence of targetsForEvent) {
+		const { element: block, call: tc } = occurrence;
+		const current = { ...tc, ...block } as Record<string, unknown>;
+		if (
+			!isCommunicationTool({
+				toolName: String(current.name ?? current.toolName ?? ""),
+				inputJson: current.inputJson ?? current.input,
+			})
+		)
+			continue;
+		const knownId = block?.tcId ?? tc?.id;
+		const knownAttempt = current.executionAttempt;
+		const matchesBinding =
+			!!toolCallBinding &&
+			knownId === toolCallBinding.toolCallId &&
+			knownAttempt === toolCallBinding.attempt;
+		if (
+			toolCallBinding &&
+			((knownId != null && knownId !== toolCallBinding.toolCallId) ||
+				(typeof knownAttempt === "number" && knownAttempt !== toolCallBinding.attempt))
+		)
+			continue;
+		const terminal = isTerminalToolStatus(current.status) || current.outputJson != null;
+		// Never seed old rows or infer finished-attempt identity from a reused toolUseId.
+		if (terminal && !matchesBinding) continue;
+		const prior = knownSendDeliveryTargets({
+			_metadata: current._metadata,
+			outputJson: current.outputJson,
+			_sendDeliveryTargets: mergeSendDeliveryTargets(
+				tc?._sendDeliveryTargets ?? [],
+				Array.isArray(current._sendDeliveryTargets)
+					? (current._sendDeliveryTargets as SendDeliveryTarget[])
+					: [],
+			),
+		});
+		const matchingReceiptsOnly = terminal || unboundConsumption;
+		if (
+			matchingReceiptsOnly &&
+			!incoming.some((target) =>
+				prior.some(
+					(value) => value.id === target.id && value.deliveryMessageId === target.deliveryMessageId,
 				),
-			});
-			const matchingReceiptsOnly = terminal || unboundConsumption;
-			if (
-				matchingReceiptsOnly &&
-				!incoming.some((target) =>
-					prior.some(
-						(value) =>
-							value.id === target.id && value.deliveryMessageId === target.deliveryMessageId,
-					),
-				)
 			)
-				continue;
-			const next = mergeSendDeliveryTargets(prior, incoming, matchingReceiptsOnly);
-			const count = mergeSendDeliveryTargetCount(
-				current._sendDeliveryTargetCount as number | undefined,
-				unboundConsumption ? undefined : targetCount,
-			);
-			if (
-				(!next.length && count === undefined) ||
-				(JSON.stringify(next) === JSON.stringify(current._sendDeliveryTargets ?? []) &&
-					count === current._sendDeliveryTargetCount)
-			)
-				return unchanged(rows);
-			const fields = {
-				_sendDeliveryTargets: next,
-				...(count !== undefined ? { _sendDeliveryTargetCount: count } : {}),
-				...(toolCallBinding
-					? { tcId: toolCallBinding.toolCallId, executionAttempt: toolCallBinding.attempt }
-					: {}),
-			};
-			// Scope the shared row/block writer to this exact message.
-			const result = mergeFieldsIntoNewestToolOccurrence([row], toolUseId, fields);
-			const updated = [...rows];
-			updated[i] = result.messages[0];
-			return { messages: updated, changed: true };
-		}
-		return unchanged(rows);
+		)
+			continue;
+		const next = mergeSendDeliveryTargets(prior, incoming, matchingReceiptsOnly);
+		const count = mergeSendDeliveryTargetCount(
+			current._sendDeliveryTargetCount as number | undefined,
+			unboundConsumption ? undefined : targetCount,
+		);
+		if (
+			(!next.length && count === undefined) ||
+			(JSON.stringify(next) === JSON.stringify(current._sendDeliveryTargets ?? []) &&
+				count === current._sendDeliveryTargetCount)
+		)
+			return unchanged(messages);
+		const fields = {
+			_sendDeliveryTargets: next,
+			...(count !== undefined ? { _sendDeliveryTargetCount: count } : {}),
+			...(toolCallBinding
+				? { tcId: toolCallBinding.toolCallId, executionAttempt: toolCallBinding.attempt }
+				: {}),
+		};
+		return mergeOccurrence(messages, occurrence, fields);
 	}
-	return patch(messages);
+	return unchanged(messages);
 }
 
 export function patchToolCallFields(
 	messages: readonly TreeMessage[],
 	toolUseId: string,
 	fields: Record<string, unknown>,
-	/**
-	 * The tool block the event is about (block-keyed protocol): the patch then writes only
-	 * the row holding that block. Without it, or when no loaded row holds it, every
-	 * occurrence of `toolUseId` is written as before.
-	 */
-	blockId?: string | null,
+	binding?: ToolBinding | string | null,
 ): LivePatchResult {
 	if (!toolUseId || !Array.isArray(messages) || messages.length === 0) return unchanged(messages);
-	if (Object.keys(fields).length === 0) return unchanged(messages);
-	const safeFields = withoutTerminalRegression(messages, toolUseId, fields);
-	if (Object.keys(safeFields).length === 0) return unchanged(messages);
-	if (blockId) {
-		const exact = patchRowHoldingBlock(messages, blockId, (row) =>
-			mergeToolCallFieldsInRows([row], toolUseId, safeFields),
-		);
-		if (exact) return exact.changed ? exact : unchanged(messages);
-	}
-	const result = mergeToolCallFieldsInRows(messages as TreeMessage[], toolUseId, safeFields);
-	return result.changed ? result : unchanged(messages);
+	const targets = matchingToolOccurrences(
+		messages,
+		toolUseId,
+		typeof binding === "string" ? { blockId: binding } : (binding ?? {}),
+	);
+	if (targets.length > 1) return { messages, changed: false, ambiguous: true };
+	if (!targets.length) return unchanged(messages);
+	return mergeOccurrence(messages, targets[0], withoutTerminalRegression(targets[0], fields));
 }
 
 /**
@@ -370,55 +386,29 @@ export function patchToolCallFields(
 export function patchToolLiveOutput(
 	messages: readonly TreeMessage[],
 	toolUseId: string,
-	live: { output?: string; progress?: unknown },
+	live: ToolBinding & { output?: string; progress?: unknown; rowId?: string },
 ): LivePatchResult {
 	if (!toolUseId || !Array.isArray(messages) || messages.length === 0) return unchanged(messages);
-	const status = newestToolStatus(messages, toolUseId);
+	const targets = matchingToolOccurrences(messages, toolUseId, {
+		...live,
+		toolCallId: live.toolCallId ?? live.rowId,
+	});
+	if (targets.length !== 1) return unchanged(messages);
+	const status = occurrenceStatus(targets[0]);
 	if (status === undefined || isTerminalToolStatus(status)) return unchanged(messages);
 	const fields: Record<string, unknown> = {
 		...(live.output !== undefined ? { _streamingOutput: live.output } : {}),
 		...(live.progress !== undefined ? { _structuredProgress: live.progress } : {}),
 	};
-	if (Object.keys(fields).length === 0) return unchanged(messages);
-	const result = mergeToolCallFieldsInRows(messages as TreeMessage[], toolUseId, fields);
-	return result.changed ? result : unchanged(messages);
-}
-
-/**
- * Apply `patch` to the one loaded row whose blocks include `blockId`. Undefined when no
- * loaded row holds the block.
- */
-function patchRowHoldingBlock(
-	rows: readonly TreeMessage[],
-	blockId: string,
-	patch: (row: TreeMessage) => { messages: TreeMessage[]; changed: boolean },
-): LivePatchResult | undefined {
-	for (let i = rows.length - 1; i >= 0; i--) {
-		const row = rows[i];
-		if (messageBlocks(row).some((block) => block.named && block.id === blockId)) {
-			const result = patch(row);
-			if (!result.changed) return { messages: rows as TreeMessage[], changed: false };
-			const updated = [...rows];
-			updated[i] = result.messages[0];
-			return { messages: updated, changed: true };
-		}
-	}
-	return undefined;
+	return mergeOccurrence(messages, targets[0], fields);
 }
 
 /**
  * Reflection-gate patch with request-id phase gating — a 1:1 mirror of the
  * chunked path's `applyChunkReflection` (useNarratorChunksWS.ts:161).
  *
- * The gating is what keeps two overlapping gates from overwriting each other:
- * - `started`  accepts when the newest occurrence carries NO request id yet, or
- *   already carries this one (a duplicate/late start is then idempotent).
- * - `terminal` accepts ONLY the request id that is currently on the card, so a
- *   late `resolved` for a superseded gate cannot clobber the live one.
- *
- * Unlike {@link patchToolCallFields} this writes only the NEWEST occurrence:
- * reflection identity is per-occurrence, and an older reused toolUseId must not
- * inherit a newer gate's state.
+ * Starts bind to the ledger PK (one legacy unbound occurrence is also accepted).
+ * A terminal update needs the exact active gate id; document order is not identity.
  */
 export function patchReflection(
 	messages: readonly TreeMessage[],
@@ -429,29 +419,25 @@ export function patchReflection(
 	fields: Record<string, unknown>,
 ): LivePatchResult {
 	if (!toolUseId || !Array.isArray(messages) || messages.length === 0) return unchanged(messages);
-	const occurrence = getNewestReflectionToolOccurrence(
-		messages as TreeMessage[],
-		toolUseId,
-		reflectionType,
-	);
-	if (!occurrence.found) return unchanged(messages);
-	const accepts =
-		phase === "started"
-			? occurrence.requestId == null || occurrence.requestId === requestId
-			: occurrence.requestId === requestId;
-	if (!accepts) return unchanged(messages);
-	// Same terminal guard as the plain path: a replayed gate event must not push a
-	// finished tool back to `pending` / `running`. The request-id gating above makes
-	// this rare, not impossible (a reconnect can replay the gate that is still the
-	// newest one on a card the completion already finished).
-	const safeFields = withoutTerminalRegression(messages, toolUseId, fields);
-	if (Object.keys(safeFields).length === 0) return unchanged(messages);
-	const result = mergeFieldsIntoNewestToolOccurrence(
-		messages as TreeMessage[],
-		toolUseId,
-		safeFields,
-	);
-	return result.changed ? result : unchanged(messages);
+	const occurrences = matchingToolOccurrences(messages, toolUseId);
+	const targets = occurrences.filter((item) => {
+		const gate = getLatestReflectionSuggestionId(
+			[
+				item.call?.permissionSuggestions,
+				item.element?.permissionSuggestions,
+				item.element?.suggestions,
+			],
+			reflectionType,
+		);
+		if (gate) return gate === requestId;
+		if (phase !== "started") return false;
+		return item.toolCallId ? item.toolCallId === requestId : occurrences.length === 1;
+	});
+	if (targets.length !== 1) return unchanged(messages);
+	const target = targets[0];
+	if (phase === "started" && isTerminalToolStatus(occurrenceStatus(target)))
+		return unchanged(messages);
+	return mergeOccurrence(messages, target, withoutTerminalRegression(target, fields));
 }
 
 /** Drop discarded pre-receipt argument rows only for their identified child. */
@@ -462,23 +448,19 @@ export function patchDiscardedSubagentTools(
 	subagentNarratorId: string | undefined,
 ): LivePatchResult {
 	if (!subagentNarratorId || toolUseIds.length === 0) return unchanged(messages);
-	return updateSubagentActivityInMessages(
-		messages as TreeMessage[],
-		parentToolUseId,
-		(activity) => {
-			if (activity?.subagentNarratorId !== subagentNarratorId) return activity;
-			const latestToolCalls = activity.latestToolCalls.filter(
-				(header) =>
-					header.status !== "streaming" ||
-					header.toolCallId != null ||
-					header.executionAttempt != null ||
-					!toolUseIds.includes(header.toolUseId),
-			);
-			return latestToolCalls.length === activity.latestToolCalls.length
-				? activity
-				: { ...activity, latestToolCalls };
-		},
-	);
+	return updateBoundActivity(messages, parentToolUseId, subagentNarratorId, (activity) => {
+		if (activity?.subagentNarratorId !== subagentNarratorId) return activity;
+		const latestToolCalls = activity.latestToolCalls.filter(
+			(header) =>
+				header.status !== "streaming" ||
+				header.toolCallId != null ||
+				header.executionAttempt != null ||
+				!toolUseIds.includes(header.toolUseId),
+		);
+		return latestToolCalls.length === activity.latestToolCalls.length
+			? activity
+			: { ...activity, latestToolCalls };
+	});
 }
 
 export interface SubagentActivityUpdate {
@@ -607,9 +589,11 @@ export class SubagentActivityPatchStore {
 					entry.update.meta?.subagentNarratorId === update.meta?.subagentNarratorId,
 			)
 			.sort(([, a], [, b]) => a.order - b.order);
-		const previous = group.find(([, entry]) =>
+		const matches = group.filter(([, entry]) =>
 			samePendingSubagentCall(entry.update.header, update.header),
 		);
+		if (matches.length > 1) return false;
+		const previous = matches[0];
 		if (previous) {
 			const old = previous[1].update;
 			if (
@@ -763,25 +747,22 @@ export class SubagentActivityPatchStore {
 		let changed = false;
 		for (const [key, entry] of [...this.entries].sort(([, a], [, b]) => a.order - b.order)) {
 			const { parentToolUseId, header, meta } = entry.update;
-			const targetExists = current.some(
-				(message) =>
-					messageBody(message).some(
-						(block) => block.type === "tool_use" && block.id === parentToolUseId,
-					) || message.toolCalls?.some((call) => call.toolUseId === parentToolUseId),
-			);
-			if (!targetExists) {
+			const targets = matchingToolOccurrences(current, parentToolUseId);
+			if (!targets.length) {
 				entry.waiting = true;
 				continue;
 			}
 			// An old replay without comparable timestamps cannot evict a full,
 			// newer authoritative window. Fresh live calls still append normally.
 			const authoritative = entry.waiting
-				? current.flatMap((message) => {
-						const block = messageBody(message).find(
-							(item) => item.type === "tool_use" && item.id === parentToolUseId,
-						);
-						const call = message.toolCalls?.find((item) => item.toolUseId === parentToolUseId);
-						return (block?._subagentActivity ?? call?._subagentActivity)?.latestToolCalls ?? [];
+				? targets.flatMap((item) => {
+						const activity = activityOf(item);
+						if (
+							meta?.subagentNarratorId &&
+							activity?.subagentNarratorId !== meta.subagentNarratorId
+						)
+							return [];
+						return activity?.latestToolCalls ?? [];
 					})
 				: [];
 			if (
@@ -817,9 +798,10 @@ export function patchSubagentActivity(
 ): LivePatchResult {
 	if (!parentToolUseId || !Array.isArray(messages) || messages.length === 0)
 		return unchanged(messages);
-	const result = updateSubagentActivityInMessages(
-		messages as TreeMessage[],
+	const result = updateBoundActivity(
+		messages,
 		parentToolUseId,
+		meta?.subagentNarratorId,
 		(existing) => {
 			// Ownership comes from the persisted/identity channel. A late child tool
 			// frame may enrich an unassigned card, never switch an assigned child.
@@ -891,39 +873,34 @@ export function patchSubagentIdentity(
 	const nextNarratorId = identity.subagentNarratorId ?? null;
 	const nextModel = normalizeModel(identity.model);
 	const nextReasoningEffort = normalizeModel(identity.reasoningEffort);
-	const result = updateSubagentActivityInMessages(
-		messages as TreeMessage[],
-		parentToolUseId,
-		(existing) => {
-			const current = activityForSubagent(existing, nextNarratorId);
-			const resolvedNarratorId = nextNarratorId ?? current?.subagentNarratorId ?? null;
-			const resolvedModel = nextModel ?? normalizeModel(current?.model);
-			const resolvedReasoningEffort =
-				nextReasoningEffort ?? normalizeModel(current?.reasoningEffort);
-			// Returning the SAME reference tells the walker nothing changed, which keeps
-			// a duplicate event from forcing a pointless rebuild.
-			if (
-				current &&
-				current.subagentNarratorId === resolvedNarratorId &&
-				normalizeModel(current.model) === resolvedModel &&
-				normalizeModel(current.reasoningEffort) === resolvedReasoningEffort &&
-				(!identity.modelInheritance ||
-					sameModelInheritance(current.modelInheritance, identity.modelInheritance))
-			) {
-				return current;
-			}
-			return {
-				...(current ?? { latestToolCalls: [] }),
-				subagentNarratorId: resolvedNarratorId,
-				model: resolvedModel,
-				...(resolvedReasoningEffort ? { reasoningEffort: resolvedReasoningEffort } : {}),
-				...((identity.modelInheritance ?? current?.modelInheritance)
-					? { modelInheritance: identity.modelInheritance ?? current?.modelInheritance }
-					: {}),
-				latestToolCalls: current?.latestToolCalls ?? [],
-			};
-		},
-	);
+	const result = updateBoundActivity(messages, parentToolUseId, nextNarratorId, (existing) => {
+		const current = activityForSubagent(existing, nextNarratorId);
+		const resolvedNarratorId = nextNarratorId ?? current?.subagentNarratorId ?? null;
+		const resolvedModel = nextModel ?? normalizeModel(current?.model);
+		const resolvedReasoningEffort = nextReasoningEffort ?? normalizeModel(current?.reasoningEffort);
+		// Returning the SAME reference tells the walker nothing changed, which keeps
+		// a duplicate event from forcing a pointless rebuild.
+		if (
+			current &&
+			current.subagentNarratorId === resolvedNarratorId &&
+			normalizeModel(current.model) === resolvedModel &&
+			normalizeModel(current.reasoningEffort) === resolvedReasoningEffort &&
+			(!identity.modelInheritance ||
+				sameModelInheritance(current.modelInheritance, identity.modelInheritance))
+		) {
+			return current;
+		}
+		return {
+			...(current ?? { latestToolCalls: [] }),
+			subagentNarratorId: resolvedNarratorId,
+			model: resolvedModel,
+			...(resolvedReasoningEffort ? { reasoningEffort: resolvedReasoningEffort } : {}),
+			...((identity.modelInheritance ?? current?.modelInheritance)
+				? { modelInheritance: identity.modelInheritance ?? current?.modelInheritance }
+				: {}),
+			latestToolCalls: current?.latestToolCalls ?? [],
+		};
+	});
 	return result.changed ? result : unchanged(messages);
 }
 
@@ -940,24 +917,20 @@ export function patchSubagentNested(
 	nested: SubagentNestedSummary,
 ): LivePatchResult {
 	if (!toolUseId || !Array.isArray(messages) || messages.length === 0) return unchanged(messages);
-	const result = updateSubagentActivityInMessages(
-		messages as TreeMessage[],
-		toolUseId,
-		(current) => {
-			const base: SubagentActivitySummary = current ?? {
-				subagentNarratorId,
-				model: null,
-				latestToolCalls: [],
-			};
-			if (base.subagentNarratorId && base.subagentNarratorId !== subagentNarratorId) return current;
-			if (nested.total === 0) {
-				if (!base.nested) return current;
-				const { nested: _gone, ...rest } = base;
-				return rest;
-			}
-			return { ...base, nested };
-		},
-	);
+	const result = updateBoundActivity(messages, toolUseId, subagentNarratorId, (current) => {
+		const base: SubagentActivitySummary = current ?? {
+			subagentNarratorId,
+			model: null,
+			latestToolCalls: [],
+		};
+		if (base.subagentNarratorId && base.subagentNarratorId !== subagentNarratorId) return current;
+		if (nested.total === 0) {
+			if (!base.nested) return current;
+			const { nested: _gone, ...rest } = base;
+			return rest;
+		}
+		return { ...base, nested };
+	});
 	return result.changed ? result : unchanged(messages);
 }
 
@@ -976,9 +949,10 @@ export function patchSubagentActivitySnapshots(
 	let changed = false;
 	for (const snapshot of snapshots) {
 		if (!snapshot?.parentToolUseId || !snapshot.activity) continue;
-		const result = updateSubagentActivityInMessages(
-			current as TreeMessage[],
+		const result = updateBoundActivity(
+			current,
 			snapshot.parentToolUseId,
+			snapshot.activity.subagentNarratorId,
 			(existing) => replaceSubagentActivitySnapshot(snapshot.activity, existing),
 		);
 		if (!result.changed) continue;

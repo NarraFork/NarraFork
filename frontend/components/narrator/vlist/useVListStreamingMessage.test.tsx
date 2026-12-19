@@ -816,6 +816,33 @@ describe("real streaming hook / local WS / coordinator / DOM handoff", () => {
 			expect(h.live()).toBeNull();
 		});
 	});
+	it("keeps the live tool across a namesake commit and ignores an old completion", async () => {
+		await withStream(async (h) => {
+			await h.frame({
+				type: "tool_started",
+				toolUseId: "reused",
+				toolCallId: "new",
+				toolName: "Bash",
+				input: { command: "new" },
+			});
+			await h.raf();
+			await h.commit([{ ...tool("reused"), tcId: "old", status: "success" }]);
+			await h.raf();
+			expect(h.live()?.toolCalls[0]?.id).toBe("new");
+			await h.frame({
+				type: "tool_completed",
+				toolUseId: "reused",
+				toolCallId: "old",
+				output: "wrong",
+				status: "success",
+			});
+			await h.raf();
+			expect(h.live()?.toolCalls[0]?.status).toBe("initializing");
+			await h.commit([{ ...tool("reused"), tcId: "new", status: "running" }]);
+			await h.raf();
+			expect(h.live()).toBeNull();
+		});
+	});
 	it("retiring the last tool never retires unrelated reasoning and text", async () => {
 		await withStream(async (h) => {
 			await h.delta(content("reasoning", "r1", REASON));

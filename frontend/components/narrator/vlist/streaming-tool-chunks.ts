@@ -178,6 +178,9 @@ export function createStreamingToolStore(): StreamingToolStore {
 }
 
 export interface ToolChunkEvent {
+	blockId?: string | null;
+	toolCallId?: string | null;
+	executionAttempt?: number;
 	toolUseId: string;
 	toolName: string;
 	inputCharsTotal: number;
@@ -208,12 +211,13 @@ export function applyStreamingToolChunk(store: StreamingToolStore, event: ToolCh
 		: store.get(event.toolUseId);
 	// A promoted tool (started/completed) owns its state through the lifecycle
 	// events below; a late argument chunk must not demote it back to "streaming".
-	if (existing?._started) return false;
+	if (existing?._started || (existing && differentTool(existing, event))) return false;
 
 	const fields = foldStreamingToolFields(existing, event);
 
 	store.set(event.toolUseId, {
 		...existing,
+		...streamBinding(event),
 		toolUseId: event.toolUseId,
 		toolName: event.toolName,
 		inputCharsTotal: event.inputCharsTotal,
@@ -231,6 +235,7 @@ export function applyStreamingToolChunk(store: StreamingToolStore, event: ToolCh
 }
 
 export interface ToolStartedEvent {
+	blockId?: string | null;
 	toolCallId?: string | null;
 	executionAttempt?: number;
 	streamingEditOrigin?: StreamingEditOrigin;
@@ -288,17 +293,34 @@ export function applyStreamingToolStarted(
 		? event.input.textDocument
 		: undefined;
 	if (document && isRetiredStreamingDocument(store, event.toolUseId, document)) return false;
-	const existing = document
+	let existing = document
 		? switchStreamingDocument(store, event.toolUseId, document)
 		: store.get(event.toolUseId);
-	if (
-		existing?.toolCallId &&
-		existing.toolCallId === event.toolCallId &&
-		existing.executionAttempt !== undefined &&
-		event.executionAttempt !== undefined &&
-		event.executionAttempt < existing.executionAttempt
-	)
-		return false;
+	if (existing) {
+		const terminal = (LIVE_TOOL_PHASE_RANK[existing._status ?? ""] ?? 0) >= 3;
+		const sameLedger = existing.toolCallId && existing.toolCallId === event.toolCallId;
+		if (
+			sameLedger &&
+			existing.executionAttempt != null &&
+			event.executionAttempt != null &&
+			event.executionAttempt < existing.executionAttempt
+		)
+			return false;
+		if (differentTool(existing, event)) {
+			// Only a completed occurrence or explicit newer attempt may give up its slot.
+			if (
+				!terminal &&
+				!(
+					sameLedger &&
+					event.executionAttempt != null &&
+					existing.executionAttempt != null &&
+					event.executionAttempt > existing.executionAttempt
+				)
+			)
+				return false;
+			existing = undefined;
+		} else if (terminal) return false;
+	}
 	store.set(event.toolUseId, {
 		inputCharsTotal: existing?.inputCharsTotal ?? 0,
 		...existing,
@@ -307,8 +329,7 @@ export function applyStreamingToolStarted(
 		// entry with a placeholder name (it gets no name of its own), and `...existing`
 		// would otherwise let that placeholder shadow the real one this event carries.
 		toolName: event.toolName || existing?.toolName || UNKNOWN_TOOL_NAME,
-		...(event.toolCallId ? { toolCallId: event.toolCallId } : {}),
-		...(event.executionAttempt !== undefined ? { executionAttempt: event.executionAttempt } : {}),
+		...streamBinding(event),
 		_started: true,
 		// Field-scoped guard: everything else in this object still merges normally.
 		_status: resolveLiveToolStatus(existing?._status, "initializing"),
@@ -444,7 +465,27 @@ export function applyStreamingToolLongRunning(
 	return true;
 }
 
-export interface ToolCompletedEvent {
+type StreamingBinding = Pick<ToolStartedEvent, "toolCallId" | "blockId" | "executionAttempt">;
+
+function streamBinding(event: StreamingBinding) {
+	return {
+		...(event.blockId ? { blockId: event.blockId } : {}),
+		...(event.toolCallId ? { toolCallId: event.toolCallId } : {}),
+		...(event.executionAttempt != null ? { executionAttempt: event.executionAttempt } : {}),
+	};
+}
+
+function differentTool(current: StreamingBinding, event: StreamingBinding) {
+	return !!(
+		(current.toolCallId && event.toolCallId && current.toolCallId !== event.toolCallId) ||
+		(current.blockId && event.blockId && current.blockId !== event.blockId) ||
+		(current.executionAttempt != null &&
+			event.executionAttempt != null &&
+			current.executionAttempt !== event.executionAttempt)
+	);
+}
+
+export interface ToolCompletedEvent extends StreamingBinding {
 	toolUseId: string;
 	status: string;
 	output?: unknown;
@@ -465,9 +506,10 @@ export function applyStreamingToolCompleted(
 	event: ToolCompletedEvent,
 ): boolean {
 	const existing = store.get(event.toolUseId);
-	if (!existing) return false;
+	if (!existing || differentTool(existing, event)) return false;
 	store.set(event.toolUseId, {
 		...existing,
+		...streamBinding(event),
 		_started: true,
 		_status: event.status,
 		...(event.output !== undefined ? { _output: event.output } : {}),
@@ -531,7 +573,7 @@ export function dropPersistedStreamingTools(
 	for (const toolUseId of [...store.keys()]) {
 		if (!persistedToolUseIds.has(toolUseId)) continue;
 		const chunk = store.get(toolUseId);
-		if (chunk?.textDocument && matchesDocument && !matchesDocument(chunk)) continue;
+		if (chunk && matchesDocument && !matchesDocument(chunk)) continue;
 		store.delete(toolUseId);
 		changed = true;
 	}

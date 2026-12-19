@@ -6,6 +6,7 @@ export interface ResizePermissionForm {
 export type ResizePermissionResolver = (
 	toolUseId: string,
 	width: number,
+	toolCallId?: string,
 ) => ResizePermissionForm | undefined;
 
 /**
@@ -35,7 +36,10 @@ export function reflowPermissionForms(
 	let next: Record<string, unknown> | undefined;
 	if (record.permissionForm && typeof record.toolUseId === "string") {
 		const old = record.permissionForm as ResizePermissionForm;
-		const form = resolve?.(record.toolUseId, width) ?? { prediction: old.prediction };
+		const ref = record.toolDetailRef as { toolCallId?: string } | undefined;
+		const form = resolve?.(record.toolUseId, width, ref?.toolCallId) ?? {
+			prediction: old.prediction,
+		};
 		if (form.prediction !== old.prediction || form.height !== old.height)
 			next = { ...record, permissionForm: form };
 	}
