@@ -19,6 +19,9 @@ func TestExecutorProxyEnv(t *testing.T) {
 		t.Fatal("a remote executor took proxy settings")
 	}
 	h.EnableProxyEnv()
+	// Each transport connection dispatches to its own handler set, which must
+	// keep the method enabled.
+	h = h.ConnectionScoped()
 
 	if _, err := h.ExecutorProxyEnv(map[string]any{"vars": map[string]any{
 		"https_proxy": "http://proxy.example:8080",

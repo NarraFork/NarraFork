@@ -68,6 +68,7 @@ func (h *Handlers) ConnectionScoped() *Handlers {
 	scoped.sessions = h.sessions
 	scoped.reexec = h.reexec
 	scoped.drain = h.drain
+	scoped.proxyEnv = h.proxyEnv
 	scoped.peerHolds = h.peerHolds
 	return scoped
 }
