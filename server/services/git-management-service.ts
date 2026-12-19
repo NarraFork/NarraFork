@@ -40,7 +40,11 @@ import {
 	validateGitStatusQuery,
 } from "./git-status-query";
 import { type GitWorkspaceTarget, normalizeWorkspacePath } from "./git-workspace";
-import { localExecutorGitBackend } from "./local-executor-git";
+import {
+	localExecutorGitBackend,
+	localExecutorGitFallsBack,
+	withInProcessGitFallback,
+} from "./local-executor-git";
 import { createRemoteGitService, getRemoteGitStatusQueryKey } from "./remote-git-service";
 import type { WorkspaceAttributionScope } from "./workspace-modification-view";
 
@@ -53,8 +57,10 @@ eventBus.on("git:workspace_invalidated", ({ queryKey }) => {
 
 /**
  * The Git service for an authorized target. A local target runs in this process, or
- * on the local executor when `git.workspace` routes there (`workspace.executorRoutes`;
- * from S1 only when chosen, and then never quietly in-process).
+ * on the local executor when `git.workspace` routes there (`workspace.executorRoutes`
+ * and the route's stage). On the `auto` route a call the executor could not serve
+ * (a write it never received, a read whose executor went away) runs in this process
+ * instead; set to `executor`, such a call fails rather than quietly running here.
  */
 export async function gitManagementService(target: GitWorkspaceTarget, signal?: AbortSignal) {
 	if (!target.backend)
@@ -63,7 +69,8 @@ export async function gitManagementService(target: GitWorkspaceTarget, signal?: 
 		return createRemoteGitService(target.backend, signal, target.beforeWrite);
 	const executor = await localExecutorGitBackend();
 	if (!executor) return gitService;
-	return createRemoteGitService(
+	const fallBack = await localExecutorGitFallsBack();
+	const service = createRemoteGitService(
 		executor,
 		{
 			signal,
@@ -72,10 +79,12 @@ export async function gitManagementService(target: GitWorkspaceTarget, signal?: 
 				serializeWrite: withWorktreeLock,
 				afterWrite: invalidateStatus,
 				hostIdentity: (cwd) => gitService.hostIdentity(cwd),
+				fallBack,
 			},
 		},
 		target.beforeWrite,
 	);
+	return fallBack ? withInProcessGitFallback(service, gitService) : service;
 }
 
 /**
