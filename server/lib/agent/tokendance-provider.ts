@@ -234,16 +234,19 @@ export class TokenDanceProvider implements ProviderAdapter {
 			.digest("hex");
 	}
 
-	private resolveRoute(model: string) {
+	private resolveRoute(model: string, replay: boolean) {
 		if (!this.config || this.config.disabled)
 			throw new Error("TokenDance connection is not configured or is disabled.");
 		assertTokenDanceConnection(this.config.generation, this.config.apiKey);
 		const parsed = parseModelId(model);
 		if (parsed.provider && parsed.provider !== "tokendance")
 			throw new Error("Invalid TokenDance model namespace.");
-		const catalog = getTokenDanceCatalogModels(this.config.models).find(
-			(entry) => entry.id === parsed.model,
-		);
+		// Ordinary requests can carry an explicit catalog (e.g. after a credential import).
+		// Only replay must revalidate the captured route against the current runtime catalog.
+		const models = replay
+			? getTokenDanceCatalogModels(this.config.models)
+			: (this.config.models ?? getTokenDanceCatalogModels());
+		const catalog = models.find((entry) => entry.id === parsed.model);
 		// 设置页为这个模型显式选的协议优先于目录推荐。模型仍必须在目录里，否则没有上下文长度。
 		const override = resolveModelProtocol("tokendance", model);
 		const recommended = catalog && selectTokenDanceProtocol(catalog.supported_protocols);
@@ -263,7 +266,7 @@ export class TokenDanceProvider implements ProviderAdapter {
 		model: string,
 		isolated: boolean,
 	): { delegate: ProviderAdapter; protocol: string } {
-		const { parsed, catalog, protocol, connection } = this.resolveRoute(model);
+		const { parsed, catalog, protocol, connection } = this.resolveRoute(model, isolated);
 		// Only the presentation preference is live; secret/network/generation remain captured.
 		const { toolResultImages } = getTokenDanceRuntimeConfig() ?? connection;
 		if (!isolated && this.delegate && this.model === parsed.model) {
@@ -342,7 +345,7 @@ export class TokenDanceProvider implements ProviderAdapter {
 			...params,
 			onRequestStart: credentialRequestStart(
 				params.onRequestStart,
-				() => this.resolveRoute(model).protocol === protocol,
+				() => this.resolveRoute(model, true).protocol === protocol,
 			),
 			conversationId: `${params.conversationId}:tokendance:${this.sessionScope}`,
 			transportSessionKey: scope(params.transportSessionKey),
