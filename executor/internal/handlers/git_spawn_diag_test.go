@@ -17,18 +17,28 @@ func TestDiagGitSpawnTiming(t *testing.T) {
 		t.Skip("diagnostic")
 	}
 	root := canonicalFixturePath(t, t.TempDir())
-	gitTestRun(t, root, "init", "-b", "main")
-	gitTestRun(t, root, "config", "user.name", "Diag")
-	gitTestRun(t, root, "config", "user.email", "diag@example.invalid")
-	gitTestRun(t, root, "config", "core.autocrlf", "false")
+	setup := func(args ...string) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("setup git %v: %v: %s", args, err, out)
+		}
+	}
+	setupStart := time.Now()
+	setup("init", "-b", "main")
+	setup("config", "user.name", "Diag")
+	setup("config", "user.email", "diag@example.invalid")
+	setup("config", "core.autocrlf", "false")
 	for dir := 0; dir < 40; dir++ {
 		_ = os.MkdirAll(filepath.Join(root, fmt.Sprintf("d%d", dir)), 0o755)
 		for file := 0; file < 50; file++ {
 			_ = os.WriteFile(filepath.Join(root, fmt.Sprintf("d%d", dir), fmt.Sprintf("f%d.txt", file)), []byte(fmt.Sprintf("line %d/%d\n", dir, file)), 0o600)
 		}
 	}
-	gitTestRun(t, root, "add", ".")
-	gitTestRun(t, root, "commit", "-q", "-m", "tree")
+	addStart := time.Now()
+	setup("add", ".")
+	fmt.Printf("DIAG setup: write %v, git add %v\n", addStart.Sub(setupStart), time.Since(addStart))
+	setup("commit", "-q", "-m", "tree")
 	for file := 0; file < 50; file++ {
 		_ = os.WriteFile(filepath.Join(root, fmt.Sprintf("d%d", file%40), fmt.Sprintf("f%d.txt", file)), []byte("edited\n"), 0o600)
 	}

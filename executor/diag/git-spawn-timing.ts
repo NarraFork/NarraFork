@@ -30,7 +30,9 @@ async function report(name: string, fn: () => Promise<unknown> | unknown) {
 		times.push(performance.now() - s);
 	}
 	times.sort((a, b) => a - b);
-	console.log(`DIAG bun ${name.padEnd(40)} p50 ${times[7]?.toFixed(1)} ms  min ${times[0]?.toFixed(1)} ms`);
+	console.log(
+		`DIAG bun ${name.padEnd(40)} p50 ${times[7]?.toFixed(1)} ms  min ${times[0]?.toFixed(1)} ms`,
+	);
 }
 const spawnAsync = async (...args: string[]) => {
 	const p = Bun.spawn(["git", ...args], { cwd: root, stdout: "pipe", stderr: "pipe" });
@@ -39,7 +41,16 @@ const spawnAsync = async (...args: string[]) => {
 };
 await report("spawnSync git --version", () => git("--version"));
 await report("spawn git --version", () => spawnAsync("--version"));
-await report("spawn git rev-parse --show-toplevel", () => spawnAsync("rev-parse", "--show-toplevel"));
+await report("spawn git rev-parse --show-toplevel", () =>
+	spawnAsync("rev-parse", "--show-toplevel"),
+);
 await report("spawn git status porcelain all", () =>
-	spawnAsync("-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--untracked-files=all"),
+	spawnAsync(
+		"-c",
+		"core.fsmonitor=false",
+		"status",
+		"--porcelain=v1",
+		"-z",
+		"--untracked-files=all",
+	),
 );
