@@ -118,11 +118,19 @@ const NAV_BRAND_ROW_HEIGHT = 32;
 const NAV_ACTIONS_GAP_ABOVE = 6;
 /**
  * How the brand row gives way when the sidebar is too narrow for all of it, as flex-shrink
- * factors. The brand never shrinks; the version gives way first, then the open workspace's
+ * factors. The brand does not shrink (unless it alone would leave the buttons no room,
+ * NAV_BRAND_ROW_RESERVED_PX); the version gives way first, then the open workspace's
  * name (its button keeps its icon, WorkspaceSwitcher). Flexbox weighs a factor by the item's
  * width, so the version's is the larger one although it is the narrower item.
  */
 const NAV_BRAND_ROW_SHRINK = { version: 10, workspace: 1 } as const;
+/**
+ * What the brand leaves for the rest of its row at the least: the workspace button at its
+ * narrowest (34px), the bell (28px) and the gaps (4 + 2 before the version, 4 before the
+ * workspace button, 4 - 2 before the bell). A longer instance name (up to 40 characters)
+ * truncates instead of pushing the bell out of a narrow sidebar or a phone's drawer.
+ */
+const NAV_BRAND_ROW_RESERVED_PX = 74;
 /**
  * Width the brand shrinks into when collapsed: the 72px column less 8px each side. It
  * sits at x = 20 (16px navbar padding + the row's 4px), so nav-collapsed.css also
@@ -268,14 +276,23 @@ export function NavTopSection({
 				    its full width and the version, then the open workspace's name, give way when
 				    the sidebar is narrow (NAV_BRAND_ROW_SHRINK). They used to be two groups, the
 				    right one rigid: with a long workspace name it kept its 140px and pushed into
-				    the left one, whose brand then ran under the workspace button. */}
+				    the left one, whose brand then ran under the workspace button. Only a brand
+				    too wide to leave the buttons room truncates (NAV_BRAND_ROW_RESERVED_PX). */}
 				<Tooltip
 					label={t(storedCollapsed ? "expandSidebar" : "collapseSidebar")}
 					position="right"
 					openDelay={400}
 					disabled={isMobile}
 				>
-					<Group gap={6} wrap="nowrap" style={{ flexShrink: 0 }}>
+					<Group
+						gap={6}
+						wrap="nowrap"
+						style={{
+							flexShrink: 0,
+							minWidth: 0,
+							maxWidth: `calc(100% - ${NAV_BRAND_ROW_RESERVED_PX}px)`,
+						}}
+					>
 						<BrandTitle
 							ref={brandRef}
 							order={4}
@@ -285,7 +302,9 @@ export function NavTopSection({
 							style={{
 								cursor: "pointer",
 								userSelect: "none",
-								flexShrink: 0,
+								// Shrinks only under the group's cap above; its lines truncate
+								// (nav-collapsed.css).
+								minWidth: 0,
 								// Collapsed: the name and its attribution line shrink together to fit
 								// the column (nav-collapsed.css). A transform, so the row keeps its height.
 								"--nf-nav-brand-scale": brandScale,

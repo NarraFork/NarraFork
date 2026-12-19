@@ -1,8 +1,9 @@
 /**
  * Browser fixture of the sidebar's brand row (`NavTopSection`): the real component in the app's
  * shell, with the sidebar as wide as a test asks and a workspace open, so `WorkspaceSwitcher`
- * shows its name. The test server answers the workspace list; every other read fails, which the
- * row shows as it would (the default brand, the bell's unknown count).
+ * shows its name. The test server answers the workspace list and the instance's branding (its
+ * name, when a test renames it); every other read fails, which the row shows as it would (the
+ * bell's unknown count).
  */
 import "@mantine/core/styles.css";
 import "../../styles/nav-collapsed.css";
@@ -95,6 +96,15 @@ function box(selector: string): Box | null {
 	return { left, right, width };
 }
 
+/** Whether a click at the middle of `selector`'s box lands on it (nothing painted over it). */
+function hittable(selector: string): boolean {
+	const el = document.querySelector(selector);
+	if (!el) return false;
+	const { left, top, width, height } = el.getBoundingClientRect();
+	const hit = document.elementFromPoint(left + width / 2, top + height / 2);
+	return !!hit && (hit === el || el.contains(hit));
+}
+
 /** Where the row's items are, and whether the brand and the workspace's name fit their boxes. */
 export function measure() {
 	const title = document.querySelector<HTMLElement>(".nf-nav-brand .mantine-Title-root");
@@ -102,10 +112,14 @@ export function measure() {
 	return {
 		navbar: box('[data-testid="navbar"]'),
 		brand: box(".nf-nav-brand"),
+		brandText: title?.textContent ?? null,
 		brandTextWidth: title?.scrollWidth ?? null,
+		brandTruncated: title ? title.scrollWidth > title.clientWidth : null,
 		version: box("[data-nav-version]"),
 		workspace: name ? box('button[aria-label="Workspaces"]') : null,
 		workspaceNameTruncated: name ? name.scrollWidth > name.clientWidth : null,
 		bell: box('[data-testid="notification-bell"]'),
+		bellHittable: hittable('[data-testid="notification-bell"]'),
+		workspaceHittable: hittable('button[aria-label="Workspaces"]'),
 	};
 }
