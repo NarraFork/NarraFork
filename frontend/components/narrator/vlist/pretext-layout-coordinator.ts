@@ -9,6 +9,7 @@ import {
 import { resetPreparedMarkdownCache } from "@shared/pretext-layout/prepared-markdown-cache";
 import { getTypographyRevision } from "@shared/pretext-layout/typography";
 import { MessageSegmentationCache } from "../message/message-segments";
+import { isNestedRow } from "../message/nested-rows";
 import type { NarratorMsg } from "../narrator-panel-types";
 import { withCommittedToolFrames } from "./committed-tool-frame";
 import {
@@ -180,6 +181,9 @@ export function captureCoordinatorAnchor(
 	);
 }
 
+// Limit extra location reads per recovery. Each verified interval also
+// includes intervening inserts, irrespective of HTTP/WS delivery order.
+const MAX_ENDPOINT_ASKS = 8;
 export class PretextLayoutCoordinator {
 	private readonly streamingBlockCache = new StreamingBlockCache();
 	private readonly segmentationCache = new MessageSegmentationCache();
@@ -206,6 +210,8 @@ export class PretextLayoutCoordinator {
 	private readonly sessionEpoch = pretextSessionEpoch();
 	private input: PretextDocumentInput | undefined;
 	private deletedMessageIds = new Set<string>();
+	/** Only ids, not card bodies. Several inserts at one source arrive out of order. */
+	private readonly detachedAsks = new Set<string>();
 	/** Seq projection version, separate from the layout cache's messageVersion. */
 	private structureVersion: number | undefined;
 	private recovery?: HistoryRecovery;
@@ -213,6 +219,7 @@ export class PretextLayoutCoordinator {
 	private pendingBarrierCheck?: ReturnType<typeof setTimeout>;
 	private recoveryView?: () => PrependView;
 	private awaitingHistoryBarrier = false;
+	private recoveryNeedsRounds = false;
 	private narrowRecovery = false;
 	private pendingWindowRefresh:
 		| {
@@ -333,6 +340,7 @@ export class PretextLayoutCoordinator {
 		}
 
 		this.stopRecovery();
+		this.detachedAsks.clear();
 		pending?.controller.abort();
 		this.failedFillCursor = null;
 		this.olderController?.abort();
@@ -621,6 +629,7 @@ export class PretextLayoutCoordinator {
 			if (!isAroundCurrent()) return this.current;
 			const commitGeneration = this.advanceGeneration();
 			this.input = input;
+			this.detachedAsks.clear();
 			this.structureVersion = input.messageVersion;
 			const resized = resizeEpoch !== this.resizeEpoch || this.current.resizePreview === true;
 			const targetBuild = resized ? (this.lastBuildOptions ?? buildOptions) : buildOptions;
@@ -1029,11 +1038,20 @@ export class PretextLayoutCoordinator {
 	 * creating a second bubble; genuinely new tail rows use the append path's geometry.
 	 */
 	upsertMessage(message: TreeMessage, getView?: () => PrependView): boolean {
-		if (this.deferDuringRecovery()) return true;
 		const ask = askInPassingBlock(message);
-		if (ask) this.askMutationEpoch++;
 		if (!this.input || !this.lastBuildOptions) return false;
 		if (ask && this.deletedMessageIds.has(message.id)) return true;
+		// HTTP and WS both enter here, even if an earlier recovery still owns
+		// the window. The follow-up must not stop one row before the new card.
+		const endpointAsk =
+			ask &&
+			this.loadOptions.fetchManifest &&
+			this.input.hasNext &&
+			this.input.messages.findLast((row) => !isNestedRow(row))?.id === ask.sourceMessageId;
+		if (endpointAsk && this.detachedAsks.size < MAX_ENDPOINT_ASKS)
+			this.detachedAsks.add(message.id);
+		if (this.deferDuringRecovery()) return true;
+		if (ask) this.askMutationEpoch++;
 		const existed = this.input.messages.some((row) => row.id === message.id);
 		const askAnchoredInWindow =
 			!!ask && this.input.messages.some((row) => row.id === ask.sourceMessageId);
@@ -1058,6 +1076,7 @@ export class PretextLayoutCoordinator {
 		// A declined ask is structurally ambiguous: never fall through to a generic
 		// append just because its stale seq happens to exceed our tail.
 		if (ask && !askResult) return false;
+		if (askResult) this.detachedAsks.delete(message.id);
 		const result = askResult ?? upsertLoadedMessage(this.input.messages, message);
 		if (askResult && !existed) this.structureVersion = message.askInsertVersion;
 		else if (result.changed && !ask) this.structureVersion = undefined;
@@ -1178,6 +1197,7 @@ export class PretextLayoutCoordinator {
 		this.recovery = undefined;
 		this.historyRetrying = false;
 		this.recoveryView = undefined;
+		this.recoveryNeedsRounds = false;
 		this.awaitingHistoryBarrier = false;
 		this.narrowRecovery = false;
 	}
@@ -1246,6 +1266,7 @@ export class PretextLayoutCoordinator {
 			this.pendingWindowRefresh?.controller.abort();
 			this.pendingWindowRefresh = undefined;
 		}
+		if (phase === "ready") this.recoveryNeedsRounds = true;
 		this.recoveryView = getView;
 		if (phase === "check" && this.awaitingHistoryBarrier) {
 			// Manual retry may refresh the visible rows while the socket is down.
@@ -1272,7 +1293,13 @@ export class PretextLayoutCoordinator {
 				},
 				(complete) => {
 					if (this.recovery !== owner) return;
-					if (complete) this.recovery = undefined;
+					if (complete) {
+						this.recovery = undefined;
+						if (this.recoveryNeedsRounds) {
+							this.recoveryNeedsRounds = false;
+							this.loadOptions.onRecoveredRounds?.(id, this.input?.rounds);
+						}
+					}
 					this.historyRetrying = !complete;
 					if (this.current.historyRetrying !== this.historyRetrying) {
 						this.current = { ...this.current, historyRetrying: this.historyRetrying };
@@ -1300,6 +1327,7 @@ export class PretextLayoutCoordinator {
 		const generation = this.generation;
 		const sessionEpoch = pretextSessionEpoch();
 		const askMutationEpoch = this.askMutationEpoch;
+		const recoveryAskIds = [...this.detachedAsks];
 		if (!input || !narratorId || !this.lastBuildOptions) return Promise.resolve(false);
 		const previous = this.pendingWindowRefresh;
 		if (
@@ -1347,6 +1375,7 @@ export class PretextLayoutCoordinator {
 							...loadOptions,
 							signal: controller.signal,
 							windowTimeoutMs,
+							recoveryAskIds,
 							recoveryPinned: () => getView().pinnedToBottom,
 							recoverSlice: this.narrowRecovery,
 							recoveryAnchor: () => {
@@ -1390,6 +1419,7 @@ export class PretextLayoutCoordinator {
 					commitGeneration,
 				);
 				if (!current() || this.askMutationEpoch !== askMutationEpoch) throw superseded();
+				for (const id of recoveryAskIds) this.detachedAsks.delete(id);
 				this.narrowRecovery = false;
 				return true;
 			} catch (error) {
@@ -1515,7 +1545,10 @@ export class PretextLayoutCoordinator {
 		}
 		const alreadyDeleted =
 			deletedIds.length > 0 && deletedIds.every((id) => this.deletedMessageIds.has(id));
-		for (const id of deletedIds) this.deletedMessageIds.add(id);
+		for (const id of deletedIds) {
+			this.deletedMessageIds.add(id);
+			this.detachedAsks.delete(id);
+		}
 		// Bound replay protection to this document's recent mutations.
 		while (this.deletedMessageIds.size > 2048) {
 			const oldest = this.deletedMessageIds.values().next().value;
@@ -1766,6 +1799,7 @@ export class PretextLayoutCoordinator {
 
 	cancel(): void {
 		this.stopRecovery();
+		this.detachedAsks.clear();
 		this.advanceGeneration();
 		this.pendingLoad?.controller.abort();
 		this.olderController?.abort();
@@ -1872,6 +1906,7 @@ export class PretextLayoutCoordinator {
 		this.loadingOlder = false;
 		this.streamingMessage = null;
 		this.input = cached;
+		this.detachedAsks.clear();
 		// Cached input can contain version-neutral live mutations: its measure-cache
 		// version is not proof of the current seq projection version.
 		this.structureVersion = undefined;

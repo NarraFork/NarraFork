@@ -120,6 +120,112 @@ function fixture(initial: TreeMessage[], current: TreeMessage[]) {
 const ids = (co: PretextLayoutCoordinator) => co.getSnapshot().input?.messages.map((m) => m.id);
 
 describe("verified history window", () => {
+	for (const hasPrev of [false, true])
+		test(`v2-only: a deleted first ID is not a denied document (hasPrev=${hasPrev})`, async () => {
+			const co = new PretextLayoutCoordinator();
+			const a = text("A", 10),
+				b = text("B", 15),
+				c = text("C", 18);
+			const n = `deleted-v2-${hasPrev}`;
+			const { source } = fixture([a, b], [b, c]);
+			let locates = 0,
+				pages = 0;
+			source.fetchManifest = async () => null;
+			source.locateMessage = async () => {
+				locates++;
+				throw Object.assign(new Error("missing message"), { status: 404 });
+			};
+			source.fetchPage = async (_, q) => {
+				if (pages++ === 0) return { ...page([a, b]), hasPrev };
+				expect(q.afterSeq).toBe(hasPrev ? 9 : -1);
+				return { ...page([b, c], 2), hasPrev };
+			};
+			await co.load(n, options, source);
+			try {
+				expect(await co.historyRecovery("ready", view)).toBe(true);
+				expect(ids(co)).toEqual(["B", "C"]);
+				expect(locates).toBe(hasPrev ? 1 : 0);
+				source.fetchPage = async () => {
+					throw Object.assign(new Error("missing document"), { status: 404 });
+				};
+				co.setLoadOptions(source);
+				await co.historyRecovery("ready", view);
+				expect(co.getSnapshot().input).toBeUndefined();
+			} finally {
+				co.cancel();
+			}
+		});
+	for (const mode of ["http", "ws", "during-recovery", "v2"])
+		test(`detached endpoint ask is included without admitting unrelated tail: ${mode}`, async () => {
+			const co = new PretextLayoutCoordinator();
+			const a = text("A", 5),
+				c = text("C", 40),
+				tail = text("tail", 60);
+			const card = rowWithElements({ ...text("ask", 41), role: "system", askInsertVersion: 10 }, [
+				{ type: "ask_in_passing", sourceMessageId: "C", status: "pending" },
+			]) as TreeMessage;
+			const rows = [a, c, tail];
+			const { source } = fixture([tail], rows);
+			const fetch = source.fetchPage as NonNullable<typeof source.fetchPage>;
+			source.fetchPage = async (...args) => {
+				if (args[1].aroundSeq != null) return { ...page([a, c]), hasNext: true };
+				if (mode === "v2" && args[1].afterSeq != null) return page(rows);
+				return fetch(...args);
+			};
+			if (mode === "v2") source.fetchManifest = async () => null;
+			await co.load(`detached-${mode}`, options, source);
+			await co.loadAround(40, options);
+			try {
+				expect(await co.historyRecovery("ready", view)).toBe(true);
+				expect(ids(co)).toEqual(["A", "C"]);
+				if (mode === "during-recovery") await co.historyRecovery("begin", view);
+				// The acknowledged seq may already be stale: a second insert shifts the card.
+				rows.splice(2, 0, text("intervening", 41), { ...card, seq: 42 });
+				const ack = mode === "ws" ? { ...card, askInsertVersion: undefined } : card;
+				const handled = co.upsertMessage(ack, view);
+				if (!handled) await co.refreshAskInPassing(view);
+				else await co.historyRecovery("ready", view);
+				expect(ids(co)).toEqual(["A", "C", "intervening", "ask"]);
+				expect(co.getSnapshot().input?.newestLoadedSeq).toBe(42);
+				expect(co.getSnapshot().hasNext).toBe(true);
+				co.upsertMessage({ ...card }, view);
+				expect(ids(co)).toEqual(["A", "C", "intervening", "ask"]);
+			} finally {
+				co.cancel();
+			}
+		});
+	test("a moved endpoint ask must be present on a bounded retry, not just located", async () => {
+		const a = text("A", 1),
+			c = text("C", 40),
+			other = text("other", 41),
+			ask = text("ask", 42);
+		const previous = {
+			messages: [a, c],
+			hasPrev: false,
+			hasNext: true,
+			messageVersion: 0,
+			oldestLoadedSeq: 1,
+		};
+		const { source } = fixture([a, c], [a, c, other, ask]);
+		let shifted = false,
+			aroundReads = 0;
+		source.locateMessage = async (_, id) => ({ seq: id === "ask" ? (shifted ? 42 : 41) : 40 });
+		const read = (recoverSlice: boolean) =>
+			refreshPretextDocumentWindow("ask-moved", previous, {
+				...source,
+				recoveryAskIds: ["ask"],
+				recoverSlice,
+			});
+		expect(await read(false)).toBeUndefined();
+		source.fetchPage = async (_, q) => {
+			aroundReads++;
+			return { ...page(q.aroundSeq === 42 ? [c, other, ask] : [c, other]), hasNext: true };
+		};
+		expect(await read(true)).toBeUndefined();
+		shifted = true;
+		expect((await read(true))?.messages).toEqual([c, other, ask]);
+		expect(aroundReads).toBe(2);
+	});
 	for (const path of ["manifest", "tail", "around", "older", "newer"])
 		test(`${path} 404 retires visible and cached private content`, async () => {
 			const n = `revoked-${path}`;
@@ -155,6 +261,85 @@ describe("verified history window", () => {
 			expect(peekCachedPretextDocument(n)).toBeNull();
 			co.cancel();
 		});
+	test("one fresh tail verifies a pinned first screen, but never appends a disjoint C", async () => {
+		const a = text("A", 10),
+			before = tool("M", 12),
+			after = { ...before, blocks: [...before.blocks, ...text("B", 12).blocks] },
+			c = text("C", 19);
+		const previous = {
+			messages: [a, before],
+			hasPrev: true,
+			hasNext: false,
+			oldestLoadedSeq: 10,
+			messageVersion: 1,
+		};
+		for (const moved of [false, true]) {
+			const current = moved ? [a, after, c] : [a, after];
+			const { source } = fixture(previous.messages, current);
+			let requests = 0;
+			const fetch = source.fetchPage as NonNullable<typeof source.fetchPage>;
+			source.fetchPage = async (...args) => {
+				requests++;
+				if (args[1].afterSeq != null) return fetch(...args);
+				expect(args[1].limit).toBe(2);
+				return { ...page(current.slice(-2)), hasPrev: true };
+			};
+			const manifestFetch = source.fetchManifest as NonNullable<typeof source.fetchManifest>;
+			source.fetchManifest = async (...args) => {
+				requests++;
+				return manifestFetch(...args);
+			};
+			source.locateMessage = async () => {
+				requests++;
+				return { seq: 10 };
+			};
+			const next = await refreshPretextDocumentWindow("first-screen", previous, {
+				...source,
+				recoveryPinned: () => true,
+			});
+			expect(next?.messages).toEqual(current);
+			expect(requests).toBe(moved ? 5 : 1);
+		}
+	});
+	test("publish only verified post-subscription round seeds and request missing projections once", async () => {
+		const co = new PretextLayoutCoordinator();
+		const first = text("first", 4);
+		const { source } = fixture([first], [first]);
+		const projections: unknown[] = [];
+		const rounds = { rounds: [], hasMore: true };
+		let stage = "initial";
+		source.fetchPage = async () => ({
+			...page([first]),
+			hasPrev: true,
+			rounds:
+				stage === "initial"
+					? { rounds: [], hasMore: false }
+					: stage === "omitted"
+						? undefined
+						: rounds,
+		});
+		source.onRecoveredRounds = (id, page) => projections.push([id, page]);
+		const pinned = () => ({ ...view(), pinnedToBottom: true });
+		try {
+			await co.load("rounds", options, source);
+			await co.historyRecovery("begin", pinned);
+			expect(projections).toEqual([]);
+			stage = "verified";
+			await co.historyRecovery("ready", pinned);
+			expect(projections).toEqual([["rounds", rounds]]);
+			await co.historyRecovery("check", pinned);
+			expect(projections).toHaveLength(1);
+			stage = "omitted";
+			await co.historyRecovery("begin", pinned);
+			await co.historyRecovery("ready", pinned);
+			expect(projections).toEqual([
+				["rounds", rounds],
+				["rounds", undefined],
+			]);
+		} finally {
+			co.cancel();
+		}
+	});
 	test("a blocked socket still checks warm content, then ready requires a fresh post-barrier read", async () => {
 		const co = new PretextLayoutCoordinator();
 		const a = text("A", 0),

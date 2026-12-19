@@ -26,7 +26,7 @@ interface WindowReader {
 	maxRows: number;
 	pageSize: number;
 	changed: () => void;
-	locate: (id: string) => Promise<number>;
+	bounds: RecoveryBounds;
 	manifest: (
 		after: number,
 		through: number | undefined,
@@ -114,6 +114,60 @@ function canReuse(row: TreeMessage | undefined, ref: NarratorWindowRow) {
 	);
 }
 
+export interface RecoveryBounds {
+	start: number;
+	headId?: string;
+	end?: number;
+	endId?: string;
+}
+
+/** Resolve both endpoints once, even when the peer turns out to be v2-only.
+ * A missing location is not an access decision: the document read still
+ * authorizes the holder. Never use an acknowledged ask's possibly stale seq. */
+export async function resolveRecoveryBounds(
+	previous: PretextDocumentInput,
+	locate: (id: string) => Promise<number>,
+	asks: readonly string[] = [],
+): Promise<RecoveryBounds> {
+	const position = async (id: string) => {
+		try {
+			const seq = await locate(id);
+			if (!validSeq(seq)) throw new IncompleteWindow("Invalid narrator history location");
+			return seq;
+		} catch (error) {
+			if ((error as { status?: number }).status === 404) return undefined;
+			throw error;
+		}
+	};
+	const bounds: RecoveryBounds = { start: -1 };
+	const first = previous.messages.find((row) => !isNestedRow(row));
+	if (previous.hasPrev && first) {
+		const current = await position(first.id);
+		const seq = current ?? first.seq;
+		if (seq == null || !validSeq(seq))
+			throw new IncompleteWindow("Missing narrator head coordinate");
+		bounds.start = seq - 1;
+		if (current != null) bounds.headId = first.id;
+	}
+	if (previous.hasNext) {
+		const last = previous.messages.findLast((row) => !isNestedRow(row));
+		if (!last) throw new IncompleteWindow("Missing narrator end coordinate");
+		const current = await position(last.id);
+		const end = current ?? last.seq;
+		if (end == null || !validSeq(end))
+			throw new IncompleteWindow("Invalid narrator end coordinate");
+		bounds.end = end;
+		if (current != null) bounds.endId = last.id;
+		for (const id of asks) {
+			const seq = await position(id);
+			if (seq == null || seq <= bounds.end) continue;
+			bounds.end = seq;
+			bounds.endId = id;
+		}
+	}
+	return bounds;
+}
+
 /** Compare membership twice around bounded, unpinned REST pages. Appends past
  * the first ceiling cannot invalidate this read. A changed ref *inside* the
  * interval must never be smuggled in by a stale page or a cached suffix. */
@@ -121,27 +175,15 @@ export async function reconcileHistoryWindow(
 	previous: PretextDocumentInput,
 	reader: WindowReader,
 ): Promise<PretextDocumentInput | null> {
-	const top = previous.messages.filter((row) => !isNestedRow(row));
-	const first = top[0];
-	const last = top.at(-1);
-	const locate = async (row: TreeMessage) => {
-		try {
-			const seq = await reader.locate(row.id);
-			if (!validSeq(seq)) throw new IncompleteWindow("Invalid narrator history location");
-			return seq;
-		} catch (error) {
-			// A deleted boundary has no location. Resolve membership at its old
-			// position instead. The manifest request independently checks access.
-			if ((error as { status?: number }).status === 404 && row.seq != null && validSeq(row.seq))
-				return row.seq;
-			throw error;
-		}
-	};
-	const start = previous.hasPrev && first ? (await locate(first)) - 1 : -1;
-	const end = previous.hasNext && last ? await locate(last) : undefined;
+	const last = previous.messages.findLast((row) => !isNestedRow(row));
+	const { start, end, endId, headId } = reader.bounds;
 	const initial = await readRefs(reader, start, end);
 	if (!initial) return null;
 	const { rows, through, more, version } = initial;
+	if (more && endId && endId !== last?.id)
+		throw new IncompleteWindow("Pending ask exceeds recovery range");
+	if ((headId && rows[0]?.id !== headId) || (!more && endId && rows.at(-1)?.id !== endId))
+		throw new IncompleteWindow("Narrator recovery boundary moved");
 	// A reader at the live edge should not be stranded on the first 500
 	// missed messages. A fresh tail is a contiguous window, never a splice.
 	if (more && reader.pinned && !previous.hasNext) return reader.tail();

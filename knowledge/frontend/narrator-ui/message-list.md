@@ -92,7 +92,7 @@ keywords:
   - team-event
   - Mermaid
 status: draft
-verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
+verified_at: a283fbf4cf75b6aa854e7acc587ede56e669d1fc
 ---
 # 消息列表
 
@@ -125,7 +125,7 @@ verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
 - LOD 存取（`hooks/useNarratorLod.ts`）：每个叙述者各记一个 `narrafork_lod:<id>`；只有“设为默认”才写 `narrafork_lod_default`；打开时先用叙述者自己的，其次全局默认，再次 4。`narrafork_lod_schema`=4（v1→v2 把旧 1–6 迁到 1–5，v3→v4 把曾附加的 L6 收回 5）。
 - 左侧轮次导航轨（`vlist/round-rail/`）：
   - 叙述者正文左右各留 24px，桌面和移动端共用 `NARRATOR_ROW_GUTTER_PX`，左侧轮轨的点击区域与边距等宽。自定义 `dataSource` 仍用每侧 16px。
-  - 左侧轮次轨（`round-rail/RoundRail.tsx`）仅在真实叙述者（非自定义 `dataSource` 且非 `suspended`）且 `rounds.length >= 2` 时显示；首屏由 `pretext-document` 搭便车返回初始索引，WS 追加/编辑/删除统一失效刷新；点击跳转按 `align: "top"` 对齐视口顶部，桌面键盘激活（`detail === 0`）打开选择器并管理焦点。
+  - 左侧轮次轨（`round-rail/RoundRail.tsx`）仅在真实叙述者（非自定义 `dataSource` 且非 `suspended`）且 `rounds.length >= 2` 时显示；首屏由 `pretext-document` 搭便车返回初始索引。订阅后的核验完成时，`onRecoveredRounds` 用新尾页附带的索引更新查询缓存，缺失时才单独重取。WS 追加/编辑/删除统一失效刷新；点击跳转按 `align: "top"` 对齐视口顶部，桌面键盘激活（`detail === 0`）打开选择器并管理焦点。
   - 轨道按指针类型分流：鼠标划过即出摘要卡、点哪根跳哪根（`tapToOpen` 让窄屏下的点击改为弹列表）；触屏 / 触控笔按住上下拖动实时出摘要卡（卡片放在手指上方，`round-rail-geometry.ts:scrubCardTop`），松手跳转，往右拖离轨道超过 `SCRUB_CANCEL_DISTANCE_PX` 再松手取消，拖出窗口上下沿按距离持续翻页（`scrubEdgeDirection` / `scrubEdgeIntervalMs`）；轨道设 `touch-action: none`，拖动不滚正文，拖动中的 touch 事件不冒泡给消息列表（否则会解除贴底跟随），拖动松手后补发的 click 忽略。触屏轻点（`isScrubTap`：位移 ≤8px 且 ≤300ms）不在松手时跳，交给 click：窄屏照旧弹列表，收藏开关只在列表里。横条行高钉死为 `TICK_HEIGHT_PX`，收藏圆点只外溢，窗口按固定节距算的位置才与实际一致；摘要卡按窗口和各裁剪祖先（含消息滚动区）的可见交集定宽，折行后再量高；视口坐标按 CSS 缩放换算到轨道内，分屏变化或长文本到达时重新夹边。仅当卡片高于可用空间时允许卡片内部滚动；切到另一轮时从头显示，同轮异步补充内容或改宽不重置滚动位置。
   - 摘要卡（`RoundCard` 的 `preview` 形态）原话最多 4 行、回复缩略最多 5 行，宽度最多 360px、窄屏按可用宽度收窄；列表行仍是一行 / 两行。索引只带短文本，摘要卡的长文本在出卡时按轨道当前这一屏经 WebSocket 取（`round-rail/round-previews.ts:RoundPreviewLoader`、`useRoundPreviews.ts`，轨道的 `getPreview` / `onPreviewWindow`）：按 seq 缓存、在途去重；缓存项记下取时的短文本与回复时间，变了就作废重取；失败 / 超时（8s）/ 没连上时卡片用短文本，失败的轮冷却 15s 再试。
   - `round-rail.browser.test.ts` 在初次测量和缩放窗格后等待目标刻度进入可见范围且轨道平移动画结束，确认预览序号后才断言边界与点击目标。
@@ -138,11 +138,13 @@ verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
   - 反思卡片的 `failed`（未完成检查）和 `cancelled`（明确拒绝）由 `reflectionResolvedStatus` 分开；`useVListLabels.ts:reflectionTitleLabels` 须同时提供 `Failed` 和 `Cancelled` 标题给测量与渲染。
 - canonical 窗口重验与纯几何重排分离（`pretext-layout-coordinator.ts`）：宽度/字体/头部等 rebuild 通过保留窗口读取来 retarget commit generation，不中止并重发相同 locate/page 链；完成时取最新 buildOptions、viewport 与 anchor。loadOlder/真实结构变更、强制 reload、会话/来源/授权变化仍取消旧数据读取；401/403 清无权缓存。`setSuspended` 取消 transport/older/refresh，但保留 loaded input 与滚动锚点。
 - 原生列表（未传 `dataSource`）才接 `fetchManifest` 与 `onHistoryRecovery`。初订和重连等[本订阅的流式快照](../data-flow.md)后再核对历史，不能把布局版本、最新 WS 消息或暖缓存当成已读到尾的证明。暖恢复先画旧窗口，`isolateRestoredRows` 隔开未经核验的邻行，避免漏掉中间行时把两侧工具永久合组。
-- `pretext-window-recovery.ts:reconcileHistoryWindow` 根据已加载范围定位边界。仍有更新页（`hasNext`）的窗口以原末行定位为上界；已加载到尾部的窗口取[清单](../../narrator/messages/refs-paging.md)首读的 `throughSeq`，不追随后续追加。按实际 `seq` 续读，不能假设序号连续。缺口超过行数预算时，贴底窗口取新的连续尾页，上滚窗口只发布已核对的连续部分，保留 `hasNext`，不拼接断开的两段。超过分页、字节或时限预算，下一轮改读有界尾页或当前阅读锚点附近的切片。
+- 已贴底、有更早页且整个窗口不超过单页上限时，先重读同大小的最新尾页。仍贴底且页内包含旧首行或已覆盖全部历史，直接以这份已授权的连续页替换；否则继续按清单核验，不拼接两段历史。
+- `pretext-window-recovery.ts:resolveRecoveryBounds` 根据已加载范围定位边界，`reconcileHistoryWindow` 按该范围核验。仍有更新页（`hasNext`）的窗口以原末行定位为上界；已加载到尾部的窗口取[清单](../../narrator/messages/refs-paging.md)首读的 `throughSeq`，不追随后续追加。按实际 `seq` 续读，不能假设序号连续。缺口超过行数预算时，贴底窗口取新的连续尾页，上滚窗口只发布已核对的连续部分，保留 `hasNext`，不拼接断开的两段。超过分页、字节或时限预算，下一轮改读有界尾页或当前阅读锚点附近的切片。
 - 清单标记可复用后，还要求原 REST 对象只含一个已封口的具名纯文本块，消息 ID、`seq`、正文与状态修订、`windowDisplayKey` 都匹配。旧末行、带嵌套行的消息、工具行、占位行或实时补丁替换过的对象等都从展示页重读，相邻缺口合并请求。
   - 非空窗口补齐后复读同范围清单，核对成员次序及复用条件；不要求全局版本不变，也不承诺跨页强快照。
   - 从历史中段开始查却已无可见行时，取一页尾部恢复可用游标。单条边界定位的 404 按原位置重新查询清单，仍须通过读权限检查。
-  - 旧服务端忽略清单参数返回 v2 页时回到原分页路径，不当成空清单。
+  - 旧服务端忽略清单参数返回 v2 页时复用同一定位结果，按版本固定的分页路径重读，不再查询已删除的首行 ID。单条位置 404 不代表撤权，展示页自身的 404 仍清空文档。
+  - 脱尾窗口末行发起的顺带提问（`ask_in_passing`）若不能凭相邻结构版本直接插入，HTTP 和 WS 共用的 `upsertMessage` 在延后结构更新前记下卡片 ID（最多 8 个）。按真实位置把核验区间延伸到卡片，不按回执中的旧 `seq` 拼接；窗口超限时围绕卡片缩窗并确认卡片存在。普通刷新不扩展原上界。
 - 清单与正文分页共用 100 页、32 MiB 和最长 10 秒预算。`HistoryRecovery` 同一窗口只跑一次在途重验；期间收到持久化追加就安排下一次核对，不把未经核对的尾行塞进分组和暖缓存。提交前 `mergeRecoveryPatches` 按消息、工具、账本 ID 与执行尝试合并读取期间的实时更新：保留同次调用的完成结果或最新流式输出与进度，不让旧输出覆盖新尝试或已完成的 REST 行。
 - 临时失败或无法确认完整窗口时保留已显示的历史，提示 `historyRecoveryRetrying`，自动退避重试并允许手动重试。
 - `subscribe_denied` 或原生历史页、清单返回 401/403/404 时，`denyCachedWindow` 撤下内容、使文档与尾页缓存失效，并停止重试。没有私有文档时同步撤下超大消息详情、工具检查器与全文查看器。

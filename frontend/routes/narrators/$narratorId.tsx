@@ -340,14 +340,17 @@ function NarratorDetailPage() {
 	}, [narratorId]);
 
 	// Badges need only the lightweight ACL/count snapshot, never terminal entities.
-	const { data: uiSummary } = useNarratorUiSummary(narratorId);
+	// The route renders neither badge nor terminal actions until detail resolves.
+	// Avoid opening an HTTP read just to cancel it on the first WS connection.
+	const summaryId = narrator && !narratorError && (!isBot || monitoring) ? narratorId : "";
+	const { data: uiSummary } = useNarratorUiSummary(summaryId);
 	const runningCount = uiSummary?.activeTerminalCount ?? 0;
 	const hasRunningTerminal = runningCount > 0;
 	const { mutate: createTerminal } = useCreateNarratorTerminal(narratorId);
 	const terminalCapability = useTerminalCapability();
 	// Only a viewer known to have write access gets an auto-created terminal: not a read-only
 	// one (the server would refuse it), and not before the answer has arrived.
-	const canOpenTerminals = useCanOpenTerminals(narratorId);
+	const canOpenTerminals = useCanOpenTerminals(summaryId);
 	const terminalSupported = terminalCapability.supported && canOpenTerminals === true;
 
 	// Terminal drawer for mobile

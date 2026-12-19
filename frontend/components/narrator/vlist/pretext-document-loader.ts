@@ -9,6 +9,7 @@ import {
 	IncompleteWindow,
 	reconcileHistoryWindow,
 	rememberHistoryPage,
+	resolveRecoveryBounds,
 } from "./pretext-window-recovery";
 
 export type PretextDocumentFetchPage = (
@@ -38,12 +39,15 @@ export interface PretextDocumentLoadOptions {
 	/** Hard safety bound for one exact-layout build. */
 	maxMessages?: number;
 	fetchPage?: PretextDocumentFetchPage;
+	/** Acknowledged Ask in Passing cards anchored at the detached endpoint. */
+	recoveryAskIds?: readonly string[];
 	recoveryAnchor?: () => string | undefined;
 	/** After a budget failure, replace only the current reader's bounded slice. */
 	recoverSlice?: boolean;
 	/** Re-resolved at the end of the first manifest scan, not captured at mount. */
 	recoveryPinned?: () => boolean;
 	onRecoveryDrift?: () => void;
+	onRecoveredRounds?: (narratorId: string, page?: NarratorRoundsPage) => void;
 	/** Only native narrator documents use the private scoped history handshake. */
 	fetchManifest?: typeof narratorsApi.getPretextWindowManifest;
 	locateMessage?: (
@@ -487,7 +491,7 @@ async function readForwardWindow(
 				Math.max(500, previous.messages.length + 100),
 			)
 		: resolveMaxMessages(options.maxMessages);
-	const detachedEnd = previous?.hasNext
+	let detachedEnd = previous?.hasNext
 		? previous.messages.findLast((message) => !isNestedRow(message))?.id
 		: undefined;
 	if (previous?.hasNext && !detachedEnd && !options.fetchManifest)
@@ -512,6 +516,8 @@ async function readForwardWindow(
 	try {
 		const fetchManifest = options.fetchManifest;
 		let usedPages = 0;
+		let afterSeq = FROM_START_AFTER_SEQ;
+		let expectedHead = previous?.messages[0]?.id;
 		if (previous && fetchManifest) {
 			const fetchPage = resolveFetchPage(options.fetchPage);
 			const locate = options.locateMessage ?? narratorsApi.getMessageLocation;
@@ -550,16 +556,27 @@ async function readForwardWindow(
 				remainingBytes -= bytes;
 				return result;
 			};
-			const tail = async () => {
+			const tail = async (limit = pageSize) => {
 				const page = await read(
-					(budget) => fetchPage(narratorId, { ...budget, limit: pageSize }),
+					(budget) => fetchPage(narratorId, { ...budget, limit }),
 					(value) => unreportedPageBytes(value, remainingBytes),
 				);
 				assertValidMessageVersion(page.messageVersion);
-				if (page.hasNext || (page.messages.length ? !pageRange(page, pageSize) : page.hasPrev))
+				if (page.hasNext || (page.messages.length ? !pageRange(page, limit) : page.hasPrev))
 					throw new IncompleteWindow("Invalid narrator tail");
 				rememberHistoryPage(page);
 				return { ...page, oldestLoadedSeq: page.minSeq, newestLoadedSeq: page.maxSeq };
+			};
+			const locateSeq = async (id: string) => {
+				checkDeadline();
+				if (usedPages++ >= MAX_WINDOW_PAGES)
+					throw new IncompleteWindow("Narrator recovery exceeded its request budget");
+				return (
+					await readWithinWindowBudget(
+						() => locate(narratorId, id, controller.signal),
+						controller.signal,
+					)
+				).seq;
 			};
 			// A bound must cause a smaller next read, not an infinite retry of
 			// identical work. Preserve the visible message if the reader is detached.
@@ -572,16 +589,18 @@ async function readForwardWindow(
 					return tail();
 				const anchorId = options.recoveryAnchor?.();
 				const anchor = previous.messages.find((row) => row.id === anchorId) ?? previous.messages[0];
+				// If a previous walk could not reach a pending form, center the
+				// bounded retry on the form rather than silently losing the ACK.
 				let aroundSeq = anchor?.seq;
-				try {
-					aroundSeq = (
-						await readWithinWindowBudget(
-							() => locate(narratorId, anchor.id, controller.signal),
-							controller.signal,
-						)
-					).seq;
-				} catch (error) {
-					if ((error as { status?: number }).status !== 404) throw error;
+				let targetId: string | undefined;
+				for (const id of [...(options.recoveryAskIds ?? []), anchor.id]) {
+					try {
+						aroundSeq = await locateSeq(id);
+						if (id !== anchor.id) targetId = id;
+						break;
+					} catch (error) {
+						if ((error as { status?: number }).status !== 404) throw error;
+					}
 				}
 				if (aroundSeq == null || !Number.isSafeInteger(aroundSeq) || aroundSeq < 0)
 					throw new IncompleteWindow("Missing recovery anchor");
@@ -590,6 +609,8 @@ async function readForwardWindow(
 					(value) => unreportedPageBytes(value, remainingBytes),
 				);
 				assertValidMessageVersion(page.messageVersion);
+				if (targetId && !page.messages.some((row) => row.id === targetId))
+					throw new IncompleteWindow("Narrator ask moved during slice recovery");
 				if (!page.messages.length) return tail();
 				const range = pageRange(page, pageSize);
 				if (!range) throw new IncompleteWindow("Invalid narrator recovery slice");
@@ -603,6 +624,24 @@ async function readForwardWindow(
 					hasNext: page.hasNext,
 				};
 			}
+			// A single fresh post-subscription page certifies its own membership
+			// and bodies. Most cold first screens are exactly this tail. Never stitch
+			// it onto an older prefix, or trim the reader's history if the tail moved.
+			if (
+				previous.hasPrev &&
+				!previous.hasNext &&
+				previous.messages.length > 0 &&
+				previous.messages.length <= pageSize &&
+				options.recoveryPinned?.()
+			) {
+				const fresh = await tail(previous.messages.length);
+				if (
+					options.recoveryPinned() &&
+					(!fresh.hasPrev || fresh.messages.some((row) => row.id === previous.messages[0].id))
+				)
+					return fresh;
+			}
+			const bounds = await resolveRecoveryBounds(previous, locateSeq, options.recoveryAskIds);
 			const recovered = await reconcileHistoryWindow(previous, {
 				pageSize,
 				get pinned() {
@@ -611,13 +650,7 @@ async function readForwardWindow(
 				changed: () => options.onRecoveryDrift?.(),
 				maxRows: maxMessages,
 				tail,
-				locate: async (id) =>
-					(
-						await readWithinWindowBudget(
-							() => locate(narratorId, id, controller.signal),
-							controller.signal,
-						)
-					).seq,
+				bounds,
 				manifest: (afterSeq, throughSeq, limit) =>
 					read(
 						(budget) => fetchManifest(narratorId, { ...budget, afterSeq, throughSeq, limit }),
@@ -639,9 +672,13 @@ async function readForwardWindow(
 			if (recovered) return recovered;
 			// A v2-only peer ignored the new parameter. Use the existing pinned walk.
 			if (!previous.messages.length) return tail();
-		}
-		let afterSeq = FROM_START_AFTER_SEQ;
-		if (previous) {
+			afterSeq = bounds.start;
+			expectedHead = bounds.headId;
+			if (previous.hasNext) {
+				if (!bounds.endId) return tail();
+				detachedEnd = bounds.endId;
+			}
+		} else if (previous) {
 			const locate = options.locateMessage ?? narratorsApi.getMessageLocation;
 			const location = await readWithinWindowBudget(
 				() => locate(narratorId, previous.messages[0].id, controller.signal),
@@ -698,7 +735,7 @@ async function readForwardWindow(
 				throw new IncompleteWindow("pretext document pages overlap or did not advance");
 			if (previous && pageIndex === 0) {
 				// A concurrent insertion between locate and fetch can shift the boundary.
-				if (page.messages[0].id !== previous.messages[0].id || range.minSeq !== afterSeq + 1)
+				if (expectedHead && (page.messages[0].id !== expectedHead || range.minSeq !== afterSeq + 1))
 					throw new IncompleteWindow("pretext document head changed");
 				hasPrev = page.hasPrev;
 			}

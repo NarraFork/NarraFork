@@ -44,7 +44,7 @@ keywords:
   - archivedWithNarratorId
   - narrator:status_changed
 status: draft
-verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
+verified_at: a283fbf4cf75b6aa854e7acc587ede56e669d1fc
 ---
 # 运行与停止
 
@@ -77,6 +77,7 @@ verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
 - `server/services/narrator-executor.ts:executeAgentLoop`。
 - `narrator-session-state.ts`：`ActiveNarrator` 与缓冲邮箱/待决权限等内存状态类型；`withNarratorWorkAdmission` 还把这次工作的数据库读放进根会话的读范围，让一个团队的读在读池里和别的团队轮流（见 [Worker 隔离](../../platform/workers.md)）；`narrator-subagent.ts` 只是子代理模块（alias/team/executor/runner/tools）的再导出桶。
 - 前端：`hooks/useNarrator.ts`（列表/分页/详情及文件树状态、回退预览等 hooks）、`lib/api/narrators.ts`（API 客户端）、`routes/narrators/`（`$narratorId`、`archived`、`index`、`workspace`）、`types/narrator.ts`（待决权限与异步提问类型）、`lib/agent-reference-store.ts`（按 WS 订阅的 agent 引用状态 unknown/unavailable/ready）、`hooks/useNarratorReadable.ts`（能否打开某会话，沿用 `useNarrator` 的请求与缓存）。
+- 会话路由可按 ID 并行预加载历史尾页；详情可用并确定进入会话界面（而非 Bot 聊天页）后，才启用徽标和终端权限共用的 `ui-summary`，避免首连取消尚无消费者的读取。权限未知仍不开放终端。
 - 测试：`server/services/__tests__/narrator-session-loop.test.ts`、`narrator-executor.test.ts`。
 
 ## 改它时

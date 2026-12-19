@@ -2138,9 +2138,21 @@ export const PretextExactMessageList = memo(
 			// the document effect keys on this object, so an inline literal would
 			// reload the document on every render.
 			const nativeHistory = !dataSource;
+			const queryClient = useQueryClient();
+			// A post-subscription tail already carries the current round index.
+			// Only a recovery without that projection needs a separate request.
+			const onRecoveredRounds = useCallback(
+				(id: string, page?: NarratorRoundsPage) => {
+					const queryKey = narratorRoundsQueryKey(id);
+					if (page) queryClient.setQueryData(queryKey, page);
+					else void queryClient.invalidateQueries({ queryKey });
+				},
+				[queryClient],
+			);
 			const loadOptions = useMemo(
 				() => ({
 					fetchManifest: nativeHistory ? narratorsApi.getPretextWindowManifest : undefined,
+					onRecoveredRounds: nativeHistory ? onRecoveredRounds : undefined,
 					...(dataSource?.fetchPage ? { fetchPage: dataSource.fetchPage } : {}),
 					...(dataSource?.locateMessage ? { locateMessage: dataSource.locateMessage } : {}),
 					refreshWindow: dataSource?.refreshWindow,
@@ -2150,6 +2162,7 @@ export const PretextExactMessageList = memo(
 				}),
 				[
 					nativeHistory,
+					onRecoveredRounds,
 					dataSource?.fetchPage,
 					dataSource?.locateMessage,
 					dataSource?.refreshWindow,
@@ -2432,7 +2445,6 @@ export const PretextExactMessageList = memo(
 			// bubble, while a later delivery-state or edit event still replaces the loaded row.
 			// New mid-window rows fall back to the structural reload; compact markers keep
 			// their existing exact insert fast path.
-			const queryClient = useQueryClient();
 			const invalidateNarratorRounds = useCallback(() => {
 				if (!narratorId || dataSource) return;
 				void queryClient.invalidateQueries({ queryKey: narratorRoundsQueryKey(narratorId) });
@@ -2554,7 +2566,6 @@ export const PretextExactMessageList = memo(
 							if (phase === "ready") {
 								initialRevisionSyncRef.current = false;
 								translationVisibility?.resume();
-								invalidateNarratorRounds();
 							}
 							pretextDocument.historyRecovery(phase);
 						}

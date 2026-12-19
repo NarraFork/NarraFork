@@ -6,6 +6,7 @@ import {
 	windowDisplayKey,
 } from "@shared/narrator-window";
 import { type SQL, sql } from "drizzle-orm";
+import type { BunSQLDatabase } from "drizzle-orm/bun-sql";
 import { activeDatabaseBackend, db, postgresRuntime } from "../db";
 import { narratorMessages } from "../db/schema";
 import { readQuery } from "../db/worker-read";
@@ -123,6 +124,26 @@ function manifestRow(row: Projection): NarratorWindowRow {
 	return displayKey ? { ...result, reusable: true, displayKey } : result;
 }
 
+type PgWindowTransaction = Parameters<Parameters<BunSQLDatabase["transaction"]>[0]>[0];
+
+function readPostgresWindow<T extends Record<string, SQL>>(
+	pgDb: BunSQLDatabase,
+	fields: T,
+	source: SQL,
+	options: ReturnType<typeof narratorSurfaceReadOptions> & {
+		maxRows: number;
+		diagnosticSource: string;
+	},
+) {
+	async function readWindowSection(tx: PgWindowTransaction) {
+		const remaining = narratorSurfaceReadOptions(options).timeoutMs;
+		await tx.execute(sql`SELECT set_config('statement_timeout', ${`${remaining}ms`}, true)`);
+		assertDisplayReadActive(options.signal, options.deadlineAt);
+		return readQuery(tx.select(fields).from(source).limit(options.maxRows), options);
+	}
+	return pgDb.transaction((tx) => readWindowSection(tx), { accessMode: "read only" });
+}
+
 /** Match the ascending document page: already materialized holder refs, not a
  * walk or eager backfill of the lazy ancestor. No client-supplied message IDs. */
 export async function getPretextWindowManifest(
@@ -158,15 +179,7 @@ export async function getPretextWindowManifest(
 					503,
 					"DISPLAY_PAGE_READER_UNAVAILABLE",
 				);
-			return postgresRuntime.client.db.transaction(
-				async (tx) => {
-					const remaining = narratorSurfaceReadOptions(budget).timeoutMs;
-					await tx.execute(sql`SELECT set_config('statement_timeout', ${`${remaining}ms`}, true)`);
-					assertDisplayReadActive(budget.signal, budget.deadlineAt);
-					return readQuery(tx.select(fields).from(source).limit(maxRows), options);
-				},
-				{ accessMode: "read only" },
-			);
+			return readPostgresWindow(postgresRuntime.client.db, fields, source, options);
 		}
 		return readQuery(db.select(fields).from(source).limit(maxRows), options);
 	}
