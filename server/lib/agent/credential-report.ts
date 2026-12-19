@@ -1,4 +1,26 @@
-import type { ProviderAdapter } from "./provider";
+import type { ChatParams, ProviderAdapter } from "./provider";
+
+/** Each layer contributes its own request-time identity without losing the delegate's checks. */
+export function credentialRequestStart(
+	onRequestStart: ChatParams["onRequestStart"],
+	isCurrent: () => boolean,
+	credentialId?: string,
+): ChatParams["onRequestStart"] {
+	if (!onRequestStart) return undefined;
+	return (info) =>
+		onRequestStart({
+			...info,
+			...(credentialId !== undefined ? { credentialId } : {}),
+			validateCredential: () => {
+				try {
+					return isCurrent() && info?.validateCredential?.() !== false;
+				} catch {
+					// A removed route or expired runtime generation is no longer usable.
+					return false;
+				}
+			},
+		});
+}
 
 /**
  * Make an adapter that runs on exactly one credential name it on every accounted path:
@@ -8,24 +30,23 @@ import type { ProviderAdapter } from "./provider";
  *
  * The instance is patched in place rather than wrapped, so `instanceof` checks,
  * state set by `prepareForModel`, and hooks the registry attaches afterwards
- * (`isDiagnosticConnectionCurrent`) keep working on the same object.
+ * (`isConnectionCurrent`) keep working on the same object.
  */
 export function reportCredentialId<T extends ProviderAdapter>(adapter: T, credentialId: string): T {
 	const chat = adapter.chat.bind(adapter);
+	const isCurrent = () => adapter.isConnectionCurrent?.() !== false;
 	adapter.chat = async function* (params) {
-		const onRequestStart = params.onRequestStart;
+		const { replay } = params;
+		if (
+			replay &&
+			((replay.credentialId !== undefined && replay.credentialId !== credentialId) ||
+				!isCurrent() ||
+				replay.validateCredential?.() === false)
+		)
+			throw new Error("The parent credential is unavailable");
 		for await (const event of chat({
 			...params,
-			onRequestStart:
-				onRequestStart &&
-				((info) =>
-					onRequestStart({
-						...info,
-						credentialId,
-						validateDiagnosticCredential: () =>
-							adapter.isDiagnosticConnectionCurrent?.() !== false &&
-							info?.validateDiagnosticCredential?.() !== false,
-					})),
+			onRequestStart: credentialRequestStart(params.onRequestStart, isCurrent, credentialId),
 		})) {
 			yield { ...event, credentialId };
 		}

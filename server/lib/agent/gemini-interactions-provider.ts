@@ -40,6 +40,7 @@ import { captureResponseStream, sanitizeHeaders } from "./request-dump";
 import { stringifyRequestBody } from "./request-json";
 import { parseJsonTextWithBody } from "./response-body";
 import { unsupportedResponseFormatReason } from "./response-format";
+import { requireGeminiTextCompletion } from "./stream-completion";
 import type { ToolLoadingTarget } from "./tool-loading";
 import { resolveToolJsonSchema } from "./tool-registry";
 import { ApiError, type ResolvedToolDefinition } from "./types";
@@ -315,16 +316,23 @@ export class GeminiInteractionsProvider implements ProviderAdapter {
 			...expandInteractionToolResults((params.toolResults ?? []) as GeminiFunctionResultStep[]),
 		);
 		appendCurrentUserInput(steps, params.content, params.images, params.media);
+		for (const { content } of params.additionalMessages ?? []) {
+			steps.push({ type: "user_input", content });
+		}
 
 		let body = this.buildRequestBody({
 			model: params.model,
 			maxOutputTokens: params.maxOutputTokens,
 			steps,
 			tools: params.tools as GeminiFunctionDeclaration[],
+			textOnly: params.textOnly,
 			systemInstruction,
 			reasoningEffort: params.reasoningEffort,
 			stream: true,
 		});
+		// Files preparation can itself initiate an upload. Check again after async encoding.
+		if (params.replay?.validateCredential?.() === false)
+			throw new Error("Replay credential changed");
 		body = await this.mediaFiles.prepare(body, "interactions", params.signal);
 		await reportInputCharacters(params, body);
 		const bodyText = await stringifyRequestBody(body, params.signal);
@@ -346,6 +354,8 @@ export class GeminiInteractionsProvider implements ProviderAdapter {
 			hasSystem: !!systemInstruction,
 		});
 
+		if (params.replay?.validateCredential?.() === false)
+			throw new Error("Replay credential changed");
 		params.onRequestStart?.();
 		params.streamProgress?.beginAttempt();
 		const response = await this.pfetch(url, {
@@ -374,7 +384,8 @@ export class GeminiInteractionsProvider implements ProviderAdapter {
 				);
 				throw interactionHttpError(response.status, errorText);
 			}
-			yield* this.parseSSEStream(tap.stream);
+			const events = this.parseSSEStream(tap.stream);
+			yield* params.textOnly ? requireGeminiTextCompletion(events) : events;
 		} catch (error) {
 			params.requestDump?.setResponseError(error);
 			throw error;
@@ -473,6 +484,7 @@ export class GeminiInteractionsProvider implements ProviderAdapter {
 		model: string;
 		steps: GeminiInteractionStep[];
 		tools?: GeminiFunctionDeclaration[];
+		textOnly?: boolean;
 		systemInstruction?: string;
 		reasoningEffort?: ChatParams["reasoningEffort"];
 		maxOutputTokens?: number;
@@ -503,6 +515,7 @@ export class GeminiInteractionsProvider implements ProviderAdapter {
 					: effort
 			: mapReasoningEffortToThinking(parseModelId(options.model).model, effort);
 		const generationConfig: Record<string, unknown> = {};
+		if (options.textOnly && options.tools?.length) generationConfig.tool_choice = "none";
 		if (
 			metadata.reasoning?.supported !== false &&
 			(metadata.reasoning?.supported === true ||
@@ -866,7 +879,10 @@ function* parseGeminiSseEvent(
 		eventType === "interaction.budget_exceeded"
 	) {
 		const eventStatus = eventType.slice("interaction.".length);
-		const interaction = envelope.interaction ?? { status: eventStatus };
+		const interaction = {
+			...envelope.interaction,
+			status: envelope.interaction?.status ?? eventStatus,
+		};
 		const usage = interaction.usage ?? envelope.metadata?.total_usage;
 		if (usage) yield { usage: mapUsageStream(usage) };
 		const invalid = mapInteractionStatus(interaction);

@@ -133,7 +133,7 @@ export type OpenAIApiMode = "responses" | "completions" | "codex";
 // Neither the token nor raw authorization belongs in serializable chat parameters.
 const httpTurnStates = new WeakMap<object, { key: string; value: string | null }>();
 function httpTurnState(owner: object, params: ChatParams, scope: unknown[]) {
-	if (!params.turnId || params.diagnostic || params.diagnosticFork) return { value: null };
+	if (!params.turnId || params.textOnly || params.replay) return { value: null };
 	const key = createHash("sha256")
 		.update(JSON.stringify([params.turnId, params.transportSessionKey, ...scope]))
 		.digest("hex");
@@ -362,6 +362,20 @@ export function withCodexNativeTools(
 	return tools;
 }
 
+/** Replays keep the wire declarations, not the current search scope or provider defaults. */
+export function codexChatTools(
+	params: ChatParams,
+	prefix: string,
+	webSearch: boolean,
+	imageGeneration: boolean,
+): unknown[] {
+	if (params.replay) return params.tools;
+	if (params.textOnly) return [];
+	return withCodexNativeTools(params.tools, params.model, {
+		webSearch: webSearch && isNativeSearchChannelFirstEnabled(undefined, prefix, params.model),
+		imageGeneration,
+	});
+}
 /** Declared catalog tiers constrain requests; unknown models keep the selected effort. */
 export function normalizeCodexReasoningEffort(
 	model: string,
@@ -671,53 +685,41 @@ interface OAIStreamChunk {
 }
 
 /**
- * OpenAI-compatible API provider.
- *
- * Supports three API modes:
- *   - "responses"   — Native OpenAI Responses API (/responses endpoint)
- *   - "completions"  — Standard Chat Completions API (/chat/completions)
- *   - "codex"        — Codex gateway over the /responses endpoint, with
- *                       Codex-specific instructions, headers, reasoning config,
- *                       and response stream handling.
- */
-export function diagnosticTransportIdentity(params: ChatParams): string {
-	return params.diagnosticFork
-		? (params.transportSessionKey ?? params.conversationId)
-		: params.conversationId;
-}
-
-/**
  * The prompt cache key a request sends. It follows the conversation except where the
  * caller replays another conversation's prefix (an ask-in-passing aside, or a
- * diagnostic fork of it): the wire session stays the caller's own, the cache key is the
+ * replay of it): the wire session stays the caller's own, the cache key is the
  * one that prefix was cached under.
  */
 export function requestPromptCacheKey(params: ChatParams, codex = false): string {
 	return (
-		(codex ? params.diagnosticFork?.codexPromptCacheKey : undefined) ??
+		(codex ? params.replay?.codexPromptCacheKey : undefined) ??
 		params.promptCacheKey ??
 		params.conversationId
 	);
 }
 
-export function appendDiagnosticOpenAIInput(
+export function applyOpenAIChatOptions(
 	body: Record<string, unknown>,
 	params: ChatParams,
 	responses: boolean,
 ): void {
-	const fork = params.diagnosticFork;
-	if (!fork) return;
-	if (Array.isArray(body.tools) && body.tools.some((tool) => tool?.type !== "function")) {
-		throw new Error("A diagnostic fork cannot replay upstream-hosted tools");
+	// Control execution separately from the declarations that form the cached prefix.
+	if (params.textOnly && Array.isArray(body.tools) && body.tools.length) body.tool_choice = "none";
+	if (!params.additionalMessages?.length) return;
+	const input = body[responses ? "input" : "messages"];
+	if (!Array.isArray(input)) throw new Error("Missing projected chat input");
+	for (const { role, content } of params.additionalMessages) {
+		input.push({ role, content: responses ? [{ type: "input_text", text: content }] : content });
 	}
-	const history = body[responses ? "input" : "messages"];
-	if (!Array.isArray(history)) throw new Error("No projected diagnostic request prefix");
-	history.push({
-		role: "user",
-		content: responses ? [{ type: "input_text", text: fork.suffix }] : fork.suffix,
-	});
 }
 
+function assertReplayCredential(params: ChatParams): void {
+	if (params.replay?.validateCredential?.() === false) {
+		throw new Error("Replay credential changed before dispatch");
+	}
+}
+
+/** OpenAI-compatible chat completions, Responses and Codex transports. */
 export class OpenAIProvider implements ProviderAdapter {
 	/**
 	 * Which API variant to use. Resolved from config on construction.
@@ -1022,10 +1024,6 @@ export class OpenAIProvider implements ProviderAdapter {
 		});
 	}
 
-	supportsDiagnosticFork(): boolean {
-		return true;
-	}
-
 	async *chat(params: ChatParams): AsyncGenerator<ParsedStreamEvent> {
 		this.assertMediaInput(params.model, [params.media, params.history, params.toolResults]);
 		// Use WebSocket mode for codex if enabled
@@ -1113,15 +1111,12 @@ export class OpenAIProvider implements ProviderAdapter {
 
 			// Codex: inject native server-side tools only when the selected model supports them.
 			if (this.apiMode === "codex") {
-				body.tools =
-					params.diagnostic && !params.diagnosticFork
-						? []
-						: withCodexNativeTools(tools, params.model, {
-								webSearch:
-									this.codexWebSearchEnabled &&
-									isNativeSearchChannelFirstEnabled(undefined, this.config.prefix, params.model),
-								imageGeneration: this.codexImageGenerationEnabled,
-							});
+				body.tools = codexChatTools(
+					params,
+					this.config.prefix,
+					this.codexWebSearchEnabled,
+					this.codexImageGenerationEnabled,
+				);
 			}
 
 			const normalizedCodexReasoningEffort =
@@ -1177,17 +1172,13 @@ export class OpenAIProvider implements ProviderAdapter {
 			applyGenericReasoningEffort(body, this.apiMode, params.model, params.reasoningEffort);
 		}
 
-		appendDiagnosticOpenAIInput(body, params, usesResponsesEndpoint(this.apiMode));
-		if ((params.diagnosticFork || this.apiMode !== "codex") && params.conversationId) {
+		if ((params.replay || this.apiMode !== "codex") && params.conversationId) {
 			// OpenAI's prompt cache is per-machine; load-balanced relays need a stable routing key (codex sets its own).
 			body.prompt_cache_key = requestPromptCacheKey(params, this.apiMode === "codex");
 		}
 		applyOpenAIModelMetadata(body, params.model, this.apiMode, params.maxOutputTokens);
-		const requestHeaders = this.buildHeaders(
-			apiKey,
-			diagnosticTransportIdentity(params),
-			codexIdentity,
-		);
+		applyOpenAIChatOptions(body, params, usesResponsesEndpoint(this.apiMode));
+		const requestHeaders = this.buildHeaders(apiKey, params.conversationId, codexIdentity);
 
 		// Both tool continuations and strip-and-retry attempts use the first token.
 		const turnState = codexIdentity
@@ -1233,8 +1224,12 @@ export class OpenAIProvider implements ProviderAdapter {
 				bodyText: await encodeDump(body, bodyText, params.signal),
 			});
 
-			params.diagnosticFork?.validateCredential?.();
-			params.onRequestStart?.();
+			assertReplayCredential(params);
+			params.onRequestStart?.(
+				this.apiMode === "codex"
+					? { projectedTools: Array.isArray(body.tools) ? body.tools : [] }
+					: undefined,
+			);
 			params.streamProgress?.beginAttempt();
 			const response = await this.pfetch(endpoint, {
 				method: "POST",
@@ -1842,7 +1837,7 @@ export class OpenAIProvider implements ProviderAdapter {
 	 * userAgentMode/extraHeaders, which still override everything here.
 	 */
 	private codexRequestIdentity(params: ChatParams): CodexRequestIdentity {
-		const conversationId = diagnosticTransportIdentity(params);
+		const conversationId = params.conversationId;
 		return createCodexRequestIdentity(conversationId, this.codexInstallationId(), {
 			turnId: params.turnId,
 			rootTurnId: params.rootTurnId,
@@ -1944,14 +1939,17 @@ export class OpenAIProvider implements ProviderAdapter {
 		const request = this.buildCodexWebSocketRequest(params);
 		const sessionKey =
 			params.transportSessionKey ?? params.stickySessionKey ?? params.conversationId;
-		const conversationId = diagnosticTransportIdentity(params);
+		const conversationId = params.conversationId;
 		const fingerprint = this.resolveFingerprint(conversationId);
 		const codexIdentity = this.codexRequestIdentity(params);
 		applyCodexIdentityHeaders(fingerprint.headers, codexIdentity);
 
 		try {
 			await reportInputCharacters(params, request);
-			params.onRequestStart?.({ credentialId: this.config.id });
+			params.onRequestStart?.({
+				credentialId: this.config.id,
+				projectedTools: Array.isArray(request.tools) ? request.tools : [],
+			});
 			for await (const event of streamCodexResponsesWebSocket({
 				baseUrl,
 				apiKey,
@@ -1960,14 +1958,14 @@ export class OpenAIProvider implements ProviderAdapter {
 				proxy: this.proxy,
 				sessionKey,
 				conversationId,
-				narratorId: params.diagnosticFork ? sessionKey : params.stickySessionKey,
+				narratorId: params.replay ? sessionKey : params.stickySessionKey,
 				credentialId: this.config.id,
 				model: params.model,
 				request,
 				signal: params.signal,
 				resetSessionBeforeRequest: params.resetUpstreamSession,
-				ephemeralSession: params.diagnostic,
-				validateBeforeDispatch: params.diagnosticFork?.validateCredential,
+				ephemeralSession: params.textOnly,
+				validateBeforeDispatch: params.replay ? () => assertReplayCredential(params) : undefined,
 				userAgent: fingerprint.userAgent,
 				extraHeaders: fingerprint.headers,
 				turnMetadata: codexIdentity.turnMetadata,
@@ -1983,8 +1981,8 @@ export class OpenAIProvider implements ProviderAdapter {
 					status: err.status,
 					error: err.message,
 				});
-				// Diagnostics must not change transport selection for the parent.
-				if (params.diagnostic) throw err;
+				// One-shot calls must not change transport selection for the parent.
+				if (params.textOnly) throw err;
 				this.useWebSocket = false;
 				yield* this.chat(params);
 				return;
@@ -2026,16 +2024,12 @@ export class OpenAIProvider implements ProviderAdapter {
 			stream: true,
 			store: false,
 		};
-		const tools =
-			params.diagnostic && !params.diagnosticFork
-				? []
-				: withCodexNativeTools(params.tools, params.model, {
-						webSearch:
-							this.codexWebSearchEnabled &&
-							isNativeSearchChannelFirstEnabled(undefined, this.config.prefix, params.model),
-						imageGeneration: this.codexImageGenerationEnabled,
-					});
-		request.tools = tools;
+		request.tools = codexChatTools(
+			params,
+			this.config.prefix,
+			this.codexWebSearchEnabled,
+			this.codexImageGenerationEnabled,
+		);
 
 		applyCodexStableRequestFields(request, {
 			identity: this.codexRequestIdentity(params),
@@ -2046,8 +2040,8 @@ export class OpenAIProvider implements ProviderAdapter {
 		}
 
 		applyOpenAIModelMetadata(request, params.model, "codex", params.maxOutputTokens);
-		appendDiagnosticOpenAIInput(request, params, true);
-		if (params.diagnosticFork) request.prompt_cache_key = requestPromptCacheKey(params, true);
+		applyOpenAIChatOptions(request, params, true);
+		if (params.replay) request.prompt_cache_key = requestPromptCacheKey(params, true);
 		return request;
 	}
 

@@ -26,7 +26,7 @@ keywords:
   - 浏览器授权
   - codex-websocket
 status: draft
-verified_at: 1895cb5abc3f6e3e8688a0d9ef0969054d3264e6
+verified_at: d86acbf861c5b296b95d2997c1c7c6bd97f6eddb
 ---
 # Codex
 
@@ -44,7 +44,7 @@ Codex 是内置来源之一（`provider.ts` 的 codex 来源），适配器为 `
 - HTTP 路由状态由轮次对象持有，同轮反思不重复消费父轮首请求的 reset。凭证池签发的 Agent Identity 断言刷新时间戳不切换路由；凭据、运行时、任务、密钥或自定义授权变化仍隔离。
 - 会话树：子代理创建时把根 session/cache 写入内部 `codex-lineage.sessionId`，不再写通用 `prompt-cache-key:` trait；请求用根 `session-id` + 自己的 `thread-id`，标 `x-openai-subagent: collab_spawn`、`x-codex-parent-thread-id` 和父/根 turn，并借直接父 narrator 的初始凭证 seed。full-prefix aside 分开保存通用实际缓存键与 Codex 根 sessionId：Codex 的 header `session-id` / 缓存键取 side lineage.sessionId，body `client_metadata.session_id` 保留自己的会话、`thread-id` 独立，turn metadata 标 `thread_source: tui_side_chat` 和 `forked_from_thread_id`；普通 Responses 只用通用键，所以子代理的二级 aside 可分别使用 Codex 根键与子线程键。普通 fork/promote 清除借来的 cache 与 lineage，非 Codex provider 不投影这份 lineage。
 - 旧版旁问缺少 lineage 时根据 `isAskInPassing` 识别 side，保留自己的 body session，不从借用的缓存键猜测父线程。
-- 诊断分叉：`diagnosticFork` 将 `codexSessionId`、`turnId`、`rootTurnId` 置为独立 `transportSessionKey` 并清 lineage，所以自身 header/body session/thread 全部独立；stable fields 先写自身 session，诊断路径随后只把 `prompt_cache_key` 改回父请求的有效缓存键：Codex 优先用锚点保存的 `codexPromptCacheKey`，普通 Responses 仍用 `promptCacheKey ?? conversationId`。它不是 in-turn reflection。
+- [缓存前缀重放](../cached-prefix-fork.md)是独立的辅助 turn，不是 in-turn reflection。HTTP 与 WebSocket 复用原请求实际发送的工具声明，用 `tool_choice: "none"` 禁止调用。会话与 thread 使用独立传输 ID，`prompt_cache_key` 保留父请求实际缓存键；内置 Codex 通过 `acquirePinnedContext` 固定凭证，不改变父会话亲和性。
 - Turn 与 reflection：每次 `agentLoop` 只生成一个 `turnId`，重试、后续请求和 in-turn reflection 复用；reflection 不新建 turn、不标 subagent。`executePersistedToolAfterReflections` 也在 reflection 前确定恢复 turn/root。busy reflection 的 ephemeral WS 仍隔离本地 response chain，不改变线上身份。HTTP/NUG 保持 `store:false`、完整 history、无 `previous_response_id`；内置 WS 仍按原严格前缀规则续链。
 - 错误归类与额度故障转移的外层重试错误 `CodexRebuildHistoryRetryError` 在 `codex-errors.ts`；换账号的选择在 [凭证池与存储](../credentials.md)。
 - 图片生成失败：错误形状在 `shared/codex-image-generation-error.ts`，服务端修复动作在 `services/codex-image-generation-fix.ts`。

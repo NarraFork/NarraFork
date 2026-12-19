@@ -1402,6 +1402,122 @@ for (const transport of ["generate-content", "interactions"] as const) {
 			return requests;
 		}
 
+		test("replay appends ordinary text after all inputs and disables calls without dropping declarations", async () => {
+			const requests = captureRequests();
+			const adapter = provider();
+			const tools = adapter.formatTools([
+				{ name: "Read", description: "read", parameters: z.object({}) },
+			]);
+			const interactions = transport === "interactions";
+			const history = interactions
+				? [
+						{ type: "system", text: "system" },
+						{ type: "function_call", id: "c", name: "Read", arguments: {} },
+					]
+				: [
+						{ role: "system", text: "system" },
+						{ role: "model", parts: [{ functionCall: { name: "Read", args: {} } }] },
+					];
+			const input = baseChatParams({
+				history,
+				tools,
+				toolResults: interactions
+					? [{ type: "function_result", call_id: "c", name: "Read", result: "result" }]
+					: [{ name: "Read", response: { result: "result" } }],
+				content: "pending",
+				images: [{ format: "png", base64: "eA==" }],
+			});
+			await collect(adapter.chat(input));
+			await collect(
+				adapter.chat({
+					...input,
+					conversationId: "fork",
+					stickySessionKey: "parent",
+					promptCacheKey: "conv-gemini",
+					additionalMessages: [
+						{ role: "user", content: "." },
+						{ role: "user", content: "summarize" },
+					],
+					replay: { validateCredential: () => true },
+					textOnly: true,
+				}),
+			);
+			const [{ body: parent, headers }, { body: fork, headers: forkHeaders }] = requests;
+			expect(forkHeaders.get("x-opencode-session")).not.toBe(headers.get("x-opencode-session"));
+			expect(fork.tools).toEqual(tools);
+			const key = interactions ? "input" : "contents";
+			const prefix = parent[key] as unknown[];
+			expect(prefix).toHaveLength(3);
+			expect(fork[key]).toEqual([
+				...prefix,
+				...[".", "summarize"].map((text) =>
+					interactions
+						? { type: "user_input", content: text }
+						: { role: "user", parts: [{ text }] },
+				),
+			]);
+			if (interactions) {
+				expect(parent.generation_config).not.toHaveProperty("tool_choice");
+				expect(fork).toMatchObject({
+					store: false,
+					system_instruction: "system",
+					generation_config: { tool_choice: "none" },
+				});
+			} else {
+				expect(parent.toolConfig).toBeUndefined();
+				expect(fork.systemInstruction).toEqual(parent.systemInstruction);
+				expect(fork.toolConfig).toEqual({ functionCallingConfig: { mode: "NONE" } });
+			}
+			expect(history).toHaveLength(2);
+		});
+
+		test("text-only requests reject a clean EOF after partial text but accept a terminal frame", async () => {
+			const interactions = transport === "interactions";
+			const text = interactions
+				? {
+						event: "step.start",
+						data: { index: 0, step: { type: "model_output", content: "partial" } },
+					}
+				: {
+						event: "message",
+						data: { candidates: [{ content: { role: "model", parts: [{ text: "partial" }] } }] },
+					};
+			const end = interactions
+				? { event: "interaction.completed", data: { interaction: { id: "done" } } }
+				: { event: "message", data: { candidates: [{ finishReason: "STOP" }] } };
+			const adapter = provider();
+			const input = baseChatParams({ textOnly: true, replay: {} });
+			setOutboundFetchOverrideForTest(async () => sseResponse([text]));
+			const partial = await collect(adapter.chat(input));
+			expect(partial[0]?.text).toBe("partial");
+			expect(partial.at(-1)?.silentDisconnect).toBe(true);
+			setOutboundFetchOverrideForTest(async () => sseResponse([text, end]));
+			const complete = await collect(adapter.chat(input));
+			expect(complete.at(-1)?.stopReason).toBe(interactions ? "completed" : "STOP");
+		});
+		test("rejects a replay credential revoked during request preparation before dispatch", async () => {
+			const requests = captureRequests();
+			let valid = true;
+			let started = false;
+			await expect(
+				collect(
+					provider().chat(
+						baseChatParams({
+							replay: { validateCredential: () => valid },
+							onInputCharacters: () => {
+								valid = false;
+							},
+							onRequestStart: () => {
+								started = true;
+							},
+						}),
+					),
+				),
+			).rejects.toThrow(/credential changed/);
+			expect(started).toBe(false);
+			expect(requests).toHaveLength(0);
+		});
+
 		test("sends stable per-conversation OpenCode identity and the configured fingerprint", async () => {
 			const requests = captureRequests();
 			const adapter = provider({

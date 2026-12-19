@@ -190,6 +190,36 @@ describe("OpenAI request paths", () => {
 		restoreOverrides();
 	});
 
+	test("replay never retries with tool execution enabled, even after a previous parameter rejection", async () => {
+		const error = "Unsupported parameter: tool_choice";
+		// An ordinary chat may already have learned that this gateway rejects tool_choice.
+		expect(
+			stripUnsupportedParameter({ tool_choice: "auto" }, model, new ApiError(400, error)),
+		).toBe(true);
+		globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+			requests.push(JSON.parse(String(init?.body)));
+			return new Response(JSON.stringify({ detail: error }), { status: 400 });
+		}) as typeof fetch;
+		const tools = [{ type: "web_search" }, { type: "image_generation", output_format: "png" }];
+		const provider = new OpenAIProvider({ ...config });
+		const stream = provider.chat({
+			conversationId: "independent",
+			promptCacheKey: "original",
+			model,
+			cwd: ".",
+			history: [],
+			content: "question",
+			additionalMessages: [{ role: "user", content: "summarize" }],
+			tools,
+			toolResults: [],
+			replay: {},
+			textOnly: true,
+			signal: new AbortController().signal,
+		});
+		await expect(stream.next()).rejects.toThrow();
+		expect(requests).toHaveLength(1);
+		expect(requests[0]).toMatchObject({ tools, tool_choice: "none", prompt_cache_key: "original" });
+	});
 	test("codex chat omits max_output_tokens even when metadata declares a ceiling", async () => {
 		const provider = new OpenAIProvider({ ...config });
 		const events: ParsedStreamEvent[] = [];

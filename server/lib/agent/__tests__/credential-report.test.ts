@@ -13,7 +13,7 @@ class FakeAdapter implements ProviderAdapter {
 	injectSystemPrompt() {}
 	async *chat(params: ChatParams) {
 		this.seen.push(params.onRequestStart);
-		params.onRequestStart?.({ credentialId: "inner", validateDiagnosticCredential: () => false });
+		params.onRequestStart?.({ credentialId: "inner", validateCredential: () => false });
 		yield { text: "hi" };
 	}
 	async generate() {
@@ -28,6 +28,17 @@ class FakeAdapter implements ProviderAdapter {
 }
 
 describe("reportCredentialId", () => {
+	test("a replay cannot switch credentials or bypass a stale connection", async () => {
+		const inner = new FakeAdapter();
+		const adapter = reportCredentialId<ProviderAdapter>(inner, "conn");
+		const send = (credentialId: string) =>
+			adapter.chat({ replay: { credentialId } } as ChatParams).next();
+		await expect(send("other")).rejects.toThrow("parent credential is unavailable");
+		adapter.isConnectionCurrent = () => false;
+		await expect(send("conn")).rejects.toThrow("parent credential is unavailable");
+		expect(inner.seen).toHaveLength(0);
+	});
+
 	test("forces the credential and keeps the instance and the inner start info", async () => {
 		const inner = new FakeAdapter();
 		const adapter = reportCredentialId<ProviderAdapter>(inner, "conn");
@@ -39,13 +50,10 @@ describe("reportCredentialId", () => {
 		const events = [];
 		for await (const event of adapter.chat({
 			signal: new AbortController().signal,
-			onRequestStart: (info?: {
-				credentialId?: string;
-				validateDiagnosticCredential?: () => boolean;
-			}) =>
+			onRequestStart: (info?: { credentialId?: string; validateCredential?: () => boolean }) =>
 				started.push({
 					credentialId: info?.credentialId,
-					valid: info?.validateDiagnosticCredential?.(),
+					valid: info?.validateCredential?.(),
 				}),
 		} as unknown as ChatParams)) {
 			events.push(event);

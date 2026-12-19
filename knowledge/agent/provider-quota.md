@@ -76,7 +76,7 @@ keywords:
   - cachedOnly
   - expectedGeneration
 status: draft
-verified_at: f3169cf3f8206da669ae60391dee88b4b48f18f1
+verified_at: d86acbf861c5b296b95d2997c1c7c6bd97f6eddb
 ---
 
 # 供应商余额与额度

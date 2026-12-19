@@ -7,6 +7,7 @@ anchors:
   - server/lib/agent/openai-provider.ts
   - server/lib/agent/gemini-provider.ts
   - server/lib/agent/gemini-interactions-provider.ts
+  - server/lib/agent/stream-completion.ts
   - server/lib/agent/gemini-media-files.ts
   - server/lib/agent/gemini-tool-schema.ts
   - server/lib/agent/native-media.ts
@@ -58,7 +59,7 @@ keywords:
   - 原生媒体
   - 快速模式
 status: draft
-verified_at: 1895cb5abc3f6e3e8688a0d9ef0969054d3264e6
+verified_at: d86acbf861c5b296b95d2997c1c7c6bd97f6eddb
 ---
 # 适配器与历史构造
 
@@ -66,6 +67,8 @@ verified_at: 1895cb5abc3f6e3e8688a0d9ef0969054d3264e6
 
 ## 关键规则
 - 适配器族：`AnthropicProvider`；`OpenAIProvider`（`apiMode` 为 responses / completions / codex，缺省 responses，旧的 `responsesApi:false` 映射为 completions）；`GeminiProvider` 与 `GeminiInteractionsProvider`（`createGeminiProvider` 按 `geminiTransport === "interactions"` 选择）。
+- `ChatParams.additionalMessages` 是在历史、工具结果和当前输入之后追加的普通用户文本。OpenAI 在 `messages` / `input` 末尾追加，Anthropic 在原缓存断点之后追加文本块，Gemini 两套协议分别追加 `contents` / `user_input`。`textOnly` 与工具声明分开：不允许将禁用执行的 `tool_choice: "none"` 作为可选参数剥离重试。见[缓存前缀分叉](../cached-prefix-fork.md)。
+- Gemini 纯文本辅助请求必须收到正常结束帧，只有部分文本就到 EOF 时报告 `silentDisconnect`，不接受半截摘要。`isToolCallStopReason` 统一识别 `tool_use`、`tool_calls`、`function_call` 和 `requires_action`。
 - 逐模型协议覆盖：`resolveModelProtocol` 与连接本身协议不符时换一族适配器并沿用代理等连接字段；构造失败则记录警告并回退到提供商默认适配器。
 - 历史构造差异：共享的模型侧投影在 `projection/`（存储行解码、图片字节预取、可见块与顺序，另见 `history-build.ts`）；各适配器的 `buildHistory` 再做自己的线格式。历史里的工具名在投影阶段按提供商共享字母表规范化：存储行可能持有当前声明之外的名称（集成自带的 `agy:update_steps`、旧提供商遗留的名称），原样重放会让提供商拒绝整个请求且无法靠重试恢复，重写只作用于模型侧，调用与结果按 id 配对不受影响（`projection/turns.ts`）。
 - 工具结果里的图片：OpenAI Chat Completions 按 `toolResultImages` 配置 `off`（默认）/ `inline` / `separate` 三种形状（`shared/tool-result-images.ts`，`openai-provider.ts` 的 `expandChatToolResults`）。

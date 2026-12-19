@@ -15,7 +15,6 @@ import {
 import type { ChatParams, ParsedStreamEvent, ProviderAdapter } from "../provider";
 
 function makeAdapter(options?: {
-	supportsDiagnosticFork?: boolean;
 	events?: ParsedStreamEvent[];
 	onChat?: (params: ChatParams) => void;
 }): ProviderAdapter {
@@ -34,7 +33,6 @@ function makeAdapter(options?: {
 		},
 	];
 	return {
-		supportsDiagnosticFork: () => options?.supportsDiagnosticFork ?? true,
 		formatTools: () => [],
 		buildHistory: async () => ({ history: [] }),
 		injectSystemPrompt: () => {},
@@ -115,13 +113,14 @@ describe("cached-prefix-fork", () => {
 		expect(getCachedPrefixAnchor(id)?.params.history).toHaveLength(2);
 	});
 
-	test("buildCachedPrefixForkParams preserves prefix, sets diagnosticFork, and isolates transport", () => {
+	test("buildCachedPrefixForkParams preserves prefix, appends a user message, and isolates transport", () => {
 		const id = TEST_IDS[1];
 		const adapter = makeAdapter();
 		rememberCachedPrefixAnchor(
 			id,
 			adapter,
 			makeParams({
+				additionalMessages: [{ role: "user", content: "existing message" }],
 				turnId: "parent-turn",
 				rootTurnId: "root-turn",
 				codexLineage: { kind: "subagent", parentTurnId: "grandparent-turn" },
@@ -138,9 +137,10 @@ describe("cached-prefix-fork", () => {
 			signal: new AbortController().signal,
 		});
 
-		expect(forkParams.diagnostic).toBe(true);
+		expect(forkParams.textOnly).toBe(true);
 		expect(forkParams.model).toBe("openai:gpt-5.4");
-		expect(forkParams.conversationId).toBe("conv-test-1");
+		expect(forkParams.transportSessionKey).toBe(forkParams.conversationId);
+		expect(forkParams.promptCacheKey).toBe("conv-test-1");
 		expect(forkParams.stickySessionKey).toBe("sticky-session-1");
 		expect(forkParams.transportSessionKey).toBe("compact:cpf-test-2:1");
 		expect(forkParams.codexSessionId).toBe("compact:cpf-test-2:1");
@@ -148,8 +148,12 @@ describe("cached-prefix-fork", () => {
 		expect(forkParams.rootTurnId).toBe("compact:cpf-test-2:1");
 		expect(forkParams.codexLineage).toBeUndefined();
 		expect(forkParams.resetUpstreamSession).toBe(true);
-		expect(forkParams.diagnosticFork?.suffix).toBe("Summarize this session.");
-		expect(forkParams.diagnosticFork?.credentialId).toBe("cred-1");
+		expect(forkParams.additionalMessages).toEqual([
+			{ role: "user", content: "existing message" },
+			{ role: "user", content: "Summarize this session." },
+		]);
+		expect(anchor.params.additionalMessages).toHaveLength(1);
+		expect(forkParams.replay?.credentialId).toBe("cred-1");
 
 		// Rejects reusing the parent conversationId or stickySessionKey
 		expect(() =>
@@ -168,7 +172,7 @@ describe("cached-prefix-fork", () => {
 		).toThrow(/independent transport session/i);
 	});
 
-	test("rejects anchors whose credential rotated or provider lacks diagnostic support", () => {
+	test("checks credential freshness without requiring a provider capability flag", () => {
 		const id = TEST_IDS[2];
 		let valid = true;
 		rememberCachedPrefixAnchor(
@@ -189,18 +193,17 @@ describe("cached-prefix-fork", () => {
 		const id2 = TEST_IDS[3];
 		rememberCachedPrefixAnchor(
 			id2,
-			makeAdapter({ supportsDiagnosticFork: false }),
+			makeAdapter(),
 			makeParams(),
 			"gemini",
 			undefined,
 			undefined,
 			SOURCE,
 		);
-		expect(getUsableCachedPrefixAnchor(id2)).toBeNull();
-		expect(() => requireCachedPrefixAnchor(id2)).toThrow(/cannot safely fork/i);
+		expect(getUsableCachedPrefixAnchor(id2)).toBe(requireCachedPrefixAnchor(id2));
 	});
 
-	test("runCachedPrefixFork streams deltas, normalizes cached usage, and passes diagnosticFork", async () => {
+	test("runCachedPrefixFork streams deltas, normalizes cached usage, and appends a user turn", async () => {
 		const id = TEST_IDS[4];
 		let seenParams: ChatParams | undefined;
 		const adapter = makeAdapter({
@@ -236,9 +239,12 @@ describe("cached-prefix-fork", () => {
 		expect(reasoningDeltas).toEqual(["thinking..."]);
 		expect(progressCalls).toBeGreaterThan(0);
 
-		expect(seenParams?.diagnostic).toBe(true);
-		expect(seenParams?.diagnosticFork?.suffix).toBe("Generate a compact summary.");
-		expect(seenParams?.conversationId).toBe("conv-test-1");
+		expect(seenParams?.textOnly).toBe(true);
+		expect(seenParams?.additionalMessages).toEqual([
+			{ role: "user", content: "Generate a compact summary." },
+		]);
+		expect(seenParams?.conversationId).toBe(seenParams?.transportSessionKey);
+		expect(seenParams?.promptCacheKey).toBe("conv-test-1");
 		expect(seenParams?.stickySessionKey).toBe("sticky-session-1");
 		expect(seenParams?.transportSessionKey).not.toBe("sticky-session-1");
 		expect(seenParams?.transportSessionKey).not.toBe("conv-test-1");
@@ -378,7 +384,7 @@ describe("cached-prefix-fork", () => {
 		expect(getCachedPrefixAnchor(id)).toBe(second);
 	});
 
-	test("records stopReason and attemptedToolCall, and rejects truncated forks", async () => {
+	test("rejects tool calls and truncated forks rather than returning partial text", async () => {
 		const id = TEST_IDS[1];
 		const anchor = rememberCachedPrefixAnchor(
 			id,
@@ -397,16 +403,15 @@ describe("cached-prefix-fork", () => {
 			undefined,
 			SOURCE,
 		);
-		const toolResult = await runCachedPrefixFork({
-			narratorId: id,
-			anchor,
-			kind: "context_brief",
-			prompt: "Brief me",
-			recordApiRequest: false,
-		});
-		expect(toolResult.text).toBe("Let me check...");
-		expect(toolResult.attemptedToolCall).toBe(true);
-		expect(toolResult.stopReason).toBe("tool_use");
+		await expect(
+			runCachedPrefixFork({
+				narratorId: id,
+				anchor,
+				kind: "context_brief",
+				prompt: "Brief me",
+				recordApiRequest: false,
+			}),
+		).rejects.toThrow("attempted a tool call");
 
 		const truncatedAnchor = rememberCachedPrefixAnchor(
 			id,

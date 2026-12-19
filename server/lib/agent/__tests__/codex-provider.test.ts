@@ -460,7 +460,7 @@ describe("CodexProvider credential reporting", () => {
 			refreshUsageOnUseIfNeeded: async () => {},
 			snapshot: () => ({ available: 1, entries: [] }),
 			reportSuccess: () => {},
-			isDiagnosticCredentialCurrent: () => true,
+			isCredentialCurrent: () => true,
 		});
 		return () => Object.assign(manager, originals);
 	}

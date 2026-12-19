@@ -14,6 +14,7 @@ import type { RecordingFrame, RecordingRequest, RequestRecording } from "@shared
 import { createRequestRecording, RequestRecorderClient } from "../../request-recorder";
 import type { RecorderOperation } from "../../request-recorder-protocol";
 import { settings } from "../../settings";
+import { reportCredentialId } from "../credential-report";
 import { LoopTranscript } from "../loop-transcript";
 import type { ChatParams, DbMessage } from "../provider";
 import { RemoteProviderAdapter, type RemoteProviderRpcClient } from "../remote-provider-adapter";
@@ -349,6 +350,104 @@ describe("RemoteProviderAdapter", () => {
 				inputCharacters: { ...counts, totalChars: Infinity },
 			}).success,
 		).toBe(false);
+	});
+
+	test("replay retains canonical history and declarations without resetting the parent plugin session", async () => {
+		const rpc = makeRpc([
+			event("request_started", { credentialId: "plugin-id", reasoningSource: "remote:fork" }),
+			event("text.delta", { text: "summary" }),
+		]);
+		const adapter = reportCredentialId(makeAdapter(rpc), "host-billing-id");
+		const parentSource = adapter.getActiveReasoningSource();
+		const tools = [{ name: "Read", description: "read", inputSchema: { type: "object" } }];
+		const history = [{ role: "user", content: [{ type: "text", text: "original" }] }];
+		const input = chatParams({
+			history,
+			content: "",
+			tools,
+			conversationId: "fork",
+			stickySessionKey: "parent-sticky",
+			promptCacheKey: "parent-cache",
+			resetUpstreamSession: true,
+			replay: { credentialId: "host-billing-id", validateCredential: () => true },
+			textOnly: true,
+			additionalMessages: [
+				{ role: "user", content: "." },
+				{ role: "user", content: "summarize" },
+			],
+		});
+		await collect(adapter.chat(input));
+		expect(rpc.chatParams?.conversation).toEqual({
+			conversationId: "fork",
+			stickySessionKey: "fork",
+			resetUpstreamSession: true,
+		});
+		expect(rpc.chatParams?.request).toEqual({
+			history: [...history, { role: "user", content: [{ type: "text", text: "." }] }],
+			current: { text: "summarize", toolResults: [] },
+			tools,
+		});
+		expect(JSON.stringify(rpc.chatParams)).not.toMatch(/parent-|host-billing-id/);
+		expect(adapter.getActiveReasoningSource()).toBe(parentSource);
+		expect(history).toHaveLength(1);
+	});
+
+	test("replay rechecks the resolved credential before RPC, even with an unchanged billing ID", async () => {
+		let key = "original";
+		let valid = true;
+		const rpc = makeRpc([event("text.delta", { text: "ok" })]);
+		const adapter = new RemoteProviderAdapter({
+			rpc,
+			providerTypeId: "com.example/provider",
+			providerInstanceId: "instance-1",
+			providerPrefix: "remote",
+			config: {},
+			modelCatalog: [MODEL],
+			resolveConfig: async () => ({ apiKey: key }),
+		});
+		let check: (() => boolean) | undefined;
+		await collect(
+			adapter.chat(
+				chatParams({
+					onRequestStart: (info) => {
+						check = info?.validateCredential;
+					},
+				}),
+			),
+		);
+		const input = chatParams({
+			conversationId: "fork",
+			replay: {
+				credentialId: "host-billing-id",
+				validateCredential: () => valid && check?.() === true,
+			},
+		});
+		await collect(adapter.chat(input));
+		expect(rpc.chatParams?.config).toEqual({ apiKey: "original" });
+		const original = rpc.chatParams;
+		valid = false;
+		await expect(collect(adapter.chat(input))).rejects.toThrow(/credential/);
+		expect(rpc.chatParams).toBe(original);
+		valid = true;
+		key = "rotated";
+		await expect(collect(adapter.chat(input))).rejects.toThrow(/credential/);
+		expect(rpc.chatParams).toBe(original);
+		await collect(adapter.chat(chatParams()));
+		expect(rpc.chatParams?.config).toEqual({ apiKey: "rotated" });
+		expect(check?.()).toBe(false);
+	});
+
+	test("a plugin tool call cannot turn partial text into a successful text-only reply", async () => {
+		for (const attempted of [
+			event("tool_call.start", { toolUseId: "t", name: "Read" }),
+			event("tool_call.complete", { toolUseId: "t", name: "Read", input: {} }),
+			event("done", { status: "completed", stopReason: "tool_calls" }),
+		]) {
+			const adapter = makeAdapter(makeRpc([event("text.delta", { text: "partial" }), attempted]));
+			await expect(collect(adapter.chat(chatParams({ textOnly: true })))).rejects.toThrow(
+				/tool call/,
+			);
+		}
 	});
 
 	test("chat maps text, request_started, and done metadata", async () => {

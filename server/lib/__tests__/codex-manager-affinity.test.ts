@@ -69,7 +69,7 @@ afterEach(() => {
 test.each([
 	"disable",
 	"replace",
-] as const)("rejects a diagnostic credential changed by %s during acquisition", async (change) => {
+] as const)("rejects a pinned credential changed by %s during acquisition", async (change) => {
 	const { manager, tmpHome } = createManagerWithCredentials([{ id: "cred-a", priority: 0 }]);
 	tempHomes.push(tmpHome);
 	const context = await manager.acquireContext();
@@ -79,7 +79,7 @@ test.each([
 		"tryEnsureToken",
 	).mockReturnValue(refresh.promise);
 	try {
-		const pending = manager.acquireDiagnosticContext(context.id);
+		const pending = manager.acquirePinnedContext(context.id);
 		expect(ensure).toHaveBeenCalledTimes(1);
 		if (change === "disable") {
 			manager.setDisabled(context.id, true);
