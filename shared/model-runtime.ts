@@ -1,3 +1,4 @@
+import type { FastModeTier } from "./fast-mode";
 import type { ModelReasoning } from "./model-catalog/profile";
 
 /** Bounded read projection; never a complete catalog card or provider configuration. */
@@ -19,6 +20,8 @@ export interface RuntimeModelSummary {
 		pushedQuota?: { quotaBalance: string | null; detailedQuotaBalance: string | null };
 	};
 	reasoning: ModelReasoning;
+	/** Session speed choices. Auto can offer these before observing a concrete channel. */
+	fastModeTiers?: FastModeTier[];
 	/** Distinguishes missing gateway declaration, explicit no tiers, and declared tiers. */
 	effortLevels?: string[] | null;
 	capabilities?: {

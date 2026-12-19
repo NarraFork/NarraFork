@@ -30,6 +30,7 @@ export interface NugModelInfo extends Record<string, unknown> {
 	 * list is authoritative, `[]` asserts the model has none, and an absent field
 	 * means the gateway did not report them. */
 	effortLevels?: string[];
+	serviceTiers?: string[];
 	/** Old gateways only: the grouped envelope, imported by the catalog at query time. */
 	metadata?: LegacyResolvedEnvelope;
 	/** Optional complete v2 card from a new NUG; old NUG responses omit it. */
@@ -48,6 +49,7 @@ export interface ResolvedNugModelMeta {
 	available?: boolean;
 	contextWindow?: number;
 	effortLevels?: string[];
+	serviceTiers?: string[];
 	/** Old gateways only: the grouped envelope, imported by the catalog at query time. */
 	metadata?: LegacyResolvedEnvelope;
 	modelCard?: ModelCard;
@@ -176,6 +178,15 @@ function toNugModelInfo(raw: Record<string, unknown>): NugModelInfo | null {
 	// a malformed value (non-array, or an array of non-strings) has to be dropped
 	// explicitly rather than left to masquerade as a normalized field.
 	else delete info.effortLevels;
+	// Codex lists service tiers as objects; some relays return the IDs directly.
+	// Keep an explicit [] distinct from an older gateway that reports nothing.
+	const serviceTiers = raw.service_tiers ?? raw.serviceTiers;
+	if (Array.isArray(serviceTiers)) {
+		info.serviceTiers = serviceTiers.slice(0, 64).flatMap((tier) => {
+			const id = typeof tier === "string" ? tier : tier?.id;
+			return typeof id === "string" && id.length <= 64 ? [id] : [];
+		});
+	} else delete info.serviceTiers;
 	return info;
 }
 
@@ -536,6 +547,7 @@ export function resolveNugModelMeta(
 			available: hit.available,
 			contextWindow: hit.contextWindow ?? hit.contextLength,
 			effortLevels: hit.effortLevels,
+			serviceTiers: hit.serviceTiers,
 			metadata: hit.metadata,
 			modelCard: hit.modelCard,
 		};

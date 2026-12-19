@@ -49,6 +49,7 @@ import { resolveInjectedDevices } from "../../lib/device-injection-trait";
 import { stallTimeBetween } from "../../lib/event-loop-monitor";
 import { logger } from "../../lib/logger";
 import { isMcpToolReconnecting } from "../../lib/mcp/tool-bridge";
+import { fastModeTierForRequest } from "../../lib/model-fast-mode";
 import {
 	historyPreparationFailure,
 	ModelHistoryPreparation,
@@ -101,7 +102,6 @@ import {
 	resolveProvider,
 	settings,
 	subscribeSettingsChanges,
-	usesCodexModel,
 	usesStatefulModel,
 } from "../../lib/settings";
 import { sideCarBodyWithText } from "../../lib/sidecar-templates";
@@ -2200,8 +2200,8 @@ export async function runAgentLoopUnlocked(
 				knowledgeInjectionCompactSeq: cycleSeq,
 				reasoningEffort: resolvedReasoningEffort,
 				resolveServiceTier: async ({ provider, model, signal }) => {
-					const { effectiveFastMode } = await resolveNarratorFastMode(narratorId, { signal });
-					return effectiveFastMode && usesCodexModel(provider, model) ? "priority" : undefined;
+					const { effectiveFastModeTier } = await resolveNarratorFastMode(narratorId, { signal });
+					return fastModeTierForRequest(provider, model, effectiveFastModeTier);
 				},
 				maxTransientRetries: getMaxTransientRetries(),
 				silentToolCallThreshold: getSilentToolCallThreshold(),

@@ -1,3 +1,4 @@
+import type { FastModeOverride, FastModeTier } from "@shared/fast-mode";
 import type { ModelCard } from "@shared/model-catalog/card";
 import type { RuntimeModelSummary } from "@shared/model-runtime";
 import type { TFunction } from "i18next";
@@ -64,13 +65,14 @@ export interface UseStatusBarPropsOptions {
 	};
 
 	// fast mode
-	narratorFastModeOverride: "inherit" | "on" | "off" | null | undefined;
+	narratorFastModeOverride: FastModeOverride | null | undefined;
+	effectiveFastModeTier: FastModeTier | null | undefined;
 	effectiveFastMode: boolean | undefined;
 	fastModeSource: string | undefined;
 	isSubagent: boolean;
 	fastModeDefault: boolean;
 	fastModeUsesTapSettings: boolean;
-	fastModeMutation: Mutate<{ id: string; fastModeOverride: "inherit" | "on" | "off" }>;
+	fastModeMutation: Mutate<{ id: string; fastModeOverride: FastModeOverride }>;
 	updateUserPrefs: Mutate<{ fastModeDefault: boolean }>;
 
 	// permission mode + reflection
@@ -126,14 +128,16 @@ export function useStatusBarProps(
 	});
 
 	const { renderFastModeControl } = useFastModeControl({
-		narratorId: options.narratorId,
+		fastModeTiers: modelSelection.fastModeTiers,
+		effectiveFastModeTier: options.effectiveFastModeTier,
 		narratorFastModeOverride: options.narratorFastModeOverride,
 		effectiveFastMode: options.effectiveFastMode,
 		fastModeSource: options.fastModeSource,
 		isSubagent: options.isSubagent,
 		fastModeDefault: options.fastModeDefault,
 		fastModeUsesTapSettings: options.fastModeUsesTapSettings,
-		fastModeMutation: options.fastModeMutation,
+		onOverrideChange: (fastModeOverride) =>
+			options.fastModeMutation.mutate({ id: options.narratorId, fastModeOverride }),
 		updateUserPrefs: options.updateUserPrefs,
 		t: options.t,
 	});
@@ -226,7 +230,7 @@ export function useStatusBarProps(
 			reflectionSettingsDisabled: options.reflectionSettingsDisabled,
 		},
 		codexControls: {
-			supportsCodexControls: modelSelection.supportsCodexControls,
+			supportsCodexControls: modelSelection.fastModeTiers.length > 0,
 			isBuiltInCodexModel: modelSelection.isBuiltInCodexModel,
 			renderFastModeControl,
 		},

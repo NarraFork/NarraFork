@@ -1,4 +1,5 @@
 import { encodeToolOutput } from "@shared/agent-protocol/tool-output";
+import { type FastModeOverride, normalizeFastModeOverride } from "@shared/fast-mode";
 import {
 	type MediaContentBlock,
 	type MediaRef,
@@ -50,11 +51,10 @@ import {
 import { SETUP_KIND_PRELOAD_TOOLS, SETUP_KIND_TRAIT } from "../lib/agent/tools/setup-kind";
 import { narratorHandleLock, narratorTraitsLock } from "../lib/async-mutex";
 import { buildAttachedFilesHint } from "../lib/attached-files";
-import {
-	type AutoContinuationOverride,
-	type BooleanOverride,
-	type DangerReflectionOverride,
-	normalizeBooleanOverride,
+import type {
+	AutoContinuationOverride,
+	BooleanOverride,
+	DangerReflectionOverride,
 } from "../lib/boolean-override";
 import {
 	measureMessageCharacters,
@@ -448,8 +448,8 @@ export interface CreateNarratorInput {
 	reasoningEffort?: "none" | "low" | "medium" | "high" | "xhigh" | "max" | null;
 	/** @deprecated Legacy boolean; coerced into `fastModeOverride` ("on"/"off"). */
 	fastMode?: boolean;
-	/** Tri-state priority-tier override. "inherit" follows the user's fastModeDefault. */
-	fastModeOverride?: BooleanOverride;
+	/** Explicit speed selection. "inherit" follows the user's fastModeDefault. */
+	fastModeOverride?: FastModeOverride;
 	relaxedPlan?: boolean;
 	planReflectionAutoApproveOverride?: BooleanOverride;
 	dangerReflectionOverride?: DangerReflectionOverride;
@@ -3114,7 +3114,7 @@ export const narratorService = {
 								contextToolsChars: parent.contextToolsChars,
 								permissionMode: resolvedPermMode,
 								reasoningEffort: parent.reasoningEffort ?? null,
-								fastModeOverride: normalizeBooleanOverride(parent.fastModeOverride),
+								fastModeOverride: normalizeFastModeOverride(parent.fastModeOverride),
 								fastMode: legacyFastModeMirror(parent.fastModeOverride),
 								relaxedPlan: resolveInitialRelaxedPlan({
 									permissionMode: resolvedPermMode,
@@ -3363,7 +3363,7 @@ export const narratorService = {
 								model: storedModel,
 								permissionMode: resolvedPermMode,
 								reasoningEffort: resolvedReasoningEffort,
-								fastModeOverride: normalizeBooleanOverride(parent.fastModeOverride),
+								fastModeOverride: normalizeFastModeOverride(parent.fastModeOverride),
 								fastMode: legacyFastModeMirror(parent.fastModeOverride),
 								relaxedPlan: resolveInitialRelaxedPlan({
 									permissionMode: resolvedPermMode,

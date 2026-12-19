@@ -30,6 +30,7 @@ import {
 } from "../user-agent";
 import {
 	applyCodexIdentityHeaders,
+	applyCodexRoutingHint,
 	applyCodexStableRequestFields,
 	type CodexRequestIdentity,
 	createCodexRequestIdentity,
@@ -1136,7 +1137,7 @@ export class OpenAIProvider implements ProviderAdapter {
 				applyGenericReasoningEffort(body, this.apiMode, params.model, params.reasoningEffort);
 			}
 
-			// Add service_tier for Codex fast mode (priority processing).
+			// Codex service tier is independent of reasoning effort.
 			if (params.serviceTier && this.apiMode === "codex") {
 				body.service_tier = params.serviceTier;
 			}
@@ -1212,6 +1213,9 @@ export class OpenAIProvider implements ProviderAdapter {
 		const encodeBody = createRequestBodyEncoder();
 		const encodeDump = createNativeMediaDumpEncoder();
 		for (let attempt = 0; ; attempt++) {
+			// A retry may have stripped service_tier from the body.
+			if (codexIdentity && this.isOfficialChatGPTDomain())
+				applyCodexRoutingHint(requestHeaders, body);
 			if (turnState?.value) {
 				requestHeaders["x-codex-turn-state"] = turnState.value;
 			}

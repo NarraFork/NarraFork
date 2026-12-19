@@ -56,13 +56,14 @@ keywords:
   - QueuedMessagesPanel
   - PendingAgentMessagesPanel
 status: draft
-verified_at: c6c6098fd868110146b5b4877a0495955d830cfc
+verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
 ---
 # 输入框与交互
 
 面板底部的输入区：`NarratorInteractionArea` 把排队消息面板、他人 Agent 待处理消息面板、上传进度、状态栏（权限模式/模型/快速模式/反思开关等）和 `NarratorComposerRow` 拼在一起。输入框编辑器内核是基于 ProseMirror（`@tiptap/pm`）的 `InlineComposerEditor`，内容模型是 `@shared/composer-document` 的 `ComposerDocument`。
 
 ## 关键规则
+- 快速模式：状态栏和[首页](../dashboard.md)按 `runtimeFastModeTiers` 判断是否提供闪电按钮，不能用上次渠道代替 Auto 的可选档位。单击固定快速/关闭，悬停或长按可恢复跟随、选择极速（Ultra Fast）。已有会话显示服务端解析出的 `effectiveFastModeTier`，子代理可跟随主代理，不读取查看者的默认值来猜状态。
 - 草稿以服务端为准：`NarratorComposer.tsx` 在输入后防抖 800ms（`INPUT_DRAFT_SYNC_DEBOUNCE_MS`）调 `api.updateNarratorDraft`；若富文档与当前文本、引用范围匹配，但占位符使投影超过 `MAX_NARRATOR_DRAFT_CHARS`（200000，`shared/narrator-limits.ts`），草稿用 `legacyComposerDocumentText` 的文本和对应引用范围同步，保留完整富文档，发送时再按实际位置投影。仍超限则拒绝同步；账号/叙述者作用域不符或尚未从服务端读到修订号时也抛错。
 - 本地镜像（`narrator-draft-storage.ts`）：key 为 `narrafork_draft_<len>:<userId>:<narratorId>`（用户 id 带长度前缀防碰撞），经 session-store 写入；只镜像不超过 `MAX_LOCAL_DRAFT_MIRROR_CHARS`=16000 的草稿，更长的仍同步到服务端但不落本地。本机未同步草稿若落后于服务端，会作为 `staleLocal` 提供给用户选择，不会自动覆盖。
 - 远端草稿与冲突提示（`NarratorComposer.tsx:handleDraftChanged`）：`sourceId` 每次挂载新建，但都登记在本标签页的 `narrator-draft-storage.ts:createNarratorDraftSourceId` 注册表里（`isThisTabNarratorDraftSource`）；面板按 narratorId 重新挂载，所以切换叙述者后旧挂载晚到的保存仍算本标签页，有本地未同步输入时保留本地、不显示 `stale`，hydration 也用 `serverWrittenHere` 保留本地。自动保存把已知修订号作为 `baseRevision` 发给服务端（本地输入盖过了从未显示的他处正文时不带，含 hydration 期间键入；离开会话后才被接受的发送，清空只在服务端草稿是纯文本时才带），`draft_changed` 回带 `continues`；干净的输入框跟随「从本处所显示修订号起连续接续」的写入（`continuedThroughRef`）或本标签页的写入时不弹「其他标签页或设备更新了此草稿」，只有写入方没见过被替换版本（基线过旧、漏收中间修订、旧服务端无 `continues`）才提供恢复。自己保存的摘要回声（只带 `hasComposerDocument`）直接忽略，不再补读正文，避免读失败/重连补读预算把同步错误地暂停。发送后的清空保存失败只回到 `ready` 由自动保存重试，不再显示「无法读取服务端草稿」（`draftLoadFailed` 只表示读取失败）。
