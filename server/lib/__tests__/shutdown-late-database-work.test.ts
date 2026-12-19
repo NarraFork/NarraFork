@@ -197,6 +197,9 @@ function sandbox(options: {
 		stopNarratorContextBlobsBackfill: async () => {
 			trace.push("narratorContextBlobs.stop");
 		},
+		stopExecutionPlanCompaction: async () => {
+			trace.push("executionPlanCompaction.stop");
+		},
 		stopNotificationBackgroundWork: (input: { deadlineAt: number }) => {
 			trace.push("notificationBackground.stop");
 			return options.notification?.stop(input) ?? Promise.resolve();
