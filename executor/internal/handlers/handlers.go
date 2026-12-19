@@ -38,6 +38,8 @@ type Handlers struct {
 	reexec ReexecFunc
 	// drain hands new sessions to a successor (executor.drain); nil when not offered.
 	drain DrainFunc
+	// proxyEnv enables executor.proxyEnv (the local NarraFork only).
+	proxyEnv bool
 }
 
 func New(guard *PathGuard, maxRpcBytes int64) *Handlers {

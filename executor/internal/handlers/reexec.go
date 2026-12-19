@@ -2,6 +2,8 @@ package handlers
 
 import (
 	"fmt"
+	"os"
+	"strings"
 
 	"github.com/narrafork/executor/internal/protocol"
 )
@@ -52,4 +54,49 @@ func (h *Handlers) ExecutorDrain(map[string]any) (any, error) {
 		return nil, fmt.Errorf("this executor cannot drain")
 	}
 	return protocol.ExecutorDrainResult{Sessions: h.drain()}, nil
+}
+
+// FeatureExecutorProxyEnvV1 advertises executor.proxyEnv.
+const FeatureExecutorProxyEnvV1 = protocol.FeatureExecutorProxyEnvV1
+
+// proxyEnvKeys are the only variables executor.proxyEnv may set or unset.
+var proxyEnvKeys = []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"}
+
+// EnableProxyEnv enables executor.proxyEnv. Only an executor serving its local
+// NarraFork installs it (see cmd/narrafork-executor).
+func (h *Handlers) EnableProxyEnv() { h.proxyEnv = true }
+
+// ExecutorProxyEnv handles executor.proxyEnv: it replaces the proxy variables
+// in this process's environment, which every process it starts from now on
+// inherits (gitWorkspaceEnv and the session layer read os.Environ).
+func (h *Handlers) ExecutorProxyEnv(params map[string]any) (any, error) {
+	if !h.proxyEnv {
+		return nil, fmt.Errorf("this executor does not take its proxy settings from NarraFork")
+	}
+	var p protocol.ExecutorProxyEnvParams
+	if err := protocol.Decode(params, &p); err != nil {
+		return nil, err
+	}
+	allowed := make(map[string]bool, len(proxyEnvKeys))
+	for _, key := range proxyEnvKeys {
+		allowed[key] = true
+	}
+	for key, value := range p.Vars {
+		if !allowed[key] {
+			return nil, fmt.Errorf("%q is not a proxy variable", key)
+		}
+		if strings.ContainsAny(value, "\x00\r\n") || len(value) > 4096 {
+			return nil, fmt.Errorf("invalid value for %s", key)
+		}
+	}
+	for _, key := range proxyEnvKeys {
+		if value := p.Vars[key]; value != "" {
+			if err := os.Setenv(key, value); err != nil {
+				return nil, err
+			}
+		} else if err := os.Unsetenv(key); err != nil {
+			return nil, err
+		}
+	}
+	return map[string]any{}, nil
 }
