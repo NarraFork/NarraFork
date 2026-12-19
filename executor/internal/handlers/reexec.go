@@ -3,6 +3,7 @@ package handlers
 import (
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 
 	"github.com/narrafork/executor/internal/protocol"
@@ -89,14 +90,49 @@ func (h *Handlers) ExecutorProxyEnv(params map[string]any) (any, error) {
 			return nil, fmt.Errorf("invalid value for %s", key)
 		}
 	}
-	for _, key := range proxyEnvKeys {
-		if value := p.Vars[key]; value != "" {
-			if err := os.Setenv(key, value); err != nil {
-				return nil, err
-			}
-		} else if err := os.Unsetenv(key); err != nil {
+	set, unset := proxyEnvChanges(p.Vars, runtime.GOOS == "windows")
+	for _, key := range unset {
+		if err := os.Unsetenv(key); err != nil {
+			return nil, err
+		}
+	}
+	for key, value := range set {
+		if err := os.Setenv(key, value); err != nil {
 			return nil, err
 		}
 	}
 	return map[string]any{}, nil
+}
+
+// proxyEnvChanges turns the variables NarraFork sent into what to set and what
+// to unset. Each spelling is its own variable on Unix. Windows variable names
+// ignore case, so there each pair (HTTPS_PROXY and https_proxy) is one variable:
+// it takes the upper-case value, else the lower-case one, and is written once,
+// never set under one spelling and then removed under the other.
+func proxyEnvChanges(vars map[string]string, caseInsensitive bool) (map[string]string, []string) {
+	set := map[string]string{}
+	var unset []string
+	if !caseInsensitive {
+		for _, key := range proxyEnvKeys {
+			if value := vars[key]; value != "" {
+				set[key] = value
+			} else {
+				unset = append(unset, key)
+			}
+		}
+		return set, unset
+	}
+	for i := 0; i < len(proxyEnvKeys); i += 2 {
+		upper, lower := proxyEnvKeys[i], proxyEnvKeys[i+1]
+		value := vars[upper]
+		if value == "" {
+			value = vars[lower]
+		}
+		if value != "" {
+			set[upper] = value
+		} else {
+			unset = append(unset, upper)
+		}
+	}
+	return set, unset
 }

@@ -2,11 +2,18 @@ package handlers
 
 import (
 	"os"
+	"reflect"
+	"runtime"
+	"sort"
 	"strings"
 	"testing"
 )
 
 func TestExecutorProxyEnv(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// Names ignore case there; TestProxyEnvChanges covers how pairs resolve.
+		t.Skip("asserts each spelling as its own variable")
+	}
 	// t.Setenv restores every variable this test touches.
 	for _, key := range proxyEnvKeys {
 		t.Setenv(key, "")
@@ -65,6 +72,44 @@ func TestExecutorProxyEnv(t *testing.T) {
 	for _, key := range proxyEnvKeys {
 		if _, set := os.LookupEnv(key); set {
 			t.Fatalf("%s should be unset", key)
+		}
+	}
+}
+
+func TestProxyEnvChanges(t *testing.T) {
+	keys := func(m map[string]string) []string {
+		out := []string{}
+		for k := range m {
+			out = append(out, k)
+		}
+		sort.Strings(out)
+		return out
+	}
+	vars := map[string]string{"HTTPS_PROXY": "http://upper:1", "https_proxy": "http://lower:1", "http_proxy": "http://h:1", "NO_PROXY": ""}
+
+	set, unset := proxyEnvChanges(vars, false)
+	if !reflect.DeepEqual(set, map[string]string{"HTTPS_PROXY": "http://upper:1", "https_proxy": "http://lower:1", "http_proxy": "http://h:1"}) {
+		t.Fatalf("unix set: %v", set)
+	}
+	sort.Strings(unset)
+	if !reflect.DeepEqual(unset, []string{"ALL_PROXY", "HTTP_PROXY", "NO_PROXY", "all_proxy", "no_proxy"}) {
+		t.Fatalf("unix unset: %v", unset)
+	}
+
+	// Windows: one variable per pair, upper case first, never set and then unset.
+	set, unset = proxyEnvChanges(vars, true)
+	if !reflect.DeepEqual(set, map[string]string{"HTTPS_PROXY": "http://upper:1", "HTTP_PROXY": "http://h:1"}) {
+		t.Fatalf("windows set: %v", set)
+	}
+	sort.Strings(unset)
+	if !reflect.DeepEqual(unset, []string{"ALL_PROXY", "NO_PROXY"}) {
+		t.Fatalf("windows unset: %v", unset)
+	}
+	for _, key := range keys(set) {
+		for _, gone := range unset {
+			if strings.EqualFold(key, gone) {
+				t.Fatalf("%s both set and unset", key)
+			}
 		}
 	}
 }
