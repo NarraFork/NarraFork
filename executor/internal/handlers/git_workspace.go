@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	slashpath "path"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -261,6 +262,12 @@ func (h *Handlers) gitFilePaths(g *workspaceGit, root, op string, params map[str
 		}
 		if err := validateGitFilePath(path); err != nil {
 			return nil, err
+		}
+		// One spelling per file ("./a.txt" is "a.txt"), the one Git lists: discard
+		// compares requested paths with ls-files output.
+		path = slashpath.Clean(path)
+		if path == "." {
+			return nil, fmt.Errorf("invalid relative Git file path")
 		}
 		if op == "stage" && stagingInternalPath(path) {
 			return nil, fmt.Errorf("staging internal project files cannot be staged")

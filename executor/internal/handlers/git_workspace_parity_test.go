@@ -28,7 +28,8 @@ func TestGitWorkspaceDiscardKeepsStagedAddition(t *testing.T) {
 	write("base.txt", "changed\n")
 	write("scratch.txt", "untracked\n")
 
-	gitCall(t, h, root, "discard", map[string]any{"files": []any{"notes.md", "base.txt", "scratch.txt"}})
+	// "./" is another spelling of the same file, and must find the staged addition.
+	gitCall(t, h, root, "discard", map[string]any{"files": []any{"./notes.md", "base.txt", "scratch.txt"}})
 
 	got, err := os.ReadFile(filepath.Join(root, "notes.md"))
 	if err != nil || string(got) != "draft\n" {
