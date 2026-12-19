@@ -14,8 +14,8 @@ import { ERROR_CATALOG } from "@shared/error-catalog";
 import { installImmediateTransactionDefault } from "../../db/immediate-transactions";
 import {
 	DB_LOCK_LOG_INTERVAL_MS,
-	dbBundleFramesFromStack,
 	DbBusyError,
+	dbBundleFramesFromStack,
 	dbBusyErrorFrom,
 	dbCallSiteFromStack,
 	getDbLockErrorStats,
