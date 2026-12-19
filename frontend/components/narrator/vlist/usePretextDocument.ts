@@ -245,7 +245,7 @@ export interface UsePretextDocumentResult {
 	/** Bounded canonical refresh of the current window; never jumps to an ask source. */
 	refreshAskInPassing: () => Promise<boolean>;
 	/** Extend the loaded window upward by one older page (reverse infinite scroll). */
-	loadOlder: () => void;
+	loadOlder: (automatic?: boolean) => void;
 	/**
 	 * `loadOlder` as an awaitable step, resolving with the number of messages
 	 * prepended (0 when the document had nothing older to give).
@@ -298,6 +298,7 @@ export interface UsePretextDocumentResult {
 	appendMessage: (message: TreeMessage) => boolean;
 	/** Apply a canonical realtime/catch-up message by id + seq without duplicating it. */
 	upsertMessage: (message: TreeMessage) => boolean;
+	applyCatchUp: (messages: readonly TreeMessage[]) => boolean;
 	/**
 	 * Insert a mid-window structural marker (a segment-compact marker, or a custom
 	 * compact with a `beforeMessageId`) into the loaded window in place. Returns
@@ -894,44 +895,47 @@ export function usePretextDocument(
 		snapshot.resizeRevision,
 	]);
 	const reload = useCallback(() => setReloadToken((value) => value + 1), []);
-	// Preserve the visible content by height arithmetic: the coordinator shifts
-	// scrollTop by the exact height prepended above it. No item-key anchor is
-	// used, so a tool-run regrouping across the new page boundary cannot desync
-	// the position. Pinned-to-bottom (first-screen fill) stays pinned instead.
-	// The view is read LIVE at commit time (after the fetch) so scrolling during
-	// a slow request cannot desync the base scrollTop from the correction.
-	const loadOlderAsync = useCallback(async () => {
-		if (!coordinator || latestOptionsRef.current.suspended) return 0;
-		const current = coordinator.getSnapshot();
-		// `loadingOlder` is NOT a rejection here (unlike the other guards): the
-		// coordinator joins an in-flight page, which is exactly what a caller that
-		// awaits the result needs. Only a document that cannot page at all returns 0.
-		if (current.status !== "ready" || !current.hasPrev) return 0;
-		if (!current.index) return 0;
-		return coordinator.loadOlder(
-			buildOptions,
-			() => {
-				const view = resolvePretextDocumentView(viewRef.current, options.getCurrentView);
-				return {
-					scrollTop: view.scrollTop,
-					pinnedToBottom: view.pinnedToBottom,
-					viewportHeight: view.viewportHeight,
-				};
-			},
-			() => heightOverridesReaderRef.current?.(),
-		);
-	}, [buildOptions, coordinator, options.getCurrentView]);
+	// Use the live view at commit time. Automatic first-screen fills must wait
+	// for a restored window's canonical check, unlike an explicit navigation.
+	const loadOlderAsync = useCallback(
+		async (automatic = false) => {
+			if (!coordinator || latestOptionsRef.current.suspended) return 0;
+			const current = coordinator.getSnapshot();
+			// `loadingOlder` is NOT a rejection here (unlike the other guards): the
+			// coordinator joins an in-flight page, which is exactly what a caller that
+			// awaits the result needs. Only a document that cannot page at all returns 0.
+			if (current.status !== "ready" || !current.hasPrev) return 0;
+			if (!current.index) return 0;
+			return coordinator.loadOlder(
+				buildOptions,
+				() => {
+					const view = resolvePretextDocumentView(viewRef.current, options.getCurrentView);
+					return {
+						scrollTop: view.scrollTop,
+						pinnedToBottom: view.pinnedToBottom,
+						viewportHeight: view.viewportHeight,
+					};
+				},
+				() => heightOverridesReaderRef.current?.(),
+				automatic,
+			);
+		},
+		[buildOptions, coordinator, options.getCurrentView],
+	);
 	// Fire-and-forget wrapper for the scroll gate / first-screen fill, which have
 	// nothing to await and no way to report a failure. The rejection is swallowed
 	// here (the coordinator has already recorded it on the snapshot and stayed
 	// "ready", so the next upward gesture retries) rather than surfacing as an
 	// unhandled rejection.
-	const loadOlder = useCallback(() => {
-		if (!coordinator || coordinator.getSnapshot().loadingOlder) return;
-		void loadOlderAsync().catch(() => {
-			// Reported through the snapshot's retained error; paging stays available.
-		});
-	}, [coordinator, loadOlderAsync]);
+	const loadOlder = useCallback(
+		(automatic = false) => {
+			if (!coordinator || coordinator.getSnapshot().loadingOlder) return;
+			void loadOlderAsync(automatic).catch(() => {
+				// Reported through the snapshot's retained error; paging stays available.
+			});
+		},
+		[coordinator, loadOlderAsync],
+	);
 	const loadNewerAsync = useCallback(async () => {
 		if (!coordinator || latestOptionsRef.current.suspended) return 0;
 		const current = coordinator.getSnapshot();
@@ -1017,6 +1021,13 @@ export function usePretextDocument(
 	// Same live-view contract as appendMessage: the anchor is captured from the
 	// CURRENT scroll position at insert time, so a scroll in flight cannot desync
 	// it from the correction that follows.
+	const applyCatchUp = useCallback(
+		(messages: readonly TreeMessage[]) =>
+			coordinator?.applyCatchUp(messages, () =>
+				resolvePretextDocumentView(viewRef.current, options.getCurrentView),
+			) ?? false,
+		[coordinator, options.getCurrentView],
+	);
 	const upsertMessage = useCallback(
 		(message: TreeMessage) =>
 			coordinator?.upsertMessage(message, () => {
@@ -1167,6 +1178,7 @@ export function usePretextDocument(
 		setStreamingMessage,
 		appendMessage,
 		upsertMessage,
+		applyCatchUp,
 		insertMessage,
 		removeMessages,
 		replaceMessage,

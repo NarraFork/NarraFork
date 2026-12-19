@@ -163,7 +163,7 @@ export function buildSelectionIndex(
 		if (isNestedRow(msg)) continue;
 		const seq = getMessageSeq(msg);
 		const body = messageBody(msg);
-		if (!msg.id || seq == null) {
+		if (!msg.id || seq == null || msg.historyFallback) {
 			traversalIndex++;
 			continue;
 		}

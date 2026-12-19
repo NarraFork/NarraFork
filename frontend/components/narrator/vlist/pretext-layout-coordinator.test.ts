@@ -84,6 +84,224 @@ const COMPACT_LABELS = {
 const compactBuildOptions = { ...buildOptions, labels: COMPACT_LABELS };
 
 describe("PretextLayoutCoordinator", () => {
+	it("publishes exactly once for a complete catch-up and never commits a rejected prefix", async () => {
+		const coordinator = new PretextLayoutCoordinator();
+		await coordinator.load("atomic-batch", buildOptions, { fetchPage: async () => page() });
+		const view = () => ({ scrollTop: 0, viewportHeight: 720, pinnedToBottom: true });
+		const before = coordinator.getSnapshot();
+		let commits = 0;
+		coordinator.subscribe(() => commits++);
+		expect(
+			coordinator.applyCatchUp([message(2, "valid"), { ...message(3, "conflict"), seq: 1 }], view),
+		).toBe(false);
+		expect(coordinator.getSnapshot()).toBe(before);
+		expect(commits).toBe(0);
+		const rows = Array.from({ length: 200 }, (_, i) => message(i + 2, `new ${i}`));
+		expect(coordinator.applyCatchUp(rows, view)).toBe(true);
+		expect(commits).toBe(1);
+		expect(coordinator.getSnapshot().input?.messages).toHaveLength(202);
+		expect(coordinator.getSnapshot().input?.newestLoadedSeq).toBe(201);
+		expect(coordinator.applyCatchUp(rows, view)).toBe(true);
+		expect(commits).toBe(1);
+	});
+
+	it("waits for warm revalidation, does not retry a failed fill cursor, and still accepts manual retry", async () => {
+		const coordinator = new PretextLayoutCoordinator();
+		let older = 0;
+		let release = () => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const view = () => ({ scrollTop: 0, viewportHeight: 720, pinnedToBottom: true });
+		const tail = { ...page(), messages: [message(1, "one")], minSeq: 1, hasPrev: true };
+		await coordinator.load("warm-fill", buildOptions, {
+			locateMessage: async () => ({ seq: 1 }),
+			fetchPage: async (_id, opts) => {
+				if (opts.beforeSeq !== undefined) {
+					if (++older === 1) throw new Error("offline");
+					return { ...page(), maxSeq: 0, messages: [message(0, "zero")], hasNext: true };
+				}
+				if (opts.afterSeq !== undefined) await gate;
+				return tail;
+			},
+		});
+		const refresh = coordinator.refreshCurrentWindow(view);
+		const fill = coordinator
+			.loadOlder(buildOptions, view, undefined, true)
+			.catch((error: Error) => error.message);
+		expect(older).toBe(0);
+		release();
+		expect(await refresh).toBe(true);
+		expect(await fill).toBe("offline");
+		expect(await coordinator.loadOlder(buildOptions, view, undefined, true)).toBe(0);
+		expect(older).toBe(1);
+		expect(await coordinator.loadOlder(buildOptions, view)).toBe(1);
+		expect(older).toBe(2);
+	});
+
+	for (const lod of [1, 2, 3, 4, 5] as const) {
+		it(`checks every committed prefix frame, not scroll correction, at L${lod}`, async () => {
+			const { measureCache } = await import("./measure-cache");
+			const { recentRunSegmentMessageIds } = await import("../trace/run-segments");
+			const coordinator = new PretextLayoutCoordinator();
+			const view = () => ({ scrollTop: 0, viewportHeight: 750, pinnedToBottom: false });
+			const tool = (seq: number, name: string, inputJson: unknown) =>
+				rowWithElements(message(seq, ""), [
+					{
+						type: "tool_use",
+						id: `tool-${seq}`,
+						tcId: `call-${seq}`,
+						name,
+						status: "success",
+						inputJson,
+						outputJson: { _text: "ok" },
+					},
+				]) as TreeMessage;
+			const user = (seq: number) => ({ ...message(seq, "question"), role: "user" as const });
+			const rows = [
+				user(0),
+				tool(1, "Bash", { command: "pwd" }),
+				tool(2, "AskUserQuestion", {
+					async: true,
+					questions: [{ header: "name", description: "name?", options: [] }],
+				}),
+				tool(3, "Write", {
+					file_path: "spec://tasks.json",
+					content: '{"tasks":[{"text":"Task","status":"doing"}]}',
+				}),
+				message(4, "next"),
+			];
+			const options = {
+				...buildOptions,
+				lod,
+				viewportHeight: 749,
+				compactAuxiliaryContent: true,
+				isRowExpanded: () => true,
+				resolveToolCategory: (name: string) =>
+					name === "Bash" ? "bash" : name === "Write" ? "file" : "ask",
+				resolveRecentMessageIds: (messages: readonly NarratorMsg[]) =>
+					recentRunSegmentMessageIds([...messages], 2),
+			};
+			await coordinator.load(`guard-${lod}`, options, {
+				fetchPage: async () => ({ ...page(), messages: rows, maxSeq: 4 }),
+			});
+			const count = coordinator.getSnapshot().items?.length ?? 0;
+			expect(count).toBeGreaterThanOrEqual(4);
+			const geometry = () => {
+				const { items, index } = coordinator.getSnapshot();
+				if (!items || !index) throw new Error("missing committed geometry");
+				return items.slice(0, count).map(({ spec, measured }, i) => ({
+					key: spec.key,
+					kind: spec.kind,
+					height: measured.height,
+					start: index.itemStart(i),
+					end: index.itemEnd(i),
+					next: i + 1 < count ? index.itemStart(i + 1) : null,
+				}));
+			};
+			const first = geometry();
+			const frames: ReturnType<typeof geometry>[] = [];
+			const unsubscribe = coordinator.subscribe(() => {
+				if (coordinator.getSnapshot().status === "ready") frames.push(geometry());
+			});
+			coordinator.setStreamingMessage({ ...message(5, "live"), id: "__streaming__" }, view);
+			coordinator.setStreamingMessage(null, view);
+			expect(
+				coordinator.applyCatchUp(
+					[
+						user(5),
+						tool(6, "Bash", { command: "date" }),
+						user(7),
+						tool(8, "Bash", { command: "ls" }),
+					],
+					view,
+				),
+			).toBe(true);
+			coordinator.rebuild({
+				...options,
+				viewportHeight: 750,
+				pinLatestSpecTasks: false,
+				resolveQuestionStatus: () => "answered",
+			});
+			measureCache.clear();
+			coordinator.rebuild(options);
+			unsubscribe();
+			expect(frames).toHaveLength(5);
+			for (const frame of frames) expect(frame).toEqual(first);
+		});
+	}
+
+	for (const lod of [2, 5] as const) {
+		it(`keeps the same terminal tool viewport across bounded REST and WS packets at L${lod}`, async () => {
+			const { projectToolIO } = await import("@shared/pretext-layout/tool-io-projection");
+			const build = {
+				...buildOptions,
+				lod,
+				contentWidth: 2600,
+				widthBucket: "2600",
+				resolveToolCategory: () => "bash",
+				isRowExpanded: () => true,
+			};
+			const tool = (output: unknown, budget: number, attempt = 1) =>
+				rowWithElements({ ...message(0, ""), bodyRevision: 7 }, [
+					{
+						type: "tool_use",
+						id: "bash-1",
+						tcId: `ledger-${attempt}`,
+						executionAttempt: attempt,
+						name: "Bash",
+						status: "success",
+						inputJson: { command: "pwd" },
+						outputJson: projectToolIO(output, { leafBudget: budget, markdownBudget: budget }),
+					},
+				]) as TreeMessage;
+			const result = { _text: "abc".repeat(680) };
+			const canonical = tool(result, 8192);
+			const live = tool(result, 2000);
+			const view = () => ({ scrollTop: 0, viewportHeight: 720, pinnedToBottom: false });
+			const run = async (initial: TreeMessage, incoming: TreeMessage, fresh = canonical) => {
+				const coordinator = new PretextLayoutCoordinator();
+				const nextPage = (first: TreeMessage) => ({
+					...page(),
+					messages: [first, message(1, "next")],
+				});
+				await coordinator.load(`projection-${lod}`, build, {
+					locateMessage: async () => ({ seq: 0 }),
+					fetchPage: async (_id, opts) => nextPage(opts.afterSeq == null ? initial : fresh),
+				});
+				const geometry = () => {
+					const index = coordinator.getSnapshot().index;
+					if (!index || index.itemStarts.length !== 2) throw new Error("missing tool or neighbour");
+					return [index.itemEnd(0), index.itemStart(1)];
+				};
+				const before = geometry();
+				expect(before[0]).toBeGreaterThan(90);
+				expect(coordinator.upsertMessage(incoming, view)).toBe(true);
+				expect(geometry()).toEqual(before);
+				expect(await coordinator.refreshCurrentWindow(view)).toBe(true);
+				expect(geometry()).toEqual(before);
+				expect(coordinator.getSnapshot().input?.messages[0]).toEqual(fresh);
+				coordinator.rebuild(build);
+				expect(geometry()).toEqual(before);
+				return before[0];
+			};
+			const compact = await run(canonical, live);
+			const reserved = await run(live, canonical);
+			// The first cold frame also agrees across REST and ordinary WS.
+			expect(reserved).toBe(compact);
+			const note = { _text: "ok", _metadata: { note: "x".repeat(2100) } };
+			const short = tool(note, 8192);
+			expect(await run(tool(note, 2000), short, short)).toBeLessThan(compact);
+			// Older peers and restricted transports may supply even shorter
+			// previews. Neither replay direction may resize a published card.
+			const mediumText = { _text: "a longer result".repeat(12) };
+			const narrow = tool(mediumText, 16);
+			const ordinary = tool(mediumText, 8192);
+			const natural = await run(ordinary, narrow, ordinary);
+			expect(await run(narrow, ordinary, ordinary)).toBeGreaterThan(natural);
+		});
+	}
+
 	it("shares one canonical refresh between warm and Ask-in-Passing consumers", async () => {
 		const coordinator = new PretextLayoutCoordinator();
 		let release = () => {};
@@ -193,6 +411,10 @@ describe("PretextLayoutCoordinator", () => {
 		let view = { scrollTop: 0, viewportHeight: 60, pinnedToBottom: false };
 		const refresh = coordinator.refreshCurrentWindow(() => view);
 		await opened;
+		const stream = { ...message(2, "still generating"), id: "__streaming__" };
+		coordinator.setStreamingMessage(stream, () => view);
+		expect(coordinator.refreshCurrentWindow(() => view)).toBe(refresh);
+		expect(signal?.aborted).toBe(false);
 		coordinator.rebuild({ ...buildOptions, contentWidth: 640, widthBucket: "640", topPadding: 80 });
 		coordinator.invalidateFontDependentLayout(() => view);
 		coordinator.finishResize(
@@ -210,6 +432,7 @@ describe("PretextLayoutCoordinator", () => {
 		const next = coordinator.getSnapshot();
 		expect(next.manifest?.widthBucket).toBe("480");
 		expect(next.input?.messageVersion).toBe(4);
+		expect(next.streamingMessage).toBe(stream);
 		expect(next.scrollTop).toBe(
 			restorePretextLayoutAnchor(anchor, before.index, view.viewportHeight),
 		);

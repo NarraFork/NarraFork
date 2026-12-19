@@ -162,7 +162,7 @@ describe("compact auxiliary grouping", () => {
 		expect(groupRenderUnits([segment], true)[0].kind).toBe("segment");
 	});
 
-	test("async answer lifecycle resolver is shared by both grouping entry points", () => {
+	test("late async inbox state cannot regroup either low-LOD entry point", () => {
 		const items = toolRunItems(["success"]);
 		items[0].tc.toolName = "AskUserQuestion";
 		items[0].tc.inputJson = { async: true };
@@ -173,12 +173,8 @@ describe("compact auxiliary grouping", () => {
 		};
 		for (const questionStatus of ["open", "answered", undefined]) {
 			const opts = { compactAuxiliaryContent: true, resolveQuestionStatus: () => questionStatus };
-			expect(groupRenderUnits([segment], true, opts)[0].kind).toBe(
-				questionStatus === "answered" ? "activity" : "segment",
-			);
-			expect(groupToolRunItemsForLod(items, undefined, opts)[0].kind).toBe(
-				questionStatus === "answered" ? "folded" : "active",
-			);
+			expect(groupRenderUnits([segment], true, opts)[0].kind).toBe("segment");
+			expect(groupToolRunItemsForLod(items, undefined, opts)[0].kind).toBe("active");
 		}
 	});
 

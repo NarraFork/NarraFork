@@ -47,6 +47,8 @@ export interface TeamConversationTransformContext {
 
 type SourceMessage = { id?: string; createdAt?: unknown; seq?: number };
 type ToolItem = {
+	keepTeamCard?: boolean;
+	dedupeSuffix?: number;
 	msg?: SourceMessage | null;
 	tc: { toolName?: string; toolUseId?: string; inputJson?: unknown; status?: string | null };
 };
@@ -90,7 +92,7 @@ export function chipKeyOf(
 	ctx: Pick<TeamConversationTransformContext, "hasPendingPermission">,
 ): string | null {
 	const { tc } = item;
-	if (tc.toolName !== TEAM_TOOL_NAME || !tc.toolUseId) return null;
+	if (item.keepTeamCard || tc.toolName !== TEAM_TOOL_NAME || !tc.toolUseId) return null;
 	if (item.msg?.id === STREAMING_MESSAGE_ID) return null;
 	// Only a FINISHED call folds (the compact rows' own terminal set: failed, timeout, denied,
 	// aborted and cancelled calls fold too, with their mark); anything still in flight, or a
@@ -239,12 +241,15 @@ function foldChips(
 		run = [];
 	};
 	const seen = new Map<string, number>();
+	let batch: number | undefined;
 	for (const unit of units) {
 		if (unit.kind === "segment" && unit.seg.kind === "tool-run") {
+			if (batch !== unit.seg.layoutBatch) flushRun();
+			batch = unit.seg.layoutBatch;
 			const seg = unit.seg as unknown as ToolRunSeg;
 			for (const item of seg.items) {
 				const id = item.tc.toolUseId ?? "";
-				const repeat = seen.get(id) ?? 0;
+				const repeat = batch === undefined ? (seen.get(id) ?? 0) : (item.dedupeSuffix ?? 0);
 				seen.set(id, repeat + 1);
 				run.push({ item, unit, seg, identity: repeat > 0 ? `${id}#${repeat}` : id });
 			}

@@ -62,9 +62,9 @@ export function buildPretextLayoutManifest(
 ): BuiltPretextLayoutManifest {
 	const computed = computeVListLayout(options.renderUnits, options);
 
-	// Deduplicate item keys: provider retries can produce identical tool_use IDs
-	// across adjacent assistant messages, leading to duplicate spec.key values.
-	// We disambiguate in-place so both sources[].itemKey and item.spec.key stay in sync.
+	// A coordinator assigns retry ordinals before adaptation and measurement
+	// (pretext-window-choices). This fallback is for standalone manifests or
+	// residual collisions. Keep sources[].itemKey and item.spec.key in sync.
 	//
 	// `unitId` is suffixed with the SAME index, because it is the cross-level morph
 	// identity (`unitId ?? key`, see vlist-lod-morph.ts) and the low-LOD side already

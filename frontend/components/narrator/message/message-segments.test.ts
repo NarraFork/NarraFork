@@ -189,6 +189,18 @@ describe("segmentMessages", () => {
 		) as NarratorMsg;
 	}
 
+	test("coalesces a plan approval and its compact only after both pages are assembled", () => {
+		const exit = rowWithElements(toolMessage("approval", "exit", ""), [
+			{ type: "tool_use", name: "ExitPlanMode", id: "exit", input: {} },
+		]) as NarratorMsg;
+		const compact = rowWithElements({ ...exit, role: "system", id: "compact", toolCalls: [] }, [
+			{ type: "compact", subtype: "plan" },
+		]) as NarratorMsg;
+		expect(segmentMessages([exit])).toHaveLength(1);
+		expect(segmentMessages([exit, compact])).toEqual(segmentMessages([compact]));
+		expect(segmentMessages([toolMessage("other", "read", ""), compact])).toHaveLength(2);
+	});
+
 	test("metadata-only empty reasoning does not split consecutive tool runs", () => {
 		const segments = segmentMessages([
 			toolMessage("message-1", "tool-1", ""),
