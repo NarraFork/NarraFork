@@ -1076,10 +1076,16 @@ func (h *Handlers) workspaceDiscard(g *workspaceGit, files []string, all, hasHea
 	if all && hasHead {
 		// The whole tree as one pathspec, never a list of every tracked path: that
 		// list can exceed the command-line limit (Windows first) and the output
-		// budget of a large repository. Without --overlay, restore also drops
-		// staged additions from the index and the working tree, as below.
-		if _, _, err := g.run("restore", "--source=HEAD", "--staged", "--worktree", "--", "."); err != nil {
-			return "", err
+		// budget of a large repository. --overlay never removes a path, so a staged
+		// new file stays staged and on disk, as with the in-process
+		// `checkout HEAD -- .`; deleting it could not be undone.
+		if _, _, err := g.run("restore", "--source=HEAD", "--staged", "--worktree", "--overlay", "--", "."); err != nil {
+			// An empty HEAD tree (a project's empty first commit) matches no path, so
+			// restore fails with nothing to restore; only the clean below is left.
+			size, _, sizeErr := g.run("cat-file", "-s", "HEAD^{tree}")
+			if sizeErr != nil || strings.TrimSpace(size) != "0" {
+				return "", err
+			}
 		}
 		out, _, err := g.run("clean", "-fd", "--", ".")
 		return out, err

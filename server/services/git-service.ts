@@ -1293,7 +1293,13 @@ export const gitService = {
 	async discardAll(worktreePath: string): Promise<void> {
 		return withOrdinaryGitWrite(worktreePath, async () => {
 			const r1 = await exec(["checkout", "HEAD", "--", "."], worktreePath);
-			if (r1.exitCode !== 0) throw new GitError(`git checkout failed: ${r1.stderr}`);
+			// An empty HEAD tree (a project's empty first commit) matches no path, so
+			// checkout fails with nothing to restore; only the clean below is left.
+			if (r1.exitCode !== 0) {
+				const size = await exec(["cat-file", "-s", "HEAD^{tree}"], worktreePath);
+				if (size.exitCode !== 0 || size.stdout.trim() !== "0")
+					throw new GitError(`git checkout failed: ${r1.stderr}`);
+			}
 			const r2 = await exec(["clean", "-fd"], worktreePath);
 			if (r2.exitCode !== 0) throw new GitError(`git clean failed: ${r2.stderr}`);
 		});
