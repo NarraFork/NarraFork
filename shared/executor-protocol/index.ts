@@ -59,7 +59,11 @@ export const executorProtocolModules = [
 	protocolModule("executor", {
 		features: executor.EXECUTOR_FEATURES,
 		methods: executor.EXECUTOR_METHODS,
-		types: [executor.ExecutorReexecParams, executor.ExecutorDrainResult],
+		types: [
+			executor.ExecutorReexecParams,
+			executor.ExecutorDrainResult,
+			executor.ExecutorProxyEnvParams,
+		],
 	}),
 	protocolModule("exec", {
 		channels: exec.EXEC_CHANNELS,
