@@ -82,6 +82,7 @@ import {
 	getPaymentRequiredErrorInfo,
 	isContextWindowExceededError,
 	isModelUnavailableError,
+	isPermanentBadRequest,
 	isResumableError,
 	isRetryableError,
 	matchOutputRetryRule,
@@ -5060,7 +5061,11 @@ async function* agentLoopInMetadataSnapshot(
 			 * but they must be checked rather than assumed, because when they do bite the cost
 			 * is duplicated work the user can see.
 			 */
-			const canReplayMalformedRequest = (): boolean =>
+			const canReplayMalformedRequest = (error: unknown): boolean =>
+				// This special replay precedes ordinary classification. It is only
+				// for opaque rejections, never a known bad input or a partial stream.
+				!isPermanentBadRequest(error) &&
+				!isResumableError(error) &&
 				malformedRetryCount < MAX_MALFORMED_REPLAYS &&
 				!config.signal.aborted &&
 				// Same rule the ordinary retry budget applies (see `getMaxChatRetries`): a
@@ -5667,6 +5672,14 @@ async function* agentLoopInMetadataSnapshot(
 						rootTurnId,
 						...(config.codexLineage ? { codexLineage: config.codexLineage } : {}),
 						content: requestContent,
+						...(requestContextSummary &&
+							!requestContent && {
+								compactContinuation: sideCarBodyWithText(
+									"continue_prompt",
+									{ kind: "notice" },
+									locale,
+								).content,
+							}),
 						model: effectiveModel,
 						cwd: config.cwd,
 						history: questionInput.history,
@@ -6568,7 +6581,7 @@ async function* agentLoopInMetadataSnapshot(
 								captureMalformedRequest();
 								// Almost always an upstream hiccup that clears on its own, so replay the
 								// identical request a couple of times before surfacing a hard failure.
-								if (canReplayMalformedRequest()) {
+								if (canReplayMalformedRequest(requestDiagnostics)) {
 									if ((yield* runMalformedReplay(message)) === "aborted") return;
 									continue chatRetryLoop;
 								}
@@ -7079,7 +7092,7 @@ async function* agentLoopInMetadataSnapshot(
 						// since this rejection is overwhelmingly an upstream hiccup. Placed before the
 						// payment/availability checks because those cannot apply to this error, and
 						// before the generic retry classification, which marks it non-retryable.
-						if (canReplayMalformedRequest()) {
+						if (canReplayMalformedRequest(err)) {
 							if ((yield* runMalformedReplay(msg)) === "aborted") return;
 							continue;
 						}

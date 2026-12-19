@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, mock, test } from "bun:test";
-import type { AnthropicProviderConfig } from "../../settings";
+import { type AnthropicProviderConfig, settings } from "../../settings";
 import { AnthropicProvider } from "../anthropic-provider";
 import type { ProviderAdapter } from "../provider";
 import type { AgentConfig, AgentEvent } from "../types";
@@ -9,7 +9,7 @@ const provider = new AnthropicProvider({
 	name: "Loop Invalid State Anthropic",
 	prefix: "loop-invalid-state",
 	apiKey: "test-key",
-	baseUrl: "https://example.com/v1",
+	baseUrl: "https://example.com/v1/anthropic",
 	defaultModel: "claude-test",
 } satisfies AnthropicProviderConfig);
 
@@ -29,6 +29,7 @@ mock.module("../provider", () => ({
 
 const { agentLoop } = await import("../loop");
 const originalFetch = globalThis.fetch;
+const originalRules = settings.agent.customRetryRules;
 
 function responseFailed(
 	message: string,
@@ -144,11 +145,16 @@ function makeConfig(signal: AbortSignal, overrides: Partial<AgentConfig> = {}): 
 	};
 }
 
-async function runLoop(overrides: Partial<AgentConfig> = {}): Promise<AgentEvent[]> {
+async function runLoop(
+	overrides: Partial<AgentConfig> = {},
+	input = "answer",
+	built?: unknown[],
+): Promise<AgentEvent[]> {
 	const events: AgentEvent[] = [];
 	const controller = new AbortController();
-	for await (const event of agentLoop(makeConfig(controller.signal, overrides), "answer", {
+	for await (const event of agentLoop(makeConfig(controller.signal, overrides), input, {
 		rows: [],
+		built,
 	})) {
 		events.push(event);
 	}
@@ -157,6 +163,7 @@ async function runLoop(overrides: Partial<AgentConfig> = {}): Promise<AgentEvent
 
 afterEach(() => {
 	globalThis.fetch = originalFetch;
+	settings.agent.customRetryRules = originalRules;
 });
 
 afterAll(() => {
@@ -165,7 +172,147 @@ afterAll(() => {
 	mock.restore();
 });
 
+describe("Anthropic compact continuation", () => {
+	const compact = {
+		systemPrompt: "Instructions\nSummary: finish task A",
+		contextSummary: "finish task A",
+	};
+
+	test("uses a wire-only continuation when only the compact summary survives projection", async () => {
+		const requests: unknown[] = [];
+		globalThis.fetch = (async (_url, init) => {
+			const { system, messages } = JSON.parse(String(init?.body));
+			requests.push({ system, messages });
+			return successfulResponse("done");
+		}) as typeof fetch;
+		const history = [{ role: "user", content: "real follow-up" }];
+		await runLoop(compact, "", []);
+		await runLoop(compact, "", history);
+		await runLoop(compact, "new input", []);
+		let admit = false;
+		await runLoop(
+			{
+				beforeProviderRequest: async () =>
+					admit ? undefined : { reprepare: new Error("compact finished") },
+				rebuildRequestHistory: async () => {
+					admit = true;
+					return { ...compact, history: [{ role: "assistant", content: [] }], rows: [] };
+				},
+			},
+			"",
+			history,
+		);
+		expect(requests).toEqual(
+			["Continue.", "real follow-up", "new input", "Continue."].map((text) => ({
+				system: [{ type: "text", text: compact.systemPrompt }],
+				messages: [{ role: "user", content: [{ type: "text", text }] }],
+			})),
+		);
+		expect(history).toEqual([{ role: "user", content: "real follow-up" }]);
+	});
+
+	test("rejects truly empty messages locally before starting a request or retry", async () => {
+		settings.agent.customRetryRules = [{ id: "empty", keyword: "messages", enabled: true }];
+		const calls = installResponses([successfulResponse("unexpected")]);
+		const events = await runLoop({ systemPrompt: "Instructions" }, "", []);
+		expect(calls()).toBe(0);
+		expect(
+			events.some((event) => event.type === "api_request_start" || event.type === "retrying"),
+		).toBe(false);
+		expect(events.at(-1)).toMatchObject({
+			type: "error",
+			message: expect.stringContaining("messages"),
+		});
+	});
+});
+
 describe("agentLoop provider invalidState classification", () => {
+	test.each([
+		"sse",
+		"http",
+		"sse-overlap",
+		"http-overlap",
+	])("%s: invalid_request_body stops even with unlimited retries and a matching rule", async (transport) => {
+		const message = transport.endsWith("overlap")
+			? "Improperly formed request."
+			: "invalid Anthropic Messages request body: the messages array is empty";
+		const failure = {
+			category: "bad_request",
+			code: 400,
+			reason: "invalid_request_body",
+			retryable: false,
+			resumable: false,
+		};
+		const payload = JSON.stringify({
+			...failure,
+			type: "error",
+			message,
+			error: { type: "error", code: 400, message },
+			diagnostics: {
+				source: "channel",
+				phase: "request_decode",
+				boundary: "channel_report",
+				reason: failure.reason,
+				statusCode: 400,
+				channel: "antigravity",
+				model: "gemini-4-neon-high",
+				endpoint: "anthropic/messages",
+				category: failure.category,
+				retryable: false,
+				resumable: false,
+				forwarded: false,
+				responseSnippet: message,
+			},
+		});
+		const sse = transport.startsWith("sse");
+		const response = sse
+			? new Response(`event: error\ndata: ${payload}\n\n`, {
+					headers: { "content-type": "text/event-stream" },
+				})
+			: new Response(payload, { status: 400 });
+		settings.agent.customRetryRules = [
+			{ id: "bad", statusCode: 400, keyword: "request", enabled: true },
+		];
+		// Bound the test even if the first failure incorrectly triggers an unlimited retry.
+		const calls = installResponses([response, successfulResponse("unexpected retry")]);
+		const events = await runLoop({ maxTransientRetries: -1 });
+		expect(calls()).toBe(1);
+		expect(
+			events.some(
+				(event) =>
+					event.type === "retrying" ||
+					event.type === "retryable_error" ||
+					event.type === "resumable_error",
+			),
+		).toBe(false);
+		const diagnostics = {
+			statusCode: 400,
+			reason: failure.reason,
+			retryable: false,
+			resumable: false,
+		};
+		expect(events.find((event) => event.type === "api_request_end")?.diagnostics).toMatchObject(
+			diagnostics,
+		);
+		expect(events.at(-1)).toMatchObject({
+			type: sse ? "invalid_state" : "error",
+			...(sse ? { reason: failure.reason } : {}),
+			message: expect.stringContaining(message),
+			diagnostics,
+		});
+	});
+
+	test("opaque malformed upstream errors still get a bounded replay", async () => {
+		const calls = installResponses([
+			responseFailed("Improperly formed request.", { code: "REQUEST_BODY_INVALID" }),
+			successfulResponse("recovered"),
+		]);
+		const events = await runLoop({ maxTransientRetries: -1 });
+		expect(calls()).toBe(2);
+		expect(events.find((event) => event.type === "retrying")).toMatchObject({ maxRetries: 2 });
+		expect(events.at(-1)).toEqual({ type: "done" });
+	});
+
 	test("HTTP 200 SSE api_error 会按 diagnostics.statusCode=503 重试", async () => {
 		const fetchCalls = installResponses([
 			responseFailed("Opaque upstream failure", { statusCode: 503 }),
