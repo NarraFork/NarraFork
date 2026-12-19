@@ -28,7 +28,7 @@ keywords:
   - 审批卡片
   - PreToolUse
 status: draft
-verified_at: dd5a080c525f206c997088b77d1cbe71d95fea0b
+verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
 ---
 # 一次工具调用
 

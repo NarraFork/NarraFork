@@ -127,6 +127,14 @@ function seed() {
 	);
 }
 
+function registerWorktree(worktree: string) {
+	sqlite.run(
+		`INSERT INTO narrator_worktree_resources (id, device_id, repository_key, worktree_path, state, create_request_id, scope_kind, scope_project_id)
+		VALUES ('wt-root', 'local', 'repo', ?, 'ready', 'wt-root', 'project', 'p')`,
+		[worktree],
+	);
+}
+
 const assign = (lead: string, path: string, holder: string) =>
 	locks.assignPathLock({
 		coordinatorId: lead,
@@ -336,11 +344,11 @@ describe("file tools", () => {
 	test("a whole-directory write that holds a worktree or the repository holds its locks", async () => {
 		const worktree = join(outside, "wt");
 		await mkdir(join(worktree, "drizzle"), { recursive: true });
-		sqlite.run(
-			`INSERT INTO narrator_worktree_resources (id, device_id, repository_key, worktree_path, state, create_request_id, scope_kind, scope_project_id)
-			VALUES ('wt-root', 'local', 'repo', ?, 'ready', 'wt-root', 'project', 'p')`,
-			[worktree],
+		registerWorktree(worktree);
+		expect(await refusal("w1", "RemoveWorktree", { path: worktree })).toContain(
+			"nobody holds its lock",
 		);
+		expect(await refusal("w1", "RemoveWorktree", { path: worktree, preview: true })).toBeNull();
 		const download = {
 			direction: "download",
 			device: "dev",
@@ -762,10 +770,18 @@ describe("through the permission pipeline", () => {
 		expect(JSON.stringify(result)).toContain("is an exclusive path of this project");
 	});
 
-	test("the pre-execution recheck refuses a write approved before the lock moved", async () => {
+	test.each(["Write", "RemoveWorktree"])("rechecks %s after approval", async (toolName) => {
+		const removing = toolName === "RemoveWorktree";
+		if (removing) {
+			registerWorktree(outside);
+			// The deletion touches all exclusive paths, so keep just the lock we move.
+			sqlite.run("UPDATE projects SET chapter_settings = ? WHERE id = 'p'", [
+				JSON.stringify({ teams: { exclusivePaths: ["drizzle/**"] } }),
+			]);
+		}
 		await assign("lead", "drizzle/**", "w2");
-		const file = join(repo, "drizzle/1.sql");
-		const input = { file_path: file, content: "--" };
+		const file = removing ? outside : join(repo, "drizzle/1.sql");
+		const input = removing ? { path: file } : { file_path: file, content: "--" };
 		const messageId = generateId();
 		const callId = generateId();
 		const toolUseId = generateId();
@@ -784,7 +800,7 @@ describe("through the permission pipeline", () => {
 			id: messageId,
 			narratorId: "w2",
 			role: "assistant",
-			contentJson: [{ type: "tool_use", id: toolUseId, name: "Write", input }],
+			contentJson: [{ type: "tool_use", id: toolUseId, name: toolName, input }],
 			createdAt: NOW,
 		});
 		await appendMessageRef("w2", messageId);
@@ -793,7 +809,7 @@ describe("through the permission pipeline", () => {
 			narratorId: "w2",
 			messageId,
 			toolUseId,
-			toolName: "Write",
+			toolName,
 			inputJson: input,
 			status: "running",
 			executionIdentityVersion: 1,
@@ -813,7 +829,7 @@ describe("through the permission pipeline", () => {
 		const check = () =>
 			recheckFinalToolExecutionPermission({
 				narratorId: "w2",
-				toolName: "Write",
+				toolName,
 				input,
 				toolUseId,
 				binding: { toolCallId: callId, attempt: 1 },

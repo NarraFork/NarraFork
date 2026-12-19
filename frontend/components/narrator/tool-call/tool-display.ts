@@ -190,6 +190,7 @@ export function getCategory(name: string, input?: unknown): ToolCategory {
 			"ListWorktrees",
 			"CreateWorktree",
 			"AttachWorktree",
+			"RemoveWorktree",
 			"GetWorktreeOperation",
 			"SwitchWorkingDirectory",
 			"SwitchDevice",
@@ -549,8 +550,11 @@ export function getSummary(
 			const id = extractField(metadata, "targetLabel") || extractField(input, "id");
 			return short([type, id].filter(Boolean).join(": ") || toolName, 80);
 		}
-		case "workspace":
-			return short(workspaceSummary(toolName, input, labels), 80);
+		case "workspace": {
+			const summary = workspaceSummary(toolName, input, labels);
+			// Keep the exact removal target in the header tooltip even when the row elides it.
+			return toolName === "RemoveWorktree" ? summary : short(summary, 80);
+		}
 		case "read": {
 			const fp = getFilePath(input);
 			if (!fp) return "";

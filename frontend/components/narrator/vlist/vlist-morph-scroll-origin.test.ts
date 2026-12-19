@@ -257,7 +257,7 @@ describe("production animation-origin wiring", () => {
 		before(
 			readiness,
 			"Number.isFinite(node.clientWidth)",
-			"node.clientWidth > horizontalGutterPx() * 2",
+			"node.clientWidth > horizontalGutterPx * 2",
 		);
 		const footerMeasure = sliceBracketedRegion(footer, "const measure = () => {");
 		if (!footerMeasure) throw new Error("Missing footer observer callback");
