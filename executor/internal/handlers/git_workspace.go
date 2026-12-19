@@ -383,28 +383,43 @@ func (h *Handlers) GitWorkspace(ctx context.Context, params map[string]any) (any
 		defer release()
 	}
 	g := &workspaceGit{ctx: runCtx, root: cwd, remaining: 16384, env: gitWorkspaceEnv(nil)}
-	bare, _, bareErr := g.run("rev-parse", "--is-bare-repository")
+	// One process answers both discovery questions for an ordinary worktree (each
+	// Git process is a noticeable cost, above all on Windows). Anything else, a
+	// bare repository, an error or a truncated answer, takes the two separate calls
+	// below, so their states and messages stay exactly as they were.
+	var root string
+	pair, _, pairErr := g.run("rev-parse", "--is-bare-repository", "--show-toplevel")
 	if runCtx.Err() != nil {
-		return nil, bareErr
+		return nil, pairErr
 	}
-	if bareErr == nil {
-		if g.lastTruncated {
-			return probeFailure("unsupported", fmt.Errorf("Git workspace probe exceeded its output budget"))
-		}
-		if strings.TrimSpace(bare) == "true" {
-			return probeFailure("unsupported", fmt.Errorf("Bare repositories have no working tree"))
-		}
-	}
-	root, _, err := g.run("rev-parse", "--show-toplevel")
-	if err != nil {
-		state := "not_git"
-		if strings.Contains(err.Error(), "dubious ownership") || strings.Contains(err.Error(), "Permission denied") {
-			state = "access_denied"
-		}
+	if pairLines := strings.Split(strings.TrimRight(pair, "\r\n"), "\n"); pairErr == nil && !g.lastTruncated &&
+		len(pairLines) == 2 && strings.TrimSpace(pairLines[0]) == "false" && strings.TrimSpace(pairLines[1]) != "" {
+		root = pairLines[1]
+	} else {
+		g.remaining, g.truncated = 16384, false
+		bare, _, bareErr := g.run("rev-parse", "--is-bare-repository")
 		if runCtx.Err() != nil {
-			return nil, err
+			return nil, bareErr
 		}
-		return probeFailure(state, err)
+		if bareErr == nil {
+			if g.lastTruncated {
+				return probeFailure("unsupported", fmt.Errorf("Git workspace probe exceeded its output budget"))
+			}
+			if strings.TrimSpace(bare) == "true" {
+				return probeFailure("unsupported", fmt.Errorf("Bare repositories have no working tree"))
+			}
+		}
+		root, _, err = g.run("rev-parse", "--show-toplevel")
+		if err != nil {
+			state := "not_git"
+			if strings.Contains(err.Error(), "dubious ownership") || strings.Contains(err.Error(), "Permission denied") {
+				state = "access_denied"
+			}
+			if runCtx.Err() != nil {
+				return nil, err
+			}
+			return probeFailure(state, err)
+		}
 	}
 	root = strings.TrimRight(root, "\r\n")
 	root, err = h.guard.CheckExisting(root)
@@ -415,9 +430,21 @@ func (h *Handlers) GitWorkspace(ctx context.Context, params map[string]any) (any
 		return probeFailure("access_denied", err)
 	}
 	g.root = root
-	common, _, err := g.run("rev-parse", "--git-common-dir")
+	// Both directories in one process; two lines, or the two calls as before.
+	var common, gitDir string
+	dirs, _, err := g.run("rev-parse", "--git-common-dir", "--git-dir")
 	if err != nil {
 		return nil, err
+	}
+	if dirLines := strings.Split(strings.TrimRight(dirs, "\r\n"), "\n"); !g.lastTruncated && len(dirLines) == 2 {
+		common, gitDir = dirLines[0], dirLines[1]
+	} else {
+		if common, _, err = g.run("rev-parse", "--git-common-dir"); err != nil {
+			return nil, err
+		}
+		if gitDir, _, err = g.run("rev-parse", "--git-dir"); err != nil {
+			return nil, err
+		}
 	}
 	common = strings.TrimRight(common, "\r\n")
 	if !filepath.IsAbs(common) {
@@ -431,10 +458,6 @@ func (h *Handlers) GitWorkspace(ctx context.Context, params map[string]any) (any
 		return probeFailure("access_denied", err)
 	}
 	// A linked worktree has a private git-dir in addition to its shared common-dir.
-	gitDir, _, err := g.run("rev-parse", "--git-dir")
-	if err != nil {
-		return nil, err
-	}
 	gitDir = strings.TrimRight(gitDir, "\r\n")
 	if !filepath.IsAbs(gitDir) {
 		gitDir = filepath.Join(root, gitDir)
@@ -533,6 +556,15 @@ func (h *Handlers) GitWorkspace(ctx context.Context, params map[string]any) (any
 	}
 	result := map[string]any{}
 	run := func(args ...string) (string, error) { out, _, err := g.run(args...); return out, err }
+	// A status read needs HEAD, the branch and the status itself, which are
+	// independent reads: run the branch and status beside HEAD instead of after
+	// it. Each has its own workspaceGit (budgets are per process), and every exit
+	// waits for both, so no Git process outlives this request's admission.
+	var status *gitStatusParts
+	if op == "status" {
+		status = startGitStatusParts(runCtx, g.root, g.env, maxBytes)
+		defer status.stop()
+	}
 	g.remaining, g.truncated = 256, false
 	head, headCode, headErr := g.run("rev-parse", "--verify", "--quiet", "HEAD")
 	if headErr != nil && headCode != 1 {
@@ -550,11 +582,11 @@ func (h *Handlers) GitWorkspace(ctx context.Context, params map[string]any) (any
 	case "watch":
 		return h.gitWorkspaceWatch(g, head)
 	case "status":
+		status.wait()
 		outputs := map[string]string{"head": strings.TrimSpace(head)}
-		g.remaining = 4096
 		var branchCode int
-		outputs["branch"], branchCode, err = g.run("symbolic-ref", "--quiet", "--short", "HEAD")
-		branchTruncated := g.lastTruncated
+		outputs["branch"], branchCode, err = status.branch, status.branchCode, status.branchErr
+		branchTruncated := status.branchTruncated
 		g.remaining, g.truncated = maxBytes, false
 		if g.ctx.Err() != nil {
 			return nil, g.ctx.Err()
@@ -569,10 +601,11 @@ func (h *Handlers) GitWorkspace(ctx context.Context, params map[string]any) (any
 			return nil, fmt.Errorf("Git branch identity exceeds metadata budget")
 		}
 		// Status never computes line counts or enumerates untracked files twice.
-		outputs["status"], err = g.runStatus()
-		if err != nil {
-			return nil, err
+		if status.statusErr != nil {
+			return nil, status.statusErr
 		}
+		outputs["status"] = status.status
+		g.truncated = status.statusTruncated
 		result["outputs"] = outputs
 		result["totalFilesExact"] = !g.truncated
 	case "diff":
