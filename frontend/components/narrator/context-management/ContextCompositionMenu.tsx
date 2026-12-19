@@ -15,11 +15,14 @@ import {
 	CONTEXT_CATEGORIES,
 	type ContextCategory,
 	type ContextComposition,
+	type ContextSegment,
 	contextCharacterPercent,
+	isToolCategory,
 } from "@shared/context-composition";
 import type { ContextUsageSnapshot } from "@shared/context-usage";
+import { IconChevronDown } from "@tabler/icons-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 export const CONTEXT_COLORS: Record<ContextCategory, string> = {
@@ -59,6 +62,128 @@ export function formatContextTokens(tokens?: number | null): string {
 		: "—";
 }
 
+function formatEstimatedTokens(chars: number, totalChars: number, occupiedTokens?: number) {
+	const tokens = contextTokenShare(chars, totalChars, occupiedTokens);
+	if (tokens == null) return "—";
+	return tokens > 0 && tokens < 1 ? "<1" : `≈${formatContextTokens(tokens)}`;
+}
+
+function formatShare(percent: number) {
+	if (percent > 0 && percent < 0.01) return "<0.01%";
+	return `${percent.toFixed(percent > 0 && percent < 1 ? 2 : 1)}%`;
+}
+
+function ToolBreakdown({
+	data,
+	selected,
+	bySegment,
+	occupiedTokens,
+	labelledBy,
+}: {
+	data: ContextComposition;
+	selected: ContextSegment;
+	bySegment: boolean;
+	occupiedTokens?: number;
+	labelledBy: string;
+}) {
+	const { t } = useTranslation("narrator");
+	const tools = new Map<string | null, number>();
+	let remaining = selected.chars;
+	// Totals carry only category counts. Never normalize away missing historical detail.
+	for (const segment of bySegment ? [selected] : data.segments) {
+		if (segment.category !== selected.category) continue;
+		for (const { name, chars } of segment.tools ?? []) {
+			if (!name || chars <= 0) continue;
+			tools.set(name, (tools.get(name) ?? 0) + chars);
+			remaining -= chars;
+		}
+	}
+	if (!tools.size || remaining < 0) {
+		return (
+			<Text size="xs" c="dimmed">
+				{t("contextComposition.tools.unavailable")}
+			</Text>
+		);
+	}
+	if (remaining > 0) tools.set(null, remaining);
+	return (
+		<Box
+			role="region"
+			aria-labelledby={labelledBy}
+			tabIndex={0}
+			style={{ maxHeight: "min(220px, 32dvh)", overflowY: "auto" }}
+			onKeyDown={(event) => {
+				// Let arrow keys scroll this region instead of moving focus to a Menu.Item.
+				if (event.key === "ArrowDown" || event.key === "ArrowUp") event.stopPropagation();
+			}}
+		>
+			<table
+				style={{
+					width: "100%",
+					tableLayout: "fixed",
+					borderSpacing: 0,
+					textAlign: "end",
+					fontSize: "var(--mantine-font-size-xs)",
+					fontVariantNumeric: "tabular-nums",
+				}}
+			>
+				<thead style={{ position: "sticky", top: 0, background: "var(--mantine-color-body)" }}>
+					<tr>
+						<th scope="col" style={{ textAlign: "start", width: "34%" }}>
+							{t("contextComposition.tools.name")}
+						</th>
+						<th scope="col" style={{ width: "20%" }}>
+							{t("contextComposition.tools.tokens")}
+						</th>
+						<th scope="col" style={{ width: "22%" }}>
+							{bySegment
+								? t("contextComposition.tools.segmentShare")
+								: t("contextComposition.tools.categoryShare")}
+						</th>
+						<th scope="col">{t("contextComposition.tools.contextShare")}</th>
+					</tr>
+				</thead>
+				<tbody>
+					{[...tools]
+						.sort((a, b) => b[1] - a[1])
+						.map(([name, chars]) => {
+							const share = contextCharacterPercent(chars, selected.chars);
+							const color = name ? CONTEXT_COLORS[selected.category] : "gray";
+							return (
+								<tr key={name ?? ""}>
+									<th
+										scope="row"
+										style={{
+											textAlign: "start",
+											overflowWrap: "anywhere",
+											fontWeight: 500,
+											paddingBlock: 5,
+										}}
+									>
+										{name ?? t("contextComposition.tools.unattributed")}
+									</th>
+									<td>{formatEstimatedTokens(chars, data.totalChars, occupiedTokens)}</td>
+									<td>
+										{formatShare(share)}
+										<div
+											aria-hidden
+											style={{
+												height: 3,
+												borderRadius: 3,
+												background: `linear-gradient(to right, var(--mantine-color-${color}-6) ${share}%, var(--mantine-color-default-hover) 0)`,
+											}}
+										/>
+									</td>
+									<td>{formatShare(contextCharacterPercent(chars, data.totalChars))}</td>
+								</tr>
+							);
+						})}
+				</tbody>
+			</table>
+		</Box>
+	);
+}
+
 export function ContextCompositionView({
 	data,
 	totalTokens,
@@ -75,19 +200,27 @@ export function ContextCompositionView({
 	const { t } = useTranslation("narrator");
 	const [localMode, setLocalMode] = useState("category");
 	const mode = controlledMode ?? localMode;
-	const [selected, setSelected] = useState<{ category: ContextCategory; chars: number } | null>(
-		null,
-	);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: selection belongs to this composition generation
-	useEffect(() => setSelected(null), [data.generation]);
+	// Legend buttons always select a whole category, even in sequence mode.
+	const [selection, setSelection] = useState<ContextCategory | number | null>(null);
+	const statusId = useId();
+	// biome-ignore lint/correctness/useExhaustiveDependencies: selection belongs to this generation and display mode
+	useEffect(() => setSelection(null), [data.generation, mode]);
+	const bySegment = typeof selection === "number";
+	const selected = bySegment
+		? data.segments[selection]
+		: data.totals.find((item) => item.category === selection);
+	const selectionProps = (
+		category: ContextCategory,
+		target: ContextCategory | number = category,
+	) => {
+		const expanded = isToolCategory(category) ? selection === target : undefined;
+		return {
+			"aria-expanded": expanded,
+			onClick: () => setSelection(expanded ? null : target),
+		};
+	};
 	let offset = 0;
-	const segments = (mode === "category" ? data.totals : data.segments)
-		.filter((segment) => segment.chars > 0)
-		.map((segment) => {
-			const key = `${mode}-${segment.category}-${offset}`;
-			offset += segment.chars;
-			return { ...segment, key };
-		});
+	const segments = mode === "category" ? data.totals : data.segments;
 	const validTokens = (tokens?: number | null): tokens is number =>
 		tokens != null && Number.isFinite(tokens) && tokens >= 0;
 	/** Occupancy is whichever number is known to be newest; the live snapshot leads. */
@@ -95,8 +228,9 @@ export function ContextCompositionView({
 		validTokens,
 	);
 	const describe = (category: ContextCategory, chars: number) => {
-		const tokens = contextTokenShare(chars, data.totalChars, occupiedTokens);
-		return `${t(`contextComposition.categories.${category}`)} · ${tokens == null ? "—" : `≈${formatContextTokens(tokens)}`} · ${contextCharacterPercent(chars, data.totalChars).toFixed(1)}%`;
+		const tokens = formatEstimatedTokens(chars, data.totalChars, occupiedTokens);
+		const share = formatShare(contextCharacterPercent(chars, data.totalChars));
+		return `${t(`contextComposition.categories.${category}`)} · ${tokens} · ${share}`;
 	};
 	return (
 		<Stack gap="sm">
@@ -112,7 +246,6 @@ export function ContextCompositionView({
 					onChange={(value) => {
 						setLocalMode(value);
 						onModeChange?.(value);
-						setSelected(null);
 					}}
 					aria-label={t("contextComposition.order")}
 					data={[
@@ -132,15 +265,22 @@ export function ContextCompositionView({
 					background: "var(--mantine-color-default-hover)",
 				}}
 			>
-				{segments.map((segment) => {
+				{segments.map((segment, index) => {
+					if (segment.chars <= 0) return null;
+					const key = `${mode}-${segment.category}-${offset}`;
+					offset += segment.chars;
 					const label = describe(segment.category, segment.chars);
+					const props = selectionProps(
+						segment.category,
+						mode === "sequence" ? index : segment.category,
+					);
 					return (
-						<Tooltip key={segment.key} label={label} withArrow>
+						<Tooltip key={key} label={label} withArrow>
 							<Box
 								component="button"
 								type="button"
 								aria-label={label}
-								onClick={() => setSelected({ category: segment.category, chars: segment.chars })}
+								{...props}
 								style={{
 									width: `${contextCharacterPercent(segment.chars, data.totalChars)}%`,
 									flexShrink: 0,
@@ -148,6 +288,9 @@ export function ContextCompositionView({
 									border: 0,
 									padding: 0,
 									cursor: "pointer",
+									boxShadow: props["aria-expanded"]
+										? "inset 0 -3px var(--mantine-color-text)"
+										: undefined,
 									background: `var(--mantine-color-${CONTEXT_COLORS[segment.category]}-6)`,
 								}}
 							/>
@@ -156,24 +299,42 @@ export function ContextCompositionView({
 				})}
 			</Box>
 			{selected && (
-				<Text size="xs" role="status">
-					{describe(selected.category, selected.chars)}
-				</Text>
+				<Stack gap={4}>
+					<Text id={statusId} size="xs" role="status">
+						{describe(selected.category, selected.chars)}
+					</Text>
+					{isToolCategory(selected.category) && (
+						<ToolBreakdown
+							key={selection}
+							data={data}
+							selected={selected}
+							bySegment={bySegment}
+							occupiedTokens={occupiedTokens}
+							labelledBy={statusId}
+						/>
+					)}
+				</Stack>
 			)}
 			<Group gap="xs">
 				{CONTEXT_CATEGORIES.map((category) => {
 					const item = data.totals.find((segment) => segment.category === category);
 					if (!item || item.chars <= 0) return null;
 					const label = describe(category, item.chars);
+					const props = selectionProps(category);
 					return (
 						<Tooltip key={category} label={label} withArrow>
-							<Button
-								variant="light"
-								size="compact-xs"
-								color={CONTEXT_COLORS[category]}
-								onClick={() => setSelected({ category, chars: item.chars })}
-							>
+							<Button variant="light" size="compact-xs" color={CONTEXT_COLORS[category]} {...props}>
 								{label}
+								{props["aria-expanded"] != null && (
+									<IconChevronDown
+										size={12}
+										aria-hidden
+										style={{
+											marginInlineStart: 4,
+											transform: props["aria-expanded"] ? "rotate(180deg)" : undefined,
+										}}
+									/>
+								)}
 							</Button>
 						</Tooltip>
 					);

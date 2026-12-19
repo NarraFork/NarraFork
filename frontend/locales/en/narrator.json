@@ -326,6 +326,15 @@
 		"loadMore": "Load more",
 		"loading": "Loading",
 		"error": "Load failed",
+		"tools": {
+			"name": "Tool",
+			"tokens": "Tokens",
+			"categoryShare": "Of category",
+			"segmentShare": "Of segment",
+			"contextShare": "Of used context",
+			"unattributed": "Unattributed",
+			"unavailable": "No per-tool breakdown was recorded for this selection."
+		},
 		"categories": {
 			"system": "System rules",
 			"summary": "Summary",

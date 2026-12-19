@@ -287,7 +287,133 @@ test("工具定义作为独立分类", async () => {
 	});
 	expect(container.textContent).toContain("contextComposition.categories.toolDefinition · ≈128K");
 	expect(bar().querySelector("button")?.getAttribute("aria-label")).toContain("80.0%");
+	await act(() => legend("toolDefinition").click());
+	expect(container.textContent).toContain("contextComposition.tools.unavailable");
+	expect(container.textContent).not.toContain("contextComposition.tools.unattributed");
+	expect(container.querySelector("table")).toBeNull();
+	await act(() => legend("user").click());
+	expect(container.textContent).not.toContain("contextComposition.tools.");
+	expect(container.querySelector('[role="status"]')?.textContent).toContain("user · ≈32K · 20.0%");
 });
+
+const toolSegments: ContextComposition["segments"] = [
+	{
+		category: "toolDefinition",
+		chars: 100,
+		tools: [
+			{ name: "Glob", chars: 40 },
+			{ name: "Read", chars: 60 },
+		],
+	},
+	{ category: "toolCall", chars: 100, tools: [{ name: "Read", chars: 100 }] },
+	{ category: "toolDefinition", chars: 100, tools: [{ name: "Read", chars: 100 }] },
+	{ category: "toolResult", chars: 50, tools: [{ name: "Read", chars: 30 }] },
+	{ category: "toolResult", chars: 50 },
+];
+const toolData = { ...data, segments: toolSegments, totals: groupContextSegments(toolSegments) };
+
+function legend(category: string) {
+	const button = [...container.querySelectorAll("button")].find((item) =>
+		item.textContent?.startsWith(`contextComposition.categories.${category} ·`),
+	);
+	if (!button) throw new Error(`Missing legend: ${category}`);
+	return button;
+}
+
+function toolRows() {
+	return [...container.querySelectorAll("tbody tr")].map((row) =>
+		[...row.children].map((cell) => cell.textContent),
+	);
+}
+
+test("图例与分类柱合并同类别的同名工具，按占用排序，再次点击收起", async () => {
+	await render(toolData, snapshot(160_000, 4_000));
+	const definitions = legend("toolDefinition");
+	expect(definitions.getAttribute("aria-expanded")).toBe("false");
+	expect(container.querySelector("table")).toBeNull();
+	await act(() => definitions.click());
+	expect(definitions.getAttribute("aria-expanded")).toBe("true");
+	expect(container.querySelector('[role="region"]')?.getAttribute("tabindex")).toBe("0");
+	expect(container.querySelector("thead")?.textContent).toContain(
+		"contextComposition.tools.categoryShare",
+	);
+	expect(container.querySelector("thead")?.textContent).toContain(
+		"contextComposition.tools.contextShare",
+	);
+	expect(toolRows()).toEqual([
+		["Read", "≈64K", "80.0%", "40.0%"],
+		["Glob", "≈16K", "20.0%", "10.0%"],
+	]);
+	await act(() => definitions.click());
+	expect(container.querySelector("table")).toBeNull();
+	const button = bar().querySelectorAll("button")[0];
+	await act(() => button.click());
+	expect(toolRows()[0]).toEqual(["Read", "≈64K", "80.0%", "40.0%"]);
+	await render(toolData, snapshot(80_000));
+	expect(toolRows()[0]).toEqual(["Read", "≈32K", "80.0%", "40.0%"]);
+	await render({ ...toolData, generation: "next" });
+	expect(container.querySelector("table")).toBeNull();
+	expect(container.querySelector('[role="status"]')).toBeNull();
+});
+
+test("顺序柱仅统计所选片段，等长片段可独立切换，图例仍汇总整个类别", async () => {
+	await render(toolData);
+	await act(() => legend("toolDefinition").click());
+	await act(() => (container.querySelector('[data-mode="sequence"]') as HTMLElement).click());
+	expect(container.querySelector("table")).toBeNull();
+	const buttons = bar().querySelectorAll("button");
+	await act(() => buttons[0].click());
+	expect(container.querySelector("thead")?.textContent).toContain(
+		"contextComposition.tools.segmentShare",
+	);
+	expect(toolRows()).toEqual([
+		["Read", "≈24K", "60.0%", "15.0%"],
+		["Glob", "≈16K", "40.0%", "10.0%"],
+	]);
+	await act(() => buttons[2].click());
+	expect(toolRows()).toEqual([["Read", "≈40K", "100.0%", "25.0%"]]);
+	await act(() => buttons[2].click());
+	expect(container.querySelector("table")).toBeNull();
+	await act(() => legend("toolDefinition").click());
+	expect(container.querySelector("thead")?.textContent).toContain(
+		"contextComposition.tools.categoryShare",
+	);
+	expect(toolRows()[0]).toEqual(["Read", "≈64K", "80.0%", "40.0%"]);
+});
+
+test("调用和结果分别汇总，部分工具明细缺失时保留未归属占比", async () => {
+	await render(toolData);
+	await act(() => legend("toolCall").click());
+	expect(toolRows()).toEqual([["Read", "≈40K", "100.0%", "25.0%"]]);
+	await act(() => legend("toolResult").click());
+	expect(toolRows()).toEqual([
+		["contextComposition.tools.unattributed", "≈28K", "70.0%", "17.5%"],
+		["Read", "≈12K", "30.0%", "7.5%"],
+	]);
+});
+
+test("长工具名与微小占比不截断为零，未知 token 不从字符数推断", async () => {
+	const name = `mcp__${"long_name_".repeat(12)}`;
+	const values: ContextComposition["segments"] = [
+		{ category: "toolCall", chars: 10_000, tools: [{ name, chars: 1 }] },
+		{ category: "user", chars: 90_000 },
+	];
+	await act(() =>
+		root.render(
+			createElement(ContextCompositionView, {
+				data: {
+					...data,
+					segments: values,
+					totals: groupContextSegments(values),
+					totalChars: 100_000,
+				},
+			}),
+		),
+	);
+	await act(() => legend("toolCall").click());
+	expect(toolRows()[1]).toEqual([name, "—", "0.01%", "<0.01%"]);
+});
+
 test("思考作为独立分类，使用专属颜色与标签", async () => {
 	const values = [
 		{ category: "reasoning" as const, chars: 60 },

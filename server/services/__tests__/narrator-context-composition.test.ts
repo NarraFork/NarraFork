@@ -125,6 +125,39 @@ test("a request pin stays put after later messages arrive", async () => {
 	expect(shown.segments.some((segment) => segment.chars === 50)).toBe(false);
 });
 
+test("request pin retains tool attribution after flush, without leaking payloads or changing totals", async () => {
+	const { countInputCharacters } = await import("../../lib/agent/input-characters");
+	const counts = await countInputCharacters(
+		{
+			system: "system",
+			tools: [{ name: "Read", description: "private definition" }],
+			input: [
+				{ type: "function_call", call_id: "private-id", name: "Read", arguments: "private input" },
+				{ type: "function_call_output", call_id: "private-id", output: { name: "private result" } },
+			],
+		},
+		undefined,
+		{ includeComposition: true },
+	);
+	if (!counts) throw new Error("Missing provider character counts");
+	const pin = await service.freezeForRequest("n", counts, "request", "2026-10-05T00:00:00Z", 2);
+	await service.flushUsage("n");
+	expect(storedUsage()).not.toContain("Read");
+	const result = await createContextCharacterService(database).get("n");
+	expect(result.generation).toBe(pin?.generation ?? null);
+	expect(result.totalChars).toBe(counts.totalChars);
+	expect(JSON.stringify(result)).not.toContain("private");
+	expect(result.segments.slice(2).map((s) => s.category)).toEqual([
+		"toolCall",
+		"toolResult",
+		"toolDefinition",
+	]);
+	for (const segment of result.segments.slice(2)) {
+		expect(segment.tools).toEqual([{ name: "Read", chars: segment.chars }]);
+	}
+	expect(result.totals.every((s) => !s.tools)).toBe(true);
+});
+
 test("a shared write during pinning leaves the request unclassified", async () => {
 	message("shared", 1, [{ category: "user", chars: 5 }]);
 	const pending = service.freezeForRequest(

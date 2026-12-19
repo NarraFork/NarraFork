@@ -29,16 +29,22 @@ describe("complete logical input characters", () => {
 			undefined,
 			{ includeComposition: true, instructionsFixedChars: 5 },
 		);
+		const callChars = JSON.stringify(call).length;
+		const definitionChars = JSON.stringify(tool).length;
 		expect(counts?.compositionSegments).toEqual([
 			{ category: "system", chars: 5 },
 			{ category: "other", chars: "\n\nhistory".length },
 			{ category: "user", chars: wireText.length },
-			{ category: "toolCall", chars: JSON.stringify(call).length },
+			{ category: "toolCall", chars: callChars, tools: [{ name: "tool", chars: callChars }] },
 			{ category: "toolResult", chars: JSON.stringify(result).length },
 			{ category: "reasoning", chars: "kept".length },
 			{ category: "assistant", chars: "reply".length },
 			{ category: "other", chars: "oldunknown owner".length },
-			{ category: "toolDefinition", chars: JSON.stringify(tool).length },
+			{
+				category: "toolDefinition",
+				chars: definitionChars,
+				tools: [{ name: "tool", chars: definitionChars }],
+			},
 		]);
 		expect(counts?.compositionSegments?.reduce((sum, item) => sum + item.chars, 0)).toBe(
 			counts?.totalChars,
@@ -104,6 +110,108 @@ describe("complete logical input characters", () => {
 				counts?.totalChars,
 			);
 			expect(counts?.compositionSegments?.[1].chars).toBe(4);
+		}
+	});
+
+	test("attributes grouped and inline definitions once without interpreting schema properties", async () => {
+		const read = { name: "Read", parameters: { functionDeclarations: [{ name: "not_a_tool" }] } };
+		const write = { name: "Write", description: "private text" };
+		const completions = { type: "function", function: write };
+		const inline = { type: "tool_definition", definition: read };
+		const group = { functionDeclarations: [read, write] };
+		const native = { type: "web_search" };
+		const counts = await countInputCharacters(
+			{
+				input: [
+					{ type: "additional_tools", tools: [read, write] },
+					{ type: "tool_addition", tool: inline },
+					{ role: "system", tools: [completions] },
+				],
+				tools: [group, { ...native, cache_control: { type: "ephemeral" } }],
+			},
+			undefined,
+			{ includeComposition: true },
+		);
+		const size = (value: unknown) => JSON.stringify(value).length;
+		const chars =
+			size([read, write]) + size(inline) + size([completions]) + size(group) + size(native);
+		expect(counts?.totalChars).toBe(chars);
+		expect(counts?.compositionSegments).toEqual([
+			{
+				category: "toolDefinition",
+				chars,
+				tools: [
+					{ name: "Read", chars: 2 * size(read) + size(inline) },
+					{ name: "Write", chars: 2 * size(write) + size(completions) },
+					{ name: "web_search", chars: size(native) },
+				],
+			},
+		]);
+	});
+
+	test("parallel results follow call IDs, not position, across wire formats", async () => {
+		const first = { name: "Read", arguments: "{}" };
+		const second = { name: "Write", arguments: "{}" };
+		const text = [
+			{ type: "text", text: "hi" },
+			{ type: "text", text: "!" },
+		];
+		for (const body of [
+			{
+				input: [
+					{ type: "function_call", call_id: "a", ...first },
+					{ type: "function_call", call_id: "b", ...second },
+					{ type: "function_call_output", call_id: "b", output: text },
+					{ type: "function_call_output", call_id: "a", output: "1" },
+					{ type: "function_call_output", call_id: "unknown", output: "?" },
+				],
+			},
+			{
+				messages: [
+					{
+						role: "assistant",
+						tool_calls: [
+							{ id: "a", function: first },
+							{ id: "b", function: second },
+						],
+					},
+					{ role: "tool", tool_call_id: "b", content: text },
+					{ role: "tool", tool_call_id: "a", content: "1" },
+					{ role: "tool", tool_call_id: "unknown", content: "?" },
+				],
+			},
+			{
+				messages: [
+					{
+						role: "assistant",
+						content: [
+							{ type: "tool_use", id: "a", name: first.name, input: {} },
+							{ type: "tool_use", id: "b", name: second.name, input: {} },
+						],
+					},
+					{
+						role: "user",
+						content: [
+							{ type: "tool_result", tool_use_id: "b", content: text },
+							{ type: "tool_result", tool_use_id: "a", content: "1" },
+							{ type: "tool_result", tool_use_id: "unknown", content: "?" },
+						],
+					},
+				],
+			},
+		]) {
+			const counts = await countInputCharacters(body, undefined, { includeComposition: true });
+			const [calls, results] = counts?.compositionSegments ?? [];
+			expect(calls.tools?.map((row) => row.name)).toEqual(["Read", "Write"]);
+			expect(calls.tools?.reduce((sum, row) => sum + row.chars, 0)).toBe(calls.chars);
+			expect(results).toEqual({
+				category: "toolResult",
+				chars: 5,
+				tools: [
+					{ name: "Write", chars: 3 },
+					{ name: "Read", chars: 1 },
+				],
+			});
 		}
 	});
 

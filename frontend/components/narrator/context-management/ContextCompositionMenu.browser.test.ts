@@ -21,7 +21,14 @@ const chrome = await chromePath();
 const segments = [
 	{ category: "system" as const, chars: 100 },
 	{ category: "user" as const, chars: 100 },
-	{ category: "assistant" as const, chars: 100 },
+	{
+		category: "toolDefinition" as const,
+		chars: 100,
+		tools: [
+			...Array.from({ length: 10 }, (_, i) => ({ name: `Tool${i}`, chars: 5 })),
+			{ name: "Read", chars: 50 },
+		],
+	},
 	{ category: "user" as const, chars: 100 },
 ];
 const data: ContextComposition = {
@@ -38,7 +45,7 @@ const data: ContextComposition = {
 		percentage: 40,
 		contextWindow: 1_000_000,
 		occupiedTokens: 400_000,
-		inputCharacters: { totalChars: 400, systemChars: 100, toolsChars: 0 },
+		inputCharacters: { totalChars: 400, systemChars: 100, toolsChars: 100 },
 		composition: {
 			generation: "fixture",
 			revision: "1",
@@ -279,6 +286,20 @@ const data: ContextComposition = {
 						expect(await page.evaluate(() => document.body.innerText.match(/~/g)?.length)).toBe(1);
 					}
 					await page.waitForSelector('[data-testid="context-composition-menu"]', { visible: true });
+					await page.click('[data-testid="context-composition-bar"] button[aria-expanded]');
+					await page.waitForSelector('[role="region"] tbody tr', { visible: true, timeout: 5000 });
+					const detail = await page.$eval('[role="region"]', (region) => ({
+						first: Array.from(
+							region.querySelectorAll("tbody tr:first-child > *"),
+							(cell) => cell.textContent,
+						),
+						scrollable: region.scrollHeight > region.clientHeight,
+						fits: region.scrollWidth <= region.clientWidth,
+					}));
+					expect(detail.first).toEqual(["Read", "≈50K", "50.0%", "12.5%"]);
+					expect(detail.scrollable).toBe(true);
+					expect(detail.fits).toBe(true);
+					expect(requests).toBe(before + 2);
 					await page.keyboard.press("Escape");
 					await page.waitForSelector('[data-testid="context-composition-menu"]', { hidden: true });
 					const [reopenResponse] = await Promise.all([

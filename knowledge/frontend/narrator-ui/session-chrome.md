@@ -55,13 +55,14 @@ keywords:
   - background_task_list_delta
   - 顺便提问
   - 上下文构成
+  - 上下文窗口查看器
   - 压缩摘要
   - Spec 面板
   - 时间线
   - 导入会话
   - 访问权限
 status: draft
-verified_at: 84711ce426a65fc300920fd47c5a9c7f42c084a1
+verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
 ---
 # 会话外框
 
@@ -90,6 +91,7 @@ verified_at: 84711ce426a65fc300920fd47c5a9c7f42c084a1
 - 顺便提问子会话（`background/useAskInPassingSessions.ts`、`AskInPassingSessionRow.tsx`，服务端 `GET /api/narrators/:id/ask-in-passing`）：会话页此前只能靠聊天记录里的卡片回到一条顺便提问，面板补上入口。数据是「组」的：主会话以自身为 host，子会话以 `askInPassingGroupId ?? parentNarratorId` 为 host 并排除自身；host 不可读时返回空列表而不是子行（子行标题会复述无权限会话的提问）。活跃/已归档各 20 条上限（与主列表同一预算）并用 `*Truncated` 报溢出，超出只提示不丢数据、不分页。查询 `["ask-in-passing-sessions", narratorId]`，30 秒 stale/60 秒 GC，不轮询：父与所有已加载子会话的 `status`/`title` 事件 + `ask-in-passing-events` 的 `resolved` 各自触发失效，因此别处归档也会让行在分区之间移动。活跃行单独一个「顺便提问」分区（在「运行中」之后、已结束分隔线之前，空则不渲染），已归档行按**最后活动时间**（`askInPassingSessionSortTime` = `updatedAt || createdAt`）与已结束任务混排进「已结束」（`background-task-finish-order.ts`；同一时刻按类型排、类型内保持服务端顺序）。排序刻意是「最近动过」而不是重建的归档时刻：`narrators` 没有归档时间列，归档写 `updatedAt`，重命名也会写，所以改名会让已归档行回到最前——这是「按最近活动排序」的定义，不是把它当成完成事件。kind 图标过滤只作用于任务，搜索框两类共用；归档/恢复走现有 `PATCH /:id/archive|unarchive`，行内一键完成（可逆，不弹确认），归档会中断正在运行的子会话。每行带服务端算好的 `canWrite`（与归档端点同一条写规则），只读协作者能列出、能打开，但看不到归档/恢复按钮；归档复用 `useArchiveNarrator` 而不是裸调 api，否则已归档会话的侧栏最近标签会残留（侧栏只校验可读性）。
 - 执行设备（`hooks/useNarratorExecutionDevices.ts`）：面板、详情与路径规则共用 `["narratorExecutionDevices", narratorId]` 查询，按需/挂载读取，无在线 60 秒轮询（也不建离线设备轮询）；远程构建不启用。每个 QueryClient 引用计数共享一个监听器，设备空数据提示、连接建立与控制面恢复触发 100ms 合并失效；先取消旧请求，防止过时授权/设备快照覆盖。设备详情、默认设备与各设备目录仍从会话 HTTP 接口读取，不从全局提示推断授权。
 - 上下文构成菜单把占用分为 10 类：system、summary、toolDefinition、user、assistant、reasoning、toolCall、toolResult、attachment、other（`ContextCompositionMenu.tsx:CONTEXT_COLORS`）；阈值设置弹窗先夹取/取整再保存。
+- 点击工具定义、调用、结果的图例或分类色块，`ContextCompositionMenu.tsx:ToolBreakdown` 按工具名汇总，按字符数降序展示；顺序色块只看所选片段。表内占比分母分别是当前类别（或片段）和全部已用上下文，token 按后者的占比分摊。部分缺失列为未归属，完全缺失时提示未记录。数据来自[请求冻结的上下文分段](../../narrator/context.md)，展开不发新请求。
 - 压缩摘要弹窗的目标状态被提升到虚拟行之上（`compact/use-compact-summary-modal.ts`），消息追加或流式更新不会卸载行而关掉弹窗；切换叙述者时重置。
 - 时间线（`timeline/useNarratorTimeline.ts`）：回合分页 50；实时回合最快 2500ms 轮询、最慢 15000ms；跟随兜底轮询 30000ms，主要靠 WS 的状态变更。
 - Spec 面板展示模式 `source | split | rich`（`spec/spec-editor-mode.ts`）；`rich` 是 Tiptap 所见即所得，会重新序列化整份文档，因此只对能无损载入的 markdown 提供；标签排布保存串行，一次只发一个请求且总发最新排布（`spec-tab-save.ts`）。
