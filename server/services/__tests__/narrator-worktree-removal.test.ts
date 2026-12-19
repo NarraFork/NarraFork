@@ -163,7 +163,7 @@ beforeEach(async () => {
 			},
 			save: async () => undefined,
 		},
-		runGit: (workspace, args, abort, writing, scope, env) => {
+		runGit: (workspace, args, abort, writing, scope, env, stdoutStream) => {
 			if (writing) calls.push(`git:${args.join(" ")}`);
 			if (failGit && writing)
 				return Promise.resolve({ stdout: "", stderr: "fatal: nope", exitCode: 1 });
@@ -179,6 +179,7 @@ beforeEach(async () => {
 				...(env ? { env: { ...process.env, ...env } } : {}),
 				timeout: 10_000,
 				maxOutputBytes: WORKTREE_MAX_OUTPUT_BYTES,
+				stdoutStream,
 				signal: abort,
 			});
 		},
@@ -290,6 +291,64 @@ describe("RemoveWorktree agent tool", () => {
 		expect((await invoke()).error.code).toBe("WORKTREE_REMOVAL_SUBMODULES");
 		expect(calls).toEqual(["inspect", "inspect"]);
 		expect(await git(["rev-parse", "--is-inside-work-tree"], worktreePath)).toBe("true");
+		// A dirty checkout still has a separate, explicitly confirmed UI path. The tool
+		// never supplies force or loss evidence on the user's behalf.
+		await writeFile(join(worktreePath, "unstaged"), "uncommitted");
+		const plan = await service.planRemoval(
+			"actor",
+			"narrator",
+			{ workspaceKey: "workspace", path: worktreePath },
+			signal(),
+		);
+		expect(plan.status).toBe("ready");
+		expect(plan.confirmations).toEqual(["force"]);
+		expect((await invoke()).error.code).toBe("WORKTREE_REMOVAL_FORCE_REQUIRED");
+		expect(
+			(
+				await run(() =>
+					service.remove(
+						"actor",
+						"narrator",
+						{
+							workspaceKey: "workspace",
+							path: worktreePath,
+							expectedRevision: plan.expectedRevision,
+							force: true,
+							confirmedLoss: { head: plan.worktree.head, dirtyFileCount: 1, unreachableCommits: 0 },
+						},
+						signal(),
+					),
+				)
+			).outcome,
+		).toBe("removed");
+	});
+	test("large ordinary index entries do not consume the gitlink budget; split and incomplete records are checked", async () => {
+		await writeFile(join(worktreePath, ".gitmodules"), '[submodule "sub"]\n\tpath = sub\n');
+		await git(["add", ".gitmodules"], worktreePath);
+		await git(
+			["-c", "user.name=F", "-c", "user.email=f@e.test", "commit", "-m", "submodule declaration"],
+			worktreePath,
+		);
+		const original = ports.runGit;
+		if (!original) throw new Error("Missing Git fixture");
+		const regular = Buffer.from(`100644 ${"a".repeat(40)} 0\tregular-file\0`.repeat(1000));
+		const link = Buffer.from(`160000 ${"b".repeat(40)} 0\tsub\0`);
+		let incomplete = false;
+		ports.runGit = async (...args) => {
+			if (args[1][0] !== "ls-files") return original(...args);
+			const stream = args[6];
+			if (!stream) throw new Error("The index must be streamed");
+			for (let i = 0; i < 100; i++) expect(stream.onChunk(regular)).not.toBe(false);
+			stream.onChunk(link.subarray(0, 3));
+			if (!incomplete) stream.onChunk(link.subarray(3));
+			return { exitCode: 0, stdout: "", stderr: "" };
+		};
+		expect((await invoke(true)).canRemove).toBe(true);
+		incomplete = true;
+		expect((await invoke(true)).blockers[0]?.code).toBe("WORKTREE_REMOVAL_STATUS_UNAVAILABLE");
+		incomplete = false;
+		await mkdir(join(worktreePath, "sub", ".git"), { recursive: true });
+		expect((await invoke(true)).blockers[0]?.code).toBe("WORKTREE_REMOVAL_SUBMODULES");
 	});
 	test("rechecks the human approval, workspace revision and live inventory before retirement", async () => {
 		const result = await invoke(false, () => {

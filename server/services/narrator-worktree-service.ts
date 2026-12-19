@@ -33,7 +33,7 @@ import {
 	untrustedProgramOverrides,
 } from "../lib/git-exec-hardening";
 import { logger } from "../lib/logger";
-import { type SafeSpawnResult, safeSpawn } from "../lib/spawn";
+import { type SafeSpawnOptions, type SafeSpawnResult, safeSpawn } from "../lib/spawn";
 import {
 	type WorktreeCreateRequest,
 	worktreeCreateSchema,
@@ -223,6 +223,7 @@ export interface WorktreeServicePorts<Principal> {
 		writing: boolean,
 		scope?: WorktreeGitScope,
 		env?: Readonly<Record<string, string | undefined>>,
+		stdoutStream?: SafeSpawnOptions["stdoutStream"],
 	) => Promise<SafeSpawnResult>;
 	/**
 	 * Removal side effects: the sessions, runtime objects and durable rows a worktree
@@ -850,6 +851,7 @@ export class NarratorWorktreeService<Principal> {
 		scope: WorktreeGitScope = { kind: "workspace" },
 		/** Extra environment (`measureLoss` reads history without replacements or grafts). */
 		env?: Readonly<Record<string, string | undefined>>,
+		stdoutStream?: SafeSpawnOptions["stdoutStream"],
 	) {
 		if (!target.backend || target.backend.kind !== "local")
 			error(
@@ -859,7 +861,7 @@ export class NarratorWorktreeService<Principal> {
 			);
 		signal.throwIfAborted();
 		const operation = this.ports.runGit
-			? this.ports.runGit(target, args, signal, writing, scope, env)
+			? this.ports.runGit(target, args, signal, writing, scope, env, stdoutStream)
 			: this.hardenedConfig(target, args, scope, writing, signal, markFailedBeforeSpawn).then(
 					(config) =>
 						safeSpawn({
@@ -871,6 +873,7 @@ export class NarratorWorktreeService<Principal> {
 							],
 							timeout: writing ? WORKTREE_CREATE_TIMEOUT_MS : WORKTREE_READ_TIMEOUT_MS,
 							maxOutputBytes: maxBytes,
+							stdoutStream,
 							killProcessTree: true,
 							env: {
 								...cleanGitEnv(),
@@ -1870,7 +1873,7 @@ export class NarratorWorktreeService<Principal> {
 	 * Check the per-checkout modules directory, and legacy embedded repositories at gitlinks.
 	 * A .gitmodules file alone is not a reason to block an uninitialized checkout. */
 	private async hasSubmodules(
-		run: GitQueryRunner,
+		target: WorktreeTarget,
 		path: string,
 		signal: AbortSignal,
 	): Promise<boolean> {
@@ -1883,28 +1886,77 @@ export class NarratorWorktreeService<Principal> {
 				throw cause;
 			}
 		};
-		const metadata = await run(["rev-parse", "--absolute-git-dir"]);
+		const scope = { kind: "directory" as const, path };
+		const metadata = await this.run(
+			target,
+			["rev-parse", "--absolute-git-dir"],
+			signal,
+			false,
+			WORKTREE_MAX_OUTPUT_BYTES,
+			scope,
+		);
 		const gitDir = metadata.stdout.replace(/\r?\n$/, "");
 		if (
 			metadata.exitCode !== 0 ||
-			metadata.truncated ||
+			metadata.stdoutTruncated ||
+			metadata.stderrTruncated ||
 			!isAbsolute(gitDir) ||
 			hasControlCharacters(gitDir)
 		)
 			throw new Error("Git could not identify the worktree metadata directory");
 		if (await exists(join(gitDir, "modules"))) return true;
 		if (!(await exists(join(path, ".gitmodules")))) return false;
-		const files = await run(["ls-files", "--stage", "-z"], {
-			maxOutputBytes: WORKTREE_LIST_MAX_OUTPUT_BYTES,
-		});
-		if (files.exitCode !== 0 || files.truncated)
+		// Keep only gitlinks and one partial NUL-terminated record. A large repository's
+		// ordinary files must not exhaust the worktree listing's 4 MiB capture budget.
+		const gitlinks: string[] = [];
+		const decoder = new TextDecoder();
+		let pending = "";
+		const files = await this.run(
+			target,
+			["ls-files", "--stage", "-z"],
+			signal,
+			false,
+			WORKTREE_MAX_OUTPUT_BYTES,
+			scope,
+			undefined,
+			{
+				maxBytes: 128 * 1024 * 1024,
+				onChunk(chunk) {
+					const text = pending + decoder.decode(chunk, { stream: true });
+					let offset = 0;
+					for (let end = text.indexOf("\0"); end >= 0; end = text.indexOf("\0", offset)) {
+						if (text.startsWith("160000 ", offset)) {
+							const tab = text.indexOf("\t", offset);
+							if (
+								tab < 0 ||
+								tab >= end - 1 ||
+								end - tab > 4097 ||
+								gitlinks.length >= WORKTREE_MAX_ENTRIES
+							)
+								return false;
+							gitlinks.push(text.slice(tab + 1, end));
+						}
+						offset = end + 1;
+					}
+					pending = text.slice(offset);
+					return pending.length <= 8192;
+				},
+			},
+		);
+		if (
+			files.exitCode !== 0 ||
+			files.stdoutTruncated ||
+			files.stderrTruncated ||
+			files.terminationReason ||
+			pending ||
+			decoder.decode()
+		)
 			throw new Error("Incomplete submodule index listing");
-		let count = 0;
-		for (const match of files.stdout.matchAll(/(?:^|\0)160000 [a-f0-9]+ [0-3]\t([^\0]+)(?=\0)/g)) {
+		for (const link of gitlinks) {
 			signal.throwIfAborted();
-			const directory = join(path, match[1]);
-			if (++count > WORKTREE_MAX_ENTRIES || !localPathSemantics.contains(path, directory))
-				throw new Error("Cannot safely verify all submodule paths");
+			const directory = join(path, link);
+			if (link.includes("\uFFFD") || !localPathSemantics.contains(path, directory))
+				throw new Error("Cannot safely verify submodule path");
 			if (await exists(join(directory, ".git"))) return true;
 		}
 		return false;
@@ -1962,7 +2014,6 @@ export class NarratorWorktreeService<Principal> {
 			const changes = present
 				? await uncommittedChanges(checkout, GIT_UNCOMMITTED_LISTING_MAX_BYTES)
 				: { count: 0, exact: true };
-			const submodules = present && (await this.hasSubmodules(checkout, worktreePath, signal));
 			const head =
 				entry?.detached && entry.head && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(entry.head)
 					? entry.head
@@ -1975,6 +2026,14 @@ export class NarratorWorktreeService<Principal> {
 						head,
 					)
 				: 0;
+			// Submodules prevent non-forced Git removal only. Preserve the existing manual
+			// confirmation flow when the measured loss already requires --force.
+			const submodules =
+				present &&
+				changes.exact &&
+				!changes.count &&
+				!unreachableCommits &&
+				(await this.hasSubmodules(target, worktreePath, signal));
 			return {
 				dirtyFileCount: changes.count,
 				dirtyExact: changes.exact,

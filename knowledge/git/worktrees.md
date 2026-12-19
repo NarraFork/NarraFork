@@ -38,7 +38,7 @@ keywords:
   - 叙事线遗留
   - worktree 删除
 status: draft
-verified_at: 4ebfd1d72f520bbc80c27eaa653098d1cde0c7b8
+verified_at: ef79dacb3049820b182784b53207f590400aa078
 ---
 # 会话 worktree
 
@@ -50,7 +50,7 @@ verified_at: 4ebfd1d72f520bbc80c27eaa653098d1cde0c7b8
 - 创建：先 `prepare` 取得工作区修订，再带唯一 `requestId` 创建；同一 requestId 加同一提案可在断线后重试，结果为 `unknown` 不代表失败，不得换 ID 盲目重试；分支已存在报 `WORKTREE_BRANCH_EXISTS`。未指定目标路径时默认落在仓库根的 `.worktrees/<名>`（该目录是符号链接则拒绝，目录不存在则落在仓库根下的 `nf-worktree-<名>`）（`narrator-worktree-service.ts`，约 1840–1870 行）。创建超时 120 秒，不对创建本身加固，保留仓库自己的检出钩子。
 - 本地 Windows 路径：Git 的两种列表输出用正斜杠，而登记目的地、资源表和工作项按本机反斜杠路径逐字查询。`entries()` 在 `-z` 解析、legacy 解析及旧版验真完成后，仅对 local Windows 后端按 `backend.paths.normalize` 统一条目路径（保留大小写）；对账成功回执返回登记时的 `record.destination` 作为 `worktree.path`（回执校验也要求与登记逐字相等）；列表 `search` 的路径匹配同时接受 `/` 与 `\`，不改变分支搜索与 POSIX 文件名中的反斜杠（`narrator-worktree-service.ts:normalizeListedWorktreePaths`、`list`、`reconcile`）。
 - 工具：`ListWorktrees`、`CreateWorktree`、`AttachWorktree`、`GetWorktreeOperation`、`RemoveWorktree`；旧的 `Worktree` 不对模型公开。`RemoveWorktree` 只接受本机主会话仓库内的一个绝对路径。`preview:true` 调 `planRemoval`，不披露依赖会话标题与 ID。实际移除逐次要求本人审批，传入冻结的 workspaceKey 和 revision；`removeLocked` 在锁内重读计划后、首次副作用前检查工具限制和审批是否仍有效。只处理已登记且 ready 的 Git 工作树，不接收强制删除或无登记确认，不关闭占用中的任务、浏览器与终端，不删除分支。当前目录要先切回主工作树。
-- 回收预检检查工作树的子模块仓库，避免先迁移会话再被 Git 拒绝。`RemoveWorktree` 还会检查未完成团队工作项（包括尚未分配工人的排队项），撤登记时再次原子检查，不能把工作项的目录关联清空。团队自身的收尾流程不受这个额外限制。
+- 非强制回收预检先检查子模块仓库；有 `.gitmodules` 时流式扫描 NUL 分隔的索引记录，只保留 gitlink。若损失测量已要求强制确认，仍走原来的人工确认路径，Agent 不可代确认。`RemoveWorktree` 还会检查未完成团队工作项（包括尚未分配工人的排队项），撤登记时再次原子检查，不能把工作项的目录关联清空。团队自身的收尾流程不受这个额外限制。
 - 删除只有一条通道：`NarratorWorktreeService.remove` → `applyGuardedRemoval` 里的 `git worktree remove`，在整个 `server/` 非测试代码中没有其他调用点。先 `removal/plan` 预检，列出阻塞项（主工作区、已锁定、有容器或卷快照在用、依赖会话在运行、依赖无处迁移、依赖枚举无界等，错误码形如 `WORKTREE_REMOVAL_*`）。
 - 保护声明是 `narrators.cwd` / `workspace_context.cwd`，不是状态：归档的会话仍占着目录，所以移除时要把它们迁到别处（`relocate`）；终端先于所有者行关闭（`onDelete: restrict`），后台任务先取消并确认停止才动 git（`narrator-worktree-retirement.ts` 文件头）。
 - 移除时关闭终端（`narrator-worktree-retirement.ts` 调 `terminal-service.ts:cleanupForWorktree`）：按 `worktreeResourceId` 取登记终端，另外把所有无 owner 的终端按 id 顺序分页读出（读 Worker，每页 500，最多 40 页）在 JS 里判断 cwd 是否在被删目录内；40 页内扫不完就抛 409 `WORKTREE_REMOVAL_TERMINAL_SCAN_INCOMPLETE`，让这次退役失败，而不是留下跑在已删目录里的 shell。
