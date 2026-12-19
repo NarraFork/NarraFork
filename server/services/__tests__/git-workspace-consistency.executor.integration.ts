@@ -14,12 +14,14 @@ import { realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { targetPathSemantics } from "../../lib/agent/execution/path-semantics";
+import { LOCAL_EXECUTOR_ENDPOINT_ID } from "../../lib/local-executor/endpoint";
 import {
 	localExecutorPaths,
 	localExecutorSupervisor,
 	readProcessRecord,
 } from "../../lib/local-executor/supervisor";
 import { settings } from "../../lib/settings";
+import { executorBackendFor } from "../device-connection-service";
 import { gitManagementService } from "../git-management-service";
 import { gitService } from "../git-service";
 import { clearStatusCache } from "../git-status-cache";
@@ -145,5 +147,44 @@ describe("git.workspace status latency", () => {
 				`  ratio       p50 ${(executor.p50 / inProcess.p50).toFixed(2)}x  p95 ${(executor.p95 / inProcess.p95).toFixed(2)}x`,
 			].join("\n"),
 		);
+		// DIAG (temporary): where the executor's time goes.
+		const backend = executorBackendFor(LOCAL_EXECUTOR_ENDPOINT_ID);
+		if (!backend?.gitWorkspace) throw new Error("no backend");
+		const time = async (name: string, fn: () => Promise<unknown>) => {
+			await fn();
+			const t: number[] = [];
+			for (let i = 0; i < 15; i++) {
+				const s = performance.now();
+				await fn();
+				t.push(performance.now() - s);
+			}
+			t.sort((a, b) => a - b);
+			console.log(`DIAG ${name.padEnd(36)} p50 ${t[7]?.toFixed(1)} ms  min ${t[0]?.toFixed(1)} ms`);
+		};
+		await time("rpc statFile", () => backend.statFile(join(root, "new0.txt")));
+		const base = { cwd: root, expectedRoot: root, timeoutMs: 30_000, maxBytes: 1 << 20 };
+		await time("rpc gitWorkspace probe", () =>
+			backend.gitWorkspace!({ ...base, expectedRoot: undefined, operation: "probe" }),
+		);
+		await time("rpc gitWorkspace status", () =>
+			backend.gitWorkspace!({ ...base, operation: "status" }),
+		);
+		const handleTime = async (command: string) =>
+			time(`rpc exec ${command}`, async () => {
+				const h = await backend.execCommand({ command, cwd: root });
+				await new Promise<void>((resolve) => {
+					const tick = () => (h.isExited() ? resolve() : setTimeout(tick, 1));
+					tick();
+				});
+			});
+		await handleTime("git --version");
+		const log = await Bun.file(localExecutorPaths().log)
+			.text()
+			.catch(() => "");
+		const durations = [...log.matchAll(/operation="(\w+)"[^\n]*duration_ms=(\d+)/g)]
+			.slice(-60)
+			.map((m) => `${m[1]}:${m[2]}`);
+		console.log(`DIAG executor log durations ${durations.join(" ")}`);
+		console.log(`DIAG executor log head ${log.slice(0, 1500).replace(/\n/g, " | ")}`);
 	}, 180_000);
 });
