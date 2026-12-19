@@ -149,6 +149,7 @@ describe("main shutdown wiring without booting the server", () => {
 		const migrate = mock(async () => {});
 		const retention = mock(() => {});
 		const blobsBackfill = mock(() => {});
+		const planCompaction = mock(() => {});
 		const initialize = new Function(
 			"activeDatabaseBackend",
 			"startTeamDatabaseMaintenance",
@@ -160,6 +161,7 @@ describe("main shutdown wiring without booting the server", () => {
 			"httpLifecycle",
 			"startTableRetentionMaintenance",
 			"startNarratorContextBlobsBackfill",
+			"startExecutionPlanCompaction",
 			`${code}\nreturn start;`,
 		)(
 			backend,
@@ -172,6 +174,7 @@ describe("main shutdown wiring without booting the server", () => {
 			{ accepting: true },
 			retention,
 			blobsBackfill,
+			planCompaction,
 		) as () => Promise<void>;
 		const startup = createDatabaseReaderStartup({
 			readiness: {
@@ -188,7 +191,7 @@ describe("main shutdown wiring without booting the server", () => {
 		});
 		await startup.start();
 		startup.stop();
-		for (const operation of [cleanup, rebuild, migrate, retention, blobsBackfill])
+		for (const operation of [cleanup, rebuild, migrate, retention, blobsBackfill, planCompaction])
 			expect(operation).toHaveBeenCalledTimes(backend === "sqlite" && admitted ? 1 : 0);
 	});
 	test("shutdown cancels reader startup before stopping its producers", () => {
