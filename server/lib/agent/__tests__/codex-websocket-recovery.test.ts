@@ -833,6 +833,48 @@ test("a rejected speed retries on a fresh socket with a standard hint and signat
 	}
 });
 
+function clippedTierError(status: number, param: string, message = "not supported") {
+	const text = JSON.stringify({
+		type: "error",
+		status,
+		error: { code: "unsupported_parameter", param, message: message.repeat(10) },
+	});
+	return text.slice(0, 123);
+}
+
+test("a 123-byte close with an explicit 400 service_tier rejection retries without the tier", async () => {
+	const reason = clippedTierError(400, "service_tier");
+	expect(Buffer.byteLength(reason)).toBe(123);
+	expect(() => JSON.parse(reason)).toThrow();
+	activeServer = startServer(({ requestIndex, close, send }) => {
+		if (requestIndex === 0) return close(1011, reason);
+		for (const frame of completedFrames("standard", "ok")) send(frame);
+	});
+	expect(collectText(await runStream(activeServer, { request: speedRequest() }))).toBe("ok");
+	expect(activeServer.requests.map(({ body }) => body.service_tier)).toEqual([
+		"ultrafast",
+		undefined,
+	]);
+});
+
+test.each([
+	clippedTierError(403, "service_tier"),
+	clippedTierError(400, "service_tier_extra"),
+])("an unrelated truncated close does not strip the tier: %s", async (reason) => {
+	activeServer = startServer(({ close }) => close(1011, reason));
+	const error = await runStream(activeServer, { request: speedRequest() }).catch((e) => e);
+	expect(error).toBeInstanceOf(Error);
+	expect(activeServer.requests).toHaveLength(1);
+});
+
+test("a policy verdict in a truncated close takes precedence over tier recovery", async () => {
+	const reason = clippedTierError(400, "service_tier", "cyber_policy");
+	activeServer = startServer(({ close }) => close(1008, reason));
+	const events = await runStream(activeServer, { request: speedRequest() });
+	expect(events[0]?.invalidState?.reason).toBe("cyber_policy");
+	expect(activeServer.requests).toHaveLength(1);
+});
+
 test("a second service tier rejection on close does not replay again", async () => {
 	activeServer = startServer(({ close }) => close(1011, rejectedTier));
 	const error = await runStream(activeServer, { request: speedRequest() }).catch((e) => e);

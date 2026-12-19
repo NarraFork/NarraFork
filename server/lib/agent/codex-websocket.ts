@@ -827,6 +827,23 @@ export function findCodexPolicyViolationCloseCode(text: string): string | null {
 	return text.includes(CYBER_POLICY_VIOLATION_CODE) ? CYBER_POLICY_VIOLATION_CODE : null;
 }
 
+/** A 123-byte close may cut the prose short. Only trust complete, explicit error fields. */
+function truncatedTierRejection(reason: string): CodexWrappedErrorEvent | null {
+	if (!reason.trimStart().startsWith("{") || findCodexPolicyViolationCloseCode(reason)) return null;
+	if (!/[{,]\s*"status(?:_code)?"\s*:\s*400\s*[,}]/.test(reason)) return null;
+	const explicitFields =
+		/[{,]\s*"code"\s*:\s*"unsupported_parameter"/.test(reason) &&
+		/[{,]\s*"param"\s*:\s*"service_tier"/.test(reason);
+	const explicitMessage =
+		/[{,]\s*"message"\s*:\s*"Unsupported parameter:?\s*service_tier(?=[\s".,])/.test(reason);
+	if (!explicitFields && !explicitMessage) return null;
+	// Keep a repeat rejection on the error path, not the generic disconnect retry path.
+	return {
+		status: 400,
+		error: { code: "unsupported_parameter", param: "service_tier", message: reason },
+	};
+}
+
 export function parseCodexWrappedError(text: string): CodexWrappedErrorEvent | null {
 	const trimmed = text.trim();
 	if (!trimmed) return null;
@@ -1646,9 +1663,10 @@ export async function* streamCodexResponsesWebSocket(
 			if (frame.type === "error") {
 				throw frame.error;
 			}
-			const wrappedError = parseCodexWrappedError(
-				frame.type === "close" ? frame.reason : frame.text,
-			);
+			const wrappedError =
+				frame.type === "close"
+					? (parseCodexWrappedError(frame.reason) ?? truncatedTierRejection(frame.reason))
+					: parseCodexWrappedError(frame.text);
 			if (
 				wrappedError &&
 				(wrappedError.status ?? wrappedError.status_code) === 400 &&
