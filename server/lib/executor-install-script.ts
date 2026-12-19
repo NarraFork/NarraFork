@@ -972,19 +972,29 @@ function ptyNotice(platform: ExecutorPlatform): string[] {
  * `enroll` branch must NOT have that guard — it is the entire reason a piped or
  * non-interactive run can work at all.
  */
+/** Sets `$NF_CURL_COMPRESSED` to `--compressed` when this curl can unpack gzip. */
+const UNIX_CURL_COMPRESSED =
+	"NF_CURL_COMPRESSED=; curl -V 2>/dev/null | grep -q 'libz' && NF_CURL_COMPRESSED=--compressed";
+
 function unixDownload(input: ResolvedInput, enroll: boolean): string[] {
 	const url = shellSingleQuote(enroll ? input.enrollUrl : input.downloadUrl);
 	const target = enroll ? '"$TMP_ENROLL"' : '"$TMP_BINARY"';
 	const failure = enroll ? " || ENROLL_FAILED=1" : "";
+	// The binary comes gzip-compressed when curl can unpack it (built with zlib):
+	// about 3.6 MB instead of 9. A curl without zlib rejects --compressed, so ask first.
+	const compressed = enroll ? [] : [UNIX_CURL_COMPRESSED];
+	const compressedFlag = enroll ? "" : "$NF_CURL_COMPRESSED ";
 	if (input.caCertPem) {
 		return [
 			'command -v curl >/dev/null 2>&1 || { echo "NarraFork custom CA installation requires curl." >&2; exit 1; }',
-			`curl ${CA_CURL_FLAGS} --max-filesize ${enroll ? 65536 : 134217728} --cacert "$TMP_CA" ${enroll ? "-X POST " : ""}${url} -o ${target}${failure}`,
+			...compressed,
+			`curl ${CA_CURL_FLAGS} ${compressedFlag}--max-filesize ${enroll ? 65536 : 134217728} --cacert "$TMP_CA" ${enroll ? "-X POST " : ""}${url} -o ${target}${failure}`,
 		];
 	}
 	return [
 		"if command -v curl >/dev/null 2>&1; then",
-		`  curl -fsSL ${enroll ? "-X POST " : ""}${url} -o ${target}${failure}`,
+		...compressed.map((line) => `  ${line}`),
+		`  curl -fsSL ${compressedFlag}${enroll ? "-X POST " : ""}${url} -o ${target}${failure}`,
 		"elif command -v wget >/dev/null 2>&1; then",
 		// Empty --post-data is shared by GNU and BusyBox wget; --method is not.
 		enroll
@@ -1635,7 +1645,9 @@ function buildWindowsScript(input: ResolvedInput): string {
 		"try {",
 		...(input.caCertPem
 			? [
-					`  & $nfCurl ${WINDOWS_CA_CURL_FLAGS} --max-filesize 134217728 --cacert $caFile ${q(input.downloadUrl)} -o $tempBinary`,
+					// Gzip-compressed when this curl.exe can unpack it (built with zlib).
+					"  $nfCompressed = @(); if (($nfCurlVersion -join ' ') -match 'libz') { $nfCompressed = @('--compressed') }",
+					`  & $nfCurl ${WINDOWS_CA_CURL_FLAGS} @nfCompressed --max-filesize 134217728 --cacert $caFile ${q(input.downloadUrl)} -o $tempBinary`,
 					"  if ($LASTEXITCODE -ne 0) { throw 'NarraFork executor download failed.' }",
 				]
 			: [`  Invoke-WebRequest -Uri ${q(input.downloadUrl)} -OutFile $tempBinary -UseBasicParsing`]),
