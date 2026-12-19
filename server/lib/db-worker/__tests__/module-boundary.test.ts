@@ -59,6 +59,8 @@ const APPROVED_WORKER_MODULES = new Set([
 	"server/lib/narrafork-home.ts",
 	"server/services/benchmark-limits.ts",
 	"server/lib/tool-execution-target-projection.ts",
+	// Import-free: how execution targets are stored, expanded by the projection above.
+	"server/lib/tool-execution-plan-storage.ts",
 	"shared/narrator-blocks/retention.ts",
 	"server/lib/agent/file-reference-projection.ts",
 	"shared/composer-document.ts",

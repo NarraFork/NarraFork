@@ -8,6 +8,11 @@
  * execution log projects targets identically to the per-narrator views instead of
  * growing a second, drifting copy.
  */
+import {
+	expandStoredExecutionTargets,
+	type FlatExecutionTargetColumns,
+} from "./tool-execution-plan-storage";
+
 export type ApiExecutionTarget = {
 	deviceId: string;
 	backendKind: "local" | "remote";
@@ -40,23 +45,28 @@ export function toolCallWithExecutionTargets<T extends Record<string, unknown>>(
 	executionTargets: ApiExecutionTarget[];
 	executionPlan: Record<string, unknown> | null;
 } {
+	// The column may hold ROW_TARGET markers for targets the flat columns describe.
+	const stored = expandStoredExecutionTargets(
+		toolCall.executionTargetsJson,
+		toolCall as FlatExecutionTargetColumns,
+	);
 	const rawPlan =
-		toolCall.executionTargetsJson &&
-		typeof toolCall.executionTargetsJson === "object" &&
-		!Array.isArray(toolCall.executionTargetsJson) &&
-		Array.isArray((toolCall.executionTargetsJson as { endpoints?: unknown }).endpoints)
-			? (toolCall.executionTargetsJson as {
+		stored &&
+		typeof stored === "object" &&
+		!Array.isArray(stored) &&
+		Array.isArray((stored as { endpoints?: unknown }).endpoints)
+			? (stored as {
 					kind?: unknown;
 					primaryKey?: unknown;
 					endpoints: Array<{ target?: unknown }>;
 				})
 			: null;
-	const rawTargets = Array.isArray(toolCall.executionTargetsJson)
-		? toolCall.executionTargetsJson
+	const rawTargets = Array.isArray(stored)
+		? stored
 		: rawPlan
 			? rawPlan.endpoints.map((endpoint) => endpoint.target)
-			: isApiExecutionTarget(toolCall.executionTargetsJson)
-				? [toolCall.executionTargetsJson]
+			: isApiExecutionTarget(stored)
+				? [stored]
 				: [];
 	const executionTargets = rawTargets.filter(isApiExecutionTarget).map((target) => {
 		const lexicalPath = target.lexicalPath ?? target.resolvedFilePath;
@@ -96,6 +106,7 @@ export function toolCallWithExecutionTargets<T extends Record<string, unknown>>(
 	}
 	return {
 		...toolCall,
+		...("executionTargetsJson" in toolCall && { executionTargetsJson: stored }),
 		executionTarget: executionTargets[0] ?? null,
 		executionTargets,
 		executionPlan: rawPlan ? (rawPlan as Record<string, unknown>) : null,

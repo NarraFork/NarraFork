@@ -205,6 +205,7 @@ import {
 	resolveEffectiveModel,
 	settings,
 } from "../lib/settings";
+import { expandStoredExecutionTargets } from "../lib/tool-execution-plan-storage";
 import {
 	deleteAvatarImage,
 	deleteUploadedImage,
@@ -8161,15 +8162,16 @@ narratorRoutes.get("/:id/permission-file-preview", async (c) => {
 	} catch (error) {
 		return c.json(fileHistoryConflictBody(error), 409);
 	}
+	const storedTargets = expandStoredExecutionTargets(toolCall.executionTargetsJson, toolCall);
 	const executionPlan =
-		toolCall.executionTargetsJson &&
-		typeof toolCall.executionTargetsJson === "object" &&
-		!Array.isArray(toolCall.executionTargetsJson) &&
-		Array.isArray((toolCall.executionTargetsJson as { endpoints?: unknown }).endpoints)
-			? toolCall.executionTargetsJson
+		storedTargets &&
+		typeof storedTargets === "object" &&
+		!Array.isArray(storedTargets) &&
+		Array.isArray((storedTargets as { endpoints?: unknown }).endpoints)
+			? storedTargets
 			: null;
-	const executionTargets = Array.isArray(toolCall.executionTargetsJson)
-		? toolCall.executionTargetsJson
+	const executionTargets = Array.isArray(storedTargets)
+		? storedTargets
 		: executionPlan
 			? (executionPlan as { endpoints: Array<{ target?: unknown }> }).endpoints.map(
 					(endpoint) => endpoint.target,

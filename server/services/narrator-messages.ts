@@ -415,7 +415,14 @@ type HistoryToolMetadata = Pick<
 >;
 type FileHistoryTargetMetadata = Pick<
 	typeof narratorToolCalls.$inferSelect,
-	"executionDeviceId" | "executionTargetsJson"
+	| "executionDeviceId"
+	| "executionCwd"
+	| "executionPathFlavor"
+	| "resolvedFilePath"
+	| "canonicalFilePath"
+	| "runtimeGeneration"
+	| "executionTargetsJson"
+	| "deviceSelectionSource"
 >;
 type DerivedHistorySeed = { call: HistoryToolMetadata; seq: number; shared: boolean };
 
@@ -441,8 +448,16 @@ function loadHistoryToolsTx(tx: MessageTx, messageIds: string[], reserve: Histor
 	const rows = tx
 		.select({
 			...historyToolMetadataColumns,
+			// The flat columns too: the JSON column stores the primary target as a marker
+			// they describe (tool-execution-plan-storage.ts).
 			executionDeviceId: narratorToolCalls.executionDeviceId,
+			executionCwd: narratorToolCalls.executionCwd,
+			executionPathFlavor: narratorToolCalls.executionPathFlavor,
+			resolvedFilePath: narratorToolCalls.resolvedFilePath,
+			canonicalFilePath: narratorToolCalls.canonicalFilePath,
+			runtimeGeneration: narratorToolCalls.runtimeGeneration,
 			executionTargetsJson: narratorToolCalls.executionTargetsJson,
+			deviceSelectionSource: narratorToolCalls.deviceSelectionSource,
 			bytes: toolCallStoredBytes(),
 		})
 		.from(narratorToolCalls)
