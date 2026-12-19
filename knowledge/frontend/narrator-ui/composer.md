@@ -6,6 +6,7 @@ anchors:
   - frontend/components/narrator/composer/*.tsx
   - frontend/components/narrator/composer/*.ts
   - shared/composer-paste.ts
+  - patches/prosemirror-view@*.patch
   - frontend/components/narrator/interaction/use-*
   - frontend/components/narrator/interaction/[!u]*
   - frontend/components/narrator/CreateNarratorModal.tsx
@@ -55,7 +56,7 @@ keywords:
   - QueuedMessagesPanel
   - PendingAgentMessagesPanel
 status: draft
-verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
+verified_at: c6c6098fd868110146b5b4877a0495955d830cfc
 ---
 # 输入框与交互
 
@@ -67,6 +68,7 @@ verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
 - 远端草稿与冲突提示（`NarratorComposer.tsx:handleDraftChanged`）：`sourceId` 每次挂载新建，但都登记在本标签页的 `narrator-draft-storage.ts:createNarratorDraftSourceId` 注册表里（`isThisTabNarratorDraftSource`）；面板按 narratorId 重新挂载，所以切换叙述者后旧挂载晚到的保存仍算本标签页，有本地未同步输入时保留本地、不显示 `stale`，hydration 也用 `serverWrittenHere` 保留本地。自动保存把已知修订号作为 `baseRevision` 发给服务端（本地输入盖过了从未显示的他处正文时不带，含 hydration 期间键入；离开会话后才被接受的发送，清空只在服务端草稿是纯文本时才带），`draft_changed` 回带 `continues`；干净的输入框跟随「从本处所显示修订号起连续接续」的写入（`continuedThroughRef`）或本标签页的写入时不弹「其他标签页或设备更新了此草稿」，只有写入方没见过被替换版本（基线过旧、漏收中间修订、旧服务端无 `continues`）才提供恢复。自己保存的摘要回声（只带 `hasComposerDocument`）直接忽略，不再补读正文，避免读失败/重连补读预算把同步错误地暂停。发送后的清空保存失败只回到 `ready` 由自动保存重试，不再显示「无法读取服务端草稿」（`draftLoadFailed` 只表示读取失败）。
 - 初始草稿 hydration 与 PanelWS 显式共用挂载级 `readScope`，首次 panel meta 只由 Composer 消费，不再由 initial reconciliation 重复转发成第二次正文读取；本地已确认草稿与 meta 同版直接复用，`hasDraft=false` tombstone 不读正文，否则最多一次。hydration/正文读取期间只保留最高 revision 的后续 meta，结束后最多 3 次补读、每轮 15 秒预算，超时/预算不足显示可重试错误，不无限追远端编辑；身份改变取消旧读，仍保留本地未同步输入/引用/富文本文档冲突语义。
 - `InlineComposerEditor` 初始化不能只相信逻辑签名：imperative `setDocument/restore` 可能在 `useEditor` 尚返回 null 时已更新 latestRef/signature，但之后创建的真实 doc 仍是初始值。每个新 Editor 实例在接收输入前用一次 `useLayoutEffect` 对比真实 doc 与逻辑签名，必要时将 latestRef 补回真实 view；不重放可能滞后的 controlled prop、不等 onCreate，以免 legacy 恢复后的首次键入丢掉原文本。
+- 输入法组字与段尾占位节点：段落以图片等 atom 或换行（`hardBreak`）结尾时，ProseMirror 在段尾放 `img.ProseMirror-separator` / `br.ProseMirror-trailingBreak`。组字的第一个字母让文本成为段尾，原版 prosemirror-view 会在这次重绘里删掉这两个节点，Windows 输入法（微软拼音等）随即把已输入的字母直接上屏（粘贴图片后打 `zhe` 变成 `z` + `he`）。`patches/prosemirror-view@1.42.3.patch` 改 `ViewTreeUpdater.addTextblockHacks`：本段有正在组字的文本时保留仍在 DOM 里的占位节点，组字结束后的重绘再移除；浏览器自己删掉的（换行后的 `<br>` 占位）不再放回。它也作用于大纲编辑器。
 - `@` 建议只在编辑器真实可见且聚焦、mentionQuery 非 null、非命令/历史模式时启用远端候选查询；关闭、隐藏或换搜索立即脱离旧查询、取消旧读且不显示旧结果，不预读完整 named 列表。会话候选的远端读取走下述精确引用候选路径，不并行启动旧 named 建议查询；服务端轻量建议投影的独立契约见[会话外观与状态](../../narrator/lifecycle/session-surface.md)。
 - 未发送附件：图片/文本文件/媒体以 Blob 存 IndexedDB `narrafork-draft-image-attachments`（v3，`draft-image-attachments.ts`）：单文件 ≤20MB，保留 3 天，总量 ≤100MB，记录数 ≤20（中断发送保留的记录 ≤8）；写入同时触发淘汰，读取不续期。
 - 持久化附件比服务端草稿先恢复时，先等布局返回，再收编没有对应富文档的旧附件。归属未确认时不因输入清空已恢复的文件，避免把同图多次出现的布局覆盖成单个节点。`handleSendWithMode` 在创建发送快照前检查 `hasPendingAttachmentLayout`：归属未确认且仍有文件未进入文档时，提示正在恢复并阻止发送，包括服务端读取结束到旧附件收编完成之间的间隙。
@@ -112,6 +114,7 @@ verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
 - 改草稿格式要同步 `INPUT_DRAFT_STORAGE_VERSION` 与旧 key 清理（`cleanupLegacyNarratorInputStorage`）。
 - 新增队列模式：`QueueMode`、`queuedMessageMode`、`use-narrator-send.ts` 的分支和服务端接口一起改。
 - 改 IndexedDB 附件结构要升 `DB_VERSION`；v1→v2 曾因跨账号读取而丢弃旧库，v3 保留旧库按默认值读取。
+- 升级 `prosemirror-view`（`package.json` 的 `overrides` 固定版本）时，`patches/prosemirror-view@<版本>.patch` 要按新版本重做或确认上游已修，并跑 `InlineComposerEditor.browser.test.ts` 的「IME composition after a trailing image or line break」。
 - 相关测试：`interaction/use-narrator-send*.test.tsx`、`use-queued-message-actions.test.tsx`、`enter-ownership.test.ts`、`CreateNarratorModal.*.test.tsx`、`draft-attachments-lru.test.ts`。
 
 ## 相关
