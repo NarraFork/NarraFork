@@ -160,6 +160,10 @@ export function useTracePermissionSlots({
 	]);
 }
 
+function questionHostOpen(item: VListItem): boolean {
+	return (item.measured as { effectiveOpened?: boolean })?.effectiveOpened === true;
+}
+
 export function usePermissionSlots({
 	renderItems,
 	permCb,
@@ -186,16 +190,20 @@ export function usePermissionSlots({
 		const hostToolIds = new Set<string>();
 		for (const item of renderItems) {
 			if (!item || !isPermissionHostRow(item.spec.kind)) continue;
-			const id =
-				permissionHostData(item.spec.data).toolUseId ?? toolUseIdFromSpecKey(item.spec.key);
+			const host = permissionHostData(item.spec.data);
+			const id = host.toolUseId ?? toolUseIdFromSpecKey(item.spec.key);
+			const meta = id ? tools?.get(id) : undefined;
+			// Do not take the form away from Ask unless this exact Await can display it.
+			if (!id || !meta?.awaitQuestionId || !ownsQuestionSlot(host, meta) || !questionHostOpen(item))
+				continue;
 			const decision = decidePermissionSlot(
 				item.spec.kind,
 				item.spec.key,
 				pendingPermissions,
 				reflections,
-				permissionHostData(item.spec.data),
+				host,
 			);
-			if (id && decision.kind === "none") hostToolIds.add(id);
+			if (decision.kind === "none") hostToolIds.add(id);
 		}
 		const questionHosts = resolveAsyncQuestionHosts(asyncQuestions, tools, hostToolIds);
 		for (const item of renderItems) {
@@ -237,7 +245,7 @@ export function usePermissionSlots({
 			if (!ownsQuestionSlot(item.spec.data, tools?.get(toolUseId), expectedPk)) continue;
 			// A late inbox page must respect an explicit fold, not mount an invisible
 			// form (with its own requests and keyboard handlers) under a header-only row.
-			if (asyncSlot && (item.measured as { effectiveOpened?: boolean }).effectiveOpened) {
+			if (asyncSlot && questionHostOpen(item)) {
 				map.set(item.spec.key, buildAsyncQuestionNode(asyncSlot));
 			}
 		}

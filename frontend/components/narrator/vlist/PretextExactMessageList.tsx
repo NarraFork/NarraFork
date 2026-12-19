@@ -5879,11 +5879,11 @@ export const PretextExactMessageList = memo(
 								})}
 								<ReasoningTranslationVisibilityContext.Provider value={translationVisibility}>
 									<MermaidViewMemoryContext.Provider value={mermaidViewMemory}>
-										<VListInteractionAdmissionContext.Provider value={interactionAdmission}>
-											<HistoryDetailContext.Provider value={historyDetail.open}>
+										<HistoryDetailContext.Provider value={historyDetail.open}>
+											<VListInteractionAdmissionContext.Provider value={interactionAdmission}>
 												{windowRowElements}
-											</HistoryDetailContext.Provider>
-										</VListInteractionAdmissionContext.Provider>
+											</VListInteractionAdmissionContext.Provider>
+										</HistoryDetailContext.Provider>
 									</MermaidViewMemoryContext.Provider>
 								</ReasoningTranslationVisibilityContext.Provider>
 							</div>

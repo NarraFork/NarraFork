@@ -40,7 +40,7 @@ keywords:
   - LeakedToolCallModal
   - DiffView
 status: draft
-verified_at: dd5a080c525f206c997088b77d1cbe71d95fea0b
+verified_at: b9ee9018d5d648fde8e240f1d95b52d12fdec183
 ---
 # 工具卡片
 
@@ -67,6 +67,7 @@ verified_at: dd5a080c525f206c997088b77d1cbe71d95fea0b
   - 「计划反思」按钮：`shouldShowPlanReflectButton` 决定是否显示，要求同时满足：有 `onPlanReflect` 回调、`ExitPlanMode`、服务端标了 `planReflectionAvailable`、不是 outline 计划审批（`isOutlinePlanApproval`）、没在编辑、计划没被人改过（改过则审查读到的仍是原提交）。点击调 `onPlanReflect(permission.id)`，回调经 `vlist-permission-bridge` 与全局收件箱（`GlobalQuestionInbox` 的 `api.reflectPlan`）传入。
   - 同一表单承载提问（`onQuestionSubmit/Reflect/Deny/Defer`），Defer 把阻塞的提问转入异步收件箱。
   - 表单交互性强，vlist 不做零 DOM 副本，而是经 `vlist-permission-bridge` 挂真实组件。
+  - 子代理审批的 `parentToolUseId` 是路由信息，只有同一工具 ID 且账本主键与请求 ID 一致的卡片才能接管。只有身份匹配且实际展开的 Await 才承载异步提问，否则保留原 Ask 的入口。
 - 按钮条键盘规则（`PermButtonBar.tsx`）：⏎ 高亮与浏览器焦点保持在同一个按钮上；Enter 在活动条上执行高亮决策；焦点在别处自己拥有 Enter 的控件或有模态框时隐藏提示。
 - 权限规则回执只认输出里 `status` 为 `applied`/`alreadyExists`、`scope` 为 `narrator` 且带 requestId/ruleId/deviceId 的结果，字符串输出超 32000 字符直接忽略（`PermissionRuleResultNotice.tsx:readPermissionRuleReceipt`）；规则请求视图只做展示，权限以服务端冻结的提案为准（`permission-rule-request-view.ts`）。
 - `PermissionRulePolicySync` 直接消费 PanelWS 的 `pendingPermissions`，不为规则回执再调 `usePermissions`；已见 RequestPermissionRule 的 toolUseId 保留到完成回执处理，不能因 `permission_resolved` 先移除待审批行就丢失关联。仍按 receipt/requestId、实际子代理 owner 和策略变更事件失效相关规则列表（`PermissionRuleResultNotice.tsx`、`PermissionRulePolicySync.test.tsx`）。

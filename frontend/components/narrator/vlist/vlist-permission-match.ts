@@ -91,12 +91,10 @@ export function matchPendingPermission(
 	if (!toolUseId || !pendingPermissions) return null;
 	let match: PendingPermission | null = null;
 	for (const perm of pendingPermissions) {
-		if (
-			perm.parentToolUseId ||
-			perm.toolUseId !== toolUseId ||
-			(toolCallId && perm.id !== toolCallId)
-		)
-			continue;
+		if (perm.toolUseId !== toolUseId) continue;
+		// Child approvals keep their parent routing on the pending request. Only the
+		// owning ledger row can claim one; its provider id alone could name a parent tool.
+		if (toolCallId ? perm.id !== toolCallId : perm.parentToolUseId) continue;
 		if (match) return null;
 		match = perm;
 	}

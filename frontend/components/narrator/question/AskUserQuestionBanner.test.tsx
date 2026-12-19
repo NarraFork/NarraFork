@@ -204,21 +204,17 @@ test("live Await question hosts one directly submittable menu using tool-call in
 		question: { ...deferredQuestion, status: "answered" },
 	});
 	writeSession("ask-draft", deferredQuestion.toolCallId, draft);
+	const wait = {
+		id: "wait-call",
+		toolUseId: "wait",
+		toolName: "Await",
+		status: "running",
+		inputJson: { type: "question", id: deferredQuestion.id },
+	};
 	const tools = buildToolMetaIndex([
-		rowWithElements(
-			{
-				seq: 9,
-				toolCalls: [
-					{
-						toolUseId: "wait",
-						toolName: "Await",
-						status: "running",
-						inputJson: { type: "question", id: deferredQuestion.id },
-					},
-				],
-			},
-			[{ type: "tool_use", id: "wait", name: "Await", input: {} }],
-		) as unknown as NarratorMsg,
+		rowWithElements({ id: "wait-message", seq: 9, toolCalls: [wait] }, [
+			{ type: "tool_use", id: "wait", name: "Await", input: {} },
+		]) as unknown as NarratorMsg,
 	]);
 	const asyncQuestions = new Map([
 		[
@@ -232,10 +228,26 @@ test("live Await question hosts one directly submittable menu using tool-call in
 			} satisfies AsyncQuestionSlot,
 		],
 	]);
-	const renderItems = [deferredQuestion.toolUseId, "wait"].map((id) => ({
-		spec: { kind: "tool-call", key: `tool-${id}` },
-	})) as VListItem[];
-	function Harness() {
+	const ask = {
+		id: deferredQuestion.toolCallId,
+		toolUseId: deferredQuestion.toolUseId,
+		toolName: "AskUserQuestion",
+		status: "success",
+		inputJson: { questions },
+	};
+	function card(tc: typeof wait | typeof ask): VListItem {
+		const [spec] = adaptSegment(
+			{ kind: "tool-run", sourceMessages: [], items: [{ blockIndex: 0, isSubagent: false, tc }] },
+			{ lod: 5, resolveToolCategory: (name) => (name === "Await" ? "await" : "ask") },
+		);
+		const measured = VLIST_REGISTRY[spec.kind].measure(spec.data, 600, 5, spec.opts);
+		expect(measured).toMatchObject({
+			effectiveOpened: true,
+			questionFrameHeight: expect.any(Number),
+		});
+		return { spec, measured };
+	}
+	function Harness({ renderItems }: { renderItems: VListItem[] }) {
 		const slots = usePermissionSlots({ renderItems, tools, asyncQuestions });
 		return (
 			<>
@@ -244,12 +256,22 @@ test("live Await question hosts one directly submittable menu using tool-call in
 			</>
 		);
 	}
+	const restoreCanvas = installCanvasStub();
 	try {
-		await render(<Harness />);
-		for (let n = 0; n < 3; n++)
-			await act(async () => {
-				await new Promise((resolve) => setTimeout(resolve, 0));
-			});
+		const original = card(ask);
+		const active = card(wait);
+		const present = async (candidate: VListItem) => {
+			await render(<Harness renderItems={[original, candidate]} />);
+			for (let n = 0; n < 3; n++)
+				await act(async () => {
+					await new Promise((resolve) => setTimeout(resolve, 0));
+				});
+		};
+		// A historical namesake must neither receive the form nor steal it from Ask.
+		await present(card({ ...wait, id: "old-wait-call" }));
+		expect(container.querySelector("[data-ask] textarea")).not.toBeNull();
+		expect(container.querySelector("[data-await] textarea")).toBeNull();
+		await present(active);
 		expect(container.querySelector("[data-ask] textarea")).toBeNull();
 		expect(container.querySelector("[data-await] textarea")).not.toBeNull();
 		expect(container.querySelectorAll("textarea")).toHaveLength(1);
@@ -258,6 +280,7 @@ test("live Await question hosts one directly submittable menu using tool-call in
 			answers: { notes: "Keep this unfinished answer" },
 		});
 	} finally {
+		restoreCanvas();
 		detail.mockRestore();
 		answer.mockRestore();
 	}
