@@ -684,13 +684,25 @@ describe("creation records the worktree whatever spelling the creation reports",
 		expect(await worktreeCount()).toBe(before + 1);
 	});
 
-	test("an earlier worktree behind the base now is taken over from where it started", async () => {
-		const orphan = await unrecordedWorktree("Example task");
-		const started = await git(["rev-parse", "main"]);
+	test("an earlier worktree on another checked-out branch, detached or changed is left alone", async () => {
+		const switched = await unrecordedWorktree("Example task");
+		await git(["switch", "-q", "-c", "investigation"], switched.path);
+		const detached = await unrecordedWorktree("Example task");
+		await git(["switch", "-q", "--detach"], detached.path);
+		const dirty = await unrecordedWorktree("Example task");
+		await writeFile(join(dirty.path, "tracked.txt"), "changed\n");
+		const before = await worktreeCount();
+		const item = await create("Example task");
+		expect([switched, detached, dirty].map((orphan) => orphan.itemId)).not.toContain(item.id);
+		expect(await worktreeCount()).toBe(before + 1);
+	});
+
+	test("an earlier worktree the base has moved past is left alone", async () => {
+		const behind = await unrecordedWorktree("Example task");
 		await commitFile(source, "tracked.txt", "moved\n", "base moves");
 		const item = await create("Example task");
-		expect(item.id).toBe(orphan.itemId);
-		expect(item.start.commit).toBe(started);
+		expect(item.id).not.toBe(behind.itemId);
+		expect(worktreePathOf(item)).not.toBe(behind.path);
 	});
 
 	test("another title, a branch with its own commits, or a creation just finished is left alone", async () => {

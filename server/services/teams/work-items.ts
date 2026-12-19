@@ -74,7 +74,7 @@ import {
 	normalizeRealpathResult,
 } from "../../lib/platform-path";
 import type { NarratorPrincipal } from "../narrator-acl";
-import { type BranchNumstat, type TeamGit, teamGit } from "./team-git";
+import { type BranchNumstat, checkedOutBranch, type TeamGit, teamGit } from "./team-git";
 import { checkKnowledge, type KnowledgeStaleDetails } from "./team-knowledge";
 import { invalidateProjectOverlaps, readChangedPaths, storeChangedPaths } from "./team-overlap";
 import { releasePathLocksOfFinishedWork } from "./team-path-locks";
@@ -622,16 +622,16 @@ interface OrphanWorktree {
 	itemId: string;
 	branchName: string;
 	resource: RecordedWorktree;
-	head: string;
 }
 
 /**
  * A worktree an earlier `work.create` of this team made for the same title (and branch hint) but
- * never attached to an item: ready, made by an item creation request whose item does not exist,
- * still on the branch that request named (the same title gives the same branch for that item id),
- * starting at or behind `startCommit`, so the base it was made from is the one asked for now, and
- * ready for a minute at least (not a creation still recording its item). The item takes the
- * earlier id, so its branch name stays true. Null when there is none.
+ * never attached to an item, and that is exactly what a creation would make now: ready, made by an
+ * item creation request whose item does not exist, ready for a minute at least (not a creation
+ * still recording its item), with the branch that request named (the same title gives the same
+ * branch for that item id) checked out at `startCommit` itself and nothing uncommitted. Taking it
+ * over then differs from a fresh creation only in the item id, which it keeps so the branch name
+ * stays true. Null when there is none.
  */
 async function orphanWorktreeFor(
 	teamId: string,
@@ -675,13 +675,17 @@ async function orphanWorktreeFor(
 		if (taken) continue;
 		const branchName = workItemBranchName(itemId, title, branchHint);
 		const git = teamGit(row.path);
-		const [head, tip] = await Promise.all([
+		// Exactly what a new creation would make now: that branch checked out (not another branch
+		// or a detached HEAD at the same commit), at the start commit itself, nothing uncommitted.
+		const [checkedOut, head, tip] = await Promise.all([
+			checkedOutBranch(row.path).catch(() => null),
 			git.resolveCommit("HEAD").catch(() => null),
 			git.resolveCommit(`refs/heads/${branchName}`).catch(() => null),
 		]);
-		if (!head || head !== tip) continue;
-		if (!(await git.isAncestor(head, startCommit).catch(() => false))) continue;
-		return { itemId, branchName, resource: { id: row.id, path: row.path }, head };
+		if (checkedOut !== branchName || !head || head !== tip || head !== startCommit) continue;
+		const changes = await git.uncommittedChanges().catch(() => null);
+		if (!changes || changes.count !== 0) continue;
+		return { itemId, branchName, resource: { id: row.id, path: row.path } };
 	}
 	return null;
 }
@@ -731,21 +735,18 @@ export async function createWorkItem(
 	checkDependencies(db, team.teamId, null, dependsOn);
 	// From the commit the base names now (a local branch as it is, origin/<b> as last fetched):
 	// nothing is fetched, the coordinator fetches origin itself.
-	const proposed = ownBase
+	const start = ownBase
 		? await ownBaseStartPoint(team.projectId, base)
 		: await teamBaseStartPoint(team.projectId, base);
-	await assertStartNotReplaced(team.projectId, proposed);
-	let start = proposed;
+	await assertStartNotReplaced(team.projectId, start);
 	let resource: RecordedWorktree;
-	// A worktree an earlier call made for this same title but could not record (an older release
-	// compared Windows path spellings exactly) is taken over instead of making another one.
-	const orphan = await orphanWorktreeFor(team.teamId, title, input.branchHint, proposed.commit);
+	// A worktree an earlier call made for this same title and start but could not record (an older
+	// release compared Windows path spellings exactly) is taken over instead of making another one.
+	const orphan = await orphanWorktreeFor(team.teamId, title, input.branchHint, start.commit);
 	if (orphan) {
 		id = orphan.itemId;
 		branchName = orphan.branchName;
 		resource = orphan.resource;
-		// The branch starts where it was made, at or behind the base now.
-		start = { ...proposed, commit: orphan.head };
 		logger.info("Team work item adopts an unrecorded worktree", {
 			teamId: team.teamId,
 			workItemId: id,
