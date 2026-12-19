@@ -31,6 +31,7 @@ anchors:
   - shared/context-usage.ts
   - server/services/narrator-conversation-identity.ts
   - server/services/narrator-history-token-estimate.ts
+  - server/lib/agent/__tests__/loop-context-configured-window.test.ts
 keywords:
   - 压缩
   - compact
@@ -55,7 +56,7 @@ keywords:
   - api_conversation_id
   - model_history_revision
 status: draft
-verified_at: 4a66f53866b94b6eaee86e7cbf2bb6c37d8b6f1d
+verified_at: 3de34e7d535f167d46857b12c920466efb1f34fd
 ---
 # 上下文与压缩
 
@@ -83,6 +84,7 @@ verified_at: 4a66f53866b94b6eaee86e7cbf2bb6c37d8b6f1d
   - 摘要模型：对历史做分块 map/reduce，并发上限 4、输出上限 16000 字符、历史最多 `CONTEXT_ASK_HISTORY_MESSAGE_LIMIT`=400 条，`api_requests` 的 `kind` 也是 `context_brief`。
 
 - 触发阈值：按模型上下文窗口分档——大于 `LARGE_CONTEXT_BOUNDARY`（600000）为 large，否则 standard；阈值取 `settings.agent.contextThresholds[tier]`，缺省 `DEFAULT_CONTEXT_THRESHOLDS`（standard 95%、large 75%）（`lib/settings/provider.ts:getContextThresholds`、`shared/context-thresholds.ts`）。`context_usage` 事件把 `compactStart` 发给前端，并调用 `hooks.onContextUsage`；真正的触发判断在 `narrator-session.ts:buildContextManagementHooks`（测试 `context-usage-compact-guard.test.ts` 注入固定阈值）。
+- 占用的来源优先级（`loop.ts` 每次请求）：provider 报了正的 promptTokens 时，占用 = promptTokens ÷ 本地生效窗口（`usage.contextWindow` 优先，否则 `getModelContextWindow`，含用户对来源/模型的覆盖），`source: "usage"`；网关的 `contextUsageEvent` 百分比是按网关自己的窗口算的，只在这次请求没有实测 token 时才用，并且压到请求结束（`finishRequest`）才发出，避免先到的网关百分比立刻触发压缩；两者都没有才用字符估算（`chars × 0.3`）。网关百分比换算成 token 时乘的是本地窗口，只是估计（测试 `loop-context-configured-window.test.ts`、`loop-context-occupancy.test.ts`）。
 - 占用快照有硬上限：序列化超过 16 KiB（`CONTEXT_USAGE_SNAPSHOT_MAX_BYTES`）或输入构成与总量对不上就整体丢弃，读时同样校验（`context-usage-snapshot.ts:boundedContextSnapshot`）；构成分段最多 2048 段，各段字符数之和必须恰好等于总量，否则整组作废（`shared/context-usage.ts:readInputCompositionSegments`）；字符数一律是 UTF-16 `length`，不是 token 或字节（`lib/context-characters.ts`）。类别固定为 system / summary / toolDefinition / user / assistant / reasoning / toolCall / toolResult / attachment / other（`shared/context-composition.ts`）。`context-numeric-cache.ts` 只缓存数值（最多 32 个 actor、8 MiB），从不保留正文。
 - 上下文变化摘要：`context_update` 行写入时可注册 refiner，用上一行与当前值生成“变了什么”的读者摘要（`context-display-refiners.ts:registerContextDisplayRefiner`）。
 - 压缩状态消息：`status` 为 compacting / compacted / failed；最多保留 10 条历史尝试记录、每条错误文本最多 2000 字符。该历史长度不是重试次数上限。复用旧标记重试时，详情从当前尝试开始计时。
