@@ -105,7 +105,9 @@ describe("git.workspace status latency", () => {
 		for (let file = 0; file < 50; file++)
 			writeFileSync(join(root, `d${file % 40}`, `f${file}.txt`), `edited ${file}\n`);
 		for (let file = 0; file < 10; file++) writeFileSync(join(root, `new${file}.txt`), "new\n");
-	});
+		// Adding and committing 2,000 files takes well over the default 5 s hook budget on
+		// Windows runners.
+	}, 180_000);
 	afterAll(() => {
 		try {
 			rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
