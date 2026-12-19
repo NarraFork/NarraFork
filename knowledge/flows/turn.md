@@ -25,7 +25,7 @@ keywords:
   - POST /api/narrators/:id/messages
   - 流式输出
 status: draft
-verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
+verified_at: dc73d49fa6c947b5efe97dae7d2c8981cf1b5f34
 ---
 # 一轮对话
 

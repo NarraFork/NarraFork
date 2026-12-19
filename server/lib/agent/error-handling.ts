@@ -408,23 +408,37 @@ function inferInvalidStateStatus(
  * fields: "400" or "bad_request" in arbitrary response text is not enough. A
  * gateway can also use 400 for a recoverable stream failure after partial output.
  */
-export function isPermanentBadRequest(error: unknown): boolean {
+export function isPermanentBadRequest(
+	error: unknown,
+	mode: "ordinary" | "malformedReplay" = "ordinary",
+): boolean {
 	if (!error || typeof error !== "object") return false;
 	const obj = error as Record<string, unknown>;
 	const fields = [obj, obj.diagnostics, obj.error, obj.cause, obj.response].filter(
 		(value): value is Record<string, unknown> => !!value && typeof value === "object",
 	);
-	if (fields.some((field) => field.retryable === true || field.resumable === true)) return false;
-	return fields.some(
-		(field) =>
-			numericStatus(field.status) === 400 ||
-			numericStatus(field.statusCode) === 400 ||
-			[field.reason, field.code, field.category, field.errorType, field.type].some((value) => {
-				if (numericStatus(value) === 400) return true;
-				if (typeof value !== "string") return false;
-				const reason = value.trim().toLowerCase();
-				return reason === "invalid_request_body" || reason === "bad_request";
-			}),
+	// The relay's opaque REQUEST_BODY_INVALID can itself be a 400. Only the
+	// dedicated replay may ignore the number, never an explicit rejection.
+	if (mode === "malformedReplay") {
+		if (fields.some((field) => field.retryable === false)) return true;
+	} else if (fields.some((field) => field.retryable === true || field.resumable === true)) {
+		return false;
+	}
+	return fields.some((field) =>
+		[
+			field.status,
+			field.statusCode,
+			field.reason,
+			field.code,
+			field.category,
+			field.errorType,
+			field.type,
+		].some((value) => {
+			if (mode === "ordinary" && numericStatus(value) === 400) return true;
+			if (typeof value !== "string") return false;
+			const reason = value.trim().toLowerCase();
+			return reason === "invalid_request_body" || reason === "bad_request";
+		}),
 	);
 }
 
@@ -527,6 +541,7 @@ export function classifyInvalidState(
 		| "provider"
 		| "tokendanceRecoveryAction"
 		| "reason"
+		| "category"
 		| "code"
 		| "errorType"
 		| "message"

@@ -313,6 +313,85 @@ describe("agentLoop provider invalidState classification", () => {
 		expect(events.at(-1)).toEqual({ type: "done" });
 	});
 
+	test("statusless opaque SSE errors cannot spend a matching custom retry budget", async () => {
+		settings.agent.customRetryRules = [
+			{ id: "opaque", keyword: "Improperly formed", enabled: true },
+		];
+		const calls = installResponses([
+			...Array.from({ length: 3 }, () => responseFailed("Improperly formed request.")),
+			successfulResponse("unexpected"),
+		]);
+		const events = await runLoop({ maxTransientRetries: -1 });
+		expect(calls()).toBe(3);
+		expect(events.at(-1)?.type).toBe("invalid_state");
+	});
+
+	for (const transport of ["http", "sse"] as const) {
+		function malformedResponse(fields: Record<string, unknown> = {}) {
+			const payload = JSON.stringify({
+				type: "error",
+				reason: "REQUEST_BODY_INVALID",
+				message: "Improperly formed request.",
+				...(transport === "sse" && { diagnostics: { statusCode: 400 } }),
+				...fields,
+			});
+			return transport === "http"
+				? new Response(payload, { status: 400 })
+				: new Response(`event: error\ndata: ${payload}\n\n`, {
+						headers: { "content-type": "text/event-stream" },
+					});
+		}
+
+		test(`${transport}: opaque 400 can recover on a dedicated replay`, async () => {
+			const calls = installResponses([malformedResponse(), successfulResponse("recovered")]);
+			const events = await runLoop({ maxTransientRetries: 0 });
+			expect(calls()).toBe(2);
+			expect(events.find((event) => event.type === "retrying")).toMatchObject({
+				attempt: 1,
+				maxRetries: 2,
+				diagnostics: { statusCode: 400 },
+			});
+			expect(events.at(-1)).toEqual({ type: "done" });
+		});
+
+		test(`${transport}: opaque 400 cannot fall through to unlimited custom retries`, async () => {
+			settings.agent.customRetryRules = [
+				{ id: "opaque", keyword: "Improperly formed", enabled: true },
+			];
+			const calls = installResponses([
+				malformedResponse(),
+				malformedResponse(),
+				malformedResponse(),
+				successfulResponse("unexpected"),
+			]);
+			const events = await runLoop({ maxTransientRetries: -1 });
+			expect(calls()).toBe(3);
+			expect(
+				events.filter((event) => event.type === "retrying").map((event) => event.attempt),
+			).toEqual([1, 2]);
+			expect(events.at(-1)).toMatchObject({
+				type: transport === "http" ? "error" : "invalid_state",
+				message: expect.stringContaining("Improperly formed request."),
+			});
+		});
+
+		test(`${transport}: explicit rejections veto the opaque 400 replay`, async () => {
+			for (const rejection of [
+				{ reason: "invalid_request_body" },
+				{ category: "bad_request" },
+				{ retryable: false },
+			]) {
+				const calls = installResponses([
+					malformedResponse(rejection),
+					successfulResponse("unexpected"),
+				]);
+				const events = await runLoop({ maxTransientRetries: -1 });
+				expect(calls()).toBe(1);
+				expect(events.some((event) => event.type === "retrying")).toBe(false);
+			}
+		});
+	}
+
 	test("HTTP 200 SSE api_error 会按 diagnostics.statusCode=503 重试", async () => {
 		const fetchCalls = installResponses([
 			responseFailed("Opaque upstream failure", { statusCode: 503 }),
