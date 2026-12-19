@@ -53,6 +53,10 @@ import {
 /** Live per-tool state for the streaming row, keyed by toolUseId in arrival order. */
 export type StreamingToolStore = Map<string, TopLevelStreamingChunk>;
 
+function isSettledTool(chunk: TopLevelStreamingChunk) {
+	return (LIVE_TOOL_PHASE_RANK[chunk._status ?? ""] ?? 0) >= 3;
+}
+
 const retiredDocuments = new WeakMap<StreamingToolStore, Set<string>>();
 const documentIdentity = (ref: import("@shared/pretext-layout/text-document").TextDocumentRef) =>
 	JSON.stringify([ref.id, ref.epoch]);
@@ -61,16 +65,22 @@ const documentIdentity = (ref: import("@shared/pretext-layout/text-document").Te
 export function isRetiredStreamingDocument(
 	store: StreamingToolStore,
 	toolUseId: string,
-	ref: import("@shared/pretext-layout/text-document").TextDocumentRef,
+	ref: import("@shared/pretext-layout/text-document").TextDocumentRef | undefined,
+	binding: StreamingBinding = {},
 ): boolean {
-	if (retiredDocuments.get(store)?.has(documentIdentity(ref))) return true;
-	const current = store.get(toolUseId)?.textDocument;
+	if (ref && retiredDocuments.get(store)?.has(documentIdentity(ref))) return true;
+	if (ref?.source && differentTool(ref.source, binding)) return true;
+	const current = store.get(toolUseId);
+	if (!current?.textDocument) return false;
+	// Check the envelope as well as the source before registering any bytes or aliases.
+	const attempt = binding.executionAttempt ?? ref?.source?.executionAttempt;
+	if (current.executionAttempt != null && attempt != null && attempt < current.executionAttempt)
+		return true;
+	// A replay with inline content would replace the local epoch during import.
+	if (!ref) return !!current._input && !differentTool(current, binding) && isSettledTool(current);
 	return (
-		!!current &&
-		documentIdentity(current) !== documentIdentity(ref) &&
-		current.source?.executionAttempt !== undefined &&
-		ref.source?.executionAttempt !== undefined &&
-		ref.source.executionAttempt < current.source.executionAttempt
+		documentIdentity(current.textDocument) === documentIdentity(ref) &&
+		(differentTool(current, binding) || (!!ref.source && differentTool(current, ref.source)))
 	);
 }
 
@@ -203,7 +213,7 @@ export function applyStreamingToolChunk(store: StreamingToolStore, event: ToolCh
 	if (!event.toolUseId) return false;
 	if (
 		event.inputDocument &&
-		isRetiredStreamingDocument(store, event.toolUseId, event.inputDocument.ref)
+		isRetiredStreamingDocument(store, event.toolUseId, event.inputDocument.ref, event)
 	)
 		return false;
 	const existing = event.inputDocument
@@ -217,7 +227,7 @@ export function applyStreamingToolChunk(store: StreamingToolStore, event: ToolCh
 
 	store.set(event.toolUseId, {
 		...existing,
-		...streamBinding(event),
+		...streamBinding(event, event.inputDocument?.ref.source),
 		toolUseId: event.toolUseId,
 		toolName: event.toolName,
 		inputCharsTotal: event.inputCharsTotal,
@@ -292,12 +302,12 @@ export function applyStreamingToolStarted(
 	const document = isTextDocumentRef(event.input?.textDocument)
 		? event.input.textDocument
 		: undefined;
-	if (document && isRetiredStreamingDocument(store, event.toolUseId, document)) return false;
+	if (document && isRetiredStreamingDocument(store, event.toolUseId, document, event)) return false;
 	let existing = document
 		? switchStreamingDocument(store, event.toolUseId, document)
 		: store.get(event.toolUseId);
 	if (existing) {
-		const terminal = (LIVE_TOOL_PHASE_RANK[existing._status ?? ""] ?? 0) >= 3;
+		const terminal = isSettledTool(existing);
 		const sameLedger = existing.toolCallId && existing.toolCallId === event.toolCallId;
 		if (
 			sameLedger &&
@@ -319,7 +329,28 @@ export function applyStreamingToolStarted(
 			)
 				return false;
 			existing = undefined;
-		} else if (terminal) return false;
+		} else if (terminal) {
+			// Completion can beat the parsed Write input. switchStreamingDocument kept
+			// this entry only for the same id + epoch. Fill the missing seal once,
+			// never replay started metadata over a result or a permission-edited input.
+			if (
+				existing.toolName !== "Write" ||
+				event.toolName !== "Write" ||
+				existing._input ||
+				!existing.textDocument ||
+				!document?.complete ||
+				document.revision < existing.textDocument.revision ||
+				document.length < existing.textDocument.length
+			)
+				return false;
+			store.set(event.toolUseId, {
+				...existing,
+				...streamBinding(event, document.source),
+				_input: event.input,
+				textDocument: document,
+			});
+			return true;
+		}
 	}
 	store.set(event.toolUseId, {
 		inputCharsTotal: existing?.inputCharsTotal ?? 0,
@@ -329,7 +360,7 @@ export function applyStreamingToolStarted(
 		// entry with a placeholder name (it gets no name of its own), and `...existing`
 		// would otherwise let that placeholder shadow the real one this event carries.
 		toolName: event.toolName || existing?.toolName || UNKNOWN_TOOL_NAME,
-		...streamBinding(event),
+		...streamBinding(event, document?.source),
 		_started: true,
 		// Field-scoped guard: everything else in this object still merges normally.
 		_status: resolveLiveToolStatus(existing?._status, "initializing"),
@@ -467,15 +498,17 @@ export function applyStreamingToolLongRunning(
 
 type StreamingBinding = Pick<ToolStartedEvent, "toolCallId" | "blockId" | "executionAttempt">;
 
-function streamBinding(event: StreamingBinding) {
+function streamBinding(event: StreamingBinding, source?: StreamingBinding) {
+	const toolCallId = event.toolCallId ?? source?.toolCallId;
+	const executionAttempt = event.executionAttempt ?? source?.executionAttempt;
 	return {
 		...(event.blockId ? { blockId: event.blockId } : {}),
-		...(event.toolCallId ? { toolCallId: event.toolCallId } : {}),
-		...(event.executionAttempt != null ? { executionAttempt: event.executionAttempt } : {}),
+		...(toolCallId ? { toolCallId } : {}),
+		...(executionAttempt != null ? { executionAttempt } : {}),
 	};
 }
 
-function differentTool(current: StreamingBinding, event: StreamingBinding) {
+export function differentTool(current: StreamingBinding, event: StreamingBinding) {
 	return !!(
 		(current.toolCallId && event.toolCallId && current.toolCallId !== event.toolCallId) ||
 		(current.blockId && event.blockId && current.blockId !== event.blockId) ||
@@ -507,9 +540,17 @@ export function applyStreamingToolCompleted(
 ): boolean {
 	const existing = store.get(event.toolUseId);
 	if (!existing || differentTool(existing, event)) return false;
+	const document = isTextDocumentRef(event.updatedInput?.textDocument)
+		? event.updatedInput.textDocument
+		: undefined;
+	if (document) {
+		if (isRetiredStreamingDocument(store, event.toolUseId, document, event)) return false;
+		// A permission edit can replace the source. Retire its old epoch, not its result.
+		switchStreamingDocument(store, event.toolUseId, document);
+	}
 	store.set(event.toolUseId, {
 		...existing,
-		...streamBinding(event),
+		...streamBinding(event, document?.source),
 		_started: true,
 		_status: event.status,
 		...(event.output !== undefined ? { _output: event.output } : {}),
@@ -522,9 +563,7 @@ export function applyStreamingToolCompleted(
 						undefined,
 						existing?._input,
 					) as Record<string, unknown>,
-					...(isTextDocumentRef(event.updatedInput.textDocument)
-						? { textDocument: event.updatedInput.textDocument }
-						: {}),
+					...(document ? { textDocument: document } : {}),
 					streamingFieldRanges: completeStreamingFieldRanges(existing, event.updatedInput),
 				}
 			: {}),

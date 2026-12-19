@@ -23,11 +23,18 @@
 
 import { textDocumentStore } from "@frontend/lib/text-document-store";
 import { messageBody } from "@shared/narrator-blocks/message-blocks";
-import type { TextDocumentRangeReader } from "@shared/pretext-layout/text-document";
+import type {
+	TextDocumentRangeReader,
+	TextDocumentRef,
+} from "@shared/pretext-layout/text-document";
 import type { ToolProgressPayload } from "@shared/tool-progress";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNarratorWS } from "../../../hooks/useNarratorWS";
-import { documentWriteInput, receiveWriteDocument } from "../content/document-source";
+import {
+	documentSourceInput,
+	documentWriteInput,
+	receiveWriteDocument,
+} from "../content/document-source";
 import {
 	buildStreamingMsg,
 	type StreamingBlock,
@@ -63,6 +70,7 @@ import {
 	applyStreamingToolStarted,
 	collectPersistedDocumentPins,
 	createStreamingToolStore,
+	differentTool,
 	dropDiscardedStreamingTools,
 	dropPersistedStreamingTools,
 	isRetiredStreamingDocument,
@@ -73,6 +81,23 @@ import { nextStreamAnimEpoch } from "./vlist-stream-anim-extra";
 import type { ToolBinding } from "./vlist-tool-occurrence";
 
 const EMPTY_MESSAGES: readonly HandoffMessage[] = [];
+
+/** Live and reconnect frames carry Write.content separately from the bounded input. */
+function startedToolInput(
+	narratorId: string | undefined,
+	event: ToolBinding & { toolUseId: string; toolName: string; input?: unknown },
+	document?: TextDocumentRef,
+): Record<string, unknown> | undefined {
+	let input = event.input;
+	if (event.toolName === "Write" && narratorId) {
+		if (document) return documentSourceInput(input, document);
+		input = documentWriteInput(narratorId, event.toolUseId, input, {
+			...(event.toolCallId ? { toolCallId: event.toolCallId } : {}),
+			...(event.executionAttempt != null ? { executionAttempt: event.executionAttempt } : {}),
+		});
+	}
+	return input as Record<string, unknown> | undefined;
+}
 
 export interface UseVListStreamingMessageOptions {
 	/** Only subscribe + accumulate while the narrator is active (working/waiting). */
@@ -457,11 +482,12 @@ export function useVListStreamingMessage(
 						continue;
 					}
 					if (
-						chunk.inputDocument &&
+						chunk.toolName === "Write" &&
 						isRetiredStreamingDocument(
 							toolStoreRef.current,
 							chunk.toolUseId,
-							chunk.inputDocument.ref,
+							chunk.inputDocument?.ref,
+							chunk,
 						)
 					)
 						continue;
@@ -484,14 +510,7 @@ export function useVListStreamingMessage(
 						toolsChanged =
 							applyStreamingToolStarted(toolStoreRef.current, {
 								...chunk,
-								input: (chunk.toolName === "Write" && narratorId
-									? documentWriteInput(
-											narratorId,
-											chunk.toolUseId,
-											chunk.input,
-											chunk.inputDocument?.ref.source,
-										)
-									: chunk.input) as Record<string, unknown> | undefined,
+								input: startedToolInput(narratorId, chunk, inputDocument?.ref),
 							}) || toolsChanged;
 					}
 					if (chunk.executing) {
@@ -662,7 +681,7 @@ export function useVListStreamingMessage(
 				if (rawParentToolUseId) return;
 				if (
 					inputDocument &&
-					isRetiredStreamingDocument(toolStoreRef.current, toolUseId, inputDocument.ref)
+					isRetiredStreamingDocument(toolStoreRef.current, toolUseId, inputDocument.ref, meta)
 				)
 					return;
 				if (inputDocument)
@@ -710,12 +729,13 @@ export function useVListStreamingMessage(
 			) => {
 				if (rawParentToolUseId) return;
 				if (
-					inputDocument &&
-					isRetiredStreamingDocument(toolStoreRef.current, toolUseId, inputDocument.ref)
+					toolName === "Write" &&
+					isRetiredStreamingDocument(toolStoreRef.current, toolUseId, inputDocument?.ref, meta)
 				)
 					return;
-				if (inputDocument)
-					receiveWriteDocument(inputDocument, undefined, options.fetchTextDocumentRange);
+				const document = inputDocument
+					? receiveWriteDocument(inputDocument, undefined, options.fetchTextDocumentRange)
+					: undefined;
 				if (
 					applyStreamingToolStarted(toolStoreRef.current, {
 						toolUseId,
@@ -725,19 +745,7 @@ export function useVListStreamingMessage(
 						executionAttempt: meta?.executionAttempt,
 						...(streamStartedAt != null ? { streamStartedAt } : {}),
 						...(streamCompletedAt != null ? { streamCompletedAt } : {}),
-						...(input
-							? {
-									input: (toolName === "Write" && narratorId
-										? documentWriteInput(
-												narratorId,
-												toolUseId,
-												input,
-												inputDocument?.ref.source ??
-													(meta?.toolCallId ? { toolCallId: meta.toolCallId } : undefined),
-											)
-										: input) as Record<string, unknown>,
-								}
-							: {}),
+						input: startedToolInput(narratorId, { ...meta, toolUseId, toolName, input }, document),
 						...(meta ? { metadata: meta as Record<string, unknown> } : {}),
 						...(streamingEditOrigin ? { streamingEditOrigin } : {}),
 					})
@@ -763,6 +771,10 @@ export function useVListStreamingMessage(
 				meta,
 			) => {
 				if (rawParentToolUseId) return;
+				const current = toolStoreRef.current.get(toolUseId);
+				// Importing an edited Write replaces the source before the reducer runs.
+				if (updatedInput && current?.toolName === "Write" && meta && differentTool(current, meta))
+					return;
 				if (
 					applyStreamingToolCompleted(toolStoreRef.current, {
 						toolUseId,
@@ -774,9 +786,13 @@ export function useVListStreamingMessage(
 						...(durationMs != null ? { durationMs } : {}),
 						...(updatedInput
 							? {
-									updatedInput: (toolStoreRef.current.get(toolUseId)?.toolName === "Write" &&
-									narratorId
-										? documentWriteInput(narratorId, toolUseId, updatedInput)
+									updatedInput: (current?.toolName === "Write" && narratorId
+										? documentWriteInput(
+												narratorId,
+												toolUseId,
+												updatedInput,
+												current.textDocument?.source,
+											)
 										: updatedInput) as Record<string, unknown>,
 								}
 							: {}),
