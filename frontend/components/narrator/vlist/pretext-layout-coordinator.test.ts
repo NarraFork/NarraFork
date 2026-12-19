@@ -1134,6 +1134,26 @@ describe("PretextLayoutCoordinator", () => {
 		expect(snap.scrollTop).toBe(snap.index.itemStart(restored?.index ?? 0) + 5);
 	});
 
+	it("preserves the old first row's exact offset when paging inside leading padding", async () => {
+		const coordinator = new PretextLayoutCoordinator();
+		const build = { ...buildOptions, topPadding: 56, viewportHeight: 90 };
+		const initial = await coordinator.load("partial-header", build, {
+			fetchPage: async (_, opts) =>
+				opts.beforeSeq == null
+					? { ...page(), messages: [message(1, "detail\n\n".repeat(20))], minSeq: 1, hasPrev: true }
+					: { ...page(), messages: [message(0, "first")], maxSeq: 0, hasNext: true },
+		});
+		const before = initial.index;
+		if (!before || before.totalHeight <= build.viewportHeight)
+			throw new Error("expected scrollable tail");
+		const view = { scrollTop: 8.5, viewportHeight: 90, pinnedToBottom: false };
+		expect(await coordinator.loadOlder(build, () => view)).toBe(1);
+		const { index, scrollTop } = coordinator.getSnapshot();
+		if (!index || scrollTop == null) throw new Error("missing prepend correction");
+		expect(index.itemStart(1) - scrollTop).toBeCloseTo(before.itemStart(0) - view.scrollTop, 5);
+		expect(index.manifest.items[1]?.height).toBe(before.manifest.items[0]?.height);
+	});
+
 	it("keeps the newest content pinned to the bottom during first-screen fill", async () => {
 		const coordinator = new PretextLayoutCoordinator();
 		const fetchPage = async (

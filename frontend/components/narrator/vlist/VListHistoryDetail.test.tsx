@@ -336,7 +336,11 @@ describe("read-only history detail with real API, renderer and query lifecycle",
 		expect(document.querySelector("pre")?.textContent).toBe(source);
 		expect(calls).toHaveLength(4);
 		await click(toolButtons, "Read");
-		await flush();
+		// Suspense can take several turns to resolve the inspector's dynamic
+		// import. Wait for the actual request rather than assuming one tick.
+		const deadline = performance.now() + 2000;
+		while (calls.length === 4 && performance.now() < deadline) await flush();
+		expect(calls).toHaveLength(5);
 		expect(calls.at(-1)?.pathname).toBe("/api/narrators/fork%3A2/tool-calls/provider%2Fuse");
 		expect(calls.at(-1)?.search).toBe("?toolCallId=row%3A2&messageId=message%3A10-b3");
 		await click(".mantine-Modal-close");

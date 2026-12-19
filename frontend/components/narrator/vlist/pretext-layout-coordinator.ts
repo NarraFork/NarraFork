@@ -502,13 +502,19 @@ export class PretextLayoutCoordinator {
 			const resized = resizeEpoch !== this.resizeEpoch || this.current.resizePreview === true;
 			const targetBuild = resized ? (this.lastBuildOptions ?? buildOptions) : buildOptions;
 			const heightOverrides = getHeightOverrides?.();
-			const anchor =
-				this.current.index && (resized || this.current.index.totalHeight > view.viewportHeight)
-					? captureCoordinatorAnchor(
-							indexWithHeightOverrides(this.current.index, heightOverrides),
-							view,
-						)
-					: undefined;
+			let anchor: PretextLayoutAnchor | undefined;
+			const index = this.current.index;
+			if (index && (resized || index.totalHeight > view.viewportHeight)) {
+				const visible = indexWithHeightOverrides(index, heightOverrides);
+				// A normal rebuild keeps leading padding at zero. On prepend, the
+				// previous first row moves: keep its screen offset instead. The shell
+				// separately honors an explicit jump to the new loaded top.
+				const first = visible.itemStarts[0];
+				anchor = captureCoordinatorAnchor(
+					visible,
+					first != null && view.scrollTop < first ? { ...view, focusOffset: first } : view,
+				);
+			}
 			const restoreOverrides = resized
 				? this.heightOverridesAtWidth(targetBuild.contentWidth, heightOverrides)
 				: heightOverrides;
@@ -1926,11 +1932,9 @@ export class PretextLayoutCoordinator {
 	}
 
 	/**
-	 * Commit a layout after prepending older messages, preserving the visible
-	 * content by height arithmetic rather than an item-key anchor. The prepended
-	 * page only adds height above the previous first item, so shifting scrollTop by
-	 * the exact totalHeight delta keeps every on-screen row in place. Emits a
-	 * "bottom" correction when the caller was pinned so first-screen fill re-snaps.
+	 * On prepend, restore the visible item or bottom anchor when available.
+	 * Short canvases without an anchor use the exact height delta or re-pin
+	 * the newest content during first-screen fill.
 	 */
 	private commitPrependLayout(
 		input: PretextDocumentInput,
