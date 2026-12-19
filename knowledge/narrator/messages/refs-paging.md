@@ -7,6 +7,13 @@ anchors:
   - server/services/narrator-runtime-counters.ts
   - server/services/narrator-persistence.ts
   - server/services/narrator-display-page-reader.ts
+  - server/routes/narrators.ts#narratorRoutes
+  - server/services/narrator-messages.ts#getPretextDocumentPage
+  - server/services/narrator-window.ts
+  - server/services/__tests__/narrator-window.test.ts
+  - shared/narrator-window.ts
+  - frontend/lib/api/narrators.ts#getPretextWindowManifest
+  - frontend/components/narrator/vlist/pretext-window-recovery.ts
   - server/lib/db-worker/display-page-*.ts
   - server/lib/db-worker/display-window.ts
   - server/lib/db-worker/postgres-display-page-query.ts
@@ -52,6 +59,12 @@ keywords:
   - MessageOrigin
   - beforeSeq
   - afterSeq
+  - throughSeq
+  - /api/narrators/:id/pretext-document?manifest=1
+  - getPretextWindowManifest
+  - windowDisplayKey
+  - DISPLAY_PAGE_REFERENCES_CHANGED
+  - 窗口清单
   - segmentCompactId
   - injectionConsumedAt
   - claimNextRefSeq
@@ -65,7 +78,7 @@ keywords:
   - round_previews_request
   - resolveLazyLineage
 status: draft
-verified_at: b9ee9018d5d648fde8e240f1d95b52d12fdec183
+verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
 ---
 # 消息与引用
 
@@ -76,6 +89,9 @@ verified_at: b9ee9018d5d648fde8e240f1d95b52d12fdec183
 - `narrator_message_refs`：叙述者与消息的 junction，`(narratorId, messageId)` 唯一，`seq` 定序，`isCompact=1` 标记压缩点，`segmentCompactId` 指向隐藏该引用的分段压缩摘要，`injectionConsumedAt` 记录注入何时被收件循环采纳。
 - `seq` 由 `narrator_runtime.next_seq`（NULL 或无窄行读作 0）单调分配：`narrator-refs/seq-store.ts:claimNextRefSeq` 用窄行 upsert 自增并返回旧值，PG 版先锁 narrators 行，所以同一叙述者的认领仍然串行；写事务应经 `seq-floor-tx.ts:dbTransactionWithSeqFloor`，先把计数抬到不低于现有最高 seq，且只在事务提交后才把叙述者标记为已修复（回滚不会留下假标记）。
 - 分页以 `refs.seq` 为游标：默认取尾页，`beforeSeq` 取更旧一页，`afterSeq` 升序取更新部分；查 `limit+1` 判断是否还有更多，单页上限 100（`narrator-messages.ts:getPretextDocumentPage`）。已被分段压缩隐藏的引用（`segmentCompactId` 非空）不进入页。固定版本读遇到版本变化抛 `PRETEXT_DOCUMENT_CHANGED`（409）；未固定时复核候选引用窗口，移动后在共享时限内有限重试。首屏尾页（未传 `beforeSeq`/`afterSeq`）顺带附带 `rounds` 初始索引，避免冷启动多一次 HTTP 请求。
+- 恢复清单：私有 `GET /api/narrators/:id/pretext-document?manifest=1` 只接受 `afterSeq`、`throughSeq`、`limit` 作为附加参数。读取前后校验当前会话读权限，响应 `no-store`。`requireSqliteNarratorSurface` 仍在路由前拒绝 PostgreSQL（503 `POSTGRES_UNSUPPORTED`），服务层的 PG 异步查询不代表 HTTP 已开放。
+- `narrator-window.ts:getPretextWindowManifest` 经 `readQuery` 读取当前会话已物化、未被分段压缩隐藏且符合 `ownTurnSql` 的引用，不按作者筛选，也不为清单回填祖先。范围是 `(afterSeq, throughSeq]`，左界默认 -1，未传右界则取可见尾（空为 -1）。按 `seq` 升序，最多 500 条，`limit+1` 判断范围内的 `hasNext`；页面边界同序号无法续读或本会话回合落点变化时拒绝确认。单次读取共用 10 秒时限和取消信号。
+- 清单不带正文，列出 `id/seq`、正文与状态修订及复用候选。仅受限的单个已封口输入或输出块可附 `displayKey`（含块身份、修订和展示元数据）；有工具账本、待同步块或无法核对的用量等则不复用。客户端还要核验缓存对象，见[消息列表](../../frontend/narrator-ui/message-list.md)。固定上界只限定范围，`messageVersion` 不保证各页来自同一快照。
 - 压缩点：查询“最近 compact”用 `isCompact = 1` 的最大 seq（`narrator-messages.ts` 内 `lastCompactRow` 系列查询）；后续上下文只从该点之后加载，见 [上下文与压缩](../context.md)。
 - 变更类方法（删除消息/块、更新压缩摘要、dismiss 各类提示）在 `narratorMessageQueries` 中统一包了 `admittedMutation`（`narrator-messages.ts` 末尾）。
 - 引用存储有 SQLite 与 PostgreSQL 两种实现：`narrator-refs/store.ts:getNarratorMessageRefsPort` 在绑定了 PG 端口时返回它，否则为 `undefined` 走 SQLite 路径（`assertSqliteNarratorOperation` 在 PG 下拒绝仅 SQLite 的操作）。
@@ -109,6 +125,7 @@ verified_at: b9ee9018d5d648fde8e240f1d95b52d12fdec183
 - 新增引用写入路径：必须在 `dbTransactionWithSeqFloor` 内并经 `claimNextRefSeq` 分配 seq；`seq-store-contract.test.ts` 约束 SQLite 与 PG 实现行为一致，`store-selection.test.ts` 覆盖端口选择。
 - 新增变更类方法：包 `admittedMutation`。
 - 改分页或压缩点查询：`narrator-messages-history.test.ts` 覆盖；保持 `limit+1` 判断，不要先 `COUNT(*)`。
+- 改历史展示字段或可见性：同步清单的 SQL 投影、`shared/narrator-window.ts:windowDisplayKey` 与客户端复用条件；不能证明一致时重读。`narrator-window.test.ts` 覆盖稀疏引用、读权限复核、展示元数据变更与读池故障。
 - 新增列表/导出/时间线类读取：必须有字节与行数上限并走 worker；展示页读取不得回退主线程（`DISPLAY_PAGE_READER_UNAVAILABLE`）。
 - 改状态帧消息计数：`narrator-persistence-background-attention.test.ts` 覆盖同版本 singleflight、settled 后重试、不同版本隔离、错配/Worker 故障省略字段及不上界列 fallback；计数必须与观测版本同行，不能拿新计数冒充旧提交。
 - 加新的消息来源标记：只存机器标记，文案放前端 i18n。

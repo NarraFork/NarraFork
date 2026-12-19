@@ -4624,6 +4624,32 @@ narratorRoutes.delete("/:id/buffer", async (c) => {
 // batches only; they are never scrollbar units and carry no height estimates.
 narratorRoutes.get("/:id/pretext-document", async (c) => {
 	const id = c.req.param("id");
+	if (c.req.query("manifest") !== undefined) {
+		getAuthorizedNarratorGate(c, id, "read") ?? (await requireNarratorGateAccess(c, id, "read"));
+		const query = c.req.query();
+		if (
+			query.manifest !== "1" ||
+			Object.keys(query).some(
+				(key) => !["manifest", "afterSeq", "throughSeq", "limit"].includes(key),
+			)
+		)
+			throw new ValidationError("Invalid history window parameters");
+		const integer = (value: string) => {
+			if (!/^(?:-1|0|[1-9]\d{0,15})$/.test(value) || !Number.isSafeInteger(Number(value)))
+				throw new ValidationError("Invalid history window cursor or limit");
+			return Number(value);
+		};
+		const manifest = await narratorService.getPretextWindowManifest(id, {
+			afterSeq: integer(query.afterSeq ?? "-1"),
+			throughSeq: query.throughSeq == null ? undefined : integer(query.throughSeq),
+			limit: query.limit == null ? undefined : integer(query.limit),
+			signal: c.req.raw.signal,
+		});
+		await requireNarratorGateAccess(c, id, "read");
+		c.req.raw.signal.throwIfAborted();
+		c.header("Cache-Control", "no-store");
+		return c.json(manifest);
+	}
 	const afterSeqRaw = c.req.query("afterSeq");
 	const beforeSeqRaw = c.req.query("beforeSeq");
 	const aroundSeqRaw = c.req.query("aroundSeq");

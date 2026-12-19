@@ -365,6 +365,56 @@ describe("public-share WebSocket scoping", () => {
 		expect(ws.closedWith?.[0]).toBe(1001);
 	});
 
+	it("sends only recovery markers when a snapshot or persisted row exceeds public projection limits", async () => {
+		const share = await shareFixture();
+		const { narratorId } = share;
+		const { ws, sent } = openShareWs(share);
+		const handler = await import("../services/narrator-event-handler");
+		const tool = {
+			toolCallId: null,
+			toolUseId: "private",
+			toolName: "GenUI",
+			inputCharsTotal: 6,
+			input: "secret",
+		};
+		// The public projector bounds the toolChunks and message contentJson containers.
+		const blocks = Array.from({ length: 20_001 }, () => tool);
+		const snapshot = spyOn(handler, "getStreamingSnapshot").mockReturnValue({
+			model: "private-model",
+			streamingBlocks: [{ type: "text", text: "never replay this partial snapshot" }],
+			toolChunks: new Map(blocks.map((block, index) => [String(index), block])),
+		});
+		try {
+			await handleNarratorWS.message(ws, {
+				type: "subscribe",
+				kind: "messages",
+				narratorIds: [narratorId],
+				requestId: "share",
+			});
+			broadcastToNarrator(narratorId, {
+				type: "message",
+				narratorId,
+				message: { id: "private", contentJson: blocks },
+			});
+			expect(Buffer.byteLength(JSON.stringify(sent))).toBeLessThan(512);
+			expect(sent).toEqual([
+				{
+					type: "streaming_snapshot",
+					protocol: 2,
+					narratorId,
+					subscriptionRequestId: "share",
+					incomplete: true,
+					streamingBlocks: [],
+					toolChunks: [],
+				},
+				{ type: "full_reload", narratorId },
+			]);
+			expect(ws.closedWith).toBeUndefined();
+		} finally {
+			snapshot.mockRestore();
+		}
+	});
+
 	it("subscribes the share's own narrator and denies any other", async () => {
 		const f = await shareFixture();
 		const { ws, sent } = openShareWs(f);

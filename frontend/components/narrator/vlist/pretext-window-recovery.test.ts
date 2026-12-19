@@ -1,0 +1,549 @@
+import { beforeAll, describe, expect, test } from "bun:test";
+import type { PretextDocumentPageResult, TreeMessage } from "@frontend/lib/api/types";
+import { messageBody, rowWithElements } from "@shared/narrator-blocks/message-blocks";
+import {
+	type NarratorWindowManifest,
+	WINDOW_USAGE_FIELDS,
+	windowDisplayKey,
+} from "@shared/narrator-window";
+import { installCanvasStub } from "./measure/test-canvas-stub";
+import { peekCachedPretextDocument } from "./pretext-document-cache";
+import {
+	loadPretextDocumentTail,
+	type PretextDocumentLoadOptions,
+	refreshPretextDocumentWindow,
+} from "./pretext-document-loader";
+import { PretextLayoutCoordinator } from "./pretext-layout-coordinator";
+import { patchToolCallFields, patchToolLiveOutput } from "./vlist-live-patch";
+
+beforeAll(() => {
+	installCanvasStub();
+});
+const view = () => ({ scrollTop: 0, viewportHeight: 720, pinnedToBottom: false });
+const options = { lod: 5 as const, contentWidth: 820, widthBucket: "820", viewportHeight: 720 };
+function text(id: string, seq: number, value = id): TreeMessage {
+	const row = rowWithElements(
+		{
+			id,
+			seq,
+			narratorId: "n",
+			role: "assistant",
+			bodyRevision: 1,
+			stateRevision: 0,
+			parentToolUseId: null,
+			createdAt: "2026-01-01",
+			toolCalls: [],
+			contentText: value,
+			bodyFormat: 2,
+			turnId: null,
+			turnUsageJson: null,
+			model: null,
+			provider: null,
+			costStatus: null,
+			meterUnit: null,
+			...Object.fromEntries(WINDOW_USAGE_FIELDS.map((key) => [key, null])),
+		},
+		[{ type: "text", text: value, completed: true }],
+	) as unknown as TreeMessage;
+	return {
+		...row,
+		blocks: [{ ...row.blocks[0], id: `block-${id}`, kind: "output", phase: "done", named: true }],
+	};
+}
+function tool(id: string, seq: number, status = "success", attempt = 1): TreeMessage {
+	return rowWithElements(text(id, seq), [
+		{
+			type: "tool_use",
+			name: "Bash",
+			id,
+			tcId: `ledger-${id}-${attempt}`,
+			executionAttempt: attempt,
+			status,
+			inputJson: { command: id },
+		},
+	]) as TreeMessage;
+}
+function page(messages: TreeMessage[], messageVersion = 1): PretextDocumentPageResult {
+	return {
+		messages,
+		minSeq: messages[0]?.seq ?? null,
+		maxSeq: messages.findLast((m) => !m.parentMessageId)?.seq ?? null,
+		hasPrev: false,
+		hasNext: false,
+		messageVersion,
+	};
+}
+function manifest(
+	messages: TreeMessage[],
+	throughSeq = messages.at(-1)?.seq ?? -1,
+): NarratorWindowManifest {
+	return {
+		kind: "narrator-window",
+		throughSeq,
+		hasNext: false,
+		messageVersion: 1,
+		rows: messages.map((m) => ({
+			id: m.id,
+			seq: m.seq as number,
+			bodyRevision: 1,
+			stateRevision: 0,
+			reusable: true,
+			displayKey: windowDisplayKey(m),
+		})),
+	};
+}
+function fixture(initial: TreeMessage[], current: TreeMessage[]) {
+	const reads: number[] = [];
+	const source: PretextDocumentLoadOptions = {
+		fetchPage: async (_, opts) => {
+			if (opts.afterSeq == null) return page(initial);
+			expect(opts.messageVersion).toBeUndefined();
+			reads.push(opts.afterSeq);
+			const rows = current.filter((m) => (m.seq as number) > (opts.afterSeq as number));
+			return {
+				...page(rows.slice(0, opts.limit), reads.length + 1),
+				hasNext: rows.length > opts.limit,
+			};
+		},
+		fetchManifest: async (_, opts) =>
+			manifest(
+				current.filter(
+					(m) =>
+						(m.seq as number) > opts.afterSeq && (m.seq as number) <= (opts.throughSeq ?? Infinity),
+				),
+				opts.throughSeq,
+			),
+		locateMessage: async (_, id) => ({ seq: current.find((m) => m.id === id)?.seq ?? 0 }),
+	};
+	return { source, reads };
+}
+const ids = (co: PretextLayoutCoordinator) => co.getSnapshot().input?.messages.map((m) => m.id);
+
+describe("verified history window", () => {
+	for (const path of ["manifest", "tail", "around", "older", "newer"])
+		test(`${path} 404 retires visible and cached private content`, async () => {
+			const n = `revoked-${path}`;
+			const co = new PretextLayoutCoordinator();
+			const a = text("A", 1);
+			const { source } = fixture([a], [a]);
+			const deny = async () => {
+				throw Object.assign(new Error("not found"), { status: 404 });
+			};
+			source.fetchManifest = deny;
+			let stage = "first";
+			source.fetchPage = async (_, q) => {
+				if (stage === "first") return { ...page([a]), hasPrev: true };
+				if (stage === "jump" && q.aroundSeq != null) return { ...page([a]), hasNext: true };
+				return deny();
+			};
+			await co.load(n, options, source);
+			co.publishDocumentSnapshot();
+			if (path === "newer") {
+				stage = "jump";
+				await co.loadAround(1, options);
+			}
+			stage = "revoked";
+			if (path === "manifest") await co.historyRecovery("ready", view);
+			if (path === "tail")
+				await co.load(n, options, { ...source, forceTailReload: true }).catch(() => {});
+			if (path === "older") await co.loadOlder(options, view).catch(() => {});
+			if (path === "around") await co.loadAround(1, options).catch(() => {});
+			if (path === "newer") await co.loadNewer(options, view).catch(() => {});
+			expect(co.getSnapshot().input).toBeUndefined();
+			expect(co.getSnapshot().index).toBeUndefined();
+			co.publishDocumentSnapshot();
+			expect(peekCachedPretextDocument(n)).toBeNull();
+			co.cancel();
+		});
+	test("a blocked socket still checks warm content, then ready requires a fresh post-barrier read", async () => {
+		const co = new PretextLayoutCoordinator();
+		const a = text("A", 0),
+			b = text("B", 3),
+			c = text("C", 9);
+		const current = [a, b];
+		const { source } = fixture([a], current);
+		await co.load("without-ws", options, source);
+		const offline = Promise.withResolvers<void>();
+		co.subscribe(() => {
+			if (co.getSnapshot().historyRetrying) offline.resolve();
+		});
+		try {
+			await co.historyRecovery("begin", view);
+			await offline.promise;
+			expect(ids(co)).toEqual(["A", "B"]);
+			current.push(c);
+			co.upsertMessage(c, view);
+			expect(ids(co)).toEqual(["A", "B"]);
+			expect(await co.historyRecovery("check", view)).toBe(true);
+			expect(co.getSnapshot().historyRetrying).toBe(true);
+			expect(ids(co)).toEqual(["A", "B", "C"]);
+			current.push(text("D", 10));
+			await co.historyRecovery("ready", view);
+			expect(ids(co)).toEqual(["A", "B", "C", "D"]);
+			expect(co.getSnapshot().historyRetrying).toBe(false);
+		} finally {
+			co.cancel();
+		}
+	});
+	test("only unchanged REST rows can be reused; re-read the old endpoint including an appended block", async () => {
+		const a = text("A", 0),
+			m = text("M", 4),
+			c = text("C", 8);
+		const changed = { ...m, blocks: [...m.blocks, ...text("B", 4).blocks] };
+		const { source, reads } = fixture([a, m], [a, changed, c]);
+		const first = await loadPretextDocumentTail("proof", source);
+		expect(windowDisplayKey(a)).toBeDefined();
+		const next = await refreshPretextDocumentWindow("proof", first, source);
+		expect(messageBody(next?.messages[1]).map((e) => e.text)).toEqual(["M", "B"]);
+		expect(reads).toEqual([3]);
+		expect(next?.messages[0]).toBe(a);
+		reads.length = 0;
+		await refreshPretextDocumentWindow("proof", { ...first, messages: [{ ...a }, m] }, source);
+		expect(reads[0]).toBe(-1);
+	});
+	test("an empty document can acquire its first row and a deleted last row disappears", async () => {
+		for (const [initial, current] of [
+			[[], [text("A", 0)]],
+			[[text("A", 0)], []],
+		]) {
+			const { source } = fixture(initial, current);
+			const first = await loadPretextDocumentTail("empty", source);
+			const next = await refreshPretextDocumentWindow("empty", first, source);
+			expect(next?.messages).toEqual(current);
+		}
+	});
+	test("does not chase the tail or require equal global versions; rejects wrong membership", async () => {
+		const a = tool("A", 0),
+			b = tool("B", 5),
+			c = tool("C", 12);
+		const { source } = fixture([a, c], [a, b, c]);
+		const first = await loadPretextDocumentTail("pin", source);
+		const bounds: (number | undefined)[] = [];
+		source.fetchManifest = async (_, q) => {
+			bounds.push(q.throughSeq);
+			return manifest([a, b, c]);
+		};
+		const next = await refreshPretextDocumentWindow("pin", first, { ...source, pageSize: 1 });
+		expect(next?.messages).toEqual([a, b, c]);
+		expect(bounds).toEqual([undefined, 12]);
+		source.fetchPage = async () => page([a, c]);
+		expect(await refreshPretextDocumentWindow("pin", first, source)).toBeUndefined();
+	});
+	test("a later structural change to a previously read interval rejects the staged prefix", async () => {
+		const a = tool("A", 0),
+			b = tool("B", 1),
+			c = tool("C", 2);
+		const { source } = fixture([a], [a, b, c]);
+		const first = await loadPretextDocumentTail("structure", source);
+		source.fetchManifest = async (_, q) => manifest(q.throughSeq == null ? [a, b, c] : [a, c]);
+		expect(await refreshPretextDocumentWindow("structure", first, source)).toBeUndefined();
+	});
+	for (const lod of [1, 2, 3, 4, 5] as const)
+		test(`L${lod}: never group unverified C with A or cache AC before B`, async () => {
+			const co = new PretextLayoutCoordinator();
+			const a = tool("A", 0),
+				b = tool("B", 1),
+				c = tool("C", 2);
+			const n = `recovery-L${lod}`;
+			const { source } = fixture([a], [a, b, c]);
+			await co.load(n, { ...options, lod }, source);
+			const geometry = () => co.getSnapshot().items?.map((it) => [it.spec.key, it.measured.height]);
+			const before = geometry();
+			co.historyRecovery("begin", view);
+			expect(co.upsertMessage(c, view)).toBe(true);
+			expect(ids(co)).toEqual(["A"]);
+			co.publishDocumentSnapshot();
+			expect(peekCachedPretextDocument(n)?.messages.some((m) => m.id === "C")).not.toBe(true);
+			await co.historyRecovery("ready", view);
+			expect(ids(co)).toEqual(["A", "B", "C"]);
+			expect(geometry()?.[0]).toEqual(before?.[0]);
+			co.cancel();
+		});
+	test("warm AC: preserve the latest of 20 output updates, without resurrecting a retry or overriding completion", async () => {
+		for (const kind of ["running", "retry", "terminal", "completed-during-read"]) {
+			const a = text("A", 0),
+				b = text("B", 1),
+				c = tool("C", 2, "running");
+			const n = `warm-${kind}`;
+			const latest = tool(
+				"C",
+				2,
+				kind === "terminal" ? "success" : "running",
+				kind === "retry" ? 2 : 1,
+			);
+			const { source } = fixture([a, c], [a, b, latest]);
+			const old = new PretextLayoutCoordinator();
+			await old.load(n, options, source);
+			old.reset();
+			const co = new PretextLayoutCoordinator();
+			const gate = Promise.withResolvers<void>(),
+				opened = Promise.withResolvers<void>();
+			const fetchPage = source.fetchPage as NonNullable<typeof source.fetchPage>;
+			const delayed = {
+				...source,
+				fetchPage: async (...args: Parameters<typeof fetchPage>) => {
+					opened.resolve();
+					await gate.promise;
+					return fetchPage(...args);
+				},
+			};
+			expect(co.restore(n, options, delayed)).toBe(true);
+			const read = co.historyRecovery("ready", view);
+			await opened.promise;
+			for (let i = 1; i <= 20; i++)
+				expect(
+					co.applyLivePatch(
+						(rows) => patchToolLiveOutput(rows, "C", { output: `line-${i}` }),
+						view,
+					),
+				).toBe(true);
+			if (kind === "completed-during-read")
+				co.applyLivePatch(
+					(rows) => patchToolCallFields(rows, "C", { status: "success", outputJson: "complete" }),
+					view,
+				);
+			gate.resolve();
+			await read;
+			expect(ids(co)).toEqual(["A", "B", "C"]);
+			const last = messageBody(co.getSnapshot().input?.messages.at(-1))[0];
+			expect(last._streamingOutput).toBe(kind === "running" ? "line-20" : undefined);
+			if (kind === "completed-during-read") expect(last.outputJson).toBe("complete");
+			co.cancel();
+		}
+	});
+
+	test("automatic retry follows a failed read and late persisted frames without another reconnect", async () => {
+		const a = text("A", 0),
+			b = text("B", 1),
+			c = text("C", 2);
+		const { source } = fixture([a], [a, b, c]);
+		const co = new PretextLayoutCoordinator();
+		let fail = true;
+		const fetchManifest = source.fetchManifest as NonNullable<typeof source.fetchManifest>;
+		source.fetchManifest = async (...args) => {
+			if (fail) {
+				fail = false;
+				throw new Error("temporary outage");
+			}
+			return fetchManifest(...args);
+		};
+		await co.load("retry", options, source);
+		try {
+			await co.historyRecovery("begin", view);
+			expect(await co.historyRecovery("check", view)).toBe(false);
+			expect(fail).toBe(true);
+			expect(await co.historyRecovery("ready", view)).toBe(false);
+			expect(co.getSnapshot().historyRetrying).toBe(true);
+			co.upsertMessage(c, view);
+			expect(ids(co)).toEqual(["A"]);
+			const done = Promise.withResolvers<void>();
+			co.subscribe(() => {
+				if (!co.getSnapshot().historyRetrying && ids(co)?.length === 3) done.resolve();
+			});
+			await done.promise;
+			expect(ids(co)).toEqual(["A", "B", "C"]);
+		} finally {
+			co.cancel();
+		}
+	});
+	test("a fresh subscription and a late deletion each fence the old response, including an unknown id", async () => {
+		const a = text("A", 0),
+			b = text("B", 1),
+			c = text("C", 2);
+		for (const mode of ["begin", "delete", "denied", "reset"]) {
+			const co = new PretextLayoutCoordinator();
+			const n = `boundary-${mode}`;
+			const { source } = fixture([a], [a, b, c]);
+			const gate = Promise.withResolvers<void>();
+			const started = Promise.withResolvers<void>();
+			const fetch = source.fetchPage as NonNullable<typeof source.fetchPage>;
+			source.fetchPage = async (...args) => {
+				if (args[1].afterSeq != null) {
+					started.resolve();
+					await gate.promise;
+				}
+				return fetch(...args);
+			};
+			await co.load(n, options, source);
+			co.publishDocumentSnapshot();
+			const read = co.historyRecovery("ready", view);
+			await started.promise;
+			if (mode === "delete") co.removeMessages(["B"], view);
+			if (mode === "reset") co.reset();
+			if (mode === "begin" || mode === "denied") await co.historyRecovery(mode, view);
+			gate.resolve();
+			expect(await read).toBe(false);
+			expect(ids(co)).toEqual(mode === "denied" || mode === "reset" ? undefined : ["A"]);
+			if (mode === "denied") expect(peekCachedPretextDocument(n)).toBeNull();
+			co.cancel();
+		}
+	});
+	test("a failed jump does not abandon a suspended recovery", async () => {
+		const co = new PretextLayoutCoordinator();
+		const a = text("A", 0),
+			b = text("B", 1);
+		const { source } = fixture([a], [a, b]);
+		const fetch = source.fetchPage as NonNullable<typeof source.fetchPage>;
+		source.fetchPage = async (...args) => {
+			if (args[1].aroundSeq != null) throw new Error("jump failed");
+			return fetch(...args);
+		};
+		await co.load("jump", options, source);
+		await co.historyRecovery("begin", view);
+		await expect(co.loadAround(4, options)).rejects.toThrow("jump failed");
+		co.upsertMessage(text("C", 2), view);
+		expect(ids(co)).toEqual(["A"]);
+		await co.historyRecovery("ready", view);
+		expect(ids(co)).toEqual(["A", "B"]);
+		co.cancel();
+	});
+	test("a deleted detached endpoint cannot hide every newer row", async () => {
+		const a = text("A", 0),
+			b = text("B", 2);
+		const { source } = fixture([b], [b]);
+		source.locateMessage = async () => {
+			throw Object.assign(new Error("deleted"), { status: 404 });
+		};
+		for (const messages of [[a], []]) {
+			const next = await refreshPretextDocumentWindow(
+				"deleted",
+				{ messages, oldestLoadedSeq: 0, hasPrev: false, hasNext: true, messageVersion: 0 },
+				source,
+			);
+			expect(next?.messages).toEqual([b]);
+			expect(next?.hasNext).toBe(false);
+		}
+	});
+	test("bounded recovery follows the live edge or stays on the visible history slice on budget exhaustion", async () => {
+		const a = tool("A", 0),
+			b = tool("B", 1),
+			c = tool("C", 2);
+		for (const pinnedToBottom of [true, false]) {
+			const co = new PretextLayoutCoordinator();
+			const { source } = fixture([a], [a, b, c]);
+			let first = true;
+			source.fetchPage = async (_, q) => {
+				if (first) {
+					first = false;
+					return page([a]);
+				}
+				if (q.afterSeq != null) {
+					q.onResponseBytes?.(9 * 1024 * 1024);
+					return page([a]);
+				}
+				if (pinnedToBottom) {
+					expect(q.aroundSeq).toBeUndefined();
+					return { ...page([b, c]), hasPrev: true };
+				}
+				expect(q.aroundSeq).toBe(0);
+				return { ...page([a, b]), hasNext: true };
+			};
+			await co.load(`budget-${pinnedToBottom}`, options, source);
+			const getView = () => ({ ...view(), pinnedToBottom });
+			expect(await co.historyRecovery("ready", getView)).toBe(false);
+			expect(ids(co)).toEqual(["A"]);
+			expect(await co.historyRecovery("check", getView)).toBe(true);
+			expect(ids(co)).toEqual(pinnedToBottom ? ["B", "C"] : ["A", "B"]);
+			expect(co.getSnapshot().hasNext).toBe(!pinnedToBottom);
+			co.cancel();
+		}
+	});
+	test("an append beyond the fixed endpoint queues a single follow-up and does not cancel an older prefix", async () => {
+		const co = new PretextLayoutCoordinator();
+		const a = text("A", 0),
+			b = text("B", 3),
+			c = text("C", 7),
+			d = text("D", 9);
+		const current = [a, b, c];
+		const { source } = fixture([a], current);
+		const first = Promise.withResolvers<void>(),
+			opened = Promise.withResolvers<void>(),
+			done = Promise.withResolvers<void>();
+		const fetch = source.fetchPage as NonNullable<typeof source.fetchPage>;
+		let calls = 0;
+		source.fetchPage = async (...args) => {
+			const page = await fetch(...args);
+			if (args[1].afterSeq != null && ++calls === 1) {
+				opened.resolve();
+				await first.promise;
+				expect(args[1].signal?.aborted).toBe(false);
+			}
+			return page;
+		};
+		await co.load("new-tail", options, source);
+		const commits: string[] = [];
+		co.subscribe(() => {
+			const visible = ids(co)?.join("");
+			if (visible) commits.push(visible);
+			if (visible === "ABCD") done.resolve();
+		});
+		try {
+			const recovery = co.historyRecovery("ready", view);
+			await opened.promise;
+			current.push(d);
+			for (let i = 0; i < 20; i++) {
+				co.upsertMessage(d, view);
+				expect(co.historyRecovery("check", view)).toBe(recovery);
+			}
+			first.resolve();
+			expect(await recovery).toBe(true);
+			expect(ids(co)).toEqual(["A", "B", "C"]);
+			await done.promise;
+			expect(calls).toBe(2);
+			expect(commits).toEqual(["ABC", "ABCD"]);
+		} finally {
+			first.resolve();
+			co.cancel();
+		}
+	});
+
+	test("over-limit gap never splices an unverified suffix or sends a pinned reader to an old prefix", async () => {
+		const a = text("A", 0);
+		const current = [a, ...Array.from({ length: 502 }, (_, i) => text(`B${i}`, i + 1))];
+		const { source } = fixture([a], current);
+		const first = await loadPretextDocumentTail("huge", source);
+		source.fetchManifest = async (_, q) => {
+			const upper = q.throughSeq ?? 502;
+			const slice = current.filter(
+				(row) => Number(row.seq) > q.afterSeq && Number(row.seq) <= upper,
+			);
+			return { ...manifest(slice.slice(0, q.limit), upper), hasNext: slice.length > q.limit };
+		};
+		const fetch = source.fetchPage as NonNullable<typeof source.fetchPage>;
+		source.fetchPage = async (...args) =>
+			args[1].afterSeq == null ? { ...page(current.slice(-40)), hasPrev: true } : fetch(...args);
+		const pinned = await refreshPretextDocumentWindow("huge", first, {
+			...source,
+			recoveryPinned: () => true,
+		});
+		expect(pinned?.messages.length).toBe(40);
+		expect(pinned?.newestLoadedSeq).toBe(502);
+		expect(pinned?.hasPrev).toBe(true);
+		const older = await refreshPretextDocumentWindow("huge", first, source);
+		expect(older?.messages.length).toBe(500);
+		expect(older?.newestLoadedSeq).toBe(499);
+		expect(older?.hasNext).toBe(true);
+	});
+	test("a warm incomplete trace cannot shrink an existing L1/L2 frame on repair", async () => {
+		for (const lod of [1, 2] as const) {
+			const n = `warm-trace-${lod}`;
+			const a = tool("A", 0),
+				b = tool("B", 1),
+				c = tool("C", 2);
+			const { source } = fixture([a, c], [a, b, c]);
+			const before = new PretextLayoutCoordinator();
+			await before.load(n, { ...options, lod }, source);
+			before.reset();
+			const co = new PretextLayoutCoordinator();
+			co.restore(n, { ...options, lod }, source);
+			const frames = () =>
+				new Map(co.getSnapshot().items?.map((i) => [i.spec.key, i.measured.height]));
+			const original = frames();
+			expect(original.size).toBe(2);
+			await co.historyRecovery("ready", view);
+			expect(ids(co)).toEqual(["A", "B", "C"]);
+			for (const [key, height] of original) expect(frames().get(key)).toBe(height);
+			co.cancel();
+		}
+	});
+});

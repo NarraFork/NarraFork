@@ -5,6 +5,11 @@ import type { NarratorRoundsPage } from "@shared/narrator-rounds";
 import { endOfNestedRows, isNestedRow } from "../message/nested-rows";
 import { peekCachedPretextDocument } from "./pretext-document-cache";
 import { onPretextSessionChange, pretextSessionEpoch } from "./pretext-session-scope";
+import {
+	IncompleteWindow,
+	reconcileHistoryWindow,
+	rememberHistoryPage,
+} from "./pretext-window-recovery";
 
 export type PretextDocumentFetchPage = (
 	narratorId: string,
@@ -33,6 +38,14 @@ export interface PretextDocumentLoadOptions {
 	/** Hard safety bound for one exact-layout build. */
 	maxMessages?: number;
 	fetchPage?: PretextDocumentFetchPage;
+	recoveryAnchor?: () => string | undefined;
+	/** After a budget failure, replace only the current reader's bounded slice. */
+	recoverSlice?: boolean;
+	/** Re-resolved at the end of the first manifest scan, not captured at mount. */
+	recoveryPinned?: () => boolean;
+	onRecoveryDrift?: () => void;
+	/** Only native narrator documents use the private scoped history handshake. */
+	fetchManifest?: typeof narratorsApi.getPretextWindowManifest;
 	locateMessage?: (
 		narratorId: string,
 		messageId: string,
@@ -295,6 +308,7 @@ function sharedTail(
 				]);
 				if (controller.signal.aborted || epoch !== pretextSessionEpoch()) throw abortTailError();
 				assertValidMessageVersion(page.messageVersion);
+				rememberHistoryPage(page);
 				const oldestLoadedSeq = oldestSeqOf(page.messages);
 				if (page.hasNext || (page.hasPrev && oldestLoadedSeq == null))
 					throw new Error("pretext document tail has invalid sequence bounds");
@@ -431,8 +445,6 @@ function unreportedPageBytes(page: PretextDocumentPageResult, budget: number): n
 	return size;
 }
 
-class IncompleteWindow extends Error {}
-
 /**
  * Re-read the current window by stable message IDs, not their shifted seqs.
  * Only publish a complete revision. A lost boundary or a pinned 409 tells the
@@ -443,7 +455,11 @@ export async function refreshPretextDocumentWindow(
 	previous: PretextDocumentInput,
 	options: PretextDocumentLoadOptions = {},
 ): Promise<PretextDocumentInput | undefined> {
-	if (!previous.messages[0]?.id || previous.messages.length > MAX_WINDOW_ROWS) return undefined;
+	if (
+		!options.fetchManifest &&
+		(!previous.messages[0]?.id || previous.messages.length > MAX_WINDOW_ROWS)
+	)
+		return undefined;
 	try {
 		return await readForwardWindow(narratorId, options, previous);
 	} catch (error) {
@@ -474,7 +490,8 @@ async function readForwardWindow(
 	const detachedEnd = previous?.hasNext
 		? previous.messages.findLast((message) => !isNestedRow(message))?.id
 		: undefined;
-	if (previous?.hasNext && !detachedEnd) throw new IncompleteWindow("missing detached boundary");
+	if (previous?.hasNext && !detachedEnd && !options.fetchManifest)
+		throw new IncompleteWindow("missing detached boundary");
 	let remainingBytes = MAX_WINDOW_BYTES;
 	const controller = new AbortController();
 	const parentAbort = () => controller.abort(options.signal?.reason);
@@ -493,6 +510,136 @@ async function readForwardWindow(
 		if (controller.signal.aborted) throw windowAbortReason(controller.signal);
 	};
 	try {
+		const fetchManifest = options.fetchManifest;
+		let usedPages = 0;
+		if (previous && fetchManifest) {
+			const fetchPage = resolveFetchPage(options.fetchPage);
+			const locate = options.locateMessage ?? narratorsApi.getMessageLocation;
+			const read = async <T>(
+				request: (budget: {
+					signal: AbortSignal;
+					maxResponseBytes: number;
+					onResponseBytes: (size: number) => void;
+				}) => Promise<T>,
+				cost: (result: T) => number,
+			) => {
+				checkDeadline();
+				if (usedPages++ >= MAX_WINDOW_PAGES || remainingBytes <= 0)
+					throw new IncompleteWindow("Narrator recovery exceeded its request budget");
+				let reported: number | undefined;
+				const result = await readWithinWindowBudget(
+					() =>
+						request({
+							signal: controller.signal,
+							maxResponseBytes: Math.min(remainingBytes, MAX_PAGE_BYTES),
+							onResponseBytes: (size) => {
+								reported = size;
+							},
+						}),
+					controller.signal,
+				);
+				checkDeadline();
+				const bytes = reported ?? cost(result);
+				if (
+					!Number.isSafeInteger(bytes) ||
+					bytes <= 0 ||
+					bytes > remainingBytes ||
+					bytes > MAX_PAGE_BYTES
+				)
+					throw new IncompleteWindow("Narrator recovery exceeded its byte budget");
+				remainingBytes -= bytes;
+				return result;
+			};
+			const tail = async () => {
+				const page = await read(
+					(budget) => fetchPage(narratorId, { ...budget, limit: pageSize }),
+					(value) => unreportedPageBytes(value, remainingBytes),
+				);
+				assertValidMessageVersion(page.messageVersion);
+				if (page.hasNext || (page.messages.length ? !pageRange(page, pageSize) : page.hasPrev))
+					throw new IncompleteWindow("Invalid narrator tail");
+				rememberHistoryPage(page);
+				return { ...page, oldestLoadedSeq: page.minSeq, newestLoadedSeq: page.maxSeq };
+			};
+			// A bound must cause a smaller next read, not an infinite retry of
+			// identical work. Preserve the visible message if the reader is detached.
+			if (
+				options.recoverSlice ||
+				previous.messages.length > MAX_WINDOW_ROWS ||
+				(previous.hasNext && !detachedEnd)
+			) {
+				if ((!previous.hasNext && options.recoveryPinned?.()) || !previous.messages.length)
+					return tail();
+				const anchorId = options.recoveryAnchor?.();
+				const anchor = previous.messages.find((row) => row.id === anchorId) ?? previous.messages[0];
+				let aroundSeq = anchor?.seq;
+				try {
+					aroundSeq = (
+						await readWithinWindowBudget(
+							() => locate(narratorId, anchor.id, controller.signal),
+							controller.signal,
+						)
+					).seq;
+				} catch (error) {
+					if ((error as { status?: number }).status !== 404) throw error;
+				}
+				if (aroundSeq == null || !Number.isSafeInteger(aroundSeq) || aroundSeq < 0)
+					throw new IncompleteWindow("Missing recovery anchor");
+				const page = await read(
+					(budget) => fetchPage(narratorId, { ...budget, aroundSeq, limit: pageSize }),
+					(value) => unreportedPageBytes(value, remainingBytes),
+				);
+				assertValidMessageVersion(page.messageVersion);
+				if (!page.messages.length) return tail();
+				const range = pageRange(page, pageSize);
+				if (!range) throw new IncompleteWindow("Invalid narrator recovery slice");
+				rememberHistoryPage(page);
+				return {
+					messages: page.messages,
+					oldestLoadedSeq: range.minSeq,
+					newestLoadedSeq: range.maxSeq,
+					messageVersion: page.messageVersion,
+					hasPrev: page.hasPrev,
+					hasNext: page.hasNext,
+				};
+			}
+			const recovered = await reconcileHistoryWindow(previous, {
+				pageSize,
+				get pinned() {
+					return options.recoveryPinned?.() ?? false;
+				},
+				changed: () => options.onRecoveryDrift?.(),
+				maxRows: maxMessages,
+				tail,
+				locate: async (id) =>
+					(
+						await readWithinWindowBudget(
+							() => locate(narratorId, id, controller.signal),
+							controller.signal,
+						)
+					).seq,
+				manifest: (afterSeq, throughSeq, limit) =>
+					read(
+						(budget) => fetchManifest(narratorId, { ...budget, afterSeq, throughSeq, limit }),
+						(value) => new TextEncoder().encode(JSON.stringify(value)).byteLength,
+					),
+				page: async (afterSeq, limit) => {
+					const page = await read(
+						(budget) => fetchPage(narratorId, { ...budget, afterSeq, limit }),
+						(value) => unreportedPageBytes(value, remainingBytes),
+					);
+					assertValidMessageVersion(page.messageVersion);
+					const range = pageRange(page, limit);
+					if (!range || range.minSeq <= afterSeq)
+						throw new IncompleteWindow("Invalid narrator recovery page");
+					rememberHistoryPage(page);
+					return page;
+				},
+			});
+			if (recovered) return recovered;
+			// A v2-only peer ignored the new parameter. Use the existing pinned walk.
+			if (!previous.messages.length) return tail();
+		}
 		let afterSeq = FROM_START_AFTER_SEQ;
 		if (previous) {
 			const locate = options.locateMessage ?? narratorsApi.getMessageLocation;
@@ -509,7 +656,7 @@ async function readForwardWindow(
 		let hasPrev = false;
 		const messages: TreeMessage[] = [];
 		const messageIds = new Set<string>();
-		for (let pageIndex = 0; pageIndex < MAX_WINDOW_PAGES; pageIndex++) {
+		for (let pageIndex = 0; pageIndex + usedPages < MAX_WINDOW_PAGES; pageIndex++) {
 			checkDeadline();
 			if (remainingBytes <= 0) throw new IncompleteWindow("pretext document exceeds byte budget");
 			let reportedBytes: number | undefined;
@@ -545,6 +692,7 @@ async function readForwardWindow(
 					hasPrev,
 					hasNext: false,
 				};
+			rememberHistoryPage(page);
 			const range = pageRange(page, pageSize);
 			if (!range || range.minSeq <= afterSeq)
 				throw new IncompleteWindow("pretext document pages overlap or did not advance");
@@ -658,6 +806,7 @@ async function loadAdjacentPage(
 			? { ...previous, hasPrev: false }
 			: { ...previous, newestLoadedSeq: cursor, hasNext: false };
 	}
+	rememberHistoryPage(page);
 	const range = pageRange(page, pageSize);
 	if (
 		!range ||
@@ -703,6 +852,7 @@ export async function loadPretextDocumentAround(
 	});
 	if (options.signal?.aborted) throw abortTailError();
 	assertValidMessageVersion(page.messageVersion);
+	rememberHistoryPage(page);
 	const range = pageRange(page, pageSize);
 	if (!range || !page.messages.some((row) => !isNestedRow(row) && row.seq === targetSeq))
 		throw new Error("pretext document page does not contain the target row");
