@@ -43,6 +43,7 @@ import {
 	useMemo,
 	useRef,
 	useState,
+	useSyncExternalStore,
 } from "react";
 import { MarkdownImage } from "../../markdown/MarkdownImage";
 import { MarkdownLink } from "../../markdown/MarkdownLink";
@@ -51,6 +52,7 @@ import {
 	MermaidViewRowScopeContext,
 	mermaidViewId,
 } from "../../markdown/mermaid-view-state";
+import { getKatexRuntime, subscribeKatexPaint } from "../katex-runtime";
 import { MEASURE_MARKDOWN_CODE_PADDING } from "../measure/measure-markdown";
 import { pretextLineMetrics } from "../measure/pretext-metrics";
 import { MARKDOWN_CONSTANTS } from "../parse-markdown";
@@ -334,6 +336,7 @@ function RenderMarkdownBody({
 		return (
 			<MarkdownSourceBody
 				text={measured.textPreview.previewText}
+				preparedText={blocks[0]?.kind === "code" ? blocks[0].prepared : undefined}
 				width={contentWidth}
 				height={frame.contentHeight}
 				limited
@@ -498,9 +501,11 @@ function MarkdownSourceBody({
 	limited = false,
 	direction = "head",
 	plainText = false,
+	preparedText,
 	observeSourceRanges = false,
 }: {
 	plainText?: boolean;
+	preparedText?: PreparedCodeBlock["prepared"];
 	text: string;
 	width: number;
 	height: number;
@@ -513,7 +518,7 @@ function MarkdownSourceBody({
 	const lineHeight = plainText ? metrics.line.body : metrics.line.code;
 	const visibleLines = useMemo(() => {
 		if (!limited) return null;
-		const prepared = prepareWithSegments(text, font, { whiteSpace: "pre-wrap" });
+		const prepared = preparedText ?? prepareWithSegments(text, font, { whiteSpace: "pre-wrap" });
 		const maxLines = Math.max(1, Math.ceil(height / lineHeight));
 		const ranges: Parameters<typeof materializeLineRange>[1][] = [];
 		walkLineRanges(prepared, width, (range) => {
@@ -523,7 +528,7 @@ function MarkdownSourceBody({
 			} else if (ranges.length < maxLines) ranges.push(range);
 		});
 		return ranges.map((range) => materializeLineRange(prepared, range).text);
-	}, [limited, text, width, height, direction, font, lineHeight]);
+	}, [limited, text, width, height, direction, font, lineHeight, preparedText]);
 	let cursor = 0;
 	const rawLineAttrs = (line: string, exact: boolean) => {
 		if (!observeSourceRanges || cursor < 0) return;
@@ -1276,6 +1281,7 @@ function InlineBlockView({
 												math={frag.math}
 												gapBefore={frag.gapBefore}
 												lineHeight={block.lineHeight}
+												maxWidth={Math.max(1, contentWidth - block.contentLeft - frag.gapBefore)}
 											/>
 										) : (
 											(() => {
@@ -1347,11 +1353,8 @@ function InlineBlockView({
 /**
  * An inline formula, painted at exactly the width the measure layer reserved.
  *
- * The box is width-pinned and `overflow:hidden` so a font-loading hiccup or a
- * KaTeX version drift can never push the surrounding text around — the geometry
- * the height model committed to always wins (zero-DOM contract). The geometry
- * model includes KaTeX's class-only `boxpad` padding, so `\boxed` remains inside
- * the reserved width instead of relying on visible overflow.
+ * A formula owns a pinned viewport. An oversized atom, late face or deferred
+ * render can scroll, but never pushes its neighbours or changes the row height.
  *
  * `fontSize` is load-bearing, not cosmetic: KaTeX sizes its root box RELATIVELY
  * (`.katex { font: normal 1.21em … }`), so without an explicit base it inherits
@@ -1368,39 +1371,35 @@ function InlineMathView({
 	math,
 	gapBefore,
 	lineHeight,
+	maxWidth,
 }: {
 	math: InlineMathFragment;
 	gapBefore: number;
 	lineHeight: number;
+	maxWidth?: number;
 }) {
 	if (math.html.length === 0) {
-		// KaTeX unavailable or failed: show the source so content is never lost — but
-		// inside the SAME width-pinned, clipped box the rendered branch uses.
-		//
-		// The reserved slot was measured from the RENDERED width, and LaTeX source
-		// bears no relation to it (`\sum_{i=1}^{n}` is far wider as text than as a
-		// formula). Left to size itself, the source text would overflow its slot and
-		// push every later fragment on the line sideways — measured geometry and
-		// painted geometry disagree, which is the one thing this path may not do.
-		//
-		// `measureKatex`'s structural-failure branch returns `width: 0` (and
-		// `mathPiece` then degrades to a text piece), so this branch is normally
-		// reached only for `html: ""` with a real width. Pinning covers it either way:
-		// a zero width collapses the box, which is the correct answer for a slot that
-		// reserved nothing.
 		return (
 			<span
-				className="vlist-frag vlist-frag--math-source"
+				className={
+					math.deferred ? "vlist-frag vlist-frag--math" : "vlist-frag vlist-frag--math-source"
+				}
+				data-vlist-math={math.deferred ? "inline" : undefined}
 				style={{
+					position: "relative",
 					marginLeft: gapBefore,
-					whiteSpace: "pre",
+					whiteSpace: "nowrap",
 					display: "inline-block",
+					flexShrink: 0,
 					width: math.width,
+					maxWidth,
 					height: lineHeight,
-					overflow: "hidden",
+					fontSize: mathBaseFontSize(),
+					overflow: "auto",
+					scrollbarWidth: "thin",
 				}}
 			>
-				{math.latex}
+				{math.deferred ? <DeferredFormula latex={math.latex} display={false} /> : math.latex}
 			</span>
 		);
 	}
@@ -1411,10 +1410,13 @@ function InlineMathView({
 			style={{
 				marginLeft: gapBefore,
 				display: "inline-flex",
-				alignItems: "center",
+				alignItems: "safe center",
+				flexShrink: 0,
 				width: math.width,
+				maxWidth,
 				height: lineHeight,
-				overflow: "hidden",
+				overflow: "auto",
+				scrollbarWidth: "thin",
 				// Reproduce the measurement context: KaTeX's `1.21em` root resolves
 				// against this size, so it must match katex-geometry's `basePx`.
 				fontSize: mathBaseFontSize(),
@@ -1447,6 +1449,50 @@ function InlineMathView({
 		</span>
 	);
 }
+
+/** Cold slots hydrate only while mounted. No measure, row notification or document rebuild. */
+const DeferredFormula = memo(function DeferredFormula({
+	latex,
+	display,
+}: {
+	latex: string;
+	display: boolean;
+}) {
+	const runtime = useSyncExternalStore(subscribeKatexPaint, getKatexRuntime, getKatexRuntime);
+	const html = useMemo(() => {
+		try {
+			return runtime?.renderToString(latex, {
+				displayMode: display,
+				throwOnError: false,
+				trust: false,
+				output: "html",
+			});
+		} catch {
+			return undefined;
+		}
+	}, [runtime, latex, display]);
+	if (!html)
+		return (
+			<span className="vlist-frag--math-source" style={{ whiteSpace: "pre" }}>
+				{latex}
+			</span>
+		);
+	return (
+		<>
+			<MathSourceForCopy latex={latex} display={display} />
+			<span
+				style={{
+					display: "block",
+					minWidth: "max-content",
+					userSelect: "none",
+					WebkitUserSelect: "none",
+				}}
+				// biome-ignore lint/security/noDangerouslySetInnerHtml: generated by KaTeX with trust:false, never raw source
+				dangerouslySetInnerHTML={{ __html: html }}
+			/>
+		</>
+	);
+});
 
 /**
  * The copyable LaTeX source of a formula, visually absent and geometry-neutral.
@@ -1801,17 +1847,23 @@ function UnknownBlockView({
 				const html = typeof block.data?.html === "string" ? block.data.html : "";
 				if (html.length === 0) {
 					return (
-						<pre
+						<div
+							className="vlist-math-display"
 							style={{
-								margin: 0,
-								padding: 8,
-								font: codeFont(),
-								whiteSpace: "pre-wrap",
-								color: "var(--vlist-code-fg)",
+								position: "relative",
+								height: frame.height,
+								overflow: "auto",
+								fontSize: mathBaseFontSize(),
 							}}
 						>
-							{source || "(math)"}
-						</pre>
+							{block.data?.deferred ? (
+								<DeferredFormula latex={source} display />
+							) : (
+								<pre style={{ margin: 0, font: codeFont(), whiteSpace: "pre-wrap" }}>
+									{source || "(math)"}
+								</pre>
+							)}
+						</div>
 					);
 				}
 				return (
@@ -1822,8 +1874,9 @@ function UnknownBlockView({
 							// it establishes no new geometry of its own.
 							position: "relative",
 							width: "100%",
-							overflowX: "auto",
-							overflowY: "hidden",
+							height: frame.height,
+							overflow: "auto",
+							scrollbarWidth: "thin",
 							// Same relative-root problem as inline math: KaTeX's `1.21em`
 							// must resolve against the base the height model measured with,
 							// or the block renders taller than its reserved frame.
@@ -1836,7 +1889,12 @@ function UnknownBlockView({
 						    copied as a column of loose symbols. */}
 						<MathSourceForCopy latex={source} display />
 						<span
-							style={{ userSelect: "none", WebkitUserSelect: "none" }}
+							style={{
+								display: "block",
+								minWidth: "max-content",
+								userSelect: "none",
+								WebkitUserSelect: "none",
+							}}
 							// biome-ignore lint/security/noDangerouslySetInnerHtml: KaTeX-generated markup, not model text (trust:false blocks \href/\url)
 							dangerouslySetInnerHTML={{ __html: html }}
 						/>
@@ -1859,7 +1917,9 @@ function UnknownBlockView({
 	// In flowing mode (list host height:auto) unknown blocks use relative flow so
 	// their intrinsic size contributes to the host. Predicted frame.top/height
 	// remain the initial reservation.
-	if (flowing) {
+	// Only the diagram may enlarge its flowing wrapper on explicit resize.
+	// A display formula (including a late fill) always owns the reserved height.
+	if (flowing && block.tag !== "katex") {
 		return (
 			<div
 				data-vlist-unknown={block.tag}

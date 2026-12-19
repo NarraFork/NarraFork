@@ -304,11 +304,11 @@ async function warmCacheProbe(mod: Modules, fixture: HistoryFixture) {
 	};
 	// Capture EXACT production cache keys once, outside ALL timing. Restoring
 	// here leaves both timed scans free of spies and their retained arguments.
-	const keys: string[] = [];
 	const get = mod.cache.measureCache.get.bind(mod.cache.measureCache);
-	const capture = spyOn(mod.cache.measureCache, "get").mockImplementation((key) => {
-		keys.push(key);
-		return get(key);
+	const keys: Parameters<typeof get>[] = [];
+	const capture = spyOn(mod.cache.measureCache, "get").mockImplementation((...args) => {
+		keys.push(args);
+		return get(...args);
 	});
 	try {
 		scan();
@@ -338,14 +338,15 @@ async function warmCacheProbe(mod: Modules, fixture: HistoryFixture) {
 		const revisionsOnly = batch(() => {
 			let checksum = 0;
 			for (const { spec } of items)
-				checksum += mod.cache.extractDataRevision(spec.data)?.length ?? 0;
+				checksum += mod.cache.captureMeasureRevision(spec.data).revision?.length ?? 0;
 			return checksum;
 		});
 		// Precomputed/prehashed keys: this is a lookup lower bound, NOT a proposed
 		// replacement for revision/option validation, nor an additive decomposition.
 		const precomputedKeyLookup = batch(() => {
 			let checksum = 0;
-			for (const key of keys) checksum += mod.cache.measureCache.get(key)?.height ?? 0;
+			for (const [key, texts] of keys)
+				checksum += mod.cache.measureCache.get(key, texts)?.height ?? 0;
 			return checksum;
 		});
 		expect(cachedScan.hitsPerScan).toBe(items.length);

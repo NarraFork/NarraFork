@@ -131,9 +131,8 @@ describe("inline math font size (virtual list)", () => {
 		const view = await renderMarkdownBody("答案是 $\\boxed{21}$。");
 		const host = inlineMathHost(view.container);
 		expect(host).not.toBeNull();
-		// The geometry model includes KaTeX's `.boxpad` class-only padding, so the
-		// host can safely clip at its reserved edge without overlapping the next text.
-		expect(host?.style.overflow).toBe("hidden");
+		// A font fallback or an oversized atom stays accessible inside the slot.
+		expect(host?.style.overflow).toBe("auto");
 		expect(Number.parseFloat(host?.style.width ?? "0")).toBeGreaterThan(20);
 		view.unmount();
 	});
@@ -333,16 +332,16 @@ describe("source fallback is untouched", () => {
 	 * An unpinned span would overflow the slot and push every later fragment on the
 	 * line sideways, so the painted line would no longer match the measured one.
 	 */
-	it("pins the fallback to the reserved width and clips the overflow", async () => {
+	it("pins the fallback to the reserved width and scrolls any overflow", async () => {
 		const view = await renderSourceFallback("value $\\sum_{i=1}^{n} x_i$ here");
 		const fallback = view.container.querySelector(".vlist-frag--math-source");
 		if (!fallback) throw new Error("expected the source fallback span");
 		const style = fallback.getAttribute("style") ?? "";
 		const reservedWidth = view.reserved?.width ?? 0;
 		expect(reservedWidth).toBeGreaterThan(0);
-		// Same width pin + clip the rendered branch uses, so the slot cannot grow.
+		// The entire source remains reachable without allowing the slot to grow.
 		expect(style).toMatch(new RegExp(`width:\\s*${reservedWidth}px`));
-		expect(style).toMatch(/overflow:\s*hidden/);
+		expect(style).toMatch(/overflow:\s*auto/);
 		view.unmount();
 	});
 });

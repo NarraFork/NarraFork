@@ -24,6 +24,16 @@ describe("hasMarkdownMath", () => {
 		expect(hasMarkdownMath("bracket \\[a+b\\] here")).toBe(true);
 	});
 
+	test("preflights fenced math with no delimiters, including partial blocks and CRLF", () => {
+		for (const opener of ["```math", "   ```` KaTeX  ", "~~~LaTeX", "> ```math", "- ~~~latex"]) {
+			expect(hasMarkdownMath(`${opener}\r\nx^2`)).toBe(true);
+		}
+		expect(hasMarkdownMath("```mathematica\nx^2\n```\n")).toBe(false);
+		expect(hasMarkdownMath("an inline example: ```math``` ")).toBe(false);
+		expect(hasMarkdownMath("A $$x^2$$ B")).toBe(true);
+		expect(hasMarkdownMath("spaced $ x $ too")).toBe(true);
+	});
+
 	test("ignores prose and prices", () => {
 		expect(hasMarkdownMath("plain text with no math")).toBe(false);
 		// A lone dollar amount must not be mistaken for math.

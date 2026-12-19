@@ -116,6 +116,8 @@ export interface PreparedInlineBlock extends PreparedBlockBase {
 
 /** A measured inline formula carried on an inline block's math fragment slot. */
 export interface InlineMathFragment {
+	/** A synchronous first commit reserved a scrollport before KaTeX loaded. */
+	deferred?: true;
 	/** KaTeX HTML markup to paint. */
 	html: string;
 	/** Measured width (px) the placeholder item reserves. */
