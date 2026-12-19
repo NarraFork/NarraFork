@@ -677,6 +677,50 @@ describe("narrators API", () => {
 		expect((await api.getPretextDocumentPage("n", { maxResponseBytes: 32 })).messages).toEqual([]);
 	});
 
+	test("manifest keeps zero boundaries, enforces its byte allowance, and detects v2-only peers", async () => {
+		Object.defineProperty(g, "localStorage", {
+			value: { getItem: () => null },
+			configurable: true,
+		});
+		const urls: string[] = [];
+		const header = {
+			kind: "narrator-window" as const,
+			rows: [],
+			throughSeq: 0,
+			messageVersion: 2,
+			hasNext: false,
+		};
+		Object.defineProperty(g, "fetch", {
+			configurable: true,
+			value: async (url: string) => {
+				urls.push(url);
+				return Response.json(
+					urls.length === 2 ? { protocol: 2, messages: [], blocks: [] } : header,
+				);
+			},
+		});
+		let bytes = 0;
+		const opts = {
+			afterSeq: -1,
+			throughSeq: 0,
+			limit: 10,
+			maxResponseBytes: 1024,
+			onResponseBytes: (n: number) => {
+				bytes = n;
+			},
+			signal: new AbortController().signal,
+		};
+		expect(await api.getPretextWindowManifest("n", opts)).toEqual(header);
+		expect(urls[0]).toContain(
+			"/narrators/n/pretext-document?manifest=1&afterSeq=-1&limit=10&throughSeq=0",
+		);
+		expect(bytes).toBeGreaterThan(0);
+		expect(await api.getPretextWindowManifest("n", opts)).toBeNull();
+		await expect(
+			api.getPretextWindowManifest("n", { ...opts, maxResponseBytes: 8 }),
+		).rejects.toMatchObject({ status: 413 });
+	});
+
 	test("ask acknowledgements keep their fields and decode the message's blocks", async () => {
 		Object.defineProperty(g, "localStorage", {
 			value: { getItem: () => null },

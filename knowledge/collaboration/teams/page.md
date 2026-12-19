@@ -84,7 +84,7 @@ keywords:
   - useMessageCoordinator
   - 请协调者合并
 status: draft
-verified_at: 992f23f0410429e007e9eb023156a10d8aa7c00b
+verified_at: a283fbf4cf75b6aa854e7acc587ede56e669d1fc
 ---
 # 团队面板与审批
 

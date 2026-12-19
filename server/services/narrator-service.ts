@@ -3901,6 +3901,8 @@ export const narratorService = {
 	ownTurnPlacement: narratorMessageQueries.ownTurnPlacement.bind(narratorMessageQueries),
 	getPretextDocumentPage:
 		narratorMessageQueries.getPretextDocumentPage.bind(narratorMessageQueries),
+	getPretextWindowManifest:
+		narratorMessageQueries.getPretextWindowManifest.bind(narratorMessageQueries),
 	getMessageVersion: narratorMessageQueries.getMessageVersion.bind(narratorMessageQueries),
 	getMessageLocation: narratorMessageQueries.getMessageLocation.bind(narratorMessageQueries),
 	getMessagesAfter: narratorMessageQueries.getMessagesAfter.bind(narratorMessageQueries),

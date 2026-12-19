@@ -29,7 +29,7 @@ keywords:
   - 审批卡片
   - PreToolUse
 status: draft
-verified_at: d42df3d140b7e52ac9e879c7f18086b4be3b63a3
+verified_at: 1ad6c14972ab7b9300b1957c0b34bd9436547375
 ---
 # 一次工具调用
 
@@ -51,7 +51,7 @@ verified_at: d42df3d140b7e52ac9e879c7f18086b4be3b63a3
 - [危险反思](../security/tool-permissions/reflection.md) 无有效决策时，`cancelDangerReflection` 同样阻止执行，但以 `failed: true` 区别于明确拒绝；`useNarratorWS` 把该帧还原成 `failed`，而非 `cancelled`。
 11. 结果整理：输出超限由 `truncateOutput` 截断（工具自己已截断的原样放行），对所有会话相同（协调者也一样，P5 删了它的结果加注）；得到 `ToolExecResult`（输出、`isError`、`durationMs`）。
 12. 回写：`loop.ts` 产出 `tool_result`；`processEvent` 核验执行绑定（`validateToolCallBinding`）后按调用行结算：状态在 `narrator_tool_calls`，输出经 `tool-call-output.ts` 写入以 `tool_call_id` 为键的旁表 `narrator_tool_outputs`，再广播 `tool_completed`。工具长输出期间的 `tool_output` / `tool_progress` 只广播不落库。
-13. 前端：`useNarratorWS` 收到 `permission_request`、`tool_completed` 等帧，按消息、块和执行身份更新工具卡片与审批卡片；指定块尚未加载时不把同名的旧调用当作目标。见 [数据获取与实时同步](../frontend/data-flow.md)、[工具卡片](../frontend/narrator-ui/tool-cards.md)。
+13. 前端：`useNarratorWS` 收到 `permission_request`、`tool_completed` 等帧，按消息、块和执行身份更新工具卡片与审批卡片；指定块尚未加载时不把同名的旧调用当作目标。原生[消息列表](../frontend/narrator-ui/message-list.md)恢复时重读工具行，按账本与执行尝试合并读取期间的实时输出。见 [数据获取与实时同步](../frontend/data-flow.md)、[工具卡片](../frontend/narrator-ui/tool-cards.md)。
 14. 下一轮：本轮所有 tool_result 就绪后，`loop.ts` 带着它们请求模型，回到 [一轮对话](turn.md) 的步骤 9。Anthropic 将工具结果作为 user 内容；投影仍有结果时不另补[压缩续接](compaction.md)文本。
 
 - 历史 Write 参数（落库后的 `input_json`）给前端看时由 `tool-input-stream-source-worker.ts` 在 Worker 里按页读出，一页在途、ACK 后再发；线程复用（空闲 30 秒），只有到 `done` 的流把线程还回池，错误、取消、超时则退役。

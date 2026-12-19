@@ -56,7 +56,7 @@ keywords:
   - QueuedMessagesPanel
   - PendingAgentMessagesPanel
 status: draft
-verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
+verified_at: 469a73619ec52591c2e6cf2bbff413f2b7524948
 ---
 # 输入框与交互
 
@@ -116,6 +116,7 @@ verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
 - 新增队列模式：`QueueMode`、`queuedMessageMode`、`use-narrator-send.ts` 的分支和服务端接口一起改。
 - 改 IndexedDB 附件结构要升 `DB_VERSION`；v1→v2 曾因跨账号读取而丢弃旧库，v3 保留旧库按默认值读取。
 - 升级 `prosemirror-view`（`package.json` 的 `overrides` 固定版本）时，`patches/prosemirror-view@<版本>.patch` 要按新版本重做或确认上游已修，并跑 `InlineComposerEditor.browser.test.ts` 的「IME composition after a trailing image or line break」。
+- `NarratorComposer.browser-fixture.tsx` 用 `latestMentionSeed` 保留当前页最近一次 `mentionCandidates` 返回的 Promise，避免 CDP 等待结果时被回收。每页串行设置候选；入口不能改成 `async`，否则返回的是另一层 Promise。
 - 相关测试：`interaction/use-narrator-send*.test.tsx`、`use-queued-message-actions.test.tsx`、`enter-ownership.test.ts`、`CreateNarratorModal.*.test.tsx`、`draft-attachments-lru.test.ts`。
 
 ## 相关

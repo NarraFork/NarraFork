@@ -8,6 +8,8 @@ anchors:
   - frontend/build/remote-boundaries.ts
   - frontend/lib/ws.ts
   - frontend/lib/narrator-ws-manager.ts
+  - frontend/lib/narrator-ws-manager.test.ts
+  - frontend/hooks/useNarratorWS.test.ts
   - frontend/lib/narrator-status-version.test.ts
   - frontend/hooks/useNarratorWS.ts
   - frontend/hooks/useRecentTabsWS.ts
@@ -36,6 +38,10 @@ keywords:
   - suppressErrorToast
   - reportMutationError
   - catch-up 游标
+  - streaming_snapshot
+  - onHistoryRecovery
+  - sync_check
+  - 断线恢复
   - WSConnectionAlert
   - setWSStatus
   - dismissWSOutage
@@ -47,7 +53,7 @@ keywords:
   - 重连
   - 订阅粒度
 status: draft
-verified_at: 469a73619ec52591c2e6cf2bbff413f2b7524948
+verified_at: 1ad6c14972ab7b9300b1957c0b34bd9436547375
 ---
 # 数据获取与实时同步
 
@@ -61,7 +67,10 @@ verified_at: 469a73619ec52591c2e6cf2bbff413f2b7524948
 - [完整性检查](../data/storage.md)的 `DatabaseIntegrityCard` 通过 `lib/api/misc.ts` 发起一次短请求，后续只轮询状态。取消状态请求不会取消服务器任务，取消任务须另发带任务 ID 的请求。
 - `lib/query-client.ts:queryClient`：`staleTime` 5s、`gcTime` 2min、查询重试 1 次；mutation 默认 `onError` 弹全局错误 toast，mutation 自己渲染错误时设 `meta.suppressErrorToast`；自带 `onError` 的乐观更新需手动调 `reportMutationError` 才会出 toast。
 - `lib/ws.ts:buildWsUrl`：开发态直连 Vite 端口时绕过 Vite 的 WS 代理直接连后端端口；否则按页面 origin + 挂载前缀拼地址。`safeCloseWs` 处理 CONNECTING 状态下关闭的告警。
-- `narrator-ws-manager.ts:narratorWSManager` 是进程内单例：全站只有一条 `/ws/narrator`，按叙述者引用计数订阅，订阅粒度 `list | panel | messages | activity`（一个叙述者只有所有句柄都是 `activity` 时才停在最轻级别），再把消息按 `narratorIds`/`types`/`typePrefixes` 分发给监听器。断线重连指数退避 1s→30s；`online`/`offline` 事件维护 `networkOffline`，离线时自动重连暂停，但每次退避定时器到点前会再问一次 `navigator.onLine`，漏掉 `online` 事件也不会卡在离线；横幅和面板上的手动重连走 `reconnect({ manual: true })`，忽略浏览器的离线判断直接开新套接字；页面隐藏 ≥60s 回来强制重连；握手超时 `CONNECT_TIMEOUT_MS`=30s，还在握手（CONNECTING）的套接字不会因为 `online` 或回到前台被提前关掉，只在超时或浏览器丢弃页面连接时才换（Chromium 按渲染进程把握手完成前关掉的连接记为失败、给之后的握手加延迟，刷新保留进程、关标签页才清零；以前 10s 超时加这些事件中途掐断，慢服务器上会越掐越慢）；`reconnect()` 本身（换凭据、手动重连、套接字已断）仍会换掉在握手的套接字；重连时带 catch-up 游标（`@shared/narrator-catch-up`），用来补拉断线期间的消息。`sync_check` 优先发给持有文档快照的订阅。补拉失败或文档未完整应用批次时重载，不让辅助监听器推进游标；游标和版本必须一起提交。聊天房间订阅每帧最多 `CHAT_ROOM_SUBSCRIBE_BATCH_SIZE`=50 个。
+- `narrator-ws-manager.ts:narratorWSManager` 是进程内单例：全站只有一条 `/ws/narrator`，按叙述者引用计数订阅，订阅粒度 `list | panel | messages | activity`（一个叙述者只有所有句柄都是 `activity` 时才停在最轻级别），再把消息按 `narratorIds`/`types`/`typePrefixes` 分发给监听器。断线重连指数退避 1s→30s；`online`/`offline` 事件维护 `networkOffline`，离线时自动重连暂停，但每次退避定时器到点前会再问一次 `navigator.onLine`，漏掉 `online` 事件也不会卡在离线；横幅和面板上的手动重连走 `reconnect({ manual: true })`，忽略浏览器的离线判断直接开新套接字；页面隐藏 ≥60s 回来强制重连；握手超时 `CONNECT_TIMEOUT_MS`=30s，还在握手（CONNECTING）的套接字不会因为 `online` 或回到前台被提前关掉，只在超时或浏览器丢弃页面连接时才换（Chromium 按渲染进程把握手完成前关掉的连接记为失败、给之后的握手加延迟，刷新保留进程、关标签页才清零；以前 10s 超时加这些事件中途掐断，慢服务器上会越掐越慢）；`reconnect()` 本身（换凭据、手动重连、套接字已断）仍会换掉在握手的套接字。聊天房间订阅每帧最多 `CHAT_ROOM_SUBSCRIBE_BATCH_SIZE`=50 个。
+- 原生[消息列表](narrator-ui/message-list.md)以单会话 `messages` + `onHistoryRecovery` 订阅：挂载（即使离线）和重订前通知 `begin`，不带旧式 `version/catchUpCursor`；仅当前连接、会话和 `subscriptionRequestId` 对应的 `streaming_snapshot` 令该窗口 `ready`，再用 REST 恢复历史。兄弟面板、过期请求和无定向快照都不能代为确认。当前请求等快照 15 秒仍未就绪时重连，即使仍有心跳或兄弟面板已就绪。超过 1 秒未收到回执，文档会独立走有界 REST 复核，仍未就绪时每轮结束 15 秒后再查；这不等于订阅确认，就绪后仍要重验。`incomplete` 快照仅确认订阅，不清空已有流式内容。
+- 窗口模式不以 `catch_up/sync_ok` 确认历史。`checkSync` 对同一叙述者逐个通知已就绪窗口重验，不额外发 `sync_check` 或为本地重验启动 WS 探活超时。`full_reload` 也只触发已就绪的目标窗口重验，尚未就绪的等订阅快照；无定向的通知覆盖该会话各窗口。`subscribe_denied` 作废请求并通知界面撤下历史，兼容此帧的 `requestId` 定向字段；未定向的撤权对该会话所有窗口生效。
+- 无窗口订阅时，旧式 `sync_check` 优先给持有文档快照的订阅。旧协议补拉失败或文档未完整应用批次时请求重载，游标和版本一起提交。只有流式、翻译等回调而无快照的 hook 不推进游标；切换会话、回调作用域或订阅模式时，旧回调与其快照同时失效（`useNarratorWS.test.ts`、`narrator-ws-manager.test.ts`）。
 - 小型控制面恢复：`narratorWSManager.onControlPlaneRecovery` 只在合并后的前台恢复选择 `sync` 且连接仍在线时触发；普通帧、心跳不触发，真正重连走 `onConnectionChange`。面板、Agent 收件箱、执行设备和无人值守状态各自对账，不为此增加常态轮询。
 - `useNarratorWS` 接收 `danger_reflection_resolved` 时，`decision: "deny"` 加布尔 `failed: true` 映射为检查失败；普通 `deny` 仍是明确拒绝。不从原因文案推测结果。
 - `useNarratorWS.ts:coerceNarratorStatusPatch` 对 `status_change` 和带主状态的 `substatus_change` 只接收状态白名单：`status`、合法 `substatus`、`turnStartedAt/updatedAt`、`errorMessage/errorRetryable`、`archivedWithNarratorId`、`backgroundWorkActive`、非负安全整数 `messageCount`，另保留 `statusEpoch/statusRevision`。完整子状态帧与主状态帧走同一路径；旧的仅标签 `substatus_change` 仍走稀疏回调。缺省字段不清空，显式 `null` 才清空可空值。面板直接合并缓存；可选精确 `messageCount` 缺省时保留原计数，不能当作零或触发每帧详情读取。完整补丁无需再 GET 详情，旧稀疏状态帧只在跨运行生命周期边界时兜底读取，`working ↔ waiting` 不触发该读取。

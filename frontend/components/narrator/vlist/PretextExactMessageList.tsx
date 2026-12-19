@@ -1039,10 +1039,6 @@ export const PretextExactMessageList = memo(
 			} | null>(null);
 			/** Message whose pre-edit original text the (single) shell modal reveals. */
 			const [originalModalMessageId, setOriginalModalMessageId] = useState<string | null>(null);
-			// One inspector for the list. Rows only request it; mounting the dialog on
-			// the row unmounts it whenever that row leaves the overscan window.
-			const toolCallInspector = useToolCallInspectorHost(narratorId);
-			const historyDetail = useVListHistoryDetail(narratorId, dataSource);
 			// Per-key real-pixel height overrides for rows whose content cannot be
 			// predicted arithmetically (expanded diagrams and the inline editor).
 			// A row reports its settled height via
@@ -2156,8 +2152,22 @@ export const PretextExactMessageList = memo(
 			// replaces the narrator API defaults; absent, nothing changes. Memoized:
 			// the document effect keys on this object, so an inline literal would
 			// reload the document on every render.
+			const nativeHistory = !dataSource;
+			const queryClient = useQueryClient();
+			// A post-subscription tail already carries the current round index.
+			// Only a recovery without that projection needs a separate request.
+			const onRecoveredRounds = useCallback(
+				(id: string, page?: NarratorRoundsPage) => {
+					const queryKey = narratorRoundsQueryKey(id);
+					if (page) queryClient.setQueryData(queryKey, page);
+					else void queryClient.invalidateQueries({ queryKey });
+				},
+				[queryClient],
+			);
 			const loadOptions = useMemo(
 				() => ({
+					fetchManifest: nativeHistory ? narratorsApi.getPretextWindowManifest : undefined,
+					onRecoveredRounds: nativeHistory ? onRecoveredRounds : undefined,
 					...(dataSource?.fetchPage ? { fetchPage: dataSource.fetchPage } : {}),
 					...(dataSource?.locateMessage ? { locateMessage: dataSource.locateMessage } : {}),
 					refreshWindow: dataSource?.refreshWindow,
@@ -2166,6 +2176,8 @@ export const PretextExactMessageList = memo(
 					onRefreshError: dataSource?.onRefreshError,
 				}),
 				[
+					nativeHistory,
+					onRecoveredRounds,
 					dataSource?.fetchPage,
 					dataSource?.locateMessage,
 					dataSource?.refreshWindow,
@@ -2258,6 +2270,12 @@ export const PretextExactMessageList = memo(
 			const teamWindowReport = teamMode?.onWindowChange;
 			const teamWindowOldestAt = pretextDocument.document?.messages[0]?.createdAt ?? null;
 			const teamWindowHasPrev = pretextDocument.document?.hasPrev ?? false;
+			// Detail overlays live outside the virtual canvas. Retire their ownership
+			// on access denial or a principal switch, not just on narrator navigation.
+			const privateDocumentUnavailable = nativeHistory && !pretextDocument.document;
+			const detailOwner = privateDocumentUnavailable ? "" : narratorId;
+			const toolCallInspector = useToolCallInspectorHost(detailOwner);
+			const historyDetail = useVListHistoryDetail(detailOwner, dataSource);
 			useEffect(() => {
 				teamWindowReport?.({ oldestAt: teamWindowOldestAt, hasPrev: teamWindowHasPrev });
 			}, [teamWindowReport, teamWindowOldestAt, teamWindowHasPrev]);
@@ -2400,13 +2418,14 @@ export const PretextExactMessageList = memo(
 				pretextDocument.status !== "error"
 					? narratorId
 					: undefined;
-			// Cursor AND version travel together: the server needs both to decide whether this
-			// subscriber is behind. Passing a bare cursor made `useNarratorWS` read `.cursor`
-			// off a `CatchUpCursor` and get `undefined`, silently disabling catch-up for this
-			// list while a shared panel subscription's newer coordinate won instead.
+			// Native history is reconciled against the authorized REST window, not
+			// the last observed WS id plus the layout cache's generation.
 			const exactMessageSnapshot = useMemo(
-				() => buildExactMessageSnapshot(pretextDocument.messages, pretextDocument.messageVersion),
-				[pretextDocument.messages, pretextDocument.messageVersion],
+				() =>
+					nativeHistory
+						? undefined
+						: buildExactMessageSnapshot(pretextDocument.messages, pretextDocument.messageVersion),
+				[nativeHistory, pretextDocument.messages, pretextDocument.messageVersion],
 			);
 			useEffect(() => {
 				if (!revisionSubscriptionId) return;
@@ -2443,7 +2462,6 @@ export const PretextExactMessageList = memo(
 			// bubble, while a later delivery-state or edit event still replaces the loaded row.
 			// New mid-window rows fall back to the structural reload; compact markers keep
 			// their existing exact insert fast path.
-			const queryClient = useQueryClient();
 			const invalidateNarratorRounds = useCallback(() => {
 				if (!narratorId || dataSource) return;
 				void queryClient.invalidateQueries({ queryKey: narratorRoundsQueryKey(narratorId) });
@@ -2553,14 +2571,22 @@ export const PretextExactMessageList = memo(
 				[bumpMessageRevision, refreshAskInPassingWindow, invalidateNarratorRounds],
 			);
 
-			// The exact shell is stable-state only. Subscribe to the existing message
-			// control stream once a complete document exists. Realtime mutations reload
-			// the full exact input; reconnect catch-up reloads only when it reports data.
+			// Native recovery begins before subscribe and reads history after the
+			// current document's snapshot. External hosts own their own synchronization.
 			const externalSubscribeMessages = dataSource?.subscribeMessages;
 			const translationVisibility = useReasoningTranslationVisibility(
 				dataSource ? undefined : revisionSubscriptionId,
 			);
 			const messageWsCallbacks: NarratorWSCallbacks = {
+				onHistoryRecovery: nativeHistory
+					? (phase) => {
+							if (phase === "ready") {
+								initialRevisionSyncRef.current = false;
+								translationVisibility?.resume();
+							}
+							pretextDocument.historyRecovery(phase);
+						}
+					: undefined,
 				onStreamingSnapshot: translationVisibility?.resume,
 				onReasoningTranslationStatus: translationVisibility?.receive,
 				onMessage: (wsData: { message?: TreeMessage; [key: string]: unknown }) =>
@@ -2611,7 +2637,8 @@ export const PretextExactMessageList = memo(
 						clearCompactProgress(messageId, wasSegment);
 						observed.delete(messageId);
 					}
-					bumpMessageRevision();
+					if (nativeHistory) pretextDocument.historyRecovery("check");
+					else bumpMessageRevision();
 				},
 				onCompactFailed: (_error, _mode, messageId) => {
 					clearCompactProgress(messageId);
@@ -2688,7 +2715,8 @@ export const PretextExactMessageList = memo(
 				onSubscribeDenied: () => {
 					translationVisibility?.pause();
 					initialRevisionSyncRef.current = false;
-					bumpMessageRevision();
+					if (nativeHistory) pretextDocument.historyRecovery("denied");
+					else bumpMessageRevision();
 				},
 			};
 			// An external data source (a chat room, the share page's own wiring) drives
@@ -2697,7 +2725,10 @@ export const PretextExactMessageList = memo(
 				externalSubscribeMessages ? undefined : revisionSubscriptionId,
 				messageWsCallbacks,
 				exactMessageSnapshot,
-				{ kind: "messages" },
+				{
+					kind: "messages",
+					callbackScope: nativeHistory ? pretextDocument.historyScope : undefined,
+				},
 			);
 			const messageWsCallbacksRef = useRef(messageWsCallbacks);
 			messageWsCallbacksRef.current = messageWsCallbacks;
@@ -2746,7 +2777,9 @@ export const PretextExactMessageList = memo(
 				// in the coordinator yet, so an in-place patch necessarily misses. Re-run
 				// the normal authoritative load instead of leaving the later expansion with
 				// the pre-completion empty detail.
-				onUnappliedToolCompletion: bumpMessageRevision,
+				onUnappliedToolCompletion: nativeHistory
+					? () => pretextDocument.historyRecovery("check")
+					: bumpMessageRevision,
 			});
 			useReasoningTranslationLivePatches(
 				revisionSubscriptionId,
@@ -2967,6 +3000,12 @@ export const PretextExactMessageList = memo(
 			// user actions on the grow-only interaction channel, which is what lets a
 			// committed row's payload change at all.
 			const contentView = useVListContentView({ requestFullPayload: requestRowFullPayload });
+			const closePrivateView = contentView.close;
+			useEffect(() => {
+				if (!privateDocumentUnavailable) return;
+				closePrivateView();
+				setOriginalModalMessageId(null);
+			}, [privateDocumentUnavailable, closePrivateView]);
 
 			// The open modal's body, re-derived from the CURRENT document.
 			//
@@ -5982,6 +6021,31 @@ export const PretextExactMessageList = memo(
 							</div>
 						) : null}
 					</div>
+					{nativeHistory && pretextDocument.historyRetrying ? (
+						<Box
+							style={{
+								position: "sticky",
+								bottom: 8,
+								height: 0,
+								display: "flex",
+								justifyContent: "center",
+								alignItems: "end",
+								zIndex: 2,
+							}}
+						>
+							<Group gap="xs" bg="var(--mantine-color-body)" p="xs" role="status">
+								<Text size="sm">{t("historyRecoveryRetrying")}</Text>
+								<Anchor
+									component="button"
+									type="button"
+									size="sm"
+									onClick={() => pretextDocument.historyRecovery("check")}
+								>
+									{tCommon("retry")}
+								</Anchor>
+							</Group>
+						</Box>
+					) : null}
 					{/* Auto-load spinner: a non-flow overlay pinned to the viewport top so it
 			    never participates in layout height (zero shift while paging). */}
 					{autoLoadEnabled && loadingOlder ? (
@@ -6029,9 +6093,9 @@ export const PretextExactMessageList = memo(
 					{/* Fullscreen content viewer — ONE instance for the whole list, mounted only
 			    while a body is open. Rows (and their action bars) only report which
 			    target to show, so a scrolling list never builds a modal per body. */}
-					{toolCallInspector}
-					{historyDetail.modal}
-					{contentView.openTarget ? (
+					{!privateDocumentUnavailable && toolCallInspector}
+					{!privateDocumentUnavailable && historyDetail.modal}
+					{!privateDocumentUnavailable && contentView.openTarget ? (
 						<VListContentViewModal
 							target={contentView.openTarget}
 							wordWrap={contentView.openWrapped}

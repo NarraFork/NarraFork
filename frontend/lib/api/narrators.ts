@@ -26,6 +26,7 @@ import type { HumanAttentionPage } from "@shared/human-attention";
 import type { MediaRef } from "@shared/media-attachments";
 import type { ModelTraceOptions } from "@shared/modeltrace-result";
 import type { NarratorNavigationSummary, NarratorPanelState } from "@shared/narrator-panel-state";
+import type { NarratorWindowManifest } from "@shared/narrator-window";
 import type { ContextUpdateDetail } from "@shared/prefix-context";
 import {
 	TEXT_DOCUMENT_PACKET_BYTES,
@@ -1253,6 +1254,39 @@ export const narratorsApi = {
 			maxResponseBytes: opts?.maxResponseBytes,
 			onResponseBytes: opts?.onResponseBytes,
 		}).then(decodeBlockPage);
+	},
+	// The same private surface and ACL as the document. An old server ignores
+	// manifest=1 and returns a v2 page; never mistake that response for an empty list.
+	getPretextWindowManifest: async (
+		id: string,
+		opts: {
+			afterSeq: number;
+			throughSeq?: number;
+			limit: number;
+			signal: AbortSignal;
+			maxResponseBytes: number;
+			onResponseBytes: (bytes: number) => void;
+		},
+	): Promise<NarratorWindowManifest | null> => {
+		const params = new URLSearchParams({
+			manifest: "1",
+			afterSeq: String(opts.afterSeq),
+			limit: String(opts.limit),
+		});
+		if (opts.throughSeq != null) params.set("throughSeq", String(opts.throughSeq));
+		const result = await request<NarratorWindowManifest | { protocol: 2 }>(
+			`/narrators/${id}/pretext-document?${params}`,
+			{
+				signal: opts.signal,
+				maxResponseBytes: opts.maxResponseBytes,
+				onResponseBytes: opts.onResponseBytes,
+			},
+		);
+		if ("protocol" in result) {
+			if (result.protocol === 2) return null;
+			throw new Error("Unrecognized narrator history protocol");
+		}
+		return result;
 	},
 	// Resolve a message id to its top-level seq coordinate (jump-to-message).
 	getMessageLocation: (id: string, messageId: string, signal?: AbortSignal) =>

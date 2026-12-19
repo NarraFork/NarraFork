@@ -15,6 +15,7 @@ import {
 } from "../db/schema";
 import { getNarratorWorkerTestDb } from "../services/__tests__/narrator-worker-fixture";
 import { exactly, writeRuntimeCountersSync } from "../services/narrator-runtime-counters";
+import { CATCH_UP_BUFFER_MAX_BYTES } from "./catch-up-buffer";
 
 const fixture = getNarratorWorkerTestDb();
 const { db, sqlite } = fixture;
@@ -28,6 +29,7 @@ const {
 	drainNarratorWsReadTasks,
 	getNarratorConnections,
 	handleNarratorWS,
+	MAX_NARRATOR_WS_BACKLOG_BYTES,
 } = await import("./narrator-ws");
 const { eventBus } = await import("../lib/event-bus");
 const { backgroundOccupancyStore } = await import("../services/background-occupancy-store");
@@ -63,9 +65,12 @@ function createFakeWs(
 			userId: options.userId ?? "ws-test-user",
 			userRole: options.userRole,
 		},
+		getBufferedAmount: () => 0,
+		close: mock(() => {}),
 		send(payload: string) {
 			if (throwOnSend) throw new Error("socket closed");
 			sent.push(JSON.parse(payload) as SentMessage);
+			return Buffer.byteLength(payload);
 		},
 	} as unknown as FakeNarratorWS;
 	return {
@@ -411,7 +416,10 @@ describe("narrator WebSocket message snapshot subscribe", () => {
 								String(frame.type),
 							),
 						),
-					).toEqual([{ type: "full_reload", narratorId, subscriptionRequestId: "catch-up-test" }]);
+					).toEqual([
+						{ type: "full_reload", narratorId, subscriptionRequestId: "catch-up-test" },
+						{ type: "messages_deleted", narratorId, deletedMessageIds: ["buffered"] },
+					]);
 					expect(ws.data.catchingUpNarrators.size).toBe(0);
 					expect(ws.data.catchUpBuffers.size).toBe(0);
 				} finally {
@@ -451,6 +459,44 @@ describe("narrator WebSocket message snapshot subscribe", () => {
 			]);
 		} finally {
 			barrier.resolve();
+			read.mockRestore();
+			version.mockRestore();
+		}
+	});
+
+	it("bounds overlapping queries and answers excess requests without discarding the live stream", async () => {
+		const { narratorService } = await import("../services/narrator-service");
+		const narratorId = "catchup-flood";
+		const { ws, sent } = openFakeWs({ subscribedNarrators: new Set([narratorId]) });
+		const version = spyOn(narratorService, "getMessageVersion").mockResolvedValue(3);
+		const release = Promise.withResolvers<void>();
+		const read = spyOn(narratorService, "getMessagesAfter").mockImplementation(async () => {
+			await release.promise;
+			return { topLevel: [], orphanChildren: [], subagentActivities: [], hitLimit: true };
+		});
+		try {
+			for (let i = 0; i < 17; i++) {
+				await handleNarratorWS.message(ws, {
+					type: "sync_check",
+					narratorId,
+					requestId: `reader-${i}`,
+					version: 1,
+					catchUpCursor: { parentLastMessageId: "start" },
+				});
+			}
+			expect(ws.data.catchingUpNarrators.get(narratorId)).toBe(16);
+			expect(sent).toEqual([
+				{ type: "full_reload", narratorId, subscriptionRequestId: "reader-16" },
+			]);
+			const live = { type: "status_change" as const, narratorId, status: "idle" };
+			broadcastToNarrator(narratorId, live);
+			release.resolve();
+			await drainNarratorWsReadTasks({ deadlineAt: Date.now() + 5000 });
+			expect(read).toHaveBeenCalledTimes(16);
+			expect(sent.filter((frame) => frame.type === "full_reload")).toHaveLength(17);
+			expect(sent.at(-1)).toEqual(live);
+		} finally {
+			release.resolve();
 			read.mockRestore();
 			version.mockRestore();
 		}
@@ -497,7 +543,7 @@ describe("narrator WebSocket message snapshot subscribe", () => {
 		}
 	});
 
-	it("catches up a stale snapshot cursor instead of accepting sync_ok", async () => {
+	async function seedCatchUpRows() {
 		await seedNarrators();
 		const now = "2026-07-19T00:00:01.000Z";
 		db.insert(narratorMessages)
@@ -527,6 +573,303 @@ describe("narrator WebSocket message snapshot subscribe", () => {
 			])
 			.run();
 		writeRuntimeCountersSync(db, "narrator-idle", [exactly("message_version", 2)]);
+	}
+
+	for (const failure of ["hitLimit", "aggregate error", "oversized reply", "live overflow"]) {
+		it(`preserves the shared live stream after a successful document and a late ${failure}`, async () => {
+			await seedCatchUpRows();
+			const { narratorService } = await import("../services/narrator-service");
+			const narratorId = "narrator-idle";
+			const { ws, sent } = openFakeWs();
+			// An already mounted native reader has no sync request id to send a reload to.
+			await handleNarratorWS.message(ws, {
+				type: "subscribe",
+				kind: "messages",
+				narratorIds: [narratorId],
+				requestId: "native",
+			});
+			expect(sent.splice(0)).toMatchObject([
+				{ type: "streaming_snapshot", subscriptionRequestId: "native" },
+			]);
+			const observerStarted = Promise.withResolvers<void>();
+			const releaseObserver = Promise.withResolvers<void>();
+			const documentSent = Promise.withResolvers<void>();
+			const originalSend = ws.send.bind(ws);
+			ws.send = (payload) => {
+				const result = originalSend(payload);
+				if (sent.at(-1)?.type === "catch_up") documentSent.resolve();
+				return result;
+			};
+			const originalRead = narratorService.getMessagesAfter.bind(narratorService);
+			const read = spyOn(narratorService, "getMessagesAfter").mockImplementation(
+				async (id, anchor) => {
+					if (anchor.parentLastMessageId === "message-1") {
+						await observerStarted.promise;
+						return originalRead(id, anchor);
+					}
+					observerStarted.resolve();
+					await releaseObserver.promise;
+					if (failure === "aggregate error") throw new Error("HISTORY_AGGREGATE_UNAVAILABLE");
+					if (failure === "oversized reply") {
+						const rows = await originalRead(id, { parentLastMessageId: "message-1" });
+						if (!rows.cursor) throw new Error("Expected a replayable catch-up row");
+						const contentText = "界".repeat(CATCH_UP_BUFFER_MAX_BYTES / 2);
+						return { ...rows, topLevel: rows.topLevel.map((row) => ({ ...row, contentText })) };
+					}
+					return { topLevel: [], orphanChildren: [], subagentActivities: [], hitLimit: true };
+				},
+			);
+			try {
+				for (const requestId of ["document", "observer"]) {
+					await handleNarratorWS.message(ws, {
+						type: "sync_check",
+						narratorId,
+						requestId,
+						version: 1,
+						catchUpCursor: {
+							parentLastMessageId: requestId === "document" ? "message-1" : "older",
+						},
+					});
+				}
+				expect(ws.data.catchingUpNarrators.get(narratorId)).toBe(2);
+				await documentSent.promise;
+				expect(ws.data.catchingUpNarrators.get(narratorId)).toBe(1);
+				expect(sent).toMatchObject([
+					{ type: "catch_up", subscriptionRequestId: "document", messages: [{ id: "message-2" }] },
+				]);
+				broadcastToNarrator(narratorId, {
+					type: "message",
+					narratorId,
+					message: { id: "live-B", role: "assistant", contentJson: [{ type: "text", text: "B" }] },
+				});
+				const overflow = failure === "live overflow";
+				broadcastToNarrator(narratorId, {
+					type: "status_change",
+					narratorId,
+					status: overflow ? "界".repeat(CATCH_UP_BUFFER_MAX_BYTES / 2) : "idle",
+				});
+				expect(sent).toHaveLength(1);
+				releaseObserver.resolve();
+				await drainNarratorWsReadTasks({ deadlineAt: Date.now() + 5000 });
+				if (overflow) {
+					expect(sent.slice(1)).toEqual([{ type: "full_reload", narratorId }]);
+				} else {
+					expect(sent.slice(1)).toMatchObject([
+						{ type: "full_reload", subscriptionRequestId: "observer" },
+						{ type: "message_upserted", messages: [{ id: "live-B" }] },
+						{ type: "status_change", status: "idle" },
+					]);
+					expect(sent[2]).not.toHaveProperty("subscriptionRequestId");
+				}
+				expect(ws.data.catchUpBuffers.size).toBe(0);
+				expect(ws.close).not.toHaveBeenCalled();
+			} finally {
+				observerStarted.resolve();
+				releaseObserver.resolve();
+				read.mockRestore();
+			}
+		});
+	}
+
+	it("keeps a scoped readiness barrier for an oversized snapshot and still serves the next document", async () => {
+		await seedNarrators();
+		const handler = await import("../services/narrator-event-handler");
+		const { ws, sent } = openFakeWs();
+		const snapshot = spyOn(handler, "getStreamingSnapshot").mockImplementation((id) => ({
+			model: "model",
+			provider: "provider",
+			streamingBlocks: [
+				{
+					type: "text",
+					text:
+						id === "narrator-working" ? "界".repeat(MAX_NARRATOR_WS_BACKLOG_BYTES / 2) : "small",
+				},
+			],
+			toolChunks: new Map(),
+		}));
+		try {
+			for (const id of ["narrator-working", "narrator-idle"]) {
+				await handleNarratorWS.message(ws, {
+					type: "subscribe",
+					kind: "messages",
+					narratorIds: [id],
+					requestId: `doc-${id}`,
+				});
+			}
+			expect(sent).toEqual([
+				{
+					type: "streaming_snapshot",
+					narratorId: "narrator-working",
+					subscriptionRequestId: "doc-narrator-working",
+					protocol: 2,
+					incomplete: true,
+					streamingBlocks: [],
+					toolChunks: [],
+				},
+				{
+					type: "streaming_snapshot",
+					narratorId: "narrator-idle",
+					subscriptionRequestId: "doc-narrator-idle",
+					protocol: 2,
+					model: "model",
+					provider: "provider",
+					streamingBlocks: [{ type: "text", text: "small" }],
+					toolChunks: [],
+				},
+			]);
+			expect(ws.close).not.toHaveBeenCalled();
+			expect(getNarratorConnections().has(ws)).toBe(true);
+		} finally {
+			snapshot.mockRestore();
+		}
+	});
+
+	it("does not disguise accumulated snapshot backpressure as incomplete content", async () => {
+		const narratorId = "snapshot-backpressure";
+		seedReadableNarrator(narratorId);
+		const { ws, sent } = openFakeWs();
+		const handler = await import("../services/narrator-event-handler");
+		const snapshot = spyOn(handler, "getStreamingSnapshot").mockReturnValue({
+			streamingBlocks: [{ type: "text", text: "x".repeat(2048) }],
+			toolChunks: new Map(),
+		});
+		ws.getBufferedAmount = () => MAX_NARRATOR_WS_BACKLOG_BYTES - 1024;
+		try {
+			await handleNarratorWS.message(ws, {
+				type: "subscribe",
+				kind: "messages",
+				narratorIds: [narratorId],
+				requestId: "doc",
+			});
+			expect(sent).toEqual([]);
+			expect(ws.close).toHaveBeenCalledWith(1013, expect.any(String));
+		} finally {
+			snapshot.mockRestore();
+		}
+	});
+
+	it("recovers a fixed oversized persisted message without disconnecting sibling documents", () => {
+		const narratorId = "oversized-broadcast";
+		const { ws, sent } = openFakeWs({ subscribedNarrators: new Set([narratorId, "sibling"]) });
+		broadcastToNarrator(narratorId, {
+			type: "message",
+			narratorId,
+			message: {
+				id: "large",
+				role: "assistant",
+				contentJson: [{ type: "text", text: "界".repeat(MAX_NARRATOR_WS_BACKLOG_BYTES / 2) }],
+			},
+		});
+		const live = { type: "status_change" as const, narratorId: "sibling", status: "idle" };
+		broadcastToNarrator("sibling", live);
+		expect(sent).toEqual([{ type: "full_reload", narratorId }, live]);
+		expect(ws.close).not.toHaveBeenCalled();
+	});
+
+	for (const type of ["status_change", "streaming_snapshot", "catch_up"]) {
+		for (const result of [-1, 0, "throw"] as const) {
+			it(`sends ${type} once and reconnects only for failed sends (send: ${result})`, async () => {
+				const narratorId = "narrator-idle";
+				if (type === "catch_up") await seedCatchUpRows();
+				if (type === "streaming_snapshot") seedReadableNarrator(narratorId);
+				const { ws } = openFakeWs({ subscribedNarrators: new Set([narratorId]) });
+				const send = spyOn(ws, "send").mockImplementation(() => {
+					if (result === "throw") throw new Error("test transport failure");
+					return result;
+				});
+				if (type === "status_change") {
+					broadcastToNarrator(narratorId, { type, narratorId, status: "idle" });
+				} else if (type === "streaming_snapshot") {
+					await handleNarratorWS.message(ws, {
+						type: "subscribe",
+						kind: "messages",
+						narratorIds: [narratorId],
+						requestId: "native",
+					});
+				} else {
+					await handleNarratorWS.message(ws, {
+						type: "sync_check",
+						narratorId,
+						version: 1,
+						catchUpCursor: { parentLastMessageId: "message-1" },
+						requestId: "doc",
+					});
+					await drainNarratorWsReadTasks({ deadlineAt: Date.now() + 5000 });
+				}
+				expect(send).toHaveBeenCalledTimes(1);
+				expect(JSON.parse(String(send.mock.calls[0][0]))).toMatchObject({ type, narratorId });
+				expect(getNarratorConnections().has(ws)).toBe(result === -1);
+				if (result === -1) expect(ws.close).not.toHaveBeenCalled();
+				else expect(ws.close).toHaveBeenCalledWith(1013, expect.any(String));
+			});
+		}
+	}
+
+	it("charges UTF-8 bytes alongside the native backlog without dropping healthy recipients", () => {
+		const narratorId = "narrator-idle";
+		const frame = { type: "status_change" as const, narratorId, status: "界" };
+		const bytes = Buffer.byteLength(JSON.stringify(frame));
+		const slow = openFakeWs({ subscribedNarrators: new Set([narratorId]) });
+		const healthy = openFakeWs({ subscribedNarrators: new Set([narratorId]) });
+		slow.ws.getBufferedAmount = () => MAX_NARRATOR_WS_BACKLOG_BYTES - bytes + 1;
+		healthy.ws.getBufferedAmount = () => MAX_NARRATOR_WS_BACKLOG_BYTES - bytes;
+		broadcastToNarrator(narratorId, frame);
+		expect(slow.sent).toEqual([]);
+		expect(slow.ws.close).toHaveBeenCalledWith(1013, expect.any(String));
+		expect(healthy.sent).toEqual([frame]);
+		expect(healthy.ws.close).not.toHaveBeenCalled();
+	});
+
+	it("closes without retrying a queued frame if Bun's reported backlog exceeds the budget", () => {
+		const narratorId = "narrator-idle";
+		const { ws } = openFakeWs({ subscribedNarrators: new Set([narratorId]) });
+		spyOn(ws, "getBufferedAmount")
+			.mockReturnValueOnce(0)
+			.mockReturnValue(MAX_NARRATOR_WS_BACKLOG_BYTES + 1);
+		const send = spyOn(ws, "send").mockReturnValue(-1);
+		broadcastToNarrator(narratorId, { type: "status_change", narratorId, status: "idle" });
+		expect(send).toHaveBeenCalledTimes(1);
+		expect(ws.close).toHaveBeenCalledWith(1013, expect.any(String));
+		expect(getNarratorConnections().has(ws)).toBe(false);
+	});
+
+	it("rejects both catch-up batches before publishing a cursor when their combined wire size is too large", async () => {
+		await seedCatchUpRows();
+		const { narratorService } = await import("../services/narrator-service");
+		const narratorId = "narrator-idle";
+		const { ws, sent } = openFakeWs();
+		const cursor = { parentLastMessageId: "message-1" };
+		const rows = await narratorService.getMessagesAfter(narratorId, cursor);
+		if (!rows.cursor) throw new Error("Expected a replayable catch-up row");
+		const contentText = "界".repeat(CATCH_UP_BUFFER_MAX_BYTES / 5);
+		const version = spyOn(narratorService, "getMessageVersion")
+			.mockResolvedValueOnce(2)
+			.mockResolvedValue(3);
+		const read = spyOn(narratorService, "getMessagesAfter").mockResolvedValue({
+			...rows,
+			topLevel: rows.topLevel.map((row) => ({ ...row, contentText })),
+		});
+		try {
+			await handleNarratorWS.message(ws, {
+				type: "subscribe",
+				kind: "messages",
+				narratorIds: [narratorId],
+				catchUpCursor: cursor,
+				requestId: "doc",
+			});
+			await drainNarratorWsReadTasks({ deadlineAt: Date.now() + 5000 });
+			expect(read).toHaveBeenCalledTimes(2);
+			expect(sent.map((frame) => frame.type)).toEqual(["streaming_snapshot", "full_reload"]);
+			expect(sent[1].subscriptionRequestId).toBe("doc");
+			expect(ws.close).not.toHaveBeenCalled();
+		} finally {
+			read.mockRestore();
+			version.mockRestore();
+		}
+	});
+
+	it("catches up a stale snapshot cursor instead of accepting sync_ok", async () => {
+		await seedCatchUpRows();
 		const { ws, sent } = openFakeWs();
 
 		await handleNarratorWS.message(ws, {

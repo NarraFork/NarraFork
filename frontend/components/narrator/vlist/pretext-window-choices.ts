@@ -93,6 +93,9 @@ function captureWindow(
 		frames: defaults?.frames ?? new Map(),
 	};
 	let lastRoundHead = -1;
+	// A warm snapshot may have a missing block *within* an envelope too.
+	// Negative batches are private to this first paint (-1 is the live tail).
+	let restoredBatch = -2;
 	for (const [index, msg] of messages.entries()) {
 		if (msg.id === STREAMING_MESSAGE_ID || isNestedRow(msg)) continue;
 		if (isRoundHeadMessage(msg)) lastRoundHead = index;
@@ -142,7 +145,7 @@ function captureWindow(
 				id,
 				ledgerId: block.tcId,
 				occurrence,
-				batch: next.batch,
+				batch: options.isolateRestoredRows ? restoredBatch-- : next.batch,
 			};
 			choices.push(choice);
 		}
@@ -183,7 +186,10 @@ export function prepareWindowChoices(
 				for (let i = seg.items.length - 1; i >= 0; i--) {
 					const item = seg.items[i];
 					const choice = next.blocks.get(item.msg.id)?.[item.blockIndex];
-					const fresh = choice && next !== previous && choice.batch === next.batch;
+					const fresh =
+						choice &&
+						next !== previous &&
+						(choice.batch === next.batch || options.isolateRestoredRows);
 					let pinnedSpecTasks = choice?.pinned;
 					if (
 						seekLatest &&

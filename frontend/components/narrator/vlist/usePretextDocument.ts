@@ -243,6 +243,9 @@ export interface UsePretextDocumentResult {
 
 	error?: Error;
 	reload: () => void;
+	historyRetrying: boolean;
+	historyScope: string;
+	historyRecovery: (phase: "begin" | "ready" | "denied" | "check") => void;
 	/** Bounded canonical refresh of the current window; never jumps to an ask source. */
 	refreshAskInPassing: () => Promise<boolean>;
 	/** Extend the loaded window upward by one older page (reverse infinite scroll). */
@@ -575,6 +578,7 @@ export function usePretextDocument(
 		const source = sourceRef.current;
 		const sourceChanged =
 			source?.fetchPage !== options.loadOptions?.fetchPage ||
+			source?.fetchManifest !== options.loadOptions?.fetchManifest ||
 			source?.locateMessage !== options.loadOptions?.locateMessage ||
 			source?.refreshWindow !== options.loadOptions?.refreshWindow;
 		sourceRef.current = options.loadOptions;
@@ -594,6 +598,9 @@ export function usePretextDocument(
 			return;
 		}
 		const revalidate = () => {
+			// A native window is checked once the corresponding WS subscription
+			// is live. An earlier REST read cannot close the gap before subscribe.
+			if (options.loadOptions?.fetchManifest) return;
 			const entry = { coordinator, narratorId, sessionEpoch: pretextSessionEpoch() };
 			restoreRevalidationRef.current = entry;
 			const current = () =>
@@ -1043,6 +1050,14 @@ export function usePretextDocument(
 			}) ?? false,
 		[coordinator, options.getCurrentView],
 	);
+	const historyRecovery = useCallback(
+		(phase: "begin" | "ready" | "denied" | "check") => {
+			void coordinator?.historyRecovery(phase, () =>
+				resolvePretextDocumentView(viewRef.current, latestOptionsRef.current.getCurrentView),
+			);
+		},
+		[coordinator],
+	);
 	const refreshAskInPassing = useCallback(
 		() =>
 			coordinator?.refreshAskInPassing(() => {
@@ -1170,6 +1185,9 @@ export function usePretextDocument(
 
 		error: snapshot.error,
 		reload,
+		historyRetrying: snapshot.historyRetrying === true,
+		historyScope: String(sessionEpoch),
+		historyRecovery,
 		refreshAskInPassing,
 		loadOlder,
 		loadOlderAsync,
