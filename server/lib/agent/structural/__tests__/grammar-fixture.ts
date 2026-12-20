@@ -9,9 +9,10 @@
  * machine that never installed a grammar, there is nothing to copy and the
  * dependent tests skip as designed rather than failing.
  */
-import { copyFileSync, existsSync, mkdirSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { getGrammarEntry } from "../grammar-manifest";
 import { grammarCachePath, isGrammarInstalled } from "../grammar-store";
 
 /**
@@ -38,6 +39,8 @@ export function ensureGrammarFixture(languageId: string): boolean {
 
 	const target = grammarCachePath(languageId);
 	try {
+		// A previous release's cache is not a fixture for the current package.
+		if (statSync(source).size !== getGrammarEntry(languageId)?.bytes) return false;
 		mkdirSync(dirname(target), { recursive: true });
 		copyFileSync(source, target);
 	} catch {
