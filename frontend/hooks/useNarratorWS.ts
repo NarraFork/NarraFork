@@ -1059,8 +1059,6 @@ export interface NarratorWSCallbacks {
 		}>;
 	}) => void;
 	onBrowserSessionCount?: (count: number) => void;
-	/** Open draw.io canvases for this narrator (toolbar badge). */
-	onDrawioSessionCount?: (count: number) => void;
 	onBrowserSessionVisualChange?: (sessionId: string) => void;
 	/** A reasoning-only dead turn was discarded — drop any live streaming blocks. */
 	onStreamingReset?: (parentToolUseId?: string) => void;
@@ -2098,9 +2096,6 @@ export function useNarratorWS(
 						callbackOwner.callbacks.onBrowserSessionCount?.(
 							(data.activeBrowserSessions as number) ?? 0,
 						);
-						break;
-					case "drawio_session_count":
-						callbackOwner.callbacks.onDrawioSessionCount?.((data.count as number) ?? 0);
 						break;
 					case "browser_session_visual_change":
 						callbackOwner.callbacks.onBrowserSessionVisualChange?.(data.sessionId as string);

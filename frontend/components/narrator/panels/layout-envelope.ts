@@ -100,27 +100,27 @@ export function isRestorableLayout(layout: SerializedDockview | undefined | null
 	return !!panels && Object.keys(panels).length > 0;
 }
 
-/** Recognize only the retired tool, never unrelated file viewers. */
-export function isRetiredFilemodPanel(value: unknown): boolean {
+/** Older layouts may name the component in only one of these fields. */
+export function isUnknownPanel(value: unknown, components: ReadonlySet<string>): boolean {
 	if (!value || typeof value !== "object") return false;
 	const panel = value as {
 		component?: unknown;
 		contentComponent?: unknown;
 		params?: Record<string, unknown>;
 	};
-	return (
-		panel.component === "filemod" ||
-		panel.contentComponent === "filemod" ||
-		panel.params?.panelType === "filemod" ||
-		(panel.params?.panelType === "narrator-tool" && panel.params.toolType === "filemod")
+	return [panel.component, panel.contentComponent, panel.params?.panelType].some(
+		(name) => typeof name === "string" && !components.has(name),
 	);
 }
 
 /** Upgrade old layouts without resetting the arrangement of surviving panels. */
-export function removeRetiredFilemodPanels(layout: SerializedDockview): SerializedDockview | null {
+export function removeUnknownPanels(
+	layout: SerializedDockview,
+	components: ReadonlySet<string>,
+): SerializedDockview | null {
 	const dropped = new Set(
 		Object.entries(layout.panels ?? {})
-			.filter(([, panel]) => isRetiredFilemodPanel(panel))
+			.filter(([, panel]) => isUnknownPanel(panel, components))
 			.map(([id]) => id),
 	);
 	if (dropped.size === 0) return isRestorableLayout(layout) ? layout : null;

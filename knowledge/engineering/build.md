@@ -52,7 +52,7 @@ keywords:
   - __NARRAFORK_BUILD_REPOSITORY__
   - BUILD_GITHUB_REPOSITORY
 status: draft
-verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
+verified_at: 9789f07839015dd3f00fb98cb5b2e410d19d5876
 ---
 # 构建与打包
 
@@ -60,6 +60,7 @@ verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
 
 ## 关键规则
 - `bun run build`：删除旧的 `server/generated/embedded-frontend.ts`，用 `frontend/vite.config.ts` 构建前端到 `dist/frontend/`，再跑 `scripts/generate-builtin-plugins.ts`（把内置插件包文本嵌入生成模块；编译后的二进制没有源码目录，只能靠内联）。Vite 同时生成路由树（`routeTree.gen.ts`）并通过 `vite-plugin-pwa` 的 injectManifest 构建 `src-sw.ts`。
+- `frontend/vite.config.ts:publicRootAssets` 只发布 `frontend/public/` 顶层普通文件，不递归复制本地遗留目录。本地后端构建也只读取顶层文件；嵌入完整前端时，`scripts/lib/build-materials.ts:assetsUnder` 只递归 `assets/`、`plugin-runtime/`、`shiki/`，新增输出目录时同步检查收集范围和 `tests/scripts/build-runtime.test.ts`。
 - `@tanstack/router-utils` 的 Vite 调试日志只用 `diffWords`。根 `overrides` 把它依赖的 `diff` 指向 `frontend/build/router-log-diff`，由 Bun 或 Node 的原生差异接口生成日志。它不是应用的 diff 接口，升级路由工具时要核对调用面。
 - `scripts/lib/build-materials.ts:collectBuildModules` 在 `server/generated/` 下生成：`embedded-frontend.ts`、`embedded-migrations-data.ts`、`embedded-postgres-migrations-data.ts`、`build-info.ts`、`embedded-changelog.ts`、`embedded-licenses.ts`、`embedded-builtin-plugins.ts`、`embedded-executor.ts`（默认 `embeddedExecutor = null`，`renderEmbeddedExecutor`）。有上限：前端资产 ≤20000 个文件、单文件 ≤64MB、总计 ≤512MB。许可证清单有 error 级问题时直接抛错中断构建（见[第三方许可](licenses.md)）。
 - `scripts/build-cross-platform.ts`：先构建前端（`--skip-frontend` 跳过）、下载 `@parcel/watcher` 各平台原生件、生成上述模块，再对每个目标**串行**执行 `bun build ./server/index.ts --target <bun-target> --outfile dist/narrafork-<版本>-<平台>`（因为共享的 `build-info.ts` 要逐平台写入 `platform`）；编译后每个平台在独立 worker 线程里做后处理（`post-process-worker.ts`：签名、SHA-512、zstd 补丁、`latest.yml` 元数据）。worker 入口随 `compiledWorkerBuildEntrypoints()` 一起传给编译器。

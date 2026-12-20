@@ -70,7 +70,6 @@ const pins = {
 	bun: "oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6",
 	upload: "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
 	download: "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093",
-	cache: "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830",
 };
 const roots: string[] = [];
 afterEach(() => {
@@ -224,11 +223,6 @@ describe("generic CI workflow", () => {
 							"Upload remote UI for isolated browser tests",
 						].includes(valueStep.name ?? "")) ||
 					(id === "tests" && valueStep.name === "Download remote UI for isolated browser tests");
-				const isDeclaredDrawioAsset =
-					id === "build" &&
-					["Restore draw.io editor assets", "Extract draw.io editor assets"].includes(
-						valueStep.name ?? "",
-					);
 				expect(valueStep.if).toBe(
 					isReport
 						? expression("always()")
@@ -236,8 +230,8 @@ describe("generic CI workflow", () => {
 							? expression("failure() || cancelled()")
 							: isDeclaredRemoteAsset
 								? expression("hashFiles('shared/remote-access/frontend-capability.json') != ''")
-								: isDeclaredDrawioAsset
-									? expression("hashFiles('vendor/drawio/version.json') != ''")
+								: id === "build" && valueStep.name === "Prepare declared release frontend assets"
+									? expression("inputs.checkout-ref != ''")
 									: undefined,
 				);
 				if (valueStep.uses) {
@@ -525,6 +519,41 @@ describe("generic CI workflow", () => {
 		]) {
 			expect(command("static-checks", run).if).toBeUndefined();
 		}
+	});
+
+	test("only release checkouts prepare pinned target assets before Vite and fail on script errors", () => {
+		const steps = job("build").steps;
+		const prepare = step(
+			"build",
+			(value) => value.name === "Prepare declared release frontend assets",
+		);
+		expect(prepare.if).toBe(expression("inputs.checkout-ref != ''"));
+		expect(steps.indexOf(prepare)).toBeGreaterThan(
+			steps.indexOf(command("build", "bun install --frozen-lockfile")),
+		);
+		expect(steps.indexOf(prepare)).toBeLessThan(steps.indexOf(command("build", "bun run build")));
+
+		const root = mkdtempSync(join(tmpdir(), "ci-release-assets-"));
+		roots.push(root);
+		const run = (scripts?: Record<string, string>) => {
+			writeFileSync(join(root, "package.json"), JSON.stringify({ scripts }));
+			return shell(prepare.run ?? "", {}, root);
+		};
+		const script = "scripts/prepare-demo_ui-2-assets.ts";
+		const declared = { "prepare:demo_ui-2": `bun ${script}` };
+		mkdirSync(join(root, "scripts"));
+		writeFileSync(join(root, script), 'console.log("prepared");');
+		const skipped = { status: 0, stdout: "" };
+		expect(run(declared)).toMatchObject(skipped);
+		mkdirSync(join(root, "vendor/demo_ui-2"), { recursive: true });
+		writeFileSync(join(root, "vendor/demo_ui-2/version.json"), "{}");
+		expect(run()).toMatchObject(skipped);
+		expect(run({ "prepare:demo_ui-2": `bun ${script} && exit 7` })).toMatchObject(skipped);
+		expect(run(declared)).toMatchObject({ status: 0, stdout: "prepared\n" });
+		writeFileSync(join(root, script), 'console.error("asset failure"); process.exit(23);');
+		const failed = run(declared);
+		expect(failed.status).toBeGreaterThan(0);
+		expect(failed.stderr).toContain("asset failure");
 	});
 
 	test("generates the route tree before typecheck and hands a non-nested frontend artifact to tests", () => {

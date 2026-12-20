@@ -75,6 +75,34 @@ test("backend assets need no frontend build; full frontend refuses missing index
 	expect(runtimeAssets(root, true).has("/unrelated.js")).toBe(true);
 });
 
+test("embedding skips stale public trees but keeps nested Vite output", () => {
+	const root = temporary();
+	const source = join(root, "frontend/public");
+	const built = join(root, "dist/frontend");
+	for (const directory of [source, built]) {
+		put(join(directory, "favicon.svg"), "brand");
+		put(join(directory, "legacy/index.html"), "old app");
+		put(join(directory, "assets/app.js"), "chunk");
+	}
+	put(join(built, "index.html"), "index");
+	put(join(built, "plugin-runtime/vendor.js"), "runtime");
+	put(join(built, "shiki/langs/bash.mjs"), "grammar");
+	expect([...runtimeAssets(root, false).keys()]).toEqual([
+		"/favicon.svg",
+		"/plugin-runtime/vendor.js",
+	]);
+	expect([...runtimeAssets(root, true).keys()]).toEqual([
+		"/assets/app.js",
+		"/favicon.svg",
+		"/index.html",
+		"/plugin-runtime/vendor.js",
+		"/shiki/langs/bash.mjs",
+	]);
+	for (const directory of [source, built]) {
+		expect(readFileSync(join(directory, "legacy/index.html"), "utf8")).toBe("old app");
+	}
+});
+
 test("asset budgets reject excessive input before collecting migration data", async () => {
 	const root = temporary();
 	const path = join(root, "oversized.asset");

@@ -88,11 +88,11 @@ bun run start --runtime="<构建输出的可执行文件绝对路径>"
 
 ### 跳过前端构建
 
-如果前端已经包含 `dist/frontend/drawio/index.html`，可以跳过前端构建。全新工作区需先准备锁定的 draw.io 资源，单跑 `bun run build` 不会下载它：
+`frontend/public/` 只放顶层静态文件。嵌入完整前端时，除构建目录顶层文件外只递归收集 `assets/`、`plugin-runtime/` 和 `shiki/`。其他目录（例如旧版生成的资源）不会被嵌入；新增 Vite 输出目录时请同步更新 [scripts/lib/build-materials.ts](../scripts/lib/build-materials.ts)。
+
+只有已经按当前源码构建过前端，才建议跳过这一步：
 
 ```bash
-bun run prepare:drawio
-bun run build
 bun run build:cross --skip-frontend
 ```
 
