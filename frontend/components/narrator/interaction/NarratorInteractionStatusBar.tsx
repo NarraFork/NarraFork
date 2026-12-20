@@ -13,11 +13,12 @@ import {
 } from "@mantine/core";
 import type { SubagentModelInheritance } from "@shared/model-inheritance";
 import type { QuotaSnapshotEntry } from "@shared/quota-snapshot";
-import { IconLock, IconLockOpen, IconShield } from "@tabler/icons-react";
+import { IconLock, IconLockOpen, IconSettings, IconShield } from "@tabler/icons-react";
 import type React from "react";
 import { useEffect, useMemo, useState } from "react";
 import { useInputMenu } from "../../../hooks/useInputMenu";
 import type { SpecTaskItem } from "../../../lib/api/spec";
+import { REMOTE_BUILD } from "../../../lib/build-target";
 import {
 	AGG_MODEL_PREFIX,
 	FOLLOW_DEFAULT_MODEL,
@@ -50,6 +51,7 @@ import { ModelPriceModal } from "../model/ModelPriceModal";
 import { modelInheritanceLabel } from "../model/model-inheritance-label";
 import {
 	MODEL_MENU_POSITIONING,
+	modelMenuRuntime,
 	modelMenuSelection,
 	modelMenuTriggerLabel,
 } from "../model/model-menu-selection";
@@ -314,13 +316,36 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 		onOpen: quota.onOpenNugRecharge,
 	};
 
-	// Model price popup state. Kept here (a stable ancestor rendered outside the
-	// Menu.Dropdown, as a portal Modal) so opening the popup is not unmounted when
-	// the model menu closes.
-	const [priceModel, setPriceModel] = useState<ModelOption | null>(null);
-	// Controlled open state for the two model-selector menus (desktop + mobile).
-	// While the price popup is open, ignore close requests so dismissing the popup
-	// (a click outside the menu) does not also close the model menu.
+	// Keep the details dialog alive when its originating menu closes. Reading the
+	// runtime summary here never loads a full catalog for a closed picker.
+	const [modelDialog, setModelDialog] = useState<{
+		model: ModelOption;
+		initialEditModel?: string;
+	} | null>(null);
+	const showDetails = (option: ModelOption) => setModelDialog({ model: option });
+	const selectModel = (value: string) => model.mutation.mutate({ id: narratorId, model: value });
+	const { concrete, observedModel } = modelMenuRuntime(narrator.model, model.summary);
+	const editEfforts =
+		!REMOTE_BUILD && currentUser?.role === "admin" && concrete ? (
+			<>
+				<Menu.Divider />
+				<Menu.Item
+					leftSection={<IconSettings size={14} />}
+					onClick={() =>
+						setModelDialog({
+							model: {
+								value: concrete,
+								label: model.summary?.resolvedBareModel ?? concrete,
+								provider: model.summary?.resolvedProvider ?? undefined,
+							},
+							initialEditModel: concrete,
+						})
+					}
+				>
+					{t("configureReasoningEfforts")}
+				</Menu.Item>
+			</>
+		) : null;
 	const [menuOpenDesktop, setMenuOpenDesktop] = useState(false);
 	const [menuOpenMobile, setMenuOpenMobile] = useState(false);
 	const menuCatalog = useModelMenuCatalog(menuOpenDesktop || menuOpenMobile, {
@@ -602,11 +627,7 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 														{...inputMenu.menuProps}
 														{...MODEL_MENU_POSITIONING}
 														opened={menuOpenDesktop}
-														onChange={(o) => {
-															// Don't let the price popup's outside-click close the menu.
-															if (!o && priceModel != null) return;
-															setMenuOpenDesktop(o);
-														}}
+														onChange={setMenuOpenDesktop}
 													>
 														<Menu.Target>
 															<NativeSelect
@@ -679,10 +700,9 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 																canFollowParent={canFollowParent}
 																inheritance={narrator.modelInheritance}
 																totalCostUsd={narrator.totalCostUsd}
-																onSelect={(v) =>
-																	model.mutation.mutate({ id: narratorId, model: v })
-																}
-																onShowPrice={setPriceModel}
+																onSelect={selectModel}
+																onShowPrice={showDetails}
+																observedModel={observedModel}
 																providerLabels={menuCatalog.providerLabels}
 																providerBadges={menuCatalog.providerBadges}
 																providerBalances={menuCatalog.providerBalances}
@@ -737,6 +757,7 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 																	/>
 																</Box>
 															)}
+															{editEfforts}
 														</Menu.Dropdown>
 													</Menu>
 												)}
@@ -928,10 +949,7 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 													{...inputMenu.menuProps}
 													{...MODEL_MENU_POSITIONING}
 													opened={menuOpenMobile}
-													onChange={(o) => {
-														if (!o && priceModel != null) return;
-														setMenuOpenMobile(o);
-													}}
+													onChange={setMenuOpenMobile}
 												>
 													<Menu.Target>
 														<ActionIcon
@@ -973,8 +991,9 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 															canFollowParent={canFollowParent}
 															inheritance={narrator.modelInheritance}
 															totalCostUsd={narrator.totalCostUsd}
-															onSelect={(v) => model.mutation.mutate({ id: narratorId, model: v })}
-															onShowPrice={setPriceModel}
+															onSelect={selectModel}
+															onShowPrice={showDetails}
+															observedModel={observedModel}
 															providerLabels={menuCatalog.providerLabels}
 															providerBadges={menuCatalog.providerBadges}
 															providerBalances={menuCatalog.providerBalances}
@@ -1038,6 +1057,7 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 																/>
 															</Box>
 														)}
+														{editEfforts}
 													</Menu.Dropdown>
 												</Menu>
 											)}
@@ -1160,11 +1180,18 @@ export function NarratorInteractionStatusBar(props: NarratorInteractionStatusBar
 					</>
 				)}
 			</NarratorStatusBar>
-			<ModelPriceModal
-				model={priceModel}
-				opened={priceModel != null}
-				onClose={() => setPriceModel(null)}
-			/>
+			{modelDialog && (
+				<ModelPriceModal
+					model={modelDialog.model}
+					initialEditModel={modelDialog.initialEditModel}
+					observedModel={observedModel}
+					onUseModel={selectModel}
+					onSetAsDefaultModel={model.onSetAsDefaultModel}
+					onSetAsSummaryModel={model.onSetAsSummaryModel}
+					opened
+					onClose={() => setModelDialog(null)}
+				/>
+			)}
 		</>
 	);
 }

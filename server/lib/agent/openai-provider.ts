@@ -19,7 +19,11 @@ import { applyProxyExemptions, resolveProxyForUrl } from "../net/proxy";
 import { getPrompt, getToolMessage, type Locale } from "../prompt-i18n";
 import { isNativeSearchChannelFirstEnabled } from "../search/native";
 import type { OpenAIProviderConfig } from "../settings";
-import { getReasoningEffortBlocklist, parseModelId, settings } from "../settings";
+import {
+	getReasoningEffortBlocklist,
+	parseModelId,
+	resolveDefaultReasoningEffort,
+} from "../settings";
 import { readWithTimeout } from "../stream-timeout";
 import { extractOpenAIUsage } from "../usage-tracking";
 import {
@@ -402,10 +406,7 @@ export function resolveCodexRequestReasoningEffort(
 	const profile = getEffectiveModelProfile(model, { codex: true });
 	const effort = resolveMetadataReasoning(
 		profile,
-		reasoningEffort ??
-			profile.reasoning.defaultLevel ??
-			settings.agent.defaultReasoningEffort ??
-			"max",
+		reasoningEffort ?? resolveDefaultReasoningEffort(undefined, model),
 		model,
 	);
 	// Fixed intensity intentionally resolves an enabled request to no effort.

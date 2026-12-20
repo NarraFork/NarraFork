@@ -208,7 +208,7 @@ async function selectProtocol(label: string) {
 
 async function submit() {
 	// linkedom does not implement the browser's button default form submission.
-	await click(button("addProviderContinue"));
+	await click(button("providerFlowSaveAndView"));
 	await act(async () => {
 		container
 			.querySelector("form")
@@ -409,14 +409,14 @@ describe("AddProviderPage interactions", () => {
 			form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
 		});
 		expect(added).toHaveLength(1);
-		expect(button("addProviderContinue").disabled).toBe(true);
+		expect(button("providerFlowSaveAndView").disabled).toBe(true);
 		await type("addProviderApiKey", "must-not-change-in-flight");
 		expect(field("addProviderApiKey").value).toBe("captured-key");
 		await act(async () => {
 			release();
 			await pending;
 		});
-		expect(button("addProviderContinue").disabled).toBe(false);
+		expect(button("providerFlowSaveAndView").disabled).toBe(false);
 	});
 
 	test("popular shows the requested providers in order and search spans the full catalog", async () => {
@@ -555,7 +555,7 @@ describe("AddProviderPage interactions", () => {
 		await selectOption("addProviderBilling", "addProviderBillingTokenPlan");
 		expect(field("addProviderApiKey").value).toBe("sk-payg-account");
 		expect(field("addProviderBaseUrl").value).toBe("");
-		expect(button("addProviderContinue").disabled).toBe(true);
+		expect(button("providerFlowSaveAndView").disabled).toBe(true);
 		await type("addProviderBaseUrl", "https://manual.example.test/v1");
 		await submit();
 		expect(added).toEqual([]);
@@ -575,7 +575,7 @@ describe("AddProviderPage interactions", () => {
 		expect(field("addProviderProtocol").value).toBe(i18n.t("addProviderOpenAIResponses"));
 		await selectOption("addProviderRegion", "addProviderRegionInternational");
 		expect(field("addProviderCluster").value).toBe("");
-		expect(button("addProviderContinue").disabled).toBe(true);
+		expect(button("providerFlowSaveAndView").disabled).toBe(true);
 	});
 
 	test("renders in the route content without a modal or explanatory paragraphs", async () => {
@@ -662,12 +662,12 @@ describe("AddProviderPage interactions", () => {
 		await click(preset("ZhiPu"));
 		for (const url of ["", "not-a-url", "ftp://example.com", "https://user:secret@example.com"]) {
 			await type("addProviderBaseUrl", url);
-			expect(button("addProviderContinue").disabled).toBe(true);
+			expect(button("providerFlowSaveAndView").disabled).toBe(true);
 			await submit();
 			expect(added).toEqual([]);
 		}
 		await type("addProviderBaseUrl", "http://localhost:8000/v1");
-		expect(button("addProviderContinue").disabled).toBe(false);
+		expect(button("providerFlowSaveAndView").disabled).toBe(false);
 	});
 
 	test("editing credentials and adding returns the complete draft exactly once", async () => {

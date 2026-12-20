@@ -62,6 +62,48 @@ test("Auto speed options don't depend on the last observed route or imply Codex 
 	}
 });
 describe("model-card reasoning selection", () => {
+	test("the active source's local default ranks below session and inheritance but above global", () => {
+		const summary = {
+			selection: { value: "auto:opaque", label: "Opaque" },
+			state: "observed" as const,
+			concreteValue: "one:opaque",
+			resolvedProvider: "one",
+			resolvedBareModel: "opaque",
+			settingsRevision: 1,
+			revision: "1",
+			reasoning: { levels: ["low", "high", "max"], canDisable: true, defaultLevel: "high" },
+			provenance: { reasoning: "discovered", reasoningDefault: "local-connection" },
+		};
+		const args = {
+			modelSummary: summary,
+			narratorReasoningEffort: null,
+			settingsData: { agent: { defaultReasoningEffort: "max" } },
+		};
+		expect(select("opaque", args).displayedReasoningEffort).toBe("high");
+		expect(
+			select("opaque", { ...args, inheritedReasoningEffort: "low" }).displayedReasoningEffort,
+		).toBe("low");
+		const explicit = select("opaque", {
+			...args,
+			narratorReasoningEffort: "none",
+			inheritedReasoningEffort: "low",
+		});
+		expect(explicit.displayedReasoningEffort).toBe("none");
+		expect(explicit.defaultReasoningEffort).toBe("low");
+		const next = {
+			...summary,
+			concreteValue: "two:opaque",
+			resolvedProvider: "two",
+			reasoning: { ...summary.reasoning, levels: ["high", "max"] },
+			provenance: { reasoning: "local-connection", reasoningDefault: "preset-model" },
+		};
+		expect(select("opaque", { ...args, modelSummary: next }).displayedReasoningEffort).toBe("max");
+		expect(
+			select("opaque", { ...args, modelSummary: next, narratorReasoningEffort: "low" })
+				.displayedReasoningEffort,
+		).toBe("high");
+	});
+
 	test.each([
 		"gpt-6.2-sol",
 		"gpt-6.2-astra",
@@ -231,6 +273,27 @@ describe("model-card reasoning selection", () => {
 		const selection = select(undefined, { modelCard: card, narratorReasoningEffort: "xhigh" });
 		expect(selection.reasoningEffortOptions).toEqual(["low", "medium", "high", "xhigh"]);
 		expect(selection.displayedReasoningEffort).toBe("xhigh");
+	});
+
+	test("local switch and default work independently of unknown or empty tiers", () => {
+		const query = { upstreamModelId: "unknown-relay-model" };
+		const selection = (canDisableReasoning: boolean, reasoningLevels?: []) =>
+			select(query.upstreamModelId, {
+				narratorReasoningEffort: null,
+				modelCard: resolveModelCard({
+					catalog,
+					query,
+					connectionOverride: {
+						reasoningLevels,
+						canDisableReasoning,
+						defaultReasoningLevel: canDisableReasoning ? "none" : undefined,
+					},
+				}),
+			});
+		expect(selection(false).reasoningEffortOptions).not.toContain("none");
+		expect(selection(false, []).supportsReasoningEffort).toBe(false);
+		expect(selection(true, []).reasoningEffortOptions).toEqual(["none"]);
+		expect(selection(true, []).displayedReasoningEffort).toBe("none");
 	});
 
 	test("local tiers bypass the preset-only historical xhigh migration", () => {

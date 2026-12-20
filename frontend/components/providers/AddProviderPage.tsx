@@ -602,7 +602,7 @@ export function AddProviderPage({
 										loading={submitting}
 										disabled={submitting || !activePreset || !isValidProviderDraft(draft)}
 									>
-										{t("addProviderContinue")}
+										{t("providerFlowSaveAndView")}
 									</Button>
 								</Group>
 							</Stack>

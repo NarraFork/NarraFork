@@ -52,6 +52,12 @@ export interface ModelDescription {
 	timeOfUsePrices?: TimeOfUsePriceGroup[];
 	modelOverride?: ModelOverride;
 	connectionOverride?: ModelOverride;
+	/** Editor only: baseline before either local scope is applied, and the generic catalog entry. */
+	automatic?: ModelOverride;
+	modelAutomatic?: ModelOverride;
+	limits?: Pick<ModelOverride, "contextWindow" | "maxOutputTokens">;
+	/** Allowed protocol exceptions for this binding, never inferred from its display label. */
+	protocols?: string[];
 }
 
 /** POST /api/model-catalog/models {models: string[]} */

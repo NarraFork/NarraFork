@@ -69,6 +69,41 @@ test("runtime route bound to narrator always reauthorizes even with an explicit 
 	expect((await draft.json()).state).toBe("not-observed");
 });
 
+test("protocol edits update one binding under the admin lock and never resurrect a shadowed value", async () => {
+	const model = "CommandCode:channel:demo";
+	const patch = (
+		expected: string | null,
+		protocol: string | null,
+		role: "user" | "admin" = "admin",
+	) =>
+		app(owner, role).request("/api/settings?view=runtime", {
+			method: "PATCH",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify({ modelProtocolChange: { model, expected, protocol } }),
+		});
+	const old = structuredClone(settings.agent);
+	try {
+		settings.agent.modelProtocols = { [model]: "openai-responses", "a:keep": "gemini-compatible" };
+		settings.agent.modelProtocolOverrides = {
+			[model]: "anthropic-messages",
+			"b:keep": "completions-compatible",
+		};
+		expect((await patch("anthropic-messages", null, "user")).status).toBe(403);
+		db.update(users).set({ role: "admin" }).where(eq(users.id, owner)).run();
+		expect((await patch(null, "openai-responses")).status).toBe(409);
+		expect((await patch("anthropic-messages", "gemini-compatible")).status).toBe(400);
+		expect((await patch("anthropic-messages", "completions-compatible")).status).toBe(200);
+		expect(settings.agent.modelProtocols?.[model]).toBe("completions-compatible");
+		expect(settings.agent.modelProtocolOverrides?.[model]).toBeUndefined();
+		expect((await patch("completions-compatible", null)).status).toBe(200);
+		expect(settings.agent.modelProtocols).toEqual({ "a:keep": "gemini-compatible" });
+		expect(settings.agent.modelProtocolOverrides).toEqual({ "b:keep": "completions-compatible" });
+	} finally {
+		settings.agent = old;
+		db.update(users).set({ role: "user" }).where(eq(users.id, owner)).run();
+	}
+});
+
 test("runtime settings HTTP stays small with huge prompts/providers; metadata endpoint does not guess auto", async () => {
 	settings.agent.defaultSystemPrompt = "private-system-prompt".repeat(100_000);
 	settings.agent.customModels = Array.from({ length: 10_000 }, (_, id) => ({

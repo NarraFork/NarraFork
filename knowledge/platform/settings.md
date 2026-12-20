@@ -40,6 +40,7 @@ anchors:
   - server/routes/data-directory-security.ts
   - shared/data-directory-security.ts
   - server/routes/settings.ts
+  - server/routes/model-runtime.test.ts
   - server/lib/__tests__/settings-docs.test.ts
   - server/lib/__tests__/settings-file-lock.test.ts
   - server/lib/__tests__/settings-manager-fields.test.ts
@@ -68,8 +69,11 @@ keywords:
   - autoReissue
   - installationId
   - UPDATE_SOURCE_CHANGED
+  - modelProtocolChange
+  - MODEL_PROTOCOL_CHANGED
+  - modelProtocolOverrides
 status: draft
-verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
+verified_at: cdbcd23a7edfbf90c3b767cfe202fbfcecfac000
 ---
 # 设置与数据目录
 
@@ -84,6 +88,10 @@ verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
 - 加载：`DEFAULTS`（`settings/defaults.ts`）与文件内容 `deepMerge`；文件不存在则以默认值创建（权限 0600，目录 0700，win32 除外）。允许 JSONC（注释、尾逗号），下次保存会改写为纯 JSON（`parseSettingsText`）。加载中包含大量旧键迁移与废弃键清理（`stripObsoleteSettingsKeys`）。
 - 保存 `saveSettings`：先校验保留策略（`storageRetention`、`tableRetention`，非法即抛错不落盘）等并规范化，再在 `withSettingsFileLock`（`settings.lock` 目录锁，等待 2 秒、15 秒视为陈旧）内「写临时文件再 rename」；保存时保留管理器面板单独改过的字段（`preserveExternalManagerFields`）。写完后把新值原地覆盖到单例上并递增 `getSettingsRevision()`、通知 `subscribeSettingsChanges` 的监听者。
 - 实例设置与用户偏好是两套：`settings` 是整个实例共享的状态，只有管理员能 `PATCH /api/settings`（`settingsUpdateLock` 串行化，先 `updateSettingsSchema` 校验，`expectedUpdateSettingsKey` 与当前更新源不符返回 409 `UPDATE_SOURCE_CHANGED`）；`GET /api/settings` 对管理员与普通用户返回不同视图（`buildSettingsResponse(settings, { admin })`）。每个用户自己的偏好在 `user_preferences` 表，经 `/api/user-preferences`（`routes/user-preferences.ts`，校验在 `validators/settings.ts:updateUserPreferencesSchema`），前端 `useUserPreferences` 读写，`user_preferences:changed` 事件 → WS `user_preferences_changed` → `useUserPreferencesChangeSync` 让各标签页失效重取。
+- [模型详情](../agent/model-catalog/catalog.md)通过管理员 `PATCH /api/settings` 传 `modelProtocolChange: { model, protocol, expected }`，不能同时提交整张协议表。锁内按 `provider:model` 取 `agent.modelProtocolOverrides` 优先、`agent.modelProtocols` 次之的当前值，与 `expected` 不符返回 409 `MODEL_PROTOCOL_CHANGED`。
+  - 指定协议须在 `switchableModelProtocols` 内；保存到 `agent.modelProtocols`，移除同键旧覆盖，不改其他模型。
+  - `protocol: null` 同时清掉两张表的该键，避免露出旧值；`modelProtocolChange` 本身不落盘。权限、冲突、可切换集合与清除行为见 `server/routes/model-runtime.test.ts`。
+- `useInstanceSettings` 的实例草稿与供应商表单分开保存。服务端模型引用或 `hiddenModels` 更新时重设基线，只同步本地未改的字段；显隐有变化才提交 `hiddenModels`。放弃草稿恢复整个实例快照。
 - 会话 UI 用 `GET /api/settings/runtime`：`settings/runtime.ts:buildRuntimeSettings` 从配置与只读运行时事实直接白名单构造（模型标识、reasoning/反思/压缩/提醒参数、outline、requestEvidence、revision），响应上限 8 KiB，不调用完整 `buildSettingsResponse`，不带 providers、prompt、密钥/头部、完整模型目录或额度图。管理员额外得到小型更新源与 `updateSettingsKey`；`PATCH /api/settings?view=runtime` 保持原管理员写入与冲突前置条件，只改变返回视图。
 - runtime 的 `summaryModelAvailable` 是纯只读三态：缓存配置可证为 true/false，未观察的 auto/未固定聚合/插件等返回 null，不调用执行 resolver 或以候选首项推导就绪；只有明确 false 才强制摘要模型设置。设置/插件等变化通过小型 revision 标记失效，未知不伪装成失败（`settings/runtime-readiness.ts`）。
 - `/api/user-preferences` 读偏好行走读 Worker（`prefsRead`：`worker-required`、带请求 signal、`maxRows: 1`，不回退主线程）；所有写合并 JSON 列的路由（完整 PATCH、`graph-viewports`、`plugin-overlays`、Spec 布局等）都持 `userPreferencesLock`，锁内读到的值不会被别的写覆盖（`routes/user-preferences.ts`）。

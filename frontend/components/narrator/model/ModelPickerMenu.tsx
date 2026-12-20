@@ -94,7 +94,15 @@ export function ModelPickerMenu({
 				</Menu>
 			</Tooltip>
 			{priceModel && (
-				<ModelPriceModal model={priceModel} opened onClose={() => setPriceModel(null)} />
+				<ModelPriceModal
+					model={priceModel}
+					opened
+					onClose={() => setPriceModel(null)}
+					onUseModel={(model) => {
+						onChange(model);
+						setOpened(false);
+					}}
+				/>
 			)}
 		</>
 	);

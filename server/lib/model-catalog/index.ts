@@ -646,10 +646,17 @@ export function getEffectiveModelCard(model: string): ModelCard & { resolvedQuer
 /** Typed runtime reads for a full model value (`provider:model`); `card` is read-only. */
 export function getEffectiveModelProfile(
 	model: string,
-	options: { own?: boolean; codex?: boolean } = {},
+	options: { own?: boolean; codex?: boolean; automatic?: boolean } = {},
 ): ModelProfile & { card: Readonly<ModelCard> } {
 	const lookup = queryForModel(model);
-	const card = effectiveCard(model, options.own ?? true, lookup);
+	// Editing must not replace the request's memoized, fully resolved card.
+	const card = options.automatic
+		? resolveModelCard({
+				catalog: requestSnapshots.getStore()?.catalog ?? active,
+				query: lookup.query,
+				discovered: checkedDiscovery(lookup.query, lookup.discovered),
+			})
+		: effectiveCard(model, options.own ?? true, lookup);
 	const profile = modelProfile(card);
 	const { query, gatewayEffortLevels } = lookup;
 	profile.reasoning = resolveRouteReasoning(profile.reasoning, card, {
@@ -661,6 +668,16 @@ export function getEffectiveModelProfile(
 		effortLevels: gatewayEffortLevels,
 	});
 	return { ...profile, card };
+}
+
+/** Generic model defaults for the editor, before channel, discovery or local changes. */
+export function getPresetModelProfile(modelId: string): ModelProfile {
+	return modelProfile(
+		resolveModelCard({
+			catalog: requestSnapshots.getStore()?.catalog ?? active,
+			query: { upstreamModelId: modelId },
+		}),
+	);
 }
 
 /** Which catalog entry a model value is, without resolving its metadata. */
@@ -765,17 +782,30 @@ export function setModelOverride(
 	if (scope === "connection" && !target.includes(":"))
 		throw new OverrideValidationError("key", "Expected a provider:model value");
 	const override = input === null ? undefined : normalizeOverride(input);
-	if (override?.defaultReasoningLevel && !override.reasoningLevels) {
+	const level = override?.defaultReasoningLevel;
+	if (
+		override &&
+		level &&
+		(level === "none" ? override.canDisableReasoning === undefined : !override.reasoningLevels)
+	) {
 		const inherited =
 			scope === "connection"
-				? getEffectiveModelProfile(target, { own: false }).reasoning.levels
-				: modelProfile(resolveModelCard({ catalog: active, query: { upstreamModelId: target } }))
-						.reasoning.levels;
-		if (inherited && !inherited.includes(override.defaultReasoningLevel))
+				? getEffectiveModelProfile(target, { own: false }).reasoning
+				: getPresetModelProfile(target).reasoning;
+		const levels = override.reasoningLevels ?? inherited.levels;
+		if (level === "none") {
+			const canDisable = inherited.canDisable ?? levels?.length !== 0;
+			if (!canDisable && !override.reasoningLevels?.includes("none"))
+				throw new OverrideValidationError(
+					"defaultReasoningLevel",
+					"Reasoning cannot be turned off",
+				);
+		} else if (levels && !levels.includes(level)) {
 			throw new OverrideValidationError(
 				"defaultReasoningLevel",
-				`Default reasoning level "${override.defaultReasoningLevel}" is not one this model offers (${inherited.join(", ") || "none"})`,
+				`Default reasoning level "${level}" is not one this model offers (${levels.join(", ") || "none"})`,
 			);
+		}
 	}
 	const models = new Map(overrides.models);
 	const connections = new Map(overrides.connections);

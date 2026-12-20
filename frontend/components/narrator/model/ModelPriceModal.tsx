@@ -1,313 +1,488 @@
 import {
+	Accordion,
 	Alert,
 	Badge,
 	Button,
-	Divider,
 	Group,
 	Loader,
 	Modal,
+	Radio,
 	Stack,
 	Text,
-	Tooltip,
+	UnstyledButton,
 } from "@mantine/core";
-import { timeOfUsePriceGroups } from "@shared/model-catalog/card";
-import { modelProfile } from "@shared/model-catalog/profile";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { useCallback, useState } from "react";
+import { lazy, Suspense, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useCurrentUser } from "../../../hooks/useAuth";
-import { useActualResolvedModelCard } from "../../../hooks/useModelCatalog";
-import { api } from "../../../lib/api";
-import type { ModelOption } from "../../../lib/constants";
-import { formatLocaleNumber } from "../../../lib/intl-format";
-import { Z } from "../../../lib/z-index";
 import {
-	COMMAND_CODE_PROTOCOL_OPTIONS,
-	ModelProtocolSelect,
-} from "../../providers/ModelProtocolSelect";
+	invalidateModelCatalog,
+	useModelDescription,
+	useModelDescriptions,
+} from "../../../hooks/useModelCatalog";
+import { useAllModels } from "../../../hooks/useModels";
+import { RUNTIME_SETTINGS_QUERY_KEY } from "../../../hooks/useRuntimeSettings";
+import { api } from "../../../lib/api";
+import { isAutoModelOptionValue, type ModelOption } from "../../../lib/constants";
+import { isModelUnavailable, modelSourceStatus, modelSources } from "../../../lib/model-groups";
+import { modelProviderPrefix } from "../../../lib/model-search";
+import { Z } from "../../../lib/z-index";
+import { formatWindow } from "../../providers/ContextWindowField";
+import { MODEL_PROTOCOL_OPTIONS, ModelProtocolSelect } from "../../providers/ModelProtocolSelect";
 import type { CustomApiProtocol } from "../../providers/types";
-import { ModelOverrideEditor, TimeOfUsePrices } from "../../settings/ModelOverrideEditor";
+import { ModelOverrideEditor } from "../../settings/ModelOverrideEditor";
+import { ModelBillingDetails } from "./ModelBillingDetails";
 
-/** Format a per-1M-token RMB price, trimming trailing zeros (max 6 decimals). */
-function fmtPrice(value: number | string | undefined, unit: string): string {
-	if (value == null) return "—";
-	const n = Number(value);
-	if (!Number.isFinite(n)) return "—";
-	// Fixed 6-decimal precision preserves tiny per-token prices; trimming the
-	// trailing zeros avoids noise like "30.000000" for round prices.
-	const fixed = n.toFixed(6).replace(/\.?0+$/, "");
-	return `${fixed} ${unit}`;
-}
+const CreateNarratorModal = lazy(() =>
+	import("../CreateNarratorModal").then((m) => ({ default: m.CreateNarratorModal })),
+);
+const ModelTestDialog = lazy(() =>
+	import("../../providers/ModelTestDialog").then((m) => ({ default: m.ModelTestDialog })),
+);
 
-function fmtTokenUnit(unit: number | undefined): string {
-	const n = Number(unit ?? 1_000_000);
-	if (n === 1_000_000) return "1M";
-	return formatLocaleNumber(n);
-}
-
-function PriceRow({ label, value }: { label: string; value: string }) {
-	return (
-		<Group justify="space-between" gap="xs" wrap="nowrap">
-			<Text size="sm" c="dimmed">
-				{label}
-			</Text>
-			<Text size="sm" fw={500}>
-				{value}
-			</Text>
-		</Group>
-	);
-}
-
-/**
- * Read-only price details for a NUG model. The billing truth is the RMB
- * per-1M-token price; official USD price / exchange rate / discount are
- * auxiliary display values.
- */
-export function ModelPriceModal({
-	model,
-	opened,
-	onClose,
-}: {
+interface DetailsProps {
 	model: ModelOption | null;
 	opened: boolean;
 	onClose: () => void;
-}) {
-	const { t } = useTranslation("narrator");
-	const { t: ts } = useTranslation("settings");
+	/** A shortcut from the session's effort menu, not a change to its selection. */
+	initialEditModel?: string;
+	observedModel?: string;
+	onUseModel?: (value: string) => void;
+	onSetAsDefaultModel?: (value: string) => void;
+	onSetAsSummaryModel?: (value: string) => void;
+	/** Hidden or retired entries remain inspectable. */
+	readOnlySelection?: boolean;
+	hasUnsavedChanges?: boolean;
+	defaultModel?: string;
+	summaryModel?: string;
+}
+
+/** Keep the existing entry point for the picker and provider list. No catalog reads while closed. */
+export function ModelPriceModal(props: DetailsProps) {
+	if (!props.opened || !props.model) return null;
+	return <Details key={props.model.value} {...props} model={props.model} />;
+}
+
+function Details({
+	model,
+	onClose,
+	initialEditModel,
+	observedModel,
+	onUseModel,
+	onSetAsDefaultModel,
+	onSetAsSummaryModel,
+	readOnlySelection,
+	hasUnsavedChanges,
+	defaultModel,
+	summaryModel,
+}: DetailsProps & { model: ModelOption }) {
+	const { t } = useTranslation("settings");
+	const { t: tn } = useTranslation("narrator");
 	const { data: user } = useCurrentUser();
-	const qc = useQueryClient();
-	const actual = useActualResolvedModelCard(opened ? model?.value : undefined);
-	// 每个模型一个 ModelTrace 舱（隐藏叙述者）；这个查询决定“历史”按钮可不可点。
+	const admin = user?.role === "admin";
+	const {
+		allModels,
+		autoModels,
+		settingsData,
+		providerLabels,
+		readiness,
+		defaultModelValue,
+		summaryModelValue,
+		modelsLoading,
+		modelsError,
+		autoModelsLoading,
+		autoModelsError,
+		hiddenModels,
+		disabledProviders,
+	} = useAllModels();
 	const navigate = useNavigate();
-	const traceModelValue = opened ? (model?.value ?? "") : "";
-	const { data: traceTarget } = useQuery({
-		queryKey: ["modeltrace-narrator", traceModelValue],
-		queryFn: () => api.getModelTraceNarrator(traceModelValue),
-		enabled: Boolean(traceModelValue),
-		staleTime: 30_000,
-	});
-	const traceNarratorId = traceTarget?.narratorId ?? null;
-	const reference = actual.data ? modelProfile(actual.data).referencePricing : undefined;
-	const timeOfUsePrices = actual.data ? timeOfUsePriceGroups(actual.data.metadata) : [];
-	const [editorOpen, setEditorOpen] = useState(false);
-	const readOnly = user?.role !== "admin";
-	// 协议分两层，都与 catalog 快照无关，因此在这里读写：
-	// provider 层（设置页模型行写的 modelProtocols）与本地覆盖层（本对话框单独保存的
-	// modelProtocolOverrides，优先级更高；删除键即恢复继承 provider 层）。
-	const { data: settingsData } = useQuery({
-		queryKey: ["settings"],
-		queryFn: api.getSettings,
-		enabled: opened,
-	});
-	const agentSettings = (settingsData?.agent ?? {}) as {
-		modelProtocols?: Record<string, CustomApiProtocol>;
-		modelProtocolOverrides?: Record<string, CustomApiProtocol>;
-	};
-	const providerProtocols = agentSettings.modelProtocols ?? {};
-	const localProtocols = agentSettings.modelProtocolOverrides ?? {};
-	const modelValue = model?.value;
-	const saveModelProtocol = useCallback(
-		async (protocol: CustomApiProtocol | null) => {
-			if (!modelValue) return;
-			const next = { ...localProtocols };
-			if (protocol) next[modelValue] = protocol;
-			else delete next[modelValue];
-			await api.updateSettings({ agent: { modelProtocolOverrides: next } });
-			await qc.invalidateQueries({ queryKey: ["settings"] });
-		},
-		[localProtocols, modelValue, qc],
+	const [selection, setSelection] = useState(model.value);
+	const [editing, edit] = useState(initialEditModel);
+	const [testing, test] = useState<string>();
+	const [creating, create] = useState<string>();
+	const byValue = useMemo(() => new Map(allModels.map((m) => [m.value, m])), [allModels]);
+	const auto = autoModels.find(
+		(row) => row.value === model.value || row.autoSources?.some((s) => s.value === model.value),
 	);
-	const pricing = model?.pricing;
-	const referencePrice = (value: string | null | undefined) =>
-		value === undefined
-			? ts("catalog.unreported")
-			: value === null
-				? ts("catalog.unknown")
-				: value === "0"
-					? ts("catalog.free")
-					: value;
-	// Only the fallback is translated — a unitName the gateway reported is the
-	// billing currency and must be shown verbatim.
-	const unit = pricing?.unitName ?? t("modelPrice.unitFallback");
-	const tokenUnit = pricing?.tokenUnit;
-	const isCredit = pricing?.billingMode === "credit";
-	const usdRate = Number(model?.usdRate ?? 0);
-	const mult = Number(model?.channelMultiplier ?? 1) || 1;
-
-	// Actual discount = effective RMB input price / (official USD input × rate).
-	// Circle multiplier = actual discount × rate (assuming 1 balance = 1 USD).
-	let discount = "";
-	let circleMultiplier = "";
-	if (!isCredit) {
-		const usd = Number(reference?.input);
-		const rmb = Number(pricing?.input ?? 0);
-		if (usd > 0 && usdRate > 0) {
-			const d = (rmb * mult) / (usd * usdRate);
-			if (d > 0) {
-				discount = `${d.toFixed(2)}x`;
-				circleMultiplier = `${(d * usdRate).toFixed(2)}x`;
-			}
-		}
-	}
-
+	const logical = auto ?? model;
+	// An unresolved role or auto reference must never become the key of a connection override.
+	const sources = useMemo(
+		() =>
+			auto
+				? modelSources(auto, byValue)
+				: modelProviderPrefix(model.value)
+					? modelSources(model, byValue)
+					: [],
+		[auto, byValue, model],
+	);
+	const descriptions = useModelDescriptions(sources.map((s) => s.value));
+	const status = (s: ModelOption) =>
+		disabledProviders.has(s.provider ?? "") ? "unavailable" : modelSourceStatus(s, readiness);
+	const usable = (s: ModelOption) => !isModelUnavailable(status(s)) && !hiddenModels.has(s.value);
+	const automatic = selection === auto?.value;
+	const chosen = automatic
+		? (sources.find((s) => s.value === observedModel && usable(s)) ?? sources.find(usable))
+		: sources.find((s) => s.value === selection);
+	const allowed = !readOnlySelection && chosen && usable(chosen);
+	const showRouteChoice = auto && (sources.length > 1 || model.value !== auto.value);
+	const applySelection = (v: string) => {
+		if (onUseModel) {
+			onUseModel(v);
+			onClose();
+		} else create(v);
+	};
+	const assign = (cb: (v: string) => void) => {
+		cb(selection);
+		onClose();
+	};
+	const sourceName = (s: ModelOption) => providerLabels[s.provider ?? ""] || s.provider || s.value;
+	const missing = isAutoModelOptionValue(model.value) && !auto;
+	if (creating)
+		return (
+			<Suspense fallback={<Loader size="sm" />}>
+				<CreateNarratorModal
+					opened
+					initialModel={creating}
+					onClose={onClose}
+					onCreated={({ id }) =>
+						void navigate({ to: "/narrators/$narratorId", params: { narratorId: id } })
+					}
+				/>
+			</Suspense>
+		);
+	if (testing)
+		return (
+			<Suspense fallback={<Loader size="sm" />}>
+				<ModelTestDialog opened modelValue={testing} onClose={() => test(undefined)} />
+			</Suspense>
+		);
+	if (editing && modelProviderPrefix(editing))
+		return (
+			<SourceSettings
+				key={editing}
+				model={editing}
+				displayName={`${logical.label} · ${sourceName(sources.find((s) => s.value === editing) ?? model)}`}
+				settingsData={settingsData}
+				admin={admin}
+				onClose={onClose}
+				onBack={() => edit(undefined)}
+				onTest={() => test(editing)}
+			/>
+		);
 	return (
 		<Modal
-			opened={opened}
-			onClose={() => {
-				setEditorOpen(false);
-				onClose();
-			}}
-			title={model?.label ?? t("modelPrice.title")}
+			opened
+			onClose={onClose}
 			centered
-			size="md"
+			size="lg"
 			zIndex={Z.modal}
+			title={<Text fw={600}>{logical.label}</Text>}
 		>
-			<Stack gap="sm" mb="md">
-				{model?.value && (
-					<Tooltip label={t("modelTrace.openHistoryHint")} disabled={Boolean(traceNarratorId)}>
-						<span style={{ display: "inline-flex" }}>
-							<Button
-								size="xs"
-								variant="subtle"
-								disabled={!traceNarratorId}
-								onClick={() => {
-									if (!traceNarratorId) return;
-									onClose();
-									navigate({
-										to: "/narrators/$narratorId",
-										params: { narratorId: traceNarratorId },
-									});
-								}}
-							>
-								{t("modelTrace.openHistory")}
-							</Button>
-						</span>
-					</Tooltip>
-				)}
-				{actual.isFetching && <Loader size="sm" />}
-				{actual.error && <Alert color="red">{actual.error.message}</Alert>}
-				{actual.data && (
+			<Stack gap="sm">
+				{modelsError && <Alert color="red">{modelsError.message}</Alert>}
+				{missing && autoModelsError && <Alert color="orange">{autoModelsError.message}</Alert>}
+				{modelsLoading || (missing && autoModelsLoading) ? (
+					<Loader size="sm" />
+				) : !sources.length ? (
+					<Text size="sm" c="dimmed">
+						{t("modelFlow.noSource")}
+					</Text>
+				) : (
 					<>
-						<Text size="sm">
-							{actual.data.modelId
-								? ts("catalog.matched", { name: actual.data.modelId })
-								: ts("catalog.unmatched")}
-						</Text>
-						{(!timeOfUsePrices.length ||
-							reference?.input !== undefined ||
-							reference?.output !== undefined) && (
-							<Text size="sm">
-								{ts("catalog.reference")}: {referencePrice(reference?.input)} /{" "}
-								{referencePrice(reference?.output)}
+						<Group gap="xs">
+							<Text size="sm" fw={500}>
+								{t("modelFlow.sources")}
+							</Text>
+							{chosen && (
+								<Text size="xs" c="dimmed">
+									{t(automatic ? "modelFlow.expected" : "modelFlow.pinned", {
+										name: sourceName(chosen),
+									})}
+								</Text>
+							)}
+						</Group>
+						<Radio.Group
+							value={selection}
+							onChange={setSelection}
+							aria-label={t("modelFlow.sources")}
+						>
+							<Stack gap={0}>
+								{showRouteChoice && (
+									<Radio
+										size="sm"
+										p="xs"
+										value={auto.value}
+										label={t("modelFlow.auto")}
+										disabled={!sources.some(usable)}
+										styles={{
+											root: {
+												background: automatic ? "var(--mantine-color-indigo-light)" : undefined,
+											},
+											body: { alignItems: "center" },
+											labelWrapper: { flex: 1 },
+											label: { display: "block", cursor: "pointer" },
+										}}
+									/>
+								)}
+								{sources.map((s, index) => {
+									const info = descriptions[index]?.data;
+									const fields = info?.effective;
+									const tiers = fields?.reasoningLevels?.value;
+									const price = fields?.prices?.value;
+									const facts = [
+										fields?.contextWindow &&
+											fields.contextWindow.origin !== "default" &&
+											formatWindow(fields.contextWindow.value),
+										fields?.inputModalities?.value.includes("image") && t("catalog.modality.image"),
+										fields?.nativeSearch?.value && t("modelFlow.web"),
+										auto?.autoSources?.find((entry) => entry.value === s.value)?.subscription
+											? tn("autoSourceSubscription")
+											: price?.input != null && price.output != null
+												? t("modelFlow.rates", { input: price.input, output: price.output })
+												: null,
+									].filter(Boolean);
+									const last = observedModel === s.value;
+									const text = (
+										<Stack gap={2} miw={0}>
+											<Group gap={6}>
+												<Text size="sm" fw={500}>
+													{sourceName(s)}
+												</Text>
+												<Badge
+													size="xs"
+													variant="light"
+													color={
+														status(s) === "ready"
+															? "teal"
+															: status(s) === "unknown"
+																? "gray"
+																: "orange"
+													}
+												>
+													{t(`modelFlow.${status(s)}`)}
+												</Badge>
+												{last && (
+													<Badge size="xs" variant="light">
+														{t("modelFlow.last")}
+													</Badge>
+												)}
+											</Group>
+											{facts.length > 0 && <Text size="xs">{facts.join(" · ")}</Text>}
+											{tiers && (
+												<Text size="xs" c="dimmed">
+													{t("modelFlow.efforts", {
+														values:
+															[
+																...new Set([
+																	...(fields?.canDisableReasoning?.value ? ["none"] : []),
+																	...tiers,
+																]),
+															]
+																.map((level) => tn(`reasoning_${level}`, { defaultValue: level }))
+																.join(" / ") || t("catalog.none"),
+													})}
+												</Text>
+											)}
+											{descriptions[index]?.error && (
+												<Text c="red" size="xs">
+													{descriptions[index].error?.message}
+												</Text>
+											)}
+										</Stack>
+									);
+									return (
+										<Group
+											key={s.value}
+											p="xs"
+											gap="xs"
+											wrap="nowrap"
+											style={{
+												borderBottom: "1px solid var(--mantine-color-default-border)",
+												background:
+													selection === s.value && sources.length > 1
+														? "var(--mantine-color-indigo-light)"
+														: undefined,
+											}}
+										>
+											{showRouteChoice ? (
+												<Radio
+													size="sm"
+													value={s.value}
+													disabled={!usable(s)}
+													label={text}
+													style={{ flex: 1, minWidth: 0 }}
+													styles={{
+														body: { alignItems: "center" },
+														labelWrapper: { minWidth: 0, flex: 1 },
+														label: { display: "block", cursor: "pointer" },
+													}}
+												/>
+											) : (
+												<UnstyledButton
+													style={{ flex: 1, minWidth: 0 }}
+													onClick={() => edit(s.value)}
+												>
+													{text}
+												</UnstyledButton>
+											)}
+											<Button variant="subtle" size="compact-xs" onClick={() => edit(s.value)}>
+												{admin ? t("modelFlow.configure") : t("modelFlow.parameters")}
+											</Button>
+										</Group>
+									);
+								})}
+							</Stack>
+						</Radio.Group>
+						{!allowed && !readOnlySelection && (
+							<Text c="orange" size="sm">
+								{t("modelFlow.noSource")}
 							</Text>
 						)}
-						<TimeOfUsePrices groups={timeOfUsePrices} />
-						{modelValue && !readOnly && (
-							<Group gap="xs" align="center">
-								<Text size="sm">{ts("catalog.protocol")}</Text>
-								<ModelProtocolSelect
-									value={localProtocols[modelValue] ?? null}
-									onChange={(protocol) => void saveModelProtocol(protocol)}
-									dropdownZIndex={Z.modal + 1}
-									protocols={
-										modelValue.startsWith("CommandCode:")
-											? COMMAND_CODE_PROTOCOL_OPTIONS
-											: undefined
-									}
-								/>
-								{providerProtocols[modelValue] && localProtocols[modelValue] === undefined && (
-									<Text size="xs" c="dimmed">
-										{ts("catalog.protocolProviderLayer")}
-									</Text>
-								)}
+						{chosen && (
+							<Accordion keepMounted={false} variant="default" chevronSize={14}>
+								<Accordion.Item value="billing">
+									<Accordion.Control py={0}>
+										<Text size="sm">{t("modelFlow.billing")}</Text>
+									</Accordion.Control>
+									<Accordion.Panel>
+										<ModelBillingDetails key={chosen.value} model={chosen} onClose={onClose} />
+									</Accordion.Panel>
+								</Accordion.Item>
+							</Accordion>
+						)}
+						{!readOnlySelection && (
+							<Group justify="space-between" gap="xs">
+								<Group gap={6}>
+									{admin && onSetAsDefaultModel && (
+										<Button
+											variant="light"
+											size="xs"
+											disabled={!allowed || selection === (defaultModel ?? defaultModelValue)}
+											onClick={() => assign(onSetAsDefaultModel)}
+										>
+											{selection === (defaultModel ?? defaultModelValue)
+												? t("modelFlow.default")
+												: tn("setAsDefaultModel")}
+										</Button>
+									)}
+									{admin && onSetAsSummaryModel && (
+										<Button
+											variant="subtle"
+											size="xs"
+											disabled={!allowed || selection === (summaryModel ?? summaryModelValue)}
+											onClick={() => assign(onSetAsSummaryModel)}
+										>
+											{tn("setAsSummaryModel")}
+										</Button>
+									)}
+								</Group>
+								<Button
+									size="xs"
+									disabled={!allowed || !!hasUnsavedChanges}
+									onClick={() => applySelection(selection)}
+								>
+									{t(onUseModel ? "modelFlow.use" : "modelFlow.create")}
+								</Button>
 							</Group>
 						)}
-						<Group>
-							<Button size="xs" variant="light" onClick={() => setEditorOpen(true)}>
-								{ts("catalog.editParameters")}
-							</Button>
-						</Group>
+						{hasUnsavedChanges && (
+							<Text size="xs" c="dimmed">
+								{t("modelFlow.unsaved")}
+							</Text>
+						)}
 					</>
 				)}
-				<Divider label={ts("catalog.actualPricing")} />
 			</Stack>
-			{!model || !pricing ? (
-				<Text size="sm" c="dimmed">
-					{t("modelPrice.unavailable")}
-				</Text>
-			) : (
-				<Stack gap="sm">
-					<Group gap="xs">
-						{model.channel && (
-							<Badge variant="light" color="gray">
-								{model.channel}
-							</Badge>
-						)}
-						<Badge variant="light" color={isCredit ? "violet" : "blue"}>
-							{isCredit ? t("modelPrice.billingCredit") : t("modelPrice.billingToken")}
-						</Badge>
-						{model.contextWindow != null && model.contextWindow > 0 && (
-							<Text size="xs" c="dimmed">
-								{t("modelPrice.context", {
-									tokens: formatLocaleNumber(Math.trunc(model.contextWindow)),
-								})}
-							</Text>
-						)}
-					</Group>
-
-					{isCredit ? (
-						<PriceRow
-							label={t("modelPrice.creditUnitPrice")}
-							value={fmtPrice(pricing.credit, unit)}
-						/>
-					) : (
-						<Stack gap={4}>
-							<Text size="xs" c="dimmed">
-								{t("modelPrice.unitPriceHeading", {
-									unit,
-									tokenUnit: fmtTokenUnit(tokenUnit),
-								})}
-							</Text>
-							<PriceRow label={t("modelPrice.input")} value={fmtPrice(pricing.input, unit)} />
-							<PriceRow label={t("modelPrice.output")} value={fmtPrice(pricing.output, unit)} />
-							{pricing.cacheCreationInput != null && (
-								<PriceRow
-									label={t("modelPrice.cacheWrite")}
-									value={fmtPrice(pricing.cacheCreationInput, unit)}
-								/>
-							)}
-							{pricing.cacheReadInput != null && (
-								<PriceRow
-									label={t("modelPrice.cacheRead")}
-									value={fmtPrice(pricing.cacheReadInput, unit)}
-								/>
-							)}
-							{usdRate > 0 && (
-								<PriceRow
-									label={t("modelPrice.referenceRate")}
-									value={`1 USD = ${usdRate} ${unit}`}
-								/>
-							)}
-							{discount && <PriceRow label={t("modelPrice.effectiveDiscount")} value={discount} />}
-							{circleMultiplier && (
-								<PriceRow label={t("modelPrice.circleMultiplier")} value={circleMultiplier} />
-							)}
-						</Stack>
-					)}
-
-					<Text size="xs" c="dimmed">
-						{t("modelPrice.footnote", { unit })}
-					</Text>
-				</Stack>
-			)}
-			{editorOpen && (
-				<ModelOverrideEditor
-					model={modelValue}
-					opened={editorOpen}
-					onClose={() => setEditorOpen(false)}
-				/>
-			)}
 		</Modal>
+	);
+}
+
+function SourceSettings({
+	model,
+	displayName,
+	settingsData,
+	admin,
+	onBack,
+	onClose,
+	onTest,
+}: {
+	model: string;
+	displayName: string;
+	settingsData: ReturnType<typeof useAllModels>["settingsData"];
+	admin: boolean;
+	onBack: () => void;
+	onClose: () => void;
+	onTest: () => void;
+}) {
+	const { t } = useTranslation("settings");
+	const qc = useQueryClient();
+	const { data } = useModelDescription(model, true, true);
+	const protocol: CustomApiProtocol | null =
+		settingsData?.agent?.modelProtocolOverrides?.[model] ??
+		settingsData?.agent?.modelProtocols?.[model] ??
+		null;
+	const [draft, set] = useState<{
+		expected: CustomApiProtocol | null;
+		next: CustomApiProtocol | null;
+	}>();
+	const options = MODEL_PROTOCOL_OPTIONS.filter((p) => data?.protocols?.includes(p));
+	const value = draft ? draft.next : protocol;
+	const change = (next: CustomApiProtocol | null) =>
+		set({ expected: draft ? draft.expected : protocol, next });
+	const save = async () => {
+		if (!draft) return;
+		try {
+			const next = await api.updateSettings({
+				modelProtocolChange: { model, protocol: draft.next, expected: draft.expected },
+			});
+			qc.setQueryData(["settings"], next);
+			await Promise.all([
+				invalidateModelCatalog(qc),
+				qc.invalidateQueries({ queryKey: RUNTIME_SETTINGS_QUERY_KEY }),
+				qc.invalidateQueries({ queryKey: ["admin", "settings"] }),
+			]);
+			set(undefined);
+		} catch (error) {
+			void qc.invalidateQueries({ queryKey: ["settings"] });
+			throw new Error(
+				t("modelFlow.protocolFailed", {
+					error: error instanceof Error ? error.message : String(error),
+				}),
+			);
+		}
+	};
+	return (
+		<ModelOverrideEditor
+			model={model}
+			displayName={displayName}
+			opened
+			onBack={onBack}
+			onClose={onClose}
+			onTest={admin ? onTest : undefined}
+			extraSettings={
+				admin && settingsData && data?.protocols && (options.length > 0 || protocol)
+					? {
+							control: (
+								<Stack gap={4}>
+									<Text size="sm" fw={500}>
+										{t("modelProtocol")}
+									</Text>
+									<ModelProtocolSelect
+										value={value}
+										onChange={change}
+										protocols={options}
+										dropdownZIndex={Z.modal + 2}
+									/>
+								</Stack>
+							),
+							dirty: !!draft && draft.next !== draft.expected,
+							canReset: value !== null,
+							save,
+							reset: () => change(null),
+						}
+					: undefined
+			}
+		/>
 	);
 }

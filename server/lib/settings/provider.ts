@@ -15,6 +15,7 @@ import { ERROR_CATALOG } from "@shared/error-catalog";
 import { modelProfile } from "@shared/model-catalog/profile";
 import { parseModelId } from "@shared/model-id";
 import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
+import { localReasoningEffort, type ReasoningEffort } from "@shared/reasoning-effort";
 import { selectTokenDanceProtocol } from "@shared/tokendance";
 import { getCodexManager } from "../codex-manager";
 import { resolveCommandCodeToken } from "../commandcode-manager";
@@ -1031,19 +1032,17 @@ export function isGeminiProvider(prefix?: string): boolean {
 	return !!getGeminiProviderConfig(prefix);
 }
 
-/**
- * The single global default reasoning effort. Applies to every model; each
- * provider clamps it down to the model's supported tiers at request time.
- * Per-provider default fields (codex/anthropic/customApi) are no longer
- * consumed — the global `agent.defaultReasoningEffort` is the sole source.
- *
- * The `provider`/`model` params are kept for call-site compatibility but
- * intentionally unused.
- */
-export function resolveDefaultReasoningEffort(
-	_provider?: string,
-	_model?: string,
-): "none" | "low" | "medium" | "high" | "xhigh" | "max" | undefined {
+/** Resolve after routing. Adapters clamp the desired tier against this source at request time. */
+export function resolveDefaultReasoningEffort(provider?: string, model?: string): ReasoningEffort {
+	if (model) {
+		const value = provider && !model.includes(":") ? `${provider}:${model}` : model;
+		const { card, reasoning } = getEffectiveModelProfile(value);
+		const local = localReasoningEffort(
+			reasoning.defaultLevel,
+			card.provenance.default_reasoning_effort?.layer,
+		);
+		if (local) return local;
+	}
 	return s().agent.defaultReasoningEffort ?? "max";
 }
 
@@ -1367,8 +1366,8 @@ export interface ModelContextWindowResolution {
 export function resolveModelContextWindow(
 	model: string,
 	provider: string,
-	/** `own: false` skips the provider entry's own window: what clearing it would leave. */
-	options: { own?: boolean } = {},
+	/** `own: false` skips this binding. `automatic` skips both local scopes. */
+	options: { own?: boolean; automatic?: boolean } = {},
 ): ModelContextWindowResolution {
 	// Defensive: callers may pass a meta-model reference instead of a concrete
 	// model — either the follow-default sentinel or an aggregation value. When an

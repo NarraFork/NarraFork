@@ -146,6 +146,47 @@ describe("layers", () => {
 });
 
 describe("overrides", () => {
+	test("off is independent of the intensity ladder, including empty and legacy ladders", () => {
+		for (const reasoningLevels of [[], ["low", "high"], ["none", "high"]]) {
+			const override = normalizeOverride({
+				reasoningLevels,
+				canDisableReasoning: true,
+				defaultReasoningLevel: "none",
+			});
+			expect(rawToOverride(overrideToRaw(override))).toEqual(override);
+			expect(
+				profile({ query: { upstreamModelId: "opaque" }, connectionOverride: override }).reasoning
+					.defaultLevel,
+			).toBe("none");
+		}
+		expect(() =>
+			normalizeOverride({ canDisableReasoning: false, defaultReasoningLevel: "none" }),
+		).toThrow(OverrideValidationError);
+		expect(
+			profile({
+				query: { upstreamModelId: "deepseek-v4-pro" },
+				modelOverrides: new Map([
+					["deepseek-v4-pro", { defaultReasoningLevel: "none", canDisableReasoning: true }],
+				]),
+				connectionOverride: { canDisableReasoning: false },
+			}).reasoning.defaultLevel,
+		).toBe("low");
+	});
+
+	test("an inherited local preference follows the new ladder without rewriting the model override", () => {
+		const model = "deepseek-v4-pro";
+		const modelOverrides = new Map([[model, { defaultReasoningLevel: "low" as const }]]);
+		const card = resolveModelCard({
+			catalog,
+			query: { upstreamModelId: model },
+			modelOverrides,
+			connectionOverride: { reasoningLevels: ["high", "max"], canDisableReasoning: true },
+		});
+		expect(modelProfile(card).reasoning.defaultLevel).toBe("high");
+		expect(card.provenance.default_reasoning_effort?.layer).toBe("local-model");
+		expect(modelOverrides.get(model)?.defaultReasoningLevel).toBe("low");
+	});
+
 	test("rejects bad values with the field that caused them", () => {
 		const reject = (input: unknown) => {
 			try {

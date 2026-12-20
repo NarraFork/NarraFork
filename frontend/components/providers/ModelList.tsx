@@ -2,31 +2,23 @@ import { ActionIcon, Group, Stack, Text, TextInput, Tooltip } from "@mantine/cor
 import { IconEye, IconEyeOff, IconSearch } from "@tabler/icons-react";
 import React, { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ModelProtocolSelect } from "./ModelProtocolSelect";
-import { ModelRow } from "./ModelRow";
-import type { CustomApiProtocol } from "./types";
-
-export interface ModelListItem {
-	value: string;
-	label: string;
-}
+import type { ModelOption } from "../../lib/constants";
+import { InlineCustomModels } from "./InlineCustomModels";
+import { type ModelAction, ModelRow } from "./ModelRow";
+import type { CustomModelEntry } from "./providers-reducer";
 
 const MAX_VISIBLE_MODEL_ROWS = 200;
 
 export interface ModelListProps {
-	models: ModelListItem[];
+	models: ModelOption[];
 	hiddenModels: Set<string>;
 	onToggleHidden: (modelVal: string) => void;
 	onBatchToggleHidden?: (modelValues: string[], hidden: boolean) => void;
-	/** 逐模型协议覆盖（`agent.modelProtocols` 的草稿），由页面统一提交。 */
-	modelProtocols: Record<string, CustomApiProtocol>;
-	onModelProtocolChange: (modelVal: string, protocol: CustomApiProtocol | null) => void;
-	onTestModel?: (model: string) => void;
-	showContextWindow?: boolean;
-	/** 这一列模型可选的协议。省略时是全部四种。 */
-	protocols?: readonly CustomApiProtocol[];
-	/** Provider-specific control appended to each row (e.g. a protocol picker). */
-	renderExtraForModel?: (modelValue: string) => React.ReactNode;
+	onModelAction?: ModelAction;
+	/** Catalog-only providers (TokenDance) cannot route arbitrary model IDs. */
+	prefix?: string;
+	customModels?: CustomModelEntry[];
+	onCustomModelsChange?: (models: CustomModelEntry[]) => void;
 }
 
 export const ModelList = React.memo(function ModelList({
@@ -34,100 +26,110 @@ export const ModelList = React.memo(function ModelList({
 	hiddenModels,
 	onToggleHidden,
 	onBatchToggleHidden,
-	modelProtocols,
-	onModelProtocolChange,
-	onTestModel,
-	showContextWindow = true,
-	protocols,
-	renderExtraForModel,
+	onModelAction,
+	prefix,
+	customModels,
+	onCustomModelsChange,
 }: ModelListProps) {
 	const { t } = useTranslation("settings");
 	const [query, setQuery] = useState("");
-
-	const renderProtocolPicker = (modelValue: string) => (
-		<ModelProtocolSelect
-			value={modelProtocols[modelValue] ?? null}
-			onChange={(protocol) => onModelProtocolChange(modelValue, protocol)}
-			width={190}
-			protocols={protocols}
-		/>
-	);
 	const normalizedQuery = query.trim().toLowerCase();
-	const allHidden = useMemo(
-		() => models.every((m) => hiddenModels.has(m.value)),
-		[models, hiddenModels],
-	);
-	const sortedModels = useMemo(() => {
-		const filtered = normalizedQuery
-			? models.filter((model) => {
-					const value = model.value.toLowerCase();
-					const label = model.label.toLowerCase();
-					return value.includes(normalizedQuery) || label.includes(normalizedQuery);
-				})
-			: models;
-		return [...filtered].sort((a, b) => {
-			const aHidden = hiddenModels.has(a.value);
-			const bHidden = hiddenModels.has(b.value);
-			return Number(aHidden) - Number(bHidden);
-		});
-	}, [models, hiddenModels, normalizedQuery]);
-	const visibleModels = sortedModels.slice(0, MAX_VISIBLE_MODEL_ROWS);
-	const hiddenRowCount = Math.max(0, sortedModels.length - visibleModels.length);
-
-	if (models.length === 0) return null;
+	const { all, manual } = useMemo(() => {
+		const all = new Map<string, ModelOption>();
+		const manual = new Set<string>();
+		for (const model of customModels ?? []) {
+			if (!prefix || !model.value.startsWith(`${prefix}:`)) continue;
+			all.set(model.value, model);
+			manual.add(model.value);
+		}
+		// If discovery catches up with a manual entry, keep its metadata and one row.
+		for (const model of models) all.set(model.value, model);
+		return { all, manual };
+	}, [models, customModels, prefix]);
+	const matches = useMemo(() => {
+		const filtered = [...all.values()].filter(
+			(model) =>
+				!normalizedQuery ||
+				model.value.toLowerCase().includes(normalizedQuery) ||
+				model.label.toLowerCase().includes(normalizedQuery),
+		);
+		return filtered.sort(
+			(a, b) => Number(hiddenModels.has(a.value)) - Number(hiddenModels.has(b.value)),
+		);
+	}, [all, hiddenModels, normalizedQuery]);
+	const visibleModels = matches.slice(0, MAX_VISIBLE_MODEL_ROWS);
+	const hiddenRowCount = matches.length - visibleModels.length;
+	const allHidden = matches.every((model) => hiddenModels.has(model.value));
+	const batchLabel = normalizedQuery
+		? t(allHidden ? "providerFlowShowMatches" : "providerFlowHideMatches")
+		: t(allHidden ? "showAllModels" : "hideAllModels");
 
 	return (
-		<Stack gap="xs" mt="xs">
-			{models.length > MAX_VISIBLE_MODEL_ROWS && (
-				<TextInput
-					size="xs"
-					leftSection={<IconSearch size={14} />}
-					placeholder={t("modelListSearchPlaceholder")}
-					value={query}
-					onChange={(event) => setQuery(event.currentTarget.value)}
-				/>
-			)}
-			{onBatchToggleHidden && (
-				<Group gap="xs" justify="flex-end">
-					<Tooltip label={allHidden ? t("showAllModels") : t("hideAllModels")}>
-						<ActionIcon
-							variant="subtle"
-							color={allHidden ? "gray" : "blue"}
-							onClick={() =>
-								onBatchToggleHidden(
-									models.map((m) => m.value),
-									!allHidden,
-								)
-							}
-						>
-							{allHidden ? <IconEyeOff size={16} /> : <IconEye size={16} />}
-						</ActionIcon>
-					</Tooltip>
+		<Stack gap="xs">
+			{(all.size > 0 || query) && (
+				<Group gap="xs" wrap="nowrap">
+					<TextInput
+						size="xs"
+						style={{ flex: 1, minWidth: 0 }}
+						leftSection={<IconSearch size={14} />}
+						placeholder={t("modelListSearchPlaceholder")}
+						aria-label={t("modelListSearchPlaceholder")}
+						value={query}
+						onChange={(event) => setQuery(event.currentTarget.value)}
+					/>
+					{onBatchToggleHidden && matches.length > 0 && (
+						<Tooltip label={batchLabel}>
+							<ActionIcon
+								variant="subtle"
+								aria-label={batchLabel}
+								color={allHidden ? "gray" : "blue"}
+								onClick={() =>
+									onBatchToggleHidden(
+										matches.map((model) => model.value),
+										!allHidden,
+									)
+								}
+							>
+								{allHidden ? <IconEyeOff size={16} /> : <IconEye size={16} />}
+							</ActionIcon>
+						</Tooltip>
+					)}
 				</Group>
 			)}
-			{visibleModels.map((m) => (
+			{matches.length === 0 && (
+				<Text size="xs" c="dimmed">
+					{t(normalizedQuery ? "providerFlowNoMatches" : "providerFlowNoModels")}
+				</Text>
+			)}
+			{prefix && customModels && onCustomModelsChange && (
+				<InlineCustomModels
+					key={prefix}
+					prefix={prefix}
+					existing={all}
+					onAdd={(model) => {
+						onCustomModelsChange([model, ...customModels]);
+						setQuery("");
+					}}
+				/>
+			)}
+			{visibleModels.map((model) => (
 				<ModelRow
-					key={m.value}
-					modelValue={m.value}
-					modelLabel={m.label}
-					isHidden={hiddenModels.has(m.value)}
-					onToggleHidden={() => onToggleHidden(m.value)}
-					onTestModel={onTestModel ? () => onTestModel(m.value) : undefined}
-					showContextWindow={showContextWindow}
-					extra={
-						<>
-							{renderProtocolPicker(m.value)}
-							{renderExtraForModel?.(m.value)}
-						</>
+					key={model.value}
+					model={model}
+					isHidden={hiddenModels.has(model.value)}
+					onToggleHidden={onToggleHidden}
+					onModelAction={onModelAction}
+					onRemove={
+						manual.has(model.value) && customModels && onCustomModelsChange
+							? () =>
+									onCustomModelsChange(customModels.filter((item) => item.value !== model.value))
+							: undefined
 					}
 				/>
 			))}
 			{hiddenRowCount > 0 && (
 				<Text size="xs" c="dimmed" ta="center">
-					{t("modelListItemsTruncated", {
-						shown: visibleModels.length,
-						hidden: hiddenRowCount,
-					})}
+					{t("modelListItemsTruncated", { shown: visibleModels.length, hidden: hiddenRowCount })}
 				</Text>
 			)}
 		</Stack>
