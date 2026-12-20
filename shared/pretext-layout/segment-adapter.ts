@@ -892,6 +892,8 @@ export type AdapterRenderUnit =
 			sourceMessages: AdapterMessage[];
 			/** The L1 fold of one finished round; absent on every other unit. */
 			roundFold?: AdapterRoundFold;
+			/** A restored earlier-toggle owns only its prefix, not the following independent rows. */
+			visibleSuffix?: number;
 	  }
 	/**
 	 * A ready-made element supplied by an opt-in host transform (the team page's chips and
@@ -6335,6 +6337,51 @@ function isRecentActivityUnit(items: AdapterActivityInput[], ctx: AdapterContext
  */
 export const ADAPTER_ACTIVITY_MAX_VISIBLE = 10;
 
+function foldsActivityByDefault(
+	items: AdapterActivityInput[],
+	ctx: AdapterContext,
+	roundFold?: AdapterRoundFold,
+): boolean {
+	return ctx.lod === 1 && (roundFold !== undefined || !isRecentActivityUnit(items, ctx));
+}
+
+/** Select the cold-open fold before isolating restored neighbours. Look at
+ * at most the visible suffix, without adapting hidden tools, their payloads
+ * or permission forms twice. Transient overrides apply only at render time. */
+export function restoredActivityFold(
+	items: AdapterActivityInput[],
+	ctx: AdapterContext,
+	roundFold?: AdapterRoundFold,
+): { end: number; visibleSuffix?: number } | undefined {
+	if (foldsActivityByDefault(items, ctx, roundFold)) return { end: items.length };
+	let remaining = ADAPTER_ACTIVITY_MAX_VISIBLE;
+	let end = items.length;
+	while (end > 0) {
+		if (!remaining) return { end, visibleSuffix: 0 };
+		const item = items[end - 1];
+		if (item.kind !== "reasoning") {
+			remaining--;
+			end--;
+			continue;
+		}
+		// A run's first block emits all its steps. Keep a crossing run in
+		// the control, with exactly the remaining visible slots.
+		const start = end - 1 - (item.stableKeyOffset ?? 0);
+		let rows = 1;
+		if (usesStructuredReasoning(item.msg?.model)) {
+			const blocks: AdapterContentBlock[] = [];
+			for (let i = start; i < end; i++) {
+				const part = items[i];
+				if (part.kind === "reasoning" && part.block) blocks.push(part.block);
+			}
+			const text = canonicalReasoningRunText(blocks);
+			rows = (ctx.resolveReasoningSegments ?? parseReasoningSegments)(text).length || 1;
+		}
+		if (rows > remaining) return { end, visibleSuffix: remaining };
+		remaining -= rows;
+		end = start;
+	}
+}
 /** Adapt a cross-segment activity unit. The input is typed so source order and
  * message ownership survive the fold, including L4 recency and stable toggles. */
 export function adaptActivityUnit(
@@ -6342,20 +6389,24 @@ export function adaptActivityUnit(
 	key: string,
 	ctx: AdapterContext,
 	roundFold?: AdapterRoundFold,
+	visibleSuffix?: number,
 ): ElementSpec {
 	const activity = adaptActivityItems(items, ctx, key);
-	// A row drilled open for a live permission form must be ON SCREEN, or the request
-	// the narrator is blocked on has no visible controls at all: neither behind the L1
-	// header fold nor in the hidden "earlier" range of a long trace. Both overrides
-	// last only as long as the request does, and neither touches the reader's stored
-	// fold state.
-	const hasPinnedRow = activity.pinnedRowIndices.length > 0;
-	const firstVisibleIndex = Math.max(0, activity.traceItems.length - ADAPTER_ACTIVITY_MAX_VISIBLE);
-	const pinnedRowHidden = activity.pinnedRowIndices.some((index) => index < firstVisibleIndex);
+	const firstVisibleIndex = Math.max(
+		0,
+		activity.traceItems.length - (visibleSuffix ?? ADAPTER_ACTIVITY_MAX_VISIBLE),
+	);
 	const hasOpenedRow = ctx.compactAuxiliaryContent === true && activity.expandedIndices.length > 0;
-	const openedRowHidden =
-		ctx.compactAuxiliaryContent === true &&
-		activity.expandedIndices.some((index) => index < firstVisibleIndex);
+	// Neither a pending permission nor a reader-opened auxiliary row may
+	// disappear behind the default fold or its earlier-toggle.
+	const collapsed =
+		!activity.pinnedRowIndices.length &&
+		!hasOpenedRow &&
+		foldsActivityByDefault(items, ctx, roundFold);
+	const showEarlier =
+		activity.pinnedRowIndices.some((index) => index < firstVisibleIndex) ||
+		(hasOpenedRow && activity.expandedIndices.some((index) => index < firstVisibleIndex)) ||
+		(ctx.showEarlier?.(key) ?? false);
 	const auxiliaryCount = items.filter((item) => item.kind === "auxiliary").length;
 	const failureCount = activity.traceItems.filter(
 		(row) => row.status != null && ["fail", "error", "failed"].includes(row.status),
@@ -6401,13 +6452,10 @@ export function adaptActivityUnit(
 		opts: {
 			// L1 folds history behind the header but keeps the current run's rows on
 			// screen, so live activity stays readable at the simplest level.
-			collapsed:
-				ctx.lod === 1 &&
-				!hasPinnedRow &&
-				!hasOpenedRow &&
-				(roundFold !== undefined || !isRecentActivityUnit(items, ctx)),
+			collapsed,
+			...(visibleSuffix != null ? { visibleSuffix } : {}),
 			itemsOpened: ctx.isExpanded?.(key) ?? false,
-			showEarlier: pinnedRowHidden || openedRowHidden || (ctx.showEarlier?.(key) ?? false),
+			showEarlier,
 			// Derived while the rows were emitted, never resolved a second time — see
 			// adaptActivityItems on why a stored index cannot survive a live run.
 			expandedIndices: activity.expandedIndices,
@@ -6509,7 +6557,7 @@ export function adaptRenderUnits(
 		previousBatch = batch;
 		const unitFirstIndex = out.length;
 		if (unit.kind === "activity") {
-			out.push(adaptActivityUnit(unit.items, unit.key, ctx, unit.roundFold));
+			out.push(adaptActivityUnit(unit.items, unit.key, ctx, unit.roundFold, unit.visibleSuffix));
 			previousCard = undefined;
 		} else if (unit.kind === "element") {
 			out.push(unit.spec);

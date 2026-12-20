@@ -79,7 +79,7 @@ keywords:
   - KaTeX 几何
   - shared-core.guard
 status: draft
-verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
+verified_at: 1ad6c14972ab7b9300b1957c0b34bd9436547375
 ---
 # 前端排版引擎
 
@@ -91,6 +91,7 @@ verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
 - 清单与索引（`index.ts`）：`itemKey` 重复抛错；条目可带 `gapAfter` 覆盖统一的 `itemGap`，最后一项后的间距总被丢弃；索引提供按偏移二分、按 `itemKey`、按源 seq、按源消息 id 的查找；`captureAnchor`/`restoreAnchor` 在布局重建（例如 LOD 切换）后把锚点恢复到屏幕上的同一位置，贴底时记为 `bottom` 锚点；`checksumPretextLayoutItems` 是 FNV 校验和。`vlist-virtualization.ts` 与 `layout-pipeline.ts:computePretextVListLayout` 是纯管线：段 → 适配 → 逐条测量 → 布局 → 可见窗口。
 - 辅助内容（`auxiliary-content.ts`）：压缩模式下把后台通知、任务提醒、代理消息等系统注入，以及宿主的上下文更新行（`context_update`，会显示「当前任务」提醒的除外，`task-notice.ts:hasContextUpdateTaskNotice`），投影成 `auxiliary-content` 条目（L3+）或活动轨迹行（L1/L2），两处同一个键（`auxiliaryContentKey`）。
 - 条目种类词汇表在 `element-kinds.ts:VListElementKind`；前端 `vlist/registry.ts` 的 `VLIST_REGISTRY: Record<VListElementKind, …>` 要求每个种类都有测量项，漏一个会编译失败。`segment-adapter.ts`（约 6300 行）把消息与内容块映射成这些种类的测量输入，`tool-detail.ts`（约 4400 行）把工具调用归类成详情区高度数据。渲染单元 `AdapterRenderUnit` 除 `segment`/`activity` 外还有 `element`：宿主可直接交来一个 `ElementSpec`，`adaptRenderUnits` 原样放入并标为单元起点。团队模式及历史页的定高 `historyFallback` 行使用此路径。
+- `segment-adapter.ts:restoredActivityFold` 在 L1/L2 暖恢复时，按推理分步后的真实输出行确定折叠前缀。`visibleSuffix` 表示这个前缀自身仍展示几行（可以是 0），其后的独立行已占用其余可见名额。预选与实际适配共用 `foldsActivityByDefault`。预选只从末尾数到可见行上限，不生成工具详情；实际适配时待审批行仍强制可见。
 - 排版是测量输入而不是样式：`typography.ts` 里字号、字距、行高、段距四个旋钮有范围（`TYPOGRAPHY_RANGE`：字号 70–180、字距 -5–25、行高 60–185、段距 50–250，单位百分比），改值会递增 `getTypographyRevision()`，该代际进入准备缓存键、布局版本和文档版本；`pretext-fonts.ts` 的 `export const` 只是 100% 基线，测量代码必须在测量时读 `typographyMetrics()`。该范围同时被服务端校验器 `server/lib/validators/settings.ts` 复用，所以改范围就是改接口契约。字体串必须与实际 CSS 一致（`SANS_FAMILY` 写死了 UI 字体栈，因为 canvas 不解析 CSS 变量）。
 - 缓存：`prepared-markdown-cache.ts` 键含数学运行时修订、字体代际、排版代际和源码范围标志；单条文本超过 256 KiB 不进缓存，总量超过 4 MiB 整体清空；字体代际变化清空全部（宽度已烘焙进去）。`reasoning-segments-cache.ts` 给增长中的推理文本做增量解析。
 - `fragment-style.ts:fragmentTextStyle` 是“测量过的文本片段变成 CSS”的唯一入口，让字距与字体一起被绘制；`typography-css.ts` + `frontend/lib/typography-css-vars.ts` 把同一组数值发布成 `<html>` 上的 `--nf-type-*` 变量，供大纲等由浏览器自己排版的界面共用；`frontend/lib/typography-preferences.ts` 是旋钮与用户偏好字段的双向映射，行高存 `narratorLineHeightV2Percent`（新刻度，100 即旧的 120%），不能读写旧字段 `narratorLineHeightScalePercent`。

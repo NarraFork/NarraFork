@@ -6,6 +6,7 @@ import {
 	WINDOW_USAGE_FIELDS,
 	windowDisplayKey,
 } from "@shared/narrator-window";
+import { type MeasuredCollapsibleTrace, traceMetrics } from "./measure/measure-tool-run";
 import { installCanvasStub } from "./measure/test-canvas-stub";
 import { peekCachedPretextDocument } from "./pretext-document-cache";
 import {
@@ -742,6 +743,264 @@ describe("verified history window", () => {
 		expect(older?.newestLoadedSeq).toBe(499);
 		expect(older?.hasNext).toBe(true);
 	});
+	const mobile = { ...options, contentWidth: 352, widthBucket: "352", gap: 4, segmentGap: 12 };
+	for (const lod of [1, 2, 3, 4, 5] as const) {
+		test(`L${lod}: a multi-block thought is one run, without coalescing tools in the same message`, async () => {
+			const n = `restore-run-${lod}`;
+			const build = { ...mobile, lod };
+			const a = messageBody(tool("A", 0))[0],
+				b = messageBody(tool("B", 0))[0],
+				c = messageBody(tool("C", 0))[0];
+			const thought = [
+				{ type: "reasoning", id: "first", text: "inspect" },
+				{ type: "reasoning", id: "rest", text: "the files" },
+			];
+			const message = text("m", 0);
+			const initial = rowWithElements(message, [...thought, a, c]) as TreeMessage;
+			const current = rowWithElements(message, [...thought, a, b, c]) as TreeMessage;
+			const { source } = fixture([initial], [current]);
+			const cold = new PretextLayoutCoordinator();
+			await cold.load(n, build, source);
+			const total = cold.getSnapshot().index?.totalHeight;
+			if (total == null) throw new Error("missing cold layout");
+			cold.reset();
+			const co = new PretextLayoutCoordinator();
+			const heights = () =>
+				new Map(co.getSnapshot().items?.map((item) => [item.spec.key, item.measured.height]));
+			try {
+				expect(co.restore(n, build, source)).toBe(true);
+				const original = heights();
+				expect(original.size).toBe(3);
+				expect(co.getSnapshot().index?.totalHeight).toBeCloseTo(total, 5);
+				expect(await co.historyRecovery("ready", view)).toBe(true);
+				const restored = heights();
+				expect(restored.size).toBe(4);
+				for (const [key, height] of original) expect(restored.get(key)).toBe(height);
+			} finally {
+				co.cancel();
+			}
+		});
+	}
+	for (const lod of [3, 4, 5] as const)
+		test(`L${lod}: warm bordered cards retain the same frame and divider heights as a cold open`, async () => {
+			const n = `restore-card-${lod}`;
+			const build = { ...mobile, lod };
+			const a = tool("A", 0),
+				c = tool("C", 2);
+			const { source } = fixture([a, c], [a, tool("B", 1), c]);
+			const before = new PretextLayoutCoordinator();
+			await before.load(n, build, source);
+			const shape = (co: PretextLayoutCoordinator) =>
+				co
+					.getSnapshot()
+					.items?.map(({ spec, measured }, i) => [
+						spec.key,
+						measured.height,
+						co.getSnapshot().index?.itemStart(i),
+					]);
+			const expected = shape(before);
+			before.reset();
+			const co = new PretextLayoutCoordinator();
+			try {
+				expect(co.restore(n, build, source)).toBe(true);
+				expect(shape(co)).toEqual(expected);
+				await co.historyRecovery("ready", view);
+				expect(ids(co)).toEqual(["A", "B", "C"]);
+				for (const [key, height] of expected ?? [])
+					expect(shape(co)?.find((row) => row[0] === key)?.[1]).toBe(height);
+			} finally {
+				co.cancel();
+			}
+		});
+	for (const lod of [1, 2] as const) {
+		test(`L${lod}: mobile single-line pitch matches cold layout on restore, repair and explicit LOD round trip`, async () => {
+			const n = `row-pitch-${lod}`;
+			const build = { ...mobile, lod, topPadding: 16, bottomPadding: 16 };
+			const call = (id: string, name: string, file_path?: string) => ({
+				...messageBody(tool(id, 0))[0],
+				name,
+				inputJson: file_path ? { file_path } : { command: "git status" },
+			});
+			const calls = rowWithElements(text("calls", 1), [
+				call("one", "Bash"),
+				call("two", "Grep"),
+				call("three", "Bash"),
+				call("tasks", "Read", "spec://tasks.json"),
+				call("four", "Read", "TESTING.md"),
+			]) as TreeMessage;
+			const rows = [{ ...text("question", 0), role: "user" as const }, calls, text("answer", 2)];
+			const { source } = fixture(rows, rows);
+			const geometry = (co: PretextLayoutCoordinator) => {
+				const { index, items } = co.getSnapshot();
+				if (!index || !items) throw new Error("missing layout");
+				const positions = items.flatMap(({ spec, measured }, i) => {
+					const top = index.itemStart(i);
+					if (spec.kind !== "activity-trace")
+						return [{ key: spec.key, top, height: measured.height }];
+					return (measured as MeasuredCollapsibleTrace).rows.map((row) => ({
+						key: row.key ?? "",
+						top: top + row.top,
+						height: row.blockHeight,
+					}));
+				});
+				return { total: index.totalHeight, positions };
+			};
+			const cold = new PretextLayoutCoordinator();
+			await cold.load(n, build, source);
+			const expected = geometry(cold);
+			expect(expected.positions).toHaveLength(7);
+			expect(expected.positions[2].top - expected.positions[1].top).toBeCloseTo(
+				traceMetrics().rowHeight,
+				5,
+			);
+			expect(expected.positions[4].height).toBeGreaterThan(traceMetrics().rowHeight);
+			cold.reset();
+			const co = new PretextLayoutCoordinator();
+			const assertGeometry = () => {
+				const actual = geometry(co);
+				expect(actual.positions.map((row) => row.key)).toEqual(
+					expected.positions.map((row) => row.key),
+				);
+				for (const [i, row] of actual.positions.entries()) {
+					expect(row.top).toBeCloseTo(expected.positions[i].top, 5);
+					expect(row.height).toBeCloseTo(expected.positions[i].height, 5);
+				}
+				expect(actual.total).toBeCloseTo(expected.total, 5);
+			};
+			try {
+				expect(co.restore(n, build, source)).toBe(true);
+				assertGeometry();
+				expect(await co.historyRecovery("ready", view)).toBe(true);
+				assertGeometry();
+				co.rebuild({ ...build, lod: 5 });
+				co.rebuild(build);
+				assertGeometry();
+			} finally {
+				co.cancel();
+			}
+		});
+		test(`L${lod}: a warm history keeps the finished-round fold and the last ten activity rows`, async () => {
+			const n = `fold-limit-${lod}`;
+			const build = { ...mobile, lod };
+			const user = (seq: number) => ({
+				...text(`question-${seq}`, seq),
+				role: "user" as const,
+				origin: "user" as const,
+			});
+			const run = Array.from({ length: 12 }, (_, i) => tool(`prior-${i}`, i + 1));
+			const many = rowWithElements(
+				text("many", 15),
+				run.map((_, i) => messageBody(tool(`current-${i}`, 15))[0]),
+			) as TreeMessage;
+			const rows = [user(0), ...run, text("final", 13), user(14), many];
+			const { source } = fixture(rows, rows);
+			const snapshot = (co: PretextLayoutCoordinator) => {
+				const snap = co.getSnapshot();
+				const traces = (snap.items ?? [])
+					.filter((row) => row.spec.kind === "activity-trace")
+					.map((row) => row.measured as MeasuredCollapsibleTrace);
+				return {
+					headers: traces.filter((t) => t.header.visible).map((t) => t.header.count),
+					toggles: traces.flatMap((t) => (t.toggle ? [t.toggle.hiddenCount] : [])),
+					rows: traces.flatMap((t) => t.rows.map((r) => r.key)),
+					height: Math.round((snap.index?.totalHeight ?? 0) * 100),
+				};
+			};
+			const cold = new PretextLayoutCoordinator();
+			await cold.load(n, build, source);
+			const expected = snapshot(cold);
+			expect(expected.headers).toHaveLength(lod === 1 ? 1 : 0);
+			expect(expected.toggles).toEqual(lod === 1 ? [2] : [2, 2]);
+			cold.reset();
+			const co = new PretextLayoutCoordinator();
+			try {
+				expect(co.restore(n, build, source)).toBe(true);
+				expect(snapshot(co)).toEqual(expected);
+				expect(await co.historyRecovery("ready", view)).toBe(true);
+				expect(snapshot(co)).toEqual(expected);
+				co.rebuild({ ...build, isExpanded: () => true, showEarlier: () => true });
+				expect(snapshot(co).rows).toHaveLength(24);
+				co.rebuild(build);
+				expect(snapshot(co)).toEqual(expected);
+			} finally {
+				co.cancel();
+			}
+		});
+		test(`L${lod}: restore counts reasoning steps and exposes a permission inside the folded prefix`, async () => {
+			const n = `restore-permission-${lod}`;
+			const build = { ...mobile, lod };
+			const thought = rowWithElements({ ...text("R", 2), model: "gpt-5" }, [
+				{ type: "reasoning", id: "r", text: "**first**\n\na\n\n**second**\n\nb" },
+				{ type: "reasoning", id: "s", text: "continued\n\n**third**\n\nc" },
+			]) as TreeMessage;
+			const rows = [
+				tool("permission", 0, "pending"),
+				thought,
+				...Array.from({ length: 8 }, (_, i) => tool(`t-${i}`, i + 3)),
+			];
+			const { source } = fixture(rows, [rows[0], tool("missing", 1), ...rows.slice(1)]);
+			const cold = new PretextLayoutCoordinator();
+			await cold.load(n, build, source);
+			const traces = (co: PretextLayoutCoordinator) =>
+				co.getSnapshot().items?.map((row) => row.measured as MeasuredCollapsibleTrace) ?? [];
+			const visible = (co: PretextLayoutCoordinator) =>
+				traces(co).flatMap((t) => t.rows.map((r) => r.title));
+			const expected = visible(cold);
+			expect(expected.slice(0, 2)).toEqual(["second", "third"]);
+			cold.reset();
+			const co = new PretextLayoutCoordinator();
+			try {
+				expect(co.restore(n, build, source)).toBe(true);
+				expect(traces(co)[0]?.toggle?.hiddenCount).toBe(2);
+				expect(visible(co)).toEqual(expected);
+				co.rebuild({ ...build, resolveHasPendingPermission: (id) => id === "permission" });
+				expect(traces(co)[0].rows[0]).toMatchObject({
+					key: "tool-permission",
+					expanded: true,
+					pinnedOpen: true,
+				});
+				co.rebuild(build);
+				expect(visible(co)).toEqual(expected);
+				// The two visible steps must stay in their original frame even
+				// when a gap separates their run from the older hidden tool.
+				const frames = () =>
+					new Map(co.getSnapshot().items?.map((it) => [it.spec.key, it.measured.height]));
+				const original = frames();
+				expect(await co.historyRecovery("ready", view)).toBe(true);
+				expect(ids(co)).toContain("missing");
+				const repaired = frames();
+				for (const [key, height] of original) expect(repaired.get(key)).toBe(height);
+				expect(visible(co)).toContain("second");
+				expect(visible(co)).toContain("third");
+			} finally {
+				co.cancel();
+			}
+		});
+		test(`L${lod}: newly published single-line activity keeps the same pitch across batches`, async () => {
+			const co = new PretextLayoutCoordinator();
+			const a = tool("a", 0),
+				b = tool("b", 1),
+				c = tool("c", 2);
+			const { source } = fixture([a], [a, b, c]);
+			const build = { ...mobile, lod };
+			await co.load(`pitch-live-${lod}`, build, source);
+			const old = co.getSnapshot().items?.[0].measured.height;
+			try {
+				expect(co.appendMessage(b, view)).toBe(true);
+				expect(co.setStreamingMessage({ ...c, id: "__streaming__" }, view)).toBe(true);
+				const { index, items } = co.getSnapshot();
+				expect(items).toHaveLength(3);
+				expect(items?.[0].measured.height).toBe(old);
+				for (let i = 1; i < 3; i++)
+					expect((index?.itemStart(i) ?? 0) - (index?.itemStart(i - 1) ?? 0)).toBeCloseTo(
+						traceMetrics().rowHeight,
+						5,
+					);
+			} finally {
+				co.cancel();
+			}
+		});
+	}
 	test("a warm incomplete trace cannot shrink an existing L1/L2 frame on repair", async () => {
 		for (const lod of [1, 2] as const) {
 			const n = `warm-trace-${lod}`;

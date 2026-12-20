@@ -1,4 +1,5 @@
 import { messageBody } from "@shared/narrator-blocks/message-blocks";
+import { isReasoningBlock } from "@shared/pretext-layout/reasoning-segments";
 import { STREAMING_MESSAGE_ID } from "@shared/pretext-layout/streaming-live-blocks";
 import type { MessageSegmentationCache, RenderSegment } from "../message/message-segments";
 import { isNestedRow } from "../message/nested-rows";
@@ -21,6 +22,8 @@ interface BlockChoice {
 	occurrence: number;
 	pinned?: boolean;
 	keepTeamCard?: boolean;
+	/** Visible rows kept in a warm trace's leading 'earlier' control. */
+	visibleSuffix?: number;
 }
 
 interface WindowChoices {
@@ -147,6 +150,18 @@ function captureWindow(
 				occurrence,
 				batch: options.isolateRestoredRows ? restoredBatch-- : next.batch,
 			};
+			// Both levels parse a contiguous reasoning run as one source. Splitting
+			// its continuation into a new trace invents a row (and a second step 0).
+			// An inserted tool still gets its own batch, even inside this envelope.
+			if (
+				options.isolateRestoredRows &&
+				!prior &&
+				i > 0 &&
+				isReasoningBlock(choice) &&
+				isReasoningBlock(choices[i - 1])
+			) {
+				choice.batch = choices[i - 1].batch;
+			}
 			choices.push(choice);
 		}
 	}
@@ -168,10 +183,32 @@ export function prepareWindowChoices(
 	if (!owner) return undefined;
 	const previous = committed.get(owner);
 	const next = captureWindow(messages, options, previous);
+	const restoring =
+		!!options.isolateRestoredRows && (!previous || previous.narratorId !== next.narratorId);
 	return {
 		frames: next.frames.size ? next.frames : undefined,
 		recent: next.recent,
 		finished: next.finished,
+		restoring,
+		// Only the hidden prefix shares a fold control. The visible blocks retain
+		// their own batches, so inserting B between A and C cannot resize either.
+		shareFold(items: readonly { msg: NarratorMsg; blockIndex: number }[], visibleSuffix?: number) {
+			if (!restoring) return;
+			const first = items[0];
+			const prefix = next.blocks.get(first.msg.id)?.[first.blockIndex];
+			if (!prefix) return;
+			for (const item of items) {
+				const choice = next.blocks.get(item.msg.id)?.[item.blockIndex];
+				if (choice) {
+					choice.batch = prefix.batch;
+					// Only the end of a partial fold owns visible steps. If a
+					// recovered row cuts the prefix, earlier pieces are toggle-only.
+					choice.visibleSuffix = visibleSuffix && item !== items.at(-1) ? 0 : visibleSuffix;
+				}
+			}
+		},
+		visibleSuffix: (messageId: string, index: number) =>
+			next.blocks.get(messageId)?.[index]?.visibleSuffix,
 		layoutBatch: (messageId: string, index: number) =>
 			next.blocks.get(messageId)?.[index]?.batch ?? (messageId === STREAMING_MESSAGE_ID ? -1 : 0),
 		occurrence: (messageId: string, index: number) =>

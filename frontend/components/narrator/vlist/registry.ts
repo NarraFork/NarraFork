@@ -233,7 +233,7 @@ export const VLIST_REGISTRY: Record<VListElementKind, VListMeasureEntry> = {
 			measureActivityTrace(
 				(d as AnyData).items,
 				w,
-				o as AnyData,
+				{ ...o, externalPadding: true },
 				{
 					label: (d as AnyData).headerLabel,
 					count: (d as AnyData).headerCount,

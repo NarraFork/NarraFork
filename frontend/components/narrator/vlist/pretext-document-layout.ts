@@ -30,6 +30,7 @@ import {
 	type AdapterSegment,
 	type AdapterToolItem,
 	type ElementSpec,
+	restoredActivityFold,
 	toolItemKey,
 } from "./segment-adapter";
 import {
@@ -215,15 +216,15 @@ function sourceMessagesForUnit(unit: RenderUnit): SourceMessage[] {
  * `projectStreamingDocument` retires reasoning a committed block supersedes), and the
  * manifest de-duplicates any residual collision with `#dupN` like every other key.
  *
- * Exported so `buildSourceResolver` registers the SAME string — two derivations of one
- * key are how the resolver and the manifest would silently drift apart.
+ * A restored partial fold can instead anchor on the reasoning run that owns
+ * the visible steps. An earlier hidden block may be separated during repair.
  */
 export function activityUnitKey(
 	unit: Pick<Extract<RenderUnit, { kind: "activity" }>, "items" | "sourceMessages">,
 	unitIndex: number,
 	occurrence?: (messageId: string, index: number) => number | undefined,
+	first = unit.items[0],
 ): string {
-	const first = unit.items[0];
 	if (first?.kind === "auxiliary" && first.msg) {
 		return `activity-a:${auxiliaryContentKey(first.msg, first.blockIndex ?? 0)}`;
 	}
@@ -316,10 +317,10 @@ export function createLongestPrefixLookup<T>(registry: ReadonlyMap<string, T>): 
 
 function buildSourceResolver(
 	renderUnits: readonly RenderUnit[],
+	groupedUnits: readonly AdapterRenderUnit[],
 	messages: readonly SourceMessage[],
 	compactAuxiliaryContent = false,
 	extraSources?: ReadonlyMap<string, readonly SourceMessage[]>,
-	occurrence?: (messageId: string, index: number) => number | undefined,
 ): (spec: ElementSpec, itemIndex: number) => ReturnType<typeof sourceForMessages> {
 	const exact = new Map<string, SourceMessage[]>();
 	// Team mode's chips and dividers: registered first so the units' own keys win.
@@ -333,9 +334,9 @@ function buildSourceResolver(
 	}
 	const all = renderUnits.flatMap((unit, unitIndex) => {
 		const sources = sourceMessagesForUnit(unit);
-		if (unit.kind === "activity") {
-			exact.set(activityUnitKey(unit, unitIndex, occurrence), sources);
-		}
+		// Use the exact key chosen before the optional team transformation.
+		const grouped = groupedUnits[unitIndex];
+		if (grouped.kind === "activity") exact.set(grouped.key, sources);
 		if (unit.kind === "segment" && unit.seg.kind === "message" && unit.seg.msg.id)
 			exact.set(unit.seg.msg.id, sources);
 		if (unit.kind === "segment" && unit.seg.kind === "tool-run") {
@@ -426,6 +427,27 @@ function resolveMorphGroupIdFromSteps(
 	return undefined;
 }
 
+/** A cached interval may be missing a row anywhere. Its visible blocks
+ * must remain independently addressable, but a collapsed prefix occupies
+ * one control, not one control per cached block. Decide once on restore;
+ * later appends and checkpoints must not slide the cut over published rows. */
+function planRestoredFolds(
+	units: readonly RenderUnit[],
+	choices: NonNullable<ReturnType<typeof prepareWindowChoices>>,
+	options: BuildPretextDocumentLayoutOptions,
+) {
+	const context = { ...options, recentMessageIds: choices.recent };
+	for (const unit of units) {
+		if (unit.kind !== "activity" || unit.items.length < 2) continue;
+		const fold = restoredActivityFold(
+			unit.items as unknown as AdapterActivityInput[],
+			context,
+			unit.roundFold,
+		);
+		if (fold) choices.shareFold(unit.items.slice(0, fold.end), fold.visibleSuffix);
+	}
+}
+
 export function buildPretextDocumentLayout(
 	messages: readonly NarratorMsg[],
 	options: BuildPretextDocumentLayoutOptions,
@@ -436,12 +458,16 @@ export function buildPretextDocumentLayout(
 		: messages;
 	const sourceMessages = displayMessages as readonly SourceMessage[];
 	const choices = prepareWindowChoices(displayMessages, options);
-	const segments = segmentMessages(displayMessages as NarratorMsg[], {
+	const prepareSegments = (segmentOptions: Parameters<typeof segmentMessages>[1]) => {
+		const segments = segmentMessages(displayMessages as NarratorMsg[], segmentOptions);
+		choices?.applyToolChoices(segments);
+		return segments;
+	};
+	const segmentOptions = {
 		cache: options.segmentationCache,
 		compactAuxiliaryContent: options.compactAuxiliaryContent,
 		layoutBatch: choices?.layoutBatch,
-	});
-	choices?.applyToolChoices(segments);
+	};
 	// A standalone build has no per-occurrence snapshot; preserve its current-id resolver.
 	const pinById =
 		choices || options.pinLatestSpecTasks === false
@@ -462,21 +488,35 @@ export function buildPretextDocumentLayout(
 	};
 	// L1 additionally folds each finished round's process into one unit, leaving the
 	// round's opening message and final reply on screen (see `planRoundFold`).
-	const renderUnits = groupRenderUnits(segments, options.lod <= 2, {
-		...groupingOptions,
-		foldFinishedRounds: options.lod === 1,
+	const foldOptions = { ...groupingOptions, foldFinishedRounds: options.lod === 1 };
+	if (choices?.restoring && options.lod <= 2) {
+		// Use the same segmentation as a cold open (including multi-block
+		// reasoning and retained task cards) only to select the fold controls.
+		const logical = prepareSegments({ ...segmentOptions, layoutBatch: () => 0 });
+		planRestoredFolds(groupRenderUnits(logical, true, foldOptions), choices, options);
+	}
+	const segments = prepareSegments(segmentOptions);
+	const renderUnits = groupRenderUnits(segments, options.lod <= 2, foldOptions);
+	const groupedUnits: AdapterRenderUnit[] = renderUnits.map((unit, index) => {
+		if (unit.kind === "segment")
+			return { kind: "segment", seg: unit.seg as unknown as AdapterSegment };
+		const last = unit.items[unit.items.length - 1];
+		const visibleSuffix = choices?.visibleSuffix(last.msg.id, last.blockIndex);
+		// Only a multi-step run can straddle the cut. Its first block owns
+		// the visible frame even if a newly recovered tool splits the prefix.
+		const anchor =
+			visibleSuffix && last.kind === "reasoning"
+				? unit.items[unit.items.length - 1 - (last.stableKeyOffset ?? 0)]
+				: unit.items[0];
+		return {
+			kind: "activity",
+			key: activityUnitKey(unit, index, choices?.occurrence, anchor),
+			items: unit.items as unknown as AdapterActivityInput[],
+			sourceMessages: unit.sourceMessages as unknown as AdapterMessage[],
+			...(unit.roundFold ? { roundFold: unit.roundFold } : {}),
+			visibleSuffix,
+		};
 	});
-	const groupedUnits: AdapterRenderUnit[] = renderUnits.map((unit, index) =>
-		unit.kind === "activity"
-			? {
-					kind: "activity",
-					key: activityUnitKey(unit, index, choices?.occurrence),
-					items: unit.items as unknown as AdapterActivityInput[],
-					sourceMessages: unit.sourceMessages as unknown as AdapterMessage[],
-					...(unit.roundFold ? { roundFold: unit.roundFold } : {}),
-				}
-			: { kind: "segment", seg: unit.seg as unknown as AdapterSegment },
-	);
 	// Team page only (opt-in): chips and dividers. The default build skips this entirely.
 	const team = options.teamConversation
 		? applyTeamConversationMode(groupedUnits, options.teamConversation, {
@@ -492,6 +532,11 @@ export function buildPretextDocumentLayout(
 	for (let index = 0; index < adapterUnits.length; index++) {
 		const unit = adapterUnits[index];
 		if (unit.kind !== "segment") continue;
+		// The batch fence protects fold membership. Individual bordered cards
+		// already freeze their chrome in publishedFrames, so let the first
+		// paint join adjacent cards just as it would on a cold open.
+		if (choices?.restoring && unit.seg.layoutBatch !== -1)
+			unit.seg = { ...unit.seg, layoutBatch: 0 };
 		if (choices?.frames && unit.seg.layoutBatch !== -1) unit.publishedFrames = choices.frames;
 		if (unit.seg.kind !== "message") continue;
 		const msg = unit.seg.msg as NarratorMsg;
@@ -577,10 +622,10 @@ export function buildPretextDocumentLayout(
 	}
 	const resolveSource = buildSourceResolver(
 		renderUnits,
+		groupedUnits,
 		sourceMessages,
 		options.compactAuxiliaryContent,
 		team?.sources as ReadonlyMap<string, readonly SourceMessage[]> | undefined,
-		choices?.occurrence,
 	);
 	const recentMessageIds =
 		choices?.recent ??
