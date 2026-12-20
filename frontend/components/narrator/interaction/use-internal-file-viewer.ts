@@ -119,7 +119,7 @@ export function useInternalFileViewer(
 		return undefined;
 	}, [dockOpenFilePanel, useInternalViewer, setInternalFileViewerPath]);
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: receiver/session lifetime invalidates in-flight navigation even when the target stays unchanged
+	// receiver/session lifetime invalidates in-flight navigation even when the target stays unchanged
 	useLayoutEffect(
 		() => () => {
 			fileNavigationRef.current++;

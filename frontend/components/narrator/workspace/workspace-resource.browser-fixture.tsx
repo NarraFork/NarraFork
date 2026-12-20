@@ -32,14 +32,14 @@ import { usePretextDocument } from "../vlist/usePretextDocument";
 import { hasVisibleVListGeometry } from "../vlist/vlist-visible-viewport";
 import { DEFAULT_DIRECTOR_STATE, serializeWorkspaceLayout } from "./dockview-layout";
 import type { WorkspacePanelParams } from "./panel-types";
-import { WorkspaceResourceFrame } from "./WorkspaceResourceFrame";
-import { WorkspaceResourceTab } from "./WorkspaceResourceTab";
 import {
 	createWorkspaceDockStore,
 	WorkspaceDockProvider,
 	workspaceSubagentPanelId,
 	workspaceToolPanelId,
 } from "./workspace-dock";
+import { WorkspaceResourceFrame } from "./WorkspaceResourceFrame";
+import { WorkspaceResourceTab } from "./WorkspaceResourceTab";
 import "@mantine/core/styles.css";
 import "dockview-react/dist/styles/dockview.css";
 import "../../dockview/theme.css";
@@ -420,7 +420,7 @@ function MockPanel(props: IDockviewPanelProps<WorkspacePanelParams>) {
 					<select data-editor="select" aria-label="Mock select">
 						<option>Choice</option>
 					</select>
-					{/* biome-ignore lint/a11y/useSemanticElements: Exercise contenteditable separately from input/textarea exclusions. */}
+					{/* Exercise contenteditable separately from input/textarea exclusions. */}
 					<div
 						data-editor="contenteditable"
 						contentEditable

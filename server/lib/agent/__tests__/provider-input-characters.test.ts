@@ -200,6 +200,7 @@ describe("providers report their final logical inputs", () => {
 					params({
 						history: item.history,
 						model: item.model,
+						images: [{ format: "png", base64: "AQID" }],
 						tools: item.tools,
 						onInputCharacters: async (counts) => {
 							await new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -211,6 +212,7 @@ describe("providers report their final logical inputs", () => {
 				/* Mocked upstream failure. */
 			}
 			expect(sent).toBeDefined();
+			expect(snapshots[0]?.hasMedia).toBe(true);
 			if (item.responses) {
 				const body = sent as { input: object[] };
 				const runtime = (item.history[0] as { content: string }).content;
@@ -223,8 +225,10 @@ describe("providers report their final logical inputs", () => {
 				);
 				markRuntimeSystemMessage(body.input[0]);
 				expect(snapshots[0]?.systemChars).toBe(runtime.length);
+			}
+			if (item.responses || item.completions) {
 				expect(snapshots[0]?.totalChars).toBe(
-					runtime.length +
+					(snapshots[0]?.systemChars ?? 0) +
 						"historical-systemhistorical-developerhistorycurrent😀".length +
 						(snapshots[0]?.toolsChars ?? 0),
 				);
@@ -236,11 +240,9 @@ describe("providers report their final logical inputs", () => {
 				}),
 			]);
 			if (item.completions) {
-				const body = sent as { messages: Array<{ role: string; content: string }> };
+				const body = sent as { messages: Array<{ role: string; content: string | unknown[] }> };
 				expect(body.messages[0].role).toBe("system");
 				expect(snapshots[0]?.systemChars).toBe(body.messages[0].content.length);
-				const allText = body.messages.reduce((sum, message) => sum + message.content.length, 0);
-				expect(snapshots[0]?.totalChars).toBe(allText + (snapshots[0]?.toolsChars ?? 0));
 				expect(body.messages.some((message) => message.content === "historical-system")).toBe(true);
 				expect(body.messages.some((message) => message.content === "historical-developer")).toBe(
 					true,
@@ -351,6 +353,7 @@ describe("providers report their final logical inputs", () => {
 			} finally {
 				restoreOpenAIHistoryImages(currentHistory, dedup.stripped);
 			}
+			expect(snapshots[0]?.hasMedia).toBe(true);
 			expect(snapshots[0]?.systemChars).toBe(message === original ? original.content.length : 0);
 			expect(snapshots[0]?.totalChars).toBe(original.content.length + "current😀".length);
 		}
@@ -441,6 +444,7 @@ describe("providers report their final logical inputs", () => {
 			JSON.stringify({ name: "Read", id: "call-1", response }).length + "attached text".length;
 		expect(snapshots).toEqual([
 			{
+				hasMedia: true,
 				totalChars: chars + "current😀".length,
 				systemChars: 0,
 				toolsChars: 0,
@@ -516,6 +520,7 @@ describe("providers report their final logical inputs", () => {
 		expect(sent.previous_interaction_id).toBeUndefined();
 		expect(sent.store).toBe(false);
 		expect(snapshots[0]).toEqual({
+			hasMedia: true,
 			compositionSegments: [
 				{ category: "system", chars: systemChars },
 				{ category: "user", chars: "history".length },

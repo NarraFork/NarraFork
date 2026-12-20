@@ -229,9 +229,8 @@ describe("measureAskUserQuestion — countdown + full-width + reusable measurer"
 	});
 
 	it("is a full-width block (usedWidth == outer width) and re-measures on resize", async () => {
-		const { measureAskUserQuestion, prepareAskUserQuestionMeasurer } = await import(
-			"./measure-permission"
-		);
+		const { measureAskUserQuestion, prepareAskUserQuestionMeasurer } =
+			await import("./measure-permission");
 		const r = measureAskUserQuestion({ questions: [q(SHORT)] }, 640);
 		expect(r.usedWidth).toBe(640);
 		expect(r.outerWidth).toBe(640);
@@ -436,9 +435,8 @@ describe("measureInlinePermission — an outline plan's approval (outline P2 PR 
 	});
 
 	it("gives the empty feedback box its placeholder's rows (outline P2 PR 8b review round 1)", async () => {
-		const { predictInlinePermission, OUTLINE_PLAN_FEEDBACK_PLACEHOLDER } = await import(
-			"../vlist-permission-prediction"
-		);
+		const { predictInlinePermission, OUTLINE_PLAN_FEEDBACK_PLACEHOLDER } =
+			await import("../vlist-permission-prediction");
 		const inputJson = {
 			plan: "- [ ] Plan",
 			_planRoot: { blockId: "b", spaceId: "s", pageId: "p", address: "a", title: "P", round: 1 },
@@ -461,9 +459,8 @@ describe("measureInlinePermission — an outline plan's approval (outline P2 PR 
 	});
 
 	it("wraps the three decisions at phone width (review round 1 U1)", async () => {
-		const { predictInlinePermission, estimateButtonRows } = await import(
-			"../vlist-permission-prediction"
-		);
+		const { predictInlinePermission, estimateButtonRows } =
+			await import("../vlist-permission-prediction");
 		const inputJson = {
 			plan: "- [ ] Plan",
 			_planRoot: { blockId: "b", spaceId: "s", pageId: "p", address: "a", title: "P", round: 1 },
@@ -505,9 +502,8 @@ describe("measureInlinePermission — feedback rows, decision reason, read-only"
 	});
 
 	it("predicts a plain approval's empty feedback box at its placeholder's rows (D49 review round 1)", async () => {
-		const { predictInlinePermission, FEEDBACK_PLACEHOLDER } = await import(
-			"../vlist-permission-prediction"
-		);
+		const { predictInlinePermission, FEEDBACK_PLACEHOLDER } =
+			await import("../vlist-permission-prediction");
 		const rows = (toolName: string, innerWidth: number, placeholder?: string) =>
 			predictInlinePermission(
 				{ id: "r", toolName, inputJson: { command: "ls", plan: "x" } },

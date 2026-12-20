@@ -31,6 +31,4 @@ export interface ImageGenerationWorkerFailure {
 }
 
 export type ImageGenerationWorkerReply =
-	| { ready: true }
-	| ImageGenerationWorkerSuccess
-	| ImageGenerationWorkerFailure;
+	{ ready: true } | ImageGenerationWorkerSuccess | ImageGenerationWorkerFailure;

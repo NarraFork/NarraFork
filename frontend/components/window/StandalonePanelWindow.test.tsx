@@ -11,8 +11,8 @@ import { confirmAuthUser, getAuthSnapshot } from "../../lib/api/client";
 import { appearanceStore } from "../../lib/appearance-preference-store";
 import { fileReference } from "../gen-ui/test-fixtures";
 import type { NarratorPanelProps } from "../narrator/narrator-panel-types";
-import type { PluginUiSessionContext } from "../plugins/PluginUiSurfaceContext";
 import { RuntimeContext, type RuntimeContextValue } from "../plugins/plugin-ui-runtime-context";
+import type { PluginUiSessionContext } from "../plugins/PluginUiSurfaceContext";
 import type { PluginDockPanelParams } from "../plugins/protocol";
 import type { PanelWindowDescriptor } from "./panel-window";
 
@@ -423,15 +423,15 @@ describe("real plugin view inside standalone host", () => {
 			hostContext: { surface: "provider-settings" },
 		},
 	];
-	test.each(explicitContexts)("mounts actual plugin view with explicit context: %j", async ({
-		binding,
-		hostContext,
-	}) => {
-		await render(<StandalonePanelWindow descriptor={{ ...plugin, binding, hostContext }} />);
-		expect(sessions.length).toBeGreaterThan(0);
-		expect(sessions.at(-1)?.context).toEqual(hostContext);
-		expect(sessions.at(-1)?.params).toEqual({ ...plugin, binding });
-	});
+	test.each(explicitContexts)(
+		"mounts actual plugin view with explicit context: %j",
+		async ({ binding, hostContext }) => {
+			await render(<StandalonePanelWindow descriptor={{ ...plugin, binding, hostContext }} />);
+			expect(sessions.length).toBeGreaterThan(0);
+			expect(sessions.at(-1)?.context).toEqual(hostContext);
+			expect(sessions.at(-1)?.params).toEqual({ ...plugin, binding });
+		},
+	);
 
 	test.each([
 		{

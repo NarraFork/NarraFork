@@ -180,36 +180,36 @@ describe("list interaction admission phase", () => {
 });
 
 describe("sticky per-component leases", () => {
-	it.each([
-		"history",
-		"hidden",
-	] as const)("rechecks provisional at-bottom readiness before first subscription: %s", (change) => {
-		const { store, time } = setup();
-		const lease = store.createLease();
-		expect(lease.getSnapshot()).toBe(true);
-		if (change === "history") store.markHistoryIntent();
-		else store.suspend();
-		expect(lease.getSnapshot()).toBe(false);
-		let notifications = 0;
-		const unsubscribe = lease.subscribe(() => notifications++);
-		expect(lease.getSnapshot()).toBe(false);
-		expect(store.getDebugSnapshot()).toMatchObject({ active: 1, pending: 1 });
-		time.frame();
-		expect(notifications).toBe(0);
-		if (change === "history") {
-			time.advance(120);
+	it.each(["history", "hidden"] as const)(
+		"rechecks provisional at-bottom readiness before first subscription: %s",
+		(change) => {
+			const { store, time } = setup();
+			const lease = store.createLease();
+			expect(lease.getSnapshot()).toBe(true);
+			if (change === "history") store.markHistoryIntent();
+			else store.suspend();
 			expect(lease.getSnapshot()).toBe(false);
+			let notifications = 0;
+			const unsubscribe = lease.subscribe(() => notifications++);
+			expect(lease.getSnapshot()).toBe(false);
+			expect(store.getDebugSnapshot()).toMatchObject({ active: 1, pending: 1 });
 			time.frame();
-		} else {
-			time.advance(1000);
-			expect(lease.getSnapshot()).toBe(false);
-			store.resume(true);
-		}
-		expect(lease.getSnapshot()).toBe(true);
-		expect(notifications).toBe(1);
-		unsubscribe();
-		store.suspend();
-	});
+			expect(notifications).toBe(0);
+			if (change === "history") {
+				time.advance(120);
+				expect(lease.getSnapshot()).toBe(false);
+				time.frame();
+			} else {
+				time.advance(1000);
+				expect(lease.getSnapshot()).toBe(false);
+				store.resume(true);
+			}
+			expect(lease.getSnapshot()).toBe(true);
+			expect(notifications).toBe(1);
+			unsubscribe();
+			store.suspend();
+		},
+	);
 
 	it("only committed bottom readiness remains sticky after phase changes", () => {
 		const { store } = setup();

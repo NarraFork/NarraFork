@@ -98,9 +98,9 @@ export function runtimeAssets(root: string, frontend: boolean): Map<string, stri
 				"Frontend assets are missing. Run bun run build before start/build:runtime --frontend.",
 			);
 		}
-		return assetsUnder(built);
+		return assetsUnder(built, "built");
 	}
-	const assets = assetsUnder(join(root, "frontend/public"));
+	const assets = assetsUnder(join(root, "frontend/public"), "public");
 	for (const path of [PLUGIN_UI_RUNTIME_JS_PATH, PLUGIN_UI_RUNTIME_CSS_PATH]) {
 		if (existsSync(join(built, path))) assets.set(`/${path}`, join(built, path));
 	}
@@ -165,6 +165,7 @@ export async function compileRuntimeBundle(options: {
 		},
 		plugins: [runtimeBuildPlugin(options.root, options.modules)],
 		compile: {
+			...COMPILED_BUILD_OPTIONS.compile,
 			executablePath: process.execPath,
 			outfile: options.outfile,
 			autoloadBunfig: false,

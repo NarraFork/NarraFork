@@ -319,7 +319,7 @@ function LargeFilePages({
 	const [page, setPage] = useState<FilePanelPage | null>(null);
 	const [error, setError] = useState<string | null>(null);
 	const [retry, setRetry] = useState(0);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: retry explicitly reissues the bounded request
+	// retry explicitly reissues the bounded request
 	useEffect(() => {
 		if (!visible) return;
 		const controller = new AbortController();

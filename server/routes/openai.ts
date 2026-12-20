@@ -293,7 +293,7 @@ export async function fetchOpenaiModels(
 			// Honour the global outbound proxy policy and this provider's proxy
 			// override, same as chat requests (plain fetch would bypass both).
 			const proxy = resolveProxyForUrl(url, config.proxy);
-			// biome-ignore lint/suspicious/noExplicitAny: Bun-specific `proxy` extension on RequestInit
+			// Bun-specific `proxy` extension on RequestInit
 			const response = await fetch(url, { headers, ...(proxy ? { proxy } : {}) } as any);
 			if (response.status === 404) {
 				errors.push(`${url} → 404`);

@@ -126,8 +126,7 @@ function lastRowBlocks(coordinator: {
 	const out: { kind: string; tag?: string; mathHtmls?: unknown }[] = [];
 	for (const item of items) {
 		const measured = item.measured as
-			| { blocks?: readonly { kind: string; tag?: string; mathHtmls?: unknown }[] }
-			| undefined;
+			{ blocks?: readonly { kind: string; tag?: string; mathHtmls?: unknown }[] } | undefined;
 		for (const block of measured?.blocks ?? []) out.push(block);
 	}
 	return out;

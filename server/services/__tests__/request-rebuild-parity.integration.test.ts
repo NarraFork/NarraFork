@@ -54,9 +54,8 @@ const { startNarratorRun } = await import("../agent-runtime/run");
 const { getExecutionOwner } = await import("../agent-runtime/ownership");
 const { activeNarrators } = await import("../narrator-session-state");
 const { buildRuntimeHistory } = await import("../agent-runtime/history");
-const { clearModelHistorySourceCacheForTest } = await import(
-	"../agent-runtime/model-history-source"
-);
+const { clearModelHistorySourceCacheForTest } =
+	await import("../agent-runtime/model-history-source");
 
 const TOOL = "ParityProbe";
 const IMAGE_TOOL = "ParityCapture";

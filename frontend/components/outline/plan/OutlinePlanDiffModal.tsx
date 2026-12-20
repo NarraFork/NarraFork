@@ -227,7 +227,7 @@ export function OutlinePlanReviewComments({
 				{review.comments.map((comment, index) => (
 					<Box
 						// The comments are a fixed list written once; their order is their identity.
-						// biome-ignore lint/suspicious/noArrayIndexKey: a static list
+						// a static list
 						key={index}
 						pl={8}
 						style={{ borderLeft: "2px solid var(--mantine-color-orange-light-color)" }}

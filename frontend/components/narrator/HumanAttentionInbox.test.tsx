@@ -823,7 +823,7 @@ test("notification pending panel reuses decision form, draft recovery and keyboa
 		),
 	);
 	await render(
-		// biome-ignore lint/a11y/noStaticElementInteractions: Probe portal event propagation to the owning composer.
+		// Probe portal event propagation to the owning composer.
 		<div onKeyDown={() => shortcutEvents++}>
 			<NotificationCenterDrawer opened initialTab="attention" onClose={() => {}} />
 		</div>,
@@ -1202,6 +1202,26 @@ describe("human attention decisions", () => {
 			permission.decisionReason,
 		);
 		expect(button(commonEn.allow, row(remove.id))).toBeDefined();
+	});
+
+	test("team cleanup approval preserves the server-resolved target and impact across lines", async () => {
+		const cleanup = item("team-cleanup", { toolName: "Team" });
+		addPermission(cleanup, { action: "cleanup", item: "item-1" });
+		const permission = details.get(cleanup.id)?.permission;
+		if (!permission) throw new Error("Missing cleanup request");
+		const reason = `Remove /repo/.worktrees/${"x".repeat(100)} release  #1\nRelocate 2 conversations.`;
+		permission.decisionReason = reason;
+		await openProject();
+		const reasons = [...row(cleanup.id).querySelectorAll<HTMLElement>("fieldset [style]")];
+		expect(
+			reasons.some(
+				(node) =>
+					node.textContent === reason &&
+					node.style.whiteSpace === "pre-wrap" &&
+					node.style.overflowWrap === "anywhere",
+			),
+		).toBe(true);
+		expect(button(commonEn.allow, row(cleanup.id))).toBeDefined();
 	});
 
 	test("a pending approval locks the card; denial on the next card keeps feedback and the frozen remote target", async () => {

@@ -161,16 +161,16 @@ describe("main conversation request", () => {
 });
 
 describe("performWebSearch side request", () => {
-	test.each([
-		"ok",
-		"See https://a.example",
-	])("text-only response is a channel failure: %s", async (text) => {
-		installFetchCapture(CHAT_SSE.replace('"text":"ok"', `"text":${JSON.stringify(text)}`));
-		const provider = new AnthropicProvider(providerConfig());
-		await expect(
-			provider.performWebSearch({ model: MODEL, query: "narrafork release notes" }),
-		).rejects.toThrow("no search result evidence");
-	});
+	test.each(["ok", "See https://a.example"])(
+		"text-only response is a channel failure: %s",
+		async (text) => {
+			installFetchCapture(CHAT_SSE.replace('"text":"ok"', `"text":${JSON.stringify(text)}`));
+			const provider = new AnthropicProvider(providerConfig());
+			await expect(
+				provider.performWebSearch({ model: MODEL, query: "narrafork release notes" }),
+			).rejects.toThrow("no search result evidence");
+		},
+	);
 
 	test("a server search invocation without its result is not a completed search", async () => {
 		const invocationOnlySse =

@@ -14,15 +14,15 @@ import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { DriftBanner } from "../../../components/knowledge/DriftBanner";
 import { KnowledgeEditor } from "../../../components/knowledge/editor/KnowledgeEditor";
-import { PersonalEntryRequests } from "../../../components/knowledge/PersonalEntryRequests";
+import { personalEntryDisplayTitle } from "../../../components/knowledge/personal/personal-entry-view";
 import { PersonalEntryDeleteModal } from "../../../components/knowledge/personal/PersonalEntryDeleteModal";
 import { PersonalEntryStatusBar } from "../../../components/knowledge/personal/PersonalEntryStatusBar";
 import { PersonalPublishPanel } from "../../../components/knowledge/personal/PersonalPublishPanel";
-import { personalEntryDisplayTitle } from "../../../components/knowledge/personal/personal-entry-view";
 import {
 	StandaloneMetaFields,
 	type StandaloneMetaValue,
 } from "../../../components/knowledge/personal/StandaloneMetaFields";
+import { PersonalEntryRequests } from "../../../components/knowledge/PersonalEntryRequests";
 import { AnchorLink } from "../../../components/knowledge/router-links";
 import {
 	useDeletePersonalEntry,

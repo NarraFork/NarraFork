@@ -617,7 +617,7 @@ describe("spoken injections — which producers qualify", () => {
 		for (const { source, body } of cases) {
 			const specs = adaptSegment(injectionSegment({ type: "system_injection", source, body }), CTX);
 			expect(specs[0]?.kind).toBe("injection-bubble");
-			// biome-ignore lint/suspicious/noExplicitAny: test reads dynamic data shape
+			// test reads dynamic data shape
 			const data = specs[0]?.data as any;
 			expect(typeof data.modelFacing).toBe("string");
 			expect(data.modelFacing.length).toBeGreaterThan(0);
@@ -657,9 +657,9 @@ describe("spoken injections — which producers qualify", () => {
 			},
 			CTX,
 		);
-		// biome-ignore lint/suspicious/noExplicitAny: test reads dynamic data shape
+		// test reads dynamic data shape
 		const digestPayload = (digest[0]?.data as any).payload;
-		// biome-ignore lint/suspicious/noExplicitAny: test reads dynamic data shape
+		// test reads dynamic data shape
 		const continuationPayload = (continuation[0]?.data as any).payload;
 		expect(digest[0]?.kind).toBe("injection-bubble");
 		expect(continuation[0]?.kind).toBe("injection-bubble");
@@ -692,7 +692,7 @@ describe("spoken injections — which producers qualify", () => {
 			}),
 			CTX,
 		);
-		// biome-ignore lint/suspicious/noExplicitAny: test reads dynamic data shape
+		// test reads dynamic data shape
 		const digestData = digest[0]?.data as any;
 		expect(digestData.speakerKind).toBe("every 15 tool calls");
 
@@ -708,7 +708,7 @@ describe("spoken injections — which producers qualify", () => {
 			}),
 			CTX,
 		);
-		// biome-ignore lint/suspicious/noExplicitAny: test reads dynamic data shape
+		// test reads dynamic data shape
 		expect((noCadence[0]?.data as any).speakerKind).toBeNull();
 	});
 
@@ -721,7 +721,7 @@ describe("spoken injections — which producers qualify", () => {
 			}),
 			CTX,
 		);
-		// biome-ignore lint/suspicious/noExplicitAny: test reads dynamic data shape
+		// test reads dynamic data shape
 		const payload = (specs[0]?.data as any).payload;
 		expect(payload.kind).toBe("spec-task");
 		expect(typeof payload.data.emptyLabel).toBe("string");
@@ -1176,7 +1176,7 @@ describe("framed system cards — the navigation target", () => {
 			{
 				kind: "message",
 				msg: rowWithElements({ id: "m1", role: "system" }, [block]),
-				// biome-ignore lint/suspicious/noExplicitAny: adapter segment fixture
+				// adapter segment fixture
 			} as any,
 			CTX,
 		);

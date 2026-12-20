@@ -9,12 +9,7 @@ import type {
 } from "@shared/remote-access/business-transport";
 
 export type RemoteConnectionState =
-	| "connecting"
-	| "paired"
-	| "authenticating"
-	| "ready"
-	| "recovering"
-	| "failed";
+	"connecting" | "paired" | "authenticating" | "ready" | "recovering" | "failed";
 export interface RecoverableClient extends RemoteBusinessTransport {
 	readonly state: string;
 }

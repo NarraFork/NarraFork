@@ -93,7 +93,7 @@ export function ComposerQuoteChips({
 		<Group gap={6} mb={6} wrap="wrap" data-composer-quote-chips>
 			{quotes.map((quote, index) => (
 				<Tooltip
-					// biome-ignore lint/suspicious/noArrayIndexKey: quotes are an ordered prefix of the text
+					// quotes are an ordered prefix of the text
 					key={index}
 					label={<QuotePreview quote={quote} />}
 					multiline

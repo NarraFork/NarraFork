@@ -219,7 +219,7 @@ export function DirectoryBrowserModal({
 // ── Sortable Favorite Nav Item ────────────────────────────────────────────────
 
 interface FavoriteNavContentProps {
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	fav: any;
 	label: string;
 	isActive: boolean;
@@ -363,7 +363,7 @@ export function DirectoryBrowser({
 
 	const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
 	const [activeFavId, setActiveFavId] = useState<string | null>(null);
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	const activeFav = activeFavId ? favorites.find((f: any) => f.id === activeFavId) : null;
 
 	const handleFavDragStart = useCallback((event: DragStartEvent) => {

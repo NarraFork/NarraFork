@@ -123,50 +123,46 @@ function shortBudgets() {
 		return realTimeout(callback, delay, ...args);
 	}) as typeof setTimeout);
 }
-test.each([
-	"constructor",
-	"not-ready",
-	"init-error",
-] as const)("startup %s fails without inline store or task replay", async (failureMode) => {
-	mode = failureMode;
-	shortBudgets();
-	const error = await failure(createTokenRecalculationWorkerStore("fixture.db"));
-	expect(error).toBeInstanceOf(Error);
-	expect(constructions).toBe(1);
-	if (failureMode === "not-ready")
-		expect(workers[0].messages.every((message) => message.action === "ping")).toBe(true);
-});
-test.each([
-	"crash",
-	"exit",
-	"timeout",
-] as const)("active %s fails and the initialized session is not recreated", async (failureMode) => {
-	const store = await createTokenRecalculationWorkerStore("fixture.db");
-	mode = failureMode;
-	shortBudgets();
-	const error = await failure(store.scan({ start: "", end: "2030" }));
-	expect(error).toBeInstanceOf(Error);
-	await failure(store.scan({ start: "", end: "2030" }));
-	expect(constructions).toBe(1);
-	if (failureMode === "timeout")
-		expect(budgets.some((ms) => ms > 29_000 && ms <= 30_000)).toBe(true);
-	await store.close();
-});
-test.each([
-	"null-response",
-	"missing-result",
-	"ambiguous-response",
-	"invalid-id",
-] as const)("malformed %s fails explicitly and closes the session without replay", async (fault) => {
-	const store = await createTokenRecalculationWorkerStore("fixture.db");
-	mode = fault;
-	const error = await failure(store.scan({ start: "", end: "2030" }));
-	expect(error.message).toBe("Invalid token recalculation worker response");
-	expect(workers[0].stopped).toBe(true);
-	expect(workers[0].messages.filter((message) => message.action === "scan")).toHaveLength(1);
-	await store.close();
-	expect(constructions).toBe(1);
-});
+test.each(["constructor", "not-ready", "init-error"] as const)(
+	"startup %s fails without inline store or task replay",
+	async (failureMode) => {
+		mode = failureMode;
+		shortBudgets();
+		const error = await failure(createTokenRecalculationWorkerStore("fixture.db"));
+		expect(error).toBeInstanceOf(Error);
+		expect(constructions).toBe(1);
+		if (failureMode === "not-ready")
+			expect(workers[0].messages.every((message) => message.action === "ping")).toBe(true);
+	},
+);
+test.each(["crash", "exit", "timeout"] as const)(
+	"active %s fails and the initialized session is not recreated",
+	async (failureMode) => {
+		const store = await createTokenRecalculationWorkerStore("fixture.db");
+		mode = failureMode;
+		shortBudgets();
+		const error = await failure(store.scan({ start: "", end: "2030" }));
+		expect(error).toBeInstanceOf(Error);
+		await failure(store.scan({ start: "", end: "2030" }));
+		expect(constructions).toBe(1);
+		if (failureMode === "timeout")
+			expect(budgets.some((ms) => ms > 29_000 && ms <= 30_000)).toBe(true);
+		await store.close();
+	},
+);
+test.each(["null-response", "missing-result", "ambiguous-response", "invalid-id"] as const)(
+	"malformed %s fails explicitly and closes the session without replay",
+	async (fault) => {
+		const store = await createTokenRecalculationWorkerStore("fixture.db");
+		mode = fault;
+		const error = await failure(store.scan({ start: "", end: "2030" }));
+		expect(error.message).toBe("Invalid token recalculation worker response");
+		expect(workers[0].stopped).toBe(true);
+		expect(workers[0].messages.filter((message) => message.action === "scan")).toHaveLength(1);
+		await store.close();
+		expect(constructions).toBe(1);
+	},
+);
 test("unconfirmed startup exits retain admission until their actual exit and do not permanently fuse", async () => {
 	mode = "cleanup-error";
 	shortBudgets();

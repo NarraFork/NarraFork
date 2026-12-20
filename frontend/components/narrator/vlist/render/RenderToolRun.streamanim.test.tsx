@@ -175,67 +175,67 @@ async function mountLiveStepRow(options?: {
 }
 
 describe("live reasoning step body fades in per grapheme", () => {
-	it.each([
-		"reasoning",
-		"reasoning-steps",
-	] as const)("seals a long collapsed %s body in a warm scope, then animates only live additions", async (kind) => {
-		const row = await mountLiveStepRow({ warmSibling: true, kind });
-		const paragraphs = Array.from(
-			{ length: 360 },
-			(_, index) => `第${index}段记录已经生成的分析内容，需要完整保留而不是重新播放逐字动画。`,
-		);
-		const body = paragraphs.join("\n\n");
-		const visibleBody = paragraphs.join("");
-		expect(body.length).toBeGreaterThan(10_000);
-
-		try {
-			// The real markdown sibling commits first and warms the SAME scope while
-			// this step has no mounted body. A cold-scope fixture cannot catch this bug.
-			row.frame(body, false);
-			expect(row.bodyText()).toBe("");
-			expect(row.bodyNodeCount()).toBe(0);
-
-			row.frame(body, true);
-			expect(row.bodyText()).toBe(visibleBody);
-			expect(row.animSpans()).toHaveLength(0);
-			const settledNodeCount = row.bodyNodeCount();
-			expect(settledNodeCount).toBeGreaterThan(0);
-
-			// A second commit must not resurrect births invented by the first render.
-			row.frame(body, true);
-			expect(row.bodyText()).toBe(visibleBody);
-			expect(row.animSpans()).toHaveLength(0);
-			expect(row.bodyNodeCount()).toBe(settledNodeCount);
-
-			const appended = "现在追加的新字";
-			row.frame(body + appended, true);
-			expect(row.bodyText()).toBe(visibleBody + appended);
-			expect(row.animText()).toBe(appended);
-
-			const newParagraph = "新产生的段落也应该正常逐字出现";
-			row.frame(`${body}${appended}\n\n${newParagraph}`, true);
-			expect(row.bodyText()).toBe(visibleBody + appended + newParagraph);
-			expect(row.animText()).toContain(newParagraph);
-			expect(row.animText().replace(appended, "")).toBe(newParagraph);
-
-			row.frame(`${body}${appended}\n\n${newParagraph}`, false);
-			expect(row.bodyNodeCount()).toBe(0);
-			const hiddenGrowth = "折叠期间追加的内容";
-			const hiddenParagraph = "折叠期间生成的全新段落";
-			const grownBody = `${body}${appended}\n\n${newParagraph}${hiddenGrowth}\n\n${hiddenParagraph}`;
-			row.frame(grownBody, false);
-			expect(row.bodyNodeCount()).toBe(0);
-			row.frame(grownBody, true);
-			expect(row.bodyText()).toBe(
-				visibleBody + appended + newParagraph + hiddenGrowth + hiddenParagraph,
+	it.each(["reasoning", "reasoning-steps"] as const)(
+		"seals a long collapsed %s body in a warm scope, then animates only live additions",
+		async (kind) => {
+			const row = await mountLiveStepRow({ warmSibling: true, kind });
+			const paragraphs = Array.from(
+				{ length: 360 },
+				(_, index) => `第${index}段记录已经生成的分析内容，需要完整保留而不是重新播放逐字动画。`,
 			);
-			expect(row.animSpans()).toHaveLength(0);
-			row.frame(grownBody, true);
-			expect(row.animSpans()).toHaveLength(0);
-		} finally {
-			row.unmount();
-		}
-	});
+			const body = paragraphs.join("\n\n");
+			const visibleBody = paragraphs.join("");
+			expect(body.length).toBeGreaterThan(10_000);
+
+			try {
+				// The real markdown sibling commits first and warms the SAME scope while
+				// this step has no mounted body. A cold-scope fixture cannot catch this bug.
+				row.frame(body, false);
+				expect(row.bodyText()).toBe("");
+				expect(row.bodyNodeCount()).toBe(0);
+
+				row.frame(body, true);
+				expect(row.bodyText()).toBe(visibleBody);
+				expect(row.animSpans()).toHaveLength(0);
+				const settledNodeCount = row.bodyNodeCount();
+				expect(settledNodeCount).toBeGreaterThan(0);
+
+				// A second commit must not resurrect births invented by the first render.
+				row.frame(body, true);
+				expect(row.bodyText()).toBe(visibleBody);
+				expect(row.animSpans()).toHaveLength(0);
+				expect(row.bodyNodeCount()).toBe(settledNodeCount);
+
+				const appended = "现在追加的新字";
+				row.frame(body + appended, true);
+				expect(row.bodyText()).toBe(visibleBody + appended);
+				expect(row.animText()).toBe(appended);
+
+				const newParagraph = "新产生的段落也应该正常逐字出现";
+				row.frame(`${body}${appended}\n\n${newParagraph}`, true);
+				expect(row.bodyText()).toBe(visibleBody + appended + newParagraph);
+				expect(row.animText()).toContain(newParagraph);
+				expect(row.animText().replace(appended, "")).toBe(newParagraph);
+
+				row.frame(`${body}${appended}\n\n${newParagraph}`, false);
+				expect(row.bodyNodeCount()).toBe(0);
+				const hiddenGrowth = "折叠期间追加的内容";
+				const hiddenParagraph = "折叠期间生成的全新段落";
+				const grownBody = `${body}${appended}\n\n${newParagraph}${hiddenGrowth}\n\n${hiddenParagraph}`;
+				row.frame(grownBody, false);
+				expect(row.bodyNodeCount()).toBe(0);
+				row.frame(grownBody, true);
+				expect(row.bodyText()).toBe(
+					visibleBody + appended + newParagraph + hiddenGrowth + hiddenParagraph,
+				);
+				expect(row.animSpans()).toHaveLength(0);
+				row.frame(grownBody, true);
+				expect(row.animSpans()).toHaveLength(0);
+			} finally {
+				row.unmount();
+			}
+		},
+	);
 
 	it("does not replay mounted paragraphs after their shared animation entries are evicted", async () => {
 		const { STREAM_ANIM_MAX_KEYS } = await import("./stream-token-anim");

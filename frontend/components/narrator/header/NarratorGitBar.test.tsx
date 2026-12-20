@@ -83,8 +83,8 @@ const Wrapper = ({
 	style,
 	"aria-label": label,
 }: HTMLAttributes<HTMLDivElement>) => (
-	// biome-ignore lint/a11y/noStaticElementInteractions: mock forwards Mantine Group event handlers and dynamic role
-	// biome-ignore lint/a11y/useAriaPropsSupportedByRole: mock forwards names with the dynamically selected role
+	// mock forwards Mantine Group event handlers and dynamic role
+	// mock forwards names with the dynamically selected role
 	<div
 		role={role ?? (label ? "group" : undefined)}
 		onClick={onClick}

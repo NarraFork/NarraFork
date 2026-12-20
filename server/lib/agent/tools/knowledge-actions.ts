@@ -94,12 +94,10 @@ export const KNOWLEDGE_EDIT_ACTIONS = [
 export const KNOWLEDGE_MERGE_ACTIONS = ["approve", "resolve_conflict"] as const;
 
 export type KnowledgeAdminAction =
-	| (typeof KNOWLEDGE_ADMIN_READ_ACTIONS)[number]
-	| (typeof KNOWLEDGE_ADMIN_WRITE_ACTIONS)[number];
+	(typeof KNOWLEDGE_ADMIN_READ_ACTIONS)[number] | (typeof KNOWLEDGE_ADMIN_WRITE_ACTIONS)[number];
 
 export type KnowledgeReviewAction =
-	| (typeof KNOWLEDGE_REVIEW_READ_ACTIONS)[number]
-	| (typeof KNOWLEDGE_REVIEW_WRITE_ACTIONS)[number];
+	(typeof KNOWLEDGE_REVIEW_READ_ACTIONS)[number] | (typeof KNOWLEDGE_REVIEW_WRITE_ACTIONS)[number];
 
 export type KnowledgeEditAction = (typeof KNOWLEDGE_EDIT_ACTIONS)[number];
 

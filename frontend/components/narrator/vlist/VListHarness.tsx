@@ -561,14 +561,14 @@ const HARNESS_CASES: HarnessCase[] = [
 	preview(
 		{ id: "message-bubble-assistant", label: "Message bubble · assistant @600", width: 600 },
 		(w) => measureMessageBubble({ role: "assistant", text: SAMPLE_MD }, w),
-		// biome-ignore lint/a11y/useValidAriaRole: `role` is a domain prop (assistant/user), not an ARIA role
+		// `role` is a domain prop (assistant/user), not an ARIA role
 		(m) => <RenderMessageBubble role="assistant" measured={m} />,
 	),
 	preview(
 		{ id: "message-bubble-user", label: "Message bubble · user @600", width: 600 },
 		(w) => measureMessageBubble({ role: "user", text: SAMPLE_USER_TEXT, hasHeader: true }, w),
 		(m) => (
-			// biome-ignore lint/a11y/useValidAriaRole: `role` is a domain prop (assistant/user), not an ARIA role
+			// `role` is a domain prop (assistant/user), not an ARIA role
 			<RenderMessageBubble
 				role="user"
 				measured={m}
@@ -598,7 +598,7 @@ const HARNESS_CASES: HarnessCase[] = [
 				w,
 			),
 		(m) => (
-			// biome-ignore lint/a11y/useValidAriaRole: `role` is a domain prop (assistant/user), not an ARIA role
+			// `role` is a domain prop (assistant/user), not an ARIA role
 			<RenderMessageBubble
 				role="user"
 				measured={m}
@@ -630,7 +630,7 @@ const HARNESS_CASES: HarnessCase[] = [
 				{ expanded: true },
 			),
 		(m) => (
-			// biome-ignore lint/a11y/useValidAriaRole: `role` is a domain prop (assistant/user), not an ARIA role
+			// `role` is a domain prop (assistant/user), not an ARIA role
 			<RenderMessageBubble
 				role="user"
 				measured={m}

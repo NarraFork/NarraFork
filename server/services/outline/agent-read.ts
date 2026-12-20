@@ -58,8 +58,8 @@ import {
 	clampBudget,
 	OUTLINE_READ_LIMITS,
 	type OutlineDisplay,
-	type OutlineRenderSection,
 	outlineItem,
+	type OutlineRenderSection,
 	renderOutlineSections,
 	sectionsBreadthFirst,
 } from "./render";

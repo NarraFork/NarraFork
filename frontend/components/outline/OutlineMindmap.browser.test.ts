@@ -38,7 +38,6 @@ import {
 	serverText,
 	settle,
 } from "./editor/outline-live-harness.browser-fixture";
-import type { TreeNode } from "./outline-mindmap.browser-fixture";
 import {
 	type Host,
 	type MapEditor,
@@ -50,6 +49,7 @@ import {
 	startMapHarness,
 	stopMapHarness,
 } from "./outline-mindmap-harness.browser-fixture";
+import type { TreeNode } from "./outline-mindmap.browser-fixture";
 
 let h: MapHarness;
 

@@ -22,15 +22,15 @@ import { invalidateGitStatusPushQueries } from "../../hooks/useGit";
 import { type NarratorWarningInfo, useNarratorWS } from "../../hooks/useNarratorWS";
 import { useNarratorPermissionsCapability } from "../../hooks/usePlatform";
 import { invalidateQuotaSnapshotRead } from "../../hooks/useQuotaSnapshots";
-import { ApiError, api, type BufferMessageSummary } from "../../lib/api";
+import { api, ApiError, type BufferMessageSummary } from "../../lib/api";
 import { getAuthSnapshot, subscribeAuth } from "../../lib/api/client";
 import { createNarratorPanelReadScope, type NarratorPanelReadScope } from "../../lib/api/narrators";
 import { formatFullLocaleDateTime } from "../../lib/format";
 import {
 	createPanelReconcileRestartScheduler,
+	panelConnectionRead,
 	type PanelConnectionState,
 	type PanelReconcileRestartScheduler,
-	panelConnectionRead,
 	reconcilePanelStatePages,
 	shouldFallbackPanelState,
 } from "../../lib/narrator-panel-state";
@@ -268,8 +268,6 @@ export interface UseNarratorPanelWSReturn {
 	// Browser sessions
 	browserSessionCount: number;
 	browserVisualChange: { sessionId: string; seq: number } | null;
-	// draw.io canvases
-	drawioSessionCount: number;
 	// Retry
 	retryInfo: RetryInfo | null;
 	/**
@@ -382,7 +380,7 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 		quotaReadScope?.expectedGeneration ?? null,
 	]);
 	// Each mount owns its own pool, even when another panel reads the same narrator.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: identity changes retire the scope.
+	// identity changes retire the scope.
 	const readScope = useMemo(() => createNarratorPanelReadScope(), [panelScope]);
 	const connectionReconcileRef = useRef<PanelConnectionState | null>(null);
 	const lastStatusRef = useRef({ scope: panelScope, status: narratorStatus });
@@ -487,7 +485,7 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 	);
 
 	// Reset the permission lifecycle when a Dockview panel changes narrator or account.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: panelScope defines the lifecycle boundary.
+	// panelScope defines the lifecycle boundary.
 	useEffect(() => {
 		connectionReconcileRef.current = null;
 		activeReconcileRef.current?.controller.abort();
@@ -593,7 +591,7 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 	// Reset seed flag/state when narrator changes so a reused Dockview panel cannot
 	// carry the previous narrator's transient tags (e.g. interrupted) into the next one.
 	// This effect intentionally runs before the seeding effect below.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: intentional reset on narratorId change
+	// intentional reset on narratorId change
 	useEffect(() => {
 		substatusSeededRef.current = false;
 		contextInitRef.current = false;
@@ -650,7 +648,6 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 		[statusState.contextPercent, statusState.contextWindow],
 	);
 	const [browserSessionCount, setBrowserSessionCount] = useState(0);
-	const [drawioSessionCount, setDrawioSessionCount] = useState(0);
 	// Carries a monotonic seq alongside the sessionId so consecutive visual
 	// changes to the SAME session still produce a new object reference and
 	// trigger the screenshot auto-refresh (a bare string would bail out of
@@ -663,7 +660,7 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 	const [quotaWaitInfo, setQuotaWaitInfo] = useState<QuotaWaitInfo | null>(null);
 	const [paymentRequired, setPaymentRequired] = useState<PaymentRequiredInfo | null>(null);
 	// Only identity changes retire payment state; ordinary quota updates must preserve it.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: quotaScope is the identity reset trigger.
+	// quotaScope is the identity reset trigger.
 	useEffect(() => {
 		setPaymentRequired(null);
 	}, [quotaScope]);
@@ -688,7 +685,7 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 		setQuotaWaitInfo(info);
 	}, []);
 	// A panel switch must not inherit the previous narrator's wait.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: narratorId is the reset trigger.
+	// narratorId is the reset trigger.
 	useEffect(() => {
 		applyQuotaWaitInfo(null);
 	}, [narratorId, applyQuotaWaitInfo]);
@@ -1488,10 +1485,6 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 				setBrowserSessionCount(count);
 				qc.invalidateQueries({ queryKey: ["browser-sessions", narratorId] });
 			},
-			onDrawioSessionCount: (count) => {
-				setDrawioSessionCount(count);
-				qc.invalidateQueries({ queryKey: ["drawio-sessions", narratorId] });
-			},
 			onBrowserSessionVisualChange: (sessionId) => {
 				setBrowserVisualChange((prev) => ({ sessionId, seq: (prev?.seq ?? 0) + 1 }));
 			},
@@ -1657,7 +1650,7 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 					notifications.show({ ...fallbackNotice });
 					return;
 				}
-				// biome-ignore lint/suspicious/noExplicitAny: dynamic narrator shape
+				// dynamic narrator shape
 				qc.setQueryData(["narrators", subagentNarratorId], (old: any) =>
 					old
 						? {
@@ -1905,7 +1898,7 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 	]);
 
 	// --- Initialize context state from initial message data ---
-	// biome-ignore lint/correctness/useExhaustiveDependencies: narrator reset must rehydrate even when the initial object is unchanged
+	// narrator reset must rehydrate even when the initial object is unchanged
 	useEffect(() => {
 		if (contextInitRef.current) return;
 		if (!initialMessageStatus?.statusReady) return;
@@ -1948,7 +1941,6 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 			compactProgress,
 			compactFailure,
 			browserSessionCount,
-			drawioSessionCount,
 			browserVisualChange,
 			retryInfo,
 			quotaWaitInfo,
@@ -1985,7 +1977,6 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 			compactProgress,
 			compactFailure,
 			browserSessionCount,
-			drawioSessionCount,
 			browserVisualChange,
 			retryInfo,
 			quotaWaitInfo,

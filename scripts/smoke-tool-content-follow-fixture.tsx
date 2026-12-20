@@ -23,13 +23,13 @@ import {
 	applyStreamingToolStarted,
 	createStreamingToolStore,
 } from "../frontend/components/narrator/vlist/streaming-tool-chunks";
-import type { VListViewControls } from "../frontend/components/narrator/vlist/VListContentViewHost";
 import { VListViewBody } from "../frontend/components/narrator/vlist/vlist-content-view-body";
 import {
 	resolveSubagentViewTargets,
 	resolveToolDetailViewTargets,
 	type VListViewTarget,
 } from "../frontend/components/narrator/vlist/vlist-content-view-target";
+import type { VListViewControls } from "../frontend/components/narrator/vlist/VListContentViewHost";
 import commonLocale from "../frontend/locales/en/common.json";
 import narratorLocale from "../frontend/locales/en/narrator.json";
 import { type AdapterToolItem, adaptSegment } from "../shared/pretext-layout/segment-adapter";

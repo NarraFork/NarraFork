@@ -102,10 +102,10 @@ describe("Browser screenshot", () => {
 			session.page.createCDPSession = async (): Promise<CDPSession> => {
 				const client = await originalCreate();
 				const originalSend = client.send.bind(client);
-				// biome-ignore lint/suspicious/noExplicitAny: test shim mirrors the CDP send overloads
+				// test shim mirrors the CDP send overloads
 				client.send = ((method: any, ...rest: any[]) => {
 					if (method === "Page.captureScreenshot") captures++;
-					// biome-ignore lint/suspicious/noExplicitAny: forwarded verbatim to puppeteer
+					// forwarded verbatim to puppeteer
 					return (originalSend as any)(method, ...rest);
 				}) as typeof client.send;
 				return client;
@@ -137,10 +137,10 @@ describe("Browser screenshot", () => {
 			session.page.createCDPSession = async (): Promise<CDPSession> => {
 				const client = await originalCreate();
 				const originalSend = client.send.bind(client);
-				// biome-ignore lint/suspicious/noExplicitAny: test shim mirrors the CDP send overloads
+				// test shim mirrors the CDP send overloads
 				client.send = ((method: any, ...rest: any[]) => {
 					if (method === "Page.captureScreenshot") return new Promise(() => {});
-					// biome-ignore lint/suspicious/noExplicitAny: forwarded verbatim to puppeteer
+					// forwarded verbatim to puppeteer
 					return (originalSend as any)(method, ...rest);
 				}) as typeof client.send;
 				return client;
@@ -176,7 +176,7 @@ describe("Browser screenshot", () => {
 			session.page.createCDPSession = async (): Promise<CDPSession> => {
 				const client = await originalCreate();
 				const originalSend = client.send.bind(client);
-				// biome-ignore lint/suspicious/noExplicitAny: test shim mirrors the CDP send overloads
+				// test shim mirrors the CDP send overloads
 				client.send = ((method: any, ...rest: any[]) => {
 					if (method === "Page.captureScreenshot" && remainingFailures > 0) {
 						remainingFailures--;
@@ -184,7 +184,7 @@ describe("Browser screenshot", () => {
 							new Error("Protocol error (Page.captureScreenshot): Internal error"),
 						);
 					}
-					// biome-ignore lint/suspicious/noExplicitAny: forwarded verbatim to puppeteer
+					// forwarded verbatim to puppeteer
 					return (originalSend as any)(method, ...rest);
 				}) as typeof client.send;
 				return client;

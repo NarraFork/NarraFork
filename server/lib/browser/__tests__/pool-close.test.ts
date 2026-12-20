@@ -38,9 +38,8 @@ mock.module("puppeteer-core", () => ({
 	},
 }));
 
-const { closeBrowser, connectBrowser, getBrowser, setBrowserPreserveMode } = await import(
-	"../pool"
-);
+const { closeBrowser, connectBrowser, getBrowser, setBrowserPreserveMode } =
+	await import("../pool");
 
 describe("browser pool shutdown", () => {
 	beforeEach(async () => {

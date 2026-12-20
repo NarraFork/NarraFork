@@ -107,7 +107,7 @@ let renamed: unknown[] = [];
 beforeAll(() => {
 	// `spyOn` on the real api object keeps the rest of its surface intact.
 	const spy = (name: keyof typeof api, record: unknown[], result: unknown) => {
-		// biome-ignore lint/suspicious/noExplicitAny: test double over a large api object
+		// test double over a large api object
 		(api as any)[name] = async (input: unknown) => {
 			record.push(input);
 			return result;
@@ -117,7 +117,7 @@ beforeAll(() => {
 	spy("fsReveal", revealCalls, { ok: true });
 	spy("fsRename", renameCalls, { ok: true, path: "/repo/src/deep/b.ts" });
 	spy("fsCopyFileToClipboard", systemClipboardCalls, { ok: true });
-	// biome-ignore lint/suspicious/noExplicitAny: test double over a large api object
+	// test double over a large api object
 	(api as any).fsTransferFile = async (input: unknown) => {
 		transferCalls.push(input);
 		// The server answers 409 while a destination exists and `overwrite` is not set.

@@ -6,8 +6,8 @@ import type { ComponentProps } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { I18nextProvider } from "react-i18next";
 import navEn from "../../locales/en/nav.json";
-import { NarratorStatusIcon } from "./NarratorStatusIcon";
 import { getNarratorStatusIconColor } from "./narrator-status-icon-logic";
+import { NarratorStatusIcon } from "./NarratorStatusIcon";
 import { RecentTabIcon } from "./RecentTabIcon";
 
 type Source = ComponentProps<typeof RecentTabIcon>["tab"];
@@ -48,19 +48,18 @@ test.each([
 	);
 });
 
-test.each([
-	"idle",
-	"working",
-	"waiting",
-])("shared subagent icon remains a robot with the RecentTabs %s color", (status) => {
-	const tab: Source = { id: "child", type: "subagent", status };
-	const document = renderIcon(tab);
-	expect(document.querySelector(".tabler-icon-robot")?.getAttribute("stroke")).toBe(
-		getNarratorStatusIconColor(tab) ?? "currentColor",
-	);
-	expect(document.querySelector(".tabler-icon-message-circle")).toBeNull();
-	expect(document.querySelector("[data-tab-shape]")).toBeNull();
-});
+test.each(["idle", "working", "waiting"])(
+	"shared subagent icon remains a robot with the RecentTabs %s color",
+	(status) => {
+		const tab: Source = { id: "child", type: "subagent", status };
+		const document = renderIcon(tab);
+		expect(document.querySelector(".tabler-icon-robot")?.getAttribute("stroke")).toBe(
+			getNarratorStatusIconColor(tab) ?? "currentColor",
+		);
+		expect(document.querySelector(".tabler-icon-message-circle")).toBeNull();
+		expect(document.querySelector("[data-tab-shape]")).toBeNull();
+	},
+);
 
 test("subagent reasoning, draft and scheduled markers are retained without a bubble knockout", () => {
 	const document = renderIcon({

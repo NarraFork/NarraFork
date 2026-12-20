@@ -121,7 +121,7 @@ export function useFormDelivery({
 	);
 	const [failed, setFailed] = useState(false);
 	const owner = useRef<{ key?: string; signal: AbortSignal } | null>(null);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: the lifetime is the call and its document, not the callback or panel size.
+	// the lifetime is the call and its document, not the callback or panel size.
 	useLayoutEffect(() => {
 		const controller = new AbortController();
 		owner.current = { key, signal: controller.signal };

@@ -6,7 +6,7 @@
  */
 
 import * as vscode from "vscode";
-import { type BackendEndpoint, type DiscoveryFailure, discoverBackend } from "./discovery";
+import { type BackendEndpoint, discoverBackend, type DiscoveryFailure } from "./discovery";
 import { describeHostEnvironment, UnreachableWebviewUrlError } from "./external-uri";
 import { NarraForkPanel } from "./panel";
 import { UnrepresentableFrameOriginError } from "./shell";
@@ -109,7 +109,7 @@ async function openPanel(
 	const endpoint = lastEndpoint ?? (await findBackend(true));
 	if (!endpoint) return;
 	try {
-		// biome-ignore lint/style/noNonNullAssertion: output is created in activate()
+		// output is created in activate()
 		await NarraForkPanel.createOrShow(endpoint, tokens, output!, options);
 	} catch (err) {
 		await reportPanelFailure(err, endpoint);

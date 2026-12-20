@@ -53,7 +53,7 @@ export function dualBroadcastToNarrator(
 
 	if (!target.parentToolUseId || target.narratorId === target.broadcastTargetId) return;
 
-	// biome-ignore lint/suspicious/noExplicitAny: shallow clone with dynamic field overrides
+	// shallow clone with dynamic field overrides
 	const selfMsg: any = { ...message, narratorId: target.narratorId };
 	// Strip subagent linking fields from the nested event (if present)
 	if (selfMsg.event && typeof selfMsg.event === "object") {

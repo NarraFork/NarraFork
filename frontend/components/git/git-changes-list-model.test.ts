@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import type { GitStagingFilesPage } from "../../../shared/git-staging-lists";
 import {
-	type GitStatusPage,
-	type GitStatusPageFile,
 	gitStatusBadgeChar,
 	gitStatusInSection,
 	gitStatusMatchesSection,
+	type GitStatusPage,
+	type GitStatusPageFile,
 } from "../../../shared/git-status-page";
 import {
 	GIT_CHANGES_MAX_WINDOW,
@@ -472,28 +472,29 @@ describe("Git changes Worker row index", () => {
 		model.configure(config);
 		expect(model.window().rows.some((row) => row.type === "staging-file")).toBe(false);
 	});
-	test.each([
-		16, 32,
-	])("%s collapsed independent indexes retain native rows without loading files", (count) => {
-		const ids = Array.from({ length: count }, (_, index) => `group-${index}`);
-		const model = new GitChangesListModel({
-			...flat,
-			stagingToolbar: true,
-			staging: {
-				lists: ids.map((id) => ({ ...stagingConfig().staging.lists[0], id, name: id })),
-				expanded: [],
-				folders: {},
-			},
-		});
-		model.append([page([{ path: "partial.txt", status: "MM" }])]);
-		const rows = model.window(0, 100).rows;
-		expect(rows.filter((row) => row.type === "staging-section")).toHaveLength(count);
-		expect(
-			rows.filter((row) => row.type === "staging-loading" || row.type === "staging-file"),
-		).toEqual([]);
-		expect(rows.some((row) => row.key === "staged:file:partial.txt")).toBe(true);
-		expect(rows.some((row) => row.key === "unstaged:file:partial.txt")).toBe(true);
-	});
+	test.each([16, 32])(
+		"%s collapsed independent indexes retain native rows without loading files",
+		(count) => {
+			const ids = Array.from({ length: count }, (_, index) => `group-${index}`);
+			const model = new GitChangesListModel({
+				...flat,
+				stagingToolbar: true,
+				staging: {
+					lists: ids.map((id) => ({ ...stagingConfig().staging.lists[0], id, name: id })),
+					expanded: [],
+					folders: {},
+				},
+			});
+			model.append([page([{ path: "partial.txt", status: "MM" }])]);
+			const rows = model.window(0, 100).rows;
+			expect(rows.filter((row) => row.type === "staging-section")).toHaveLength(count);
+			expect(
+				rows.filter((row) => row.type === "staging-loading" || row.type === "staging-file"),
+			).toEqual([]);
+			expect(rows.some((row) => row.key === "staged:file:partial.txt")).toBe(true);
+			expect(rows.some((row) => row.key === "unstaged:file:partial.txt")).toBe(true);
+		},
+	);
 	test("staging groups share the window, keep identical paths distinct and never supply workspace scopes", () => {
 		const model = new GitChangesListModel(stagingConfig());
 		model.appendStaging("A", [stagingPage("A")]);
@@ -669,36 +670,36 @@ describe("Git changes Worker row index", () => {
 		);
 	});
 
-	test.each([
-		"staged",
-		"unstaged",
-	] as const)("%s compacted directory keeps its anchor when filtering removes preceding rows", (section) => {
-		const config = folderTreeConfig(section, ["src/a", "src/b", "z"]);
-		const model = new GitChangesListModel(config);
-		const status = (char: string) => (section === "staged" ? `${char} ` : ` ${char}`);
-		model.append([
-			page([
-				{ path: "before/file.ts", status: status("M") },
-				{ path: "src/a/file.ts", status: status("A") },
-				{ path: "src/b/file.ts", status: status("M") },
-				{ path: "z/file.ts", status: status("A") },
-			]),
-		]);
-		const before = model
-			.window(0, 100)
-			.rows.findIndex((row) => row.key === `${section}:directory:src`);
-		expect(before).toBe(2);
-		model.window(before, 1);
-		model.configure({ ...config, filter: ["A"] });
-		const after = model.window();
-		expect(after.rows[1]).toMatchObject({
-			key: `${section}:directory:src/a`,
-			path: "src/a",
-			label: "src/a",
-		});
-		expect(after.anchorDelta).toBe(1 - before);
-		expect(model.scope(section, "src/a")).toEqual(["src/a/file.ts"]);
-	});
+	test.each(["staged", "unstaged"] as const)(
+		"%s compacted directory keeps its anchor when filtering removes preceding rows",
+		(section) => {
+			const config = folderTreeConfig(section, ["src/a", "src/b", "z"]);
+			const model = new GitChangesListModel(config);
+			const status = (char: string) => (section === "staged" ? `${char} ` : ` ${char}`);
+			model.append([
+				page([
+					{ path: "before/file.ts", status: status("M") },
+					{ path: "src/a/file.ts", status: status("A") },
+					{ path: "src/b/file.ts", status: status("M") },
+					{ path: "z/file.ts", status: status("A") },
+				]),
+			]);
+			const before = model
+				.window(0, 100)
+				.rows.findIndex((row) => row.key === `${section}:directory:src`);
+			expect(before).toBe(2);
+			model.window(before, 1);
+			model.configure({ ...config, filter: ["A"] });
+			const after = model.window();
+			expect(after.rows[1]).toMatchObject({
+				key: `${section}:directory:src/a`,
+				path: "src/a",
+				label: "src/a",
+			});
+			expect(after.anchorDelta).toBe(1 - before);
+			expect(model.scope(section, "src/a")).toEqual(["src/a/file.ts"]);
+		},
+	);
 
 	test("new pages preserve the visible path anchor after tree sorting", () => {
 		const model = new GitChangesListModel({ ...flat, mode: "tree" });
@@ -1122,156 +1123,157 @@ describe("Git changes Worker row index", () => {
 	});
 });
 
-describe.each([
-	"staged",
-	"unstaged",
-	"changelist",
-] as const)("%s folder expansion across pages", (kind) => {
-	const prefix = kind === "changelist" ? "staging:A" : kind;
-	const fileKey = (path: string) => `${prefix}:file:${path}`;
-	const directoryKey = (path: string) => `${prefix}:directory:${path}`;
+describe.each(["staged", "unstaged", "changelist"] as const)(
+	"%s folder expansion across pages",
+	(kind) => {
+		const prefix = kind === "changelist" ? "staging:A" : kind;
+		const fileKey = (path: string) => `${prefix}:file:${path}`;
+		const directoryKey = (path: string) => `${prefix}:directory:${path}`;
 
-	test("historical compact expansion keeps seen files visible through several branching pages", () => {
-		const paths = ["src/a/file.ts", "src/b/file.ts", "src/a/later.ts"];
-		const config = folderTreeConfig(kind, ["src/a"]);
-		const model = new GitChangesListModel(config);
-		appendFolderTreePage(model, kind, [paths[0]], { more: true, allPaths: paths });
-		expect(model.window().rows.some((row) => row.key === fileKey(paths[0]))).toBe(true);
-		if (kind !== "changelist")
+		test("historical compact expansion keeps seen files visible through several branching pages", () => {
+			const paths = ["src/a/file.ts", "src/b/file.ts", "src/a/later.ts"];
+			const config = folderTreeConfig(kind, ["src/a"]);
+			const model = new GitChangesListModel(config);
+			appendFolderTreePage(model, kind, [paths[0]], { more: true, allPaths: paths });
+			expect(model.window().rows.some((row) => row.key === fileKey(paths[0]))).toBe(true);
+			if (kind !== "changelist")
+				expect(model.window().rows.find((row) => row.key === directoryKey("src/a"))).toMatchObject({
+					label: "src/a",
+					expanded: true,
+				});
+			appendFolderTreePage(model, kind, [paths[1]], { offset: 1, more: true, allPaths: paths });
+			let rows = model.window().rows;
+			expect(rows.find((row) => row.key === directoryKey("src"))).toMatchObject({ expanded: true });
+			expect(rows.find((row) => row.key === directoryKey("src/a"))).toMatchObject({
+				path: "src/a",
+				label: "a",
+				expanded: true,
+			});
+			expect(rows.some((row) => row.key === fileKey(paths[0]))).toBe(true);
+			expect(rows.find((row) => row.key === directoryKey("src/b"))).toMatchObject({
+				expanded: false,
+			});
+			appendFolderTreePage(model, kind, [paths[2]], { offset: 2, allPaths: paths });
+			rows = model.window().rows;
+			expect(rows.some((row) => row.key === fileKey(paths[0]))).toBe(true);
+			expect(rows.some((row) => row.key === fileKey(paths[2]))).toBe(true);
+			expect(new Set(rows.map((row) => row.key)).size).toBe(rows.length);
+			expect(config).toEqual(folderTreeConfig(kind, ["src/a"]));
+		});
+
+		test("compact rows stop at an open parent and closed child boundary", () => {
+			const model = new GitChangesListModel(folderTreeConfig(kind, ["src"]));
+			appendFolderTreePage(model, kind, ["src/a/file.ts"]);
+			const rows = model.window().rows;
+			expect(rows.find((row) => row.key === directoryKey("src"))).toMatchObject({
+				path: "src",
+				label: "src",
+				expanded: true,
+			});
+			expect(rows.find((row) => row.key === directoryKey("src/a"))).toMatchObject({
+				path: "src/a",
+				label: "a",
+				expanded: false,
+			});
+			expect(rows.some((row) => row.key === fileKey("src/a/file.ts"))).toBe(false);
+		});
+
+		test("refresh and filtering preserve expansion as branches disappear and compact again", () => {
+			const config = folderTreeConfig(kind, ["src/a"]);
+			const model = new GitChangesListModel(config);
+			appendFolderTreePage(model, kind, ["src/a/file.ts", "src/b/file.ts"]);
+			model.configure({ ...config, filter: ["D"] });
+			expect(model.window().rows.some((row) => row.key === fileKey("src/a/file.ts"))).toBe(false);
+			model.configure(config);
+			expect(model.window().rows.some((row) => row.key === fileKey("src/a/file.ts"))).toBe(true);
+			const refreshed = new GitChangesListModel(config);
+			appendFolderTreePage(refreshed, kind, ["src/a/file.ts"]);
+			const rows = refreshed.window().rows;
+			expect(rows.find((row) => row.key === directoryKey("src/a"))).toMatchObject({
+				path: "src/a",
+				label: "src/a",
+				expanded: true,
+			});
+			expect(rows.some((row) => row.key === fileKey("src/a/file.ts"))).toBe(true);
+		});
+
+		test("a manually folded child remains closed after reverse compression and can reopen", () => {
+			let expanded = [...toggleExpandedPath(["src/a", "src/b"], "src/a")];
+			const branched = new GitChangesListModel(folderTreeConfig(kind, expanded));
+			appendFolderTreePage(branched, kind, ["src/a/file.ts", "src/b/file.ts"]);
+			expect(branched.window().rows.some((row) => row.key === fileKey("src/a/file.ts"))).toBe(
+				false,
+			);
+			const model = new GitChangesListModel(folderTreeConfig(kind, expanded));
+			appendFolderTreePage(model, kind, ["src/a/file.ts"]);
+			expect(model.window().rows.find((row) => row.key === directoryKey("src"))).toMatchObject({
+				expanded: true,
+			});
+			expect(model.window().rows.find((row) => row.key === directoryKey("src/a"))).toMatchObject({
+				label: "a",
+				expanded: false,
+			});
+			expanded = [...toggleExpandedPath(expanded, "src/a")];
+			model.configure(folderTreeConfig(kind, expanded));
 			expect(model.window().rows.find((row) => row.key === directoryKey("src/a"))).toMatchObject({
 				label: "src/a",
 				expanded: true,
 			});
-		appendFolderTreePage(model, kind, [paths[1]], { offset: 1, more: true, allPaths: paths });
-		let rows = model.window().rows;
-		expect(rows.find((row) => row.key === directoryKey("src"))).toMatchObject({ expanded: true });
-		expect(rows.find((row) => row.key === directoryKey("src/a"))).toMatchObject({
-			path: "src/a",
-			label: "a",
-			expanded: true,
+			expect(model.window().rows.some((row) => row.key === fileKey("src/a/file.ts"))).toBe(true);
 		});
-		expect(rows.some((row) => row.key === fileKey(paths[0]))).toBe(true);
-		expect(rows.find((row) => row.key === directoryKey("src/b"))).toMatchObject({
-			expanded: false,
-		});
-		appendFolderTreePage(model, kind, [paths[2]], { offset: 2, allPaths: paths });
-		rows = model.window().rows;
-		expect(rows.some((row) => row.key === fileKey(paths[0]))).toBe(true);
-		expect(rows.some((row) => row.key === fileKey(paths[2]))).toBe(true);
-		expect(new Set(rows.map((row) => row.key)).size).toBe(rows.length);
-		expect(config).toEqual(folderTreeConfig(kind, ["src/a"]));
-	});
 
-	test("compact rows stop at an open parent and closed child boundary", () => {
-		const model = new GitChangesListModel(folderTreeConfig(kind, ["src"]));
-		appendFolderTreePage(model, kind, ["src/a/file.ts"]);
-		const rows = model.window().rows;
-		expect(rows.find((row) => row.key === directoryKey("src"))).toMatchObject({
-			path: "src",
-			label: "src",
-			expanded: true,
+		test("closing and reopening a parent leaves its former descendants folded", () => {
+			const paths = ["src/a/deep/file.ts", "src/b/file.ts"];
+			const opened = ["src/a/deep", "src/b"];
+			const model = new GitChangesListModel(folderTreeConfig(kind, opened));
+			appendFolderTreePage(model, kind, paths);
+			const closed = toggleExpandedPath(opened, "src");
+			model.configure(folderTreeConfig(kind, [...closed]));
+			expect(model.window().rows.find((row) => row.key === directoryKey("src"))).toMatchObject({
+				expanded: false,
+			});
+			const reopened = toggleExpandedPath(closed, "src");
+			model.configure(folderTreeConfig(kind, [...reopened]));
+			expect(
+				model.window().rows.some((row) => row.type === "file" || row.type === "staging-file"),
+			).toBe(false);
+			model.configure(folderTreeConfig(kind, [...toggleExpandedPath(reopened, "src/a/deep")]));
+			expect(model.window().rows.some((row) => row.key === fileKey(paths[0]))).toBe(true);
+			expect(model.window().rows.some((row) => row.key === fileKey(paths[1]))).toBe(false);
 		});
-		expect(rows.find((row) => row.key === directoryKey("src/a"))).toMatchObject({
-			path: "src/a",
-			label: "a",
-			expanded: false,
-		});
-		expect(rows.some((row) => row.key === fileKey("src/a/file.ts"))).toBe(false);
-	});
 
-	test("refresh and filtering preserve expansion as branches disappear and compact again", () => {
-		const config = folderTreeConfig(kind, ["src/a"]);
-		const model = new GitChangesListModel(config);
-		appendFolderTreePage(model, kind, ["src/a/file.ts", "src/b/file.ts"]);
-		model.configure({ ...config, filter: ["D"] });
-		expect(model.window().rows.some((row) => row.key === fileKey("src/a/file.ts"))).toBe(false);
-		model.configure(config);
-		expect(model.window().rows.some((row) => row.key === fileKey("src/a/file.ts"))).toBe(true);
-		const refreshed = new GitChangesListModel(config);
-		appendFolderTreePage(refreshed, kind, ["src/a/file.ts"]);
-		const rows = refreshed.window().rows;
-		expect(rows.find((row) => row.key === directoryKey("src/a"))).toMatchObject({
-			path: "src/a",
-			label: "src/a",
-			expanded: true,
+		test("literal special paths and sibling prefixes retain their own operation identities", () => {
+			const folders = ["src/a", "src/a2", "src2", "src\\a", "中文 空格/line\n\\name"];
+			const paths = folders.map((path) => `${path}/file.ts`);
+			const expanded = [...toggleExpandedPath(folders, "src/a")];
+			const model = new GitChangesListModel(folderTreeConfig(kind, expanded));
+			appendFolderTreePage(model, kind, paths);
+			const rows = model.window(0, 100).rows;
+			expect(rows.some((row) => row.key === fileKey(paths[0]))).toBe(false);
+			for (const path of paths.slice(1))
+				expect(rows.find((row) => row.key === fileKey(path))).toMatchObject({ path });
+			for (const path of folders)
+				expect(rows.find((row) => row.key === directoryKey(path))).toMatchObject({ path });
+			if (kind !== "changelist") {
+				expect(model.scope(kind, "src/a")).toEqual([paths[0]]);
+				expect(model.scope(kind, "src\\a")).toEqual([paths[3]]);
+				expect(model.scope(kind, folders[4])).toEqual([paths[4]]);
+			}
 		});
-		expect(rows.some((row) => row.key === fileKey("src/a/file.ts"))).toBe(true);
-	});
 
-	test("a manually folded child remains closed after reverse compression and can reopen", () => {
-		let expanded = [...toggleExpandedPath(["src/a", "src/b"], "src/a")];
-		const branched = new GitChangesListModel(folderTreeConfig(kind, expanded));
-		appendFolderTreePage(branched, kind, ["src/a/file.ts", "src/b/file.ts"]);
-		expect(branched.window().rows.some((row) => row.key === fileKey("src/a/file.ts"))).toBe(false);
-		const model = new GitChangesListModel(folderTreeConfig(kind, expanded));
-		appendFolderTreePage(model, kind, ["src/a/file.ts"]);
-		expect(model.window().rows.find((row) => row.key === directoryKey("src"))).toMatchObject({
-			expanded: true,
+		test("branching pages preserve the visible file key and its virtual scroll anchor", () => {
+			const paths = ["src/a/file.ts", "z/tail.ts", "a/earlier.ts", "src/b/file.ts"];
+			const model = new GitChangesListModel(folderTreeConfig(kind, ["src/a"]));
+			appendFolderTreePage(model, kind, paths.slice(0, 2), { more: true, allPaths: paths });
+			const key = fileKey(paths[0]);
+			const before = model.window(0, 100).rows.findIndex((row) => row.key === key);
+			expect(before).toBeGreaterThan(0);
+			model.window(before, 1);
+			appendFolderTreePage(model, kind, paths.slice(2), { offset: 1, allPaths: paths });
+			const after = model.window();
+			const index = after.rows.findIndex((row) => row.key === key);
+			expect(index).toBeGreaterThanOrEqual(0);
+			expect(after.anchorDelta).toBe(after.start + index - before);
 		});
-		expect(model.window().rows.find((row) => row.key === directoryKey("src/a"))).toMatchObject({
-			label: "a",
-			expanded: false,
-		});
-		expanded = [...toggleExpandedPath(expanded, "src/a")];
-		model.configure(folderTreeConfig(kind, expanded));
-		expect(model.window().rows.find((row) => row.key === directoryKey("src/a"))).toMatchObject({
-			label: "src/a",
-			expanded: true,
-		});
-		expect(model.window().rows.some((row) => row.key === fileKey("src/a/file.ts"))).toBe(true);
-	});
-
-	test("closing and reopening a parent leaves its former descendants folded", () => {
-		const paths = ["src/a/deep/file.ts", "src/b/file.ts"];
-		const opened = ["src/a/deep", "src/b"];
-		const model = new GitChangesListModel(folderTreeConfig(kind, opened));
-		appendFolderTreePage(model, kind, paths);
-		const closed = toggleExpandedPath(opened, "src");
-		model.configure(folderTreeConfig(kind, [...closed]));
-		expect(model.window().rows.find((row) => row.key === directoryKey("src"))).toMatchObject({
-			expanded: false,
-		});
-		const reopened = toggleExpandedPath(closed, "src");
-		model.configure(folderTreeConfig(kind, [...reopened]));
-		expect(
-			model.window().rows.some((row) => row.type === "file" || row.type === "staging-file"),
-		).toBe(false);
-		model.configure(folderTreeConfig(kind, [...toggleExpandedPath(reopened, "src/a/deep")]));
-		expect(model.window().rows.some((row) => row.key === fileKey(paths[0]))).toBe(true);
-		expect(model.window().rows.some((row) => row.key === fileKey(paths[1]))).toBe(false);
-	});
-
-	test("literal special paths and sibling prefixes retain their own operation identities", () => {
-		const folders = ["src/a", "src/a2", "src2", "src\\a", "中文 空格/line\n\\name"];
-		const paths = folders.map((path) => `${path}/file.ts`);
-		const expanded = [...toggleExpandedPath(folders, "src/a")];
-		const model = new GitChangesListModel(folderTreeConfig(kind, expanded));
-		appendFolderTreePage(model, kind, paths);
-		const rows = model.window(0, 100).rows;
-		expect(rows.some((row) => row.key === fileKey(paths[0]))).toBe(false);
-		for (const path of paths.slice(1))
-			expect(rows.find((row) => row.key === fileKey(path))).toMatchObject({ path });
-		for (const path of folders)
-			expect(rows.find((row) => row.key === directoryKey(path))).toMatchObject({ path });
-		if (kind !== "changelist") {
-			expect(model.scope(kind, "src/a")).toEqual([paths[0]]);
-			expect(model.scope(kind, "src\\a")).toEqual([paths[3]]);
-			expect(model.scope(kind, folders[4])).toEqual([paths[4]]);
-		}
-	});
-
-	test("branching pages preserve the visible file key and its virtual scroll anchor", () => {
-		const paths = ["src/a/file.ts", "z/tail.ts", "a/earlier.ts", "src/b/file.ts"];
-		const model = new GitChangesListModel(folderTreeConfig(kind, ["src/a"]));
-		appendFolderTreePage(model, kind, paths.slice(0, 2), { more: true, allPaths: paths });
-		const key = fileKey(paths[0]);
-		const before = model.window(0, 100).rows.findIndex((row) => row.key === key);
-		expect(before).toBeGreaterThan(0);
-		model.window(before, 1);
-		appendFolderTreePage(model, kind, paths.slice(2), { offset: 1, allPaths: paths });
-		const after = model.window();
-		const index = after.rows.findIndex((row) => row.key === key);
-		expect(index).toBeGreaterThanOrEqual(0);
-		expect(after.anchorDelta).toBe(after.start + index - before);
-	});
-});
+	},
+);

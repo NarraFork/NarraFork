@@ -15,8 +15,6 @@ import { Link, useRouterState } from "@tanstack/react-router";
 import { type ComponentType, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { NavLayoutEntry } from "../../hooks/useNavLayout";
-import { type NavOverflowLink, NavOverflowMenu } from "./NavOverflowMenu";
-import { NavUserMenu } from "./NavUserMenu";
 import {
 	NAV_BOTTOM_GAP_PX,
 	NAV_BOTTOM_ICON_PX,
@@ -24,6 +22,8 @@ import {
 	splitNavBottomItems,
 } from "./nav-bottom-bar-logic";
 import { CUSTOMIZABLE_NAV_ITEMS, type NavItemDef } from "./nav-items";
+import { type NavOverflowLink, NavOverflowMenu } from "./NavOverflowMenu";
+import { NavUserMenu } from "./NavUserMenu";
 import { useNavBadges } from "./use-nav-badges";
 
 /** Avatar (28) + "⋯" (28) + the gaps around them. */

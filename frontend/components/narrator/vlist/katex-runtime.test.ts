@@ -41,9 +41,8 @@ const {
 	onFontRevisionChange,
 	resetKatexRuntimeForTest,
 } = await import("./katex-runtime");
-const { resetPreparedFontRevisionForTest } = await import(
-	"@shared/pretext-layout/prepared-markdown-cache"
-);
+const { resetPreparedFontRevisionForTest } =
+	await import("@shared/pretext-layout/prepared-markdown-cache");
 
 describe("katex-runtime lazy loading", () => {
 	beforeEach(() => {
@@ -377,9 +376,8 @@ describe("document font generation", () => {
 	});
 
 	it("invalidates the prepared cache for a math-free body when the generation moves", async () => {
-		const { getPreparedMarkdownBlocks } = await import(
-			"@shared/pretext-layout/prepared-markdown-cache"
-		);
+		const { getPreparedMarkdownBlocks } =
+			await import("@shared/pretext-layout/prepared-markdown-cache");
 		const dispose = installCanvasStub({ widthRatio: 0.5 });
 		try {
 			const body = "# heading\n\nplain prose with no formulas at all\n";

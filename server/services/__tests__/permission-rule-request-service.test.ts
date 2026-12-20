@@ -192,20 +192,17 @@ test("explicit worktree tools enforce destination write ACLs without expanding r
 	}
 });
 const { requestPermissionRuleTool } = await import("../../lib/agent/tools/request-permission-rule");
-const { toolRegistry, resolveToolJsonSchema, zodToJsonSchema } = await import(
-	"../../lib/agent/tool-registry"
-);
+const { toolRegistry, resolveToolJsonSchema, zodToJsonSchema } =
+	await import("../../lib/agent/tool-registry");
 toolRegistry.register(requestPermissionRuleTool);
 const { pendingPermissions, pendingDangerReflections } = await import("../narrator-session-state");
 const { executionPolicyEngine } = await import("../execution-policy/engine");
 const { executionPolicyRepository } = await import("../execution-policy/repository");
 const { permissionRuleService } = await import("../permission-rule-service");
-const { isPermissionRuleAutoApproveMutation, narraforkAdminTool } = await import(
-	"../../lib/agent/tools/narrafork-admin"
-);
-const { dangerConfirmTool, dangerCancelTool } = await import(
-	"../../lib/agent/tools/danger-reflection"
-);
+const { isPermissionRuleAutoApproveMutation, narraforkAdminTool } =
+	await import("../../lib/agent/tools/narrafork-admin");
+const { dangerConfirmTool, dangerCancelTool } =
+	await import("../../lib/agent/tools/danger-reflection");
 const invalidReflections = [
 	"text",
 	"throw",
@@ -595,9 +592,8 @@ async function installRealOAuthFinalAuthority(
 		updatedAt: now(),
 	});
 	const { integrationAuthorityService } = await import("../integration-authority-service");
-	const { integrationResourceBindingService } = await import(
-		"../integration-resource-binding-service"
-	);
+	const { integrationResourceBindingService } =
+		await import("../integration-resource-binding-service");
 	await integrationAuthorityService.create({
 		id: grantId,
 		kind: "oauth_grant",

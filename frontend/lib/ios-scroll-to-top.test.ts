@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
 import {
+	installIOSScrollToTopBridge,
 	IOS_SCROLL_TO_TOP_ATTRIBUTE,
 	IOS_SCROLL_TO_TOP_ROUTE_EVENT,
-	installIOSScrollToTopBridge,
 	registerIOSScrollToTopTarget,
 } from "./ios-scroll-to-top";
 import { installAuthenticatedAppShellRootLock } from "./safe-area";
@@ -560,25 +560,23 @@ describe("iOS native root-scroll bridge", () => {
 		expect(calls).toBe(0);
 	});
 
-	test.each([
-		"textarea",
-		"cm-editor",
-		"monaco-editor",
-		"xterm",
-	])("does not take over %s scrolling", (kind) => {
-		const env = realm();
-		env.list.innerHTML =
-			kind === "textarea"
-				? '<textarea id="editor"></textarea>'
-				: `<div id="editor" class="${kind}"></div>`;
-		const editor = env.box("editor");
-		env.install();
-		env.frames();
-		env.interact(editor);
-		env.rootTop();
-		expect(editor.scrollTop).toBe(500);
-		expect(env.main.scrollTop).toBe(500);
-	});
+	test.each(["textarea", "cm-editor", "monaco-editor", "xterm"])(
+		"does not take over %s scrolling",
+		(kind) => {
+			const env = realm();
+			env.list.innerHTML =
+				kind === "textarea"
+					? '<textarea id="editor"></textarea>'
+					: `<div id="editor" class="${kind}"></div>`;
+			const editor = env.box("editor");
+			env.install();
+			env.frames();
+			env.interact(editor);
+			env.rootTop();
+			expect(editor.scrollTop).toBe(500);
+			expect(env.main.scrollTop).toBe(500);
+		},
+	);
 
 	test("visual viewport scrolling is not a native-root signal", () => {
 		const env = realm();
@@ -697,25 +695,22 @@ describe("iOS native root-scroll bridge", () => {
 		expect(calls).toBe(1);
 	});
 
-	test.each([
-		"resize",
-		"orientationchange",
-		"pageshow",
-		"popstate",
-		"hashchange",
-	])("%s invalidates native zero transitions during recalibration", (type) => {
-		const env = realm();
-		let calls = 0;
-		env.register(env.list, () => calls++);
-		env.install();
-		env.frames();
-		env.emit(type);
-		env.rootTop();
-		env.settle();
-		expect(calls).toBe(0);
-		env.rootTop();
-		expect(calls).toBe(1);
-	});
+	test.each(["resize", "orientationchange", "pageshow", "popstate", "hashchange"])(
+		"%s invalidates native zero transitions during recalibration",
+		(type) => {
+			const env = realm();
+			let calls = 0;
+			env.register(env.list, () => calls++);
+			env.install();
+			env.frames();
+			env.emit(type);
+			env.rootTop();
+			env.settle();
+			expect(calls).toBe(0);
+			env.rootTop();
+			expect(calls).toBe(1);
+		},
+	);
 
 	test("route notifications clear a previously selected panel before rearming", () => {
 		const env = realm();

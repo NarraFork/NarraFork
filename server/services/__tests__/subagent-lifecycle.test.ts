@@ -64,13 +64,11 @@ const statusSpy = spyOn(narratorService, "updateStatus").mockImplementation(
 );
 const { backgroundOccupancyStore } = await import("../background-occupancy-store");
 const { backgroundTaskService } = await import("../background-task-service");
-const { getRuntimePublicationService, runtimePublication } = await import(
-	"../agent-runtime/publication"
-);
+const { getRuntimePublicationService, runtimePublication } =
+	await import("../agent-runtime/publication");
 const { tryClaimExecution, setRunControl } = await import("../agent-runtime/ownership");
-const { interruptAndArchiveSubagent, archiveRetiredSubagents } = await import(
-	"../subagent-lifecycle"
-);
+const { interruptAndArchiveSubagent, archiveRetiredSubagents } =
+	await import("../subagent-lifecycle");
 const {
 	beginRecoveryDiscovery,
 	finishRecoveryDiscovery,

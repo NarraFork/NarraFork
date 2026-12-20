@@ -328,16 +328,13 @@ test("PostgreSQL service uses asynchronous driver SQL and no lazy SQLite lineage
 });
 
 test("reconnected document repairs a tool appended to its anchor while the next tool keeps streaming", async () => {
-	const { installCanvasStub } = await import(
-		"@frontend/components/narrator/vlist/measure/test-canvas-stub"
-	);
+	const { installCanvasStub } =
+		await import("@frontend/components/narrator/vlist/measure/test-canvas-stub");
 	const restoreCanvas = installCanvasStub();
-	const { PretextLayoutCoordinator } = await import(
-		"@frontend/components/narrator/vlist/pretext-layout-coordinator"
-	);
-	const { patchToolLiveOutput } = await import(
-		"@frontend/components/narrator/vlist/vlist-live-patch"
-	);
+	const { PretextLayoutCoordinator } =
+		await import("@frontend/components/narrator/vlist/pretext-layout-coordinator");
+	const { patchToolLiveOutput } =
+		await import("@frontend/components/narrator/vlist/vlist-live-patch");
 	const { messageBody } = await import("@shared/narrator-blocks/message-blocks");
 	const { NarratorWSManager } = await import("@frontend/lib/narrator-ws-manager");
 	const { handleNarratorWS } = await import("../../websocket/narrator-ws");

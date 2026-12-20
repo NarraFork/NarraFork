@@ -57,8 +57,7 @@ function seed(rows: Row[]): Database {
 
 function rootOf(db: Database, id: string): string | null {
 	const row = db.prepare("SELECT acl_root_narrator_id AS r FROM narrators WHERE id = ?").get(id) as
-		| { r: string | null }
-		| undefined;
+		{ r: string | null } | undefined;
 	return row?.r ?? null;
 }
 

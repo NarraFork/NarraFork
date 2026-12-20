@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
-	type FileReferenceSnapshot,
 	fileReferenceContentForDisplay,
 	fileReferenceMessageForDisplay,
+	type FileReferenceSnapshot,
 	fileTargetKey,
 } from "./file-reference";
 

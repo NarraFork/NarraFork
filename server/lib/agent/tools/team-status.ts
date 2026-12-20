@@ -5,9 +5,8 @@ import type { ToolContext, ToolDefinition, ToolResult } from "../types";
 async function reportTeamSendTargetCount(ctx: ToolContext, count: number): Promise<void> {
 	if (!ctx.currentToolUseId) return;
 	try {
-		const { broadcastSendDeliveryResolved } = await import(
-			"@server/services/send-delivery-resolution"
-		);
+		const { broadcastSendDeliveryResolved } =
+			await import("@server/services/send-delivery-resolution");
 		await broadcastSendDeliveryResolved(
 			ctx.narratorId,
 			ctx.currentToolUseId,
@@ -21,13 +20,7 @@ async function reportTeamSendTargetCount(ctx: ToolContext, count: number): Promi
 }
 
 type TeamAction =
-	| "list"
-	| "list_agents"
-	| "list_bash"
-	| "get_task"
-	| "file_changes"
-	| "broadcast"
-	| "send";
+	"list" | "list_agents" | "list_bash" | "get_task" | "file_changes" | "broadcast" | "send";
 
 /**
  * Default and maximum rows PER KIND (agents, bash) for the list actions.
@@ -404,9 +397,8 @@ export const teamStatusTool: ToolDefinition = {
 				if (!message) {
 					return { output: "Message text is required for broadcast.", isError: true };
 				}
-				const { narratorService, TEAM_BROADCAST_MAX_TARGETS } = await import(
-					"@server/services/narrator-service"
-				);
+				const { narratorService, TEAM_BROADCAST_MAX_TARGETS } =
+					await import("@server/services/narrator-service");
 				const { agentLabelFromNarrator } = await import("@server/services/subagent-label");
 				const sender = await narratorService.getById(ctx.narratorId);
 				const { targets, recentIdle, recentIdleTruncated } =

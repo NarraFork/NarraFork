@@ -27,19 +27,12 @@ import { toolInputStreamSource } from "../services/tool-input-stream-source";
 export const MAX_NARRATOR_SUBSCRIPTIONS_PER_CONNECTION =
 	NARRATOR_WS_MAX_SUBSCRIPTIONS_PER_CONNECTION;
 
-import {
-	DRAWIO_MAX_CHANGED_CELL_IDS,
-	DRAWIO_WS_SESSION_CHANGED,
-	DRAWIO_WS_SESSION_COUNT,
-	DRAWIO_WS_SESSION_CREATED,
-} from "@shared/drawio";
 import type { GitWorkspaceClientMessage } from "@shared/git-workspace-events";
 import { and, count as countFn, eq, inArray, isNull } from "drizzle-orm";
 import { db } from "../db";
 import { narrators, narratorToolCalls, terminals, users } from "../db/schema";
 import { updateBashTimeout } from "../lib/agent/tools/bash";
 import { listSessions as listBrowserSessions } from "../lib/browser/session";
-import { countSessions } from "../lib/drawio/session";
 import { AppError, ForbiddenError } from "../lib/errors";
 import { eventBus } from "../lib/event-bus";
 import { hotOnce, hotSafe } from "../lib/hot-safe";
@@ -73,8 +66,8 @@ import {
 	narratorService,
 } from "../services/narrator-service";
 import {
-	clearBufferedMessageSoftStopIfIdle,
 	clearBufferedMessages,
+	clearBufferedMessageSoftStopIfIdle,
 	getBufferedMessagesAsync,
 	isRefusedOutlineGoal,
 	pushBufferedMessage,
@@ -86,8 +79,8 @@ import {
 } from "../services/narrator-session";
 import {
 	committedNarratorStatusPatch,
-	type NarratorStatusVersion,
 	narratorStatusPatchColumns,
+	type NarratorStatusVersion,
 	nextNarratorStatusVersion,
 } from "../services/narrator-status-version";
 import { addStatsSubscriber, removeStatsSubscriber } from "../services/output-stats";
@@ -1390,8 +1383,7 @@ async function sendListStateSnapshot(ws: NarratorWS, narratorIds: string[]): Pro
 		// Load counts after status so an idle snapshot also carries the background
 		// occupancy signal. Use the same bounded count semantics as the runtime API.
 		let counts:
-			| Map<string, import("@shared/background-task-list").BackgroundTaskActiveCounts>
-			| undefined;
+			Map<string, import("@shared/background-task-list").BackgroundTaskActiveCounts> | undefined;
 		const freshCountIds = new Set<string>();
 		const wakeWorkActiveIds = new Set<string>();
 		try {
@@ -1499,25 +1491,6 @@ function sendRuntimeSnapshot(ws: NarratorWS, narratorIds: string[], requestId?: 
 				return;
 			}
 		}
-
-		// draw.io 会话数量可能来自磁盘懒加载，因此单独异步补发，绝不阻塞
-		// 这条同步的快照路径；`safeSend` 自己处理已关闭的连接。
-		void countSessions(id)
-			.then((drawioCount) => {
-				if (drawioCount <= 0) return;
-				safeSend(
-					ws,
-					withSubscriptionRequestId(
-						{
-							type: DRAWIO_WS_SESSION_COUNT,
-							narratorId: id,
-							count: drawioCount,
-						},
-						requestId,
-					),
-				);
-			})
-			.catch(() => {});
 	}
 }
 
@@ -2069,40 +2042,6 @@ function debouncedBrowserSessionCount(narratorId: string) {
 	);
 }
 
-// === draw.io session lifecycle listeners ===
-
-const pendingDrawioBroadcasts = new Map<string, ReturnType<typeof setTimeout>>();
-
-/**
- * draw.io 会话数量。
- *
- * `countSessions` 会懒加载磁盘上的会话，因此是异步的；广播保持非阻塞，
- * 失败只记 debug——徽标数字不该让任何请求或连接变慢。
- */
-function broadcastDrawioSessionCount(narratorId: string): void {
-	void countSessions(narratorId)
-		.then((count) => {
-			broadcastToNarrator(narratorId, {
-				type: DRAWIO_WS_SESSION_COUNT,
-				narratorId,
-				count,
-			});
-		})
-		.catch(() => {});
-}
-
-function debouncedDrawioSessionCount(narratorId: string) {
-	const existing = pendingDrawioBroadcasts.get(narratorId);
-	if (existing) clearTimeout(existing);
-	pendingDrawioBroadcasts.set(
-		narratorId,
-		setTimeout(() => {
-			pendingDrawioBroadcasts.delete(narratorId);
-			broadcastDrawioSessionCount(narratorId);
-		}, 100),
-	);
-}
-
 // === Browser session visual change listener ===
 
 const pendingBrowserVisualBroadcasts = new Map<string, ReturnType<typeof setTimeout>>();
@@ -2157,34 +2096,6 @@ if (hotOnce("narrafork.narratorWs.listenersRegistered")) {
 		debouncedBrowserVisualChange(event.narratorId, event.sessionId);
 	});
 
-	eventBus.on("drawio:session_created", (event) => {
-		broadcastToNarrator(event.narratorId, {
-			type: DRAWIO_WS_SESSION_CREATED,
-			narratorId: event.narratorId,
-			sessionId: event.sessionId,
-			title: event.title,
-		});
-		debouncedDrawioSessionCount(event.narratorId);
-	});
-
-	eventBus.on("drawio:session_changed", (event) => {
-		const changed = event.changedCellIds;
-		broadcastToNarrator(event.narratorId, {
-			type: DRAWIO_WS_SESSION_CHANGED,
-			narratorId: event.narratorId,
-			sessionId: event.sessionId,
-			revision: event.revision,
-			updatedBy: event.updatedBy,
-			...(changed && changed.length > 0
-				? { changedCellIds: changed.slice(0, DRAWIO_MAX_CHANGED_CELL_IDS) }
-				: {}),
-		});
-	});
-
-	eventBus.on("drawio:session_closed", (event) => {
-		debouncedDrawioSessionCount(event.narratorId);
-	});
-
 	// === Narrator WS broadcast (peripheral services emit this to decouple) ===
 	eventBus.on("narrator:ws_broadcast", (event) => {
 		broadcastToNarrator(event.narratorId, event.message);
@@ -2237,9 +2148,8 @@ if (hotOnce("narrafork.narratorWs.listenersRegistered")) {
 	// recent-tabs writer shares the same per-user lock.
 	eventBus.on("narrator:title_updated", async (event) => {
 		try {
-			const { syncNarratorTitleToRecentTabs } = await import(
-				"../services/user-preferences-service"
-			);
+			const { syncNarratorTitleToRecentTabs } =
+				await import("../services/user-preferences-service");
 			await syncNarratorTitleToRecentTabs(event.narratorId, event.title);
 		} catch (err) {
 			logger.error("Failed to sync recent tabs after title update", {

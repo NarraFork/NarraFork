@@ -22,8 +22,8 @@ import {
 	editorDraftWriterId,
 } from "../frontend/components/narrator/file-editor/editor-draft-store";
 import { getEditorWorkerDiagnostics } from "../frontend/components/narrator/file-editor/editor-worker-client";
-import { getEditorViewDiagnostics } from "../frontend/components/narrator/file-editor/MonacoEditor";
 import { loadMonaco } from "../frontend/components/narrator/file-editor/monaco-loader";
+import { getEditorViewDiagnostics } from "../frontend/components/narrator/file-editor/MonacoEditor";
 import {
 	FilePanelContent,
 	type FilePanelContentProps,
@@ -117,25 +117,25 @@ export async function runEditorCacheFixture(config: { path: string; narratorId: 
 		setWorkspaceVisible = setVisible;
 		return (
 			<QueryClientProvider client={queryClient}>
-			<MantineProvider forceColorScheme="dark">
-				<I18nextProvider i18n={i18n}>
-					<NarratorPanelVisibilityProvider value={visible}>
-						<div
-							className="dockview-theme-dark"
-							style={{ height: "100vh", display: visible ? "block" : "none" }}
-						>
-							<DockviewReact
-								components={{ file: FilePane, blank: () => null }}
-								defaultRenderer="always"
-								onReady={({ api }) => {
-									dock = api;
-									api.fromJSON(layout);
-								}}
-							/>
-						</div>
-					</NarratorPanelVisibilityProvider>
-				</I18nextProvider>
-			</MantineProvider>
+				<MantineProvider forceColorScheme="dark">
+					<I18nextProvider i18n={i18n}>
+						<NarratorPanelVisibilityProvider value={visible}>
+							<div
+								className="dockview-theme-dark"
+								style={{ height: "100vh", display: visible ? "block" : "none" }}
+							>
+								<DockviewReact
+									components={{ file: FilePane, blank: () => null }}
+									defaultRenderer="always"
+									onReady={({ api }) => {
+										dock = api;
+										api.fromJSON(layout);
+									}}
+								/>
+							</div>
+						</NarratorPanelVisibilityProvider>
+					</I18nextProvider>
+				</MantineProvider>
 			</QueryClientProvider>
 		);
 	}
@@ -250,8 +250,7 @@ export async function runEditorCacheFixture(config: { path: string; narratorId: 
 		},
 		canUndo(id: string) {
 			const model = viewFor(id).getModel() as
-				| (editor.ITextModel & { canUndo?: () => boolean })
-				| null;
+				(editor.ITextModel & { canUndo?: () => boolean }) | null;
 			return !!model?.canUndo?.();
 		},
 		paneState(id: string) {

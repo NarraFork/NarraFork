@@ -166,8 +166,7 @@ describe("overwriteToolCallInput — stored plan body guard", () => {
 		});
 		const blocks = (msg?.contentJson ?? []) as Array<Record<string, unknown>>;
 		const block = blocks.find((b) => b.type === "tool_use")?.input as
-			| Record<string, unknown>
-			| undefined;
+			Record<string, unknown> | undefined;
 		return {
 			row: (row?.inputJson as Record<string, unknown> | undefined)?.plan,
 			block: block?.plan,

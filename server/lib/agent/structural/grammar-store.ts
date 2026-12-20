@@ -25,11 +25,11 @@ import embeddedBashWasm from "tree-sitter-bash/tree-sitter-bash.wasm" with { typ
 import { logger } from "../../logger";
 import { getNarraforkHome } from "../../narrafork-home";
 import {
+	getGrammarEntry,
 	GRAMMAR_MANIFEST,
 	GRAMMAR_PACKAGE_VERSION,
 	type GrammarManifestEntry,
 	type GrammarTier,
-	getGrammarEntry,
 } from "./grammar-manifest";
 import { verifyStructuralGrammar } from "./worker-client";
 import { STRUCTURAL_GRAMMAR_LIMIT } from "./worker-protocol";

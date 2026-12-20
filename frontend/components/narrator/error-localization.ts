@@ -1,5 +1,5 @@
-import { ApiError } from "@frontend/lib/api/client";
 import { describeApiError } from "@frontend/lib/api-error";
+import { ApiError } from "@frontend/lib/api/client";
 import { formatFullLocaleDateTime } from "@frontend/lib/format";
 import { extractPolicyViolationCode } from "@shared/agent-protocol/policy-violation";
 import {

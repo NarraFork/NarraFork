@@ -20,7 +20,7 @@ import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
 import { asc, eq, inArray } from "drizzle-orm";
 import { db } from "../db";
 import { narratorMessageRefs, narratorMessages, narrators } from "../db/schema";
-import { type ReadQueryOptions, readQuery, readQueryFirst } from "../db/worker-read";
+import { readQuery, readQueryFirst, type ReadQueryOptions } from "../db/worker-read";
 import { measureSummaryCharacters, queueContextCharacterRefresh } from "../lib/context-characters";
 import { ValidationError } from "../lib/errors";
 import { eventBus } from "../lib/event-bus";

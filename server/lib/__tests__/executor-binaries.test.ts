@@ -8,8 +8,8 @@ import {
 	type ExecutorManifest,
 } from "@shared/executor";
 import {
-	ExecutorDistributionError,
 	ensureExecutorBinary,
+	ExecutorDistributionError,
 	getExecutorArtifactDigest,
 	getExecutorManifest,
 	resetExecutorManifestCache,

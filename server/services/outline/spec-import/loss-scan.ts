@@ -328,18 +328,15 @@ interface JobState {
 	lastPass: OutlineSpecLossScanStatus["lastPass"];
 }
 
-const job = hotSafe(
-	"narrafork.outline.specLoss.job",
-	(): JobState => ({
-		stopped: true,
-		halt: false,
-		timer: null,
-		running: null,
-		after: null,
-		failures: new Map(),
-		lastPass: null,
-	}),
-);
+const job = hotSafe("narrafork.outline.specLoss.job", (): JobState => ({
+	stopped: true,
+	halt: false,
+	timer: null,
+	running: null,
+	after: null,
+	failures: new Map(),
+	lastPass: null,
+}));
 
 /** Forget where the next pass starts and which scans failed (tests: what a restart does). */
 export function resetSpecLossScanState(): void {

@@ -14,8 +14,8 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import * as shikiLoader from "../../../lib/shiki-loader";
-import { HighlightedCode } from "./HighlightedCode";
 import { clearHighlightCache } from "./highlight-cache";
+import { HighlightedCode } from "./HighlightedCode";
 
 let root: Root;
 let container: HTMLDivElement;

@@ -140,18 +140,18 @@ describe("TokenDance recovery UI", () => {
 		await act(() => button("Manage connection").click());
 		expect(managed).toBe(1);
 	});
-	it.each([
-		"reauthorize_api_key",
-		"api_key_quota",
-	] as const)("makes %s a user-driven settings action", async (action) => {
-		await render(action);
-		expect(container.querySelector("a")).toBeNull();
-		expect(managed).toBe(0);
-		await act(() => button("Manage connection").click());
-		expect(managed).toBe(1);
-		await act(() => button("Later").click());
-		expect(closed).toBe(1);
-	});
+	it.each(["reauthorize_api_key", "api_key_quota"] as const)(
+		"makes %s a user-driven settings action",
+		async (action) => {
+			await render(action);
+			expect(container.querySelector("a")).toBeNull();
+			expect(managed).toBe(0);
+			await act(() => button("Manage connection").click());
+			expect(managed).toBe(1);
+			await act(() => button("Later").click());
+			expect(closed).toBe(1);
+		},
+	);
 	it("does not offer credential or payment controls to a non-administrator", async () => {
 		await render("top_up_balance", false);
 		expect(container.textContent).toContain("Contact your administrator.");

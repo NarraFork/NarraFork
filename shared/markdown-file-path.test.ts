@@ -374,14 +374,12 @@ describe("visible file link line ranges", () => {
 		expect(fileLinkLineSuffix(href, "查看文件")).toBe(suffix);
 	});
 
-	test.each([
-		"a.ts:10-20",
-		"a.ts:10–20",
-		"a.ts：10-20",
-		"a.ts#L10-L20",
-	])("does not duplicate an already rendered range in %s", (label) => {
-		expect(fileLinkLineSuffix("src/a.ts#L10-L20", label)).toBe("");
-	});
+	test.each(["a.ts:10-20", "a.ts:10–20", "a.ts：10-20", "a.ts#L10-L20"])(
+		"does not duplicate an already rendered range in %s",
+		(label) => {
+			expect(fileLinkLineSuffix("src/a.ts#L10-L20", label)).toBe("");
+		},
+	);
 
 	test("does not mistake a filename's literal hash for an appended line label", () => {
 		expect(fileLinkLineSuffix(nfHref("/tmp/中文#L10", "local", "#L10"), "中文#L10")).toBe(":10");

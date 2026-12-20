@@ -62,8 +62,7 @@ let materializing: Promise<readonly string[]> | undefined;
 export function materializeBuiltinPlugins(): Promise<readonly string[]> {
 	materializing ??= (async () => {
 		const generated = (await import("@server/generated/embedded-builtin-plugins")) as
-			| EmbeddedBuiltinPluginsModule
-			| undefined;
+			EmbeddedBuiltinPluginsModule | undefined;
 		const packages = generated?.embeddedBuiltinPlugins;
 		if (!Array.isArray(packages) || packages.length === 0) return [];
 		// Different frozen builds may ship different bytes under the same plugin version.

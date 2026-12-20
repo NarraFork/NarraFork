@@ -46,14 +46,6 @@ import {
 import { useNavigate } from "@tanstack/react-router";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { TeamActivity } from "./TeamActivity";
-import { attentionCardLayout, TeamAttention } from "./TeamAttention";
-import { TeamDisbandDialog } from "./TeamDisbandDialog";
-import { TeamMembersPanel } from "./TeamMembers";
-import { TeamSettingsModal } from "./TeamSettingsModal";
-import { TeamReadOnlyStart, TeamStart } from "./TeamStart";
-import { TeamWorkDrawer, TeamWorkItemView } from "./TeamWorkDrawer";
-import { TeamWorkList } from "./TeamWorkList";
 import {
 	attentionEntries,
 	onlookerSeesWaiting,
@@ -73,6 +65,14 @@ import {
 	useTeamSessionState,
 } from "./team-session-context";
 import { MemberAvatars, PauseAllConfirm, StatusSentence } from "./team-session-ui";
+import { TeamActivity } from "./TeamActivity";
+import { attentionCardLayout, TeamAttention } from "./TeamAttention";
+import { TeamDisbandDialog } from "./TeamDisbandDialog";
+import { TeamMembersPanel } from "./TeamMembers";
+import { TeamSettingsModal } from "./TeamSettingsModal";
+import { TeamReadOnlyStart, TeamStart } from "./TeamStart";
+import { TeamWorkDrawer, TeamWorkItemView } from "./TeamWorkDrawer";
+import { TeamWorkList } from "./TeamWorkList";
 
 /** How a host opens what a panel points at. */
 export interface TeamPanelActions {

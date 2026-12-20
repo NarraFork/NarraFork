@@ -16,9 +16,9 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { useFormDelivery } from "./form-delivery";
+import { previewDraftKey, previewIdentity, type PreviewTarget } from "./preview-target";
 import { useDismissEndedForm, usePreview } from "./PreviewHost";
 import { PreviewWindowButton } from "./PreviewWindowButton";
-import { type PreviewTarget, previewDraftKey, previewIdentity } from "./preview-target";
 import { readUiState, writeUiState } from "./shared-state";
 
 const GenUiRequestCard = lazy(() =>

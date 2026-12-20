@@ -17,9 +17,8 @@ await fixture.ready;
 const realDbModule = { ...(await import("../../db")) };
 mock.module("../../db", () => ({ db, sqlite }));
 
-const { registrationCodeService, hashRegistrationCode } = await import(
-	"../registration-code-service"
-);
+const { registrationCodeService, hashRegistrationCode } =
+	await import("../registration-code-service");
 
 const NOW = "2026-08-12T00:00:00.000Z";
 

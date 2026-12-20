@@ -4,7 +4,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { createInstance } from "i18next";
 import en from "../locales/en/narrator.json";
 import zh from "../locales/zh-CN/narrator.json";
-import { ApiError, api } from "./api";
+import { api, ApiError } from "./api";
 import {
 	extractRevertResult,
 	formatRevertFailure,
@@ -113,29 +113,29 @@ for (const language of ["en", "zh-CN"] as const) {
 			expect(message).not.toContain("revertResultMoreFiles");
 		});
 
-		test.each([
-			"failed",
-			"unknown",
-		] as const)("a trailing %s remains visible after twelve successes", async (status) => {
-			const t = await translator(language);
-			const message = formatRevertFailure(t, {
-				...partial,
-				files: [
-					...Array.from({ length: 12 }, (_, i) => ({
-						deviceId: "local",
-						filePath: `/ok-${i}`,
-						status: "applied",
-					})),
-					{ deviceId: "remote", filePath: "/last-failure", status, reason: "IO_ERROR" },
-				],
-			});
-			expect(message).toContain(`/last-failure: ${t(`revertFileStatus.${status}`)}`);
-			expect(message).toContain("IO_ERROR");
-			expect(message).toContain(
-				t("revertResultSuccessCount", { count: 12, status: t("revertFileStatus.applied") }),
-			);
-			expect(message).not.toContain("/ok-");
-		});
+		test.each(["failed", "unknown"] as const)(
+			"a trailing %s remains visible after twelve successes",
+			async (status) => {
+				const t = await translator(language);
+				const message = formatRevertFailure(t, {
+					...partial,
+					files: [
+						...Array.from({ length: 12 }, (_, i) => ({
+							deviceId: "local",
+							filePath: `/ok-${i}`,
+							status: "applied",
+						})),
+						{ deviceId: "remote", filePath: "/last-failure", status, reason: "IO_ERROR" },
+					],
+				});
+				expect(message).toContain(`/last-failure: ${t(`revertFileStatus.${status}`)}`);
+				expect(message).toContain("IO_ERROR");
+				expect(message).toContain(
+					t("revertResultSuccessCount", { count: 12, status: t("revertFileStatus.applied") }),
+				);
+				expect(message).not.toContain("/ok-");
+			},
+		);
 
 		test("disabled history is decoded without a failure advisory and preserves unknown writes", async () => {
 			const t = await translator(language);

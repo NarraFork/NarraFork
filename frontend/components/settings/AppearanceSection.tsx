@@ -23,8 +23,8 @@ import { typographyPreferencePatch } from "../../lib/typography-preferences";
 import { LanguageSwitcher } from "../LanguageSwitcher";
 import { BackgroundCard } from "../settings/BackgroundCard";
 import { ThemeColorCard } from "../settings/ThemeColorCard";
-import { ThemeSwitcher } from "../ThemeSwitcher";
 import { TERMINAL_THEMES } from "../terminal/terminal-theme";
+import { ThemeSwitcher } from "../ThemeSwitcher";
 import {
 	AppearanceCustomSyncSwitch,
 	AppearancePreferenceRow,
@@ -32,9 +32,9 @@ import {
 	AppearanceSwitch as Switch,
 } from "./AppearanceSyncControl";
 
-// biome-ignore lint/suspicious/noExplicitAny: dynamic prefs type
+// dynamic prefs type
 type AnyPrefs = any;
-// biome-ignore lint/suspicious/noExplicitAny: mutation hook type
+// mutation hook type
 type AnyMutation = UseMutationResult<any, any, any, any>;
 
 export interface AppearanceSectionProps {

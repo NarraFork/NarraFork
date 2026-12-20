@@ -15,8 +15,8 @@ import { localBackend } from "../lib/agent/execution/local-backend";
 import { guardDiskWrite } from "../lib/disk-safety";
 import {
 	createFileChangeIdentity,
-	type FileChangeScopeIdentity,
 	fileChangeIdentityKey,
+	type FileChangeScopeIdentity,
 } from "./file-change-identity";
 import { localObjectIdentity } from "./file-change-local-io";
 

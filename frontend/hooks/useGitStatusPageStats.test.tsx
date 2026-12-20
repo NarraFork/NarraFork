@@ -538,63 +538,63 @@ test("expired snapshots remain recoverable rather than entering the unknown meas
 	expect(latest.data?.rows.every((row) => row.added === 7)).toBe(true);
 });
 
-test.each([
-	false,
-	true,
-])("statistics recovery requires a stable complete measured handoff (hasMore=%s)", async (hasMore) => {
-	let now = Date.now();
-	spyOn(Date, "now").mockImplementation(() => now);
-	const pages = spyOn(api, "getGitStatusPage")
-		.mockResolvedValueOnce(statusPage("old", hasMore))
-		.mockResolvedValueOnce(statusPage("fresh", hasMore))
-		.mockResolvedValue(statusPage("later", hasMore));
-	const read = spyOn(api, "getGitStatusPageStats")
-		.mockRejectedValueOnce(expired())
-		.mockImplementation(async (_target, query) => result(query, 12));
-	await renderIntegrated();
-	expect(pages).toHaveBeenCalledTimes(2);
-	expect(latestPages.pages[0]?.snapshotId).toBe("fresh");
-	expect(latest.data?.snapshotId).toBe("fresh");
-	expect(latest.data?.rows[0]?.added).toBe(12);
-	now += 1_100;
-	read.mockRejectedValueOnce(expired());
-	void client.invalidateQueries({ queryKey: ["gitStatusPageStats", target.workspaceKey] });
-	await flush();
-	await flush();
-	if (hasMore) {
+test.each([false, true])(
+	"statistics recovery requires a stable complete measured handoff (hasMore=%s)",
+	async (hasMore) => {
+		let now = Date.now();
+		spyOn(Date, "now").mockImplementation(() => now);
+		const pages = spyOn(api, "getGitStatusPage")
+			.mockResolvedValueOnce(statusPage("old", hasMore))
+			.mockResolvedValueOnce(statusPage("fresh", hasMore))
+			.mockResolvedValue(statusPage("later", hasMore));
+		const read = spyOn(api, "getGitStatusPageStats")
+			.mockRejectedValueOnce(expired())
+			.mockImplementation(async (_target, query) => result(query, 12));
+		await renderIntegrated();
 		expect(pages).toHaveBeenCalledTimes(2);
-		expect(latestPages.snapshotValid).toBe(false);
-		expect(latestPages.error?.message).toContain("expired");
-	} else {
-		expect(pages).toHaveBeenCalledTimes(3);
-		expect(latestPages.pages[0]?.snapshotId).toBe("later");
-		expect(latestPages.error).toBeNull();
-		expect(latestPages.snapshotValid).toBe(true);
-		expect(latest.data?.snapshotId).toBe("later");
-	}
-});
+		expect(latestPages.pages[0]?.snapshotId).toBe("fresh");
+		expect(latest.data?.snapshotId).toBe("fresh");
+		expect(latest.data?.rows[0]?.added).toBe(12);
+		now += 1_100;
+		read.mockRejectedValueOnce(expired());
+		void client.invalidateQueries({ queryKey: ["gitStatusPageStats", target.workspaceKey] });
+		await flush();
+		await flush();
+		if (hasMore) {
+			expect(pages).toHaveBeenCalledTimes(2);
+			expect(latestPages.snapshotValid).toBe(false);
+			expect(latestPages.error?.message).toContain("expired");
+		} else {
+			expect(pages).toHaveBeenCalledTimes(3);
+			expect(latestPages.pages[0]?.snapshotId).toBe("later");
+			expect(latestPages.error).toBeNull();
+			expect(latestPages.snapshotValid).toBe(true);
+			expect(latest.data?.snapshotId).toBe("later");
+		}
+	},
+);
 
-test.each([
-	false,
-	true,
-])("repeated immediate statistics expiry stops at the existing recovery guard (hasMore=%s)", async (hasMore) => {
-	let id = 0;
-	const pages = spyOn(api, "getGitStatusPage").mockImplementation(async () =>
-		statusPage(`snapshot-${++id}`, hasMore),
-	);
-	const read = spyOn(api, "getGitStatusPageStats").mockRejectedValue(expired());
-	await renderIntegrated();
-	await flush();
-	await flush();
-	expect(pages).toHaveBeenCalledTimes(2);
-	expect(read).toHaveBeenCalledTimes(2);
-	expect(latest.data).toBeUndefined();
-	latestPages.reset();
-	await flush();
-	await flush();
-	expect(pages).toHaveBeenCalledTimes(4);
-	expect(read).toHaveBeenCalledTimes(4);
-});
+test.each([false, true])(
+	"repeated immediate statistics expiry stops at the existing recovery guard (hasMore=%s)",
+	async (hasMore) => {
+		let id = 0;
+		const pages = spyOn(api, "getGitStatusPage").mockImplementation(async () =>
+			statusPage(`snapshot-${++id}`, hasMore),
+		);
+		const read = spyOn(api, "getGitStatusPageStats").mockRejectedValue(expired());
+		await renderIntegrated();
+		await flush();
+		await flush();
+		expect(pages).toHaveBeenCalledTimes(2);
+		expect(read).toHaveBeenCalledTimes(2);
+		expect(latest.data).toBeUndefined();
+		latestPages.reset();
+		await flush();
+		await flush();
+		expect(pages).toHaveBeenCalledTimes(4);
+		expect(read).toHaveBeenCalledTimes(4);
+	},
+);
 
 test("late expiry and callbacks from an old generation cannot restart the replacement page chain", async () => {
 	let rejectOld!: (error: Error) => void;
@@ -629,61 +629,60 @@ test("late expiry and callbacks from an old generation cannot restart the replac
 	expect(latest.data?.rows[0]?.added).toBe(23);
 });
 
-test.each([
-	"active",
-	"stats-epoch",
-	"page-generation",
-] as const)("an epoch batch reports expiry while the viewport is cached (scope=%s)", async (scope) => {
-	let rejectSlow!: (error: Error) => void;
-	const slow = new Promise<GitStatusPageStatsResult>((_done, fail) => {
-		rejectSlow = fail;
-	});
-	const observedPage = (snapshotId: string) => {
-		const page = statusPage(snapshotId);
-		page.files = [
-			{ path: "src/deep/a", status: " M" },
-			{ path: "src/deep/b", status: " M" },
-		];
-		page.counts.totalFiles =
-			page.counts.unstaged =
-			page.counts.filteredFiles =
-			page.counts.filteredUnstaged =
-			page.counts.badgeCounts.M =
-				2;
-		return page;
-	};
-	const pages = spyOn(api, "getGitStatusPage")
-		.mockResolvedValueOnce(observedPage("old"))
-		.mockResolvedValue(observedPage("fresh"));
-	const read = spyOn(api, "getGitStatusPageStats")
-		.mockImplementationOnce(async (_target, query) => result(query, 5))
-		.mockImplementationOnce(() => slow)
-		.mockImplementation(async (_target, query) => result(query, 7));
-	await renderIntegrated([file("src/deep/b")]);
-	await renderIntegrated([file("src/deep/a")]);
-	await renderIntegrated([file("src/deep/b")]);
-	expect(read).toHaveBeenCalledTimes(2);
-	expect(read.mock.calls[1]?.[2]?.aborted).toBe(false);
-	expect(latest.data?.rows[0]?.added).toBe(5);
-	if (scope === "stats-epoch") {
-		void client.invalidateQueries({ queryKey: ["gitStatusPageStats", target.workspaceKey] });
+test.each(["active", "stats-epoch", "page-generation"] as const)(
+	"an epoch batch reports expiry while the viewport is cached (scope=%s)",
+	async (scope) => {
+		let rejectSlow!: (error: Error) => void;
+		const slow = new Promise<GitStatusPageStatsResult>((_done, fail) => {
+			rejectSlow = fail;
+		});
+		const observedPage = (snapshotId: string) => {
+			const page = statusPage(snapshotId);
+			page.files = [
+				{ path: "src/deep/a", status: " M" },
+				{ path: "src/deep/b", status: " M" },
+			];
+			page.counts.totalFiles =
+				page.counts.unstaged =
+				page.counts.filteredFiles =
+				page.counts.filteredUnstaged =
+				page.counts.badgeCounts.M =
+					2;
+			return page;
+		};
+		const pages = spyOn(api, "getGitStatusPage")
+			.mockResolvedValueOnce(observedPage("old"))
+			.mockResolvedValue(observedPage("fresh"));
+		const read = spyOn(api, "getGitStatusPageStats")
+			.mockImplementationOnce(async (_target, query) => result(query, 5))
+			.mockImplementationOnce(() => slow)
+			.mockImplementation(async (_target, query) => result(query, 7));
+		await renderIntegrated([file("src/deep/b")]);
+		await renderIntegrated([file("src/deep/a")]);
+		await renderIntegrated([file("src/deep/b")]);
+		expect(read).toHaveBeenCalledTimes(2);
+		expect(read.mock.calls[1]?.[2]?.aborted).toBe(false);
+		expect(latest.data?.rows[0]?.added).toBe(5);
+		if (scope === "stats-epoch") {
+			void client.invalidateQueries({ queryKey: ["gitStatusPageStats", target.workspaceKey] });
+			await flush();
+			await flush();
+		} else if (scope === "page-generation") {
+			latestPages.reset();
+			await flush();
+			await flush();
+		}
+		const generation = latestPages.queryGeneration;
+		rejectSlow(expired());
 		await flush();
 		await flush();
-	} else if (scope === "page-generation") {
-		latestPages.reset();
-		await flush();
-		await flush();
-	}
-	const generation = latestPages.queryGeneration;
-	rejectSlow(expired());
-	await flush();
-	await flush();
-	expect(pages).toHaveBeenCalledTimes(scope === "stats-epoch" ? 1 : 2);
-	expect(read).toHaveBeenCalledTimes(3);
-	expect(latest.data?.rows[0]?.added).toBe(7);
-	if (scope === "active") expect(latestPages.queryGeneration).not.toBe(generation);
-	else expect(latestPages.queryGeneration).toBe(generation);
-});
+		expect(pages).toHaveBeenCalledTimes(scope === "stats-epoch" ? 1 : 2);
+		expect(read).toHaveBeenCalledTimes(3);
+		expect(latest.data?.rows[0]?.added).toBe(7);
+		if (scope === "active") expect(latestPages.queryGeneration).not.toBe(generation);
+		else expect(latestPages.queryGeneration).toBe(generation);
+	},
+);
 
 for (const status of [401, 403, 404]) {
 	for (const owner of ["active", "renewed"] as const) {

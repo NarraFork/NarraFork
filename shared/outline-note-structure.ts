@@ -1,3 +1,4 @@
+import { OUTLINE_PLAN_STRUCTURE, planBlockText, planTextChars } from "./outline-plan-structure";
 /**
  * How an agent writes under a task (task tree readability, PR D; decision D53). The shape, top to
  * bottom — conclusion, then evidence, then detail:
@@ -47,7 +48,6 @@
  * Pure: no database, no DOM. Content is the block's canonical dialect markdown.
  */
 import { parseBlock } from "./outline/dialect";
-import { OUTLINE_PLAN_STRUCTURE, planBlockText, planTextChars } from "./outline-plan-structure";
 
 /** What a clearly over-limit write gets: written with a warning, or refused. */
 export type OutlineNoteRulesMode = "warn" | "reject";

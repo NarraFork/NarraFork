@@ -6,8 +6,8 @@
  * Every SQLite-specific thing in the codebase is a place the second dialect will have to
  * diverge. The problem is that these dependencies are INVISIBLE to every other check in the
  * pipeline: `PRAGMA busy_timeout`, `json_extract(...)`, `narrator_messages_fts MATCH ?` and
- * `INSERT OR REPLACE` are all just strings inside `sql\`\`` templates. tsgo type-checks them
- * (they are opaque template text), Biome formats them, and the tests pass — because the tests
+ * `INSERT OR REPLACE` are all just strings inside `sql\`\`` templates. They pass type checking
+ * (they are opaque template text), Bun fmt formats them, and the tests pass — because the tests
  * run against SQLite. So a new `json_each(...)` added six months into the migration lands with
  * no signal at all, and the divergence surface silently grows while everyone believes it is
  * being tracked.
@@ -1055,7 +1055,7 @@ describe("SQLite dialect inventory guard", () => {
 			throw new Error(
 				"Unregistered SQLite-only dependencies found in production code.\n\n" +
 					"Phase 0 of the dual-database work tracks this surface deliberately: nothing else in " +
-					"the pipeline can see it, because SQL inside `sql``` templates is opaque to tsgo and " +
+					"the pipeline can see it, because SQL templates are opaque to the type checker and " +
 					"the tests run on SQLite.\n\n" +
 					"Either use a portable construct, or add the capability to DIALECT_INVENTORY in " +
 					"server/db/sqlite-dialect-inventory.guard.test.ts (and to SQLITE_ONLY_MODULES if the " +
@@ -1246,7 +1246,7 @@ describe("SQLite dialect inventory guard", () => {
 		);
 		// The placeholder below is fixture text on purpose: real call sites interpolate a column
 		// into a `sql``` template, and the scan must still see `json_valid(` through it.
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: intentional fixture, not a template
+		// intentional fixture, not a template
 		expect(detect("sql`AND json_valid(${col})`")).toContain("json1");
 		expect(detect("sql`WHERE json_extract(content_json, '$[0].type') = 'compact'`")).toContain(
 			"json1",
@@ -1360,7 +1360,7 @@ describe("SQLite dialect inventory guard", () => {
 		const detect = (source: string) => scanSource(source).map((f) => f.capability.id);
 
 		// In-SQL id generation for bulk INSERT…SELECT (fork, refs backfill).
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: intentional fixture, not a template
+		// intentional fixture, not a template
 		expect(detect("sql`SELECT lower(hex(randomblob(16))), ${id}`")).toContain("blobFn");
 		expect(detect('q("SELECT zeroblob(32)");')).toContain("blobFn");
 		expect(detect("const randomBlobSize = 16;")).toEqual([]);
@@ -1378,7 +1378,7 @@ describe("SQLite dialect inventory guard", () => {
 		expect(detect("const n = changes();")).toEqual([]);
 		expect(detect("const n = state.changes();")).toEqual([]);
 
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: intentional fixture, not a template
+		// intentional fixture, not a template
 		expect(detect("`WHERE ${column} COLLATE BINARY = ?`")).toContain("collate");
 		expect(detect('q("ORDER BY name COLLATE NOCASE");')).toContain("collate");
 		expect(detect("const collated = collateResults(rows);")).toEqual([]);
@@ -1387,9 +1387,9 @@ describe("SQLite dialect inventory guard", () => {
 	it("self-check: detects GLOB without matching GLOBAL identifiers", () => {
 		const detect = (source: string) => scanSource(source).map((f) => f.capability.id);
 
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: intentional fixture, not a template
+		// intentional fixture, not a template
 		expect(detect("sql`${narrators.variant} GLOB 'subagent:*'`")).toContain("glob");
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: intentional fixture, not a template
+		// intentional fixture, not a template
 		expect(detect("`CASE WHEN ${column} NOT GLOB '*[^a-zA-Z_0-9]*' THEN ${column} END`")).toContain(
 			"glob",
 		);

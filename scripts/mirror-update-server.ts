@@ -21,8 +21,8 @@ import {
 	IndependentMirrorError,
 	type IndependentMirrorReceipt,
 	MIRROR_TOTAL_BYTES,
-	type MirrorPublishedOptions,
 	mirrorPublishedMainRelease,
+	type MirrorPublishedOptions,
 	mirrorReceipt,
 } from "./lib/update-server-main-mirror";
 import { mirrorPublishedToolsRelease } from "./lib/update-server-tools-mirror";

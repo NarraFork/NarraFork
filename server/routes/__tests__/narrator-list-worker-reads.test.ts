@@ -271,31 +271,27 @@ async function assertPage(params: URLSearchParams) {
 	return baseline.nextCursor;
 }
 
-test.each([
-	"updatedAt",
-	"createdAt",
-	"title",
-	"messageCount",
-] as const)("%s page, tiebreaks, cursor and hasMore match the original relational query in both directions", async (sortBy) => {
-	seed();
-	for (const sortOrder of ["asc", "desc"]) {
-		const params = new URLSearchParams({ sortBy, sortOrder, limit: "2" });
-		let cursor = await assertPage(params);
-		for (let i = 0; cursor && i < 5; i++) {
-			params.set("cursor", cursor);
-			cursor = await assertPage(params);
+test.each(["updatedAt", "createdAt", "title", "messageCount"] as const)(
+	"%s page, tiebreaks, cursor and hasMore match the original relational query in both directions",
+	async (sortBy) => {
+		seed();
+		for (const sortOrder of ["asc", "desc"]) {
+			const params = new URLSearchParams({ sortBy, sortOrder, limit: "2" });
+			let cursor = await assertPage(params);
+			for (let i = 0; cursor && i < 5; i++) {
+				params.set("cursor", cursor);
+				cursor = await assertPage(params);
+			}
 		}
-	}
-});
-test.each([
-	"status=waiting",
-	"status=archived",
-	"hasTerminals=true",
-	"hasRunningContainers=true",
-])("filter %s preserves page and hasMore parity", async (filter) => {
-	seed();
-	await assertPage(new URLSearchParams(`limit=2&${filter}`));
-});
+	},
+);
+test.each(["status=waiting", "status=archived", "hasTerminals=true", "hasRunningContainers=true"])(
+	"filter %s preserves page and hasMore parity",
+	async (filter) => {
+		seed();
+		await assertPage(new URLSearchParams(`limit=2&${filter}`));
+	},
+);
 test("empty database remains an empty page", async () => {
 	await assertPage(new URLSearchParams("limit=2"));
 });
@@ -358,28 +354,25 @@ test("real disabled pool and aborted requests never execute inline", async () =>
 	expect(prepare).not.toHaveBeenCalled();
 	expect(query).not.toHaveBeenCalled();
 });
-test.each([
-	"page",
-	"terminals",
-	"containers",
-	"messages",
-	"ask-in-passing",
-])("a failure in the %s read cannot become a partial successful page", async (stage) => {
-	seedGroupedList();
-	const runReadTask = pool.runReadTask;
-	spyOn(pool, "runReadTask").mockImplementation((path, params, options) => {
-		if (options?.diagnosticSource === `narrators.list.${stage}`)
-			return Promise.reject(new pool.DbReadTaskTimeoutError("timeout"));
-		return runReadTask(path, params, options);
-	});
-	const prepare = spyOn(sqlite, "prepare");
-	const query = spyOn(sqlite, "query");
-	const response = await app.request("/api/narrators?groupAskInPassing=true");
-	expect(response.status).toBe(503);
-	expect(await response.json()).toHaveProperty("error");
-	expect(prepare).not.toHaveBeenCalled();
-	expect(query).not.toHaveBeenCalled();
-});
+test.each(["page", "terminals", "containers", "messages", "ask-in-passing"])(
+	"a failure in the %s read cannot become a partial successful page",
+	async (stage) => {
+		seedGroupedList();
+		const runReadTask = pool.runReadTask;
+		spyOn(pool, "runReadTask").mockImplementation((path, params, options) => {
+			if (options?.diagnosticSource === `narrators.list.${stage}`)
+				return Promise.reject(new pool.DbReadTaskTimeoutError("timeout"));
+			return runReadTask(path, params, options);
+		});
+		const prepare = spyOn(sqlite, "prepare");
+		const query = spyOn(sqlite, "query");
+		const response = await app.request("/api/narrators?groupAskInPassing=true");
+		expect(response.status).toBe(503);
+		expect(await response.json()).toHaveProperty("error");
+		expect(prepare).not.toHaveBeenCalled();
+		expect(query).not.toHaveBeenCalled();
+	},
+);
 test("batch ref counts preserve empty input and transaction visibility", async () => {
 	expect(await countNarratorMessageRefsBatch([])).toEqual(new Map());
 	seed();

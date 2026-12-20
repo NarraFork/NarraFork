@@ -676,13 +676,13 @@ interface OAIStreamChunk {
 		arguments?: string;
 		status?: string;
 		type?: string;
-		// biome-ignore lint/suspicious/noExplicitAny: dynamic gateway response
+		// dynamic gateway response
 		[key: string]: any;
 	};
 	/** Responses API: response metadata (instructions, status, etc.) */
 	response?: {
 		status?: string;
-		// biome-ignore lint/suspicious/noExplicitAny: dynamic gateway response
+		// dynamic gateway response
 		[key: string]: any;
 	};
 }
@@ -2191,12 +2191,10 @@ function toolMessageContent(
 	if (!images.length) return text;
 	return [
 		...(text ? [{ type: "text" as const, text }] : []),
-		...images.map(
-			(image): OAIContentPart => ({
-				type: "image_url",
-				image_url: { url: toolImageDataUrl(image) },
-			}),
-		),
+		...images.map((image): OAIContentPart => ({
+			type: "image_url",
+			image_url: { url: toolImageDataUrl(image) },
+		})),
 	];
 }
 
@@ -2429,9 +2427,9 @@ async function* _parseResponsesAPIStream(
 export interface ResponsesAPIChunk {
 	type?: string;
 	usage?: Parameters<typeof extractOpenAIUsage>[0];
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic API response
+	// dynamic API response
 	item?: any;
-	// biome-ignore lint/suspicious/noExplicitAny: provider-native content part
+	// provider-native content part
 	part?: any;
 	/** Present on delta/done events to identify the item */
 	item_id?: string;
@@ -2450,11 +2448,11 @@ export interface ResponsesAPIChunk {
 	partial_image_index?: number;
 	partial_image_b64?: string;
 	/** Present on response.output_text.annotation.added events. */
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic API response
+	// dynamic API response
 	annotation?: any;
 	annotation_index?: number;
 	sequence_number?: number;
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic API response
+	// dynamic API response
 	response?: any;
 }
 
@@ -2466,7 +2464,7 @@ export interface ResponsesAPIChunk {
  * reference number still renders without exposing the raw id.
  */
 function parseResponsesAnnotation(
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic API response
+	// dynamic API response
 	annotation: any,
 	outputIndex?: number,
 ): ProviderTextCitation | null {
@@ -2495,7 +2493,7 @@ function parseResponsesAnnotation(
 
 /** Collect annotations from a finalized assistant message output item. */
 function collectAssistantItemCitations(
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic API response
+	// dynamic API response
 	item: any,
 	outputIndex?: number,
 ): ProviderTextCitation[] {
@@ -3786,9 +3784,9 @@ function parseSSELine(
 	// Some relays put the full thinking text on the final `message` instead of
 	// streaming it through `delta`. Prefer a non-empty delta, then that snapshot,
 	// so the next request can pass the original reasoning_content back.
-	// biome-ignore lint/suspicious/noExplicitAny: gateway-specific fields
+	// gateway-specific fields
 	const deltaAny = delta as any;
-	// biome-ignore lint/suspicious/noExplicitAny: gateway-specific fields
+	// gateway-specific fields
 	const messageAny = (choice as { message?: any }).message;
 	const reasoning: unknown =
 		deltaAny?.reasoning_content ||
@@ -4117,14 +4115,13 @@ function buildOAIUserMessage(
 			hasText ? content : hasImages ? "[user sent image(s)]" : "",
 			images ?? [],
 			"after",
-		).map(
-			(part): OAIContentPart =>
-				part.type === "text"
-					? { type: "text", text: part.text }
-					: {
-							type: "image_url",
-							image_url: { url: `data:image/${part.image.format};base64,${part.image.base64}` },
-						},
+		).map((part): OAIContentPart =>
+			part.type === "text"
+				? { type: "text", text: part.text }
+				: {
+						type: "image_url",
+						image_url: { url: `data:image/${part.image.format};base64,${part.image.base64}` },
+					},
 		);
 		parts.push(...(media ?? []).flatMap((item) => nativeMediaParts(item)));
 		return { role: "user", content: parts };
@@ -4212,8 +4209,8 @@ function serializeResponsesReasoning(
 					? [{ type: "reasoning_text", text: block.text }]
 					: undefined
 				: Array.isArray(native) &&
-						native.length > 0 &&
-						native.every((part) => part?.type === "reasoning_text" && typeof part.text === "string")
+					  native.length > 0 &&
+					  native.every((part) => part?.type === "reasoning_text" && typeof part.text === "string")
 					? native
 					: undefined;
 		if (content) {
@@ -4230,9 +4227,9 @@ function serializeResponsesReasoning(
 					? [{ type: "summary_text", text: block.text.trim() }]
 					: []
 				: Array.isArray(savedSummary) &&
-						savedSummary.every(
+					  savedSummary.every(
 							(part) => part?.type === "summary_text" && typeof part.text === "string",
-						)
+					  )
 					? savedSummary
 					: [];
 		return {
@@ -4657,7 +4654,7 @@ export function convertHistoryToResponsesApi(
 
 	const result: OAIMessage[] = [];
 	for (const msg of messages) {
-		// biome-ignore lint/suspicious/noExplicitAny: Responses API uses different message shapes
+		// Responses API uses different message shapes
 		const m = msg as any;
 
 		if (m.role === "system") {

@@ -5,7 +5,7 @@ import { useEffect, useReducer } from "react";
 import { useTranslation } from "react-i18next";
 import { useCurrentUser } from "../hooks/useAuth";
 import { useUnattendedStatus } from "../hooks/useUnattendedStatus";
-import { ApiError, api } from "../lib/api";
+import { api, ApiError } from "../lib/api";
 import { type UnattendedStatus, unattendedStatusQueryKey } from "../lib/api/unattended";
 import { formatLocaleTime } from "../lib/intl-format";
 import { TOP_BANNER_SECOND_ROW_STYLE } from "../lib/safe-area";

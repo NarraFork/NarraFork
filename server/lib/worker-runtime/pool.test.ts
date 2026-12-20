@@ -881,32 +881,32 @@ describe("WorkerPool reserved native capacity", () => {
 		await reserved;
 	});
 
-	test.each([
-		false,
-		true,
-	])("grant-before-work abort restores an unused claim (idle=%s)", async (idle) => {
-		const fixture = setup({ concurrency: 2, reservedCapacity: 1 });
-		if (idle) await fixture.pool.run(1);
-		const controller = new AbortController();
-		const reason = new Error("abort after grant");
-		const events: string[] = [];
-		await expect(
-			fixture.pool.run(2, {
-				signal: controller.signal,
-				onAdmission: (event) => {
-					events.push(event.phase);
-					if (event.phase === "granted") controller.abort(reason);
-				},
-			}),
-		).rejects.toBe(reason);
-		expect(events).toEqual(["granted"]);
-		expect(fixture.createCalls).toBe(idle ? 1 : 0);
-		expect(fixture.pool.stats.reservation?.shared.claimed).toBe(0);
-		expect(fixture.pool.stats.idle).toBe(idle ? 1 : 0);
-		await expect(fixture.pool.run(3)).resolves.toBe("1:3");
-		expect(fixture.createCalls).toBe(1);
-		expect(fixture.workers[0]?.closeCalls).toBe(0);
-	});
+	test.each([false, true])(
+		"grant-before-work abort restores an unused claim (idle=%s)",
+		async (idle) => {
+			const fixture = setup({ concurrency: 2, reservedCapacity: 1 });
+			if (idle) await fixture.pool.run(1);
+			const controller = new AbortController();
+			const reason = new Error("abort after grant");
+			const events: string[] = [];
+			await expect(
+				fixture.pool.run(2, {
+					signal: controller.signal,
+					onAdmission: (event) => {
+						events.push(event.phase);
+						if (event.phase === "granted") controller.abort(reason);
+					},
+				}),
+			).rejects.toBe(reason);
+			expect(events).toEqual(["granted"]);
+			expect(fixture.createCalls).toBe(idle ? 1 : 0);
+			expect(fixture.pool.stats.reservation?.shared.claimed).toBe(0);
+			expect(fixture.pool.stats.idle).toBe(idle ? 1 : 0);
+			await expect(fixture.pool.run(3)).resolves.toBe("1:3");
+			expect(fixture.createCalls).toBe(1);
+			expect(fixture.workers[0]?.closeCalls).toBe(0);
+		},
+	);
 
 	test("failed startup returns its error while its original cell waits for actual exit", async () => {
 		const exit = gate();
@@ -1102,54 +1102,54 @@ describe("WorkerPool reserved native capacity", () => {
 		await normal;
 	});
 
-	test.each([
-		"create",
-		"run",
-	] as const)("%s cancellation retains shared capacity until real cleanup", async (phase) => {
-		const entered = gate();
-		const ready = gate();
-		const exit = gate();
-		const closing = gate();
-		const fixture = setup({
-			concurrency: 2,
-			reservedCapacity: 1,
-			create: async (_context, id) => {
-				const worker = new FakeWorker(id);
-				if (id === 1) {
-					worker.onClose = () => {
-						closing.open();
-						return exit.promise;
-					};
-					if (phase === "create") {
-						entered.open();
-						await ready.promise;
-					} else {
-						worker.onRun = async (_request, context) => {
-							entered.open();
-							return aborted(context.signal);
+	test.each(["create", "run"] as const)(
+		"%s cancellation retains shared capacity until real cleanup",
+		async (phase) => {
+			const entered = gate();
+			const ready = gate();
+			const exit = gate();
+			const closing = gate();
+			const fixture = setup({
+				concurrency: 2,
+				reservedCapacity: 1,
+				create: async (_context, id) => {
+					const worker = new FakeWorker(id);
+					if (id === 1) {
+						worker.onClose = () => {
+							closing.open();
+							return exit.promise;
 						};
+						if (phase === "create") {
+							entered.open();
+							await ready.promise;
+						} else {
+							worker.onRun = async (_request, context) => {
+								entered.open();
+								return aborted(context.signal);
+							};
+						}
 					}
-				}
-				return worker;
-			},
-		});
-		const controller = new AbortController();
-		const cancelled = observed(fixture.pool.run(1, { signal: controller.signal }));
-		await entered.promise;
-		const reason = new Error("cancel held owner");
-		controller.abort(reason);
-		const next = observed(fixture.pool.run(2));
-		await expect(fixture.pool.run(3, { taskClass: "short" })).resolves.toBe("2:3");
-		ready.open();
-		await closing.promise;
-		expect(fixture.pool.stats.reservation?.shared).toMatchObject({ claimed: 1, retiring: 1 });
-		expect(fixture.pool.stats.queued).toBe(1);
-		expect(fixture.createCalls).toBe(2);
-		exit.open();
-		await expect(cancelled).rejects.toBe(reason);
-		await expect(next).resolves.toBe("3:2");
-		expect(fixture.workers.find((worker) => worker.id === 1)?.stopped).toBe(true);
-	});
+					return worker;
+				},
+			});
+			const controller = new AbortController();
+			const cancelled = observed(fixture.pool.run(1, { signal: controller.signal }));
+			await entered.promise;
+			const reason = new Error("cancel held owner");
+			controller.abort(reason);
+			const next = observed(fixture.pool.run(2));
+			await expect(fixture.pool.run(3, { taskClass: "short" })).resolves.toBe("2:3");
+			ready.open();
+			await closing.promise;
+			expect(fixture.pool.stats.reservation?.shared).toMatchObject({ claimed: 1, retiring: 1 });
+			expect(fixture.pool.stats.queued).toBe(1);
+			expect(fixture.createCalls).toBe(2);
+			exit.open();
+			await expect(cancelled).rejects.toBe(reason);
+			await expect(next).resolves.toBe("3:2");
+			expect(fixture.workers.find((worker) => worker.id === 1)?.stopped).toBe(true);
+		},
+	);
 
 	test("queue limits are frozen copies and statistics cannot change scheduling", async () => {
 		const normalQueue = { maxQueued: 0, maxQueuedBytes: 0 };
@@ -1171,98 +1171,94 @@ describe("WorkerPool reserved native capacity", () => {
 		await first;
 	});
 
-	test.each([
-		-1,
-		1.5,
-		Number.NaN,
-		3,
-	])("rejects invalid reserved capacity %s", (reservedCapacity) => {
-		expect(() => setup({ concurrency: 2, reservedCapacity })).toThrow(RangeError);
-	});
+	test.each([-1, 1.5, Number.NaN, 3])(
+		"rejects invalid reserved capacity %s",
+		(reservedCapacity) => {
+			expect(() => setup({ concurrency: 2, reservedCapacity })).toThrow(RangeError);
+		},
+	);
 });
 
 describe("WorkerPool fixed diagnostics", () => {
-	test.each([
-		"initial",
-		"ready",
-		"execution",
-		"close",
-	] as const)("a failing %s observation clock preserves work, cleanup and original errors", async (stage) => {
-		const timings: WorkerTaskTiming[] = [];
-		const failure = new Error("domain validation failed");
-		const clock = spyOn(performance, "now");
-		const failClock = () =>
-			clock.mockImplementation(() => {
-				throw new Error("observer clock failed");
+	test.each(["initial", "ready", "execution", "close"] as const)(
+		"a failing %s observation clock preserves work, cleanup and original errors",
+		async (stage) => {
+			const timings: WorkerTaskTiming[] = [];
+			const failure = new Error("domain validation failed");
+			const clock = spyOn(performance, "now");
+			const failClock = () =>
+				clock.mockImplementation(() => {
+					throw new Error("observer clock failed");
+				});
+			const fixture = setup({
+				concurrency: 2,
+				reservedCapacity: 1,
+				reuse: false,
+				onTaskComplete: (timing) => timings.push(timing),
+				create: async (_context, id) => {
+					if (stage === "ready") failClock();
+					const worker = new FakeWorker(id);
+					worker.onRun = async (request) => {
+						if (stage === "execution") failClock();
+						if (request === 2) throw failure;
+						return `${id}:${request}`;
+					};
+					worker.onClose = async () => {
+						if (stage === "close") failClock();
+					};
+					return worker;
+				},
 			});
-		const fixture = setup({
-			concurrency: 2,
-			reservedCapacity: 1,
-			reuse: false,
-			onTaskComplete: (timing) => timings.push(timing),
-			create: async (_context, id) => {
-				if (stage === "ready") failClock();
-				const worker = new FakeWorker(id);
-				worker.onRun = async (request) => {
-					if (stage === "execution") failClock();
-					if (request === 2) throw failure;
-					return `${id}:${request}`;
-				};
-				worker.onClose = async () => {
-					if (stage === "close") failClock();
-				};
-				return worker;
-			},
-		});
-		try {
-			if (stage === "initial") failClock();
-			await expect(fixture.pool.run(1)).resolves.toBe("1:1");
-			await expect(fixture.pool.run(2)).rejects.toBe(failure);
-			expect(fixture.workers.map((worker) => worker.stopped)).toEqual([true, true]);
-			expect(fixture.workers.map((worker) => worker.closeCalls)).toEqual([1, 1]);
-			expect(fixture.pool.stats).toMatchObject({ active: 0, workers: 0, failed: 1 });
-			expect(fixture.pool.stats.reservation?.shared.claimed).toBe(0);
-			expect(timings.map((timing) => timing.outcome)).toEqual(["ok", "error"]);
-			expect(
-				timings.every((timing) =>
-					(["queueMs", "readyMs", "execMs", "closeMs", "totalMs"] as const).every((key) => {
-						const value = timing[key];
-						return Number.isFinite(value) && value >= 0;
-					}),
-				),
-			).toBe(true);
-		} finally {
-			clock.mockRestore();
-		}
-	});
+			try {
+				if (stage === "initial") failClock();
+				await expect(fixture.pool.run(1)).resolves.toBe("1:1");
+				await expect(fixture.pool.run(2)).rejects.toBe(failure);
+				expect(fixture.workers.map((worker) => worker.stopped)).toEqual([true, true]);
+				expect(fixture.workers.map((worker) => worker.closeCalls)).toEqual([1, 1]);
+				expect(fixture.pool.stats).toMatchObject({ active: 0, workers: 0, failed: 1 });
+				expect(fixture.pool.stats.reservation?.shared.claimed).toBe(0);
+				expect(timings.map((timing) => timing.outcome)).toEqual(["ok", "error"]);
+				expect(
+					timings.every((timing) =>
+						(["queueMs", "readyMs", "execMs", "closeMs", "totalMs"] as const).every((key) => {
+							const value = timing[key];
+							return Number.isFinite(value) && value >= 0;
+						}),
+					),
+				).toBe(true);
+			} finally {
+				clock.mockRestore();
+			}
+		},
+	);
 
-	test.each([
-		"throw",
-		"nan",
-	] as const)("an initially unavailable %s clock cannot turn later process uptime into task elapsed time", async (mode) => {
-		const timings: WorkerTaskTiming[] = [];
-		const { pool } = setup({ onTaskComplete: (timing) => timings.push(timing) });
-		const clock = spyOn(performance, "now");
-		if (mode === "throw")
-			clock.mockImplementationOnce(() => {
-				throw new Error("first observation unavailable");
-			});
-		else clock.mockReturnValueOnce(Number.NaN);
-		clock.mockReturnValue(1_000_000);
-		try {
-			await expect(pool.run(1)).resolves.toBe("1:1");
-			expect(timings[0]).toMatchObject({
-				outcome: "ok",
-				queueMs: 0,
-				readyMs: 0,
-				execMs: 0,
-				closeMs: 0,
-				totalMs: 0,
-			});
-		} finally {
-			clock.mockRestore();
-		}
-	});
+	test.each(["throw", "nan"] as const)(
+		"an initially unavailable %s clock cannot turn later process uptime into task elapsed time",
+		async (mode) => {
+			const timings: WorkerTaskTiming[] = [];
+			const { pool } = setup({ onTaskComplete: (timing) => timings.push(timing) });
+			const clock = spyOn(performance, "now");
+			if (mode === "throw")
+				clock.mockImplementationOnce(() => {
+					throw new Error("first observation unavailable");
+				});
+			else clock.mockReturnValueOnce(Number.NaN);
+			clock.mockReturnValue(1_000_000);
+			try {
+				await expect(pool.run(1)).resolves.toBe("1:1");
+				expect(timings[0]).toMatchObject({
+					outcome: "ok",
+					queueMs: 0,
+					readyMs: 0,
+					execMs: 0,
+					closeMs: 0,
+					totalMs: 0,
+				});
+			} finally {
+				clock.mockRestore();
+			}
+		},
+	);
 
 	test("a non-finite observation clock produces bounded timings without changing an unclassified task", async () => {
 		const timings: WorkerTaskTiming[] = [];

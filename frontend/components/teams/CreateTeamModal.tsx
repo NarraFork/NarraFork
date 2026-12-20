@@ -9,8 +9,8 @@ import { describeApiError } from "@frontend/lib/api-error";
 import { Alert, Button, Group, Modal, Stack } from "@mantine/core";
 import type { TeamDetail } from "@shared/project-teams";
 import { useTranslation } from "react-i18next";
-import { TeamCreateFields, useTeamDraft } from "./TeamCreateFields";
 import { newTeamDefaultBase } from "./team-draft";
+import { TeamCreateFields, useTeamDraft } from "./TeamCreateFields";
 
 export function CreateTeamModal({
 	projectId,

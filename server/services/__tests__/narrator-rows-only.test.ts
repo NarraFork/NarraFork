@@ -18,17 +18,15 @@ mock.module("../../db", () => ({ ...realDbModule, db, sqlite }));
 // narrator-service must be imported before narrator-persistence (pre-existing cycle).
 const { narratorService } = await import("../narrator-service");
 const { narratorStore } = await import("../narrator-store");
-const { narratorPersistence, recoverStaleCompactingMessages } = await import(
-	"../narrator-persistence"
-);
+const { narratorPersistence, recoverStaleCompactingMessages } =
+	await import("../narrator-persistence");
 const { rowsOnlyColumn } = await import("../../lib/narrator-bodies");
 const { settings } = await import("../../lib/settings");
 const blockSync = await import("../narrator-block-sync");
 const scans = await import("../narrator-block-scans");
 const bodies = await import("../narrator-body-writes");
-const { queryModelHistory, sqliteHistoryQuery } = await import(
-	"../agent-runtime/model-history-query"
-);
+const { queryModelHistory, sqliteHistoryQuery } =
+	await import("../agent-runtime/model-history-query");
 const { runDisplayPageQuery } = await import("../../lib/db-worker/display-page-query");
 const { loadModelHistorySource } = await import("../agent-runtime/model-history-source");
 const { exportBodiesFromBlocks } = await import("../narrator-export");

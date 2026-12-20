@@ -586,12 +586,10 @@ describe("loaded-history scroll-to-top action", () => {
 	});
 
 	it("honors a real LOD focus correction after returning to top without scrolling first", async () => {
-		const { captureCoordinatorAnchor, PretextLayoutCoordinator } = await import(
-			"./pretext-layout-coordinator"
-		);
-		const { createLodFocusPoint, createLodStepThrottle, resolveLodFocusOffset } = await import(
-			"./vlist-lod-gesture"
-		);
+		const { captureCoordinatorAnchor, PretextLayoutCoordinator } =
+			await import("./pretext-layout-coordinator");
+		const { createLodFocusPoint, createLodStepThrottle, resolveLodFocusOffset } =
+			await import("./vlist-lod-gesture");
 		for (const origin of ["gesture", "toolbar"]) {
 			const narratorId = `loaded-top-lod-${origin}`;
 			const harness = await loadedTopHarness(40, narratorId);
@@ -1127,9 +1125,8 @@ describe("keyboard viewport resize preserves the existing bottom pin", () => {
 	});
 
 	it("keeps a keyboard-adjusted upward position pinned, then honors the next real upward scroll", async () => {
-		const { isBottomLostToContentGrowth, isBottomLostToViewportResize } = await import(
-			"./vlist-exact-scroll"
-		);
+		const { isBottomLostToContentGrowth, isBottomLostToViewportResize } =
+			await import("./vlist-exact-scroll");
 		// The focus/keyboard transition moved scrollTop upward: the old predicate
 		// alone would permanently release the pin before the geometry effect ran.
 		const staysPinned = (
@@ -1246,9 +1243,8 @@ describe("queued bottom snap", () => {
 				? "leaves the reader's scroll position alone after detaching"
 				: "snaps to the latest bottom while still pinned",
 			async () => {
-				const { createPinnedBottomFrame, getScrollBottomTarget } = await import(
-					"./vlist-exact-scroll"
-				);
+				const { createPinnedBottomFrame, getScrollBottomTarget } =
+					await import("./vlist-exact-scroll");
 				const pinned = { current: true };
 				const viewport = { scrollTop: 700, scrollHeight: 1000, clientHeight: 300 };
 				const queued = createPinnedBottomFrame(pinned, () => {
@@ -1402,9 +1398,8 @@ describe("anchored rebuild keeps the reader's position exactly", () => {
 	}
 
 	it("restores a position sitting in the gap BETWEEN two items without jumping", async () => {
-		const { capturePretextLayoutAnchor, restorePretextLayoutAnchor } = await import(
-			"@shared/pretext-layout"
-		);
+		const { capturePretextLayoutAnchor, restorePretextLayoutAnchor } =
+			await import("@shared/pretext-layout");
 		const before = await layoutIndex(8);
 		const after = await layoutIndex(9); // a message landed / the row grew
 		// Items are at 16, 48, 80 … with a 12px gap, so 40 sits in a gap.
@@ -1415,9 +1410,8 @@ describe("anchored rebuild keeps the reader's position exactly", () => {
 	});
 
 	it("still restores a position INSIDE an item exactly (unchanged behaviour)", async () => {
-		const { capturePretextLayoutAnchor, restorePretextLayoutAnchor } = await import(
-			"@shared/pretext-layout"
-		);
+		const { capturePretextLayoutAnchor, restorePretextLayoutAnchor } =
+			await import("@shared/pretext-layout");
 		const before = await layoutIndex(8);
 		const after = await layoutIndex(9);
 		for (const scrollTop of [16, 20, 48, 60, 80]) {
@@ -1427,9 +1421,8 @@ describe("anchored rebuild keeps the reader's position exactly", () => {
 	});
 
 	it("keeps honouring an explicit focus point (LOD zoom)", async () => {
-		const { capturePretextLayoutAnchor, restorePretextLayoutAnchor } = await import(
-			"@shared/pretext-layout"
-		);
+		const { capturePretextLayoutAnchor, restorePretextLayoutAnchor } =
+			await import("@shared/pretext-layout");
 		const index = await layoutIndex(8);
 		// The content under the cursor must stay put, not jump to the viewport top.
 		const anchor = capturePretextLayoutAnchor(index, 16, 600, false, { focusOffset: 84 });
@@ -1438,9 +1431,8 @@ describe("anchored rebuild keeps the reader's position exactly", () => {
 	});
 
 	it("pins to the bottom by distance when the reader is at the bottom", async () => {
-		const { capturePretextLayoutAnchor, restorePretextLayoutAnchor } = await import(
-			"@shared/pretext-layout"
-		);
+		const { capturePretextLayoutAnchor, restorePretextLayoutAnchor } =
+			await import("@shared/pretext-layout");
 		// Enough items that the content actually overflows the viewport, otherwise
 		// there is no scroll range and every position is trivially 0.
 		const viewportHeight = 300;

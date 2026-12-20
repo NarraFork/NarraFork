@@ -79,7 +79,7 @@ function findStaticVlistImports(source: string, fromFile: string): string[] {
 	// let `import {\n  X,\n} from "./vlist/…"` slip through (false negative).
 	const stmtRe = /(?:^|\n)\s*(?:import|export)\b[^;]*?(?:from\s*)?["']([^"']+)["']/g;
 	let m: RegExpExecArray | null;
-	// biome-ignore lint/suspicious/noAssignInExpressions: idiomatic regex exec loop
+	// idiomatic regex exec loop
 	while ((m = stmtRe.exec(withoutDynamic)) !== null) {
 		const spec = m[1]!;
 		if (resolvesIntoVlist(spec, fromFile)) hits.push(spec);

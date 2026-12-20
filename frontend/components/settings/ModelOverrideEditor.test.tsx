@@ -15,7 +15,6 @@ const { window } = parseHTML("<!doctype html><html><head></head><body></body></h
 const globals = new Map<string, PropertyDescriptor | undefined>();
 (window.document as unknown as Record<string, unknown>).oninput = null;
 const matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
-Object.assign(window, { matchMedia });
 for (const [name, value] of Object.entries({
 	window,
 	document: window.document,
@@ -137,6 +136,16 @@ function button(label: string) {
 async function click(label: string) {
 	await act(async () => button(label).click());
 }
+async function openAdvanced() {
+	await click(editor.advanced);
+	// Mantine Collapse mounts and measures on consecutive frames, even in test mode.
+	await act(async () => {
+		await new Promise<void>((resolve) =>
+			requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+		);
+	});
+	expect(button(editor.advanced).getAttribute("aria-expanded")).toBe("true");
+}
 function input(selector: string) {
 	const element = document.querySelector<HTMLInputElement>(selector);
 	if (!element) throw new Error(`Missing ${selector}`);
@@ -213,7 +222,7 @@ test("empty budgets stay editable and both scopes keep drafts until one explicit
 	expect(button(editor.saveTest).disabled).toBe(true);
 	await typeBudget("maxOutputTokens", "");
 	await typeBudget("maxOutputTokens", "8.192");
-	await click(editor.advanced);
+	await openAdvanced();
 	await toggle("model");
 	expect(document.body.textContent).toContain("every source of generic");
 	await typeBudget("contextWindow", "64");
@@ -240,7 +249,7 @@ test("budget-only edits retain a saved default outside the inherited tiers", asy
 	await render();
 	expect(document.body.textContent).toContain("Saved: Low (using Medium)");
 	await typeBudget("contextWindow", "64");
-	await click(editor.advanced);
+	await openAdvanced();
 	await toggle("model");
 	await typeBudget("maxOutputTokens", "8");
 	await toggle("connection");
@@ -253,7 +262,7 @@ test("a model-wide change drops an unavailable default from the source draft bef
 	await chooseDefault("low");
 	await typeBudget("contextWindow", "132");
 	expect(document.body.textContent).toContain("Above the reported limit of 131.072K");
-	await click(editor.advanced);
+	await openAdvanced();
 	await toggle("model");
 	await toggle("medium");
 	await toggle("connection");
@@ -317,7 +326,7 @@ test("weak matches are connection-only and non-admins cannot write", async () =>
 	info = { ...info, matchedVia: "prefix", modelWideEditable: false };
 	client.setQueryData(["auth", "me"], { role: "user" });
 	await render();
-	await click(editor.advanced);
+	await openAdvanced();
 	expect(document.body.textContent).toContain(catalog.scope.weakHint);
 	expect(document.querySelector('input[value="model"]')).toBeNull();
 	expect(input('input[value="high"]').disabled).toBe(true);

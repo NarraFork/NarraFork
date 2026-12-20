@@ -106,7 +106,7 @@ describe("buildExecutorManifest", () => {
 		expect(() =>
 			buildExecutorManifest({
 				...baseOptions(),
-				// biome-ignore lint/suspicious/noExplicitAny: exercising the runtime guard
+				// exercising the runtime guard
 				artifacts: [{ platform: "linux-riscv64" as any, bytes: bytes("a") }],
 			}),
 		).toThrow(/Unknown executor platform/);

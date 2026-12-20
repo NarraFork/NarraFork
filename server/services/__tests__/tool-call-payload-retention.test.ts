@@ -27,9 +27,8 @@ afterAll(() => {
 	mock.restore();
 });
 
-const { databaseCleanupService, DEFAULT_TOOL_CALL_PAYLOAD_DAYS } = await import(
-	"../database-cleanup-service"
-);
+const { databaseCleanupService, DEFAULT_TOOL_CALL_PAYLOAD_DAYS } =
+	await import("../database-cleanup-service");
 
 function daysAgo(days: number): string {
 	return new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();

@@ -171,9 +171,8 @@ async function giveBackDelegatedTask(narrator: {
 	runtimeRegistrationJson?: unknown;
 }): Promise<void> {
 	try {
-		const { readRuntimeRegistrationColumn } = await import(
-			"../lib/validators/runtime-registration"
-		);
+		const { readRuntimeRegistrationColumn } =
+			await import("../lib/validators/runtime-registration");
 		if (!readRuntimeRegistrationColumn(narrator.runtimeRegistrationJson)?.delegatedTask) return;
 		const { idleOutlineTaskClaims } = await import("./outline/tasks");
 		await idleOutlineTaskClaims(narrator.id);

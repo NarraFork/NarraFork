@@ -5,8 +5,8 @@ import {
 	MAX_SUBMISSION_FINGERPRINT_BYTES,
 	NarratorSubmissionReconciler,
 	SUBMISSION_DEDUPE_WINDOW_MS,
-	SubmissionOutcomeUnknown,
 	submissionFingerprint,
+	SubmissionOutcomeUnknown,
 } from "./narrator-submission";
 
 const accepted: NarratorSubmissionReceipt = {

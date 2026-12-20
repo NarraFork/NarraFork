@@ -117,9 +117,8 @@ mock.module("../../../server/lib/mcp/tool-bridge", () => ({
 	},
 }));
 
-const { mcpOAuthCallbackRoutes, mcpRoutes, requestedMcpOAuthRedirectUrl } = await import(
-	"../../../server/routes/mcp"
-);
+const { mcpOAuthCallbackRoutes, mcpRoutes, requestedMcpOAuthRedirectUrl } =
+	await import("../../../server/routes/mcp");
 const { getMcpOAuthStatus } = await import("../../../server/lib/mcp/oauth");
 
 let role: "admin" | "user" = "user";

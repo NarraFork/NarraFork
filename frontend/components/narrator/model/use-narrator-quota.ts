@@ -55,8 +55,8 @@ export function useNarratorQuota({
 	const balanceKnown = !Number.isNaN(nugBalanceNumber);
 	const shouldShowNugRechargeButton = Boolean(
 		!REMOTE_BUILD &&
-			nugProviderInfo?.providerId &&
-			(paymentRequired || !balanceKnown || nugBalanceNumber <= 0),
+		nugProviderInfo?.providerId &&
+		(paymentRequired || !balanceKnown || nugBalanceNumber <= 0),
 	);
 	const shouldShowNugRechargeInQuotaDetails = Boolean(
 		!REMOTE_BUILD && nugProviderInfo?.providerId && balanceKnown && nugBalanceNumber > 0,

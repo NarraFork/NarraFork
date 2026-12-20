@@ -5,9 +5,9 @@ import {
 	derivePacketKey,
 	encryptPacket,
 	hmacSha256,
+	verifyHmac,
 	type VNetHmacKey,
 	type VNetPacketKey,
-	verifyHmac,
 } from "./crypto";
 import {
 	canonicalJson,

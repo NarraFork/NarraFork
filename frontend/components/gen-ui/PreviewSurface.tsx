@@ -12,9 +12,9 @@ import { useTranslation } from "react-i18next";
 import { FilePreview } from "./FilePreview";
 import { GenUiRequestCard } from "./GenUiRequestCard";
 import { InlineRender } from "./InlineRender";
+import { previewDraftKey, type PreviewTarget } from "./preview-target";
 import { PreviewZoom } from "./PreviewViewport";
 import { PreviewWindowButton } from "./PreviewWindowButton";
-import { type PreviewTarget, previewDraftKey } from "./preview-target";
 
 const LEVELS = [25, 33, 50, 67, 75, 90, 100, 110, 125, 150, 175, 200, 250, 300];
 const ORIGINAL = LEVELS.indexOf(100);

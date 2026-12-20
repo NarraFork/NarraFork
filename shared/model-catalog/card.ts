@@ -9,13 +9,7 @@ import type {
 } from "./schema/catalog";
 import { validateRawCatalog } from "./src/validation";
 
-export type {
-	JSONValue,
-	RawCatalog,
-	RawMetadata,
-	RawModel,
-	RawVariant,
-} from "./schema/catalog";
+export type { JSONValue, RawCatalog, RawMetadata, RawModel, RawVariant } from "./schema/catalog";
 export interface CardField {
 	key: string;
 	group: "identity" | "limits" | "modalities" | "capabilities" | "reasoning";

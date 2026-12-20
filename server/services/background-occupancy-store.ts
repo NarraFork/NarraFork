@@ -3,7 +3,7 @@ import { hotSafe } from "@server/lib/hot-safe";
 import { logger } from "@server/lib/logger";
 import { and, asc, eq, gt, inArray, or, sql } from "drizzle-orm";
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite";
-import { type ReadQueryOptions, readQuery } from "../db/worker-read";
+import { readQuery, type ReadQueryOptions } from "../db/worker-read";
 import {
 	BackgroundOccupancyIndex,
 	changedOccupancyListParents,

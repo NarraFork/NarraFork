@@ -231,7 +231,7 @@ export async function createWatchObservation(
 		deadlineTimer.unref?.();
 	};
 	let deliveryKey: string | undefined;
-	let service: typeof import("./background-task-service")["backgroundTaskService"];
+	let service: (typeof import("./background-task-service"))["backgroundTaskService"];
 	const observation: WatchObservation = {
 		taskId,
 		alias,

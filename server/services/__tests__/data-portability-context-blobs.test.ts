@@ -18,9 +18,8 @@ process.env.NARRAFORK_HOME = testHome;
 const { db, sqlite } = await import("../../db");
 const { applyImport, clearData, exportData, previewImport } = await import("../data-portability");
 const { readNarratorContextBlobSync } = await import("../narrator-context-blobs");
-const { NARRATOR_CONTEXT_BLOBS_JOB, stopNarratorContextBlobsBackfill } = await import(
-	"../narrator-context-blobs-backfill"
-);
+const { NARRATOR_CONTEXT_BLOBS_JOB, stopNarratorContextBlobsBackfill } =
+	await import("../narrator-context-blobs-backfill");
 
 const NOW = "2026-12-01T00:00:00Z";
 const include = { sessions: true, requests: false, providers: false };

@@ -241,47 +241,48 @@ test("a stale cached room survives resolver 503 and retry with the same view ide
 	expect(input.value).toBe("unsent draft / reply / uploads");
 });
 
-test.each([
-	401, 403, 404,
-])("resolver %i unmounts private content and a later 503 cannot resurrect it", async (status) => {
-	const { room } = cacheRoom();
-	const content = cachePrivateContent(room.id);
-	publishOnUnmount = true;
-	await render(true);
-	expect(peekCachedPretextDocument(room.id)).toBe(privateDocument);
-	const identity = container.querySelector("[data-room]")?.getAttribute("data-view-identity");
-	expect(liveViews.size).toBe(1);
-	await fail(0, status);
-	expect(publishedOnUnmount).toBe(1);
-	expect(peekCachedPretextDocument(room.id)).toBeNull();
-	expect(qc.getQueriesData({ queryKey: chatKeys.messages(room.id) })).toEqual([]);
-	expect(peekCachedPretextDocument("other-room")).toBe(privateDocument);
-	expect(qc.getQueryData(content.otherKey)).toBe(content.mirror);
-	expect(container.querySelector('[data-room="cached-room"]')).toBeNull();
-	expect(liveViews.size).toBe(0);
-	expect(container.querySelector('[role="alert"]')?.textContent).toContain(
-		status === 404 ? "Narrator not found: n" : `resolver ${status}`,
-	);
-	await act(async () => {
-		container.querySelector<HTMLButtonElement>('[role="alert"] button')?.click();
-	});
-	await fail(1, 503);
-	expect(peekCachedPretextDocument(room.id)).toBeNull();
-	expect(qc.getQueriesData({ queryKey: chatKeys.messages(room.id) })).toEqual([]);
-	expect(container.querySelector('[data-room="cached-room"]')).toBeNull();
-	expect(liveViews.size).toBe(0);
-	await act(async () => {
-		container.querySelector<HTMLButtonElement>('[role="alert"] button')?.click();
-	});
-	await act(async () => {
-		calls[2]?.finish({ ...room });
-	});
-	await flush();
-	expect(liveViews.size).toBe(1);
-	expect(
-		container.querySelector('[data-room="cached-room"]')?.getAttribute("data-view-identity"),
-	).not.toBe(identity);
-});
+test.each([401, 403, 404])(
+	"resolver %i unmounts private content and a later 503 cannot resurrect it",
+	async (status) => {
+		const { room } = cacheRoom();
+		const content = cachePrivateContent(room.id);
+		publishOnUnmount = true;
+		await render(true);
+		expect(peekCachedPretextDocument(room.id)).toBe(privateDocument);
+		const identity = container.querySelector("[data-room]")?.getAttribute("data-view-identity");
+		expect(liveViews.size).toBe(1);
+		await fail(0, status);
+		expect(publishedOnUnmount).toBe(1);
+		expect(peekCachedPretextDocument(room.id)).toBeNull();
+		expect(qc.getQueriesData({ queryKey: chatKeys.messages(room.id) })).toEqual([]);
+		expect(peekCachedPretextDocument("other-room")).toBe(privateDocument);
+		expect(qc.getQueryData(content.otherKey)).toBe(content.mirror);
+		expect(container.querySelector('[data-room="cached-room"]')).toBeNull();
+		expect(liveViews.size).toBe(0);
+		expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+			status === 404 ? "Narrator not found: n" : `resolver ${status}`,
+		);
+		await act(async () => {
+			container.querySelector<HTMLButtonElement>('[role="alert"] button')?.click();
+		});
+		await fail(1, 503);
+		expect(peekCachedPretextDocument(room.id)).toBeNull();
+		expect(qc.getQueriesData({ queryKey: chatKeys.messages(room.id) })).toEqual([]);
+		expect(container.querySelector('[data-room="cached-room"]')).toBeNull();
+		expect(liveViews.size).toBe(0);
+		await act(async () => {
+			container.querySelector<HTMLButtonElement>('[role="alert"] button')?.click();
+		});
+		await act(async () => {
+			calls[2]?.finish({ ...room });
+		});
+		await flush();
+		expect(liveViews.size).toBe(1);
+		expect(
+			container.querySelector('[data-room="cached-room"]')?.getAttribute("data-view-identity"),
+		).not.toBe(identity);
+	},
+);
 
 test("returning to the same token cannot reuse an older generation's cached room", async () => {
 	const { key } = cacheRoom(Date.now());

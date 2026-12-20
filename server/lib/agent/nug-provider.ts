@@ -19,7 +19,6 @@ import type { NUGProviderConfig } from "../settings";
 import { AnthropicProvider } from "./anthropic-provider";
 import { credentialRequestStart } from "./credential-report";
 import { fetchWithNetworkDiagnostics } from "./diagnostic-fetch";
-
 import { buildNugDelegateBaseConfig } from "./nug-delegate-config";
 import {
 	BoundedConfirmedRefSet,

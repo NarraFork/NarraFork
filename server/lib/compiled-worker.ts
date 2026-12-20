@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import type { Worker, WorkerOptions } from "node:worker_threads";
 import { isCompiledRuntime } from "./runtime-target";
 import { WorkerCleanupError, WorkerHandle } from "./worker-runtime/lifecycle";
@@ -8,14 +9,13 @@ import { WorkerCleanupError, WorkerHandle } from "./worker-runtime/lifecycle";
  * Bun's own docs list `new Worker("./worker.ts")`, `new Worker(new URL(..., import.meta.url))`,
  * and the `.href` form as equivalent. In a compiled binary they are not:
  *
- * - Every module's `import.meta.url` is the executable (`file:///$bunfs/root/<name>` on
- *   Linux/macOS, `file:///C:/%7EBUN/root/<name>.exe` on Windows), not that module's source
- *   path. A sibling `./worker.ts` URL therefore does not name the worker file.
- * - Extra entry points are stored under the common directory of the compile entries, with
- *   `.ts` rewritten to `.js`. Production entries all live under `server/`, so
- *   `server/services/foo.ts` becomes `/$bunfs/root/services/foo.js`. A probe whose main
- *   entry sits outside `server/` keeps the prefix: `/$bunfs/root/server/services/foo.js`.
- *   One hard-coded path fails with `Cannot find module '/$bunfs/root/...'`.
+ * - `import.meta.url` points to the executable or, with splitting, an embedded chunk under
+ *   `file:///$bunfs/root/` on Linux/macOS or `file:///C:/%7EBUN/root/` on Windows. It is not
+ *   the module's source path, so a sibling `./worker.ts` URL does not name the worker file.
+ * - Extra entry points have `.ts` rewritten to `.js` under the bundle root. A small graph
+ *   rooted at `server/` embeds `/$bunfs/root/services/foo.js`; the full app or a main outside
+ *   `server/` can keep the prefix: `/$bunfs/root/server/services/foo.js`. The entry list alone
+ *   does not tell us which layout Bun chose.
  * - `new Worker("file://...")` throws synchronously ("Wrap file:// URLs with `new URL`").
  *   A `URL` object works for `$bunfs` on POSIX when the embedded key matches.
  * - On Windows, `new Worker(fileURL)` converts the URL to a backslash path and misses Bun's
@@ -44,6 +44,7 @@ export const COMPILED_WORKER_ENTRIES = [
 	"lib/agent/request-json-worker.ts",
 	"lib/agent/structural/worker-entry.ts",
 	"lib/agent/image-generation-response-worker.ts",
+	"lib/diff-worker/worker.ts",
 	"lib/document-preview/worker.ts",
 	"lib/modeltrace/worker.ts",
 	"lib/model-options-worker.ts",
@@ -85,9 +86,24 @@ export function compiledWorkerSpecifiers(
 	if (!compiled) return [new URL(devRelativePath, moduleUrl).href];
 	const embedded = serverRelativePath.replace(/\.ts$/, ".js");
 	const base = embedded.slice(embedded.lastIndexOf("/") + 1);
-	return [`./${embedded}`, `./server/${embedded}`, `./${base}`].map(
-		(path) => new URL(path, moduleUrl).href,
+	const candidates = [`./${embedded}`, `./server/${embedded}`, `./${base}`].map(
+		(path) => new URL(path, moduleUrl),
 	);
+	// Bun 1.5 exposes embedded JS entries to existsSync. Check only these virtual keys,
+	// never enumerate assets. This is an ordering hint, not a substitute for the ready handshake.
+	const preferred = candidates.findIndex(
+		(url) =>
+			url.protocol === "file:" &&
+			(url.pathname.startsWith("/$bunfs/root/") || WINDOWS_VIRTUAL_ROOT.test(url.pathname)) &&
+			existsSync(workerFileEntry(url)),
+	);
+	if (preferred > 0) candidates.unshift(...candidates.splice(preferred, 1));
+	return candidates.map((url) => url.href);
+}
+
+function workerFileEntry(url: URL): string | URL {
+	if (WINDOWS_VIRTUAL_ROOT.test(url.pathname)) return decodeURIComponent(url.pathname.slice(1));
+	return url;
 }
 
 /**
@@ -102,9 +118,7 @@ export function workerEntryFromSpecifier(specifier: string): string | URL {
 	} catch {
 		return specifier;
 	}
-	if (url.protocol !== "file:") return specifier;
-	if (WINDOWS_VIRTUAL_ROOT.test(url.pathname)) return decodeURIComponent(url.pathname.slice(1));
-	return url;
+	return url.protocol === "file:" ? workerFileEntry(url) : specifier;
 }
 
 /** Startup failures can be translated to an existing domain error without parsing log text. */

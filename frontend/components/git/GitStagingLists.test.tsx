@@ -489,32 +489,35 @@ test("group and folder expansion survive native/groups view remounts", async () 
 	expect(actions).toEqual([]);
 	expect(nativeWrites).toEqual([]);
 });
-test.each([
-	"workspace",
-	"narrator",
-])("returning to a %s restores that scope's expansion", async (kind) => {
-	expansionFiles();
-	api.getGitStagingLists = async (current) => ({ ...summary, workspaceKey: current.workspaceKey });
-	await render();
-	await click(groupToggle());
-	await click(directory() as Element);
-	const other = {
-		...target,
-		...(kind === "workspace" ? { workspaceKey: "other" } : { narratorId: "other" }),
-	};
-	await render(<GitStagingWorkspace target={other} />);
-	expect(expandedFile()).toBeNull();
-	expect(directory()).toBeNull();
-	await click(groupToggle());
-	expect(directory()?.getAttribute("aria-expanded")).toBe("false");
-	await render();
-	expect(expandedFile()).not.toBeNull();
-	await render(<GitStagingWorkspace target={other} />);
-	expect(expandedFile()).toBeNull();
-	expect(directory()?.getAttribute("aria-expanded")).toBe("false");
-	await render();
-	expect(expandedFile()).not.toBeNull();
-});
+test.each(["workspace", "narrator"])(
+	"returning to a %s restores that scope's expansion",
+	async (kind) => {
+		expansionFiles();
+		api.getGitStagingLists = async (current) => ({
+			...summary,
+			workspaceKey: current.workspaceKey,
+		});
+		await render();
+		await click(groupToggle());
+		await click(directory() as Element);
+		const other = {
+			...target,
+			...(kind === "workspace" ? { workspaceKey: "other" } : { narratorId: "other" }),
+		};
+		await render(<GitStagingWorkspace target={other} />);
+		expect(expandedFile()).toBeNull();
+		expect(directory()).toBeNull();
+		await click(groupToggle());
+		expect(directory()?.getAttribute("aria-expanded")).toBe("false");
+		await render();
+		expect(expandedFile()).not.toBeNull();
+		await render(<GitStagingWorkspace target={other} />);
+		expect(expandedFile()).toBeNull();
+		expect(directory()?.getAttribute("aria-expanded")).toBe("false");
+		await render();
+		expect(expandedFile()).not.toBeNull();
+	},
+);
 
 test("returning signed-in users restore only their own expansion", async () => {
 	expansionFiles();
@@ -581,31 +584,31 @@ test("tree/list, filters and summary generations retain expanded folders", async
 	expect(directory()?.getAttribute("aria-expanded")).toBe("true");
 });
 
-test.each([
-	"logout",
-	"refusal",
-])("remembered expansion cannot expose contents after %s", async (reason) => {
-	expansionFiles();
-	await render();
-	await click(groupToggle());
-	await click(directory() as Element);
-	expect(expandedFile()).not.toBeNull();
-	if (reason === "logout") client.setQueryData(["auth", "me"], { id: null });
-	else {
-		api.getGitStagingLists = async () => {
-			throw new ApiError("Forbidden", 403);
-		};
-		await client.refetchQueries({ queryKey: ["gitStagingLists", "w"] });
-	}
-	await flush();
-	expect(groupToggle()).toBeNull();
-	expect(directory()).toBeNull();
-	expect(expandedFile()).toBeNull();
-	await render(<div />);
-	await render();
-	expect(groupToggle()).toBeNull();
-	expect(expandedFile()).toBeNull();
-});
+test.each(["logout", "refusal"])(
+	"remembered expansion cannot expose contents after %s",
+	async (reason) => {
+		expansionFiles();
+		await render();
+		await click(groupToggle());
+		await click(directory() as Element);
+		expect(expandedFile()).not.toBeNull();
+		if (reason === "logout") client.setQueryData(["auth", "me"], { id: null });
+		else {
+			api.getGitStagingLists = async () => {
+				throw new ApiError("Forbidden", 403);
+			};
+			await client.refetchQueries({ queryKey: ["gitStagingLists", "w"] });
+		}
+		await flush();
+		expect(groupToggle()).toBeNull();
+		expect(directory()).toBeNull();
+		expect(expandedFile()).toBeNull();
+		await render(<div />);
+		await render();
+		expect(groupToggle()).toBeNull();
+		expect(expandedFile()).toBeNull();
+	},
+);
 
 test("toolbar totals cover every status before any group files are read", async () => {
 	summary = {
@@ -1089,47 +1092,47 @@ test.each([
 	).toBe(entry.display);
 });
 
-test.each([
-	"tree",
-	"flat",
-])("%s file rows preserve complete renamed paths with single-line left truncation", async (mode) => {
-	const path = `remote-executor/${"中文目录-with-hyphens/".repeat(55)}handlers/git_line_stats.go`;
-	const oldPath = "legacy-executor/旧目录[1]/git_line_stats.go";
-	api.getGitStagingFiles = async (_target, listId) => ({
-		...filesPage(),
-		listId,
-		files: [{ ...file, path, oldPath, status: "R" }],
-	});
-	await render();
-	if (mode === "flat") await click(button("List"));
-	await click(groupToggle());
-	if (mode === "tree") {
-		const folder = directory(path.slice(0, path.lastIndexOf("/"))) as Element;
-		expect(folder).not.toBeNull();
-		expect(folder.querySelector("[data-line-clamp]")).not.toBeNull();
-		await click(folder);
-	}
-	const row = document.querySelector(`[data-git-staging-file='${path}']`) as HTMLElement;
-	expect(row).not.toBeNull();
-	const text = row.querySelector<HTMLElement>("bdo[dir='ltr']")?.parentElement;
-	expect(text?.textContent).toBe(mode === "tree" ? "git_line_stats.go" : path);
-	expect(text?.getAttribute("title")).toBe(`${oldPath} → ${path}`);
-	expect(text?.getAttribute("data-truncate")).toBe("end");
-	expect(text?.hasAttribute("data-line-clamp")).toBe(false);
-	expect(text?.style.direction).toBe("rtl");
-	expect(text?.style.flex).toBe("1");
-	expect(text?.style.minWidth).toBe("0");
-	const lineStats = row.querySelector<HTMLElement>("[aria-busy]");
-	expect(lineStats?.textContent).toBe("+17-9");
-	expect(lineStats?.style.flexShrink).toBe("0");
-	expect(row.querySelector("input")?.getAttribute("aria-label")).toBe(`Select ${path}`);
-	await click(row.querySelector("button") as Element);
-	await click(document.querySelector("[data-git-staging-target='B']") as Element);
-	expect(actions).toEqual([
-		{ action: "move", fromListId: "A", toListId: "B", paths: [path], ...version },
-	]);
-	expect(nativeWrites).toEqual([]);
-});
+test.each(["tree", "flat"])(
+	"%s file rows preserve complete renamed paths with single-line left truncation",
+	async (mode) => {
+		const path = `remote-executor/${"中文目录-with-hyphens/".repeat(55)}handlers/git_line_stats.go`;
+		const oldPath = "legacy-executor/旧目录[1]/git_line_stats.go";
+		api.getGitStagingFiles = async (_target, listId) => ({
+			...filesPage(),
+			listId,
+			files: [{ ...file, path, oldPath, status: "R" }],
+		});
+		await render();
+		if (mode === "flat") await click(button("List"));
+		await click(groupToggle());
+		if (mode === "tree") {
+			const folder = directory(path.slice(0, path.lastIndexOf("/"))) as Element;
+			expect(folder).not.toBeNull();
+			expect(folder.querySelector("[data-line-clamp]")).not.toBeNull();
+			await click(folder);
+		}
+		const row = document.querySelector(`[data-git-staging-file='${path}']`) as HTMLElement;
+		expect(row).not.toBeNull();
+		const text = row.querySelector<HTMLElement>("bdo[dir='ltr']")?.parentElement;
+		expect(text?.textContent).toBe(mode === "tree" ? "git_line_stats.go" : path);
+		expect(text?.getAttribute("title")).toBe(`${oldPath} → ${path}`);
+		expect(text?.getAttribute("data-truncate")).toBe("end");
+		expect(text?.hasAttribute("data-line-clamp")).toBe(false);
+		expect(text?.style.direction).toBe("rtl");
+		expect(text?.style.flex).toBe("1");
+		expect(text?.style.minWidth).toBe("0");
+		const lineStats = row.querySelector<HTMLElement>("[aria-busy]");
+		expect(lineStats?.textContent).toBe("+17-9");
+		expect(lineStats?.style.flexShrink).toBe("0");
+		expect(row.querySelector("input")?.getAttribute("aria-label")).toBe(`Select ${path}`);
+		await click(row.querySelector("button") as Element);
+		await click(document.querySelector("[data-git-staging-target='B']") as Element);
+		expect(actions).toEqual([
+			{ action: "move", fromListId: "A", toListId: "B", paths: [path], ...version },
+		]);
+		expect(nativeWrites).toEqual([]);
+	},
+);
 
 test("file move sends only its source group and path, preserving other group units in that file", async () => {
 	await render();
@@ -1218,37 +1221,37 @@ test("a changed observation disables an already-open confirmation", async () => 
 	await click(document.querySelector("[data-git-staging-confirm-delete]") as Element);
 	expect(actions).toEqual([]);
 });
-test.each([
-	"ready",
-	"recovering",
-] as const)("commit errors preserve messages and recovery remains available in %s state", async (state) => {
-	await render();
-	await menu("B", "Commit Beta");
-	await inputValue(document.querySelector("[role='dialog'] input") as Element, "beta commit");
-	actionError = new Error("Native index contains staged changes");
-	await click(button("Commit"));
-	expect((document.querySelector("[role='dialog'] input") as HTMLInputElement).value).toBe(
-		"beta commit",
-	);
-	actionError = undefined;
-	actionResult = {
-		...actionResult,
-		outcome: "partial",
-		commitOid: "commit-1",
-		operationId: "op-1",
-		reason: "Finalization failed",
-	};
-	await click(button("Commit"));
-	expect(document.body.textContent).toContain("Committed commit-1");
-	summary = { ...summary, state };
-	client.setQueryData(["gitStagingLists", "w", "ui", "fixture-alice"], summary);
-	await flush();
-	expect(button("Recover operation").disabled).toBe(false);
-	await click(button("Recover operation"));
-	expect(actions.map((action) => action.action)).toEqual(["commit", "commit", "recover"]);
-	expect(actions[2]).toEqual({ action: "recover", operationId: "op-1", ...version });
-	expect(nativeWrites).toEqual([]);
-});
+test.each(["ready", "recovering"] as const)(
+	"commit errors preserve messages and recovery remains available in %s state",
+	async (state) => {
+		await render();
+		await menu("B", "Commit Beta");
+		await inputValue(document.querySelector("[role='dialog'] input") as Element, "beta commit");
+		actionError = new Error("Native index contains staged changes");
+		await click(button("Commit"));
+		expect((document.querySelector("[role='dialog'] input") as HTMLInputElement).value).toBe(
+			"beta commit",
+		);
+		actionError = undefined;
+		actionResult = {
+			...actionResult,
+			outcome: "partial",
+			commitOid: "commit-1",
+			operationId: "op-1",
+			reason: "Finalization failed",
+		};
+		await click(button("Commit"));
+		expect(document.body.textContent).toContain("Committed commit-1");
+		summary = { ...summary, state };
+		client.setQueryData(["gitStagingLists", "w", "ui", "fixture-alice"], summary);
+		await flush();
+		expect(button("Recover operation").disabled).toBe(false);
+		await click(button("Recover operation"));
+		expect(actions.map((action) => action.action)).toEqual(["commit", "commit", "recover"]);
+		expect(actions[2]).toEqual({ action: "recover", operationId: "op-1", ...version });
+		expect(nativeWrites).toEqual([]);
+	},
+);
 test("a summary read failure can be retried without pretending initialization succeeded", async () => {
 	let reads = 0;
 	api.getGitStagingLists = async () => {
@@ -1314,78 +1317,81 @@ function unassignedOwnership() {
 	};
 }
 
-test.each([
-	"en",
-	"zh-CN",
-])("%s previews and move targets localize the reserved default name across language changes", async (language) => {
-	unassignedOwnership();
-	await i18n.changeLanguage(language);
-	const display = language === "zh-CN" ? "未分组" : "Unassigned";
-	await render();
-	expect(groupToggle(GIT_STAGING_UNASSIGNED_LIST_ID)?.textContent).toContain(display);
-	await menu("B", i18n.t("staging.delete", { ns: "git" }));
-	expect(document.querySelector("[role='dialog']")?.textContent).toContain(
-		i18n.t("staging.deleteWarning", { ns: "git", name: display }),
-	);
-	await click(button(i18n.t("cancel")));
-	await menu("B", i18n.t("staging.moveToList", { ns: "git" }));
-	expect(
-		document.querySelector(
-			`[data-git-staging-picker] [data-git-staging-target='${GIT_STAGING_UNASSIGNED_LIST_ID}']`,
-		)?.textContent,
-	).toBe(display);
-	await click(document.querySelector("[role='dialog'] button[aria-label]") as Element);
-	await click(groupToggle(GIT_STAGING_UNASSIGNED_LIST_ID) as Element);
-	await click(document.querySelector("[data-git-staging-file='file.txt']") as Element);
-	expect(document.querySelector("[role='dialog']")?.textContent).toContain(`${display} · file.txt`);
-	expect(document.querySelector("[data-git-staging-unit-active='unit-a']")).toBeNull();
-	await inputValue(unitElement("unit-a", "input"), true);
-	await click(document.querySelector("[data-git-staging-batch-menu]") as Element);
-	expect(
-		document.querySelector(
+test.each(["en", "zh-CN"])(
+	"%s previews and move targets localize the reserved default name across language changes",
+	async (language) => {
+		unassignedOwnership();
+		await i18n.changeLanguage(language);
+		const display = language === "zh-CN" ? "未分组" : "Unassigned";
+		await render();
+		expect(groupToggle(GIT_STAGING_UNASSIGNED_LIST_ID)?.textContent).toContain(display);
+		await menu("B", i18n.t("staging.delete", { ns: "git" }));
+		expect(document.querySelector("[role='dialog']")?.textContent).toContain(
+			i18n.t("staging.deleteWarning", { ns: "git", name: display }),
+		);
+		await click(button(i18n.t("cancel")));
+		await menu("B", i18n.t("staging.moveToList", { ns: "git" }));
+		expect(
+			document.querySelector(
+				`[data-git-staging-picker] [data-git-staging-target='${GIT_STAGING_UNASSIGNED_LIST_ID}']`,
+			)?.textContent,
+		).toBe(display);
+		await click(document.querySelector("[role='dialog'] button[aria-label]") as Element);
+		await click(groupToggle(GIT_STAGING_UNASSIGNED_LIST_ID) as Element);
+		await click(document.querySelector("[data-git-staging-file='file.txt']") as Element);
+		expect(document.querySelector("[role='dialog']")?.textContent).toContain(
+			`${display} · file.txt`,
+		);
+		expect(document.querySelector("[data-git-staging-unit-active='unit-a']")).toBeNull();
+		await inputValue(unitElement("unit-a", "input"), true);
+		await click(document.querySelector("[data-git-staging-batch-menu]") as Element);
+		expect(
+			document.querySelector(
+				`[data-git-staging-unit-targets] [data-git-staging-target='${GIT_STAGING_UNASSIGNED_LIST_ID}']`,
+			)?.textContent,
+		).toBe(display);
+		expect(
+			document.querySelector<HTMLButtonElement>(
+				`[data-git-staging-unit-targets] [data-git-staging-target='${GIT_STAGING_UNASSIGNED_LIST_ID}']`,
+			)?.disabled,
+		).toBe(true);
+		await click(document.querySelector("[data-git-staging-batch-menu]") as Element);
+		await click(unitElement("unit-a", "[data-git-staging-unit-menu]"));
+		expect(
+			document.querySelector(
+				`[data-git-staging-unit-targets] [data-git-staging-target='${GIT_STAGING_UNASSIGNED_LIST_ID}']`,
+			)?.textContent,
+		).toBe(display);
+		await i18n.changeLanguage(language === "en" ? "zh-CN" : "en");
+		await flush();
+		const switched = language === "en" ? "未分组" : "Unassigned";
+		expect(document.querySelector("[role='dialog']")?.textContent).toContain(
+			`${switched} · file.txt`,
+		);
+		const target = document.querySelector(
 			`[data-git-staging-unit-targets] [data-git-staging-target='${GIT_STAGING_UNASSIGNED_LIST_ID}']`,
-		)?.textContent,
-	).toBe(display);
-	expect(
-		document.querySelector<HTMLButtonElement>(
-			`[data-git-staging-unit-targets] [data-git-staging-target='${GIT_STAGING_UNASSIGNED_LIST_ID}']`,
-		)?.disabled,
-	).toBe(true);
-	await click(document.querySelector("[data-git-staging-batch-menu]") as Element);
-	await click(unitElement("unit-a", "[data-git-staging-unit-menu]"));
-	expect(
-		document.querySelector(
-			`[data-git-staging-unit-targets] [data-git-staging-target='${GIT_STAGING_UNASSIGNED_LIST_ID}']`,
-		)?.textContent,
-	).toBe(display);
-	await i18n.changeLanguage(language === "en" ? "zh-CN" : "en");
-	await flush();
-	const switched = language === "en" ? "未分组" : "Unassigned";
-	expect(document.querySelector("[role='dialog']")?.textContent).toContain(
-		`${switched} · file.txt`,
-	);
-	const target = document.querySelector(
-		`[data-git-staging-unit-targets] [data-git-staging-target='${GIT_STAGING_UNASSIGNED_LIST_ID}']`,
-	) as Element;
-	expect(target.textContent).toBe(switched);
-	expect((target as HTMLButtonElement).disabled).toBe(true);
-	await click(target);
-	expect(actions).toEqual([]);
-	await click(
-		document.querySelector(
-			"[data-git-staging-unit-targets] [data-git-staging-target='B']",
-		) as Element,
-	);
-	expect(actions).toEqual([
-		{
-			action: "move",
-			fromListId: GIT_STAGING_UNASSIGNED_LIST_ID,
-			toListId: "B",
-			unitIds: ["unit-a"],
-			...version,
-		},
-	]);
-}, 15_000);
+		) as Element;
+		expect(target.textContent).toBe(switched);
+		expect((target as HTMLButtonElement).disabled).toBe(true);
+		await click(target);
+		expect(actions).toEqual([]);
+		await click(
+			document.querySelector(
+				"[data-git-staging-unit-targets] [data-git-staging-target='B']",
+			) as Element,
+		);
+		expect(actions).toEqual([
+			{
+				action: "move",
+				fromListId: GIT_STAGING_UNASSIGNED_LIST_ID,
+				toListId: "B",
+				unitIds: ["unit-a"],
+				...version,
+			},
+		]);
+	},
+	15_000,
+);
 
 test.each([
 	{ id: GIT_STAGING_UNASSIGNED_LIST_ID, name: "Unassigned" },

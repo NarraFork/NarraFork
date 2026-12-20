@@ -25,7 +25,7 @@ import { useAllModels } from "../../../hooks/useModels";
 import { RUNTIME_SETTINGS_QUERY_KEY } from "../../../hooks/useRuntimeSettings";
 import { api } from "../../../lib/api";
 import { isAutoModelOptionValue, type ModelOption } from "../../../lib/constants";
-import { isModelUnavailable, modelSourceStatus, modelSources } from "../../../lib/model-groups";
+import { isModelUnavailable, modelSources, modelSourceStatus } from "../../../lib/model-groups";
 import { modelProviderPrefix } from "../../../lib/model-search";
 import { Z } from "../../../lib/z-index";
 import { formatWindow } from "../../providers/ContextWindowField";

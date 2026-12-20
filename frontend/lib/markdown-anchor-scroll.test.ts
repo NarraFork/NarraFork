@@ -24,8 +24,8 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { parseHTML } from "linkedom";
 import {
 	handleMarkdownAnchorClick,
-	MD_HEADING_SLUG_ATTR,
 	markdownLinkTargetProps,
+	MD_HEADING_SLUG_ATTR,
 } from "./markdown-anchor-scroll";
 
 interface ScrollCall {

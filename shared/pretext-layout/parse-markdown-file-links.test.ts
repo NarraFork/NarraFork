@@ -7,9 +7,8 @@ import type { PreparedBlock, PreparedInlineBlock, PreparedTableCell } from "./pr
 const disposeCanvasStub = installCanvasStub();
 afterAll(disposeCanvasStub);
 const { parseMarkdownToPreparedBlocks, parseMarkdownUnits } = await import("./parse-markdown");
-const { materializeRichInlineLineRange, walkRichInlineLineRanges } = await import(
-	"@chenglou/pretext/rich-inline"
-);
+const { materializeRichInlineLineRange, walkRichInlineLineRanges } =
+	await import("@chenglou/pretext/rich-inline");
 // KaTeX's public declarations omit the private tree API used by our geometry layer.
 const katex = (await import("katex")).default as unknown as KatexRuntime;
 const context = { deviceId: "DeviceABC", cwd: "/repo" };

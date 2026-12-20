@@ -10,7 +10,7 @@
  * across module re-evaluations.
  */
 
-// biome-ignore lint/suspicious/noExplicitAny: globalThis symbol key access
+// globalThis symbol key access
 const g = globalThis as any;
 
 /**

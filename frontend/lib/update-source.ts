@@ -4,7 +4,6 @@ import {
 	sameUpdateSourceIdentity,
 	type UpdateSourceIdentity,
 } from "@shared/update-identity";
-
 import {
 	normalizeUpdateServerUrl as normalizeServerUrl,
 	type UpdateSource,

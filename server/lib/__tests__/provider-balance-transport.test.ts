@@ -176,27 +176,27 @@ describe("balance request headers and transport policy", () => {
 		expect(headers.get("X-End-To-End")).toBe("preserved");
 	});
 
-	test.each([
-		"X-Hop-One, x-hop-two",
-		", X-Hop-One, x-hop-two, ,",
-	])("also removes custom headers nominated by Connection %#", (connection) => {
-		const headers = balanceRequestHeaders(
-			{
-				...config,
-				extraHeaders: {
-					Connection: connection,
-					"X-Hop-One": "hop-1",
-					"X-HOP-TWO": "hop-2",
-					"X-End-To-End": "preserved",
+	test.each(["X-Hop-One, x-hop-two", ", X-Hop-One, x-hop-two, ,"])(
+		"also removes custom headers nominated by Connection %#",
+		(connection) => {
+			const headers = balanceRequestHeaders(
+				{
+					...config,
+					extraHeaders: {
+						Connection: connection,
+						"X-Hop-One": "hop-1",
+						"X-HOP-TWO": "hop-2",
+						"X-End-To-End": "preserved",
+					},
 				},
-			},
-			"provider-key",
-		);
-		expect(headers.has("connection")).toBe(false);
-		expect(headers.has("x-hop-one")).toBe(false);
-		expect(headers.has("x-hop-two")).toBe(false);
-		expect(headers.get("x-end-to-end")).toBe("preserved");
-	});
+				"provider-key",
+			);
+			expect(headers.has("connection")).toBe(false);
+			expect(headers.has("x-hop-one")).toBe(false);
+			expect(headers.has("x-hop-two")).toBe(false);
+			expect(headers.get("x-end-to-end")).toBe("preserved");
+		},
+	);
 });
 
 describe("same-origin validation", () => {
@@ -241,26 +241,26 @@ describe("response byte caps", () => {
 		expect(body.response.body?.locked).toBe(false);
 	});
 
-	test.each([
-		"",
-		"1",
-	])("enforces cumulative chunk bytes even with missing or dishonest length %#", async (declaredLength) => {
-		const body = chunkedResponse(
-			[
-				new Uint8Array(BALANCE_MAX_RESPONSE_BYTES / 2).fill(32),
-				new Uint8Array(BALANCE_MAX_RESPONSE_BYTES / 2).fill(32),
-				encoder.encode("0"),
-				encoder.encode("must-not-be-fully-buffered"),
-			],
-			declaredLength ? { "content-length": declaredLength } : {},
-		);
-		await expect(requestWith(async () => body.response)(endpoint)).rejects.toMatchObject({
-			kind: "transient",
-		});
-		expect(body.cancelled).toBe(true);
-		expect(body.response.body?.locked).toBe(false);
-		expect(body.pulls).toBeLessThanOrEqual(4);
-	});
+	test.each(["", "1"])(
+		"enforces cumulative chunk bytes even with missing or dishonest length %#",
+		async (declaredLength) => {
+			const body = chunkedResponse(
+				[
+					new Uint8Array(BALANCE_MAX_RESPONSE_BYTES / 2).fill(32),
+					new Uint8Array(BALANCE_MAX_RESPONSE_BYTES / 2).fill(32),
+					encoder.encode("0"),
+					encoder.encode("must-not-be-fully-buffered"),
+				],
+				declaredLength ? { "content-length": declaredLength } : {},
+			);
+			await expect(requestWith(async () => body.response)(endpoint)).rejects.toMatchObject({
+				kind: "transient",
+			});
+			expect(body.cancelled).toBe(true);
+			expect(body.response.body?.locked).toBe(false);
+			expect(body.pulls).toBeLessThanOrEqual(4);
+		},
+	);
 
 	test("accepts exactly the byte cap", async () => {
 		const text = `"${"x".repeat(BALANCE_MAX_RESPONSE_BYTES - 2)}"`;

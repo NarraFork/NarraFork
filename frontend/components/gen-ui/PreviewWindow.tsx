@@ -9,8 +9,8 @@ import { isClearedToolOutput } from "@shared/storage-retention";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import type { PreviewWindowDescriptor } from "../window/panel-window";
+import { type PreviewIdentity, previewIdentity, type PreviewTarget } from "./preview-target";
 import { PreviewSurface } from "./PreviewSurface";
-import { type PreviewIdentity, type PreviewTarget, previewIdentity } from "./preview-target";
 
 type PreviewResult = PreviewTarget | "unavailable" | "formEnded";
 

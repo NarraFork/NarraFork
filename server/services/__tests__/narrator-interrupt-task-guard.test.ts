@@ -93,9 +93,8 @@ mock.module("../../lib/agent/provider", () => ({
 }));
 
 const { writeSpecFile } = await import("../spec-vfs-service");
-const { closeNarrator, interruptAndWaitForIdle, interruptNarrator, sendMessage } = await import(
-	"../narrator-session"
-);
+const { closeNarrator, interruptAndWaitForIdle, interruptNarrator, sendMessage } =
+	await import("../narrator-session");
 
 async function waitFor(
 	predicate: () => boolean | Promise<boolean>,

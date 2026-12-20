@@ -293,9 +293,8 @@ test("adopts queued human pairs only on consumption; Send, answers, completion a
 	await idle(2);
 
 	// The real Send agent lane has sender provenance, not a human language adoption.
-	const { ensureCommunicationNodeTx, seedFixtureCommunicationPeer } = await import(
-		"./runtime-communication-fixtures"
-	);
+	const { ensureCommunicationNodeTx, seedFixtureCommunicationPeer } =
+		await import("./runtime-communication-fixtures");
 	db.transaction((tx) => {
 		ensureCommunicationNodeTx(tx, sender, null);
 		ensureCommunicationNodeTx(tx, recipient, null);
@@ -506,7 +505,9 @@ test("refused outline goal leaves the adopted language and mailbox unchanged", a
 		.run();
 	(await import("../task-source/backend")).invalidateTaskBackend(recipient);
 	const before = mailbox().length;
-	const response = await (await ownerRoutes()).request(`/${recipient}/messages`, {
+	const response = await (
+		await ownerRoutes()
+	).request(`/${recipient}/messages`, {
 		method: "POST",
 		headers: { "content-type": "application/json" },
 		body: JSON.stringify({ message: "/goal This must be refused" }),
@@ -594,7 +595,9 @@ test("manual restart Continue adopts only after registrations succeed and only f
 		} finally {
 			registration.mockRestore();
 		}
-		const response = await (await ownerRoutes()).request(`/${recipient}/continue`, {
+		const response = await (
+			await ownerRoutes()
+		).request(`/${recipient}/continue`, {
 			method: "POST",
 		});
 		expect(await response.json()).toMatchObject({ ok: true, recovering: true });
@@ -613,61 +616,61 @@ test("manual restart Continue adopts only after registrations succeed and only f
 	}
 }, 20_000);
 
-test.each([
-	"valid",
-	"stale",
-	"cancelled",
-] as const)("carried restart target adopts only when its own run is accepted (%s)", async (state) => {
-	const baseline = await initialChineseTurn();
-	markRecipientWorking();
-	const restart = await import("../restart-recovery-service");
-	const handoff = await import("../recovery-handoff");
-	const coordinator = await import("../update-coordinator");
-	const oldArgs = [...process.argv];
-	process.argv.push(restart.NO_AUTO_RESUME_FLAG);
-	restart.resetRestartRecoveryForTests();
-	handoff.resetRecoveryHandoffForTests();
-	coordinator.resetUpdateCoordinationForTests();
-	try {
-		coordinator.registerNarratorLoop(recipient, "en");
-		await restart.prepareSignalRestartRecovery();
-		coordinator.resetUpdateCoordinationForTests();
-		const prepared = await restart.prepareOrdinaryRestartRecovery({
-			narratorIds: new Set(),
-			toolCallIds: new Set(),
-			backgroundTaskIds: new Set(),
-		});
-		expect(prepared.manifest).not.toBeNull();
-		if (state === "stale")
-			db.update(narrators)
-				.set({ logicalRunId: "superseded-run" })
-				.where(eq(narrators.id, recipient))
-				.run();
-		if (state === "cancelled")
-			db.update(narrators)
-				.set({ status: "idle", substatus: '["cancelled"]' })
-				.where(eq(narrators.id, recipient))
-				.run();
-		expect(await restart.manuallyResumeRestartRecovery(recipient, en)).toBe(true);
-		if (state === "valid") {
-			await idle(2);
-			expectRecoveredEnglish(baseline);
-		} else {
-			expect(recipientRow().replyContext).toEqual(zh);
-			expect(requests).toHaveLength(1);
-			if (state === "stale") expect(recipientRow().status).toBe("working");
-		}
-		expect(db.select().from(narrators).where(eq(narrators.id, sender)).get()?.replyContext).toEqual(
-			zh,
-		);
-		await waitForRestartManifestCleanup();
-	} finally {
-		process.argv = oldArgs;
+test.each(["valid", "stale", "cancelled"] as const)(
+	"carried restart target adopts only when its own run is accepted (%s)",
+	async (state) => {
+		const baseline = await initialChineseTurn();
+		markRecipientWorking();
+		const restart = await import("../restart-recovery-service");
+		const handoff = await import("../recovery-handoff");
+		const coordinator = await import("../update-coordinator");
+		const oldArgs = [...process.argv];
+		process.argv.push(restart.NO_AUTO_RESUME_FLAG);
 		restart.resetRestartRecoveryForTests();
 		handoff.resetRecoveryHandoffForTests();
 		coordinator.resetUpdateCoordinationForTests();
-	}
-}, 15_000);
+		try {
+			coordinator.registerNarratorLoop(recipient, "en");
+			await restart.prepareSignalRestartRecovery();
+			coordinator.resetUpdateCoordinationForTests();
+			const prepared = await restart.prepareOrdinaryRestartRecovery({
+				narratorIds: new Set(),
+				toolCallIds: new Set(),
+				backgroundTaskIds: new Set(),
+			});
+			expect(prepared.manifest).not.toBeNull();
+			if (state === "stale")
+				db.update(narrators)
+					.set({ logicalRunId: "superseded-run" })
+					.where(eq(narrators.id, recipient))
+					.run();
+			if (state === "cancelled")
+				db.update(narrators)
+					.set({ status: "idle", substatus: '["cancelled"]' })
+					.where(eq(narrators.id, recipient))
+					.run();
+			expect(await restart.manuallyResumeRestartRecovery(recipient, en)).toBe(true);
+			if (state === "valid") {
+				await idle(2);
+				expectRecoveredEnglish(baseline);
+			} else {
+				expect(recipientRow().replyContext).toEqual(zh);
+				expect(requests).toHaveLength(1);
+				if (state === "stale") expect(recipientRow().status).toBe("working");
+			}
+			expect(
+				db.select().from(narrators).where(eq(narrators.id, sender)).get()?.replyContext,
+			).toEqual(zh);
+			await waitForRestartManifestCleanup();
+		} finally {
+			process.argv = oldArgs;
+			restart.resetRestartRecoveryForTests();
+			handoff.resetRecoveryHandoffForTests();
+			coordinator.resetUpdateCoordinationForTests();
+		}
+	},
+	15_000,
+);
 
 test("idle goal transaction failure remains one accepted queued input and adopts only on later consumption", async () => {
 	const baseline = await initialChineseTurn();
@@ -686,7 +689,9 @@ test("idle goal transaction failure remains one accepted queued input and adopts
 		WHEN NEW.command_text = '/goal Retry the committed inbox entry'
 		BEGIN SELECT RAISE(ABORT, 'fixture goal write failed'); END`);
 	try {
-		const response = await (await ownerRoutes()).request(`/${recipient}/messages`, {
+		const response = await (
+			await ownerRoutes()
+		).request(`/${recipient}/messages`, {
 			method: "POST",
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify({ message: "/goal Retry the committed inbox entry" }),
@@ -721,7 +726,9 @@ test("goal failure after message consumption acknowledges acceptance without cla
 		new Error("fixture goal task write failed"),
 	);
 	try {
-		const response = await (await ownerRoutes()).request(`/${recipient}/messages`, {
+		const response = await (
+			await ownerRoutes()
+		).request(`/${recipient}/messages`, {
 			method: "POST",
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify({ message: "/goal Already consumed command" }),

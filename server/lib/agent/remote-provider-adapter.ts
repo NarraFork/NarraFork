@@ -167,13 +167,11 @@ export class RemoteProviderAdapter implements ProviderAdapter {
 	}
 
 	formatTools(tools: ResolvedToolDefinition[]): unknown[] {
-		return tools.map(
-			(tool): ProviderToolDefinition => ({
-				name: tool.name,
-				description: tool.description,
-				inputSchema: cloneJson(resolveToolJsonSchema(tool) as JsonObject),
-			}),
-		);
+		return tools.map((tool): ProviderToolDefinition => ({
+			name: tool.name,
+			description: tool.description,
+			inputSchema: cloneJson(resolveToolJsonSchema(tool) as JsonObject),
+		}));
 	}
 
 	async buildHistory(
@@ -211,9 +209,8 @@ export class RemoteProviderAdapter implements ProviderAdapter {
 						item.text,
 						item.images.flatMap((resolved) => (resolved ? [resolved] : [])),
 						"after",
-					).map(
-						(part): ProviderContentBlock =>
-							part.type === "text" ? { type: "text", text: part.text } : image(part.image),
+					).map((part): ProviderContentBlock =>
+						part.type === "text" ? { type: "text", text: part.text } : image(part.image),
 					);
 					content.push(...(item.media ?? []).map(canonicalNativeMedia));
 					if (content.length) history.push({ role: "user", content });

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { DEFAULTS, deepMerge } from "@server/lib/settings";
+import { deepMerge, DEFAULTS } from "@server/lib/settings";
 import { normalizeLegacySettingsPatch, updateSettingsSchema } from "@server/routes/settings";
 import { normalizeCompactRetryLimit } from "@shared/compact-settings";
 import { DEFAULT_CONTEXT_THRESHOLDS } from "@shared/context-thresholds";

@@ -1,8 +1,8 @@
 import { Center, Loader } from "@mantine/core";
 import type { FileSelection, FileTarget } from "@shared/file-reference";
 import { lazy, Suspense, useEffect, useRef } from "react";
-import { EditorRecoveryBoundary } from "../file-editor/EditorRecoveryBoundary";
 import { editorDocumentRegistry } from "../file-editor/editor-document-registry";
+import { EditorRecoveryBoundary } from "../file-editor/EditorRecoveryBoundary";
 import type { FileEditorContentProps } from "../file-editor/FileEditorContent";
 import { isArchiveViewable } from "../file-viewer/archive-viewable";
 import {

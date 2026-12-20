@@ -49,7 +49,7 @@ const exclusivePathGlobSchema = z
 			!glob.startsWith("/") &&
 			!glob.includes("\\") &&
 			!glob.split("/").includes("..") &&
-			// biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are refused.
+			// control characters are refused.
 			!/[\u0000-\u001f\u007f]/.test(glob),
 		"An exclusive path is a glob relative to the repository root",
 	)

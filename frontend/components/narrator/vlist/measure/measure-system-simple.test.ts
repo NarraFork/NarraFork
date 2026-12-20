@@ -1,13 +1,13 @@
 import { describe, expect, it } from "bun:test";
 import {
 	COMPACT_CARD_HEIGHT,
-	MERGE_SUMMARY_CARD_HEIGHT,
 	measureSystemSimpleCard,
+	MERGE_SUMMARY_CARD_HEIGHT,
 	SEGMENT_COMPACT_CARD_HEIGHT,
 	SYSTEM_SIMPLE_CARD_HEIGHTS,
+	systemSimpleCardHeight,
 	type SystemSimpleData,
 	type SystemSimpleKind,
-	systemSimpleCardHeight,
 } from "./measure-system-simple";
 
 // These cards are all single-line / clamped: every block is a PreparedFixedBlock

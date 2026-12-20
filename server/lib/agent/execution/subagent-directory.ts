@@ -13,8 +13,7 @@ import { LOCAL_DEVICE_ID } from "./backend";
 import { resolveBackendPath, targetPathSemantics } from "./path-resolve";
 
 export type RemoteSubagentDirectory =
-	| { deviceId: string; cwd: string; pathFlavor: "posix" | "windows" }
-	| { error: string };
+	{ deviceId: string; cwd: string; pathFlavor: "posix" | "windows" } | { error: string };
 
 /** Null for a local session; an error when the device directory cannot be known. */
 export function resolveRemoteSubagentDirectory(

@@ -50,18 +50,16 @@ interface FakeClientCalls {
 /** Install a fake directory client that always answers `outcome`. */
 function useFakeClient(outcome: LdapAuthOutcome): FakeClientCalls {
 	const calls: FakeClientCalls = { authenticate: [], probe: undefined };
-	setLdapClientFactoryForTests(
-		(): LdapAuthClient => ({
-			async authenticate(username, password) {
-				calls.authenticate.push({ username, password });
-				return outcome;
-			},
-			async probe() {
-				return calls.probe ?? { stage: "ok", ok: true, message: "ok" };
-			},
-			async close() {},
-		}),
-	);
+	setLdapClientFactoryForTests((): LdapAuthClient => ({
+		async authenticate(username, password) {
+			calls.authenticate.push({ username, password });
+			return outcome;
+		},
+		async probe() {
+			return calls.probe ?? { stage: "ok", ok: true, message: "ok" };
+		},
+		async close() {},
+	}));
 	return calls;
 }
 
@@ -157,19 +155,17 @@ describe("authenticate", () => {
 		useDirectoryConfig();
 		let calls = 0;
 		const releases: Array<() => void> = [];
-		setLdapClientFactoryForTests(
-			(): LdapAuthClient => ({
-				async authenticate() {
-					calls += 1;
-					await new Promise<void>((resolve) => releases.push(resolve));
-					return { kind: "invalid" };
-				},
-				async probe() {
-					return { stage: "ok", ok: true, message: "ok" };
-				},
-				async close() {},
-			}),
-		);
+		setLdapClientFactoryForTests((): LdapAuthClient => ({
+			async authenticate() {
+				calls += 1;
+				await new Promise<void>((resolve) => releases.push(resolve));
+				return { kind: "invalid" };
+			},
+			async probe() {
+				return { stage: "ok", ok: true, message: "ok" };
+			},
+			async close() {},
+		}));
 
 		const pending = Array.from({ length: LDAP_MAX_CONCURRENT_AUTHENTICATIONS }, () =>
 			authenticate("slow", "pw"),

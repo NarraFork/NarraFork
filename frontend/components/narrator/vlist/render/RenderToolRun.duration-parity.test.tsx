@@ -27,9 +27,9 @@ import { rowWithElements } from "@shared/narrator-blocks/message-blocks";
 import { parseHTML } from "linkedom";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
+	adaptActivityUnit,
 	type AdapterContext,
 	type AdapterSegment,
-	adaptActivityUnit,
 	adaptSegment,
 } from "../segment-adapter";
 

@@ -39,10 +39,12 @@ function fixture(): Database {
 function matches(sqlite: Database, query: string): string[] {
 	return (
 		sqlite
-			.query(`
+			.query(
+				`
 			SELECT n.id FROM narrators n JOIN narrators_fts f ON n.rowid=f.rowid
 			WHERE narrators_fts MATCH ? ORDER BY n.id
-		`)
+		`,
+			)
 			.all(query) as Array<{ id: string }>
 	).map((row) => row.id);
 }

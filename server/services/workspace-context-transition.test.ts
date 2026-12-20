@@ -3,8 +3,8 @@ import type { SwitchWorkingDirectoryRequest, WorkspaceContext } from "@shared/wo
 import { AsyncMutex } from "../lib/async-mutex";
 import {
 	transitionWorkspaceContext,
-	type WorkspaceTransitionPorts,
 	workspaceConflict,
+	type WorkspaceTransitionPorts,
 } from "./workspace-context-transition";
 
 const initial: WorkspaceContext = {

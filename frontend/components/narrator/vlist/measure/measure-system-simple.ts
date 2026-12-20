@@ -47,11 +47,7 @@ import {
  * nor the action button the card needs.
  */
 export type SystemSimpleKind =
-	| "compact"
-	| "segment_compact"
-	| "merge_summary"
-	| "history_fallback"
-	| "publication_result";
+	"compact" | "segment_compact" | "merge_summary" | "history_fallback" | "publication_result";
 
 /** Address only: no text, block index, or permission to read the message payload. */
 export interface HistoryFallbackData extends HistoryFallback {

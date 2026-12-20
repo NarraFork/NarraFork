@@ -18,10 +18,10 @@ import {
 import { logger } from "../lib/logger";
 import {
 	rememberStorageCategory,
+	scanStorageCategory,
 	type StorageCategoryResult,
 	StorageScanAbortedError,
 	type StorageScanResult,
-	scanStorageCategory,
 } from "./storage-service";
 
 export type StorageScanJobStatus = "idle" | "running" | "complete" | "error" | "cancelled";

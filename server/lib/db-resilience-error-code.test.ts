@@ -155,24 +155,22 @@ test("abort during backoff clears the timer and leaves no active transaction", a
 	}
 });
 
-test.each([
-	undefined,
-	"SQLITE_ERROR",
-	"SQLITE_CONSTRAINT",
-	"DB_WORKER_BUILD_MISMATCH",
-])("non-lock code %s never retries even when the text says locked", async (code) => {
-	let attempts = 0;
-	await expect(
-		withDbRetry(
-			async () => {
-				attempts++;
-				throw Object.assign(new Error("database is locked"), { code });
-			},
-			{ retryLegacyMessages: false },
-		),
-	).rejects.toThrow("database is locked");
-	expect(attempts).toBe(1);
-});
+test.each([undefined, "SQLITE_ERROR", "SQLITE_CONSTRAINT", "DB_WORKER_BUILD_MISMATCH"])(
+	"non-lock code %s never retries even when the text says locked",
+	async (code) => {
+		let attempts = 0;
+		await expect(
+			withDbRetry(
+				async () => {
+					attempts++;
+					throw Object.assign(new Error("database is locked"), { code });
+				},
+				{ retryLegacyMessages: false },
+			),
+		).rejects.toThrow("database is locked");
+		expect(attempts).toBe(1);
+	},
+);
 
 test("an attempt cap still ends LOCKED retries with DB_BUSY, not the driver error", async () => {
 	let attempts = 0;
@@ -236,31 +234,31 @@ test("retry diagnostics keep result codes but never driver text, stack or operat
 	}
 });
 
-test.each([
-	"warn",
-	"error",
-] as const)("a throwing %s sink cannot change retry or the original failure", async (level) => {
-	const sinkFailure = new Error("diagnostic sink failed");
-	const log = spyOn(logger, level).mockImplementation(() => {
-		throw sinkFailure;
-	});
-	const original = Object.assign(new Error("private database failure"), {
-		code: level === "warn" ? "SQLITE_BUSY" : "SQLITE_ERROR",
-	});
-	let attempts = 0;
-	try {
-		const outcome = await withDbRetry(
-			async () => {
-				attempts++;
-				if (level === "error" || attempts === 1) throw original;
-				return "retried";
-			},
-			{ retryLegacyMessages: false },
-		).catch((error: unknown) => error);
-		expect(outcome).toBe(level === "warn" ? "retried" : original);
-		expect(attempts).toBe(level === "warn" ? 2 : 1);
-		expect(log).toHaveBeenCalledTimes(1);
-	} finally {
-		log.mockRestore();
-	}
-});
+test.each(["warn", "error"] as const)(
+	"a throwing %s sink cannot change retry or the original failure",
+	async (level) => {
+		const sinkFailure = new Error("diagnostic sink failed");
+		const log = spyOn(logger, level).mockImplementation(() => {
+			throw sinkFailure;
+		});
+		const original = Object.assign(new Error("private database failure"), {
+			code: level === "warn" ? "SQLITE_BUSY" : "SQLITE_ERROR",
+		});
+		let attempts = 0;
+		try {
+			const outcome = await withDbRetry(
+				async () => {
+					attempts++;
+					if (level === "error" || attempts === 1) throw original;
+					return "retried";
+				},
+				{ retryLegacyMessages: false },
+			).catch((error: unknown) => error);
+			expect(outcome).toBe(level === "warn" ? "retried" : original);
+			expect(attempts).toBe(level === "warn" ? 2 : 1);
+			expect(log).toHaveBeenCalledTimes(1);
+		} finally {
+			log.mockRestore();
+		}
+	},
+);

@@ -68,14 +68,14 @@ const badgeText = (root: Element, testId: string) =>
 	root.querySelector(`[data-testid="${testId}"]`)?.textContent;
 
 describe("RenderSubagent — header badges", () => {
-	it.each([
-		narratorEn.followParent,
-		narratorZh.followParent,
-	])("localizes the live parent reference as %s", (followParentLabel) => {
-		const root = renderCard({ model: FOLLOW_PARENT_MODEL, followParentLabel });
-		expect(badgeText(root, "subagent-model")).toBe(followParentLabel);
-		expect(root.textContent).not.toContain(FOLLOW_PARENT_MODEL);
-	});
+	it.each([narratorEn.followParent, narratorZh.followParent])(
+		"localizes the live parent reference as %s",
+		(followParentLabel) => {
+			const root = renderCard({ model: FOLLOW_PARENT_MODEL, followParentLabel });
+			expect(badgeText(root, "subagent-model")).toBe(followParentLabel);
+			expect(root.textContent).not.toContain(FOLLOW_PARENT_MODEL);
+		},
+	);
 
 	it("has an English fallback for the parent reference", () => {
 		expect(badgeText(renderCard({ model: FOLLOW_PARENT_MODEL }), "subagent-model")).toBe(

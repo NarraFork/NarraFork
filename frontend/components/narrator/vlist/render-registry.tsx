@@ -58,8 +58,8 @@ import {
 } from "./render/RenderToolRun";
 import { RenderTurnUsage } from "./render/RenderTurnUsage";
 import { RenderWebSearch } from "./render/RenderWebSearch";
-import type { VListViewControls } from "./VListContentViewHost";
 import type { VListViewOwner } from "./vlist-content-view-target";
+import type { VListViewControls } from "./VListContentViewHost";
 
 /**
  * Per-kind extra props supplied by the integration layer. Kept as an open record
@@ -67,7 +67,7 @@ import type { VListViewOwner } from "./vlist-content-view-target";
  */
 export type RenderExtra = Record<string, unknown>;
 
-// biome-ignore lint/suspicious/noExplicitAny: render dispatch boundary normalizes typed props
+// render dispatch boundary normalizes typed props
 type AnyMeasured = any;
 
 /**

@@ -1,4 +1,4 @@
-import { type MessageBodySource, messageBody } from "@shared/narrator-blocks/message-blocks";
+import { messageBody, type MessageBodySource } from "@shared/narrator-blocks/message-blocks";
 /**
  * vlist-message-replace.ts — Decides whether a `message_updated` event can be
  * applied to the loaded document IN PLACE, instead of answering it with a full

@@ -67,7 +67,7 @@ export interface SerializedClaudeCodeSession {
 	warnings: ReturnType<WarningCollector["list"]>;
 }
 
-// biome-ignore lint/suspicious/noExplicitAny: JSONL rows are open-ended external data
+// JSONL rows are open-ended external data
 type Row = Record<string, any>;
 
 /**

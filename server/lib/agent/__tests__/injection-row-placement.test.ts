@@ -164,9 +164,7 @@ describe("Anthropic — an injected sys row", () => {
 	async function build(officialApi: boolean) {
 		const { AnthropicProvider } = await import("../anthropic-provider");
 		const provider = new (
-			AnthropicProvider as unknown as new (
-				config: Record<string, unknown>,
-			) => {
+			AnthropicProvider as unknown as new (config: Record<string, unknown>) => {
 				buildHistory: (rows: unknown[], model: string) => Promise<{ history: unknown[] }>;
 			}
 		)({
@@ -214,9 +212,7 @@ describe("Anthropic — an injected sys row", () => {
 		// by intercepting fetch — the only place the real invariant lives.
 		const { AnthropicProvider } = await import("../anthropic-provider");
 		const provider = new (
-			AnthropicProvider as unknown as new (
-				config: Record<string, unknown>,
-			) => {
+			AnthropicProvider as unknown as new (config: Record<string, unknown>) => {
 				buildHistory: (rows: unknown[], model: string) => Promise<{ history: unknown[] }>;
 				chat: (params: Record<string, unknown>) => AsyncGenerator<unknown>;
 			}
@@ -308,9 +304,7 @@ describe("OpenAI — an injected sys row", () => {
 	async function build(apiMode: "responses" | "completions") {
 		const { OpenAIProvider } = await import("../openai-provider");
 		const provider = new (
-			OpenAIProvider as unknown as new (
-				config: Record<string, unknown>,
-			) => {
+			OpenAIProvider as unknown as new (config: Record<string, unknown>) => {
 				buildHistory: (rows: unknown[], model: string) => Promise<{ history: unknown[] }>;
 			}
 		)({

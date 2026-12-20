@@ -152,38 +152,41 @@ describe("misc APIs", () => {
 		"https://gitee.com/owner/repo/raw/main/SKILL.md",
 		"https://gitlab.com/owner/repo/-/raw/main/SKILL.md",
 		"http://example.com/SKILL.md",
-	])("creates a skill from %s in the selected scope with POST JSON and AbortSignal", async (url) => {
-		installEnvironment(new Response());
-		const calls: { path: string; options: RequestInit }[] = [];
-		const skill = {
-			name: "frontend-design",
-			description: "Design skills",
-			location: ".narrafork/skills/frontend-design",
-			content: "# Design",
-			files: ["SKILL.md", "scripts/build.ts", "assets/example.png"],
-		};
-		Object.defineProperty(g, "fetch", {
-			value: async (path: string, options: RequestInit) => {
-				calls.push({ path, options });
-				return Response.json(skill, { status: 201 });
-			},
-			configurable: true,
-		});
-		const signal = new AbortController().signal;
-		const data = { url };
-		expect(await api.importProjectSkill("project/中文 ?", data, signal)).toEqual(skill);
-		expect(await api.importGlobalSkill(data, signal)).toEqual(skill);
-		expect(calls.map(({ path }) => path)).toEqual([
-			"/api/skills/import?projectId=project%2F%E4%B8%AD%E6%96%87%20%3F",
-			"/api/skills/global/import",
-		]);
-		for (const { options } of calls) {
-			expect(options.method).toBe("POST");
-			expect(options.signal).toBe(signal);
-			expect(JSON.parse(options.body as string)).toEqual(data);
-			expect(new Headers(options.headers).get("Content-Type")).toBe("application/json");
-		}
-	});
+	])(
+		"creates a skill from %s in the selected scope with POST JSON and AbortSignal",
+		async (url) => {
+			installEnvironment(new Response());
+			const calls: { path: string; options: RequestInit }[] = [];
+			const skill = {
+				name: "frontend-design",
+				description: "Design skills",
+				location: ".narrafork/skills/frontend-design",
+				content: "# Design",
+				files: ["SKILL.md", "scripts/build.ts", "assets/example.png"],
+			};
+			Object.defineProperty(g, "fetch", {
+				value: async (path: string, options: RequestInit) => {
+					calls.push({ path, options });
+					return Response.json(skill, { status: 201 });
+				},
+				configurable: true,
+			});
+			const signal = new AbortController().signal;
+			const data = { url };
+			expect(await api.importProjectSkill("project/中文 ?", data, signal)).toEqual(skill);
+			expect(await api.importGlobalSkill(data, signal)).toEqual(skill);
+			expect(calls.map(({ path }) => path)).toEqual([
+				"/api/skills/import?projectId=project%2F%E4%B8%AD%E6%96%87%20%3F",
+				"/api/skills/global/import",
+			]);
+			for (const { options } of calls) {
+				expect(options.method).toBe("POST");
+				expect(options.signal).toBe(signal);
+				expect(JSON.parse(options.body as string)).toEqual(data);
+				expect(new Headers(options.headers).get("Content-Type")).toBe("application/json");
+			}
+		},
+	);
 
 	test("preserves import validation, authorization, conflict and timeout errors", async () => {
 		for (const status of [400, 403, 409, 504]) {
@@ -279,33 +282,33 @@ describe("misc APIs", () => {
 		}
 	});
 
-	test.each([
-		"project",
-		"global",
-	])("cancels %s URL update transport without retrying", async (scope) => {
-		installEnvironment(new Response());
-		const controller = new AbortController();
-		let calls = 0;
-		Object.defineProperty(g, "fetch", {
-			value: (_path: string, options: RequestInit) => {
-				calls++;
-				return new Promise<Response>((_resolve, reject) => {
-					options.signal?.addEventListener("abort", () => reject(options.signal?.reason), {
-						once: true,
+	test.each(["project", "global"])(
+		"cancels %s URL update transport without retrying",
+		async (scope) => {
+			installEnvironment(new Response());
+			const controller = new AbortController();
+			let calls = 0;
+			Object.defineProperty(g, "fetch", {
+				value: (_path: string, options: RequestInit) => {
+					calls++;
+					return new Promise<Response>((_resolve, reject) => {
+						options.signal?.addEventListener("abort", () => reject(options.signal?.reason), {
+							once: true,
+						});
 					});
-				});
-			},
-			configurable: true,
-		});
-		const data = { url: "https://example.com/SKILL.md" };
-		const request =
-			scope === "project"
-				? api.updateProjectSkillFromUrl("p1", "example", data, controller.signal)
-				: api.updateGlobalSkillFromUrl("example", data, controller.signal);
-		controller.abort();
-		await expect(request).rejects.toMatchObject({ name: "AbortError" });
-		expect(calls).toBe(1);
-	});
+				},
+				configurable: true,
+			});
+			const data = { url: "https://example.com/SKILL.md" };
+			const request =
+				scope === "project"
+					? api.updateProjectSkillFromUrl("p1", "example", data, controller.signal)
+					: api.updateGlobalSkillFromUrl("example", data, controller.signal);
+			controller.abort();
+			await expect(request).rejects.toMatchObject({ name: "AbortError" });
+			expect(calls).toBe(1);
+		},
+	);
 
 	test("surfaces structured storage cleanup errors", async () => {
 		installEnvironment(

@@ -12,7 +12,7 @@ import { and, eq, exists, inArray, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { db } from "../db";
 import { narratorMessageRefs, narratorMessages, narrators, narratorToolCalls } from "../db/schema";
-import { type ReadQueryOptions, readQuery } from "../db/worker-read";
+import { readQuery, type ReadQueryOptions } from "../db/worker-read";
 import { shouldHidePendingPermission } from "./pending-permission-visibility";
 
 /** The tools whose call spawns a child session (kept in step with narrator-messages.ts). */

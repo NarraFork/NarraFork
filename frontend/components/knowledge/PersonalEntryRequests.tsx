@@ -12,9 +12,9 @@ import { useTranslation } from "react-i18next";
 import { usePersonalEntrySubmissions } from "../../hooks/useKnowledge";
 import { formatLocaleDateTime } from "../../lib/intl-format";
 import { knowledgeRequestDestination } from "../../lib/knowledge-review-nav";
-import cardClasses from "./KnowledgeCards.module.css";
 import { SubmissionFindings } from "./SubmissionFindings";
 import { SubmissionStatusBadge } from "./SubmissionStatusBadge";
+import cardClasses from "./KnowledgeCards.module.css";
 
 export function PersonalEntryRequests({ personalEntryId }: { personalEntryId: string }) {
 	const { t } = useTranslation("knowledge");

@@ -334,9 +334,8 @@ describe("cold recovery output boundary", () => {
 	});
 
 	test("a checkpointed owner preserves its restart approval and historical Agent origin during shared cleanup", async () => {
-		const { prepareOrdinaryRestartRecovery, resetRestartRecoveryForTests } = await import(
-			"../restart-recovery-service"
-		);
+		const { prepareOrdinaryRestartRecovery, resetRestartRecoveryForTests } =
+			await import("../restart-recovery-service");
 		const { executePersistedToolCall } = await import("../narrator-session");
 		const { pendingPermissions } = await import("../narrator-session-state");
 		const { resolvePermission } = await import("../narrator-permission");

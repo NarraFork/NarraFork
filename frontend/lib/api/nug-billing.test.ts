@@ -95,26 +95,26 @@ test("an old backend without a binding cannot expose a payment QR and missing cl
 	expect(calls).toEqual([]);
 });
 
-test.each([
-	"poll",
-	"repay",
-])("%s refuses an order or binding substituted by a stale response", async (stage) => {
-	for (const order of [
-		{ ...boundOrder().order, id: "another-order" },
-		{ ...boundOrder().order, binding: "b".repeat(43) },
-	]) {
-		response = { order };
-		const task =
-			stage === "poll"
-				? miscApi.nugGetBillingOrder("gateway", orderId, binding)
-				: miscApi.nugRepayBillingOrder("gateway", orderId, binding);
-		await expect(task).rejects.toThrow("does not match");
-		await expect(task).rejects.toMatchObject({
-			status: 409,
-			data: { code: "NUG_PAYMENT_RESPONSE" },
-		});
-	}
-});
+test.each(["poll", "repay"])(
+	"%s refuses an order or binding substituted by a stale response",
+	async (stage) => {
+		for (const order of [
+			{ ...boundOrder().order, id: "another-order" },
+			{ ...boundOrder().order, binding: "b".repeat(43) },
+		]) {
+			response = { order };
+			const task =
+				stage === "poll"
+					? miscApi.nugGetBillingOrder("gateway", orderId, binding)
+					: miscApi.nugRepayBillingOrder("gateway", orderId, binding);
+			await expect(task).rejects.toThrow("does not match");
+			await expect(task).rejects.toMatchObject({
+				status: 409,
+				data: { code: "NUG_PAYMENT_RESPONSE" },
+			});
+		}
+	},
+);
 
 test("失败充值的opaque context完整传给配置和下单，不夹带客户端CID", async () => {
 	const paymentContext = `npc1.${(Date.now() + 900000).toString(36)}.${"n".repeat(22)}.${"m".repeat(43)}`;

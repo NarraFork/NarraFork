@@ -136,53 +136,53 @@ test("preserve drains a dispatched startup without waiting for the process exit"
 	}
 });
 
-test.each([
-	false,
-	true,
-])("stopped output callbacks stay frozen after collector removal, broadcastPending=%s", async (broadcastPending) => {
-	// Execute the production output callback without importing the database-backed singleton.
-	const source = readFileSync(new URL("../background-task-service.ts", import.meta.url), "utf8");
-	const start = source.indexOf("\tappendOutput(");
-	const end = source.indexOf("\n\tgetOutputBuffer(", start);
-	if (start < 0 || end < start) throw new Error("Cannot locate production Bash output callback");
-	const compiled = new Bun.Transpiler({ loader: "ts" }).transformSync(
-		`const service = { ${source.slice(start, end)} };`,
-	);
-	let timer: (() => void) | undefined;
-	const append = new Function(
-		"MAX_MEMORY_OUTPUT_BYTES",
-		"eventBus",
-		"setTimeout",
-		`${compiled}\nreturn service.appendOutput;`,
-	)(1024, { emit() {} }, (callback: () => void) => {
-		timer = callback;
-		return 1;
-	}) as (this: unknown, id: string, chunk: string) => void;
-	const lifecycle = new BackgroundBashLifecycle();
-	const exit = Promise.withResolvers<void>();
-	const collector = lifecycle.trackCollector("bash-output", exit.promise);
-	const broadcast = Promise.withResolvers<(id: string) => void>();
-	const delivered: string[] = [];
-	const service = {
-		bashLifecycle: lifecycle,
-		outputByteCounts: new Map(),
-		outputChunks: new Map(),
-		parentNarratorCache: new Map([["bash-output", "parent"]]),
-		outputBroadcastTimers: new Map(),
-		getBroadcastFn: () => broadcast.promise,
-	};
-	append.call(service, "bash-output", "chunk");
-	expect(timer).toBeDefined();
-	if (broadcastPending) timer?.();
-	lifecycle.stop({ preserveProcesses: true });
-	exit.resolve();
-	await collector;
-	expect(lifecycle.getSnapshot().collectors).toBe(0);
-	if (!broadcastPending) timer?.();
-	broadcast.resolve((id) => delivered.push(id));
-	await broadcast.promise;
-	expect(delivered).toEqual([]);
-});
+test.each([false, true])(
+	"stopped output callbacks stay frozen after collector removal, broadcastPending=%s",
+	async (broadcastPending) => {
+		// Execute the production output callback without importing the database-backed singleton.
+		const source = readFileSync(new URL("../background-task-service.ts", import.meta.url), "utf8");
+		const start = source.indexOf("\tappendOutput(");
+		const end = source.indexOf("\n\tgetOutputBuffer(", start);
+		if (start < 0 || end < start) throw new Error("Cannot locate production Bash output callback");
+		const compiled = new Bun.Transpiler({ loader: "ts" }).transformSync(
+			`const service = { ${source.slice(start, end)} };`,
+		);
+		let timer: (() => void) | undefined;
+		const append = new Function(
+			"MAX_MEMORY_OUTPUT_BYTES",
+			"eventBus",
+			"setTimeout",
+			`${compiled}\nreturn service.appendOutput;`,
+		)(1024, { emit() {} }, (callback: () => void) => {
+			timer = callback;
+			return 1;
+		}) as (this: unknown, id: string, chunk: string) => void;
+		const lifecycle = new BackgroundBashLifecycle();
+		const exit = Promise.withResolvers<void>();
+		const collector = lifecycle.trackCollector("bash-output", exit.promise);
+		const broadcast = Promise.withResolvers<(id: string) => void>();
+		const delivered: string[] = [];
+		const service = {
+			bashLifecycle: lifecycle,
+			outputByteCounts: new Map(),
+			outputChunks: new Map(),
+			parentNarratorCache: new Map([["bash-output", "parent"]]),
+			outputBroadcastTimers: new Map(),
+			getBroadcastFn: () => broadcast.promise,
+		};
+		append.call(service, "bash-output", "chunk");
+		expect(timer).toBeDefined();
+		if (broadcastPending) timer?.();
+		lifecycle.stop({ preserveProcesses: true });
+		exit.resolve();
+		await collector;
+		expect(lifecycle.getSnapshot().collectors).toBe(0);
+		if (!broadcastPending) timer?.();
+		broadcast.resolve((id) => delivered.push(id));
+		await broadcast.promise;
+		expect(delivered).toEqual([]);
+	},
+);
 
 test("only the same cancellation owner joins the full terminal operation", async () => {
 	const lifecycle = new BackgroundBashLifecycle();

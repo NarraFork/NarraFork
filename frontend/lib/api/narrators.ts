@@ -45,8 +45,8 @@ import { narratorLoadingMetrics } from "../narrator-loading-metrics";
 import { createSharedInflight, type SharedReadOptions } from "../shared-inflight";
 import type { GitIdentity } from "./auth";
 import {
-	ApiError,
 	apiBase,
+	ApiError,
 	authorizedFetch,
 	getAuthSnapshot,
 	getToken,

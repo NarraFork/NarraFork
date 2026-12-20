@@ -414,6 +414,8 @@
 	"requestDriftDesc_other": "Main has moved {{count}} revisions ahead since this proposal was made. Approving does a three-way merge and may hit a conflict.",
 	"requestDriftTooltip": "Proposed against an older version of the entry",
 	"requestBody": "Proposed content",
+	"requestDiffLimit": "The changes are too large to compare. Showing the full text instead.",
+	"requestDiffUnavailable": "The comparison is unavailable. You can read the full text now or try again later.",
 	"requestBodyView_main": "vs. current version",
 	"requestBodyView_base": "vs. base",
 	"requestBodyView_preview": "Preview",

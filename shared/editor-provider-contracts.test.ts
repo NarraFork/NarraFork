@@ -12,6 +12,7 @@ import {
 	EDITOR_WATCH_REASONS,
 	type EditorApplyRequest,
 	type EditorApplyResult,
+	editorProviderCanRawSave,
 	type EditorProviderCapabilities,
 	type EditorQueryRequest,
 	type EditorQueryResult,
@@ -30,7 +31,6 @@ import {
 	type EditorWatchHandle,
 	type EditorWatchNotify,
 	type EditorWatchOpen,
-	editorProviderCanRawSave,
 } from "./editor-provider-contracts";
 import golden from "./editor-provider-contracts.golden.json";
 
@@ -50,7 +50,7 @@ const applyResult = (
 	value: Omit<EditorApplyResult, "outcome"> & { outcome: string },
 ): EditorApplyResult => ({ ...value, outcome: member(EDITOR_APPLY_OUTCOMES, value.outcome) });
 
-// Compile-time check (tsgo): every fixture case must be assignable to its real
+// Compile-time check: every fixture case must be assignable to its real
 // wire type, and the full case set must be listed here. Go strictly decodes and
 // re-encodes the same artifact, including nullable and omitted fields.
 const typed = {

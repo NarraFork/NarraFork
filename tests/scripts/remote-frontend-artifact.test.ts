@@ -135,43 +135,47 @@ describe("isolated remote frontend artifact", () => {
 		"checksum",
 		"filehash",
 		"trailing",
-	])("rejects hostile tar %s even with matching outer hash", async (kind) => {
-		const f = await fixture();
-		await buildRemoteFrontendArtifact({
-			root: f.root,
-			inputDir: f.input,
-			outputDir: f.output,
-			target: f.target,
-		});
-		await corruptArchive(f.output, f.target.version, (tar) => {
-			const header = tar.subarray(0, 512);
-			if (kind === "traversal") {
-				header.fill(0, 0, 100);
-				header.write("../escape", 0);
-			}
-			if (kind === "symlink" || kind === "hardlink") {
-				header[156] = kind === "symlink" ? 50 : 49;
-				header.write("target", 157);
-			}
-			if (kind === "undeclared") {
-				header.fill(0, 0, 100);
-				header.write("extra.css", 0);
-			}
-			if (kind === "size") header.write("77777777777\0", 124, "ascii");
-			if (kind === "checksum") {
-				header[148] ^= 1;
+	])(
+		"rejects hostile tar %s even with matching outer hash",
+		async (kind) => {
+			const f = await fixture();
+			await buildRemoteFrontendArtifact({
+				root: f.root,
+				inputDir: f.input,
+				outputDir: f.output,
+				target: f.target,
+			});
+			await corruptArchive(f.output, f.target.version, (tar) => {
+				const header = tar.subarray(0, 512);
+				if (kind === "traversal") {
+					header.fill(0, 0, 100);
+					header.write("../escape", 0);
+				}
+				if (kind === "symlink" || kind === "hardlink") {
+					header[156] = kind === "symlink" ? 50 : 49;
+					header.write("target", 157);
+				}
+				if (kind === "undeclared") {
+					header.fill(0, 0, 100);
+					header.write("extra.css", 0);
+				}
+				if (kind === "size") header.write("77777777777\0", 124, "ascii");
+				if (kind === "checksum") {
+					header[148] ^= 1;
+					return tar;
+				}
+				checksum(header);
+				if (kind === "filehash") tar[512] ^= 1;
+				if (kind === "duplicate") return Buffer.concat([tar.subarray(0, 1024), tar]);
+				if (kind === "trailing") return Buffer.concat([tar, Buffer.from("hidden")]);
 				return tar;
-			}
-			checksum(header);
-			if (kind === "filehash") tar[512] ^= 1;
-			if (kind === "duplicate") return Buffer.concat([tar.subarray(0, 1024), tar]);
-			if (kind === "trailing") return Buffer.concat([tar, Buffer.from("hidden")]);
-			return tar;
-		});
-		await expect(verifyRemoteFrontendArtifact(f.output, f.target)).rejects.toThrow(
-			"REMOTE_FRONTEND_",
-		);
-	}, 15000);
+			});
+			await expect(verifyRemoteFrontendArtifact(f.output, f.target)).rejects.toThrow(
+				"REMOTE_FRONTEND_",
+			);
+		},
+		15000,
+	);
 	test("sealed control bundle verifies without adjacent worker source or installed dependencies", async () => {
 		const f = await fixture(),
 			manifest = await buildRemoteFrontendArtifact({

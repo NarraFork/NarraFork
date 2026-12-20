@@ -22,7 +22,7 @@ import { formatSmartTime } from "../../../lib/format";
 import type { AttentionDecisionEvents } from "../../narrator/question/GlobalQuestionInbox";
 import { OpenInOutline } from "../OpenInOutline";
 import { OutlineHrefLink } from "../outline-nav";
-import { type DigestDayEntry, dayEntries, reportPath } from "./digest-model";
+import { dayEntries, type DigestDayEntry, reportPath } from "./digest-model";
 import { DecisionUndo, OutlineDigestView } from "./OutlineDigestView";
 import { useDigestDayLabel } from "./report-format";
 

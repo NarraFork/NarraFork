@@ -3,23 +3,23 @@ import type { TreeMessage } from "@frontend/lib/api/types";
 import { rowWithElements } from "@shared/narrator-blocks/message-blocks";
 import type { MeasureElement } from "@shared/pretext-layout/layout-pipeline";
 import type { NarratorMsg, PendingPermission } from "../narrator-panel-types";
+import { extractDataRevision } from "./measure-cache";
 import { measureInlinePermission } from "./measure/measure-permission";
 import {
 	type MeasuredToolCall,
 	type MeasuredToolCallGroup,
-	type MeasureToolCallOpts,
 	measureToolCall,
 	measureToolCallGroup,
+	type MeasureToolCallOpts,
 	type ToolCallData,
 	toolCardInnerWidth,
 } from "./measure/measure-tool-call";
 import type { MeasuredCollapsibleTrace } from "./measure/measure-tool-run";
 import { installCanvasStub } from "./measure/test-canvas-stub";
-import { extractDataRevision } from "./measure-cache";
 import { buildPretextDocumentLayout } from "./pretext-document-layout";
 import { measureElementCached } from "./registry";
 import { predictInlinePermission } from "./vlist-permission-prediction";
-import { type ResizePermissionResolver, reflowPermissionForms } from "./vlist-resize-permission";
+import { reflowPermissionForms, type ResizePermissionResolver } from "./vlist-resize-permission";
 import { previewResize } from "./vlist-resize-preview";
 
 let disposeCanvas: () => void;

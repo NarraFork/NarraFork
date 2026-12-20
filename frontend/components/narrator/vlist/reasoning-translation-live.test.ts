@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import type { TreeMessage } from "@frontend/lib/api";
 import {
-	type ReasoningTranslationPatch,
 	readReasoningTranslationPatch,
+	type ReasoningTranslationPatch,
 } from "@shared/reasoning-translation";
 import {
 	patchReasoningTranslation,

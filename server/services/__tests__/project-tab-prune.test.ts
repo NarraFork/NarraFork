@@ -26,13 +26,11 @@ process.env.NARRAFORK_HOME = testHome;
 process.env.NARRAFORK_ALLOW_MULTIPLE = "1";
 
 const { db } = await import("../../db");
-const { aclGrants, narratorProjectLinks, narrators, projects, users } = await import(
-	"../../db/schema"
-);
+const { aclGrants, narratorProjectLinks, narrators, projects, users } =
+	await import("../../db/schema");
 const { generateId } = await import("../../lib/id");
-const { listAllRecentTabs, pruneUnreadableProjectTabs, upsertRecentTab } = await import(
-	"../recent-tabs-service"
-);
+const { listAllRecentTabs, pruneUnreadableProjectTabs, upsertRecentTab } =
+	await import("../recent-tabs-service");
 
 afterAll(() => {
 	if (previousHome === undefined) delete process.env.NARRAFORK_HOME;

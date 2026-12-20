@@ -20,10 +20,10 @@
  */
 import type { LinkTarget } from "@shared/outline";
 import {
+	editTextJobBytes,
 	type EditTextMerged,
 	type EditTextMergeInput,
 	type EditTextOverlap,
-	editTextJobBytes,
 } from "./edit-text";
 import {
 	type EditTextRunOptions,

@@ -119,22 +119,19 @@ export function getTokenRecalculationService(): TokenRecalculationService {
 					const { activeDatabaseBackend, postgresRuntime } = await import("../db");
 					if (activeDatabaseBackend === "postgres") {
 						if (!postgresRuntime) throw new Error("PostgreSQL runtime is unavailable");
-						const { createPostgresTokenRecalculationStore } = await import(
-							"./token-recalculation-postgres"
-						);
+						const { createPostgresTokenRecalculationStore } =
+							await import("./token-recalculation-postgres");
 						return createPostgresTokenRecalculationStore(postgresRuntime.client.sql);
 					}
 					const { getDbPath } = await import("../db/connection");
-					const { createTokenRecalculationWorkerStore } = await import(
-						"./token-recalculation-worker-client"
-					);
+					const { createTokenRecalculationWorkerStore } =
+						await import("./token-recalculation-worker-client");
 					return createTokenRecalculationWorkerStore(getDbPath(), signal);
 				},
 				async createResolver() {
 					// This resolver only reads local configuration/catalog caches; it never calls providers.
-					const { createRuntimeTokenRecalculationProtocolResolver } = await import(
-						"./token-recalculation-protocol"
-					);
+					const { createRuntimeTokenRecalculationProtocolResolver } =
+						await import("./token-recalculation-protocol");
 					return createRuntimeTokenRecalculationProtocolResolver();
 				},
 			}),

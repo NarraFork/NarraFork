@@ -1,4 +1,4 @@
-import { type ComponentType, type LazyExoticComponent, lazy } from "react";
+import { type ComponentType, lazy, type LazyExoticComponent } from "react";
 
 export interface LazyRetryOptions {
 	/** Additional attempts after the initial request. Defaults to one. */
@@ -32,7 +32,7 @@ export async function loadWithRetry<T>(
 	}
 }
 
-// biome-ignore lint/suspicious/noExplicitAny: mirrors React's own LazyExoticComponent constraint
+// mirrors React's own LazyExoticComponent constraint
 export function lazyWithRetry<T extends ComponentType<any>>(
 	importer: () => Promise<{ default: T }>,
 	options?: LazyRetryOptions,

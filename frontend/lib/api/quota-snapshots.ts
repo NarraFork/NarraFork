@@ -1,5 +1,5 @@
 import type { QuotaSnapshotReadScope, QuotaSnapshotsResponse } from "@shared/quota-snapshot";
-import { pickRequestOptions, type RequestOptions, request } from "./client";
+import { pickRequestOptions, request, type RequestOptions } from "./client";
 
 export interface QuotaSnapshotRefreshTarget {
 	groupId?: string;

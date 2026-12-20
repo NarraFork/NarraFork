@@ -34,8 +34,8 @@ import { AskUserQuestionBanner, coerceQuestions } from "../question/AskUserQuest
 import type { AttentionDecisionEvents } from "../question/GlobalQuestionInbox";
 import { PermEnterHintCtx } from "../tool-call/tool-call-contexts";
 import { type PermButton, PermButtonBar } from "./PermButtonBar";
-import { PermissionRuleRequestDetails } from "./PermissionRuleRequestDetails";
 import { usePermissionTextareaStyle } from "./permission-textarea-typography";
+import { PermissionRuleRequestDetails } from "./PermissionRuleRequestDetails";
 
 const noop = () => {};
 
@@ -469,7 +469,8 @@ export function InlinePermission({
 					c="dimmed"
 					mb={4}
 					style={
-						permission.toolName === "RemoveWorktree"
+						permission.toolName === "RemoveWorktree" ||
+						(permission.toolName === "Team" && permission.inputJson?.action === "cleanup")
 							? { whiteSpace: "pre-wrap", overflowWrap: "anywhere" }
 							: undefined
 					}

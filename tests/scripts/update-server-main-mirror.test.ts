@@ -86,26 +86,41 @@ describe("canonical independent main mirror", () => {
 		test(`${transport} overall deadline cancels binary download without further requests`, async () => {
 			const f = mirrorFixture(true);
 			const relay = relayFixture();
+			// Expire only the overall deadline, after disk checks and download admission. A real
+			// 40 ms timer can fire during setup on a busy runner and never test in-flight cancellation.
+			const totalTimeoutMs = 40;
+			const deadline = new AbortController();
+			const expired = new DOMException("The operation timed out.", "TimeoutError");
+			const timeout = AbortSignal.timeout.bind(AbortSignal);
+			const timer = spyOn(AbortSignal, "timeout").mockImplementation((ms) =>
+				ms === totalTimeoutMs ? deadline.signal : timeout(ms),
+			);
 			let downloads = 0;
+			let downloadSignal: AbortSignal | undefined;
 			const downloadAsset = async ({ signal }: { signal?: AbortSignal }) => {
 				downloads++;
+				downloadSignal = signal;
 				return new Promise<void>((_, reject) => {
 					if (signal?.aborted) return reject(signal.reason);
 					signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+					queueMicrotask(() => deadline.abort(expired));
 				});
 			};
 			try {
-				await mirrorPublishedGitHubRelease({
-					...options(f),
-					transport,
-					downloadAsset,
-					totalTimeoutMs: 40,
-					uploadConcurrency: 1,
-					relay: relay.options,
-				});
-				throw new Error("must cancel");
-			} catch (error) {
-				expect((error as IndependentMirrorError).receipt.failureCode).toBe("CANCELLED");
+				await expect(
+					mirrorPublishedGitHubRelease({
+						...options(f),
+						transport,
+						downloadAsset,
+						totalTimeoutMs,
+						uploadConcurrency: 1,
+						relay: relay.options,
+					}),
+				).rejects.toMatchObject({ receipt: { failureCode: "CANCELLED" } });
+				expect(timer).toHaveBeenCalledWith(totalTimeoutMs);
+				expect(downloadSignal?.reason).toBe(expired);
+			} finally {
+				timer.mockRestore();
 			}
 			expect(downloads).toBe(1);
 			expect(relay.dav.requests).toHaveLength(0);
@@ -270,23 +285,23 @@ describe("canonical independent main mirror", () => {
 			"notes",
 		]);
 	});
-	test.each([
-		true,
-		false,
-	])("build metadata version mirrors canonical assets (patch=%s)", async (withPatch) => {
-		const f = mirrorFixture(withPatch, true, "1.2.0+build.42");
-		const receipt = await mirrorPublishedGitHubRelease(options(f));
-		expect(receipt.status).toBe("MIRRORED");
-		expect(receipt.tag).toBe("v1.2.0+build.42");
-		expect(receipt.snapshotCommitted).toBe(true);
-		expect(f.committed?.targetVersion).toBe("1.2.0+build.42");
-		for (const asset of f.committed?.assets ?? []) {
-			const expected = asset.kind === "notes" ? Buffer.from(f.notesRaw) : f.raw.get(asset.name);
-			expect(f.stored.get(asset.sha256)).toEqual(expected);
-		}
-		expect(receipt.uploaded.some((name) => name.includes("+build.42"))).toBe(true);
-		expect(receipt.uploaded).toContain(f.name);
-	});
+	test.each([true, false])(
+		"build metadata version mirrors canonical assets (patch=%s)",
+		async (withPatch) => {
+			const f = mirrorFixture(withPatch, true, "1.2.0+build.42");
+			const receipt = await mirrorPublishedGitHubRelease(options(f));
+			expect(receipt.status).toBe("MIRRORED");
+			expect(receipt.tag).toBe("v1.2.0+build.42");
+			expect(receipt.snapshotCommitted).toBe(true);
+			expect(f.committed?.targetVersion).toBe("1.2.0+build.42");
+			for (const asset of f.committed?.assets ?? []) {
+				const expected = asset.kind === "notes" ? Buffer.from(f.notesRaw) : f.raw.get(asset.name);
+				expect(f.stored.get(asset.sha256)).toEqual(expected);
+			}
+			expect(receipt.uploaded.some((name) => name.includes("+build.42"))).toBe(true);
+			expect(receipt.uploaded).toContain(f.name);
+		},
+	);
 	test("no-patch current release mirrors its full binary even with unrelated old v999 data", async () => {
 		const f = mirrorFixture(false);
 		f.stored.set(sha("historical-v999"), Buffer.from("unrelated old data"));

@@ -6,6 +6,7 @@ import {
 	narrators,
 	narratorToolCalls,
 	projects,
+	projectTeams,
 	users,
 } from "../db/schema";
 import type { AgentConfig, ToolCallBinding } from "../lib/agent/types";
@@ -47,7 +48,11 @@ export async function persistPermissionResolvedInput(
 
 import { assertOAuthNarratorRuntimeActive } from "./oauth-narrator-runtime-policy";
 
-function actorAuthorizationSnapshot(narratorId: string, userId: string) {
+function actorAuthorizationSnapshot(
+	narratorId: string,
+	userId: string,
+	includeTeamProject: boolean,
+) {
 	const user = db
 		.select({ id: users.id, role: users.role })
 		.from(users)
@@ -92,6 +97,15 @@ function actorAuthorizationSnapshot(narratorId: string, userId: string) {
 			}),
 		),
 	];
+	// A coordinator's project may not be the primary project inferred from its cwd.
+	const teamProjectId = includeTeamProject
+		? db
+				.select({ projectId: projectTeams.projectId })
+				.from(projectTeams)
+				.where(eq(projectTeams.narratorId, narratorId))
+				.get()?.projectId
+		: undefined;
+	if (teamProjectId && !projectIds.includes(teamProjectId)) projectIds.push(teamProjectId);
 	const projectRows = projectIds.length
 		? db
 				.select({
@@ -105,8 +119,8 @@ function actorAuthorizationSnapshot(narratorId: string, userId: string) {
 				.limit(3)
 				.all()
 		: [];
-	// Two narrator/project scopes plus global, two principals and three
-	// capabilities are bounded by the ACL unique indexes (at most 42 rows).
+	// Two narrators and at most three projects plus global, two principals and
+	// three capabilities are bounded by the ACL unique indexes.
 	const grants = db
 		.select({
 			id: aclGrants.id,
@@ -146,7 +160,7 @@ function actorAuthorizationSnapshot(narratorId: string, userId: string) {
 		throw new Error("Final ACL authorization scope exceeds its bounded budget");
 	return {
 		isAdmin: user.role === "admin",
-		revision: JSON.stringify({ user, rows, projectRows, grants }),
+		revision: JSON.stringify({ user, rows, teamProjectId, projectRows, grants }),
 	};
 }
 
@@ -166,19 +180,22 @@ export function buildFinalToolStartAuthorization(
 		if (runtime && !runtime.allowedTools.has(context.toolUse.name))
 			throw new Error("OAuth tool capability was revoked");
 		const actorId = config.userId ?? runtime?.userId;
-		const actorBefore = actorId
-			? actorAuthorizationSnapshot(config.narratorId, actorId)
-			: undefined;
-		if (actorId && actorBefore)
-			await loadNarratorForAccess(
-				config.narratorId,
-				{ userId: actorId, isAdmin: actorBefore.isAdmin },
-				"write",
-			);
 		const [
-			{ recheckFinalToolExecutionPermission },
+			{ recheckFinalToolExecutionPermission, worktreeDeletion },
 			{ resolveNarratorCapabilities, resolveNarratorRuntimePolicyNow },
 		] = await Promise.all([import("./narrator-permission"), import("./trait-layer-service")]);
+		const removal = !!worktreeDeletion(context.toolUse.name, context.effectiveInput);
+		const actorBefore = actorId
+			? actorAuthorizationSnapshot(config.narratorId, actorId, removal)
+			: undefined;
+		if (actorId && actorBefore) {
+			const principal = { userId: actorId, isAdmin: actorBefore.isAdmin };
+			await loadNarratorForAccess(config.narratorId, principal, "write");
+			if (removal) {
+				const { assertCanDriveTeamCoordinator } = await import("./teams/coordinator-drive-access");
+				await assertCanDriveTeamCoordinator(config.narratorId, principal);
+			}
+		}
 		const { policy: runtimePolicy, traits } = await resolveNarratorCapabilities(
 			config.narratorId,
 			actorId ?? null,
@@ -197,6 +214,7 @@ export function buildFinalToolStartAuthorization(
 			input: context.effectiveInput,
 			toolUseId: context.toolUse.toolUseId,
 			binding: context.binding,
+			approvedPermission: context.approvedPermission,
 			executionBackend: context.executionBackend,
 			executionTarget: context.executionTarget,
 			executionPlan: context.executionPlan,
@@ -224,11 +242,13 @@ export function buildFinalToolStartAuthorization(
 		if (
 			actorId &&
 			actorBefore &&
-			actorAuthorizationSnapshot(config.narratorId, actorId).revision !== actorBefore.revision
+			actorAuthorizationSnapshot(config.narratorId, actorId, removal).revision !==
+				actorBefore.revision
 		)
 			throw new Error("Actor ACL changed during final policy preparation");
 		const ceiling = JSON.stringify(runtimePolicy);
 		return {
+			worktreeRemovalAuthorization: policyFence.worktreeRemovalAuthorization,
 			runtimePolicy,
 			assertStillCurrent() {
 				config.signal.throwIfAborted();
@@ -241,7 +261,8 @@ export function buildFinalToolStartAuthorization(
 				if (
 					actorId &&
 					actorBefore &&
-					actorAuthorizationSnapshot(config.narratorId, actorId).revision !== actorBefore.revision
+					actorAuthorizationSnapshot(config.narratorId, actorId, removal).revision !==
+						actorBefore.revision
 				)
 					throw new Error("Actor ACL changed before the tool body started");
 			},

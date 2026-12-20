@@ -373,21 +373,22 @@ test("ordinary appended output automatically reaches a real idle run's model inp
 	await assertAdoptedOnce();
 }, 10_000);
 
-test.each([
-	"read",
-	"write",
-] as const)("completion between %s and watch automatically reaches the real model", async (action) => {
-	const observed = await terminalTool.execute(
-		{ action, terminal_id: terminalId, ...(action === "write" ? { input: "deploy\n" } : {}) },
-		{ narratorId, signal: new AbortController().signal } as ToolContext,
-	);
-	expect(observed.isError).toBeFalsy();
-	emit(`READY ${payload}\r\n$ `);
-	await buffer.flush();
-	await watch();
-	await waitForAdoption(1);
-	await assertAdoptedOnce();
-}, 10_000);
+test.each(["read", "write"] as const)(
+	"completion between %s and watch automatically reaches the real model",
+	async (action) => {
+		const observed = await terminalTool.execute(
+			{ action, terminal_id: terminalId, ...(action === "write" ? { input: "deploy\n" } : {}) },
+			{ narratorId, signal: new AbortController().signal } as ToolContext,
+		);
+		expect(observed.isError).toBeFalsy();
+		emit(`READY ${payload}\r\n$ `);
+		await buffer.flush();
+		await watch();
+		await waitForAdoption(1);
+		await assertAdoptedOnce();
+	},
+	10_000,
+);
 
 test("watch completion during run finalization automatically survives owner handoff", async () => {
 	await watch();

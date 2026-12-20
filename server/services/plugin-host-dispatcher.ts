@@ -1111,9 +1111,7 @@ async function callAuthorizeOption(
 	const modern = authorize as (
 		input: PluginHostResolverInput,
 	) =>
-		| boolean
-		| PluginHostAuthorizationDecision
-		| Promise<boolean | PluginHostAuthorizationDecision>;
+		boolean | PluginHostAuthorizationDecision | Promise<boolean | PluginHostAuthorizationDecision>;
 	return modern(input);
 }
 

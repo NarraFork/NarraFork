@@ -1,4 +1,4 @@
-import { readQuery } from "../db/worker-read";
+import { db } from "@server/db";
 /**
  * chat-notify.ts — `chat:*` event-bus events → WebSocket fan-out.
  *
@@ -19,13 +19,12 @@ import { readQuery } from "../db/worker-read";
  * Failures are logged and dropped: a missing badge must never fail the write that
  * already committed.
  */
-
-import { db } from "@server/db";
 import { chatMessages } from "@server/db/schema";
 import { eventBus } from "@server/lib/event-bus";
 import { logger } from "@server/lib/logger";
 import type { ChatRoomKind } from "@shared/chat-room-kinds";
 import { eq } from "drizzle-orm";
+import { readQuery } from "../db/worker-read";
 import type { NarratorServerMessage } from "../websocket/narrator-ws-types";
 import {
 	hydrateMessageForBroadcast,

@@ -39,7 +39,7 @@ function seedActive(overrides: Partial<ActiveNarrator> = {}): ActiveNarrator {
 		model: "test:model",
 		provider: "test",
 		systemPrompt: null,
-		// biome-ignore lint/suspicious/noExplicitAny: only the fields under test are needed
+		// only the fields under test are needed
 		events: { emit: () => {} } as any,
 		alive: true,
 		locale: "en",

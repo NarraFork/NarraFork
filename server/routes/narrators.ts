@@ -606,7 +606,6 @@ import {
 	getNarratorPresenceBatch,
 } from "../websocket/narrator-ws";
 import { registerNarratorCommunicationRoutes } from "./narrator-communication";
-import { narratorDrawioRoutes } from "./narrator-drawio";
 import { fileReferenceRoutes } from "./narrator-file-references";
 import { narratorManualResourceRoutes } from "./narrator-manual-resources";
 import { narratorWorkspaceContextRoutes } from "./narrator-workspace-context";
@@ -6480,7 +6479,6 @@ narratorRoutes.patch("/:id/handle", async (c) => {
 
 narratorRoutes.route("/", narratorWorkspaceContextRoutes);
 narratorRoutes.route("/", narratorManualResourceRoutes);
-narratorRoutes.route("/", narratorDrawioRoutes);
 narratorRoutes.get("/:id/permission-rule-requests", async (c) => {
 	const { listPermissionRuleRequests } = await import(
 		"../services/permission-rule-request-service"

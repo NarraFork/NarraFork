@@ -14,17 +14,15 @@ const { closePrefixSnapshotStore } = await import("../narrator-prefix-snapshots"
 const { agentTool } = await import("../../lib/agent/tools/task");
 const { narratorRoutes } = await import("../../routes/narrators");
 const { narratorService } = await import("../narrator-service");
-const { setRunControl, getExecutionOwner, tryClaimExecution } = await import(
-	"../agent-runtime/ownership"
-);
+const { setRunControl, getExecutionOwner, tryClaimExecution } =
+	await import("../agent-runtime/ownership");
 const { runtimePublication } = await import("../agent-runtime/publication");
 const { startNarratorRun } = await import("../agent-runtime/run");
 const executor = await import("../narrator-executor");
 const { settings } = await import("../../lib/settings");
 const { compileDelegationPolicy } = await import("../agent-runtime/policy");
-const { resetTraitLayerCaches, resolveNarratorRuntimePolicy } = await import(
-	"../trait-layer-service"
-);
+const { resetTraitLayerCaches, resolveNarratorRuntimePolicy } =
+	await import("../trait-layer-service");
 const { clearAliasRegistry } = await import("../subagent-alias");
 const NOW = new Date().toISOString();
 const ids = new Set<string>();

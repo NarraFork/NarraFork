@@ -1,14 +1,14 @@
 import {
 	capturePretextLayoutAnchor,
-	type PretextLayoutIndex,
 	patchPretextLayoutHeights,
+	type PretextLayoutIndex,
 	restorePretextLayoutAnchor,
 } from "@shared/pretext-layout";
 import type { MeasureElement, VListItem } from "@shared/pretext-layout/layout-pipeline";
 import { reflowTurnUsageData } from "@shared/pretext-layout/turn-usage";
 import type { RenderLod } from "./prepared-block";
 import { measureRevisionOf } from "./team-conversation-transform";
-import { type ResizePermissionResolver, reflowPermissionForms } from "./vlist-resize-permission";
+import { reflowPermissionForms, type ResizePermissionResolver } from "./vlist-resize-permission";
 
 /** Keep both the work and the shrink-to-reveal loop bounded to one batch per frame. */
 export const RESIZE_PREVIEW_MAX_ITEMS = 64;

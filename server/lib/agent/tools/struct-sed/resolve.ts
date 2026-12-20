@@ -20,9 +20,9 @@ import {
 import { type LineRange, type MovePlacement, splitLines } from "../../structural/edit-ops";
 import type { ToolResult } from "../../types";
 import {
+	type Command,
 	COMMANDS,
 	CONTENT_COMMANDS,
-	type Command,
 	RELOCATION_COMMANDS,
 	STASH_RANGE_COMMANDS,
 } from "./commands";

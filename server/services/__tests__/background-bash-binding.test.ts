@@ -498,17 +498,18 @@ if (process.env.NARRAFORK_BG_BASH_BINDING_FIXTURE !== "1") {
 			["unallocated attempt", { executionAttempt: 0 }],
 			["wrong attempt", { executionAttempt: 2 }],
 			["wrong provider id", { toolUseId: "not-this-provider-id" }],
-		] satisfies Array<
-			[string, Partial<typeof narratorToolCalls.$inferInsert>]
-		>)("rejects %s without starting a process", async (_label, overrides) => {
-			await seedCall("bad-call", overrides);
-			const binding = { toolCallId: "bad-call", attempt: 1 };
-			await expect(await captureWorkerRejectionThrower(run(context(binding)))).toThrow(
-				"not an actual running attempt",
-			);
-			expect(execCommand).not.toHaveBeenCalled();
-			expect(db.select().from(backgroundTasks).all()).toEqual([]);
-		});
+		] satisfies Array<[string, Partial<typeof narratorToolCalls.$inferInsert>]>)(
+			"rejects %s without starting a process",
+			async (_label, overrides) => {
+				await seedCall("bad-call", overrides);
+				const binding = { toolCallId: "bad-call", attempt: 1 };
+				await expect(await captureWorkerRejectionThrower(run(context(binding)))).toThrow(
+					"not an actual running attempt",
+				);
+				expect(execCommand).not.toHaveBeenCalled();
+				expect(db.select().from(backgroundTasks).all()).toEqual([]);
+			},
+		);
 
 		test("wrong PK is rejected even when a matching provider id exists", async () => {
 			await seedCall();
@@ -518,19 +519,16 @@ if (process.env.NARRAFORK_BG_BASH_BINDING_FIXTURE !== "1") {
 			expect(execCommand).not.toHaveBeenCalled();
 		});
 
-		test.each([
-			0,
-			-1,
-			1.5,
-			Number.NaN,
-			Number.MAX_SAFE_INTEGER + 1,
-		])("rejects malformed attempt %s rather than allocating one", async (attempt) => {
-			const binding = await seedCall();
-			await expect(await captureWorkerRejectionThrower(create({ ...binding, attempt }))).toThrow(
-				"Invalid background Bash execution binding",
-			);
-			expect(db.select().from(backgroundTasks).all()).toEqual([]);
-		});
+		test.each([0, -1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1])(
+			"rejects malformed attempt %s rather than allocating one",
+			async (attempt) => {
+				const binding = await seedCall();
+				await expect(await captureWorkerRejectionThrower(create({ ...binding, attempt }))).toThrow(
+					"Invalid background Bash execution binding",
+				);
+				expect(db.select().from(backgroundTasks).all()).toEqual([]);
+			},
+		);
 
 		test.each([
 			["device", { deviceId: "different-device" }],
@@ -538,17 +536,18 @@ if (process.env.NARRAFORK_BG_BASH_BINDING_FIXTURE !== "1") {
 			["path flavor", { pathFlavor: "windows" }],
 			["runtime generation", { runtimeGeneration: 18 }],
 			["backend kind", { backendKind: "local" }],
-		] satisfies Array<
-			[string, Partial<ToolExecutionTarget>]
-		>)("rejects mismatched frozen %s before execCommand", async (_label, overrides) => {
-			const binding = await seedCall();
-			await expect(
-				await captureWorkerRejectionThrower(
-					run(context(binding, { executionTarget: { ...target, ...overrides } })),
-				),
-			).toThrow("execution target does not match");
-			expect(execCommand).not.toHaveBeenCalled();
-		});
+		] satisfies Array<[string, Partial<ToolExecutionTarget>]>)(
+			"rejects mismatched frozen %s before execCommand",
+			async (_label, overrides) => {
+				const binding = await seedCall();
+				await expect(
+					await captureWorkerRejectionThrower(
+						run(context(binding, { executionTarget: { ...target, ...overrides } })),
+					),
+				).toThrow("execution target does not match");
+				expect(execCommand).not.toHaveBeenCalled();
+			},
+		);
 
 		test("source validation reads bounded metadata, never the large JSON columns", async () => {
 			const binding = await seedCall();
@@ -765,26 +764,25 @@ if (process.env.NARRAFORK_BG_BASH_BINDING_FIXTURE !== "1") {
 			expect(stoppedListing.output).not.toContain("canCancel=true");
 		});
 
-		test.each([
-			"completed",
-			"failed",
-			"timeout",
-			"cancelled",
-		] as const)("%s projection retains provenance even if initiating history is deleted", async (status) => {
-			const binding = await seedCall();
-			await create(binding);
-			await db.delete(narratorToolCalls).where(eq(narratorToolCalls.id, binding.toolCallId));
-			if (status === "completed") await backgroundTaskService.markCompleted("bash-direct", "ok", 0);
-			if (status === "failed") await backgroundTaskService.markFailed("bash-direct", "error", 1);
-			if (status === "timeout")
-				await backgroundTaskService.markTimedOut("bash-direct", "timed out", 1);
-			if (status === "cancelled") await backgroundTaskService.cancel("bash-direct");
-			expect(taskRow()).toMatchObject({
-				status,
-				toolCallId: binding.toolCallId,
-				executionAttempt: 1,
-			});
-		});
+		test.each(["completed", "failed", "timeout", "cancelled"] as const)(
+			"%s projection retains provenance even if initiating history is deleted",
+			async (status) => {
+				const binding = await seedCall();
+				await create(binding);
+				await db.delete(narratorToolCalls).where(eq(narratorToolCalls.id, binding.toolCallId));
+				if (status === "completed")
+					await backgroundTaskService.markCompleted("bash-direct", "ok", 0);
+				if (status === "failed") await backgroundTaskService.markFailed("bash-direct", "error", 1);
+				if (status === "timeout")
+					await backgroundTaskService.markTimedOut("bash-direct", "timed out", 1);
+				if (status === "cancelled") await backgroundTaskService.cancel("bash-direct");
+				expect(taskRow()).toMatchObject({
+					status,
+					toolCallId: binding.toolCallId,
+					executionAttempt: 1,
+				});
+			},
+		);
 
 		test("restart stays non-replayable and preserves the source without claiming activity exit", async () => {
 			const binding = await seedCall();

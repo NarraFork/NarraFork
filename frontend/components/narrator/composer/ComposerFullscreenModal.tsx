@@ -1,4 +1,4 @@
-import { type UsePromptOptimizeResult, usePromptOptimize } from "@frontend/hooks/usePromptOptimize";
+import { usePromptOptimize, type UsePromptOptimizeResult } from "@frontend/hooks/usePromptOptimize";
 import { Box, Button, Group, Modal, Stack, Text, Textarea } from "@mantine/core";
 import { useHotkeys } from "@mantine/hooks";
 import { useEffect, useRef, useState } from "react";

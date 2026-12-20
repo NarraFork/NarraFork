@@ -8,8 +8,8 @@ import {
 	formatMetadataJson,
 } from "../../scripts/lib/binary-metadata";
 import {
-	type AssembleReleaseBundleOptions,
 	assembleReleaseBundle,
+	type AssembleReleaseBundleOptions,
 	verifyReleaseBundle,
 } from "../../scripts/lib/ci-release-bundle";
 import {
@@ -26,7 +26,6 @@ import {
 	type CiReleaseSmokeResult,
 } from "../../scripts/lib/ci-release-types";
 import { createHelperDistributionDependencies } from "../../shared/helper-distribution";
-
 import { REMOTE_FRONTEND_CAPABILITY } from "../../shared/remote-access/application";
 import { remoteReleaseFixture } from "./remote-frontend-release.fixture";
 

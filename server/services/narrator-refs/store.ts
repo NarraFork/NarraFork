@@ -3,8 +3,7 @@ import { assertWriteBackendMatchesRead, selectWriteBackend } from "../../db/back
 import type { NarratorMessageRefsPort } from "./port";
 
 export type NarratorRefsBinding =
-	| { backend: "sqlite" }
-	| { backend: "postgres"; port: NarratorMessageRefsPort };
+	{ backend: "sqlite" } | { backend: "postgres"; port: NarratorMessageRefsPort };
 let binding: NarratorRefsBinding | undefined;
 
 /** Composition root owns installation and disposal. Never casts the global SQLite handle. */

@@ -5,10 +5,10 @@ import { withPostgres } from "../../../tests/db/pg-test-harness";
 import { createPostgresClient } from "../../db/postgres-client";
 import {
 	backgroundTasks,
-	runtimeAwaitedTerminalConsumptions as consumptions,
 	narratorBufferedMessages as mailbox,
 	narratorMessages,
 	narrators,
+	runtimeAwaitedTerminalConsumptions as consumptions,
 	runtimePublicationOutbox as outbox,
 } from "../../db/postgres-schema";
 import {

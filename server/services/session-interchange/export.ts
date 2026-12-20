@@ -182,7 +182,7 @@ interface ReadContext {
 	signal?: AbortSignal;
 }
 
-// biome-ignore lint/suspicious/noExplicitAny: contentJson is dynamic SDK JSON
+// contentJson is dynamic SDK JSON
 function blocksOf(contentJson: any): Array<Record<string, any>> {
 	return Array.isArray(contentJson) ? contentJson : [];
 }
@@ -209,14 +209,14 @@ function officialAnthropicSources(): Set<string> {
  * either by a provider configured as the official API, or read out of a Claude
  * Code transcript on import (Claude Code only talks to that API).
  */
-// biome-ignore lint/suspicious/noExplicitAny: stored reasoning block
+// stored reasoning block
 function isOfficialSignature(block: Record<string, any>, ctx: ReadContext): boolean {
 	const meta = block.providerMetadata;
 	if (meta?.importedOfficialAnthropic === true) return true;
 	return typeof meta?.signatureSource === "string" && ctx.officialSources.has(meta.signatureSource);
 }
 async function loadImageBlock(
-	// biome-ignore lint/suspicious/noExplicitAny: stored image block
+	// stored image block
 	block: Record<string, any>,
 	ownerNarratorId: string,
 	ctx: ReadContext,

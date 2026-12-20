@@ -157,116 +157,118 @@ describe("revert manifest worker in a real compiled executable", () => {
 		expect(args.slice(2, args.indexOf("--compile"))).toContain(manifestEntry);
 	});
 
-	test.each([
-		"production",
-		"manifest-only",
-	] as const)("%s minified binaries compare outside the source cwd and fail safely if the worker is omitted", async (scope) => {
-		// tests/preload.ts owns this isolation; all children inherit it unchanged.
-		expect(process.env.NARRAFORK_TEST).toBe("1");
-		const isolatedHome = process.env.NARRAFORK_HOME;
-		if (!isolatedHome) throw new Error("tests/preload.ts must isolate NARRAFORK_HOME");
-		const args = await productionCompileArguments();
-		const entries = args.slice(2, args.indexOf("--compile"));
-		expect(entries).toContain(manifestEntry);
-		const cleanup: string[] = [];
-		try {
-			// Keep the entry common root at server/, matching index.ts + production workers.
-			const sourceDir = await mkdtemp(join(root, "server/.revert-compiled-probe-"));
-			cleanup.push(sourceDir);
-			const artifacts = await mkdtemp(join(tmpdir(), "narrafork-revert-compiled-"));
-			cleanup.push(artifacts);
-			const cwd = join(artifacts, "empty-cwd");
-			await mkdir(cwd);
-			const probe = join(sourceDir, "probe.ts");
-			await writeFile(probe, probeSource);
-			const suffix = process.platform === "win32" ? ".exe" : "";
-			const complete = join(artifacts, `with-worker${suffix}`);
-			const missing = join(artifacts, `without-worker${suffix}`);
-			const buildFailures: Error[] = [];
-			for (const [binary, includeManifest] of [
-				[complete, true],
-				[missing, false],
-			] as const) {
-				try {
-					await execFileAsync(
-						process.execPath,
-						[
-							"build",
-							probe,
-							...(scope === "production"
-								? entries.filter(
-										(entry) => entry !== mainEntry && (includeManifest || entry !== manifestEntry),
-									)
-								: includeManifest
-									? [manifestEntry]
-									: []),
-							"--root",
-							join(root, "server"),
-							...compiledBuildArguments(),
-							"--outfile",
-							binary,
-						],
-						{ cwd: root, env: { ...process.env }, timeout: 60_000, maxBuffer },
-					);
-				} catch (cause) {
-					// Always compile the omitted-entry control too: an unrelated entry may fail both.
-					const detail = (cause as { stderr?: string }).stderr ?? String(cause);
-					buildFailures.push(
-						new Error(
-							`${scope}/${includeManifest ? "with-manifest" : "without-manifest"} compile failed: ${detail.slice(0, 4096)}`,
+	test.each(["production", "manifest-only"] as const)(
+		"%s minified binaries compare outside the source cwd and fail safely if the worker is omitted",
+		async (scope) => {
+			// tests/preload.ts owns this isolation; all children inherit it unchanged.
+			expect(process.env.NARRAFORK_TEST).toBe("1");
+			const isolatedHome = process.env.NARRAFORK_HOME;
+			if (!isolatedHome) throw new Error("tests/preload.ts must isolate NARRAFORK_HOME");
+			const args = await productionCompileArguments();
+			const entries = args.slice(2, args.indexOf("--compile"));
+			expect(entries).toContain(manifestEntry);
+			const cleanup: string[] = [];
+			try {
+				// Keep the entry common root at server/, matching index.ts + production workers.
+				const sourceDir = await mkdtemp(join(root, "server/.revert-compiled-probe-"));
+				cleanup.push(sourceDir);
+				const artifacts = await mkdtemp(join(tmpdir(), "narrafork-revert-compiled-"));
+				cleanup.push(artifacts);
+				const cwd = join(artifacts, "empty-cwd");
+				await mkdir(cwd);
+				const probe = join(sourceDir, "probe.ts");
+				await writeFile(probe, probeSource);
+				const suffix = process.platform === "win32" ? ".exe" : "";
+				const complete = join(artifacts, `with-worker${suffix}`);
+				const missing = join(artifacts, `without-worker${suffix}`);
+				const buildFailures: Error[] = [];
+				for (const [binary, includeManifest] of [
+					[complete, true],
+					[missing, false],
+				] as const) {
+					try {
+						await execFileAsync(
+							process.execPath,
+							[
+								"build",
+								probe,
+								...(scope === "production"
+									? entries.filter(
+											(entry) =>
+												entry !== mainEntry && (includeManifest || entry !== manifestEntry),
+										)
+									: includeManifest
+										? [manifestEntry]
+										: []),
+								"--root",
+								join(root, "server"),
+								...compiledBuildArguments(),
+								"--outfile",
+								binary,
+							],
+							{ cwd: root, env: { ...process.env }, timeout: 60_000, maxBuffer },
+						);
+					} catch (cause) {
+						// Always compile the omitted-entry control too: an unrelated entry may fail both.
+						const detail = (cause as { stderr?: string }).stderr ?? String(cause);
+						buildFailures.push(
+							new Error(
+								`${scope}/${includeManifest ? "with-manifest" : "without-manifest"} compile failed: ${detail.slice(0, 4096)}`,
+								{ cause },
+							),
+						);
+					}
+				}
+				if (buildFailures.length)
+					throw new AggregateError(buildFailures, `${scope} probe compilation failed`);
+				// Neither executable can load the original probe; cwd has no source or node_modules.
+				await rm(sourceDir, { recursive: true, force: true });
+				expect(await readdir(cwd)).toEqual([]);
+				const results: ProbeResult[] = [];
+				for (const binary of [complete, missing]) {
+					const { stdout, stderr } = await execFileAsync(binary, [], {
+						cwd,
+						// Keep stdout machine-readable; worker startup warnings still reach stderr.
+						env: { ...process.env, NARRAFORK_LOG_LEVEL: "warn" },
+						timeout: 20_000,
+						maxBuffer,
+					});
+					let result: ProbeResult;
+					try {
+						result = JSON.parse(stdout.trim()) as ProbeResult;
+					} catch (cause) {
+						throw new Error(
+							`Invalid ${binary === complete ? "with-worker" : "without-worker"} probe output: stdout(${Buffer.byteLength(stdout)} bytes)=${JSON.stringify(stdout.slice(0, 4096))}; stderr(${Buffer.byteLength(stderr)} bytes)=${JSON.stringify(stderr.slice(0, 4096))}`,
 							{ cause },
+						);
+					}
+					expect(result.compiled).toBe(true);
+					expect(result.moduleUrl).toMatch(/\$bunfs\/|%7EBUN\/|~BUN\//i);
+					expect(
+						result.specifiers.some((entry) =>
+							entry.endsWith("/services/revert-transaction-manifest-worker.js"),
 						),
+					).toBe(true);
+					expect(result.cwd).toBe(cwd);
+					expect(result.home).toBe(isolatedHome);
+					for (const specifier of result.specifiers) {
+						expect(specifier).toMatch(/\$bunfs\/|%7EBUN\/|~BUN\//i);
+						expect(specifier).not.toContain(root);
+					}
+					assertNoPublicPaths(
+						[result.equal, result.stale],
+						[root, sourceDir, artifacts, result.home],
 					);
+					results.push(result);
 				}
+				expect(results[0].equal).toEqual({ ok: true, value: true });
+				expect(results[0].stale).toEqual(refusal("SELECTION_STALE"));
+				expect(results[1].equal).toEqual(refusal("MANIFEST_WORKER_FAILED"));
+				expect(results[1].stale).toEqual(refusal("MANIFEST_WORKER_FAILED"));
+			} finally {
+				await Promise.all(cleanup.map((path) => rm(path, { recursive: true, force: true })));
 			}
-			if (buildFailures.length)
-				throw new AggregateError(buildFailures, `${scope} probe compilation failed`);
-			// Neither executable can load the original probe; cwd has no source or node_modules.
-			await rm(sourceDir, { recursive: true, force: true });
-			expect(await readdir(cwd)).toEqual([]);
-			const results: ProbeResult[] = [];
-			for (const binary of [complete, missing]) {
-				const { stdout, stderr } = await execFileAsync(binary, [], {
-					cwd,
-					// Keep stdout machine-readable; worker startup warnings still reach stderr.
-					env: { ...process.env, NARRAFORK_LOG_LEVEL: "warn" },
-					timeout: 20_000,
-					maxBuffer,
-				});
-				let result: ProbeResult;
-				try {
-					result = JSON.parse(stdout.trim()) as ProbeResult;
-				} catch (cause) {
-					throw new Error(
-						`Invalid ${binary === complete ? "with-worker" : "without-worker"} probe output: stdout(${Buffer.byteLength(stdout)} bytes)=${JSON.stringify(stdout.slice(0, 4096))}; stderr(${Buffer.byteLength(stderr)} bytes)=${JSON.stringify(stderr.slice(0, 4096))}`,
-						{ cause },
-					);
-				}
-				expect(result.compiled).toBe(true);
-				expect(result.moduleUrl).toMatch(/\$bunfs\/|%7EBUN\/|~BUN\//i);
-				expect(
-					result.specifiers.some((entry) =>
-						entry.endsWith("/services/revert-transaction-manifest-worker.js"),
-					),
-				).toBe(true);
-				expect(result.cwd).toBe(cwd);
-				expect(result.home).toBe(isolatedHome);
-				for (const specifier of result.specifiers) {
-					expect(specifier).toMatch(/\$bunfs\/|%7EBUN\/|~BUN\//i);
-					expect(specifier).not.toContain(root);
-				}
-				assertNoPublicPaths(
-					[result.equal, result.stale],
-					[root, sourceDir, artifacts, result.home],
-				);
-				results.push(result);
-			}
-			expect(results[0].equal).toEqual({ ok: true, value: true });
-			expect(results[0].stale).toEqual(refusal("SELECTION_STALE"));
-			expect(results[1].equal).toEqual(refusal("MANIFEST_WORKER_FAILED"));
-			expect(results[1].stale).toEqual(refusal("MANIFEST_WORKER_FAILED"));
-		} finally {
-			await Promise.all(cleanup.map((path) => rm(path, { recursive: true, force: true })));
-		}
-	}, 180_000);
+		},
+		180_000,
+	);
 });

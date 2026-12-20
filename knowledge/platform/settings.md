@@ -73,7 +73,7 @@ keywords:
   - MODEL_PROTOCOL_CHANGED
   - modelProtocolOverrides
 status: draft
-verified_at: cdbcd23a7edfbf90c3b767cfe202fbfcecfac000
+verified_at: 35cd5a437df8c884a8c5db52e22b644d70d1998d
 ---
 # 设置与数据目录
 
@@ -94,6 +94,7 @@ verified_at: cdbcd23a7edfbf90c3b767cfe202fbfcecfac000
 - `useInstanceSettings` 的实例草稿与供应商表单分开保存。服务端模型引用或 `hiddenModels` 更新时重设基线，只同步本地未改的字段；显隐有变化才提交 `hiddenModels`。放弃草稿恢复整个实例快照。
 - 会话 UI 用 `GET /api/settings/runtime`：`settings/runtime.ts:buildRuntimeSettings` 从配置与只读运行时事实直接白名单构造（模型标识、reasoning/反思/压缩/提醒参数、outline、requestEvidence、revision），响应上限 8 KiB，不调用完整 `buildSettingsResponse`，不带 providers、prompt、密钥/头部、完整模型目录或额度图。管理员额外得到小型更新源与 `updateSettingsKey`；`PATCH /api/settings?view=runtime` 保持原管理员写入与冲突前置条件，只改变返回视图。
 - runtime 的 `summaryModelAvailable` 是纯只读三态：缓存配置可证为 true/false，未观察的 auto/未固定聚合/插件等返回 null，不调用执行 resolver 或以候选首项推导就绪；只有明确 false 才强制摘要模型设置。设置/插件等变化通过小型 revision 标记失效，未知不伪装成失败（`settings/runtime-readiness.ts`）。
+- `settings/provider.ts` 读聚合模型的代表窗口和实际路由共用 `eligibleAggregationModels` 排除禁用来源；窗口查询兼容完整和拆开的聚合引用，不推进均衡轮询，不等于断言模型已就绪。
 - `/api/user-preferences` 读偏好行走读 Worker（`prefsRead`：`worker-required`、带请求 signal、`maxRows: 1`，不回退主线程）；所有写合并 JSON 列的路由（完整 PATCH、`graph-viewports`、`plugin-overlays`、Spec 布局等）都持 `userPreferencesLock`，锁内读到的值不会被别的写覆盖（`routes/user-preferences.ts`）。
 - 用户 UI 偏好用 `GET/PATCH /api/user-preferences/ui`（本地兼容 `?view=ui`）：路由最先分支，SQL 显式选 UI 列，不读取整行或 legacy tabs/enrichTabs；白名单包含外观/语言/输入队列/长文本粘贴转附件阈值（`composerPasteAttachmentChars`，范围取自 `shared/composer-paste.ts`）/通知开关/导航与工具栏，排除命令正文、网关、webhook/secret、全会话 Spec 布局与日报。实际合并 DTO 写前校验，读写响应预算 64 KiB；完整编辑接口保留。
 - 前端 `useUserPreferences` 使用独立 `[user-preferences, ui, userId, authGeneration]` 与 30 秒 stale；完整编辑页用 `useUserPreferencesDetail/useUpdateUserPreferencesDetail`，瘦 DTO 不写进完整缓存，未载入字段不靠默认值保存。认证代际变化取消并移除旧偏好/身份查询；账户偏好事件使 UI/detail/当前 Spec 布局一起失效。runtime 用独立 `[settings-runtime, authGeneration]`（30 秒 stale/60 秒 GC），更新成功只写该瘦缓存；鉴权外壳的 `useRuntimeProjectionSync` 接 settings/catalog 标记与重连失效，换认证取消旧读并移除旧 runtime/options，关闭菜单不因失效发 GET。缓存键及单飞身份只包含非秘密代际，不序列化原始凭据。
@@ -119,6 +120,7 @@ verified_at: cdbcd23a7edfbf90c3b767cfe202fbfcecfac000
 - `server/lib/settings/types.ts`：`NarraForkSettings` 类型。
 - `server/lib/narrafork-home.ts`：数据目录解析。
 
+- 运维配置 `workspace.worktreeDisposableFiles` 仅从服务端设置文件读取（不开放 API 修改），默认无豁免。按 Git `repositoryKey` 指定最多 1024 个确切的 Git 相对文件名组成的数组，例如 `dist/report.js`；不接受通配或目录授权。它只影响工作树删除时的忽略项确认，`.env`、数据库、附件等敏感项仍不能自动丢弃。
 ## 改它时
 - 改轻投影：`frontend/lib/api/settings.test.ts`、`tests/server/routes/user-preferences.test.ts` 与 `useUserPreferencesChangeSync.test.tsx` 覆盖预算、源头白名单、单 Spec JSON 点读/原位写、身份切换与 UI/detail 分离；不得用瘦缓存默认值回写未加载字段。runtime/model 的三态/不路由测试见[模型目录](../agent/model-catalog/catalog.md)。
 - 新增设置项：`settings/types.ts`（类型）、`settings/defaults.ts`（默认值 + `SETTING_DOCS` 文档，`settings-docs.test.ts` 要求每个可编辑叶子都有文档，缺了会失败）、`routes/settings.ts` 的 `updateSettingsSchema`（管理员可写才加）、`useInstanceSettings` 与对应设置页；废弃旧键放进 `stripObsoleteSettingsKeys`。

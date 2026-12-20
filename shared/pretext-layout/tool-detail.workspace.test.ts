@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { type WorktreeListResult, worktreeListPreview } from "../narrator-worktrees";
+import { worktreeListPreview, type WorktreeListResult } from "../narrator-worktrees";
 import { classifyToolDetail, type ToolMetaRow } from "./tool-detail";
 import { projectToolIO } from "./tool-io-projection";
 

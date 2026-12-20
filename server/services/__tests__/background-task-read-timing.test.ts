@@ -17,9 +17,8 @@ mock.module("../narrator-session", () => ({
 	isNarratorActive: () => false,
 	isLoopRunning: () => false,
 }));
-const { backgroundTaskService: service, encodeBackgroundTaskListCursor } = await import(
-	"../background-task-service"
-);
+const { backgroundTaskService: service, encodeBackgroundTaskListCursor } =
+	await import("../background-task-service");
 const { backgroundOccupancyStore } = await import("../background-occupancy-store");
 const parent = "private-parent";
 const taskId = "private-task";

@@ -93,21 +93,19 @@ async function tasks(
 ): Promise<{ written: Written; tasks: OutlineOpResult[] }> {
 	const written = await write(spaceId, who, [
 		{ op: "insert", tempId: "page", parent: null, content: "Work" },
-		...items.map(
-			(item): OutlineOp => ({
-				op: "insert",
-				parent: { tempId: "page" },
-				content: item.title,
-				...(item.alias ? { alias: item.alias } : {}),
-				task: {
-					status: item.status ?? "todo",
-					...(item.assignee ? { assignee: item.assignee } : {}),
-					...(item.depends
-						? { depends: item.depends.map((target) => ({ target, label: null })) }
-						: {}),
-				},
-			}),
-		),
+		...items.map((item): OutlineOp => ({
+			op: "insert",
+			parent: { tempId: "page" },
+			content: item.title,
+			...(item.alias ? { alias: item.alias } : {}),
+			task: {
+				status: item.status ?? "todo",
+				...(item.assignee ? { assignee: item.assignee } : {}),
+				...(item.depends
+					? { depends: item.depends.map((target) => ({ target, label: null })) }
+					: {}),
+			},
+		})),
 	]);
 	return { written, tasks: written.results.slice(1) };
 }

@@ -121,7 +121,7 @@ export function useReasoningTranslationLivePatches(
 	const replay = useCallback(() => {
 		if (narratorId === current.current.narratorId) applyLivePatch(current.current.store.apply);
 	}, [applyLivePatch, narratorId]);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: a newly loaded/replaced page needs replay
+	// a newly loaded/replaced page needs replay
 	useEffect(replay, [messages, replay]);
 	useNarratorWS(
 		narratorId,

@@ -228,7 +228,9 @@ export async function withPostgres<T>(
 					status: "blocked",
 					errorType: "environment",
 					reason: `PostgreSQL test image ${imageName} unavailable: ${(
-						pulled.stderr.trim() || pulled.stdout.trim() || `pull exit ${pulled.code}`
+						pulled.stderr.trim() ||
+						pulled.stdout.trim() ||
+						`pull exit ${pulled.code}`
 					).slice(-REASON_LIMIT)}`,
 				};
 		}

@@ -1,10 +1,10 @@
-import { COMMUNICATION_LIMITS, canonicalCommunicationPair } from "@shared/narrator-communication";
+import { canonicalCommunicationPair, COMMUNICATION_LIMITS } from "@shared/narrator-communication";
 import { and, eq, or, sql } from "drizzle-orm";
 import type { db } from "../../db";
 import {
-	narrators,
 	narratorCommunicationNodes as nodes,
 	narratorCommunicationPeers as peers,
+	narrators,
 } from "../../db/schema";
 import { AppError } from "../../lib/errors";
 import { generateId } from "../../lib/id";

@@ -2,9 +2,9 @@ import { resolve } from "node:path";
 import {
 	confirmedDiskFullEvidence,
 	type DiskAssessment,
+	diskSafetySettings,
 	DiskSpaceError,
 	type DiskSpaceMonitor,
-	diskSafetySettings,
 	diskSpaceMonitor,
 } from "../disk-safety";
 import type { DiskSafetySettings } from "../disk-safety-config";

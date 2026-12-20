@@ -7,9 +7,9 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useTranslation } from "react-i18next";
 import { readSubmittedForm, submittedText, useFormDelivery } from "./form-delivery";
 import { loadUiRuntime, type UiRuntime } from "./kit-client";
-import { httpUrl, type PreviewAction, PreviewActionBar } from "./PreviewActionBar";
-import { PreviewViewport, previewFrameStyle } from "./PreviewViewport";
 import { createPreviewShell, readPreviewTheme } from "./preview-shell";
+import { httpUrl, type PreviewAction, PreviewActionBar } from "./PreviewActionBar";
+import { previewFrameStyle, PreviewViewport } from "./PreviewViewport";
 import { readUiState, subscribeUiState, writeUiState } from "./shared-state";
 
 /**
@@ -118,13 +118,13 @@ export function InlineRender({
 		[runtime, failureMessage, request],
 	);
 	// A new document has not announced itself yet, whatever the previous one did.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: srcDoc is the trigger, not an input.
+	// srcDoc is the trigger, not an input.
 	useLayoutEffect(() => {
 		ready.current = false;
 		loads.current = 0;
 		setNavigated(false);
 	}, [srcDoc]);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: never retarget a confirmation when the call stops waiting or is replaced.
+	// never retarget a confirmation when the call stops waiting or is replaced.
 	useLayoutEffect(() => {
 		confirming.current = false;
 		setAction(null);
@@ -157,7 +157,7 @@ export function InlineRender({
 		target.postMessage({ type: "narrafork:ui-tree", nodes }, "*");
 	}, []);
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: source and live are read through `latest`; they are listed so each change schedules one coalesced post.
+	// source and live are read through `latest`; they are listed so each change schedules one coalesced post.
 	useEffect(() => {
 		cancelAnimationFrame(pending.current);
 		pending.current = requestAnimationFrame(post);

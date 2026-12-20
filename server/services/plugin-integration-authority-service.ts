@@ -9,20 +9,20 @@ import {
 	type Capability,
 	type PermissionConstraints,
 	type PermissionGrant,
-	type PermissionScope,
 	permissionGrantSchema,
+	type PermissionScope,
 } from "@server/lib/plugins/permissions";
 import type { CanonicalCapabilityId } from "@shared/integrations/capabilities";
 import type { ResourceScope } from "@shared/integrations/resources";
 import {
 	IntegrationAuthorityConflictError,
 	type IntegrationAuthorityService,
+	integrationAuthorityService,
 	type IntegrationAuthoritySnapshot,
 	type IntegrationAuthorityState,
 	type IntegrationCapabilityGrant,
 	type IntegrationCapabilityGrantInput,
 	type IntegrationGrantConstraints,
-	integrationAuthorityService,
 } from "./integration-authority-service";
 import {
 	type PermissionGrantInput,
@@ -266,16 +266,14 @@ export class PluginIntegrationAuthorityService {
 							const repaired = await this.replace(
 								pluginId,
 								targetInstallationId,
-								mirror.grants.map(
-									(grant): PermissionGrantInput => ({
-										capability: grant.capability,
-										scope: grant.scope,
-										...(grant.constraints === undefined ? {} : { constraints: grant.constraints }),
-										...(grant.expiresAt === undefined ? {} : { expiresAt: grant.expiresAt }),
-										grantId: grant.grantId,
-										grantedBy: grant.grantedBy,
-									}),
-								),
+								mirror.grants.map((grant): PermissionGrantInput => ({
+									capability: grant.capability,
+									scope: grant.scope,
+									...(grant.constraints === undefined ? {} : { constraints: grant.constraints }),
+									...(grant.expiresAt === undefined ? {} : { expiresAt: grant.expiresAt }),
+									grantId: grant.grantId,
+									grantedBy: grant.grantedBy,
+								})),
 								{ expectedRevision: set.revision, grantedBy: "authority-repair" },
 							);
 							return repaired.set;
@@ -769,16 +767,14 @@ export class PluginIntegrationAuthorityService {
 			await this.permissionStore.replace(
 				set.pluginId,
 				set.installationId,
-				set.grants.map(
-					(grant): PermissionGrant => ({
-						capability: grant.capability,
-						scope: grant.scope,
-						constraints: grant.constraints,
-						expiresAt: grant.expiresAt,
-						grantId: grant.grantId,
-						grantedBy: grant.grantedBy,
-					}),
-				),
+				set.grants.map((grant): PermissionGrant => ({
+					capability: grant.capability,
+					scope: grant.scope,
+					constraints: grant.constraints,
+					expiresAt: grant.expiresAt,
+					grantId: grant.grantId,
+					grantedBy: grant.grantedBy,
+				})),
 				{
 					expectedRevision: current.revision,
 					targetRevision: set.revision,

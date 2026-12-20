@@ -1127,7 +1127,7 @@ describe("plugin provider config route contract", () => {
 		// The route tests inject mocks with `as never`, which would hide a drift between
 		// ProviderConfigRouteService and PluginProviderConfigService. This assignment is
 		// the type-level check that the real service still satisfies the route contract;
-		// it fails at compile time (tsgo) if a method is renamed or its shape changes.
+		// it fails type checking if a method is renamed or its shape changes.
 		const assertAssignable = (service: PluginProviderConfigService): ProviderConfigRouteService =>
 			service;
 		expect(typeof assertAssignable).toBe("function");

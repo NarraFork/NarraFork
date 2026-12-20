@@ -52,7 +52,7 @@ async function drive<P, T>(
 			status: 200,
 			headers: { "content-type": contentType },
 		});
-		// biome-ignore lint/suspicious/noExplicitAny: fetch stub
+		// fetch stub
 	}) as any;
 	try {
 		const result = await run(provider);
@@ -77,7 +77,7 @@ describe("OpenAI chat completions", () => {
 			apiKey: "sk-test",
 			apiMode: "completions",
 			baseUrl: "https://api.openai.test/v1",
-			// biome-ignore lint/suspicious/noExplicitAny: test config subset
+			// test config subset
 		} as any);
 
 	test("sends response_format.json_schema and parses the payload", async () => {
@@ -156,7 +156,7 @@ describe("OpenAI Responses", () => {
 			apiKey: "sk-test",
 			apiMode: "responses",
 			baseUrl: "https://api.openai.test/v1",
-			// biome-ignore lint/suspicious/noExplicitAny: test config subset
+			// test config subset
 		} as any);
 
 	/** Responses SSE: text deltas, then a completion event (required by the parser). */
@@ -256,7 +256,7 @@ describe("Anthropic forced-tool mode", () => {
 			prefix: "anthropic",
 			apiKey: "sk-test",
 			baseUrl: "https://api.anthropic.test/v1",
-			// biome-ignore lint/suspicious/noExplicitAny: test config subset
+			// test config subset
 		} as any);
 
 	const toolSse = (args: string) =>
@@ -432,7 +432,7 @@ describe("Gemini responseSchema", () => {
 			prefix: "gemini",
 			apiKey: "gm-test",
 			baseUrl: "https://generativelanguage.test/v1beta",
-			// biome-ignore lint/suspicious/noExplicitAny: test config subset
+			// test config subset
 		} as any);
 
 	const geminiSse = (text: string) =>

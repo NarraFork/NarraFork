@@ -93,24 +93,25 @@ afterAll(() => {
 });
 
 describe("ShareFile cannot publish private request recordings", () => {
-	test.each([
-		0, 1, 2, 3, 4, 5,
-	])("refuses private directory %s, files, compression and multi-file archives", async (index) => {
-		const directory = recordingRoots[index];
-		const file = join(directory, "request.json");
-		for (const args of [
-			{ path: file },
-			{ path: file, compress: true },
-			{ path: directory },
-			{ path: [ordinary, file] },
-			{ path: [ordinary, directory] },
-		]) {
-			const result = await shareFileTool.execute(args, context());
-			expect(result.isError).toBe(true);
-			expect(result.output).toBe(SECRET_PATH_REFUSAL);
-			expect(result.metadata?.shareId).toBeUndefined();
-		}
-	});
+	test.each([0, 1, 2, 3, 4, 5])(
+		"refuses private directory %s, files, compression and multi-file archives",
+		async (index) => {
+			const directory = recordingRoots[index];
+			const file = join(directory, "request.json");
+			for (const args of [
+				{ path: file },
+				{ path: file, compress: true },
+				{ path: directory },
+				{ path: [ordinary, file] },
+				{ path: [ordinary, directory] },
+			]) {
+				const result = await shareFileTool.execute(args, context());
+				expect(result.isError).toBe(true);
+				expect(result.output).toBe(SECRET_PATH_REFUSAL);
+				expect(result.metadata?.shareId).toBeUndefined();
+			}
+		},
+	);
 	test("refuses a parent directory whose archive would include both private areas", async () => {
 		const result = await shareFileTool.execute({ path: narraforkDir }, context());
 		expect(result.isError).toBe(true);

@@ -36,9 +36,9 @@ import {
 	type TimelineLane,
 	type TimelineModelItem,
 	type TimelineToolItem,
+	type TimelineTurnsResponse,
 	type TimelineTurnStatus,
 	type TimelineTurnSummary,
-	type TimelineTurnsResponse,
 	type TurnTimelineResponse,
 } from "@shared/narrator-timeline";
 import {
@@ -503,20 +503,18 @@ async function derivedTurns(
 	]);
 	const total = Number(totals[0]?.n ?? rows.length);
 	const page = rows.slice(0, limit);
-	const turns = page.map(
-		(row, i): TimelineTurnSummary => ({
-			id: `msg:${row.id}`,
-			index: total - i,
-			status: "completed",
-			startedAt: row.createdAt,
-			// Rows are newest first: a turn ends where the next-newer input begins. The newest
-			// turn's end is resolved from real activity when it is opened.
-			endedAt: i === 0 ? (before ?? null) : page[i - 1].createdAt,
-			stopReason: null,
-			triggerExcerpt: excerpt(row.text),
-			derived: true,
-		}),
-	);
+	const turns = page.map((row, i): TimelineTurnSummary => ({
+		id: `msg:${row.id}`,
+		index: total - i,
+		status: "completed",
+		startedAt: row.createdAt,
+		// Rows are newest first: a turn ends where the next-newer input begins. The newest
+		// turn's end is resolved from real activity when it is opened.
+		endedAt: i === 0 ? (before ?? null) : page[i - 1].createdAt,
+		stopReason: null,
+		triggerExcerpt: excerpt(row.text),
+		derived: true,
+	}));
 	return { turns, hasMore: rows.length > limit };
 }
 

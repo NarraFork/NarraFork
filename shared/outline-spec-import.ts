@@ -174,12 +174,7 @@ export function isSpecLossRuleSid(sid: string): boolean {
 
 /** `SpecLossKind` of `shared/spec-content-loss.ts`, restated for the API. */
 export type OutlineSpecLossKind =
-	| "table"
-	| "html"
-	| "image"
-	| "taskItem"
-	| "footnote"
-	| "frontMatter";
+	"table" | "html" | "image" | "taskItem" | "footnote" | "frontMatter";
 
 /**
  * One place where a save from the old Spec panel may have swallowed content: the file, the save,

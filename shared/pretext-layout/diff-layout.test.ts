@@ -15,13 +15,13 @@ import {
 } from "./diff-core";
 import {
 	type DiffLayoutOptions,
-	type DiffRowLayout,
-	type DiffRowsLayout,
-	type DiffTypography,
 	diffPositionAtOffset,
 	diffRowAtOffset,
 	diffRowBodyTop,
+	type DiffRowLayout,
+	type DiffRowsLayout,
 	diffRowTarget,
+	type DiffTypography,
 	diffTypography,
 	diffVisualLineAtColumn,
 	estimatedDiffRowTop,
@@ -32,9 +32,8 @@ import { parseUnifiedDiff } from "./parse-unified-diff";
 import { resetTypographyForTest, setTypography } from "./typography";
 import { findVisibleRange, spacerHeights } from "./vlist-virtualization";
 
-const { installCanvasStub } = await import(
-	"../../frontend/components/narrator/vlist/measure/test-canvas-stub"
-);
+const { installCanvasStub } =
+	await import("../../frontend/components/narrator/vlist/measure/test-canvas-stub");
 beforeAll(() => installCanvasStub());
 afterEach(() => resetTypographyForTest());
 const line = (content: string): DiffLine => ({ type: "context", content });

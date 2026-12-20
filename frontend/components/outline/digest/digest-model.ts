@@ -32,7 +32,7 @@ import {
 	type OutlineDigestTaskView,
 } from "@shared/outline-digest";
 import { outlineTargetPath } from "../../../lib/outline-href";
-import { type OutlineTarget, outlineBlockTarget } from "../outline-nav";
+import { outlineBlockTarget, type OutlineTarget } from "../outline-nav";
 
 /** Items the compact view lists per section (代你做的 is listed in full). */
 export const DIGEST_COMPACT_ITEMS = 3;

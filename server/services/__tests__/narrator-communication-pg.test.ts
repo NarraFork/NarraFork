@@ -8,9 +8,9 @@ import { cleanDb, getTestDb } from "../../../tests/setup";
 import {
 	assertCommunicationSendAuthorizedPg,
 	assertUserCommunicationAdmissionPg,
-	type CommunicationPgTx,
 	commitUserCommunicationAdmissionPg,
 	communicationCandidateSearchGuardPg,
+	type CommunicationPgTx,
 	withCommunicationPgTransaction,
 } from "../narrator-communication/postgres";
 import { createCommunicationTargetReader } from "../narrator-communication/reader";
@@ -89,38 +89,38 @@ beforeEach(() => {
 	seed();
 });
 afterAll(() => sqlite.close());
-test.each([
-	"acl",
-	"authority",
-])("serializable PG authorization cannot combine source %s revocation with a later target grant", async (kind) => {
-	let changed = false;
-	const mutate = (query: string) => {
-		const atBoundary =
-			kind === "acl"
-				? query.startsWith("SELECT n.id FROM narrators n")
-				: query.includes("AS project_traits");
-		if (changed || !atBoundary) return;
-		changed = true;
-		if (kind === "acl") sqlite.run("DELETE FROM acl_grants WHERE scope_id='source'");
-		else
-			sqlite.run(
-				"INSERT INTO integration_resource_bindings(id,resource_type,resource_id,source_type,source_id,authority_type,authority_id,state,created_at,updated_at) VALUES ('binding','narrator','source','plugin','plugin','plugin_installation','plugin','active',?,?)",
-				[now, now],
-			);
-		grant("target");
-	};
-	const fixture = snapshotDatabase(mutate);
-	await expect(
-		withCommunicationPgTransaction(fixture.database, (tx) =>
-			assertCommunicationSendAuthorizedPg(tx, "source", "target"),
-		),
-	).rejects.toMatchObject({ code: "COMMUNICATION_DENIED" });
-	expect(changed).toBe(true);
-	expect(fixture.configs).toEqual([{ isolationLevel: "serializable" }]);
-	expect(sqlite.query("SELECT count(*) AS n FROM narrator_communication_peers").get()).toEqual({
-		n: 0,
-	});
-});
+test.each(["acl", "authority"])(
+	"serializable PG authorization cannot combine source %s revocation with a later target grant",
+	async (kind) => {
+		let changed = false;
+		const mutate = (query: string) => {
+			const atBoundary =
+				kind === "acl"
+					? query.startsWith("SELECT n.id FROM narrators n")
+					: query.includes("AS project_traits");
+			if (changed || !atBoundary) return;
+			changed = true;
+			if (kind === "acl") sqlite.run("DELETE FROM acl_grants WHERE scope_id='source'");
+			else
+				sqlite.run(
+					"INSERT INTO integration_resource_bindings(id,resource_type,resource_id,source_type,source_id,authority_type,authority_id,state,created_at,updated_at) VALUES ('binding','narrator','source','plugin','plugin','plugin_installation','plugin','active',?,?)",
+					[now, now],
+				);
+			grant("target");
+		};
+		const fixture = snapshotDatabase(mutate);
+		await expect(
+			withCommunicationPgTransaction(fixture.database, (tx) =>
+				assertCommunicationSendAuthorizedPg(tx, "source", "target"),
+			),
+		).rejects.toMatchObject({ code: "COMMUNICATION_DENIED" });
+		expect(changed).toBe(true);
+		expect(fixture.configs).toEqual([{ isolationLevel: "serializable" }]);
+		expect(sqlite.query("SELECT count(*) AS n FROM narrator_communication_peers").get()).toEqual({
+			n: 0,
+		});
+	},
+);
 test("the same controlled READ COMMITTED fixture demonstrates the forbidden mixed-ACL acceptance", async () => {
 	let changed = false;
 	const tx = adapter(sqlite, (query) => {
@@ -179,52 +179,62 @@ test.each([
 	["same", "target"],
 	["different", "source"],
 	["different", "target"],
-] as const)("PG SQL rejects a %s-group admission after %s archives, before examining topology", async (group, endpoint) => {
-	grant("target");
-	if (group === "different")
-		sqlite.run(
-			"UPDATE narrator_communication_nodes SET parent_narrator_id=NULL WHERE narrator_id='target'",
+] as const)(
+	"PG SQL rejects a %s-group admission after %s archives, before examining topology",
+	async (group, endpoint) => {
+		grant("target");
+		if (group === "different")
+			sqlite.run(
+				"UPDATE narrator_communication_nodes SET parent_narrator_id=NULL WHERE narrator_id='target'",
+			);
+		const prepared = {
+			sourceNarratorId: "source",
+			userId: "writer",
+			targetNarratorIds: ["target"],
+		};
+		await assertUserCommunicationAdmissionPg(adapter(sqlite), prepared);
+		sqlite.run("UPDATE narrators SET status='archived' WHERE id=?", [endpoint]);
+		const queries: string[] = [];
+		await expect(
+			commitUserCommunicationAdmissionPg(
+				adapter(sqlite, (sql) => queries.push(sql)),
+				prepared,
+				{ admissionId: "stale" },
+			),
+		).rejects.toMatchObject({ code: "COMMUNICATION_DENIED" });
+		expect(queries.filter((sql) => sql.startsWith("SELECT n.id FROM narrators n"))).toHaveLength(
+			endpoint === "source" ? 1 : 2,
 		);
-	const prepared = { sourceNarratorId: "source", userId: "writer", targetNarratorIds: ["target"] };
-	await assertUserCommunicationAdmissionPg(adapter(sqlite), prepared);
-	sqlite.run("UPDATE narrators SET status='archived' WHERE id=?", [endpoint]);
-	const queries: string[] = [];
-	await expect(
-		commitUserCommunicationAdmissionPg(
-			adapter(sqlite, (sql) => queries.push(sql)),
-			prepared,
-			{ admissionId: "stale" },
-		),
-	).rejects.toMatchObject({ code: "COMMUNICATION_DENIED" });
-	expect(queries.filter((sql) => sql.startsWith("SELECT n.id FROM narrators n"))).toHaveLength(
-		endpoint === "source" ? 1 : 2,
-	);
-	expect(
-		queries
-			.filter((sql) => sql.startsWith("SELECT n.id FROM narrators n"))
-			.every((sql) => sql.includes("n.status <> 'archived'") && sql.endsWith("FOR SHARE")),
-	).toBe(true);
-	expect(queries.some((sql) => sql.includes("narrator_communication_"))).toBe(false);
-	expect(sqlite.query("SELECT id FROM narrator_communication_peers").all()).toEqual([]);
-});
+		expect(
+			queries
+				.filter((sql) => sql.startsWith("SELECT n.id FROM narrators n"))
+				.every((sql) => sql.includes("n.status <> 'archived'") && sql.endsWith("FOR SHARE")),
+		).toBe(true);
+		expect(queries.some((sql) => sql.includes("narrator_communication_"))).toBe(false);
+		expect(sqlite.query("SELECT id FROM narrator_communication_peers").all()).toEqual([]);
+	},
+);
 
 test.each([
 	["source", undefined],
 	["target", undefined],
 	["source", "manual-connect"],
 	["target", "manual-connect"],
-] as const)("PG exact candidate guard rereads persisted status of %s (%s)", async (endpoint, purpose) => {
-	grant("target");
-	const tx = adapter(sqlite);
-	const options = { liveTargetId: "target", purpose };
-	await expect(
-		communicationCandidateSearchGuardPg(tx, "source", "writer", options),
-	).resolves.toMatchObject({ backend: "postgres" });
-	sqlite.run("UPDATE narrators SET status='archived' WHERE id=?", [endpoint]);
-	await expect(
-		communicationCandidateSearchGuardPg(tx, "source", "writer", options),
-	).rejects.toMatchObject({ code: "COMMUNICATION_DENIED" });
-});
+] as const)(
+	"PG exact candidate guard rereads persisted status of %s (%s)",
+	async (endpoint, purpose) => {
+		grant("target");
+		const tx = adapter(sqlite);
+		const options = { liveTargetId: "target", purpose };
+		await expect(
+			communicationCandidateSearchGuardPg(tx, "source", "writer", options),
+		).resolves.toMatchObject({ backend: "postgres" });
+		sqlite.run("UPDATE narrators SET status='archived' WHERE id=?", [endpoint]);
+		await expect(
+			communicationCandidateSearchGuardPg(tx, "source", "writer", options),
+		).rejects.toMatchObject({ code: "COMMUNICATION_DENIED" });
+	},
+);
 
 test("PG manual candidate SQL uses the viewer, without widening the default or Send authority", async () => {
 	// Writer already has a grant to the other user's source and owns a private target.

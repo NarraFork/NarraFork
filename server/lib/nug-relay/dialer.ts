@@ -7,7 +7,6 @@
  * internal network addresses. Only upstream AI API hosts are dialable.
  */
 import { isIP } from "node:net";
-
 import type { Socket } from "bun";
 
 export interface DialTarget {

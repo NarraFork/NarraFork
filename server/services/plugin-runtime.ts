@@ -4,22 +4,22 @@ import { generateId } from "@server/lib/id";
 import { logger } from "@server/lib/logger";
 import {
 	type JsonRpcEnvelope,
+	jsonRpcEnvelopeSchema,
 	type JsonRpcNotification,
 	type JsonRpcRequest,
 	type JsonRpcResponse,
-	jsonRpcEnvelopeSchema,
 	NARRAFORK_RPC_PROTOCOL,
 	PLUGIN_TO_HOST_FEATURES,
-	type PluginToHostFeature,
 	pluginHelloParamsSchema,
+	type PluginToHostFeature,
 } from "@server/lib/plugins/protocol";
 import { spawnWindowsPluginProcess } from "@server/lib/plugins/windows-plugin-process";
 import { WorkerCleanupError, WorkerHandle } from "@server/lib/worker-runtime/lifecycle";
 import { TaskQueue } from "@server/lib/worker-runtime/queue";
 import {
 	type PluginHealthRegistry,
-	type PluginHealthSample,
 	pluginHealthRegistry,
+	type PluginHealthSample,
 } from "./plugin-health";
 import {
 	PluginRpcConnection,
@@ -146,13 +146,7 @@ export class PluginRuntimeError extends Error {
 	readonly phase?: string;
 	readonly retryable: boolean;
 	readonly kind:
-		| "spawn"
-		| "transport"
-		| "protocol"
-		| "timeout"
-		| "cancelled"
-		| "handshake"
-		| "shutdown";
+		"spawn" | "transport" | "protocol" | "timeout" | "cancelled" | "handshake" | "shutdown";
 
 	constructor(
 		message: string,

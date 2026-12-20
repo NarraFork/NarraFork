@@ -18,10 +18,8 @@ drizzle/meta/*
 
 frontend/routeTree.gen.ts
 server/generated/
-# The embedded draw.io editor is extracted at build time from the pinned war
-# (vendor/drawio/version.json) by `bun run prepare:drawio`; ~27 MB of third-party
-# bundles and icons, never a source file of ours.
-frontend/public/drawio/
+# Public assets are flat. Keep leftover generated trees out of source control.
+frontend/public/*/
 *.db
 *.db-journal
 *.db-wal
@@ -45,7 +43,24 @@ analyze2/
 *.heapsnapshot
 script/
 scripts/*
+# Keep tracked scripts in Bun's project-wide lint and formatting scope.
+!scripts/build-cross-platform.ts
+!scripts/distribute-github-binaries-123.ts
+!scripts/download-parcel-watcher.ts
+!scripts/dump-responses-sse.ts
+!scripts/release.ts
+!scripts/run-ci-tests.ts
+!scripts/smoke-editor-cache-fixture.tsx
+!scripts/sql-trace-report.ts
+!scripts/test-codex-spark-reasoning.ts
+!scripts/test-openai-tools.ts
+!scripts/test-responses-e2e-bob.ts
+!scripts/test-responses-e2e.ts
+!scripts/test-responses-history.ts
+!scripts/test-responses-tools.ts
+!scripts/test-responses-usage.ts
 !scripts/check-style-tokens.ts
+!scripts/test-files.ts
 !scripts/summarize-ci-tests.py
 !scripts/ci-native-diagnostics.ts
 # Merges a CI run's shard timing artifacts into .github/test-timings.json.
@@ -174,12 +189,6 @@ drizzle-postgres/meta/_generation_pending.json
 !scripts/finalize-sqlite-resource-migration.ts
 !scripts/lib/__tests__/finalize-sqlite-resource-migration.test.ts
 !scripts/lib/__tests__/generate-sqlite-migrations.test.ts
-# Build-time extraction of the embedded draw.io editor: the script, its test and the
-# pinned version/whitelist must exist in a fresh clone or the release build cannot run.
-!scripts/prepare-drawio-assets.ts
-!scripts/__tests__/
-scripts/__tests__/*
-!scripts/__tests__/prepare-drawio-assets.test.ts
 # Generated model-history trigger contracts and their migration fixtures must ship with the generators.
 !scripts/lib/generated-model-history-triggers.ts
 !scripts/lib/narrator-counter-retirement.ts

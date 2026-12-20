@@ -609,9 +609,9 @@ export class FileChangeRetentionInventory {
 				inconsistent.length || !metadataValid
 					? "unknown"
 					: references.length ||
-							reasons.some((reason) =>
+						  reasons.some((reason) =>
 								["within_grace_period", "active_blob_lease", "catalog_not_ready"].includes(reason),
-							)
+						  )
 						? "retained"
 						: "unknown",
 			potentiallyUnreferenced: !references.length && indexedComplete,

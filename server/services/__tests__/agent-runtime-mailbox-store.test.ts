@@ -82,61 +82,66 @@ beforeEach(() => {
 afterAll(async () => await closeRuntimeTestDb(sqlite));
 
 describe("durable mailbox storage against generated migrations", () => {
-	test.each([
-		"assignment",
-		"receipt",
-	] as const)("pending %s discard rolls back with its links; adopted history deletion preserves them", (kind) => {
-		const queued = accepted(store.enqueue(input("discard")));
-		const messageId = queued.recipientMessageId as string;
-		const task = {
-			sourceInboxId: kind === "assignment" ? messageId : "original-task",
-			senderId: "sender",
-			recipientId: "recipient",
-			text: "task",
-			createdAt: time,
-			receiptInboxId: kind === "receipt" ? messageId : null,
-		};
-		db.insert(agentMessageTasks).values(task).run();
-		const readTask = () => db.select().from(agentMessageTasks).get();
-		sqlite.exec(
-			`CREATE TEMP TRIGGER reject_discard BEFORE ${kind === "assignment" ? "DELETE" : "UPDATE OF receipt_inbox_id"} ON agent_message_tasks BEGIN SELECT RAISE(ABORT, 'discard fault'); END`,
-		);
-		try {
-			expect(() =>
-				store.cancel(queued.deliveryId as string, "discard", undefined, {
+	test.each(["assignment", "receipt"] as const)(
+		"pending %s discard rolls back with its links; adopted history deletion preserves them",
+		(kind) => {
+			const queued = accepted(store.enqueue(input("discard")));
+			const messageId = queued.recipientMessageId as string;
+			const task = {
+				sourceInboxId: kind === "assignment" ? messageId : "original-task",
+				senderId: "sender",
+				recipientId: "recipient",
+				text: "task",
+				createdAt: time,
+				receiptInboxId: kind === "receipt" ? messageId : null,
+			};
+			db.insert(agentMessageTasks).values(task).run();
+			const readTask = () => db.select().from(agentMessageTasks).get();
+			sqlite.exec(
+				`CREATE TEMP TRIGGER reject_discard BEFORE ${kind === "assignment" ? "DELETE" : "UPDATE OF receipt_inbox_id"} ON agent_message_tasks BEGIN SELECT RAISE(ABORT, 'discard fault'); END`,
+			);
+			try {
+				expect(() =>
+					store.cancel(queued.deliveryId as string, "discard", undefined, {
+						discardPendingAgentMessage: true,
+					}),
+				).toThrow("discard fault");
+				expect(
+					db
+						.select({ state: narratorBufferedMessages.state })
+						.from(narratorBufferedMessages)
+						.where(eq(narratorBufferedMessages.id, queued.id))
+						.get()?.state,
+				).toBe("queued");
+				expect(readTask()).toEqual(task);
+			} finally {
+				sqlite.exec("DROP TRIGGER reject_discard");
+			}
+			const saved = materializeOne();
+			expect(
+				store.ackAdopted(
+					saved.deliveryId as string,
+					"recipient",
+					saved.recipientRefId as string,
+					1,
+				),
+			).toBe(true);
+			expect(
+				store.cancel(saved.deliveryId as string, "discard", undefined, {
 					discardPendingAgentMessage: true,
 				}),
-			).toThrow("discard fault");
-			expect(
-				db
-					.select({ state: narratorBufferedMessages.state })
-					.from(narratorBufferedMessages)
-					.where(eq(narratorBufferedMessages.id, queued.id))
-					.get()?.state,
-			).toBe("queued");
-			expect(readTask()).toEqual(task);
-		} finally {
-			sqlite.exec("DROP TRIGGER reject_discard");
-		}
-		const saved = materializeOne();
-		expect(
-			store.ackAdopted(saved.deliveryId as string, "recipient", saved.recipientRefId as string, 1),
-		).toBe(true);
-		expect(
-			store.cancel(saved.deliveryId as string, "discard", undefined, {
-				discardPendingAgentMessage: true,
-			}),
-		).toBe(false);
-		db.transaction((tx) => {
-			tx.delete(narratorMessageRefs)
-				.where(eq(narratorMessageRefs.id, saved.recipientRefId as string))
-				.run();
-			store.updateRecipientRef(tx, "recipient", saved.recipientRefId as string, {
-				kind: "deleted",
+			).toBe(false);
+			db.transaction((tx) => {
+				tx.delete(narratorMessageRefs)
+					.where(eq(narratorMessageRefs.id, saved.recipientRefId as string))
+					.run();
+				store.updateRecipientRef(tx, "recipient", saved.recipientRefId as string, {
+					kind: "deleted",
+				});
 			});
-		});
-		expect(readTask()).toEqual(task);
-	});
+			expect(readTask()).toEqual(task);
+		},
+	);
 	test("human reply policy commits with message/ref/claim and rolls back on the last write", () => {
 		const chinese = { locale: "zh-CN" as const, replyInUserLanguage: true };
 		const english = { locale: "en" as const, replyInUserLanguage: false };
@@ -323,28 +328,27 @@ describe("durable mailbox storage against generated migrations", () => {
 			.all() as Array<{ detail: string }>;
 		expect(queryPlan.some((row) => row.detail.includes("idx_nbm_claim_recovery"))).toBe(true);
 	});
-	test.each([
-		"queued",
-		"materialized",
-		"cancelled",
-	] as const)("same receipt wins over oversized retry payload and deleted sender (%s)", async (state) => {
-		const first = accepted(store.enqueue(input()));
-		if (state === "materialized") materializeOne();
-		if (state === "cancelled") store.cancel(first.deliveryId as string, "cancelled");
-		db.delete(narrators).where(eq(narrators.id, "sender")).run();
-		const retry = store.enqueue(
-			input("receipt", {
-				text: "x".repeat(L.agentBodyBytes + 1),
-				projectedByteSize: L.agentProjectedBytes + 1,
-				metadata: { wrapping: "x".repeat(L.metadataBytes + 1) },
-			}),
-		);
-		expect(retry.status).toBe("duplicate");
-		expect(accepted(retry)).toMatchObject({ deliveryId: first.deliveryId, state });
-		expect(await store.list("recipient")).toHaveLength(1);
-		expect(() => store.enqueue(input("receipt", { sourceAttempt: 0 }))).toThrow("attempt");
-		expect(() => store.enqueue(input("", { projectedByteSize: 0 }))).toThrow("identity");
-	});
+	test.each(["queued", "materialized", "cancelled"] as const)(
+		"same receipt wins over oversized retry payload and deleted sender (%s)",
+		async (state) => {
+			const first = accepted(store.enqueue(input()));
+			if (state === "materialized") materializeOne();
+			if (state === "cancelled") store.cancel(first.deliveryId as string, "cancelled");
+			db.delete(narrators).where(eq(narrators.id, "sender")).run();
+			const retry = store.enqueue(
+				input("receipt", {
+					text: "x".repeat(L.agentBodyBytes + 1),
+					projectedByteSize: L.agentProjectedBytes + 1,
+					metadata: { wrapping: "x".repeat(L.metadataBytes + 1) },
+				}),
+			);
+			expect(retry.status).toBe("duplicate");
+			expect(accepted(retry)).toMatchObject({ deliveryId: first.deliveryId, state });
+			expect(await store.list("recipient")).toHaveLength(1);
+			expect(() => store.enqueue(input("receipt", { sourceAttempt: 0 }))).toThrow("attempt");
+			expect(() => store.enqueue(input("", { projectedByteSize: 0 }))).toThrow("identity");
+		},
+	);
 	test("first acceptance requires a source narrator and rejection does not reserve quota or sequence", async () => {
 		expect(() => store.enqueue(input("missing", { sourceNarratorId: "missing" }))).toThrow(
 			"source narrator does not exist",
@@ -542,66 +546,66 @@ describe("durable mailbox storage against generated migrations", () => {
 				.get()?.consumed,
 		).toBeNull();
 	});
-	test.each([
-		false,
-		true,
-	])("edited revision has independent durable adoption without rewriting original Send (adopted=%s)", async (originalAdopted) => {
-		store.enqueue(input());
-		const row = materializeOne();
-		const deliveryId = row.deliveryId as string;
-		const refId = row.recipientRefId as string;
-		if (originalAdopted)
-			expect(store.ackAdopted(deliveryId, "recipient", refId, 1, time)).toBe(true);
-		db.transaction((tx) =>
-			store.updateRecipientRef(tx, "recipient", refId, {
-				kind: "semantic_edit",
-				messageId: row.currentMessageId as string,
-			}),
-		);
-		expect(await store.getByDelivery(deliveryId)).toMatchObject({
-			contentRevision: 1,
-			currentRevision: 2,
-			currentAdoptedRevision: null,
-			currentAdoptedAt: null,
-			adoptedAt: originalAdopted ? time : null,
-		});
-		expect(store.ackCurrentRevision(deliveryId, "recipient", refId, 1)).toBe(false);
-		expect(store.ackCurrentRevision(deliveryId, "fork", refId, 2)).toBe(false);
-		expect(store.ackCurrentRevision(deliveryId, "recipient", "fork-ref", 2)).toBe(false);
-		const coldStore = createMailboxStore(db);
-		const editedAt = "2026-09-09T00:01:00.000Z";
-		expect(coldStore.ackCurrentRevision(deliveryId, "recipient", refId, 2, editedAt)).toBe(true);
-		expect(await coldStore.getByDelivery(deliveryId)).toMatchObject({
-			contentRevision: 1,
-			receiptDisposition: "superseded",
-			adoptedRevision: originalAdopted ? 1 : null,
-			adoptedAt: originalAdopted ? time : null,
-			currentRevision: 2,
-			currentAdoptedRevision: 2,
-			currentAdoptedAt: editedAt,
-		});
-		expect(
-			db
-				.select({ consumed: narratorMessageRefs.injectionConsumedAt })
-				.from(narratorMessageRefs)
-				.where(eq(narratorMessageRefs.id, refId))
-				.get()
-				?.consumed?.toISOString(),
-		).toBe(editedAt);
-		expect(coldStore.ackAdopted(deliveryId, "recipient", refId, 1)).toBe(false);
-		db.transaction((tx) =>
-			store.updateRecipientRef(tx, "recipient", refId, {
-				kind: "semantic_edit",
-				messageId: row.currentMessageId as string,
-			}),
-		);
-		expect(coldStore.ackCurrentRevision(deliveryId, "recipient", refId, 2)).toBe(false);
-		expect(await coldStore.getByDelivery(deliveryId)).toMatchObject({
-			currentRevision: 3,
-			currentAdoptedAt: null,
-			adoptedAt: originalAdopted ? time : null,
-		});
-	});
+	test.each([false, true])(
+		"edited revision has independent durable adoption without rewriting original Send (adopted=%s)",
+		async (originalAdopted) => {
+			store.enqueue(input());
+			const row = materializeOne();
+			const deliveryId = row.deliveryId as string;
+			const refId = row.recipientRefId as string;
+			if (originalAdopted)
+				expect(store.ackAdopted(deliveryId, "recipient", refId, 1, time)).toBe(true);
+			db.transaction((tx) =>
+				store.updateRecipientRef(tx, "recipient", refId, {
+					kind: "semantic_edit",
+					messageId: row.currentMessageId as string,
+				}),
+			);
+			expect(await store.getByDelivery(deliveryId)).toMatchObject({
+				contentRevision: 1,
+				currentRevision: 2,
+				currentAdoptedRevision: null,
+				currentAdoptedAt: null,
+				adoptedAt: originalAdopted ? time : null,
+			});
+			expect(store.ackCurrentRevision(deliveryId, "recipient", refId, 1)).toBe(false);
+			expect(store.ackCurrentRevision(deliveryId, "fork", refId, 2)).toBe(false);
+			expect(store.ackCurrentRevision(deliveryId, "recipient", "fork-ref", 2)).toBe(false);
+			const coldStore = createMailboxStore(db);
+			const editedAt = "2026-09-09T00:01:00.000Z";
+			expect(coldStore.ackCurrentRevision(deliveryId, "recipient", refId, 2, editedAt)).toBe(true);
+			expect(await coldStore.getByDelivery(deliveryId)).toMatchObject({
+				contentRevision: 1,
+				receiptDisposition: "superseded",
+				adoptedRevision: originalAdopted ? 1 : null,
+				adoptedAt: originalAdopted ? time : null,
+				currentRevision: 2,
+				currentAdoptedRevision: 2,
+				currentAdoptedAt: editedAt,
+			});
+			expect(
+				db
+					.select({ consumed: narratorMessageRefs.injectionConsumedAt })
+					.from(narratorMessageRefs)
+					.where(eq(narratorMessageRefs.id, refId))
+					.get()
+					?.consumed?.toISOString(),
+			).toBe(editedAt);
+			expect(coldStore.ackAdopted(deliveryId, "recipient", refId, 1)).toBe(false);
+			db.transaction((tx) =>
+				store.updateRecipientRef(tx, "recipient", refId, {
+					kind: "semantic_edit",
+					messageId: row.currentMessageId as string,
+				}),
+			);
+			expect(coldStore.ackCurrentRevision(deliveryId, "recipient", refId, 2)).toBe(false);
+			expect(await coldStore.getByDelivery(deliveryId)).toMatchObject({
+				currentRevision: 3,
+				currentAdoptedAt: null,
+				adoptedAt: originalAdopted ? time : null,
+			});
+		},
+	);
 	test("old reserved address resolves after COW via covering lookup and remains a deleted tombstone", async () => {
 		store.enqueue(input());
 		const row = materializeOne();

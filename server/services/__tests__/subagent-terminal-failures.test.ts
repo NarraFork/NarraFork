@@ -149,70 +149,69 @@ test("ordinary run keeps its quota recovery JSON after terminal settlement", asy
 });
 
 describe("timed upstream refusal runtime", () => {
-	test.each([
-		"capacity",
-		"rate_limit",
-		"quota",
-	] as const)("%s retains its reason and stops after the shared wait budget", async (waitKind) => {
-		const resumeAt = Date.now() + 35_000;
-		const quotaResetAt = resumeAt - 5_000;
-		const { row, result, waitingRows } = await runPayment(
-			{
-				hasError: true,
-				modelUnavailable: {
-					message: "Upstream temporarily refused request",
-					model: "test-model",
-					provider: "anthropic",
-					providerPrefix: "paymenttest",
-					quotaProvider: "opencode",
+	test.each(["capacity", "rate_limit", "quota"] as const)(
+		"%s retains its reason and stops after the shared wait budget",
+		async (waitKind) => {
+			const resumeAt = Date.now() + 35_000;
+			const quotaResetAt = resumeAt - 5_000;
+			const { row, result, waitingRows } = await runPayment(
+				{
+					hasError: true,
+					modelUnavailable: {
+						message: "Upstream temporarily refused request",
+						model: "test-model",
+						provider: "anthropic",
+						providerPrefix: "paymenttest",
+						quotaProvider: "opencode",
+						waitKind,
+						resumeAt,
+						quotaResetAt,
+					},
+				},
+				"available",
+			);
+			expect(result.hasError).toBe(true);
+			expect(waitingRows.length).toBe(quotaWait.MAX_QUOTA_WAITS_PER_RUN);
+			for (const waiting of waitingRows) {
+				expect(waiting.status).toBe("waiting");
+				expect(JSON.parse(waiting.substatus ?? "[]")).toEqual([
+					waitKind === "quota" ? "quota_exhausted" : "model_unavailable",
+				]);
+				expect(JSON.parse(waiting.errorMessage ?? "{}")).toMatchObject({
+					type: waitKind === "quota" ? "quota_exhausted" : "model_unavailable",
 					waitKind,
 					resumeAt,
-					quotaResetAt,
-				},
-			},
-			"available",
-		);
-		expect(result.hasError).toBe(true);
-		expect(waitingRows.length).toBe(quotaWait.MAX_QUOTA_WAITS_PER_RUN);
-		for (const waiting of waitingRows) {
-			expect(waiting.status).toBe("waiting");
-			expect(JSON.parse(waiting.substatus ?? "[]")).toEqual([
-				waitKind === "quota" ? "quota_exhausted" : "model_unavailable",
-			]);
-			expect(JSON.parse(waiting.errorMessage ?? "{}")).toMatchObject({
-				type: waitKind === "quota" ? "quota_exhausted" : "model_unavailable",
+				});
+			}
+			expect(JSON.parse(row.errorMessage ?? "{}")).toMatchObject({
+				type: waitKind === "quota" ? "opencode_quota_exhausted" : "provider_wait_exhausted",
 				waitKind,
-				resumeAt,
+				reason: "wait-budget-spent",
+				quotaResetAt,
 			});
-		}
-		expect(JSON.parse(row.errorMessage ?? "{}")).toMatchObject({
-			type: waitKind === "quota" ? "opencode_quota_exhausted" : "provider_wait_exhausted",
-			waitKind,
-			reason: "wait-budget-spent",
-			quotaResetAt,
-		});
-	});
+		},
+	);
 
-	test.each([
-		"capacity",
-		"rate_limit",
-	] as const)("%s reports a too-distant retry without parking or claiming quota exhaustion", async (waitKind) => {
-		const { row } = await runPayment({
-			hasError: true,
-			modelUnavailable: {
-				message: "Upstream temporary refusal",
-				model: "test-model",
-				provider: "anthropic",
+	test.each(["capacity", "rate_limit"] as const)(
+		"%s reports a too-distant retry without parking or claiming quota exhaustion",
+		async (waitKind) => {
+			const { row } = await runPayment({
+				hasError: true,
+				modelUnavailable: {
+					message: "Upstream temporary refusal",
+					model: "test-model",
+					provider: "anthropic",
+					waitKind,
+					quotaResetAt: Date.now() + 9 * 86_400_000,
+				},
+			});
+			expect(JSON.parse(row.errorMessage ?? "{}")).toMatchObject({
+				type: "provider_wait_exhausted",
 				waitKind,
-				quotaResetAt: Date.now() + 9 * 86_400_000,
-			},
-		});
-		expect(JSON.parse(row.errorMessage ?? "{}")).toMatchObject({
-			type: "provider_wait_exhausted",
-			waitKind,
-			reason: "reset-beyond-budget",
-		});
-	});
+				reason: "reset-beyond-budget",
+			});
+		},
+	);
 
 	test("capacity wait interruption ends without an exhaustion payload or another request", async () => {
 		const { row, result, waitingRows } = await runPayment(

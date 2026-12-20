@@ -129,7 +129,7 @@ export function highlightSearchText(text: string, query: string): ReactNode {
 	const lowered = new Set(terms.map((term) => term.toLowerCase()));
 	return parts.map((part, i) =>
 		lowered.has(part.toLowerCase()) ? (
-			// biome-ignore lint/suspicious/noArrayIndexKey: stable split output
+			// stable split output
 			<Mark key={i} color="yellow">
 				{part}
 			</Mark>

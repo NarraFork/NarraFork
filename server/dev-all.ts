@@ -6,7 +6,7 @@
 
 import { realpath, stat } from "node:fs/promises";
 import { resolve } from "node:path";
-import { type Subprocess, spawn } from "bun";
+import { spawn, type Subprocess } from "bun";
 import {
 	DEFAULT_DEV_FRONTEND_PORT,
 	DEV_ALL_BACKEND_PORT,

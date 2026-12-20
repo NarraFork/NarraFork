@@ -282,9 +282,7 @@ export function getGlyphCacheSize(): number {
 
 /** `undefined` = not yet attempted, `null` = unavailable in this environment. */
 let measureCtx:
-	| { font: string; measureText: (text: string) => { width: number } }
-	| null
-	| undefined;
+	{ font: string; measureText: (text: string) => { width: number } } | null | undefined;
 
 function getMeasureContext() {
 	if (measureCtx !== undefined) return measureCtx;

@@ -140,8 +140,7 @@ export function buildLodMorphGeometry(input: LodMorphGeometryInput): LodMorphGeo
 		// fade) for that case — see clipFor.
 		const measuredIndex = documentIndex?.itemByKey(item.spec.key)?.index;
 		const measured = (measuredIndex == null ? undefined : items[measuredIndex]?.measured) as
-			| { rows?: { top: number; rowHeight: number; unitId?: string }[] }
-			| undefined;
+			{ rows?: { top: number; rowHeight: number; unitId?: string }[] } | undefined;
 		if (!measured?.rows) continue;
 		const clip = { top: geo.top, bottom: geo.top + geo.height };
 		for (const row of measured.rows) {

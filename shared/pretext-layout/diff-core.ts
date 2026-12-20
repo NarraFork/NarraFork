@@ -30,7 +30,7 @@
  * reader-dependent objects belongs in the shared source cache.
  */
 
-import { diffLines as computeLineDiff, diffWordsWithSpace } from "diff";
+import { computeLineDiff, computeWordDiff } from "./bounded-diff";
 import {
 	createSourceText,
 	normalizeSourceText,
@@ -39,6 +39,7 @@ import {
 	trimSourceText,
 } from "./source-text";
 
+export { MAX_WORD_DIFF_CHARS } from "./bounded-diff";
 export type { SourceTextRange } from "./source-text";
 
 export interface DiffSourcePoint {
@@ -140,7 +141,6 @@ export interface DiffLine {
 export const MAX_DIFF_LINES = 500;
 export const MAX_DIFF_INPUT_CHARS = 240_000;
 export const MAX_DIFF_HIGHLIGHT_CHARS = 80_000;
-export const MAX_WORD_DIFF_CHARS = 4_000;
 export const MAX_DIFF_LINE_CHARS = 4_000;
 
 /** Normalize line endings so CRLF/CR vs LF never shows up as a content edit. */
@@ -174,8 +174,8 @@ export function pairWordChanges(
 	removedLine: string,
 	addedLine: string,
 ): { removed: DiffWordChange[]; added: DiffWordChange[] } | null {
-	if (removedLine.length + addedLine.length > MAX_WORD_DIFF_CHARS) return null;
-	const chunks = diffWordsWithSpace(removedLine, addedLine);
+	const chunks = computeWordDiff(removedLine, addedLine);
+	if (!chunks) return null;
 	return {
 		removed: chunks.filter((c) => !c.added),
 		added: chunks.filter((c) => !c.removed),
@@ -185,7 +185,7 @@ export function pairWordChanges(
 function splitIntoLines(value: string): string[] {
 	if (!value) return [];
 	const lines = value.split("\n");
-	// diffLines keeps the trailing newline, which yields an empty final element.
+	// A trailing newline terminates the preceding row, not an extra empty row.
 	if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
 	return lines.map(clampLineContent);
 }
@@ -749,8 +749,7 @@ const DIFF_STATS_MAX_EDIT_LENGTH = 20_000;
  * caller must treat both the same way — by omitting the figure entirely:
  *   1. the input exceeds `MAX_DIFF_INPUT_CHARS` (or the caller's smaller
  *      `maxInputChars`)
- *   2. the computation exceeded its budget (`timeout` / `maxEditLength` above,
- *      which make `diffLines` return `undefined`)
+ *   2. the computation exceeded its time or edit-distance budget
  *
  * Rendering `+0 -0` for either case would state that the call changed nothing,
  * which is a worse error than saying nothing at all.
@@ -776,7 +775,6 @@ export function countDiffLineStats(
 		timeout: DIFF_STATS_TIMEOUT_MS,
 		maxEditLength: DIFF_STATS_MAX_EDIT_LENGTH,
 	});
-	// Both abort paths surface as `undefined` — the budget was exceeded.
 	if (!changes) return null;
 	let added = 0;
 	let removed = 0;

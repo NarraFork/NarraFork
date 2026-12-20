@@ -1,4 +1,4 @@
-import { type MessageBodySource, messageBody } from "../narrator-blocks/message-blocks";
+import { messageBody, type MessageBodySource } from "../narrator-blocks/message-blocks";
 /**
  * streaming-live-blocks.ts — Which block of the LIVE synthetic message is still
  * being written, as opposed to merely un-persisted.

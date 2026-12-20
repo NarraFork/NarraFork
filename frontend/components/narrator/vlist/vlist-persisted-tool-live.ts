@@ -230,7 +230,7 @@ export function usePersistedToolLive(
 	messagesRef.current = committedMessages;
 	const retainedRef = useRef(new Map<string, RetainedLive>());
 	const coalescerRef = useRef<PersistedToolLiveCoalescer | null>(null);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: a narrator switch must start a fresh coalescer
+	// a narrator switch must start a fresh coalescer
 	useEffect(() => {
 		const retained = new Map<string, RetainedLive>();
 		retainedRef.current = retained;

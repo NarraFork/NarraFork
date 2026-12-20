@@ -271,11 +271,9 @@ export async function buildRuntimeHistory(
 	let epoch = loading
 		? Object.hasOwn(loading, "epoch")
 			? loading.epoch
-			: await (await import("../narrator-epochs")).toolLoadingEpochOf(
-					options.narratorId,
-					sourceMessages,
-					options.attachmentSignal,
-				)
+			: await (
+					await import("../narrator-epochs")
+				).toolLoadingEpochOf(options.narratorId, sourceMessages, options.attachmentSignal)
 		: undefined;
 	// A new baseline absorbs old state updates, not the conversation's historical facts.
 	if (epoch?.prefix && epoch.markerId) {
@@ -291,17 +289,17 @@ export async function buildRuntimeHistory(
 		);
 	}
 	const prefixState = epoch?.prefix
-		? await (await import("../narrator-prefix-state")).loadPrefixState(
+		? await (
+				await import("../narrator-prefix-state")
+			).loadPrefixState(
 				{ ...epoch, prefix: epoch.prefix },
 				sourceMessages,
 				options.attachmentSignal,
 			)
 		: undefined;
-	modelMessages = await (await import("../narrator-prefix-state")).hydrateContextUpdates(
-		modelMessages,
-		options.attachmentSignal,
-		sourceMessages,
-	);
+	modelMessages = await (
+		await import("../narrator-prefix-state")
+	).hydrateContextUpdates(modelMessages, options.attachmentSignal, sourceMessages);
 	if (prefixState && epoch) {
 		modelMessages = projectFrozenSenders(modelMessages, prefixState.parts.get("senders"));
 		// Reconciliation may have appended updates after its original view. Keep the

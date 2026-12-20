@@ -29,8 +29,8 @@ import type { OutlineLiveUpdateRow } from "../store/port";
 import type { OutlineCanonicalContent, OutlineOp } from "../write";
 import { asOwnLiveWrite } from "./lane";
 import {
-	type ContentPlan,
 	contentOps,
+	type ContentPlan,
 	fitBody,
 	LIVE_SYNC_ACTOR,
 	OUTLINE_LIVE_HOOKS,

@@ -11,8 +11,8 @@ import {
 	CONTRACT_VERSION,
 	EVAL_DESCRIPTION,
 	METHODS,
-	RUNTIME_CONTRACT,
 	renderApiGuide,
+	RUNTIME_CONTRACT,
 } from "./contract";
 import { redactExperimentError } from "./error-redaction";
 import { challenges, GRADER_VERSION } from "./fixtures";
@@ -245,9 +245,8 @@ const evalTool = {
 
 async function makeAdapter(fullModel: string) {
 	const { getNugProviderConfig } = await import("../../server/lib/settings");
-	const { loadAllCachedNugModels, resolveNugModelMeta, getNugCachedModelHash } = await import(
-		"../../server/lib/nug-model-cache"
-	);
+	const { loadAllCachedNugModels, resolveNugModelMeta, getNugCachedModelHash } =
+		await import("../../server/lib/nug-model-cache");
 	loadAllCachedNugModels();
 	const prefix = fullModel.split(":")[0];
 	const config = getNugProviderConfig(prefix);

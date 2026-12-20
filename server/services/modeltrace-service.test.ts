@@ -36,13 +36,11 @@ mock.module("@server/lib/modeltrace", () => ({
 	MODELTRACE_MAX_TEXT_LENGTH: 10_000,
 }));
 
-const childRow = mock(
-	async (): Promise<{ traits: string[]; status: string; model?: string }> => ({
-		traits: ["modeltrace"],
-		status: "idle",
-		model: "configured:some-model",
-	}),
-);
+const childRow = mock(async (): Promise<{ traits: string[]; status: string; model?: string }> => ({
+	traits: ["modeltrace"],
+	status: "idle",
+	model: "configured:some-model",
+}));
 const startRequest = mock((..._args: unknown[]) => ({ id: "request", startTime: Date.now() }));
 const finishRequest = mock(async (..._args: unknown[]) => "request");
 mock.module("@server/lib/api-request-tracker", () => ({
@@ -108,9 +106,9 @@ const claim = mock((_id: string, _kind: string) => {
 	claimed = true;
 	return { release, isCurrent: () => true };
 });
-const calibrationRef = mock(
-	async (): Promise<{ id: string } | undefined> => ({ id: "return-ref" }),
-);
+const calibrationRef = mock(async (): Promise<{ id: string } | undefined> => ({
+	id: "return-ref",
+}));
 mock.module("@server/db", () => ({
 	db: {
 		query: {
@@ -201,9 +199,8 @@ Reflect.set(
 	legacyRounds,
 	new Map([["legacy-round", { plan: {}, expiresAt: Date.now() + 60_000 }]]),
 );
-const { startModelTrace, retryModelTrace, calibrateModelTrace, cancelModelTrace } = await import(
-	"./modeltrace-service"
-);
+const { startModelTrace, retryModelTrace, calibrateModelTrace, cancelModelTrace } =
+	await import("./modeltrace-service");
 const principal = { userId: "operator", isAdmin: false };
 let received: ChatParams | undefined;
 let events: ParsedStreamEvent[];
@@ -693,56 +690,56 @@ describe("ModelTrace independent single-request probe", () => {
 		expect(clearTrace).toHaveBeenCalledTimes(1);
 	});
 
-	test.each([
-		false,
-		true,
-	])("one round deadline/cancel stops all active calibration samples (timeout=%s)", async (timeout) => {
-		const active = Promise.withResolvers<void>();
-		const deadlines: Array<() => void> = [];
-		const original = globalThis.setTimeout;
-		const timer = spyOn(globalThis, "setTimeout").mockImplementation(((
-			fn: () => void,
-			ms: number,
-		) => {
-			if (ms === 1_020_000) deadlines.push(fn);
-			return original(fn, ms);
-		}) as typeof setTimeout);
-		try {
-			let stalled = 0;
-			chat.mockImplementation(async function* () {
-				yield { text: "[2", usage: { inputTokens: 17, completionTokens: 2 } };
-				if (++stalled === 3) active.resolve();
-				await new Promise(() => {});
-			});
-			await startModelTrace("parent", "operator", "en", { calibrate: true });
-			await active.promise;
-			expect(deadlines).toHaveLength(1);
-			if (timeout) deadlines[0]?.();
-			else expect(cancelModelTrace("probe")).toBe(true);
-			await woke.promise;
-			expect(chat).toHaveBeenCalledTimes(3);
-			expect(chat.mock.calls.every(([params]) => params.signal.aborted)).toBe(true);
-			expect(analyze).not.toHaveBeenCalled();
-			expect(reportedResult()).toMatchObject({
-				cacheReadTokens: [null, null, null],
-				calibrationRequested: true,
-				sampleProgress: Array.from({ length: 3 }, () => ({
-					state: timeout ? "failed" : "cancelled",
-				})),
-				error: timeout ? "ModelTrace timed out (17 minutes)" : "ModelTrace canceled",
-			});
-			expect(finishRequest).toHaveBeenCalledTimes(3);
-			for (const [, final] of finishRequest.mock.calls) {
-				expect(final).toMatchObject({
-					usage: { inputTokens: 17, outputTokens: 2 },
-					errorMessage: reportedResult().error,
+	test.each([false, true])(
+		"one round deadline/cancel stops all active calibration samples (timeout=%s)",
+		async (timeout) => {
+			const active = Promise.withResolvers<void>();
+			const deadlines: Array<() => void> = [];
+			const original = globalThis.setTimeout;
+			const timer = spyOn(globalThis, "setTimeout").mockImplementation(((
+				fn: () => void,
+				ms: number,
+			) => {
+				if (ms === 1_020_000) deadlines.push(fn);
+				return original(fn, ms);
+			}) as typeof setTimeout);
+			try {
+				let stalled = 0;
+				chat.mockImplementation(async function* () {
+					yield { text: "[2", usage: { inputTokens: 17, completionTokens: 2 } };
+					if (++stalled === 3) active.resolve();
+					await new Promise(() => {});
 				});
+				await startModelTrace("parent", "operator", "en", { calibrate: true });
+				await active.promise;
+				expect(deadlines).toHaveLength(1);
+				if (timeout) deadlines[0]?.();
+				else expect(cancelModelTrace("probe")).toBe(true);
+				await woke.promise;
+				expect(chat).toHaveBeenCalledTimes(3);
+				expect(chat.mock.calls.every(([params]) => params.signal.aborted)).toBe(true);
+				expect(analyze).not.toHaveBeenCalled();
+				expect(reportedResult()).toMatchObject({
+					cacheReadTokens: [null, null, null],
+					calibrationRequested: true,
+					sampleProgress: Array.from({ length: 3 }, () => ({
+						state: timeout ? "failed" : "cancelled",
+					})),
+					error: timeout ? "ModelTrace timed out (17 minutes)" : "ModelTrace canceled",
+				});
+				expect(finishRequest).toHaveBeenCalledTimes(3);
+				for (const [, final] of finishRequest.mock.calls) {
+					expect(final).toMatchObject({
+						usage: { inputTokens: 17, outputTokens: 2 },
+						errorMessage: reportedResult().error,
+					});
+				}
+				expect(parentController.signal.aborted).toBe(false);
+			} finally {
+				timer.mockRestore();
 			}
-			expect(parentController.signal.aborted).toBe(false);
-		} finally {
-			timer.mockRestore();
-		}
-	});
+		},
+	);
 
 	test("supplements a bound result once, then retries only the missing slot with a new capability", async () => {
 		await complete();
@@ -1042,22 +1039,19 @@ describe("ModelTrace independent single-request probe", () => {
 		});
 	}
 
-	test.each([
-		"STOP",
-		"completed",
-		"stop",
-		"end_turn",
-		"stop_sequence",
-	])("accepts provider success reason %s", async (stopReason) => {
-		events[2] = { stopReason };
-		await complete();
-		expect(reportedResult()).toEqual({
-			...ranked,
-			calibrationRequested: false,
-			calibrationId: expect.any(String),
-			cacheReadTokens: [null],
-		});
-	});
+	test.each(["STOP", "completed", "stop", "end_turn", "stop_sequence"])(
+		"accepts provider success reason %s",
+		async (stopReason) => {
+			events[2] = { stopReason };
+			await complete();
+			expect(reportedResult()).toEqual({
+				...ranked,
+				calibrationRequested: false,
+				calibrationId: expect.any(String),
+				cacheReadTokens: [null],
+			});
+		},
+	);
 
 	test.each(["error", "outputTruncated"])("rejects explicit provider %s flags", async (key) => {
 		events = [{ [key]: true } as ParsedStreamEvent];
@@ -1183,59 +1177,59 @@ describe("ModelTrace independent single-request probe", () => {
 		});
 	});
 
-	test.each([
-		false,
-		true,
-	])("interrupts local analysis and keeps one sealed billable answer (timeout=%s)", async (timeout) => {
-		const entered = Promise.withResolvers<void>();
-		const deadlines: Array<() => void> = [];
-		const original = globalThis.setTimeout;
-		const timer = spyOn(globalThis, "setTimeout").mockImplementation(((
-			fn: () => void,
-			ms: number,
-		) => {
-			if (ms === 1_020_000) deadlines.push(fn);
-			return original(fn, ms);
-		}) as typeof setTimeout);
-		try {
-			analyze.mockImplementationOnce(() => {
-				entered.resolve();
-				return new Promise(() => {});
-			});
-			await startModelTrace("parent", "operator");
-			await entered.promise;
-			expect(deadlines).toHaveLength(1);
-			expect(persistAssistant).toHaveBeenCalledTimes(1);
-			expect(process.mock.calls.map(([event]) => event)).toContainEqual(
-				expect.objectContaining({ type: "assistant_message", outputCompleted: true }),
-			);
-			if (timeout) deadlines[0]?.();
-			else expect(cancelModelTrace("probe")).toBe(true);
-			await woke.promise;
-			const errorMessage = timeout ? "ModelTrace timed out (17 minutes)" : "ModelTrace canceled";
-			expect(reportedResult()).toEqual({
-				type: "modeltrace_result",
-				results: [],
-				error: errorMessage,
-				calibrationRequested: false,
-				cacheReadTokens: [null],
-				...(timeout ? {} : { stopped: true }),
-			});
-			expect(analyze.mock.calls[0]?.[2]?.aborted).toBe(true);
-			expect(patchStepMeta).not.toHaveBeenCalled();
-			expect(process.mock.calls.some(([event]) => event.type === "stream_reset")).toBe(false);
-			expect(chat).toHaveBeenCalledTimes(1);
-			expect(finishRequest).toHaveBeenCalledTimes(1);
-			expect(finishRequest.mock.calls[0]?.[1]).toMatchObject({
-				messageId: "assistant-row",
-				usage: { inputTokens: 42, outputTokens: 99 },
-				errorMessage: undefined,
-			});
-			expect(release).toHaveBeenCalledTimes(1);
-		} finally {
-			timer.mockRestore();
-		}
-	});
+	test.each([false, true])(
+		"interrupts local analysis and keeps one sealed billable answer (timeout=%s)",
+		async (timeout) => {
+			const entered = Promise.withResolvers<void>();
+			const deadlines: Array<() => void> = [];
+			const original = globalThis.setTimeout;
+			const timer = spyOn(globalThis, "setTimeout").mockImplementation(((
+				fn: () => void,
+				ms: number,
+			) => {
+				if (ms === 1_020_000) deadlines.push(fn);
+				return original(fn, ms);
+			}) as typeof setTimeout);
+			try {
+				analyze.mockImplementationOnce(() => {
+					entered.resolve();
+					return new Promise(() => {});
+				});
+				await startModelTrace("parent", "operator");
+				await entered.promise;
+				expect(deadlines).toHaveLength(1);
+				expect(persistAssistant).toHaveBeenCalledTimes(1);
+				expect(process.mock.calls.map(([event]) => event)).toContainEqual(
+					expect.objectContaining({ type: "assistant_message", outputCompleted: true }),
+				);
+				if (timeout) deadlines[0]?.();
+				else expect(cancelModelTrace("probe")).toBe(true);
+				await woke.promise;
+				const errorMessage = timeout ? "ModelTrace timed out (17 minutes)" : "ModelTrace canceled";
+				expect(reportedResult()).toEqual({
+					type: "modeltrace_result",
+					results: [],
+					error: errorMessage,
+					calibrationRequested: false,
+					cacheReadTokens: [null],
+					...(timeout ? {} : { stopped: true }),
+				});
+				expect(analyze.mock.calls[0]?.[2]?.aborted).toBe(true);
+				expect(patchStepMeta).not.toHaveBeenCalled();
+				expect(process.mock.calls.some(([event]) => event.type === "stream_reset")).toBe(false);
+				expect(chat).toHaveBeenCalledTimes(1);
+				expect(finishRequest).toHaveBeenCalledTimes(1);
+				expect(finishRequest.mock.calls[0]?.[1]).toMatchObject({
+					messageId: "assistant-row",
+					usage: { inputTokens: 42, outputTokens: 99 },
+					errorMessage: undefined,
+				});
+				expect(release).toHaveBeenCalledTimes(1);
+			} finally {
+				timer.mockRestore();
+			}
+		},
+	);
 
 	test("each 240-second attempt timeout aborts a stalled adapter, with a maximum of four attempts", async () => {
 		const original = globalThis.setTimeout;

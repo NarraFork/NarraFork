@@ -61,7 +61,7 @@ const DEFAULT_TIMEOUT_MS = 8_000;
 function customCommandIsUsable(custom: string): boolean {
 	const trimmed = custom.trim();
 	if (trimmed.length === 0 || trimmed.length > 500) return false;
-	// biome-ignore lint/suspicious/noControlCharactersInRegex: refusing them IS the check
+	// refusing them IS the check
 	return !/[\u0000-\u001f\u007f]/.test(trimmed);
 }
 

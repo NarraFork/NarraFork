@@ -256,7 +256,7 @@ A–D 为同一功能的分步落地，不把只完成 B 的视觉原型当作�
 ### 验证方式
 
 - 按项目 docs/TESTING.md 运行相关测试，子集使用 `bun test --isolate <路径>`。
-- 运行 `bunx tsgo --noEmit`、对变更文件执行 Biome、前端构建及 i18n 校验。
+- 运行 `bun run typecheck`、`bun run check`、前端构建及 i18n 校验。
 - 通过真实浏览器脚本测量 boundingClientRect / scrollTop / selection，并记录光标跨 atom、IME 与图片加载行为；不能仅凭 DOM mock 宣称无跳动。
 - 用 200k 字符和最大合法节点量测输入事务与转换耗时；输入不引起消息列表逐键重渲染。
 - 不停止、重启或接管承载当前会话的 NarraFork 进程；浏览器验证使用独立开发端口或由用户自行重载。

@@ -246,7 +246,7 @@ export function AskUserQuestionBanner({
 	const countdownMs = activeDeadline !== null ? activeDeadline - now : null;
 
 	// Reset local disarm state if a fresh deadline arrives (new request/rearm).
-	// biome-ignore lint/correctness/useExhaustiveDependencies: intentionally re-run when the deadline changes
+	// intentionally re-run when the deadline changes
 	useEffect(() => {
 		setDisarmed(false);
 		disarmSentRef.current = false;

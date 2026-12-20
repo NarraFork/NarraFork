@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { execFile } from "node:child_process";
 import {
 	cpSync,
 	existsSync,
@@ -13,12 +14,18 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
+import { promisify } from "node:util";
 import { buildRuntime } from "../../scripts/build-runtime";
 import { collectBuildModules } from "../../scripts/lib/build-materials";
-import { compiledBuildArguments, runtimeBuildDefines } from "../../scripts/lib/compiled-build";
+import {
+	COMPILED_BUILD_OPTIONS,
+	compiledBuildArguments,
+	runtimeBuildDefines,
+} from "../../scripts/lib/compiled-build";
 import { runRuntimeBuildCommand } from "../../scripts/lib/runtime-build-process";
 import { compileRuntimeBundle, runtimeAssets } from "../../scripts/lib/runtime-compiler";
+import { gitStagingEnvironment } from "../../server/services/git-staging-process";
 import { createHelperDistributionDependencies } from "../../shared/helper-distribution";
 
 const ROOT = resolve(import.meta.dir, "../..");
@@ -42,9 +49,14 @@ test("release and local builds share identity defines and isolation options", ()
 		__NARRAFORK_LOCAL_RUNTIME__: "true",
 	});
 	expect(runtimeBuildDefines("A", false).__NARRAFORK_LOCAL_RUNTIME__).toBe("false");
-	expect(compiledBuildArguments()).toContain("--minify");
-	expect(compiledBuildArguments()).toContain("--asset-naming=[dir]/[name].[ext]");
-	expect(compiledBuildArguments()).toContain("--no-compile-autoload-bunfig");
+	expect(COMPILED_BUILD_OPTIONS).toMatchObject({ splitting: true, compile: { trim: true } });
+	const args = compiledBuildArguments();
+	expect(args).toContain("--minify");
+	expect(args).toContain("--splitting");
+	expect(args).toContain("--trim");
+	expect(args).not.toContain("--aot");
+	expect(args).toContain("--asset-naming=[dir]/[name].[ext]");
+	expect(args).toContain("--no-compile-autoload-bunfig");
 });
 
 test("backend assets need no frontend build; full frontend refuses missing index", () => {
@@ -61,6 +73,34 @@ test("backend assets need no frontend build; full frontend refuses missing index
 	expect(() => runtimeAssets(root, true)).toThrow("bun run build");
 	put(join(root, "dist/frontend/index.html"), "index");
 	expect(runtimeAssets(root, true).has("/unrelated.js")).toBe(true);
+});
+
+test("embedding skips stale public trees but keeps nested Vite output", () => {
+	const root = temporary();
+	const source = join(root, "frontend/public");
+	const built = join(root, "dist/frontend");
+	for (const directory of [source, built]) {
+		put(join(directory, "favicon.svg"), "brand");
+		put(join(directory, "legacy/index.html"), "old app");
+		put(join(directory, "assets/app.js"), "chunk");
+	}
+	put(join(built, "index.html"), "index");
+	put(join(built, "plugin-runtime/vendor.js"), "runtime");
+	put(join(built, "shiki/langs/bash.mjs"), "grammar");
+	expect([...runtimeAssets(root, false).keys()]).toEqual([
+		"/favicon.svg",
+		"/plugin-runtime/vendor.js",
+	]);
+	expect([...runtimeAssets(root, true).keys()]).toEqual([
+		"/assets/app.js",
+		"/favicon.svg",
+		"/index.html",
+		"/plugin-runtime/vendor.js",
+		"/shiki/langs/bash.mjs",
+	]);
+	for (const directory of [source, built]) {
+		expect(readFileSync(join(directory, "legacy/index.html"), "utf8")).toBe("old app");
+	}
 });
 
 test("asset budgets reject excessive input before collecting migration data", async () => {
@@ -182,6 +222,50 @@ await Bun.write(${JSON.stringify(resultPath)}, JSON.stringify(results));`,
 			JSON.parse(readFileSync(join(home, "runtime", result.buildId, "build.json"), "utf8")),
 		).toEqual({ ...result, frontend: false });
 	}
+	// Exercise the real server/index.ts dispatch, including its dedicated diff subprocess.
+	const repository = join(directory, "repo");
+	mkdirSync(repository);
+	const exec = promisify(execFile);
+	const options = {
+		cwd: directory,
+		env: gitStagingEnvironment({ HOME: directory, NARRAFORK_HOME: home }),
+		timeout: 15_000,
+		maxBuffer: 256 * 1024,
+	};
+	// A trimmed runtime must still load new plugin code and run native and dynamic APIs.
+	const plugin = join(directory, "late plugin.ts");
+	put(
+		plugin,
+		`import { ptr, read } from "bun:ffi";
+const byte: Uint8Array = new Uint8Array([41]);
+const built = await Bun.build({ entrypoints: [import.meta.path], target: "bun" });
+if (built.success) console.log(new Function("n", "return n + 1")(read.u8(ptr(byte), 0)));`,
+	);
+	const loaded = await exec(results[0].executable, ["--plugin-runtime-worker", plugin], options);
+	expect(loaded.stdout.trim()).toBe("42");
+	await exec("git", ["init", "--quiet", repository], options);
+	const cli = async (...args: string[]) => {
+		const { stdout } = await exec(
+			results[0].executable,
+			["changelists", "--workspace", repository, ...args],
+			options,
+		);
+		const response = JSON.parse(stdout);
+		expect(response.ok).toBe(true);
+		return response.result;
+	};
+	const file = join(repository, "probe.txt");
+	put(file, "original\n");
+	expect((await cli("init")).outcome).toBe("applied");
+	put(file, "changed\n");
+	const synced = await cli("sync");
+	expect(synced.outcome).toBe("applied");
+	const { activeListId } = await cli("list");
+	const preview = await cli("diff", "--list", activeListId, "--path", "probe.txt");
+	expect(preview.observationId).toBe(synced.observationId);
+	expect(preview.diff).toContain("+changed\n");
+	expect(readFileSync(file, "utf8")).toBe("changed\n");
+	expect(existsSync(join(repository, ".git/index"))).toBe(false);
 	expect(generated()).toEqual(before);
 	expect(existsSync(join(home, "narrafork.db"))).toBe(false);
 }, 120_000);
@@ -204,7 +288,8 @@ test("compiled A keeps new/recreated workers, lazy imports, assets and real ws a
 		`
 import { value } from "pinned-dependency";
 import asset from "./asset.wasm" with { type: "file" };
-export async function late() {
+export async function late(caller) {
+  if (import.meta.url === caller) throw new Error("Lazy module was not split");
   const module = await WebAssembly.compile(await Bun.file(asset).arrayBuffer());
   return { value, wasm: module instanceof WebAssembly.Module };
 }
@@ -218,7 +303,7 @@ import { RUNTIME_BUILD_ID, IS_LOCAL_RUNTIME } from ${runtimeTarget};
 import { value } from "pinned-dependency";
 parentPort.on("message", async () => {
   const { late } = await import("../late");
-  parentPort.postMessage({ ready: true, buildId: RUNTIME_BUILD_ID, local: IS_LOCAL_RUNTIME, value, late: await late() });
+  parentPort.postMessage({ ready: true, buildId: RUNTIME_BUILD_ID, local: IS_LOCAL_RUNTIME, value, late: await late(import.meta.url) });
 });
 `,
 	);
@@ -240,7 +325,10 @@ process.on("message", async (message) => {
       try {
         data = await new Promise((resolve, reject) => { worker.once("message", resolve); worker.once("error", reject); worker.postMessage({ read: true }); });
       } finally { await worker.terminate(); }
-    } else if (message.action === "lazy") { data = await (await import("./late")).late(); }
+    } else if (message.action === "lazy") {
+      const { late } = await import("./late");
+      data = await late(import.meta.url);
+    }
     process.send({ id: message.id, data });
   } catch (error) { process.send({ id: message.id, error: String(error) }); }
 });
@@ -254,6 +342,8 @@ process.on("message", async (message) => {
 		repository: "fixture/repository",
 		modules: new Map([["build-info.ts", 'export const version = "memory-A";']]),
 	});
+	// No loose chunks, maps or assets may be needed beside the binary.
+	expect(readdirSync(directory).sort()).toEqual([basename(executable), "source"]);
 	expect(readFileSync(join(source, "server/generated/build-info.ts"), "utf8")).toContain(
 		"must use memory",
 	);

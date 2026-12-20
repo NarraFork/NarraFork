@@ -15,9 +15,8 @@ const { closePrefixSnapshotStore } = await import("../narrator-prefix-snapshots"
 // Preserve the service/persistence initialization order used by the real session host.
 await import("../narrator-service");
 const { narratorPersistence } = await import("../narrator-persistence");
-const { processEvent, getStreamingSnapshot, clearStreamingSnapshot } = await import(
-	"../narrator-event-handler"
-);
+const { processEvent, getStreamingSnapshot, clearStreamingSnapshot } =
+	await import("../narrator-event-handler");
 const session = await import("../narrator-session");
 const { activeNarrators } = await import("../narrator-session-state");
 const ownership = await import("./ownership");
@@ -26,10 +25,11 @@ const { handleNarratorWS, getNarratorConnections } = await import("../../websock
 const { registerExternalProviderResolver } = await import("../../lib/agent/provider");
 const { settings } = await import("../../lib/settings");
 
-let chat: (params: ChatParams) => AsyncGenerator<ParsedStreamEvent> =
-	(): AsyncGenerator<ParsedStreamEvent> => {
-		throw new Error("A lifecycle test must supply its controlled provider");
-	};
+let chat: (
+	params: ChatParams,
+) => AsyncGenerator<ParsedStreamEvent> = (): AsyncGenerator<ParsedStreamEvent> => {
+	throw new Error("A lifecycle test must supply its controlled provider");
+};
 const provider: ProviderAdapter = {
 	formatTools: (tools) => tools,
 	buildHistory: rowsAsHistory,

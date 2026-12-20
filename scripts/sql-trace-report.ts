@@ -14,14 +14,7 @@
  * Streams the NDJSON files line by line; memory stays bounded by the number of distinct
  * span labels and statement fingerprints, not by file size.
  */
-import {
-	closeSync,
-	createReadStream,
-	existsSync,
-	openSync,
-	readSync,
-	readdirSync,
-} from "node:fs";
+import { closeSync, createReadStream, existsSync, openSync, readdirSync, readSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { getNarraforkPath } from "../server/lib/narrafork-home";
@@ -145,7 +138,10 @@ function selectFiles(dir: string, days: string[], pid: string | null): string[] 
 
 async function* records(files: string[]): AsyncGenerator<Record<string, unknown>> {
 	for (const file of files) {
-		const rl = createInterface({ input: createReadStream(file), crlfDelay: Number.POSITIVE_INFINITY });
+		const rl = createInterface({
+			input: createReadStream(file),
+			crlfDelay: Number.POSITIVE_INFINITY,
+		});
 		for await (const line of rl) {
 			if (!line) continue;
 			try {
@@ -223,11 +219,24 @@ async function main(): Promise<void> {
 	const labels = new Map<string, LabelAgg>();
 	const stmts = new Map<string, StmtAgg>();
 	const spanLabel = new Map<string, string>();
-	const slowSql: Array<{ at: number; span: string; h: string; op: string; ms: number; rows: number }> =
-		[];
+	const slowSql: Array<{
+		at: number;
+		span: string;
+		h: string;
+		op: string;
+		ms: number;
+		rows: number;
+	}> = [];
 	const slowTx: Array<{ at: number; span: string; ms: number; site: string }> = [];
-	const slowSpans: Array<{ id: string; label: string; ms: number; sqlMs: number; n: number; ts: string; a?: unknown }> =
-		[];
+	const slowSpans: Array<{
+		id: string;
+		label: string;
+		ms: number;
+		sqlMs: number;
+		n: number;
+		ts: string;
+		a?: unknown;
+	}> = [];
 	const metas: Record<string, unknown>[] = [];
 	let dropped = 0;
 	let totalN = 0;
@@ -293,7 +302,15 @@ async function main(): Promise<void> {
 				if (s.end && typeof s.ms === "number") {
 					agg.ended++;
 					agg.wallMs.push(s.ms);
-					slowSpans.push({ id: s.id, label: s.label, ms: s.ms, sqlMs: s.sqlMs, n: s.n, ts: s.ts, a: s.a });
+					slowSpans.push({
+						id: s.id,
+						label: s.label,
+						ms: s.ms,
+						sqlMs: s.sqlMs,
+						n: s.n,
+						ts: s.ts,
+						a: s.a,
+					});
 					if (slowSpans.length > KEEP_SLOW * 2) {
 						slowSpans.sort((a, b) => b.sqlMs - a.sqlMs);
 						slowSpans.length = KEEP_SLOW;
@@ -395,13 +412,16 @@ async function main(): Promise<void> {
 			slowThresholdMs: metas[0]?.slowMs,
 		},
 		byKind: Object.entries(
-			byLabel.reduce<Record<string, { calls: number; sqlMs: number; spans: number }>>((acc, row) => {
-				const k = (acc[row.kind] ??= { calls: 0, sqlMs: 0, spans: 0 });
-				k.calls += row.calls;
-				k.sqlMs = r1(k.sqlMs + row.sqlMs);
-				k.spans += row.count;
-				return acc;
-			}, {}),
+			byLabel.reduce<Record<string, { calls: number; sqlMs: number; spans: number }>>(
+				(acc, row) => {
+					const k = (acc[row.kind] ??= { calls: 0, sqlMs: 0, spans: 0 });
+					k.calls += row.calls;
+					k.sqlMs = r1(k.sqlMs + row.sqlMs);
+					k.spans += row.count;
+					return acc;
+				},
+				{},
+			),
 		).map(([kind, v]) => ({ kind, ...v })),
 		topLabels: byLabel.slice(0, top),
 		topStatements: byStmt.slice(0, top),
@@ -447,7 +467,9 @@ async function main(): Promise<void> {
 	for (const k of report.byKind) p(`| ${k.kind} | ${k.spans} | ${k.calls} | ${k.sqlMs} |`);
 	p();
 	p(`## Top ${top} span labels by total SQL time`);
-	p("| kind | label | count | sql ms | calls/span | p50 sql | p95 sql | max calls | p95 wall | max stmt | top stmts |");
+	p(
+		"| kind | label | count | sql ms | calls/span | p50 sql | p95 sql | max calls | p95 wall | max stmt | top stmts |",
+	);
 	p("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|");
 	for (const r of report.topLabels) {
 		p(
@@ -472,7 +494,9 @@ async function main(): Promise<void> {
 		p("| label | h | per span | total ms | sql |");
 		p("|---|---|---:|---:|---|");
 		for (const x of nPlusOne) {
-			p(`| ${x.label} | ${x.h} | ${x.perSpan} | ${x.ms} | \`${clip(sqlOf(x.h), 160).replaceAll("|", "\\|")}\` |`);
+			p(
+				`| ${x.label} | ${x.h} | ${x.perSpan} | ${x.ms} | \`${clip(sqlOf(x.h), 160).replaceAll("|", "\\|")}\` |`,
+			);
 		}
 		p();
 	}
@@ -480,21 +504,26 @@ async function main(): Promise<void> {
 	p("| id | ts | label | wall ms | sql ms | calls | attrs |");
 	p("|---|---|---|---:|---:|---:|---|");
 	for (const s of report.slowestSpans) {
-		p(`| ${s.id} | ${s.ts} | ${s.label} | ${s.ms} | ${s.sqlMs} | ${s.n} | ${s.a ? JSON.stringify(s.a) : ""} |`);
+		p(
+			`| ${s.id} | ${s.ts} | ${s.label} | ${s.ms} | ${s.sqlMs} | ${s.n} | ${s.a ? JSON.stringify(s.a) : ""} |`,
+		);
 	}
 	p();
 	p(`## Slowest ${top} individual statements`);
 	p("| at | ms | rows | op | span | label | sql |");
 	p("|---|---:|---:|---|---|---|---|");
 	for (const s of report.slowestStatements) {
-		p(`| ${s.at} | ${s.ms} | ${s.rows} | ${s.op} | ${s.span} | ${s.label} | \`${s.sql.replaceAll("|", "\\|")}\` |`);
+		p(
+			`| ${s.at} | ${s.ms} | ${s.rows} | ${s.op} | ${s.span} | ${s.label} | \`${s.sql.replaceAll("|", "\\|")}\` |`,
+		);
 	}
 	if (report.slowestTransactions.length) {
 		p();
 		p(`## Slowest ${top} transactions`);
 		p("| at | ms | span | label | site |");
 		p("|---|---:|---|---|---|");
-		for (const t of report.slowestTransactions) p(`| ${t.at} | ${t.ms} | ${t.span} | ${t.label} | ${t.site} |`);
+		for (const t of report.slowestTransactions)
+			p(`| ${t.at} | ${t.ms} | ${t.span} | ${t.label} | ${t.site} |`);
 	}
 	p();
 	p("Drill into one span (and its children): `bun run sql:report <day> --span <id>`.");

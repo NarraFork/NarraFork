@@ -1,6 +1,6 @@
 import type { FastModeTier } from "@shared/fast-mode";
 import type { ModelCard } from "@shared/model-catalog/card";
-import { type ModelReasoning, modelProfile } from "@shared/model-catalog/profile";
+import { modelProfile, type ModelReasoning } from "@shared/model-catalog/profile";
 import type { RuntimeModelSummary } from "@shared/model-runtime";
 import {
 	displayReasoningEffort,

@@ -4,8 +4,8 @@ import {
 	MAX_REASONING_TRANSLATION_OUTPUT_BYTES,
 	MAX_REASONING_TRANSLATION_SOURCE_BYTES,
 	type ReasoningTranslationPatch,
-	type ReasoningTranslationVisibilityTarget,
 	reasoningTranslationTargetKey,
+	type ReasoningTranslationVisibilityTarget,
 } from "@shared/reasoning-translation";
 import { activeDatabaseBackend, sqlite } from "../db";
 import { summaryGenerate } from "../lib/agent";

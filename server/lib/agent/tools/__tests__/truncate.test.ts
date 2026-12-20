@@ -73,10 +73,10 @@ describe("truncateOutput", () => {
 
 		expect(result.truncated).toBe(true);
 		expect(result.outputPath).toBeDefined();
-		// biome-ignore lint/style/noNonNullAssertion: guarded by toBeDefined above
+		// guarded by toBeDefined above
 		expect(existsSync(result.outputPath!)).toBe(true);
 
-		// biome-ignore lint/style/noNonNullAssertion: guarded by toBeDefined above
+		// guarded by toBeDefined above
 		const saved = readFileSync(result.outputPath!, "utf-8");
 		expect(saved).toBe(text);
 	});

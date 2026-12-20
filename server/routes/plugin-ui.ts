@@ -18,13 +18,13 @@ import { pluginManager as defaultPluginManager } from "@server/services/plugin-m
 import { permissionGrantPayload } from "@server/services/plugin-permission-store";
 import { pluginPlatformServices } from "@server/services/plugin-platform-services";
 import {
-	pluginUiAssetService as defaultAssetService,
 	type PluginUiAssetService,
+	pluginUiAssetService as defaultAssetService,
 } from "@server/services/plugin-ui-assets";
 import { PLUGIN_UI_HOST_REQUEST_MAX_BYTES, PluginUiHost } from "@server/services/plugin-ui-host";
 import {
-	pluginUiSessionService as defaultSessionService,
 	type PluginUiSessionService,
+	pluginUiSessionService as defaultSessionService,
 } from "@server/services/plugin-ui-session";
 import { listEnabledThemes, setThemeEnabled } from "@server/services/user-plugin-theme-service";
 import type { MiddlewareHandler } from "hono";

@@ -35,13 +35,7 @@ export interface PluginRegistryDiagnostic extends PluginDiagnostic {
 }
 
 export type ActivationEventKind =
-	| "onStartup"
-	| "onProvider"
-	| "onTool"
-	| "onCommand"
-	| "onView"
-	| "onEvent"
-	| "onSchedule";
+	"onStartup" | "onProvider" | "onTool" | "onCommand" | "onView" | "onEvent" | "onSchedule";
 
 export interface PluginActivationTarget {
 	activationEvent: string;

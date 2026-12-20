@@ -38,9 +38,8 @@ const { importInterchangeSession } = await import("../session-interchange/import
 const { narratorService } = await import("../narrator-service");
 const { materializeLegacyDelegations } = await import("../legacy-delegation-materializer");
 const { narratorToInterchange } = await import("../session-interchange/export");
-const { NARRATOR_EXPORT_DEFAULTS, streamNarratorExport, resolveTranscriptScope } = await import(
-	"../narrator-export"
-);
+const { NARRATOR_EXPORT_DEFAULTS, streamNarratorExport, resolveTranscriptScope } =
+	await import("../narrator-export");
 const { estimateNarratorBuildHistoryTokens } = await import("../narrator-history-token-estimate");
 
 const MODEL = "portablehistory:model";
@@ -162,6 +161,7 @@ function history(id: string, placement: string) {
 				role,
 				parentToolUseId: placement,
 				contentText: text,
+				contextCharsJson: { segments: [{ category: role, chars: text.length }] },
 				contentJson: [
 					{ type: "text", text },
 					...(index === 1
@@ -212,8 +212,10 @@ function expectPriorHistory(request: string) {
 		expect(request).toContain(text);
 }
 async function expectHistoryEstimate(id: string) {
+	const buildsBefore = builtHistories.length;
 	const estimate = await estimateNarratorBuildHistoryTokens(id, "en");
 	expect(estimate?.promptTokens).toBeGreaterThan(0);
+	expect(builtHistories.length).toBe(buildsBefore);
 	expectPriorHistory(builtHistories[builtHistories.length - 1]);
 }
 async function expectExports(id: string) {

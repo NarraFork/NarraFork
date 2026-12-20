@@ -9,7 +9,7 @@ import {
 } from "@tanstack/react-query";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { getAuthSnapshot, subscribeAuth } from "../lib/api/client";
-import { type ModelCatalogOptionsInput, modelCatalogApi } from "../lib/api/model-catalog";
+import { modelCatalogApi, type ModelCatalogOptionsInput } from "../lib/api/model-catalog";
 import { narratorWSManager } from "../lib/narrator-ws-manager";
 
 export const modelCatalogKeys = {

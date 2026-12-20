@@ -18,7 +18,7 @@ import { renderToString } from "react-dom/server";
 import { I18nextProvider } from "react-i18next";
 import * as viewport from "../../../hooks/useMobileViewport";
 import * as apiModule from "../../../lib/api";
-import { ApiError, api } from "../../../lib/api";
+import { api, ApiError } from "../../../lib/api";
 import { editorDocumentApi } from "../../../lib/api/editor-documents";
 import { fileReferenceApi } from "../../../lib/api/file-references";
 import * as fileDownload from "../../../lib/file-download";
@@ -50,14 +50,14 @@ import { WorkspaceDockStore } from "../workspace/workspace-dock";
 import { editorDocumentRegistry } from "./editor-document-registry";
 import * as snapshots from "./editor-worker-client";
 import * as workingCopies from "./editor-working-copy";
-import { FileEditorContent, type FileEditorContentProps } from "./FileEditorContent";
 import { mountedTestModels, TestEditorModel, TestMonacoEditor } from "./file-editor-test-model";
+import { FileEditorContent, type FileEditorContentProps } from "./FileEditorContent";
+import * as monacoScroll from "./monaco-scroll";
 // Only the Monaco browser boundary/worker transport and I/O are mocked. The real
 // component, session controller, dock ownership and preview renderer run below.
 // Real Monaco tokenization/navigation/IME/search are covered by the Chromium fixture.
 import * as monacoComponent from "./MonacoEditor";
 import * as searchComponent from "./MonacoSearchPanel";
-import * as monacoScroll from "./monaco-scroll";
 
 const { installCanvasStub } = await import("../vlist/measure/test-canvas-stub");
 
@@ -2405,27 +2405,26 @@ for (const large of [false, true]) {
 	}
 }
 
-test.each([
-	"complete",
-	"disabled",
-	undefined,
-] as const)("saved %s history avoids a fabricated history warning", async (historyStatus) => {
-	const show = spyOn(notifications, "show").mockReturnValue("unused");
-	restores.push(() => show.mockRestore());
-	commit.mockImplementation(async () => ({
-		status: "saved",
-		historyStatus,
-		operationId: "op",
-		hash: "saved",
-		snapshotRevision: uploadedRevision,
-		bytes: 5,
-	}));
-	const model = await mount();
-	await edit(model, "saved");
-	await click(iconButton("device-floppy"));
-	expectClean("saved");
-	expect(show).not.toHaveBeenCalled();
-});
+test.each(["complete", "disabled", undefined] as const)(
+	"saved %s history avoids a fabricated history warning",
+	async (historyStatus) => {
+		const show = spyOn(notifications, "show").mockReturnValue("unused");
+		restores.push(() => show.mockRestore());
+		commit.mockImplementation(async () => ({
+			status: "saved",
+			historyStatus,
+			operationId: "op",
+			hash: "saved",
+			snapshotRevision: uploadedRevision,
+			bytes: 5,
+		}));
+		const model = await mount();
+		await edit(model, "saved");
+		await click(iconButton("device-floppy"));
+		expectClean("saved");
+		expect(show).not.toHaveBeenCalled();
+	},
+);
 
 test("input immediately followed by two save shortcuts captures newest version once", async () => {
 	const model = await mount();

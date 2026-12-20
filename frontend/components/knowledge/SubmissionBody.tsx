@@ -4,9 +4,10 @@
  * Linked: the proposal as a diff — against current main by default (what approving would
  * change now), or against the base it was forked from (what the author actually edited).
  * When the viewer cannot read current main, only the base comparison is offered.
- * Standalone: a full preview of the new entry, with the raw text one click away.
+ * Standalone: a full preview of the new entry. When the server cannot produce a patch,
+ * show the permitted versions as plain text without recomputing a diff in the browser.
  */
-import { Group, Paper, SegmentedControl, Stack, Text } from "@mantine/core";
+import { Box, Group, Paper, SegmentedControl, Stack, Text } from "@mantine/core";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { KnowledgeSubmissionDetail } from "../../lib/api";
@@ -23,11 +24,24 @@ export function submissionBodyViews(
 	return sub.currentMainContent !== null ? ["main", "base", "preview"] : ["base", "preview"];
 }
 
-export function SubmissionBody({ submission }: { submission: KnowledgeSubmissionDetail }) {
+type SubmissionContent = Pick<
+	KnowledgeSubmissionDetail,
+	"entryId" | "currentMainContent" | "baseContent" | "proposedContent" | "diff" | "diffUnavailable"
+>;
+
+export function SubmissionBody({ submission }: { submission: SubmissionContent }) {
 	const { t } = useTranslation("knowledge");
 	const views = submissionBodyViews(submission);
-	const [view, setView] = useState<SubmissionBodyView>(views[0]);
-	const active = views.includes(view) ? view : views[0];
+	const raw = submission.diff === null;
+	const [view, setView] = useState<SubmissionBodyView>();
+	const active = view && views.includes(view) ? view : raw ? "preview" : views[0];
+	const baseline =
+		active === "main" ? (submission.currentMainContent ?? "") : submission.baseContent;
+	const rawLabels = {
+		main: "conflictTheirs",
+		base: "conflictBase",
+		preview: "conflictYours",
+	} as const;
 
 	return (
 		<Paper withBorder p="md" radius="md">
@@ -41,11 +55,39 @@ export function SubmissionBody({ submission }: { submission: KnowledgeSubmission
 							size="xs"
 							value={active}
 							onChange={(v) => setView(v as SubmissionBodyView)}
-							data={views.map((v) => ({ value: v, label: t(`requestBodyView_${v}`) }))}
+							data={views.map((v) => ({
+								value: v,
+								label: raw ? t(rawLabels[v]) : t(`requestBodyView_${v}`),
+							}))}
 						/>
 					) : null}
 				</Group>
-				{active === "preview" ? (
+				{raw ? (
+					<>
+						<Text size="sm" c="orange" role="status">
+							{t(
+								submission.diffUnavailable === "KNOWLEDGE_DIFF_LIMIT"
+									? "requestDiffLimit"
+									: "requestDiffUnavailable",
+							)}
+						</Text>
+						<Box
+							component="pre"
+							key={active}
+							role="region"
+							aria-label={t(rawLabels[active])}
+							tabIndex={0}
+							style={{
+								maxHeight: 520,
+								overflow: "auto",
+								whiteSpace: "pre-wrap",
+								overflowWrap: "anywhere",
+							}}
+						>
+							{(active === "preview" ? submission.proposedContent : baseline) || t("noContent")}
+						</Box>
+					</>
+				) : active === "preview" ? (
 					submission.proposedContent ? (
 						<MarkdownContent text={submission.proposedContent} />
 					) : (
@@ -55,9 +97,7 @@ export function SubmissionBody({ submission }: { submission: KnowledgeSubmission
 					)
 				) : (
 					<DiffView
-						oldStr={
-							active === "main" ? (submission.currentMainContent ?? "") : submission.baseContent
-						}
+						oldStr={baseline}
 						newStr={submission.proposedContent}
 						language="markdown"
 						maxHeight={520}

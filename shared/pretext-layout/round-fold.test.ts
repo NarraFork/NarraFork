@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { messageBody, rowWithElements } from "../narrator-blocks/message-blocks";
 import {
+	adaptActivityUnit,
 	type AdapterActivityInput,
 	type AdapterMessage,
-	adaptActivityUnit,
 } from "./segment-adapter";
 
 function assistant(id: string, blocks: { type: string; [key: string]: unknown }[]): AdapterMessage {

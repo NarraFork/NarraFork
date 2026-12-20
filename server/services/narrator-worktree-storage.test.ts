@@ -56,10 +56,12 @@ async function finishProtectionMaintenance() {
 	for (let batch = 0; batch < 96; batch++) {
 		await maintainProtectionIndex(performance.now() + 5000);
 		const pending = sqlite
-			.query<{ pending: number }, []>(`SELECT EXISTS(
+			.query<{ pending: number }, []>(
+				`SELECT EXISTS(
 				SELECT 1 FROM resource_protection_sources
 				WHERE (source_id = '' AND complete = 0) OR (source_id != '' AND dirty = 1)
-			) AS pending`)
+			) AS pending`,
+			)
 			.get()?.pending;
 		if (!pending) return;
 	}

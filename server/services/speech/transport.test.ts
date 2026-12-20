@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { decodeAudio, type SpeechResponse, speechError, sseEvents, timed } from "./transport";
+import { decodeAudio, speechError, type SpeechResponse, sseEvents, timed } from "./transport";
 
 function response(parts: string[], closed: () => void = () => {}): SpeechResponse {
 	return {

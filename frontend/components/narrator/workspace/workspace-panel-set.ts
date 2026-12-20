@@ -22,11 +22,15 @@
 
 import { type WorkspacePanel, workspacePanelDomId } from "@shared/workspace-panels";
 import type { Direction, SerializedDockview } from "dockview-react";
+import { isNarratorToolPanelType } from "../dock/dock-panel-types";
 import {
-	isRetiredFilemodPanel,
+	isUnknownPanel,
 	pruneDockviewLayout as pruneWorkspaceLayout,
 } from "../panels/layout-envelope";
 import type { PanelSpec } from "./dockview-layout";
+import { PANEL_COMPONENT } from "./panel-types";
+
+const workspaceComponents = new Set(Object.values(PANEL_COMPONENT));
 
 /**
  * Identity of a member, used to match it to a layout entry or a live panel.
@@ -175,17 +179,22 @@ export function reconcileLayoutWithPanels(input: {
 
 	const placedIdentities = new Set<string>();
 	const droppedPanelIds: string[] = [];
+	let droppedUnknownPanel = false;
 	for (const [panelId, entry] of Object.entries(rawPanels)) {
-		if (isRetiredFilemodPanel(entry)) {
+		const record = (entry as { params?: Record<string, unknown> } | null)?.params;
+		// A tool's wrapper can still be registered after its inner panel has retired.
+		if (
+			isUnknownPanel(entry, workspaceComponents) ||
+			(record?.panelType === "narrator-tool" && !isNarratorToolPanelType(record.toolType))
+		) {
+			droppedUnknownPanel = true;
 			droppedPanelIds.push(panelId);
 			continue;
 		}
-		const params = (entry as { params?: unknown } | null)?.params;
-		if (!params || typeof params !== "object") {
+		if (!record || typeof record !== "object") {
 			droppedPanelIds.push(panelId);
 			continue;
 		}
-		const record = params as Record<string, unknown>;
 
 		const hostNarratorId = dependentHostNarratorId(record);
 		if (hostNarratorId !== null) {
@@ -218,7 +227,7 @@ export function reconcileLayoutWithPanels(input: {
 		droppedPanelIds.length === 0
 			? (input.layout as SerializedDockview)
 			: pruneWorkspaceLayout(input.layout as SerializedDockview, new Set(droppedPanelIds), {
-					allowEmptyGrid: droppedPanelIds.some((id) => isRetiredFilemodPanel(rawPanels[id])),
+					allowEmptyGrid: droppedUnknownPanel,
 				});
 	return {
 		layout,

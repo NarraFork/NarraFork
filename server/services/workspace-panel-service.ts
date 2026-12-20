@@ -1,4 +1,4 @@
-import { readQuery, readQueryFirst } from "../db/worker-read";
+import type { WorkspaceChangeReason } from "@shared/workspace-events";
 /**
  * Workspace membership: the authoritative answer to "which panels are in this
  * workspace".
@@ -27,8 +27,6 @@ import { readQuery, readQueryFirst } from "../db/worker-read";
  *   rather than by a client-side scan (which could not hold under concurrency).
  * - Membership never silently exceeds `WORKSPACE_PANEL_MAX`.
  */
-
-import type { WorkspaceChangeReason } from "@shared/workspace-events";
 import {
 	isWorkspacePanelKind,
 	normalizeWorkspaceOutlineConfig,
@@ -41,6 +39,7 @@ import {
 import { and, asc, eq, isNotNull } from "drizzle-orm";
 import { db } from "../db";
 import { userRecentTabs, workspacePanels, workspaces } from "../db/schema";
+import { readQuery, readQueryFirst } from "../db/worker-read";
 import { AppError, NotFoundError, ValidationError } from "../lib/errors";
 import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
@@ -203,8 +202,7 @@ export function recoverPanelsFromLayout(treeJson: string | null | undefined): Re
 	const root = parsed as Record<string, unknown>;
 	// Current envelope, or a raw SerializedDockview.
 	const layout = (root.kind === "dockview" ? root.layout : root) as
-		| Record<string, unknown>
-		| undefined;
+		Record<string, unknown> | undefined;
 	const panelMap = layout?.panels;
 	if (panelMap && typeof panelMap === "object") {
 		return recoverFromDockviewPanels(panelMap as Record<string, unknown>);
@@ -300,7 +298,7 @@ function recoverFromSplitTree(node: unknown): RecoveredPanel[] {
  * legacy workspace recovers the narrators its old sidebar group listed exactly once.
  */
 function readProjectedNarratorIds(
-	// biome-ignore lint/suspicious/noExplicitAny: Drizzle transaction type is private to the driver.
+	// Drizzle transaction type is private to the driver.
 	tx: any,
 	userId: string,
 	workspaceId: string,
@@ -336,7 +334,7 @@ function readProjectedNarratorIds(
  * an empty workspace re-runs this backfill.
  */
 function backfillPanelsInTransaction(
-	// biome-ignore lint/suspicious/noExplicitAny: Drizzle transaction type is private to the driver.
+	// Drizzle transaction type is private to the driver.
 	tx: any,
 	userId: string,
 	workspaceId: string,

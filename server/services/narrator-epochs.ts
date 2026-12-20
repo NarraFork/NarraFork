@@ -25,8 +25,8 @@ import {
 	latestToolLoadingEpoch,
 	type ToolDefinitionSnapshot,
 	ToolEpochError,
-	type ToolLoadingEpoch,
 	toolLoadingDrift,
+	type ToolLoadingEpoch,
 	undeclaredExplicitLoads,
 } from "../lib/agent/tool-loading";
 import { resolveToolJsonSchema, toolRegistry } from "../lib/agent/tool-registry";
@@ -169,8 +169,7 @@ export async function toolLoadingEpochOf(
 		}
 		if (message.role !== "user" || !Array.isArray(message.contentJson)) continue;
 		const block = message.contentJson[0] as
-			| { type?: string; definitionSnapshotRef?: string }
-			| undefined;
+			{ type?: string; definitionSnapshotRef?: string } | undefined;
 		if (block?.type === "tool_loaded" && typeof block.definitionSnapshotRef === "string") {
 			additions.push(...(await getPrefixToolDefinitions(block.definitionSnapshotRef)));
 		}
@@ -339,11 +338,12 @@ async function reconcilePrefix(input: ReconcileEpochInput): Promise<ReconciledEp
 	// Production uses the shared incremental history loader. Legacy/test tool-only
 	// callers can still provide their captured history without a prompt baseline.
 	const sourceMessages = input.prompt
-		? await (await import("./narrator-service")).narratorService.getModelHistorySinceLastCompact(
-				narratorId,
-				undefined,
-				{ signal, preparation: input.preparation },
-			)
+		? await (
+				await import("./narrator-service")
+			).narratorService.getModelHistorySinceLastCompact(narratorId, undefined, {
+				signal,
+				preparation: input.preparation,
+			})
 		: undefined;
 	input.preparation?.recordPhase("epoch");
 	const messages = sourceMessages ?? input.messages;

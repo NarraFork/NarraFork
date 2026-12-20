@@ -39,7 +39,7 @@ export function useReorderFavoriteDirectories() {
 		onMutate: async (ids: string[]) => {
 			await qc.cancelQueries({ queryKey: ["favoriteDirectories"] });
 			const previous = qc.getQueryData(["favoriteDirectories"]);
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+			// dynamic JSON structure
 			qc.setQueryData(["favoriteDirectories"], (old: any[]) => {
 				if (!old) return old;
 				const map = new Map(old.map((f) => [f.id, f]));

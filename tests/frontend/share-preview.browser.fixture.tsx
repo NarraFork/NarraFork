@@ -1,6 +1,6 @@
 import "@mantine/core/styles.css";
 import { MantineProvider } from "@mantine/core";
-import { type SharePreviewRef, sharePreviewHeight } from "@shared/share-preview";
+import { sharePreviewHeight, type SharePreviewRef } from "@shared/share-preview";
 import i18next from "i18next";
 import { createRoot } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";

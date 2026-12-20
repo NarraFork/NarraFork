@@ -74,33 +74,33 @@ describe("narrator compact summary", () => {
 		expect(JSON.stringify(entries)).toBe(before);
 	});
 
-	test.each([
-		false,
-		true,
-	])("local token splitting preserves both halves with zero retries (replacement queued: %s)", async (queued) => {
-		const text = `FIRST ${"x".repeat(4_000)} LAST`;
-		const entries = entriesFor(text);
-		const policy = { limit: 0, used: 0, shouldChangeModel: () => queued };
-		const retry = mock();
-		generate.mockImplementation(async (input) => ({
-			text: ["FIRST", "LAST"].filter((marker) => input.includes(marker)).join("|"),
-		}));
-		const result = await cascade(entries, policy, retry, 800);
-		expect(generate).toHaveBeenCalledTimes(2);
-		expect(generate.mock.calls.map((args) => args[5])).toEqual(["old-model", "old-model"]);
-		const [first, second] = generate.mock.calls.map(([input]) => input);
-		const midpoint = Math.floor(text.length / 2);
-		expect(first).toContain(
-			`${text.slice(0, midpoint)}\n[Message continues in next compact chunk]`,
-		);
-		expect(first).not.toContain("LAST");
-		expect(second).toContain("[Previous context summary]:\nFIRST");
-		expect(second).toContain(`[Continuation of previous message]\n${text.slice(midpoint)}`);
-		expect(result.summary).toBe("FIRST|LAST");
-		expect(entries[0].text).toBe(text);
-		expect(policy.used).toBe(0);
-		expect(retry).not.toHaveBeenCalled();
-	});
+	test.each([false, true])(
+		"local token splitting preserves both halves with zero retries (replacement queued: %s)",
+		async (queued) => {
+			const text = `FIRST ${"x".repeat(4_000)} LAST`;
+			const entries = entriesFor(text);
+			const policy = { limit: 0, used: 0, shouldChangeModel: () => queued };
+			const retry = mock();
+			generate.mockImplementation(async (input) => ({
+				text: ["FIRST", "LAST"].filter((marker) => input.includes(marker)).join("|"),
+			}));
+			const result = await cascade(entries, policy, retry, 800);
+			expect(generate).toHaveBeenCalledTimes(2);
+			expect(generate.mock.calls.map((args) => args[5])).toEqual(["old-model", "old-model"]);
+			const [first, second] = generate.mock.calls.map(([input]) => input);
+			const midpoint = Math.floor(text.length / 2);
+			expect(first).toContain(
+				`${text.slice(0, midpoint)}\n[Message continues in next compact chunk]`,
+			);
+			expect(first).not.toContain("LAST");
+			expect(second).toContain("[Previous context summary]:\nFIRST");
+			expect(second).toContain(`[Continuation of previous message]\n${text.slice(midpoint)}`);
+			expect(result.summary).toBe("FIRST|LAST");
+			expect(entries[0].text).toBe(text);
+			expect(policy.used).toBe(0);
+			expect(retry).not.toHaveBeenCalled();
+		},
+	);
 
 	test("cancellation stops before fitting or requesting a summary", async () => {
 		const controller = new AbortController();

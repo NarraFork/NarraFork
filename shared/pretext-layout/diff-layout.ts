@@ -14,7 +14,7 @@ import {
 	scaledLineBoxHeight,
 } from "./pretext-fonts";
 import { letterSpacingPxFor, scaleFontSize } from "./typography";
-import { itemIndexAtOffset, type ListLayout, layoutItems } from "./vlist-virtualization";
+import { itemIndexAtOffset, layoutItems, type ListLayout } from "./vlist-virtualization";
 
 export interface DiffTypography {
 	font: string;
@@ -124,7 +124,7 @@ function layoutRow(
 	// pretext normalizes CRLF to LF even in pre-wrap. Keep source UTF-16 offsets.
 	const sourceOffsets: number[] | undefined = content.includes("\r\n") ? [0] : undefined;
 	if (sourceOffsets) {
-		for (let source = 0; source < content.length; ) {
+		for (let source = 0; source < content.length;) {
 			source += content[source] === "\r" && content[source + 1] === "\n" ? 2 : 1;
 			sourceOffsets.push(source);
 		}

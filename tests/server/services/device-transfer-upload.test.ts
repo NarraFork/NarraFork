@@ -82,9 +82,8 @@ mock.module(CONNECTION_MODULE, () => ({
 		return { ok: true };
 	},
 }));
-const { uploadFile, TRANSFER_CANCELLED_ABORT_REASON } = await import(
-	"../../../server/services/device-transfer-service"
-);
+const { uploadFile, TRANSFER_CANCELLED_ABORT_REASON } =
+	await import("../../../server/services/device-transfer-service");
 
 beforeEach(async () => {
 	root = mkdtempSync(join(tmpdir(), "narrafork-upload-"));

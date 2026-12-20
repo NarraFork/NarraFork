@@ -10,17 +10,17 @@ import { pipeline } from "node:stream/promises";
 import { createGunzip, createGzip } from "node:zlib";
 import { parseRemoteFrontendCapability } from "../../shared/remote-access/application";
 import {
-	REMOTE_FRONTEND_ARCHIVE_MAX_BYTES as ARCHIVE_MAX,
 	computeRemoteFrontendBuildId,
+	isRemoteFrontendAssetPath,
+	parseRemoteFrontendManifest,
+	REMOTE_FRONTEND_ARCHIVE_MAX_BYTES as ARCHIVE_MAX,
 	REMOTE_FRONTEND_EXPANDED_MAX_BYTES as EXPANDED_MAX,
 	REMOTE_FRONTEND_FILE_MAX_BYTES as FILE_MAX,
-	REMOTE_FRONTEND_MAX_FILES as FILES_MAX,
-	isRemoteFrontendAssetPath,
 	REMOTE_FRONTEND_MANIFEST_MAX_BYTES as MANIFEST_MAX,
-	parseRemoteFrontendManifest,
+	REMOTE_FRONTEND_MAX_FILES as FILES_MAX,
+	remoteFrontendArtifactNames,
 	type RemoteFrontendFile,
 	type RemoteFrontendManifest,
-	remoteFrontendArtifactNames,
 } from "../../shared/remote-access/frontend-manifest";
 import type { RemoteFrontendArtifactTarget } from "./remote-frontend-artifact";
 
@@ -85,7 +85,7 @@ async function* readChunks(handle: Awaited<ReturnType<typeof open>>, maximum: nu
 	}
 }
 async function writeAll(handle: Awaited<ReturnType<typeof open>>, data: Uint8Array): Promise<void> {
-	for (let offset = 0; offset < data.length; ) {
+	for (let offset = 0; offset < data.length;) {
 		check();
 		const { bytesWritten } = await handle.write(data, offset, data.length - offset, null);
 		if (!bytesWritten) failure("WRITE_FAILED");
@@ -350,7 +350,7 @@ async function inspectArchive(
 			}
 			const fileHash = sha();
 			try {
-				for (let remaining = entry.size; remaining > 0; ) {
+				for (let remaining = entry.size; remaining > 0;) {
 					const chunk = await reader.read(Math.min(remaining, CHUNK));
 					if (!chunk) failure("TAR_TRUNCATED");
 					remaining -= chunk.length;
