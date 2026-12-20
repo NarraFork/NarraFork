@@ -249,68 +249,68 @@ describe("decision table", () => {
 			...extra,
 		});
 
-	test.each([
-		"Team",
-		"RemoveWorktree",
-	])("%s needs both a concrete safe plan and exact authority", (name) => {
-		const input = name === "Team" ? cleanup : { path: worktree };
-		const options = { worktreeRemovalPlan: plan() };
-		const full = (path: string) => ({
-			...options,
-			whitelistDirs: [{ path, enabled: true, accessLevel: "full" as const }],
-		});
-		expect(decision(name, input, "bypassPermissions", options)).toBe("allow");
-		expect(decision(name, { ...input, force: true }, "bypassPermissions", options)).toBe("ask");
-		expect(
-			decision(name, input, "bypassPermissions", {
-				worktreeRemovalPlan: { ...plan(), autoEligible: false },
-			}),
-		).toBe("ask");
-		expect(
-			decision(
-				name,
-				{ ...input, worktreeRemovalPlan: plan(), autoEligible: true },
-				"bypassPermissions",
-			),
-		).toBe("ask");
-		expect(
-			decision(name, input, "bypassPermissions", {
-				worktreeRemovalPlan: { ...plan(), digest: "" },
-			}),
-		).toBe("deny");
-		for (const mode of ["default", "acceptEdits", "dontAsk"]) {
-			const unmatched = mode === "dontAsk" ? "deny" : "ask";
-			expect(decision(name, input, mode, options)).toBe(unmatched);
-			expect(decision(name, input, mode, full(worktree))).toBe("allow");
-			expect(decision(name, input, mode, full(join(cwd, ".worktrees")))).toBe("allow");
-			expect(decision(name, input, mode, full(cwd))).toBe(unmatched);
-			expect(decision(name, input, mode, full(elsewhere))).toBe(unmatched);
+	test.each(["Team", "RemoveWorktree"])(
+		"%s needs both a concrete safe plan and exact authority",
+		(name) => {
+			const input = name === "Team" ? cleanup : { path: worktree };
+			const options = { worktreeRemovalPlan: plan() };
+			const full = (path: string) => ({
+				...options,
+				whitelistDirs: [{ path, enabled: true, accessLevel: "full" as const }],
+			});
+			expect(decision(name, input, "bypassPermissions", options)).toBe("allow");
+			expect(decision(name, { ...input, force: true }, "bypassPermissions", options)).toBe("ask");
 			expect(
-				decision(name, input, mode, {
-					...options,
-					whitelistDirs: [{ path: worktree, enabled: true, accessLevel: "readWrite" }],
+				decision(name, input, "bypassPermissions", {
+					worktreeRemovalPlan: { ...plan(), autoEligible: false },
 				}),
-			).toBe(unmatched);
-		}
-		for (const mode of ["bypassPermissions", "default", "readOnly", "dontAsk"]) {
+			).toBe("ask");
 			expect(
-				decision(name, input, mode, {
-					...full(worktree),
-					blacklistDirs: [
-						{ path: join(worktree, "blocked"), enabled: true, denyLevel: "denyWrite" },
-					],
+				decision(
+					name,
+					{ ...input, worktreeRemovalPlan: plan(), autoEligible: true },
+					"bypassPermissions",
+				),
+			).toBe("ask");
+			expect(
+				decision(name, input, "bypassPermissions", {
+					worktreeRemovalPlan: { ...plan(), digest: "" },
 				}),
 			).toBe("deny");
-			expect(
-				decision(name, input, mode, { ...full(worktree), planMode: true, relaxedPlan: true }),
-			).toBe("deny");
-			expect(decision(name, input, mode, { ...full(worktree), reviewReadOnlyBash: true })).toBe(
-				"deny",
-			);
-		}
-		expect(decision(name, input, "readOnly", full(worktree))).toBe("deny");
-		expect(decision(name, input, "bogus", full(worktree))).toBe("deny");
-	});
+			for (const mode of ["default", "acceptEdits", "dontAsk"]) {
+				const unmatched = mode === "dontAsk" ? "deny" : "ask";
+				expect(decision(name, input, mode, options)).toBe(unmatched);
+				expect(decision(name, input, mode, full(worktree))).toBe("allow");
+				expect(decision(name, input, mode, full(join(cwd, ".worktrees")))).toBe("allow");
+				expect(decision(name, input, mode, full(cwd))).toBe(unmatched);
+				expect(decision(name, input, mode, full(elsewhere))).toBe(unmatched);
+				expect(
+					decision(name, input, mode, {
+						...options,
+						whitelistDirs: [{ path: worktree, enabled: true, accessLevel: "readWrite" }],
+					}),
+				).toBe(unmatched);
+			}
+			for (const mode of ["bypassPermissions", "default", "readOnly", "dontAsk"]) {
+				expect(
+					decision(name, input, mode, {
+						...full(worktree),
+						blacklistDirs: [
+							{ path: join(worktree, "blocked"), enabled: true, denyLevel: "denyWrite" },
+						],
+					}),
+				).toBe("deny");
+				expect(
+					decision(name, input, mode, { ...full(worktree), planMode: true, relaxedPlan: true }),
+				).toBe("deny");
+				expect(decision(name, input, mode, { ...full(worktree), reviewReadOnlyBash: true })).toBe(
+					"deny",
+				);
+			}
+			expect(decision(name, input, "readOnly", full(worktree))).toBe("deny");
+			expect(decision(name, input, "bogus", full(worktree))).toBe("deny");
+		},
+	);
 	test("cleanup without a plan never receives an automatic grant", () => {
 		for (const mode of ["default", "acceptEdits", "bypassPermissions"])
 			expect(decision("Team", cleanup, mode)).toBe("ask");
@@ -694,74 +694,74 @@ describe("through handlePermission", () => {
 		expect(teamWorktreePathsForNarrator("n").sort()).toEqual([worktree, elsewhere].sort());
 	});
 
-	test.each([
-		"Team",
-		"RemoveWorktree",
-	])("executeTool passes only a fresh final ticket and a live fence to %s", async (name) => {
-		await team("bypassPermissions");
-		const { executeTool } = await import("../../lib/agent/tool-executor");
-		const { toolRegistry } = await import("../../lib/agent/tool-registry");
-		const tool = toolRegistry.get(name);
-		if (!tool) throw new Error(`Missing tool: ${name}`);
-		const input = name === "Team" ? cleanup : { path: worktree };
-		const call = await persistedCall(name, input);
-		const signal = new AbortController().signal;
-		let invoked = false;
-		toolRegistry.register({
-			...tool,
-			execute: async (_input, ctx) => {
-				invoked = true;
-				expect(ctx.worktreeRemovalAuthorization).toMatchObject({
-					mode: "auto",
-					path: worktree,
-					digest,
-				});
-				if (!ctx.assertFinalExecutionPermission) throw new Error("Missing permission fence");
-				ctx.assertFinalExecutionPermission();
-				sqlite.run("UPDATE narrators SET permission_mode='readOnly' WHERE id='n'");
-				expect(() => ctx.assertFinalExecutionPermission?.()).toThrow("authorization changed");
-				return { output: "verified" };
-			},
-		});
-		try {
-			const result = await executeTool(
-				{ name, input, toolUseId: call.toolUseId },
-				{
-					narratorId: "n",
-					userId: "u",
-					cwd,
-					signal,
-					conversationId: generateId(),
-					model: "test:model",
-					provider: "test",
-					workspaceContext: {
-						revision: 0,
-						deviceId: "local",
-						cwd,
-						contextKey: "context",
-						pathFlavor: process.platform === "win32" ? "windows" : "posix",
-						git: { workspaceKey: "ws", repositoryKey: "repo", rootPath: cwd },
-						capabilities: { switchDirectory: true },
-					},
-					requireToolCallBinding: true,
-					isToolLoaded: () => true,
-					permissionHandler: (toolName, args, id, opts) =>
-						handlePermission("n", signal, toolName, args, id, cwd, "en", undefined, opts),
-					onExecutionTargetResolved: (id, target, binding) =>
-						persistence.updateToolCallExecutionTarget("n", id, target, binding),
-					onExecutionPlanResolved: (id, plan, binding) =>
-						persistence.updateToolCallExecutionPlan("n", id, plan, binding),
-					onToolExecutionStarting: (id, binding, start) =>
-						persistence.claimToolCallExecution("n", id, binding, start),
+	test.each(["Team", "RemoveWorktree"])(
+		"executeTool passes only a fresh final ticket and a live fence to %s",
+		async (name) => {
+			await team("bypassPermissions");
+			const { executeTool } = await import("../../lib/agent/tool-executor");
+			const { toolRegistry } = await import("../../lib/agent/tool-registry");
+			const tool = toolRegistry.get(name);
+			if (!tool) throw new Error(`Missing tool: ${name}`);
+			const input = name === "Team" ? cleanup : { path: worktree };
+			const call = await persistedCall(name, input);
+			const signal = new AbortController().signal;
+			let invoked = false;
+			toolRegistry.register({
+				...tool,
+				execute: async (_input, ctx) => {
+					invoked = true;
+					expect(ctx.worktreeRemovalAuthorization).toMatchObject({
+						mode: "auto",
+						path: worktree,
+						digest,
+					});
+					if (!ctx.assertFinalExecutionPermission) throw new Error("Missing permission fence");
+					ctx.assertFinalExecutionPermission();
+					sqlite.run("UPDATE narrators SET permission_mode='readOnly' WHERE id='n'");
+					expect(() => ctx.assertFinalExecutionPermission?.()).toThrow("authorization changed");
+					return { output: "verified" };
 				},
-				{ toolCallBinding: call.binding },
-			);
-			expect(result.output).toBe("verified");
-			expect(invoked).toBe(true);
-		} finally {
-			toolRegistry.register(tool);
-		}
-	});
+			});
+			try {
+				const result = await executeTool(
+					{ name, input, toolUseId: call.toolUseId },
+					{
+						narratorId: "n",
+						userId: "u",
+						cwd,
+						signal,
+						conversationId: generateId(),
+						model: "test:model",
+						provider: "test",
+						workspaceContext: {
+							revision: 0,
+							deviceId: "local",
+							cwd,
+							contextKey: "context",
+							pathFlavor: process.platform === "win32" ? "windows" : "posix",
+							git: { workspaceKey: "ws", repositoryKey: "repo", rootPath: cwd },
+							capabilities: { switchDirectory: true },
+						},
+						requireToolCallBinding: true,
+						isToolLoaded: () => true,
+						permissionHandler: (toolName, args, id, opts) =>
+							handlePermission("n", signal, toolName, args, id, cwd, "en", undefined, opts),
+						onExecutionTargetResolved: (id, target, binding) =>
+							persistence.updateToolCallExecutionTarget("n", id, target, binding),
+						onExecutionPlanResolved: (id, plan, binding) =>
+							persistence.updateToolCallExecutionPlan("n", id, plan, binding),
+						onToolExecutionStarting: (id, binding, start) =>
+							persistence.claimToolCallExecution("n", id, binding, start),
+					},
+					{ toolCallBinding: call.binding },
+				);
+				expect(result.output).toBe("verified");
+				expect(invoked).toBe(true);
+			} finally {
+				toolRegistry.register(tool);
+			}
+		},
+	);
 
 	async function requestCleanup() {
 		const call = await persistedCall("Team", cleanup);

@@ -20,9 +20,8 @@ mock.module("../net/outbound-fetch", () => ({
 const { getNarraforkPath } = await import("../narrafork-home");
 const { createPersistedCredentialCache } = await import("../persisted-credential-cache");
 const { getProviderKeyStore, withProviderKey } = await import("../provider-keys");
-const { keyCooldown, resetProviderKeyRuntimeForTests, selectProviderKey } = await import(
-	"../agent/pooled-provider"
-);
+const { keyCooldown, resetProviderKeyRuntimeForTests, selectProviderKey } =
+	await import("../agent/pooled-provider");
 const { keyQuotaBlockedUntil } = await import("../provider-key-quota");
 const { saveSettings, settings } = await import("../settings");
 const { quotaStore } = await import("../sourcing/quota-store");

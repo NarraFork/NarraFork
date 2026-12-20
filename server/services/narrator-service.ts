@@ -14,9 +14,9 @@ import {
 	isAbsoluteForFlavor,
 	normalizeWorkspacePathFlavor,
 	parseWorkspaceDirectoryMap,
+	withDeviceDirectory,
 	type WorkspaceDirectoryMap,
 	type WorkspacePathFlavor,
-	withDeviceDirectory,
 } from "@shared/workspace-directories";
 import { and, desc, eq, gt, inArray, isNotNull, isNull, notInArray, or, sql } from "drizzle-orm";
 import { db } from "../db";
@@ -135,8 +135,8 @@ import {
 	editDelegationPolicy,
 	isRuntimeToolAllowed,
 	MAX_DELEGATION_DEPTH,
-	type RuntimePolicy,
 	resolveRuntimePolicy,
+	type RuntimePolicy,
 	withDelegationDepth,
 } from "./agent-runtime/policy";
 import { RuntimeReadConflictError } from "./agent-runtime/read-conflict";
@@ -168,10 +168,10 @@ import {
 	insertNarratorContextBlobsSync,
 	NARRATOR_CONTEXT_BLOB_FIELDS,
 	NARRATOR_COUNTER_FIELDS,
-	type NarratorContextBlobPatch,
-	type NarratorRecord,
 	narratorContextBlobExtras,
+	type NarratorContextBlobPatch,
 	narratorExtrasFor,
+	type NarratorRecord,
 	narratorRecordFromRow,
 	narratorRecordQueryOptions,
 	readNarratorContextBlobsSync,
@@ -593,9 +593,8 @@ async function resolveLayeredTraitsFor(
 ): Promise<string[]> {
 	// No narrator-only fallback: these traits gate tool loading and skills, and a
 	// failed upper-layer or policy-source read must not drop their restrictions.
-	const { resolveEffectiveTraits, resolveNarratorProjectId } = await import(
-		"./trait-layer-service"
-	);
+	const { resolveEffectiveTraits, resolveNarratorProjectId } =
+		await import("./trait-layer-service");
 	const resolved = await resolveEffectiveTraits({
 		narratorTraits: narrator.traits,
 		projectId: await resolveNarratorProjectId(narrator),
@@ -860,9 +859,8 @@ export async function handleBlockSkillCommand(
 	cmdResult: BlockSkillResult,
 	locale: Locale = "en",
 ): Promise<{ skillName: string; blocked: boolean }> {
-	const { resolveSkillContextForNarrator, loadSkillSummariesForContext } = await import(
-		"./skill-service"
-	);
+	const { resolveSkillContextForNarrator, loadSkillSummariesForContext } =
+		await import("./skill-service");
 	// Normalize the requested name to the canonical skill name when it exists.
 	let skillName = cmdResult.blockSkill;
 	try {
@@ -1987,9 +1985,8 @@ export const narratorService = {
 			// Creation backstop for nesting: the level comes from the parent chain as well as
 			// from the parent's stamped ceiling, so neither a lost stamp nor a loosened layer
 			// lets a subagent at the deepest level create a third one.
-			const { delegationDepthOf, DELEGATION_DEPTH_LIMIT_MESSAGE } = await import(
-				"./delegation-depth"
-			);
+			const { delegationDepthOf, DELEGATION_DEPTH_LIMIT_MESSAGE } =
+				await import("./delegation-depth");
 			const { resolveNarratorRuntimePolicy } = await import("./trait-layer-service");
 			const parentPolicy = await resolveNarratorRuntimePolicy(parent.id);
 			const parentDepth = Math.max(
@@ -2076,11 +2073,7 @@ export const narratorService = {
 				basePermMode = parentRelaxed ? (parent.permissionMode ?? "default") : "readOnly";
 			}
 			const resolvedPermMode = basePermMode as
-				| "default"
-				| "acceptEdits"
-				| "bypassPermissions"
-				| "readOnly"
-				| "dontAsk";
+				"default" | "acceptEdits" | "bypassPermissions" | "readOnly" | "dontAsk";
 			const resolvedRelaxedPlan = resolveInitialRelaxedPlan({
 				permissionMode: resolvedPermMode,
 				explicit: parent.relaxedPlan ?? undefined,
@@ -3032,11 +3025,7 @@ export const narratorService = {
 			const id = generateId();
 			const storedModel = parent.model ?? FOLLOW_DEFAULT_MODEL;
 			const resolvedPermMode = (parent.permissionMode ?? "default") as
-				| "default"
-				| "acceptEdits"
-				| "bypassPermissions"
-				| "readOnly"
-				| "dontAsk";
+				"default" | "acceptEdits" | "bypassPermissions" | "readOnly" | "dontAsk";
 
 			const executionContext = await resolveForkExecutionContext(parent);
 			const inheritedTraits = await forkTraits(parent);
@@ -3238,11 +3227,7 @@ export const narratorService = {
 			const id = generateId();
 
 			const resolvedPermMode = (parent.permissionMode ?? "default") as
-				| "default"
-				| "acceptEdits"
-				| "bypassPermissions"
-				| "readOnly"
-				| "dontAsk";
+				"default" | "acceptEdits" | "bypassPermissions" | "readOnly" | "dontAsk";
 
 			let contextSummary: string | null = null;
 			let apiConversationId: string | null = null;

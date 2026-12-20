@@ -2,7 +2,7 @@ import type { NarratorNavigationSummary } from "@shared/narrator-panel-state";
 import { and, eq, sql } from "drizzle-orm";
 import { db } from "../db";
 import { narrators, projects } from "../db/schema";
-import { type ReadQueryOptions, readQueryFirst } from "../db/worker-read";
+import { readQueryFirst, type ReadQueryOptions } from "../db/worker-read";
 import { isSubagentVariant, parseTraits } from "../lib/narrator-utils";
 import { canReadNarrator, NARRATOR_ACL_COLUMNS, type NarratorPrincipal } from "./narrator-acl";
 import { resolveNarratorProjectId } from "./narrator-project";

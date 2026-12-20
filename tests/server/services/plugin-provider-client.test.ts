@@ -266,30 +266,31 @@ describe("PluginProviderClientPool runtime lifecycle", () => {
 		await expectHealthyStream(second, runtime);
 	});
 
-	it.each([
-		"reject",
-		"invalid",
-	])("releases subscriptions after a %s describe handshake", async (kind) => {
-		const runtime = new CloseableRuntime();
-		const response = deferredValue<unknown>();
-		runtime.describeResponses.push(response.promise);
-		const { deferred } = createPool(async () => runtime);
-		const pending = deferred.acquire();
-		const rejected = pending.catch((error: unknown) => error);
-		await Promise.resolve();
-		expect(runtime.describeCalls).toBe(1);
-		const oldCloseHandlers = [...runtime.closeHandlers];
-		if (kind === "reject") response.reject(new Error("handshake failed"));
-		else response.resolve({});
-		expect(await rejected).toBeInstanceOf(Error);
-		expectUnsubscribed(runtime);
-		expect(deferred.peek()).toBeUndefined();
-		const client = await deferred.acquire();
-		for (const handler of oldCloseHandlers) handler(new Error("late close from failed handshake"));
-		expect(deferred.peek()).toBe(client);
-		expect(runtime.describeCalls).toBe(2);
-		await expectHealthyStream(client, runtime);
-	});
+	it.each(["reject", "invalid"])(
+		"releases subscriptions after a %s describe handshake",
+		async (kind) => {
+			const runtime = new CloseableRuntime();
+			const response = deferredValue<unknown>();
+			runtime.describeResponses.push(response.promise);
+			const { deferred } = createPool(async () => runtime);
+			const pending = deferred.acquire();
+			const rejected = pending.catch((error: unknown) => error);
+			await Promise.resolve();
+			expect(runtime.describeCalls).toBe(1);
+			const oldCloseHandlers = [...runtime.closeHandlers];
+			if (kind === "reject") response.reject(new Error("handshake failed"));
+			else response.resolve({});
+			expect(await rejected).toBeInstanceOf(Error);
+			expectUnsubscribed(runtime);
+			expect(deferred.peek()).toBeUndefined();
+			const client = await deferred.acquire();
+			for (const handler of oldCloseHandlers)
+				handler(new Error("late close from failed handshake"));
+			expect(deferred.peek()).toBe(client);
+			expect(runtime.describeCalls).toBe(2);
+			await expectHealthyStream(client, runtime);
+		},
+	);
 
 	it("does not subscribe a reset activation or let its finally clear a newer pending activation", async () => {
 		const oldRuntime = new CloseableRuntime();

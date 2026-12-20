@@ -35,19 +35,17 @@ import {
 	type AwaitingConfirmationCounts,
 } from "../../outline/task-board/AwaitingConfirmationBadge";
 import { UserAvatar } from "../../UserAvatar";
+import type {
+	getNarratorStatusBarDisplay,
+	planNarratorWorkIndicator,
+} from "../header/narrator-status-bar";
 import {
 	BackgroundTasksStatusButton,
 	NarratorStatusBar,
 	NarratorStatusToolbar,
 	type NarratorStatusToolbarAction,
 } from "../header/NarratorStatusToolbar";
-import type {
-	getNarratorStatusBarDisplay,
-	planNarratorWorkIndicator,
-} from "../header/narrator-status-bar";
 import { CodexQuotaIndicator } from "../model/CodexQuotaIndicator";
-import { ModelMenuItems } from "../model/ModelMenuItems";
-import { ModelPriceModal } from "../model/ModelPriceModal";
 import { modelInheritanceLabel } from "../model/model-inheritance-label";
 import {
 	MODEL_MENU_POSITIONING,
@@ -55,6 +53,8 @@ import {
 	modelMenuSelection,
 	modelMenuTriggerLabel,
 } from "../model/model-menu-selection";
+import { ModelMenuItems } from "../model/ModelMenuItems";
+import { ModelPriceModal } from "../model/ModelPriceModal";
 import { QuotaSnapshotIndicator } from "../model/QuotaSnapshotIndicator";
 import { useModelMenuCatalog } from "../model/use-model-menu-catalog";
 import type { useModelMenuProviderBadges } from "../model/use-model-menu-provider-badges";

@@ -1591,9 +1591,11 @@ export class EditorDocumentService {
 			}
 			const run = async () =>
 				this.jobs.withIo(actor.userId, async (signal) => {
-					const completed = await (upload.protocol === "raw-v2"
-						? (this.deps.rawWriter?.execute as EditorDocumentDependencies["execute"])
-						: this.deps.execute)({
+					const completed = await (
+						upload.protocol === "raw-v2"
+							? (this.deps.rawWriter?.execute as EditorDocumentDependencies["execute"])
+							: this.deps.execute
+					)({
 						requestId: operationId,
 						resourceKey: editorResourceKey(actor, session.input, binding, true),
 						workspaceRevision: binding.workspaceRevision,

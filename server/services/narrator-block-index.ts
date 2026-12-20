@@ -276,7 +276,7 @@ export async function drainBlockIndexQueue(reader: IndexQueueReader): Promise<nu
 			budgetMs: SLICE_BUDGET_MS,
 		});
 		const entries = [...slice.entries].sort((a, b) => a.rowid - b.rowid);
-		for (let at = 0; at < entries.length; ) {
+		for (let at = 0; at < entries.length;) {
 			const done = database.sqlite.transaction(() =>
 				writeEntries(entries, at, performance.now(), Number.POSITIVE_INFINITY),
 			)();

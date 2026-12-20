@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
 	applyContextChanges,
-	type ContextUpdate,
 	contextChanges,
+	type ContextUpdate,
 	contextUpdateNoticeText,
 	contextUpdateOf,
 	renderContextUpdate,

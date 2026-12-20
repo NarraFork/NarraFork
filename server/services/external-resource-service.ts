@@ -8,9 +8,9 @@ import {
 	EXTERNAL_MESSAGE_REASONING_SCAN_MAX_CHARS,
 	EXTERNAL_TOOL_PAYLOAD_SELECT_MAX_BYTES,
 	type ExternalMessageDetail,
+	externalMessageDetailAtLeast,
 	type ExternalMessageNode,
 	type ExternalToolCallDetail,
-	externalMessageDetailAtLeast,
 	stricterExternalMessageDetail,
 } from "@shared/external/message-detail";
 import { normalizeLocale } from "@shared/i18n-locales";
@@ -51,10 +51,10 @@ import {
 	EXTERNAL_V1_MAX_MESSAGE_CHARS,
 	type ExternalDeviceProvisionInput,
 	type ExternalListQuery,
+	externalMessageLimitCeiling,
 	type ExternalMessageListQuery,
 	type ExternalNarratorProvisionInput,
 	type ExternalSendMessageInput,
-	externalMessageLimitCeiling,
 } from "../lib/validators/external";
 import {
 	createPreparedDeviceInTransaction,

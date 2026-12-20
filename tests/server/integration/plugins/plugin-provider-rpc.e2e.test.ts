@@ -223,13 +223,19 @@ describe("provider plugin over real stdio RPC", () => {
 		[Buffer.from([0xff]), "body-decode"],
 		[Buffer.from("request-secret-not-json"), "json-parse"],
 		[Buffer.alloc(0), "json-parse"],
-	] as const)("receiver rejects malformed bodies without logging their contents (%#)", async (body, phase) => {
-		const harness = await framingHarness();
-		const frame = Buffer.concat([Buffer.from(`Content-Length: ${body.byteLength}\r\n\r\n`), body]);
-		expect(() => harness.receive(frame)).toThrow("Example provider exited 2");
-		expect(harness.stderr()).toContain(`phase=${phase}`);
-		expect(harness.stderr()).not.toContain("request-secret");
-	});
+	] as const)(
+		"receiver rejects malformed bodies without logging their contents (%#)",
+		async (body, phase) => {
+			const harness = await framingHarness();
+			const frame = Buffer.concat([
+				Buffer.from(`Content-Length: ${body.byteLength}\r\n\r\n`),
+				body,
+			]);
+			expect(() => harness.receive(frame)).toThrow("Example provider exited 2");
+			expect(harness.stderr()).toContain(`phase=${phase}`);
+			expect(harness.stderr()).not.toContain("request-secret");
+		},
+	);
 
 	test("receiver accepts the maximum header split across the final delimiter", async () => {
 		const harness = await framingHarness();

@@ -3,10 +3,10 @@ import {
 	computeResourceFloatingBounds,
 	computeResourceSplitPlacement,
 	floatingResourceBounds,
-	type ResourceGroupRect,
 	rankResourceTargetGroups,
 	rankResourceTargets,
 	resourceDrawerBounds,
+	type ResourceGroupRect,
 	resourceSplitDirection,
 	selectResourceTargetGroup,
 } from "./resource-placement";

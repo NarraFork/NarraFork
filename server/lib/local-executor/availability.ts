@@ -23,8 +23,7 @@ let unavailableAt: number | undefined;
 export type LocalExecutorUnavailableReason = "disabled" | "unavailable" | "missingFeature";
 
 export type LocalExecutorAvailability =
-	| { endpoint: string }
-	| { endpoint: null; reason: LocalExecutorUnavailableReason };
+	{ endpoint: string } | { endpoint: null; reason: LocalExecutorUnavailableReason };
 
 /**
  * Whether the local executor can take work needing `features` now: enabled

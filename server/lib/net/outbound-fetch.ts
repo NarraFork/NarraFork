@@ -17,7 +17,11 @@ export type OutboundFetchRetryPolicy = "never" | "idempotent-only" | "always";
 export interface OutboundFetchOptions {
 	proxyUrl?: string;
 	tlsRejectUnauthorized?: boolean;
-	/** Retry one pre-response transient network failure according to the request replay policy. */
+	/**
+	 * Permit one pre-response transport retry. Without native ALPN negotiation,
+	 * auto-following reads need this permission to probe H2. Explicit "never"
+	 * requests a single attempt without H2 probing.
+	 */
 	retryPolicy?: OutboundFetchRetryPolicy;
 	/** Admin model-test trace. Values are restricted to a diagnostic-safe allowlist. */
 	verbose?: boolean;
@@ -83,10 +87,35 @@ function writeVerboseBlock(lines: string[]): void {
 	);
 }
 
-type BunFetchInit = RequestInit & {
-	proxy?: string | false;
-	tls?: { rejectUnauthorized?: boolean };
-};
+// Bun 1.5 only offers both protocols in one ClientHello with its process-wide
+// experiment. Respect an existing opt-in; never enable it for unrelated fetches.
+const nativeHttp2Negotiation =
+	process.execArgv.includes("--experimental-http2-fetch") ||
+	process.env.BUN_FEATURE_FLAG_EXPERIMENTAL_HTTP2_CLIENT === "1";
+
+const HTTP1_HEADERS = [
+	"connection",
+	"host",
+	"keep-alive",
+	"proxy-connection",
+	"te",
+	"transfer-encoding",
+	"upgrade",
+];
+
+function canFallBackToHttp1(error: unknown, methodReplayAllowed: boolean): boolean {
+	if (!(error instanceof TypeError) || !("code" in error)) return false;
+	// With pinned H2 Bun 1.5 maps HTTP_1_1_REQUIRED and ordinary resets to
+	// the same error. Only replay an ambiguous reset under an explicit contract.
+	if (error.code === "HTTP2StreamReset") return methodReplayAllowed;
+	// No ALPN selection vs. a TLS alert for no_application_protocol. Bun reports
+	// the latter as a handshake failure, not a dedicated ALPN code. A bare EPROTO
+	// or certificate rejection is not evidence of this failure. Never relax TLS.
+	return (
+		error.code === "HTTP2Unsupported" ||
+		(error.code === "EPROTO" && error.message.startsWith("EPROTO: The TLS handshake failed."))
+	);
+}
 
 const RETRYABLE_TRANSPORT_CODES = new Set([
 	"ECONNRESET",
@@ -157,7 +186,8 @@ function prepareRetryInput(
 ): string | URL | Request | undefined {
 	// A caller-provided stream may already be consumed when the first fetch fails.
 	if (body instanceof ReadableStream) return undefined;
-	if (!(input instanceof Request)) return input;
+	// Never re-read a mutable URL after its proxy/target was already checked.
+	if (!(input instanceof Request)) return input instanceof URL ? input.href : input;
 	// A Request body is a stream, so cloning tees it and the unread branch buffers
 	// the whole body until it is dropped. Only pay that when the method itself is
 	// replayable; a bodyless Request has nothing to tee.
@@ -202,7 +232,7 @@ function shouldReplayTransportFailure(
  */
 export async function outboundFetch(
 	input: string | URL | Request,
-	init?: RequestInit,
+	init?: RequestInit & Pick<BunFetchRequestInit, "protocol">,
 	options: OutboundFetchOptions = {},
 ): Promise<Response> {
 	if (outboundFetchOverride) return outboundFetchOverride(input as RequestInfo | URL, init);
@@ -240,20 +270,42 @@ export async function outboundFetch(
 	const proxy = options.proxyUrl
 		? normalizeProxyUrl(options.proxyUrl, SUPPORTED_PROXY_PROTOCOLS).toString()
 		: false;
-	const fetchInit: BunFetchInit = {
+	const fetchInit: BunFetchRequestInit = {
 		...init,
 		headers: requestHeaders,
 		proxy,
 		...(options.tlsRejectUnauthorized === false ? { tls: { rejectUnauthorized: false } } : {}),
 	};
 	const retryPolicy = options.retryPolicy ?? "never";
-	// Prepare the replay branch whenever the policy leaves any door open and the
-	// body is actually replayable; which failures may walk through it is decided
-	// per-error below, since a handshake failure and a mid-flight reset have
-	// different safety conditions.
 	const methodReplayAllowed = retryPolicyAllowsMethod(retryPolicy, method);
+	const redirect = fetchInit.redirect ?? (input instanceof Request ? input.redirect : "follow");
+	// With automatic redirects a handshake failure could be on a later hop.
+	// Retrying the initial URL then requires permission to replay the request.
+	const singleHop = redirect === "manual" || redirect === "error";
+	// Even with an ambient Bun flag, uploads, POSTs and explicit single-attempt
+	// requests must not acquire Bun's implicit H2 replay (including REFUSED_STREAM).
+	const preferHttp2 =
+		fetchInit.protocol === undefined &&
+		proxy === false &&
+		(method === "GET" || method === "HEAD") &&
+		options.retryPolicy !== "never" &&
+		(nativeHttp2Negotiation || singleHop || methodReplayAllowed) &&
+		fetchInit.body == null &&
+		!(input instanceof Request && input.body !== null) &&
+		!fetchInit.unix &&
+		!fetchInit.session &&
+		/^https:\/\//i.test(rawUrl) &&
+		!HTTP1_HEADERS.some((name) => requestHeaders.has(name)) &&
+		process.env.NARRAFORK_OUTBOUND_HTTP2 !== "0";
+	const tryHttp2 = preferHttp2 && !nativeHttp2Negotiation;
+	if (!preferHttp2) fetchInit.protocol ??= "http1.1";
+
+	// Protocol fallback and any authorised transport replay share one retry slot.
+	// By default a single-hop read can retry a failed negotiation, not a reset.
 	const retryInput =
-		retryPolicy === "never" ? undefined : prepareRetryInput(input, init?.body, methodReplayAllowed);
+		retryPolicy === "never" && !tryHttp2
+			? undefined
+			: prepareRetryInput(input, init?.body, methodReplayAllowed);
 	const attempts = retryInput === undefined ? [input] : [input, retryInput];
 	const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
 
@@ -265,7 +317,10 @@ export async function outboundFetch(
 			]);
 		}
 		try {
-			const response = await fetch(attemptInput, fetchInit);
+			const response = await fetch(
+				attemptInput,
+				tryHttp2 ? { ...fetchInit, protocol: attempt === 0 ? "http2" : "http1.1" } : fetchInit,
+			);
 			if (options.verbose) {
 				writeVerboseBlock([
 					`< HTTP ${response.status} ${redactDiagnosticText(response.statusText)}`,
@@ -277,7 +332,8 @@ export async function outboundFetch(
 			const shouldRetry =
 				attempt + 1 < attempts.length &&
 				!isAbortError(error, signal) &&
-				shouldReplayTransportFailure(error, retryPolicy, methodReplayAllowed);
+				((tryHttp2 && canFallBackToHttp1(error, methodReplayAllowed)) ||
+					shouldReplayTransportFailure(error, retryPolicy, methodReplayAllowed));
 			if (options.verbose) {
 				const message = redactDiagnosticText(
 					error instanceof Error ? error.message : String(error),

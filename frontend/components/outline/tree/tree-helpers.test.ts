@@ -5,8 +5,8 @@ import {
 	LOCATE_PENDING_MS,
 	locateKeys,
 	requestTreeLocate,
-	type TreeLocateTarget,
 	takeTreeLocate,
+	type TreeLocateTarget,
 } from "./tree-locate";
 import { parseTreeAnchor } from "./tree-scroll";
 

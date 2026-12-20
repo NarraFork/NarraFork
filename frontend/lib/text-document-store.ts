@@ -238,7 +238,7 @@ export class TextDocumentStore {
 		this.beginRead(entry);
 		try {
 			const parts: string[] = [];
-			for (let offset = start; offset < end; ) {
+			for (let offset = start; offset < end;) {
 				aborted(signal);
 				this.assertCurrent(entry);
 				const stop = Math.min(
@@ -500,7 +500,7 @@ export class TextDocumentStore {
 			if (end > offset && entry.imported.slice(offset, end) !== text.slice(0, end - offset))
 				throw new Error("Conflicting document overlap; a replacement must use a new epoch");
 		}
-		for (let consumed = 0; consumed < text.length; ) {
+		for (let consumed = 0; consumed < text.length;) {
 			const index = Math.floor((offset + consumed) / TEXT_DOCUMENT_PAGE_CHARS);
 			const start = offset + consumed - index * TEXT_DOCUMENT_PAGE_CHARS;
 			const count = Math.min(text.length - consumed, TEXT_DOCUMENT_PAGE_CHARS - start);
@@ -525,7 +525,7 @@ export class TextDocumentStore {
 	}
 	private put(entry: Entry, offset: number, text: string) {
 		let added = false;
-		for (let consumed = 0; consumed < text.length; ) {
+		for (let consumed = 0; consumed < text.length;) {
 			const index = Math.floor((offset + consumed) / TEXT_DOCUMENT_PAGE_CHARS);
 			const start = offset + consumed - index * TEXT_DOCUMENT_PAGE_CHARS;
 			const count = Math.min(text.length - consumed, TEXT_DOCUMENT_PAGE_CHARS - start);

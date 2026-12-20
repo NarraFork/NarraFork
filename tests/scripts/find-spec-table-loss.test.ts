@@ -135,19 +135,12 @@ describe("isGfmTableDelimiterRow", () => {
 		expect(isGfmTableDelimiterRow(line)).toBe(true);
 	});
 
-	test.each([
-		"---",
-		"***",
-		"- [ ] task",
-		"| a | b |",
-		"|",
-		"--- | text",
-		"a | b",
-		"",
-		"| : |",
-	])("rejects %p", (line) => {
-		expect(isGfmTableDelimiterRow(line)).toBe(false);
-	});
+	test.each(["---", "***", "- [ ] task", "| a | b |", "|", "--- | text", "a | b", "", "| : |"])(
+		"rejects %p",
+		(line) => {
+			expect(isGfmTableDelimiterRow(line)).toBe(false);
+		},
+	);
 
 	test("finds a delimiter row anywhere in a document, with CRLF too", () => {
 		expect(hasGfmTableDelimiterRow(TABLE)).toBe(true);

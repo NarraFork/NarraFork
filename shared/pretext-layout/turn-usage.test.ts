@@ -7,9 +7,9 @@ import {
 	formatTurnUsageParts,
 	getPromptTokenFootprint,
 	outputTokensPerSecond,
-	type ResponsiveTurnUsageData,
 	reflowTurnUsageData,
 	resolveTurnUsageLines,
+	type ResponsiveTurnUsageData,
 } from "./turn-usage";
 
 describe("getPromptTokenFootprint", () => {

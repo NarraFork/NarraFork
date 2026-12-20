@@ -15,11 +15,7 @@ import type {
  * be retried and hidden behind the last good value.
  */
 export type BalanceFailureKind =
-	| "unsupported"
-	| "transient"
-	| "auth"
-	| "invalid_response"
-	| "invalid_configuration";
+	"unsupported" | "transient" | "auth" | "invalid_response" | "invalid_configuration";
 
 const FAILURE_MESSAGES: Record<BalanceFailureKind, string> = {
 	unsupported: "Balance protocol unsupported",

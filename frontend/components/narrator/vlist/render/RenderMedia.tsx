@@ -382,7 +382,7 @@ function HeaderInlineView({
 		<div style={{ position: "absolute", top: frame.top, left: contentLeft }}>
 			{lines.map((line, lineIndex) => (
 				<div
-					// biome-ignore lint/suspicious/noArrayIndexKey: lines are a stable ordered list
+					// lines are a stable ordered list
 					key={lineIndex}
 					style={{
 						position: "absolute",
@@ -397,7 +397,7 @@ function HeaderInlineView({
 					<LineFragments>
 						{line.fragments.map((frag, fi) => (
 							<Fragment
-								// biome-ignore lint/suspicious/noArrayIndexKey: fragments are a stable ordered list
+								// fragments are a stable ordered list
 								key={fi}
 							>
 								<FragmentGap gapBefore={frag.gapBefore} />

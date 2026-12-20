@@ -22,9 +22,8 @@ const { projectTeamRoutes } = await import("../project-teams");
 const { narratorRoutes } = await import("../narrators");
 const { db } = await import("../../db");
 const { eq } = await import("drizzle-orm");
-const { aclGrants, narratorMessages, narrators, narratorToolCalls, projects, users } = await import(
-	"../../db/schema"
-);
+const { aclGrants, narratorMessages, narrators, narratorToolCalls, projects, users } =
+	await import("../../db/schema");
 const { generateId } = await import("../../lib/id");
 const { narratorService } = await import("../../services/narrator-service");
 const { pendingPermissions } = await import("../../services/narrator-session-state");
@@ -76,7 +75,7 @@ async function call(
 	userId: string,
 	path: string,
 	init: { method?: string; body?: unknown } = {},
-	// biome-ignore lint/suspicious/noExplicitAny: response bodies are checked field by field
+	// response bodies are checked field by field
 ): Promise<{ status: number; body: any; cache: string | null }> {
 	const { method = "GET", body } = init;
 	const response = await appAs(userId).request(`http://localhost${path}`, {

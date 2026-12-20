@@ -30,15 +30,13 @@ function decodeStandardBase64(value: string): Buffer {
 	// Do not use a repeated-group regexp: JavaScript engines stop matching large valid payloads.
 	for (let index = 0; index < end; index++) {
 		const char = trimmed.charCodeAt(index);
-		if (
-			!(
-				(char >= 65 && char <= 90) ||
-				(char >= 97 && char <= 122) ||
-				(char >= 48 && char <= 57) ||
-				char === 43 ||
-				char === 47
-			)
-		)
+		if (!(
+			(char >= 65 && char <= 90) ||
+			(char >= 97 && char <= 122) ||
+			(char >= 48 && char <= 57) ||
+			char === 43 ||
+			char === 47
+		))
 			throw new Error("invalid standard base64 image payload");
 	}
 	const last = BASE64_ALPHABET.indexOf(trimmed[end - 1]);

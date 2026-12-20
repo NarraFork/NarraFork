@@ -144,7 +144,7 @@ export function DevicePathRulesEditor({ device }: { device: RemoteDevice }) {
 					{rules.map((rule, index) => (
 						// Index is the identity here: rules are an ordered list where
 						// duplicates are legal, so no stabler key exists.
-						// biome-ignore lint/suspicious/noArrayIndexKey: order IS the identity
+						// order IS the identity
 						<Paper key={index} withBorder p="xs">
 							<Group gap="xs" wrap="nowrap">
 								<Text size="xs" c="dimmed" w={18} ta="right">

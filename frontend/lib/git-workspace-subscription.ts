@@ -6,7 +6,7 @@ import type {
 	GitWorkspaceSnapshot,
 	GitWorkspaceView,
 } from "../../shared/git-workspace-events";
-import { type GitTarget, type GitWorkspace, gitTargetKey } from "./api/git";
+import { type GitTarget, gitTargetKey, type GitWorkspace } from "./api/git";
 import type { ListenerHandle, ListenerOptions, MessageCallback } from "./narrator-ws-manager";
 import { observePageLifecycle, type PageLifecycleTarget } from "./page-lifecycle";
 
@@ -50,12 +50,7 @@ export const gitSnapshotKey = (key: string | undefined, view: GitWorkspaceView) 
 ];
 
 export type GitAuthorizationState =
-	| "waiting"
-	| "authorized"
-	| "paused"
-	| "refresh_required"
-	| "denied"
-	| "workspace_changed";
+	"waiting" | "authorized" | "paused" | "refresh_required" | "denied" | "workspace_changed";
 
 interface Entry {
 	target: GitTarget;

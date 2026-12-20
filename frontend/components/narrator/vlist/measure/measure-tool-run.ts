@@ -102,12 +102,12 @@ import { SPACING, typographyMetrics } from "../pretext-fonts";
 // between the two modules.
 import {
 	badgeRowHeight,
+	CARD_BORDER as SUBAGENT_CARD_BORDER,
+	CARD_PADDING as SUBAGENT_CARD_PADDING,
 	DESC_LEFT,
 	DESC_MARGIN_TOP,
 	type MeasuredSubagent,
 	measureSubagentCard,
-	CARD_BORDER as SUBAGENT_CARD_BORDER,
-	CARD_PADDING as SUBAGENT_CARD_PADDING,
 	type SubagentCardData,
 } from "./measure-subagent";
 import { measureTextPreview } from "./measure-text-preview";

@@ -9,10 +9,10 @@
 
 import { describe, expect, test } from "bun:test";
 import {
-	type RecentTabDropRow,
-	type RecentTabDropSource,
 	recentTabDropHighlight,
 	recentTabDropIndicatorRow,
+	type RecentTabDropRow,
+	type RecentTabDropSource,
 	resolveRecentTabDropTarget,
 } from "./recent-tab-drop-target";
 

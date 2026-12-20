@@ -6,17 +6,17 @@ import { contributionIdSchema, pluginIdSchema } from "@server/lib/plugins/manife
 import {
 	CAPABILITIES,
 	type Capability,
-	COMPATIBILITY_STATES,
-	type CompatibilityState,
 	capabilityListSchema,
 	capabilitySchema,
+	COMPATIBILITY_STATES,
+	type CompatibilityState,
 	type DesiredState,
 	desiredStateSchema,
-	type PermissionGrant,
 	type InvocationScope as PermissionInvocationScope,
-	type PermissionScope,
-	permissionGrantSchema,
 	invocationScopeSchema as permissionInvocationScopeSchema,
+	type PermissionGrant,
+	permissionGrantSchema,
+	type PermissionScope,
 	type RuntimeState,
 	runtimeStateSchema,
 } from "@server/lib/plugins/permissions";
@@ -177,23 +177,22 @@ export interface PluginCapabilityBinding {
 	grantRevision?: number;
 }
 
-export interface PluginCapabilityBindingInput
-	extends Partial<
-		Pick<
-			PluginCapabilityBinding,
-			| "desiredState"
-			| "compatibilityState"
-			| "runtimeState"
-			| "runtimeGeneration"
-			| "manifestRequested"
-			| "installationGrants"
-			| "hostPolicy"
-			| "currentUserAuthority"
-			| "contributionPolicy"
-			| "runnerEnforcement"
-			| "grantRevision"
-		>
-	> {
+export interface PluginCapabilityBindingInput extends Partial<
+	Pick<
+		PluginCapabilityBinding,
+		| "desiredState"
+		| "compatibilityState"
+		| "runtimeState"
+		| "runtimeGeneration"
+		| "manifestRequested"
+		| "installationGrants"
+		| "hostPolicy"
+		| "currentUserAuthority"
+		| "contributionPolicy"
+		| "runnerEnforcement"
+		| "grantRevision"
+	>
+> {
 	plugin?: PluginPrincipal;
 	principal?: PluginPrincipal;
 	state?: {

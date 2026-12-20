@@ -42,9 +42,8 @@ import { renderElement, resolveRenderExtra } from "../vlist/render-registry";
 import { AskUserQuestionBanner } from "./AskUserQuestionBanner";
 import { type AsyncQuestionAnswerSnapshot, AsyncQuestionDetail } from "./AsyncQuestionDetail";
 
-const { buildAsyncQuestionNode, usePermissionSlots } = await import(
-	"../vlist/vlist-permission-bridge"
-);
+const { buildAsyncQuestionNode, usePermissionSlots } =
+	await import("../vlist/vlist-permission-bridge");
 const { buildToolMetaIndex } = await import("../vlist/vlist-tool-meta");
 
 import { rowWithElements } from "@shared/narrator-blocks/message-blocks";

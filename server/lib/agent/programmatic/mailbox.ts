@@ -5,10 +5,7 @@ export type MailboxBuffers = {
 	response: SharedArrayBuffer;
 };
 export type MailboxErrorCode =
-	| "MAILBOX_CLOSED"
-	| "MAILBOX_TIMEOUT"
-	| "MAILBOX_PROTOCOL"
-	| "MAILBOX_LIMIT";
+	"MAILBOX_CLOSED" | "MAILBOX_TIMEOUT" | "MAILBOX_PROTOCOL" | "MAILBOX_LIMIT";
 export type MailboxError = Error & { code: MailboxErrorCode; reason?: number };
 export type MailboxFrame = { sequence: number; text: string };
 export type Mailbox = {

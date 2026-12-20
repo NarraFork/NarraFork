@@ -13,8 +13,8 @@ import { generateId } from "../lib/id";
 import { LOCAL_EXECUTOR_ENDPOINT_ID } from "../lib/local-executor/endpoint";
 import {
 	executorRouteChoice,
-	LocalExecutorRouteUnavailableError,
 	localExecutorEndpointFor,
+	LocalExecutorRouteUnavailableError,
 	recordExecutorFallback,
 } from "../lib/local-executor/routes";
 import { logger } from "../lib/logger";
@@ -45,8 +45,8 @@ import { sendToTerminal } from "../websocket/terminal-ws";
 import { withTerminalSlot } from "./agent-resource-caps";
 import { getConnectedDeviceHello, isDeviceOnline } from "./device-connection-service";
 import {
-	DeviceScopeError,
 	deviceHasFeature,
+	DeviceScopeError,
 	requireAuthorizedDeviceForProject,
 } from "./device-service";
 import { recordExecutorCleanup, stopExecutorSession } from "./executor-session-cleanup";

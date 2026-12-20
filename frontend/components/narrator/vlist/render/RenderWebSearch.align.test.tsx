@@ -59,9 +59,8 @@ beforeAll(() => {
 });
 
 const { RenderWebSearch } = await import("./RenderWebSearch");
-const { measureWebSearch, MEASURE_WEB_SEARCH_CONSTANTS } = await import(
-	"../measure/measure-web-search"
-);
+const { measureWebSearch, MEASURE_WEB_SEARCH_CONSTANTS } =
+	await import("../measure/measure-web-search");
 
 let currentRoot: Root | null = null;
 let currentContainer: HTMLElement | null = null;

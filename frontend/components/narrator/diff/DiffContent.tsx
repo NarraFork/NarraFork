@@ -4,13 +4,13 @@ import type { ShikiToken } from "@frontend/lib/shiki-token-cache";
 import {
 	buildDiffHighlightPlan,
 	type DiffDocument,
+	diffDocumentLineNoWidth,
 	type DiffLine,
+	diffLineMarker,
+	diffLineNoWidth,
 	type DiffProjectedLine,
 	type DiffProjection,
 	type DiffSourcePoint,
-	diffDocumentLineNoWidth,
-	diffLineMarker,
-	diffLineNoWidth,
 	formatDiffGutter,
 	getDiffRowAnchor,
 	MAX_DIFF_LINES,
@@ -18,11 +18,11 @@ import {
 	resolveDiffSourcePoint,
 } from "@shared/pretext-layout/diff-core";
 import {
-	type DiffRowLayout,
-	type DiffRowsLayout,
 	diffPositionAtOffset,
 	diffRowAtOffset,
 	diffRowBodyTop,
+	type DiffRowLayout,
+	type DiffRowsLayout,
 	diffRowTarget,
 	diffVisualLineAtColumn,
 	estimatedDiffRowTop,
@@ -302,7 +302,7 @@ const DiffLineRow = memo(function DiffLineRow({
 							<DiffWordTokens wordChanges={words} tokens={colored} styles={colors} />
 						) : colored ? (
 							colored.map((token, index) => (
-								// biome-ignore lint/suspicious/noArrayIndexKey: tokens partition this fixed text range
+								// tokens partition this fixed text range
 								<span key={index} style={{ color: token.color }}>
 									{token.content}
 								</span>
@@ -462,7 +462,7 @@ export const DiffContent = memo(function DiffContent({
 		[diffDocument, lines, suppliedLineNoWidth, lineNumberPrefix, gutterMinWidth],
 	);
 	// Typography is an external pure-layout input; it changes no source/projection.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: typographyRevision invalidates the layout-only snapshot
+	// typographyRevision invalidates the layout-only snapshot
 	const frame = useMemo<Frame>(
 		() => ({
 			document: diffDocument,

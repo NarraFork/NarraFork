@@ -22,10 +22,10 @@ import { gitService, withGitRequestContext, withWorktreeLock } from "./git-servi
 import { invalidateStatus } from "./git-status-cache";
 import {
 	assertGitStatusPageScope,
-	type GitStatusPageSource,
 	getGitStatusPagesCacheState,
-	invalidateGitStatusPageStats,
+	type GitStatusPageSource,
 	invalidateGitStatusPages,
+	invalidateGitStatusPageStats,
 	observeGitStatusPages,
 	readGitStatusPage,
 	readGitStatusPageStats,

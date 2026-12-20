@@ -142,7 +142,7 @@ async function bootstrap() {
 	// App's authenticated plugin hosts share the React Query-owned snapshot.
 	// A separate bootstrap fetch would duplicate their first cold read.
 
-	// biome-ignore lint/style/noNonNullAssertion: root element always exists
+	// root element always exists
 	ReactDOM.createRoot(document.getElementById("root")!, {
 		/*
 		 * Let the dev-only HMR guard see render errors an error boundary handled.

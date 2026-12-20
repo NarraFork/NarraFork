@@ -142,26 +142,26 @@ test("a queued cancellation settles without touching the active worker or waitin
 	expect(creates).toBe(2);
 });
 
-test.each([
-	"invalid",
-	"crash",
-])("native %s never becomes empty success or main-thread computation", async (mode) => {
-	const inline = spyOn(core, "runEditTextJob");
-	let exited = false;
-	const { value, state } = channel(async (options) => {
-		const connected = await connectFixture(mode, options);
-		connected.worker.once("exit", () => {
-			exited = true;
+test.each(["invalid", "crash"])(
+	"native %s never becomes empty success or main-thread computation",
+	async (mode) => {
+		const inline = spyOn(core, "runEditTextJob");
+		let exited = false;
+		const { value, state } = channel(async (options) => {
+			const connected = await connectFixture(mode, options);
+			connected.worker.once("exit", () => {
+				exited = true;
+			});
+			return connected;
 		});
-		return connected;
-	});
-	expect(await failure(value.run(job, { worker: true }))).toMatchObject({
-		code: "OUTLINE_TEXT_FAILED",
-	});
-	expect(exited).toBe(true);
-	expect(state().pool.stats.workers).toBe(0);
-	expect(inline).not.toHaveBeenCalled();
-});
+		expect(await failure(value.run(job, { worker: true }))).toMatchObject({
+			code: "OUTLINE_TEXT_FAILED",
+		});
+		expect(exited).toBe(true);
+		expect(state().pool.stats.workers).toBe(0);
+		expect(inline).not.toHaveBeenCalled();
+	},
+);
 
 test("duplicate ready and foreign IDs cannot replace a real result, and one thread is reused", async () => {
 	const inline = spyOn(core, "runEditTextJob");

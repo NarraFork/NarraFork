@@ -39,8 +39,8 @@ import "@mantine/core/styles.css";
 import * as MantineCore from "@mantine/core";
 import * as MantineHooks from "@mantine/hooks";
 import * as React from "react";
-import * as JsxRuntime from "react/jsx-runtime";
 import * as ReactDOMClient from "react-dom/client";
+import * as JsxRuntime from "react/jsx-runtime";
 import { mantineTheme } from "../lib/mantine-theme";
 import { PLUGIN_UI_RUNTIME_VERSION } from "./contract";
 

@@ -7,11 +7,11 @@ import type { GenUiFileReference } from "@shared/gen-ui-files";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useFormDelivery } from "./form-delivery";
-import { httpUrl, type PreviewAction, PreviewActionBar } from "./PreviewActionBar";
-import { PreviewViewport, previewFrameStyle } from "./PreviewViewport";
 import type { PreviewBundle } from "./preview-loader";
 import { createPreviewShell, readPreviewTheme } from "./preview-shell";
 import { readAppState, writeAppState } from "./preview-state";
+import { httpUrl, type PreviewAction, PreviewActionBar } from "./PreviewActionBar";
+import { previewFrameStyle, PreviewViewport } from "./PreviewViewport";
 
 interface FilePreviewProps {
 	narratorId: string;
@@ -101,7 +101,7 @@ function PreviewFrame({
 		onSubmitted,
 	});
 	// A confirmation belongs to the call that requested it.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: discard an old request before accepting actions for the new target.
+	// discard an old request before accepting actions for the new target.
 	useLayoutEffect(() => {
 		pending.current = false;
 		setRequest(null);

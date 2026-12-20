@@ -3,8 +3,8 @@ import { type InfiniteData, QueryClient, QueryClientProvider } from "@tanstack/r
 import { createRoot } from "react-dom/client";
 import type { ListenerOptions, MessageCallback } from "../../../lib/narrator-ws-manager";
 import {
-	type BackgroundTaskListResult,
 	backgroundTaskListQueryKey,
+	type BackgroundTaskListResult,
 	useBackgroundTaskList,
 } from "./useBackgroundTaskList";
 

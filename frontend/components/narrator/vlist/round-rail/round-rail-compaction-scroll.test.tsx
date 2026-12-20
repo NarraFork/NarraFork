@@ -10,8 +10,8 @@ import type { NarratorRound, NarratorRoundsPage } from "@shared/narrator-rounds"
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { RoundRail } from "./RoundRail";
 import { placeRoundCompactions, roundIndexAtOrAfter, TICK_PITCH_PX } from "./round-rail-geometry";
+import { RoundRail } from "./RoundRail";
 import { combineRoundPages } from "./useNarratorRounds";
 
 function round(seq: number): NarratorRound {

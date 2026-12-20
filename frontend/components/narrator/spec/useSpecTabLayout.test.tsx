@@ -30,9 +30,8 @@ const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { api } = await import("../../../lib/api");
-const { setToken, clearToken, confirmAuthUser, getAuthSnapshot } = await import(
-	"../../../lib/api/client"
-);
+const { setToken, clearToken, confirmAuthUser, getAuthSnapshot } =
+	await import("../../../lib/api/client");
 const { useSpecTabLayout } = await import("./useSpecTabLayout");
 
 let client: InstanceType<typeof QueryClient>;

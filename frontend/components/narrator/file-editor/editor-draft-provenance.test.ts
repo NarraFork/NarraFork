@@ -5,8 +5,8 @@ import { editorDocumentApi } from "../../../lib/api/editor-documents";
 import { queryDraftOperation } from "./editor-draft-checkpoint";
 import {
 	claimDraftForRecovery,
-	type RecoverableEditorDraft,
 	recoverableDraftFormat,
+	type RecoverableEditorDraft,
 	verifyDraftProvenance,
 } from "./editor-draft-provenance";
 

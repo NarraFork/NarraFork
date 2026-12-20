@@ -9,8 +9,8 @@ import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useCallback, useState } from "react";
 import { NotificationCenterLazyDrawer } from "../../components/notifications/NotificationCenterLazyDrawer";
 import { OutlineDigestPage } from "../../components/outline/digest/OutlineDigestPage";
-import { OutlineGate } from "../../components/outline/OutlineGate";
 import { OutlineNavProvider } from "../../components/outline/outline-nav";
+import { OutlineGate } from "../../components/outline/OutlineGate";
 import {
 	outlineRouterLink,
 	useOutlineRouterHrefNavigate,

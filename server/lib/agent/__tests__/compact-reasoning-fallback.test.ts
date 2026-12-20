@@ -24,9 +24,8 @@ const { summaryGenerate, summaryGenerateWithHistory } = await import("../index")
 const provider = await import("../provider");
 const tracking = await import("../../api-request-tracker");
 const { narratorContext } = await import("../../../services/narrator-context");
-const { compactLocks, queueLiveCompactModel, runSegmentCompact } = await import(
-	"../../../services/narrator-compact"
-);
+const { compactLocks, queueLiveCompactModel, runSegmentCompact } =
+	await import("../../../services/narrator-compact");
 const { narratorService } = await import("../../../services/narrator-service");
 
 const strictModel = "anthropic:claude-haiku-4-5";

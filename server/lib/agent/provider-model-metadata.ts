@@ -184,15 +184,14 @@ export function assertModelInputModalities(
 		}
 		const item = value as Record<string, unknown>;
 		const inline = (item.inlineData ?? item.inline_data) as
-			| { mimeType?: string; mime_type?: string }
-			| undefined;
+			{ mimeType?: string; mime_type?: string } | undefined;
 		const mime = inline?.mimeType ?? inline?.mime_type;
 		const modality = mime?.startsWith("audio/")
 			? "audio"
 			: mime?.startsWith("video/")
 				? "video"
 				: mime?.startsWith("image/") ||
-						["image", "image_url", "input_image"].includes(String(item.type))
+					  ["image", "image_url", "input_image"].includes(String(item.type))
 					? "image"
 					: undefined;
 		if (modality && !inputs.includes(modality))

@@ -41,8 +41,7 @@ export interface DocumentPreviewFailure {
 }
 
 export type DocumentParseOutcome =
-	| { ok: true; result: DocumentPreviewResult }
-	| { ok: false; failure: DocumentPreviewFailure };
+	{ ok: true; result: DocumentPreviewResult } | { ok: false; failure: DocumentPreviewFailure };
 
 /** Prefix of the inline-image placeholder written into the Markdown body. */
 export { DOCUMENT_ASSET_SCHEME } from "@shared/document-file-extensions";

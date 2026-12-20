@@ -71,9 +71,8 @@ const defaults: GenUiRouteDependencies = {
 				"UI_PRIVATE_FILES",
 			);
 		if (purpose === "drive") {
-			const { assertCanDriveTeamCoordinator } = await import(
-				"../services/teams/coordinator-drive-access"
-			);
+			const { assertCanDriveTeamCoordinator } =
+				await import("../services/teams/coordinator-drive-access");
 			await assertCanDriveTeamCoordinator(narratorId, principal);
 		}
 		return principal.userId;
@@ -259,9 +258,8 @@ export function createGenUiRoutes(overrides: Partial<GenUiRouteDependencies> = {
 	app.get(requestPath, async (c) => {
 		c.header("Cache-Control", "no-store");
 		const { id: narratorId, requestId } = c.req.param();
-		const { assertInputRequestBackend, getGenUiRequest } = await import(
-			"../services/gen-ui/input-request"
-		);
+		const { assertInputRequestBackend, getGenUiRequest } =
+			await import("../services/gen-ui/input-request");
 		assertInputRequestBackend();
 		const userId = await deps.authorize(c, narratorId, "drive");
 		return c.json(
@@ -278,9 +276,8 @@ export function createGenUiRoutes(overrides: Partial<GenUiRouteDependencies> = {
 		async (c) => {
 			c.header("Cache-Control", "no-store");
 			const { id: narratorId, requestId } = c.req.param();
-			const { assertInputRequestBackend, submitGenUiRequest } = await import(
-				"../services/gen-ui/input-request"
-			);
+			const { assertInputRequestBackend, submitGenUiRequest } =
+				await import("../services/gen-ui/input-request");
 			assertInputRequestBackend();
 			const userId = await deps.authorize(c, narratorId, "drive");
 			const parsed = genUiRequestSubmissionSchema.safeParse(await c.req.json().catch(() => null));

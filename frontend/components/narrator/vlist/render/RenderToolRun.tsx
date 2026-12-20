@@ -72,8 +72,8 @@ import {
 	TRACE_ROW_ICON,
 	TRACE_ROW_PADDING_Y,
 	type TraceCountLineKind,
-	type TraceVariant,
 	traceMetrics,
+	type TraceVariant,
 } from "../measure/measure-tool-run";
 import type { MeasuredElement } from "../prepared-block";
 import { typographyMetrics } from "../pretext-fonts";
@@ -428,8 +428,8 @@ function RenderMeasuredToolRun({
 			    is decoration there, and the measure layer gave it height 0. Painting it
 			    anyway would overlap the first row. See `isTraceHeaderVisible`. */}
 			{header.visible ? (
-				// biome-ignore lint/a11y/noStaticElementInteractions: role/tabIndex/keyboard handler are set together whenever the row is togglable
-				// biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-expanded is only emitted alongside role="button"
+				// role/tabIndex/keyboard handler are set together whenever the row is togglable
+				// aria-expanded is only emitted alongside role="button"
 				<div
 					className={ROW_FLEX_CLASS}
 					// Selectable surface: the row interaction wrapper ignores role="button"
@@ -483,7 +483,7 @@ function RenderMeasuredToolRun({
 
 			{/* ── "Show earlier" toggle ── */}
 			{toggle ? (
-				// biome-ignore lint/a11y/useSemanticElements: a <button> would bring UA button box styles into a measured, fixed-height row
+				// a <button> would bring UA button box styles into a measured, fixed-height row
 				<div
 					className={ROW_FLEX_CLASS}
 					{...{ [TOOL_HEADER_SELECT_ATTR]: "" }}
@@ -944,8 +944,8 @@ function TraceRowView({
 		? activateOnKey(() => onToggleRow?.(row.itemIndex, row.key))
 		: undefined;
 	const titleRow = (
-		// biome-ignore lint/a11y/noStaticElementInteractions: role/tabIndex/keyboard handler are set together whenever the row is togglable
-		// biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-expanded is only emitted alongside role="button"
+		// role/tabIndex/keyboard handler are set together whenever the row is togglable
+		// aria-expanded is only emitted alongside role="button"
 		<div
 			data-nf-trace-titlerow
 			className={ROW_FLEX_CLASS}
@@ -1328,8 +1328,8 @@ export function RenderTraceCountLine({
 }: RenderTraceCountLineProps) {
 	const { kind } = measured;
 	return (
-		// biome-ignore lint/a11y/noStaticElementInteractions: role/tabIndex/keyboard handler are set together whenever the row is togglable
-		// biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-expanded is only emitted alongside role="button"
+		// role/tabIndex/keyboard handler are set together whenever the row is togglable
+		// aria-expanded is only emitted alongside role="button"
 		<div
 			className={ROW_FLEX_CLASS}
 			{...{ [TOOL_HEADER_SELECT_ATTR]: "" }}

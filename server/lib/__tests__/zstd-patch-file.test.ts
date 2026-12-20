@@ -194,74 +194,74 @@ describe("file-based zstd patch application", () => {
 		);
 	});
 
-	test.each([
-		"user cancel",
-		"overall deadline",
-	])("stops reading during reconstructed-file hashing: %s", async (reason) => {
-		const { oldPath, meta } = makeBinaries();
-		const controller = new AbortController();
-		let chunksHashed = 0;
-		let factoryHits = 0;
-		const instrumentedHashes: Hash[] = [];
-		const factory = spyOn(crypto, "createHash").mockImplementation((algorithm, options) => {
-			factoryHits++;
-			const hash = nativeCreateHash(algorithm, options);
-			// Only this operation's real hash is instrumented. Never mutate Hash.prototype
-			// or run a Bun mock from the stream's native update continuation.
-			Object.defineProperty(hash, "update", {
-				configurable: true,
-				writable: true,
-				value: function (this: Hash, data: BinaryLike, inputEncoding?: Encoding) {
-					chunksHashed++;
-					if (chunksHashed === 1)
-						controller.abort(
-							new DOMException(
-								reason,
-								reason === "overall deadline" ? "TimeoutError" : "AbortError",
-							),
-						);
-					return Reflect.apply(
-						nativeHashUpdate,
-						this,
-						inputEncoding === undefined ? [data] : [data, inputEncoding],
-					) as Hash;
-				},
+	test.each(["user cancel", "overall deadline"])(
+		"stops reading during reconstructed-file hashing: %s",
+		async (reason) => {
+			const { oldPath, meta } = makeBinaries();
+			const controller = new AbortController();
+			let chunksHashed = 0;
+			let factoryHits = 0;
+			const instrumentedHashes: Hash[] = [];
+			const factory = spyOn(crypto, "createHash").mockImplementation((algorithm, options) => {
+				factoryHits++;
+				const hash = nativeCreateHash(algorithm, options);
+				// Only this operation's real hash is instrumented. Never mutate Hash.prototype
+				// or run a Bun mock from the stream's native update continuation.
+				Object.defineProperty(hash, "update", {
+					configurable: true,
+					writable: true,
+					value: function (this: Hash, data: BinaryLike, inputEncoding?: Encoding) {
+						chunksHashed++;
+						if (chunksHashed === 1)
+							controller.abort(
+								new DOMException(
+									reason,
+									reason === "overall deadline" ? "TimeoutError" : "AbortError",
+								),
+							);
+						return Reflect.apply(
+							nativeHashUpdate,
+							this,
+							inputEncoding === undefined ? [data] : [data, inputEncoding],
+						) as Hash;
+					},
+				});
+				instrumentedHashes.push(hash);
+				// Later I/O can only reach the own method above, never a process-global spy.
+				factory.mockRestore();
+				return hash;
 			});
-			instrumentedHashes.push(hash);
-			// Later I/O can only reach the own method above, never a process-global spy.
-			factory.mockRestore();
-			return hash;
-		});
-		try {
-			await expectPatchRejected(
-				applyZstdPatchToFile({
-					oldFilePath: oldPath,
-					patchFilePath: join(dir, "patch.zst"),
-					outputFilePath: join(dir, "hash-cancelled.bin"),
-					meta,
-					signal: controller.signal,
-					maxOutputBytes: 16 * 1024 * 1024,
-				}),
-			);
-			// A missing named-import live binding must fail, never fall back to a prototype spy.
-			expect(factoryHits).toBe(1);
-			expect(instrumentedHashes).toHaveLength(1);
-			const hash = instrumentedHashes[0];
-			if (!hash) throw new Error("Production did not use the instrumented hash factory");
-			expect(Object.hasOwn(hash, "update")).toBe(true);
-			expect(Object.getPrototypeOf(hash).update).toBe(nativeHashUpdate);
-			expect(controller.signal.aborted).toBe(true);
-			expect(controller.signal.reason).toBeInstanceOf(DOMException);
-			expect(controller.signal.reason.name).toBe(
-				reason === "overall deadline" ? "TimeoutError" : "AbortError",
-			);
-			expect(controller.signal.reason.message).toBe(reason);
-			// The fixture spans several stream chunks: the former signal-less hash read all of them.
-			expect(chunksHashed).toBe(1);
-		} finally {
-			factory.mockRestore();
-		}
-	});
+			try {
+				await expectPatchRejected(
+					applyZstdPatchToFile({
+						oldFilePath: oldPath,
+						patchFilePath: join(dir, "patch.zst"),
+						outputFilePath: join(dir, "hash-cancelled.bin"),
+						meta,
+						signal: controller.signal,
+						maxOutputBytes: 16 * 1024 * 1024,
+					}),
+				);
+				// A missing named-import live binding must fail, never fall back to a prototype spy.
+				expect(factoryHits).toBe(1);
+				expect(instrumentedHashes).toHaveLength(1);
+				const hash = instrumentedHashes[0];
+				if (!hash) throw new Error("Production did not use the instrumented hash factory");
+				expect(Object.hasOwn(hash, "update")).toBe(true);
+				expect(Object.getPrototypeOf(hash).update).toBe(nativeHashUpdate);
+				expect(controller.signal.aborted).toBe(true);
+				expect(controller.signal.reason).toBeInstanceOf(DOMException);
+				expect(controller.signal.reason.name).toBe(
+					reason === "overall deadline" ? "TimeoutError" : "AbortError",
+				);
+				expect(controller.signal.reason.message).toBe(reason);
+				// The fixture spans several stream chunks: the former signal-less hash read all of them.
+				expect(chunksHashed).toBe(1);
+			} finally {
+				factory.mockRestore();
+			}
+		},
+	);
 	test("surfaces a bounded diagnostic when the CLI cannot read its inputs", async () => {
 		const { meta } = makeBinaries();
 		await expectPatchRejected(

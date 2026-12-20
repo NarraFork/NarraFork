@@ -110,9 +110,7 @@ function readBootTime(native: ReturnType<typeof load>): string | null {
 
 /** What Windows says about a pid, or `null` when it cannot be read (access denied, any failure). */
 type ProcessRecord =
-	| { state: "live"; created: bigint; imageName: string | null }
-	| { state: "gone" }
-	| null;
+	{ state: "live"; created: bigint; imageName: string | null } | { state: "gone" } | null;
 
 /**
  * Open the pid and read its creation time and exit status.

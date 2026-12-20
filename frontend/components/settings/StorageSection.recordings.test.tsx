@@ -174,46 +174,46 @@ async function click(element: HTMLElement | null | undefined) {
 	await flush();
 }
 
-test.each([
-	"en",
-	"zh-CN",
-])("actual storage cards show service recording categories and never expose generic cleanup in %s", async (language) => {
-	const labels = language === "en" ? en : zh;
-	const i18n = await render(<StorageSection />, language);
-	expect(cached).toHaveBeenCalledTimes(1);
-	expect(document.querySelectorAll("[data-storage-category]")).toHaveLength(10);
-	const checks = [
-		[
-			"requestRecordings",
-			labels.storageRequestRecordings,
-			labels.storageRequestRecordingsDesc,
-			"1.0 KB",
-			3,
-		],
-		[
-			"savedRequestRecordings",
-			labels.storageSavedRequestRecordings,
-			labels.storageSavedRequestRecordingsDesc,
-			"2.0 KB",
-			7,
-		],
-	] as const;
-	for (const [key, label, description, size, count] of checks) {
-		const card = document.querySelector(`[data-storage-category="${key}"]`);
-		expect(card).not.toBeNull();
-		expect(card?.textContent).toContain(label);
-		expect(card?.textContent).toContain(description);
-		expect(card?.textContent).toContain(size);
-		expect(card?.textContent).toContain(
-			i18n.t("storageRequestDumpFileCount", { ns: "settings", count }),
-		);
-		expect(card?.querySelector("svg")).not.toBeNull();
-		expect(card?.querySelector("button")).toBeNull();
-	}
-	expect(document.querySelector('[data-storage-category="savedRequestDumps"]')).toBeNull();
-	expect(document.body.textContent).not.toContain("storageSavedRequestRecordings");
-	expect(cleanup).not.toHaveBeenCalled();
-});
+test.each(["en", "zh-CN"])(
+	"actual storage cards show service recording categories and never expose generic cleanup in %s",
+	async (language) => {
+		const labels = language === "en" ? en : zh;
+		const i18n = await render(<StorageSection />, language);
+		expect(cached).toHaveBeenCalledTimes(1);
+		expect(document.querySelectorAll("[data-storage-category]")).toHaveLength(10);
+		const checks = [
+			[
+				"requestRecordings",
+				labels.storageRequestRecordings,
+				labels.storageRequestRecordingsDesc,
+				"1.0 KB",
+				3,
+			],
+			[
+				"savedRequestRecordings",
+				labels.storageSavedRequestRecordings,
+				labels.storageSavedRequestRecordingsDesc,
+				"2.0 KB",
+				7,
+			],
+		] as const;
+		for (const [key, label, description, size, count] of checks) {
+			const card = document.querySelector(`[data-storage-category="${key}"]`);
+			expect(card).not.toBeNull();
+			expect(card?.textContent).toContain(label);
+			expect(card?.textContent).toContain(description);
+			expect(card?.textContent).toContain(size);
+			expect(card?.textContent).toContain(
+				i18n.t("storageRequestDumpFileCount", { ns: "settings", count }),
+			);
+			expect(card?.querySelector("svg")).not.toBeNull();
+			expect(card?.querySelector("button")).toBeNull();
+		}
+		expect(document.querySelector('[data-storage-category="savedRequestDumps"]')).toBeNull();
+		expect(document.body.textContent).not.toContain("storageSavedRequestRecordings");
+		expect(cleanup).not.toHaveBeenCalled();
+	},
+);
 
 function sessionPreview(
 	target: "archivedSessions" | "staleSessions",
@@ -277,49 +277,49 @@ async function showSessionMaintenance(supported = true) {
 	return previewButtons;
 }
 
-test.each([
-	"archivedSessions",
-	"staleSessions",
-] as const)("session maintenance previews and cleans %s without tool-payload UI", async (target) => {
-	const response = sessionPreview(target);
-	const preview = spyOn(api, "previewDatabaseCleanup").mockResolvedValue(response);
-	const execute = spyOn(api, "cleanupDatabase").mockResolvedValue({
-		...response,
-		ok: true,
-		beforeBytes: 4096,
-		afterBytes: 2048,
-		freedBytes: 2048,
-		vacuumRan: false,
-		changed: true,
-	});
-	try {
-		const previewButtons = await showSessionMaintenance();
-		await click(previewButtons[target === "archivedSessions" ? 0 : 1]);
-		expect(preview).toHaveBeenCalledWith({
-			target,
-			olderThanDays: target === "staleSessions" ? 90 : undefined,
-			sampleLimit: 8,
+test.each(["archivedSessions", "staleSessions"] as const)(
+	"session maintenance previews and cleans %s without tool-payload UI",
+	async (target) => {
+		const response = sessionPreview(target);
+		const preview = spyOn(api, "previewDatabaseCleanup").mockResolvedValue(response);
+		const execute = spyOn(api, "cleanupDatabase").mockResolvedValue({
+			...response,
+			ok: true,
+			beforeBytes: 4096,
+			afterBytes: 2048,
+			freedBytes: 2048,
+			vacuumRan: false,
+			changed: true,
 		});
-		const dialog = document.querySelector('[role="dialog"]');
-		expect(dialog).not.toBeNull();
-		if (!dialog) throw new Error("Missing session cleanup dialog");
-		expect(dialog?.textContent).toContain(`${target} sample`);
-		expect(dialog?.textContent).toContain(en.storageDatabaseSampleSessions);
-		expect(dialog?.textContent).not.toContain(en.storageDatabaseSampleToolCalls);
-		expect(dialog?.querySelector("input") !== null).toBe(target === "staleSessions");
-		const cleanupButton = button(en.storageDatabaseCleanupAction, dialog);
-		expect(cleanupButton.disabled).toBe(false);
-		await click(cleanupButton);
-		expect(execute).toHaveBeenCalledWith({
-			target,
-			olderThanDays: target === "staleSessions" ? 90 : undefined,
-		});
-		expect(document.querySelector('[role="dialog"]')).toBeNull();
-	} finally {
-		preview.mockRestore();
-		execute.mockRestore();
-	}
-});
+		try {
+			const previewButtons = await showSessionMaintenance();
+			await click(previewButtons[target === "archivedSessions" ? 0 : 1]);
+			expect(preview).toHaveBeenCalledWith({
+				target,
+				olderThanDays: target === "staleSessions" ? 90 : undefined,
+				sampleLimit: 8,
+			});
+			const dialog = document.querySelector('[role="dialog"]');
+			expect(dialog).not.toBeNull();
+			if (!dialog) throw new Error("Missing session cleanup dialog");
+			expect(dialog?.textContent).toContain(`${target} sample`);
+			expect(dialog?.textContent).toContain(en.storageDatabaseSampleSessions);
+			expect(dialog?.textContent).not.toContain(en.storageDatabaseSampleToolCalls);
+			expect(dialog?.querySelector("input") !== null).toBe(target === "staleSessions");
+			const cleanupButton = button(en.storageDatabaseCleanupAction, dialog);
+			expect(cleanupButton.disabled).toBe(false);
+			await click(cleanupButton);
+			expect(execute).toHaveBeenCalledWith({
+				target,
+				olderThanDays: target === "staleSessions" ? 90 : undefined,
+			});
+			expect(document.querySelector('[role="dialog"]')).toBeNull();
+		} finally {
+			preview.mockRestore();
+			execute.mockRestore();
+		}
+	},
+);
 
 test("session maintenance retains preview capability checks", async () => {
 	const preview = spyOn(api, "previewDatabaseCleanup");
@@ -367,60 +367,60 @@ test("closing a session preview ignores its late response after opening another 
 	}
 });
 
-test.each([
-	"en",
-	"zh-CN",
-])("automatic optimization shows only one brief running status in %s", async (language) => {
-	const labels = language === "en" ? en : zh;
-	const job = {
-		cursor: 20,
-		complete: false,
-		paused: false,
-		processed: 20,
-		updatedAt: "2026-01-01",
-	};
-	const status: BlockBackfillStatus = {
-		available: true,
-		convert: job,
-		verify: job,
-		reindex: job,
-		clear: job,
-		restore: job,
-		blocked: { clear: null, restore: null },
-		rowsOnly: true,
-		projectionRunning: false,
-		maxRowid: 100,
-		diagnostics: 0,
-		running: true,
-	};
-	const backfill = spyOn(api, "getBlockBackfillStatus").mockResolvedValue({ status });
-	try {
-		await render(<BlockBackfillCard />, language);
-		expect(backfill).toHaveBeenCalledTimes(1);
-		for (const flags of [
-			{ available: true, running: true, projectionRunning: false },
-			{ available: true, running: false, projectionRunning: true },
-			{ available: true, running: true, projectionRunning: true },
-			{ available: true, running: false, projectionRunning: false },
-			{ available: false, running: true, projectionRunning: true },
-		]) {
-			await act(async () =>
-				client.setQueryData(["storage", "block-backfill"], { ...status, ...flags }),
-			);
-			await flush();
-			const card = document.querySelector("[data-storage-blocks]");
-			if (!flags.available || (!flags.running && !flags.projectionRunning)) {
-				expect(card).toBeNull();
-				continue;
+test.each(["en", "zh-CN"])(
+	"automatic optimization shows only one brief running status in %s",
+	async (language) => {
+		const labels = language === "en" ? en : zh;
+		const job = {
+			cursor: 20,
+			complete: false,
+			paused: false,
+			processed: 20,
+			updatedAt: "2026-01-01",
+		};
+		const status: BlockBackfillStatus = {
+			available: true,
+			convert: job,
+			verify: job,
+			reindex: job,
+			clear: job,
+			restore: job,
+			blocked: { clear: null, restore: null },
+			rowsOnly: true,
+			projectionRunning: false,
+			maxRowid: 100,
+			diagnostics: 0,
+			running: true,
+		};
+		const backfill = spyOn(api, "getBlockBackfillStatus").mockResolvedValue({ status });
+		try {
+			await render(<BlockBackfillCard />, language);
+			expect(backfill).toHaveBeenCalledTimes(1);
+			for (const flags of [
+				{ available: true, running: true, projectionRunning: false },
+				{ available: true, running: false, projectionRunning: true },
+				{ available: true, running: true, projectionRunning: true },
+				{ available: true, running: false, projectionRunning: false },
+				{ available: false, running: true, projectionRunning: true },
+			]) {
+				await act(async () =>
+					client.setQueryData(["storage", "block-backfill"], { ...status, ...flags }),
+				);
+				await flush();
+				const card = document.querySelector("[data-storage-blocks]");
+				if (!flags.available || (!flags.running && !flags.projectionRunning)) {
+					expect(card).toBeNull();
+					continue;
+				}
+				expect(card?.textContent).toBe(labels.storageBlocksOptimizing);
+				expect(card?.querySelectorAll(".mantine-Loader-root")).toHaveLength(1);
+				expect(card?.querySelectorAll('button, input, [role="progressbar"]')).toHaveLength(0);
 			}
-			expect(card?.textContent).toBe(labels.storageBlocksOptimizing);
-			expect(card?.querySelectorAll(".mantine-Loader-root")).toHaveLength(1);
-			expect(card?.querySelectorAll('button, input, [role="progressbar"]')).toHaveLength(0);
+		} finally {
+			backfill.mockRestore();
 		}
-	} finally {
-		backfill.mockRestore();
-	}
-});
+	},
+);
 
 test("the database card counts the prefix snapshot store beside the main file", async () => {
 	const summary = { count: 0, approxBytes: 0, blockedCount: 0, oldestAt: null };

@@ -649,53 +649,53 @@ describe("complete bounded model source", () => {
 			URL.revokeObjectURL(url);
 		}
 	});
-	test.each([
-		"request",
-		"ack",
-	])("synchronous worker %s dispatch failure cleans up and permits a later read", async (phase) => {
-		const db = fixture(true);
-		message(db, "dispatch", 0);
-		const controller = new AbortController();
-		const removeListener = spyOn(controller.signal, "removeEventListener");
-		const RealWorker = globalThis.Worker;
-		let terminations = 0;
-		let failedDispatches = 0;
-		const worker = spyOn(workerGlobal, "Worker").mockImplementation((specifier, options) => {
-			const instance = new RealWorker(specifier, options);
-			const send = instance.postMessage.bind(instance);
-			const terminate = instance.terminate.bind(instance);
-			spyOn(instance, "postMessage").mockImplementation((message) => {
-				if ((message.type === "ack") === (phase === "ack")) {
-					failedDispatches++;
-					throw new Error("fixture dispatch failure");
-				}
-				send(message);
+	test.each(["request", "ack"])(
+		"synchronous worker %s dispatch failure cleans up and permits a later read",
+		async (phase) => {
+			const db = fixture(true);
+			message(db, "dispatch", 0);
+			const controller = new AbortController();
+			const removeListener = spyOn(controller.signal, "removeEventListener");
+			const RealWorker = globalThis.Worker;
+			let terminations = 0;
+			let failedDispatches = 0;
+			const worker = spyOn(workerGlobal, "Worker").mockImplementation((specifier, options) => {
+				const instance = new RealWorker(specifier, options);
+				const send = instance.postMessage.bind(instance);
+				const terminate = instance.terminate.bind(instance);
+				spyOn(instance, "postMessage").mockImplementation((message) => {
+					if ((message.type === "ack") === (phase === "ack")) {
+						failedDispatches++;
+						throw new Error("fixture dispatch failure");
+					}
+					send(message);
+				});
+				spyOn(instance, "terminate").mockImplementation(() => {
+					terminations++;
+					return terminate();
+				});
+				return instance;
 			});
-			spyOn(instance, "terminate").mockImplementation(() => {
-				terminations++;
-				return terminate();
-			});
-			return instance;
-		});
-		try {
-			await expect(
-				loadModelHistorySource({ backend: "sqlite", sqlite: db }, "owner", {
-					signal: controller.signal,
-				}),
-			).rejects.toThrow("worker dispatch failed");
-			expect(failedDispatches).toBe(1);
-			expect(terminations).toBe(1);
-			expect(removeListener).toHaveBeenCalledWith("abort", expect.any(Function));
-			expect(modelHistorySourceStats().workers).toBe(0);
-			expect(modelHistorySourceStats().cacheEntries).toBe(0);
-		} finally {
-			worker.mockRestore();
-			removeListener.mockRestore();
-		}
-		expect(
-			(await loadModelHistorySource({ backend: "sqlite", sqlite: db }, "owner")).messages,
-		).toHaveLength(1);
-	});
+			try {
+				await expect(
+					loadModelHistorySource({ backend: "sqlite", sqlite: db }, "owner", {
+						signal: controller.signal,
+					}),
+				).rejects.toThrow("worker dispatch failed");
+				expect(failedDispatches).toBe(1);
+				expect(terminations).toBe(1);
+				expect(removeListener).toHaveBeenCalledWith("abort", expect.any(Function));
+				expect(modelHistorySourceStats().workers).toBe(0);
+				expect(modelHistorySourceStats().cacheEntries).toBe(0);
+			} finally {
+				worker.mockRestore();
+				removeListener.mockRestore();
+			}
+			expect(
+				(await loadModelHistorySource({ backend: "sqlite", sqlite: db }, "owner")).messages,
+			).toHaveLength(1);
+		},
+	);
 	test("worker message deserialization failure rejects without a timeout", async () => {
 		const db = fixture(true);
 		const RealWorker = globalThis.Worker;
@@ -906,25 +906,30 @@ describe("hot source signature lifecycle", () => {
 	test.each([
 		`UPDATE narrator_messages SET content_json='[{"type":"text","text":"late-body"}]' WHERE id='shared'`,
 		`UPDATE narrator_tool_outputs SET output_json='"late-tool"' WHERE tool_call_id='tool'`,
-	])("a real reevaluation cold-reads once, then uses revisions to validate the new cache: %s", async (mutation) => {
-		const db = fixture(true);
-		message(db, "shared", 0);
-		db.run(
-			`INSERT INTO narrator_tool_calls (id,narrator_id,message_id,tool_use_id,tool_name,input_json,status,created_at) VALUES ('tool','owner','shared','use','Read','{}','success','now')`,
-		);
-		db.run(`INSERT INTO narrator_tool_outputs (tool_call_id,output_json) VALUES ('tool','"old"')`);
-		const backend = { backend: "sqlite" as const, sqlite: db };
-		const source = await loadModelHistorySource(backend, "owner");
-		const loadedBefore = modelHistorySourceStats().loads;
-		const reloaded = await reevaluate();
-		const warm = await reloaded.loadModelHistorySource(backend, "owner");
-		expect(warm).not.toBe(source);
-		expect(warm.messages).toEqual(source.messages);
-		expect(reloaded.modelHistorySourceStats().loads).toBe(loadedBefore + 1);
-		expect(await reloaded.loadModelHistorySource(backend, "owner")).toBe(warm);
-		db.run(mutation);
-		expect(await reloaded.loadModelHistorySource(backend, "owner")).not.toBe(warm);
-	});
+	])(
+		"a real reevaluation cold-reads once, then uses revisions to validate the new cache: %s",
+		async (mutation) => {
+			const db = fixture(true);
+			message(db, "shared", 0);
+			db.run(
+				`INSERT INTO narrator_tool_calls (id,narrator_id,message_id,tool_use_id,tool_name,input_json,status,created_at) VALUES ('tool','owner','shared','use','Read','{}','success','now')`,
+			);
+			db.run(
+				`INSERT INTO narrator_tool_outputs (tool_call_id,output_json) VALUES ('tool','"old"')`,
+			);
+			const backend = { backend: "sqlite" as const, sqlite: db };
+			const source = await loadModelHistorySource(backend, "owner");
+			const loadedBefore = modelHistorySourceStats().loads;
+			const reloaded = await reevaluate();
+			const warm = await reloaded.loadModelHistorySource(backend, "owner");
+			expect(warm).not.toBe(source);
+			expect(warm.messages).toEqual(source.messages);
+			expect(reloaded.modelHistorySourceStats().loads).toBe(loadedBefore + 1);
+			expect(await reloaded.loadModelHistorySource(backend, "owner")).toBe(warm);
+			db.run(mutation);
+			expect(await reloaded.loadModelHistorySource(backend, "owner")).not.toBe(warm);
+		},
+	);
 	test("legacy cache without metadata cold-reads and never stamps unknown stale source", async () => {
 		const db = fixture(true);
 		message(db, "shared", 0);
@@ -1020,27 +1025,27 @@ test("source LRU has only a 64MiB budget, accounts for empty entries and retains
 test.each([
 	{ rawMiB: 2.5, cached: true },
 	{ rawMiB: 9, cached: false },
-])("real source of $rawMiB MiB text completes with cache admission=$cached", async ({
-	rawMiB,
-	cached,
-}) => {
-	const db = fixture(true);
-	message(db, "large", 0, "x".repeat(rawMiB * 1024 * 1024));
-	const backend = { backend: "sqlite" as const, sqlite: db };
-	const first = await loadModelHistorySource(backend, "owner");
-	expect(first.counters.preparedBytes).toBeGreaterThan(16 * 1024 * 1024);
-	if (cached) expect(first.counters.preparedBytes).toBeLessThan(64 * 1024 * 1024);
-	else expect(first.counters.preparedBytes).toBeGreaterThan(64 * 1024 * 1024);
-	const clock = spyOn(Date, "now").mockReturnValue(Date.now() + 120_000);
-	try {
-		const second = await loadModelHistorySource(backend, "owner");
-		expect(second === first).toBe(cached);
-		expect(second.messages[0].contentText).toBe(first.messages[0].contentText);
-		expect(modelHistorySourceStats().cacheEntries).toBe(cached ? 1 : 0);
-	} finally {
-		clock.mockRestore();
-	}
-});
+])(
+	"real source of $rawMiB MiB text completes with cache admission=$cached",
+	async ({ rawMiB, cached }) => {
+		const db = fixture(true);
+		message(db, "large", 0, "x".repeat(rawMiB * 1024 * 1024));
+		const backend = { backend: "sqlite" as const, sqlite: db };
+		const first = await loadModelHistorySource(backend, "owner");
+		expect(first.counters.preparedBytes).toBeGreaterThan(16 * 1024 * 1024);
+		if (cached) expect(first.counters.preparedBytes).toBeLessThan(64 * 1024 * 1024);
+		else expect(first.counters.preparedBytes).toBeGreaterThan(64 * 1024 * 1024);
+		const clock = spyOn(Date, "now").mockReturnValue(Date.now() + 120_000);
+		try {
+			const second = await loadModelHistorySource(backend, "owner");
+			expect(second === first).toBe(cached);
+			expect(second.messages[0].contentText).toBe(first.messages[0].contentText);
+			expect(modelHistorySourceStats().cacheEntries).toBe(cached ? 1 : 0);
+		} finally {
+			clock.mockRestore();
+		}
+	},
+);
 
 test("SQLite rechecks trigger/contract qualification only after schema_version changes", () => {
 	const db = fixture(true);
@@ -1172,65 +1177,65 @@ function observeSlowTimers(advance?: () => void) {
 }
 
 describe("slow history diagnostics and worker admission", () => {
-	test.each([
-		false,
-		true,
-	])("a warning while reading never rejects the request (sink throws: %s)", async (sinkThrows) => {
-		const db = fixture(true);
-		message(db, "only", 0);
-		let now = Date.now();
-		const clock = spyOn(Date, "now").mockImplementation(() => now);
-		const warn = spyOn(logger, "warn").mockImplementation(() => {
-			if (sinkThrows) throw new Error("logging sink failed");
-		});
-		const timers = observeSlowTimers(() => {
-			now += 10_001;
-		});
-		const clear = spyOn(globalThis, "clearTimeout");
-		try {
-			const source = await loadModelHistorySource({ backend: "sqlite", sqlite: db }, "owner");
-			expect(source.messages).toHaveLength(1);
-			expect(warn).toHaveBeenCalledTimes(1);
-			expect(warn.mock.calls[0][1]).toMatchObject({ narratorId: "owner", phase: "worker" });
-			expect(timers.timers).toHaveLength(1);
-			expect(clear).toHaveBeenCalledWith(timers.timers[0]);
-		} finally {
-			clear.mockRestore();
-			timers.restore();
-			warn.mockRestore();
-			clock.mockRestore();
-		}
-	});
-	test.each([
-		"success",
-		"cancel",
-		"failure",
-	] as const)("fast %s clears the warning timer without warning", async (mode) => {
-		const db = fixture(true);
-		message(db, "only", 0);
-		if (mode === "failure") db.run("DROP TABLE narrator_message_refs");
-		const warn = spyOn(logger, "warn").mockImplementation(() => {});
-		const timers = observeSlowTimers();
-		const clear = spyOn(globalThis, "clearTimeout");
-		try {
-			const pending = loadModelHistorySource({ backend: "sqlite", sqlite: db }, "owner", {
-				signal: mode === "cancel" ? AbortSignal.abort(new Error("cancel before read")) : undefined,
+	test.each([false, true])(
+		"a warning while reading never rejects the request (sink throws: %s)",
+		async (sinkThrows) => {
+			const db = fixture(true);
+			message(db, "only", 0);
+			let now = Date.now();
+			const clock = spyOn(Date, "now").mockImplementation(() => now);
+			const warn = spyOn(logger, "warn").mockImplementation(() => {
+				if (sinkThrows) throw new Error("logging sink failed");
 			});
-			if (mode === "success") expect((await pending).messages).toHaveLength(1);
-			else
-				await expect(pending).rejects.toThrow(
-					mode === "cancel" ? "cancel before read" : "worker failed",
-				);
-			expect(warn).not.toHaveBeenCalled();
-			expect(timers.timers).toHaveLength(1);
-			expect(clear).toHaveBeenCalledWith(timers.timers[0]);
-			expect(modelHistorySourceStats().workers).toBe(0);
-		} finally {
-			clear.mockRestore();
-			timers.restore();
-			warn.mockRestore();
-		}
-	});
+			const timers = observeSlowTimers(() => {
+				now += 10_001;
+			});
+			const clear = spyOn(globalThis, "clearTimeout");
+			try {
+				const source = await loadModelHistorySource({ backend: "sqlite", sqlite: db }, "owner");
+				expect(source.messages).toHaveLength(1);
+				expect(warn).toHaveBeenCalledTimes(1);
+				expect(warn.mock.calls[0][1]).toMatchObject({ narratorId: "owner", phase: "worker" });
+				expect(timers.timers).toHaveLength(1);
+				expect(clear).toHaveBeenCalledWith(timers.timers[0]);
+			} finally {
+				clear.mockRestore();
+				timers.restore();
+				warn.mockRestore();
+				clock.mockRestore();
+			}
+		},
+	);
+	test.each(["success", "cancel", "failure"] as const)(
+		"fast %s clears the warning timer without warning",
+		async (mode) => {
+			const db = fixture(true);
+			message(db, "only", 0);
+			if (mode === "failure") db.run("DROP TABLE narrator_message_refs");
+			const warn = spyOn(logger, "warn").mockImplementation(() => {});
+			const timers = observeSlowTimers();
+			const clear = spyOn(globalThis, "clearTimeout");
+			try {
+				const pending = loadModelHistorySource({ backend: "sqlite", sqlite: db }, "owner", {
+					signal:
+						mode === "cancel" ? AbortSignal.abort(new Error("cancel before read")) : undefined,
+				});
+				if (mode === "success") expect((await pending).messages).toHaveLength(1);
+				else
+					await expect(pending).rejects.toThrow(
+						mode === "cancel" ? "cancel before read" : "worker failed",
+					);
+				expect(warn).not.toHaveBeenCalled();
+				expect(timers.timers).toHaveLength(1);
+				expect(clear).toHaveBeenCalledWith(timers.timers[0]);
+				expect(modelHistorySourceStats().workers).toBe(0);
+			} finally {
+				clear.mockRestore();
+				timers.restore();
+				warn.mockRestore();
+			}
+		},
+	);
 	test("queued readers are warned, cancelled and awakened without polling or leaking slots", async () => {
 		const db = fixture(true);
 		message(db, "only", 0);

@@ -293,7 +293,9 @@ test("lost apply reply stays unknown until original executor proof; no second ap
 	const reads = spyOn(backend, "editorObservation");
 	fixture.dropSuccess();
 	try {
-		await (await expectSettled(saved.commit())).rejects.toMatchObject({
+		await (
+			await expectSettled(saved.commit())
+		).rejects.toMatchObject({
 			code: "WRITE_RECONCILE_REQUIRED",
 		});
 		// Only the before observation: a commit receipt, not a 20 MiB re-read, is the proof.
@@ -383,9 +385,9 @@ test("UTF16 BOM/mixed EOL saves exact raw bytes, with immutable SQLite snapshot 
 		},
 	});
 	revoked = true;
-	await (await expectSettled(service.operation(actor, result.operationId))).rejects.toThrow(
-		"revoked",
-	);
+	await (
+		await expectSettled(service.operation(actor, result.operationId))
+	).rejects.toThrow("revoked");
 });
 
 test("readonly and pre-dispatch cancellation never reach executor apply", async () => {

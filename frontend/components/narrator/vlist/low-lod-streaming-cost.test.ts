@@ -184,9 +184,8 @@ describe("low-LOD live turn: per-frame cost stays flat as the reply grows", () =
 	});
 
 	it("checkpoint projection takes the same incremental path as synthetic streaming", async () => {
-		const { parseStreamingReasoningTitles, resetStreamingReasoningCache } = await import(
-			"@shared/pretext-layout/reasoning-segments-cache"
-		);
+		const { parseStreamingReasoningTitles, resetStreamingReasoningCache } =
+			await import("@shared/pretext-layout/reasoning-segments-cache");
 		const { segmentMessages } = await import("../message/message-segments");
 		const { groupRenderUnits } = await import("../trace/render-units");
 		const { adaptRenderUnits } = await import("./segment-adapter");
@@ -230,9 +229,8 @@ describe("low-LOD live turn: per-frame cost stays flat as the reply grows", () =
 		// design still rebuilt a string the size of the whole reply per delta (97.8% of
 		// a 0.489ms frame at 400k chars, by inline attribution). Emitting only the
 		// first body LINE — all a folded row can show — makes it O(1).
-		const { parseStreamingReasoningTitles, resetStreamingReasoningCache } = await import(
-			"@shared/pretext-layout/reasoning-segments-cache"
-		);
+		const { parseStreamingReasoningTitles, resetStreamingReasoningCache } =
+			await import("@shared/pretext-layout/reasoning-segments-cache");
 
 		const cost = (chars: number) => {
 			const key = `single-${chars}`;

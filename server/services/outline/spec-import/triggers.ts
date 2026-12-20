@@ -43,10 +43,10 @@ import { outlineAccessBackend } from "../access-reads";
 import {
 	importSpecSession,
 	readSpecImportRecord,
+	specImportMode,
 	type SpecImportOutcome,
 	SpecImportPaused,
 	type SpecImportRecord,
-	specImportMode,
 	specImportSkipReason,
 } from "./importer";
 import { readSpecImportSession, readSpecNamespacePage } from "./read-port";

@@ -221,7 +221,7 @@ export function descendantPids(table: string, root: number): number[] {
 				row.length === 2 && row.every((n) => Number.isSafeInteger(n) && n > 0),
 		);
 	const owned = new Set([root]);
-	for (let changed = true; changed; ) {
+	for (let changed = true; changed;) {
 		changed = false;
 		for (const [pid, ppid] of rows)
 			if (owned.has(ppid) && !owned.has(pid)) {

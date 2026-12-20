@@ -584,61 +584,61 @@ describe("required evidence snapshots", () => {
 			reader.close();
 		}
 	});
-	test.each([
-		"spawn",
-		"crash",
-		"timeout",
-		"disabled",
-		"cancelled",
-		"deadline",
-	])("%s fails closed for every evidence reader", async (fault) => {
-		const setting = process.env.NARRAFORK_DB_WORKER;
-		const controller = new AbortController();
-		if (fault === "cancelled") controller.abort(new Error("evidence cancelled"));
-		const options = {
-			signal: controller.signal,
-			deadlineAt: fault === "deadline" ? Date.now() - 1 : Date.now() + 5000,
-		};
-		const catalog = new FileChangeBlobCatalog({ db, namespaceKey: "/evidence" });
-		const injected =
-			fault === "disabled"
-				? undefined
-				: spyOn(pool, "runReadTask").mockRejectedValue(
-						fault === "spawn"
-							? new pool.WorkersUnavailableError("unavailable")
-							: Object.assign(new Error(fault), {
-									code: fault === "timeout" ? "DB_READ_TIMEOUT" : "DB_READ_FAILED",
-								}),
-					);
-		if (fault === "disabled") process.env.NARRAFORK_DB_WORKER = "off";
-		const prepare = spyOn(sqlite, "prepare");
-		const query = spyOn(sqlite, "query");
-		try {
-			const reads = [
-				() => service.getScope(scope.id, options),
-				() => service.getOperation("missing", options),
-				() => service.getEditorOperation("source", "missing", options),
-				() => service.getEffect("missing", "mutation", options),
-				() => service.listEffects("missing", { limit: 2, ...options }),
-				() =>
-					service.listPendingOperations({ settlement: "reconcile_required", limit: 2, ...options }),
-				() => service.getEditorSnapshot("source", "missing", options),
-				() => catalog.readBudget(options),
-				() =>
-					catalog.readMetadata({
-						ref: { algorithm: "sha256", digest: hash("blob"), sizeBytes: 3 },
-						...options,
-					}),
-			];
-			for (const read of reads) await expect(read()).rejects.toThrow();
-			expect(prepare).not.toHaveBeenCalled();
-			expect(query).not.toHaveBeenCalled();
-		} finally {
-			injected?.mockRestore();
-			prepare.mockRestore();
-			query.mockRestore();
-			if (setting === undefined) delete process.env.NARRAFORK_DB_WORKER;
-			else process.env.NARRAFORK_DB_WORKER = setting;
-		}
-	});
+	test.each(["spawn", "crash", "timeout", "disabled", "cancelled", "deadline"])(
+		"%s fails closed for every evidence reader",
+		async (fault) => {
+			const setting = process.env.NARRAFORK_DB_WORKER;
+			const controller = new AbortController();
+			if (fault === "cancelled") controller.abort(new Error("evidence cancelled"));
+			const options = {
+				signal: controller.signal,
+				deadlineAt: fault === "deadline" ? Date.now() - 1 : Date.now() + 5000,
+			};
+			const catalog = new FileChangeBlobCatalog({ db, namespaceKey: "/evidence" });
+			const injected =
+				fault === "disabled"
+					? undefined
+					: spyOn(pool, "runReadTask").mockRejectedValue(
+							fault === "spawn"
+								? new pool.WorkersUnavailableError("unavailable")
+								: Object.assign(new Error(fault), {
+										code: fault === "timeout" ? "DB_READ_TIMEOUT" : "DB_READ_FAILED",
+									}),
+						);
+			if (fault === "disabled") process.env.NARRAFORK_DB_WORKER = "off";
+			const prepare = spyOn(sqlite, "prepare");
+			const query = spyOn(sqlite, "query");
+			try {
+				const reads = [
+					() => service.getScope(scope.id, options),
+					() => service.getOperation("missing", options),
+					() => service.getEditorOperation("source", "missing", options),
+					() => service.getEffect("missing", "mutation", options),
+					() => service.listEffects("missing", { limit: 2, ...options }),
+					() =>
+						service.listPendingOperations({
+							settlement: "reconcile_required",
+							limit: 2,
+							...options,
+						}),
+					() => service.getEditorSnapshot("source", "missing", options),
+					() => catalog.readBudget(options),
+					() =>
+						catalog.readMetadata({
+							ref: { algorithm: "sha256", digest: hash("blob"), sizeBytes: 3 },
+							...options,
+						}),
+				];
+				for (const read of reads) await expect(read()).rejects.toThrow();
+				expect(prepare).not.toHaveBeenCalled();
+				expect(query).not.toHaveBeenCalled();
+			} finally {
+				injected?.mockRestore();
+				prepare.mockRestore();
+				query.mockRestore();
+				if (setting === undefined) delete process.env.NARRAFORK_DB_WORKER;
+				else process.env.NARRAFORK_DB_WORKER = setting;
+			}
+		},
+	);
 });

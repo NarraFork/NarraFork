@@ -49,8 +49,8 @@ import { MarkdownImage } from "../../markdown/MarkdownImage";
 import { MarkdownLink } from "../../markdown/MarkdownLink";
 import {
 	MermaidViewBodyKeyContext,
-	MermaidViewRowScopeContext,
 	mermaidViewId,
+	MermaidViewRowScopeContext,
 } from "../../markdown/mermaid-view-state";
 import { getKatexRuntime, subscribeKatexPaint } from "../katex-runtime";
 import { MEASURE_MARKDOWN_CODE_PADDING } from "../measure/measure-markdown";
@@ -87,16 +87,16 @@ import { CaretFiller } from "./caret-filler";
 import {
 	FragmentGap,
 	LINE_FRAGMENTS_STYLE,
-	LineFragments,
 	lineChipAttribute,
+	LineFragments,
 } from "./line-fragments";
 import { MarkdownLineFragments } from "./MarkdownLineFragments";
 import { staticInlineMarkupCache } from "./static-inline-markup";
 import {
 	graphemeAnimAge,
+	splitFragmentForAnim,
 	type StreamAnimFrame,
 	StreamAnimStore,
-	splitFragmentForAnim,
 } from "./stream-token-anim";
 
 /**
@@ -389,7 +389,7 @@ function RenderMarkdownBody({
 					if (!blockFrame) return null;
 					return (
 						<div
-							// biome-ignore lint/suspicious/noArrayIndexKey: blocks are a stable ordered list
+							// blocks are a stable ordered list
 							key={index}
 							data-vlist-flow-block={block.kind}
 							{...sourceAttrs(block)}
@@ -447,7 +447,7 @@ function RenderMarkdownBody({
 					/>
 				);
 				return (
-					// biome-ignore lint/suspicious/noArrayIndexKey: blocks are a stable ordered list
+					// blocks are a stable ordered list
 					<Fragment key={index}>
 						{/* The blank strip above this block (accumulateFrame advances by
 						    marginTop before frame.top) belongs to no text box; fill it so a
@@ -578,7 +578,7 @@ function MarkdownSourceBody({
 			{visibleLines
 				? visibleLines.map((line, index) => (
 						<div
-							// biome-ignore lint/suspicious/noArrayIndexKey: bounded visual source lines
+							// bounded visual source lines
 							key={index}
 							data-vlist-source-line
 							{...(direction === "head" ? rawLineAttrs(line, false) : undefined)}
@@ -590,7 +590,7 @@ function MarkdownSourceBody({
 					))
 				: observeSourceRanges
 					? text.split("\n").map((line, index) => (
-							// biome-ignore lint/suspicious/noArrayIndexKey: raw source lines are positional
+							// raw source lines are positional
 							<Fragment key={index}>
 								{index ? "\n" : null}
 								<span data-vlist-source-line {...rawLineAttrs(line, true)}>
@@ -744,7 +744,7 @@ function MarkdownImageBlockView({
 			<MarkdownListMarker block={block} top={0} />
 			{block.quoteRailLefts.map((left, index) => (
 				<div
-					// biome-ignore lint/suspicious/noArrayIndexKey: rails are a stable ordered list
+					// rails are a stable ordered list
 					key={index}
 					style={{
 						position: "absolute",
@@ -861,7 +861,7 @@ function TableBlockView({
 					const striped = !isHeader && bodyIndex % 2 === 0;
 					return (
 						<div
-							// biome-ignore lint/suspicious/noArrayIndexKey: rows are a stable ordered list
+							// rows are a stable ordered list
 							key={rowIndex}
 							data-vlist-table-row={isHeader ? "header" : "body"}
 							// Striping and hover live in CSS, not inline styles: an inline
@@ -887,7 +887,7 @@ function TableBlockView({
 								if (width === undefined || left === undefined) return null;
 								return (
 									<TableCellView
-										// biome-ignore lint/suspicious/noArrayIndexKey: cells are a stable ordered list
+										// cells are a stable ordered list
 										key={columnIndex}
 										cell={cell}
 										width={width}
@@ -959,7 +959,7 @@ function TableCellView({
 		<div style={{ position: "absolute", left, top, width }}>
 			{lines.map((line, lineIndex) => (
 				<div
-					// biome-ignore lint/suspicious/noArrayIndexKey: lines are a stable ordered list
+					// lines are a stable ordered list
 					key={lineIndex}
 					data-vlist-line
 					style={{
@@ -976,7 +976,7 @@ function TableCellView({
 					<LineFragments chip={lineChipAttribute(line.fragments)}>
 						{line.fragments.map((frag, fi) => (
 							<Fragment
-								// biome-ignore lint/suspicious/noArrayIndexKey: fragments are a stable ordered list
+								// fragments are a stable ordered list
 								key={fi}
 							>
 								{/* Precedes the fragment: the space belongs to the boundary
@@ -1166,7 +1166,7 @@ function InlineBlockView({
 	// `visibleText` actually changed — which is precisely the birth time wanted.
 	// Commit the exact rendered decision, not another peek after sibling effects
 	// warmed the scope. `animFrame` embeds `now`, so neither is a dependency.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: commit only on text/key/policy changes, not clock ticks
+	// commit only on text/key/policy changes, not clock ticks
 	useEffect(() => {
 		committedScope.current = animKey != null ? scoped : null;
 		if (animKey != null && animFrame != null) {
@@ -1225,7 +1225,7 @@ function InlineBlockView({
 				<MarkdownListMarker block={block} top={quoteContentTop} />
 				{block.quoteRailLefts.map((railLeft, i) => (
 					<div
-						// biome-ignore lint/suspicious/noArrayIndexKey: rails are a stable ordered list
+						// rails are a stable ordered list
 						key={i}
 						style={{
 							position: "absolute",
@@ -1242,7 +1242,7 @@ function InlineBlockView({
 					const markup = line.fragments.length >= 3 ? staticMarkup?.[lineIndex] : null;
 					return (
 						<div
-							// biome-ignore lint/suspicious/noArrayIndexKey: lines are a stable ordered list
+							// lines are a stable ordered list
 							key={lineIndex}
 							data-vlist-line
 							style={{
@@ -1264,7 +1264,7 @@ function InlineBlockView({
 								<span
 									data-vlist-line-frags
 									style={LINE_FRAGMENTS_STYLE}
-									// biome-ignore lint/security/noDangerouslySetInnerHtml: fixed escaped span markup from the bounded serializer
+									// fixed escaped span markup from the bounded serializer
 									dangerouslySetInnerHTML={{ __html: markup }}
 								/>
 							) : (
@@ -1330,7 +1330,7 @@ function InlineBlockView({
 										);
 										return (
 											<Fragment
-												// biome-ignore lint/suspicious/noArrayIndexKey: fragments are a stable ordered list
+												// fragments are a stable ordered list
 												key={fi}
 											>
 												{/* Precedes the fragment: the space belongs to the boundary
@@ -1443,7 +1443,7 @@ function InlineMathView({
 				// gets copied. `aria-hidden` is already on KaTeX's own katex-html span, but
 				// that governs assistive tech, not selection.
 				style={{ userSelect: "none", WebkitUserSelect: "none" }}
-				// biome-ignore lint/security/noDangerouslySetInnerHtml: KaTeX-generated markup, not model text (trust:false blocks \href/\url)
+				// KaTeX-generated markup, not model text (trust:false blocks \href/\url)
 				dangerouslySetInnerHTML={{ __html: math.html }}
 			/>
 		</span>
@@ -1487,7 +1487,7 @@ const DeferredFormula = memo(function DeferredFormula({
 					userSelect: "none",
 					WebkitUserSelect: "none",
 				}}
-				// biome-ignore lint/security/noDangerouslySetInnerHtml: generated by KaTeX with trust:false, never raw source
+				// generated by KaTeX with trust:false, never raw source
 				dangerouslySetInnerHTML={{ __html: html }}
 			/>
 		</>
@@ -1702,7 +1702,7 @@ function CodeBlockView({
 			<CaretFiller top={0} height={langTop} width={innerBoxWidth} />
 			{lines.map((line, lineIndex) => (
 				<div
-					// biome-ignore lint/suspicious/noArrayIndexKey: code lines are a stable ordered list
+					// code lines are a stable ordered list
 					key={lineIndex}
 					data-vlist-code-line
 					style={{
@@ -1895,7 +1895,7 @@ function UnknownBlockView({
 								userSelect: "none",
 								WebkitUserSelect: "none",
 							}}
-							// biome-ignore lint/security/noDangerouslySetInnerHtml: KaTeX-generated markup, not model text (trust:false blocks \href/\url)
+							// KaTeX-generated markup, not model text (trust:false blocks \href/\url)
 							dangerouslySetInnerHTML={{ __html: html }}
 						/>
 					</div>

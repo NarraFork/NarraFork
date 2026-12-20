@@ -6,7 +6,7 @@ import {
 	auxiliaryContentViews,
 	buildAuxiliaryContentData,
 } from "./auxiliary-content";
-import { type AdapterMessage, adaptActivityUnit, adaptSegment } from "./segment-adapter";
+import { adaptActivityUnit, type AdapterMessage, adaptSegment } from "./segment-adapter";
 
 function message(
 	blocks: { type: string; [key: string]: unknown }[],

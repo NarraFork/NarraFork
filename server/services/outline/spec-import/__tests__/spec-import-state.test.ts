@@ -26,8 +26,8 @@ import {
 	resetSpecImportPassPosition,
 	resetSpecImportRunTries,
 	runSpecImportPass,
-	SPEC_IMPORT_JOB,
 	settleSpecImportRequests,
+	SPEC_IMPORT_JOB,
 	specImportStatus,
 } from "../triggers";
 import { backendOf, commitCount, makeSession, writeNote, writeTasks } from "./fixtures";
@@ -49,9 +49,8 @@ afterAll(async () => {
 async function brokenSession(): Promise<string> {
 	const { id } = await makeSession();
 	await writeNote(id, "notes.md", "n\n");
-	const { specFileRevisions, specNamespaceFiles, specNamespaces } = await import(
-		"../../../../db/schema"
-	);
+	const { specFileRevisions, specNamespaceFiles, specNamespaces } =
+		await import("../../../../db/schema");
 	const ns = await db.query.specNamespaces.findFirst({ where: eq(specNamespaces.narratorId, id) });
 	await db.insert(specFileRevisions).values({
 		id: `rev-${id}`,

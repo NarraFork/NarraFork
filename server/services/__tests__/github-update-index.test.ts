@@ -121,24 +121,22 @@ describe("bounded anonymous GitHub catalog", () => {
 			),
 		).toBe(true);
 	});
-	test.each([
-		"repository",
-		"schema",
-		"size",
-		"json",
-	])("invalid %s does not fall back", async (kind) => {
-		const { updater, calls } = harness(undefined, (url) => {
-			if (!url.endsWith("update-index-v1.json")) return;
-			if (kind === "size") return new Response(" ".repeat(256 * 1024 + 1));
-			if (kind === "json") return new Response("{");
-			return Response.json({
-				...catalog([fixture()]),
-				...(kind === "schema" ? { schemaVersion: 2 } : { repository: "other/repo" }),
+	test.each(["repository", "schema", "size", "json"])(
+		"invalid %s does not fall back",
+		async (kind) => {
+			const { updater, calls } = harness(undefined, (url) => {
+				if (!url.endsWith("update-index-v1.json")) return;
+				if (kind === "size") return new Response(" ".repeat(256 * 1024 + 1));
+				if (kind === "json") return new Response("{");
+				return Response.json({
+					...catalog([fixture()]),
+					...(kind === "schema" ? { schemaVersion: 2 } : { repository: "other/repo" }),
+				});
 			});
-		});
-		expect((await updater.check(input)).errorCode).toBe("INVALID_METADATA");
-		expect(calls).toHaveLength(1);
-	});
+			expect((await updater.check(input)).errorCode).toBe("INVALID_METADATA");
+			expect(calls).toHaveLength(1);
+		},
+	);
 	test("304 reuses validated repository catalog and recomputes platform selection", async () => {
 		let requests = 0;
 		const { updater } = harness(undefined, (url, init) => {
@@ -223,29 +221,26 @@ describe("bounded anonymous GitHub catalog", () => {
 			).toBe("INVALID_METADATA");
 		}
 	});
-	test.each([
-		"raw-bytes",
-		"sha256",
-		"sha512",
-		"commit",
-		"size",
-	])("cross-checks sidecar %s", async (kind) => {
-		const item = fixture();
-		if (kind === "raw-bytes") item.metadata += " ";
-		else {
-			const meta = JSON.parse(item.metadata);
-			meta[kind] =
-				kind === "size"
-					? meta.size + 1
-					: kind === "sha512"
-						? sha512("other")
-						: "b".repeat(kind === "commit" ? 40 : 64);
-			item.metadata = JSON.stringify(meta);
-			binaryOf(item).metadata.size = Buffer.byteLength(item.metadata);
-			binaryOf(item).metadata.sha256 = sha256(item.metadata);
-		}
-		expect((await harness([item]).updater.check(input)).errorCode).toBe("INVALID_METADATA");
-	});
+	test.each(["raw-bytes", "sha256", "sha512", "commit", "size"])(
+		"cross-checks sidecar %s",
+		async (kind) => {
+			const item = fixture();
+			if (kind === "raw-bytes") item.metadata += " ";
+			else {
+				const meta = JSON.parse(item.metadata);
+				meta[kind] =
+					kind === "size"
+						? meta.size + 1
+						: kind === "sha512"
+							? sha512("other")
+							: "b".repeat(kind === "commit" ? 40 : 64);
+				item.metadata = JSON.stringify(meta);
+				binaryOf(item).metadata.size = Buffer.byteLength(item.metadata);
+				binaryOf(item).metadata.sha256 = sha256(item.metadata);
+			}
+			expect((await harness([item]).updater.check(input)).errorCode).toBe("INVALID_METADATA");
+		},
+	);
 	test("raw redirects and anonymous authorization failures do not use REST", async () => {
 		for (const status of [301, 401, 403, 500]) {
 			const { updater, calls } = harness(
@@ -331,35 +326,34 @@ describe("indexed delta safety", () => {
 		).toBe(true);
 		expect(calls.some((url) => url.includes("api.github.com"))).toBe(false);
 	});
-	test.each([
-		"hash",
-		"size",
-		"intermediate-hash",
-	])("a bad %s sidecar keeps the exact full target", async (kind) => {
-		const middle = fixture("1.5.0");
-		const target = fixture();
-		let first = addPatch(middle, fixture("1.0.0"));
-		const second = addPatch(target, middle);
-		if (kind === "intermediate-hash") {
-			const meta = JSON.parse(first);
-			meta.newFileSha512 = sha512("other");
-			first = JSON.stringify(meta);
-			const patch = binaryOf(middle).patches[0];
-			if (!patch) throw new Error("Missing fixture patch");
-			patch.metadata.sha256 = sha256(first);
-		}
-		if (kind === "hash") first = first.replace('"stableEnd":0', '"stableEnd":1');
-		if (kind === "size") first += " ";
-		const { updater } = harness([target, middle], (url) =>
-			url.endsWith(".meta.json")
-				? new Response(url.includes("v1.5.0/") ? first : second)
-				: undefined,
-		);
-		const result = await updater.check(input);
-		expect(result.strategy).toBe("full");
-		expect(result.releaseInfo?.sha512).toBe(binaryOf(target).sha512);
-		expect(result.repository).toBe(repository);
-	});
+	test.each(["hash", "size", "intermediate-hash"])(
+		"a bad %s sidecar keeps the exact full target",
+		async (kind) => {
+			const middle = fixture("1.5.0");
+			const target = fixture();
+			let first = addPatch(middle, fixture("1.0.0"));
+			const second = addPatch(target, middle);
+			if (kind === "intermediate-hash") {
+				const meta = JSON.parse(first);
+				meta.newFileSha512 = sha512("other");
+				first = JSON.stringify(meta);
+				const patch = binaryOf(middle).patches[0];
+				if (!patch) throw new Error("Missing fixture patch");
+				patch.metadata.sha256 = sha256(first);
+			}
+			if (kind === "hash") first = first.replace('"stableEnd":0', '"stableEnd":1');
+			if (kind === "size") first += " ";
+			const { updater } = harness([target, middle], (url) =>
+				url.endsWith(".meta.json")
+					? new Response(url.includes("v1.5.0/") ? first : second)
+					: undefined,
+			);
+			const result = await updater.check(input);
+			expect(result.strategy).toBe("full");
+			expect(result.releaseInfo?.sha512).toBe(binaryOf(target).sha512);
+			expect(result.repository).toBe(repository);
+		},
+	);
 	test("cancellation while probing optional patches must not become full fallback", async () => {
 		const target = fixture();
 		const meta = addPatch(target, fixture("1.0.0"));
@@ -389,32 +383,30 @@ describe("content-addressed notes", () => {
 		);
 		expect(calls.filter((url) => url.includes("/notes/"))).toHaveLength(1);
 	});
-	test.each([
-		"hash",
-		"version",
-		"repository",
-		"oversized",
-	])("rejects %s notes without invalidating binary checks", async (kind) => {
-		const item = fixture();
-		if (kind !== "hash" && kind !== "oversized") {
-			const document = JSON.parse(item.document);
-			document[kind] = kind === "version" ? "1.0.0" : "other/repo";
-			item.document = JSON.stringify(document);
-			item.record.notes = {
-				path: `notes/2.0.0-${sha256(item.document)}.json`,
-				sha256: sha256(item.document),
-				size: Buffer.byteLength(item.document),
-			};
-		}
-		const { updater } = harness([item], (url) =>
-			url.includes("/notes/") && (kind === "hash" || kind === "oversized")
-				? new Response(kind === "hash" ? "changed" : "x".repeat(1024 * 1024 + 1))
-				: undefined,
-		);
-		expect((await updater.check(input)).updateAvailable).toBe(true);
-		await expect(updater.getNotes(request(item))).rejects.toThrow();
-		expect((await updater.check(input)).updateAvailable).toBe(true);
-	});
+	test.each(["hash", "version", "repository", "oversized"])(
+		"rejects %s notes without invalidating binary checks",
+		async (kind) => {
+			const item = fixture();
+			if (kind !== "hash" && kind !== "oversized") {
+				const document = JSON.parse(item.document);
+				document[kind] = kind === "version" ? "1.0.0" : "other/repo";
+				item.document = JSON.stringify(document);
+				item.record.notes = {
+					path: `notes/2.0.0-${sha256(item.document)}.json`,
+					sha256: sha256(item.document),
+					size: Buffer.byteLength(item.document),
+				};
+			}
+			const { updater } = harness([item], (url) =>
+				url.includes("/notes/") && (kind === "hash" || kind === "oversized")
+					? new Response(kind === "hash" ? "changed" : "x".repeat(1024 * 1024 + 1))
+					: undefined,
+			);
+			expect((await updater.check(input)).updateAvailable).toBe(true);
+			await expect(updater.getNotes(request(item))).rejects.toThrow();
+			expect((await updater.check(input)).updateAvailable).toBe(true);
+		},
+	);
 	test("notes cancel promptly and do not leak authorization", async () => {
 		const controller = new AbortController();
 		const { updater } = harness(undefined, (url, init) => {

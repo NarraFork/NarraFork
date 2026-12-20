@@ -21,7 +21,7 @@ import {
 	validateDisplayPageRequest,
 } from "./display-page-protocol";
 import { boundedToolColumnSql, boundedToolPreview } from "./display-page-tool-io";
-import { DisplayWindow, displayOutputLimit } from "./display-window";
+import { displayOutputLimit, DisplayWindow } from "./display-window";
 
 export interface DisplayColumn {
 	column: string;

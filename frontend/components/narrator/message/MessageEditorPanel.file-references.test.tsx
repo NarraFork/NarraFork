@@ -6,8 +6,8 @@ import { Box, MantineProvider } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import {
 	type ComposerDocument,
-	type ComposerInlineNode,
 	composerDocumentText,
+	type ComposerInlineNode,
 } from "@shared/composer-document";
 import type { FileReference } from "@shared/file-reference";
 import { MAX_MEDIA_FILE_SIZE, type MediaRef } from "@shared/media-attachments";
@@ -32,16 +32,16 @@ import en from "../../../locales/en/narrator.json";
 import zh from "../../../locales/zh-CN/narrator.json";
 import { ImageViewerContext } from "../../common/image-viewer-context";
 import { editorBodyPositions } from "../composer/InlineComposerEditor";
+import { moveQueuedTurn } from "../interaction/queue-message-mode";
+import type { QueuedEditPayload } from "../interaction/queued-attachment-edit";
 import { QueuedAttachmentPreview, QueuedMessageRow } from "../interaction/QueuedMessageRow";
 import {
 	QueuedMessagesPanel,
 	type QueuedMessagesPanelProps,
 } from "../interaction/QueuedMessagesPanel";
-import { moveQueuedTurn } from "../interaction/queue-message-mode";
-import type { QueuedEditPayload } from "../interaction/queued-attachment-edit";
 import {
-	type UseQueuedMessageActionsOptions,
 	useQueuedMessageActions,
+	type UseQueuedMessageActionsOptions,
 } from "../interaction/use-queued-message-actions";
 import { EditingMessageCtx, type EditingMessageState } from "./EditingMessageCtx";
 import { MessageEditorPanel, type MessageEditorPanelProps } from "./MessageEditorPanel";
@@ -320,8 +320,7 @@ test("fixture teardown cancels owned window/global timers and RAF before restori
 // transaction/history controller instead of the removed controlled textarea path.
 function inlineEditor() {
 	const element = document.querySelector<HTMLElement>(".ProseMirror") as
-		| (HTMLElement & { editor: Editor })
-		| null;
+		(HTMLElement & { editor: Editor }) | null;
 	if (!element?.editor) throw new Error("Inline editor missing");
 	return element.editor;
 }
@@ -720,41 +719,44 @@ describe("message reference attachment editor", () => {
 	test.each([
 		["a plan that restores files", 1, 0],
 		["later messages that would be removed", 0, 2],
-	])("%s still asks for confirmation instead of submitting", async (_case, fileCount, messageCount) => {
-		spyOn(api, "previewRevertAction").mockImplementation(async (_narratorId, input) => ({
-			action: input.action,
-			executable: false,
-			historySummary: { deletedMessageCount: messageCount, deletedBlockCount: messageCount },
-			plan: {
-				id: "real-plan",
-				planHash: "real-hash",
-				status: "prepared",
-				coverageComplete: true,
-				expectedFileCount: fileCount,
-				expiresAt: new Date(Date.now() + 60_000).toISOString(),
-				expired: false,
-				kind: "rollback_to_block",
-			} as RevertActionPreview["plan"],
-		}));
-		spyOn(api, "getRevertPlanFiles").mockResolvedValue({
-			items: Array.from({ length: fileCount }, (_, index) => ({
-				fileKey: `file-${index}`,
-				identityJson: { deviceId: "local", displayPath: `/work/f${index}.ts` },
-				desiredStateJson: { kind: "present" },
-			})),
-			hasMore: false,
-			nextCursor: null,
-			executable: false,
-		} as unknown as Awaited<ReturnType<typeof api.getRevertPlanFiles>>);
-		const save = mock(
-			async (..._args: Parameters<NonNullable<MessageEditorPanelProps["onEditAndRegenerate"]>>) =>
-				false,
-		);
-		await render(editor({ initialText: "keep text", onEditAndRegenerate: save }));
-		await click(button(en.editSubmit));
-		expect(save).not.toHaveBeenCalled();
-		expect(document.body.textContent).toContain(en.editRevertConfirmTitle);
-	});
+	])(
+		"%s still asks for confirmation instead of submitting",
+		async (_case, fileCount, messageCount) => {
+			spyOn(api, "previewRevertAction").mockImplementation(async (_narratorId, input) => ({
+				action: input.action,
+				executable: false,
+				historySummary: { deletedMessageCount: messageCount, deletedBlockCount: messageCount },
+				plan: {
+					id: "real-plan",
+					planHash: "real-hash",
+					status: "prepared",
+					coverageComplete: true,
+					expectedFileCount: fileCount,
+					expiresAt: new Date(Date.now() + 60_000).toISOString(),
+					expired: false,
+					kind: "rollback_to_block",
+				} as RevertActionPreview["plan"],
+			}));
+			spyOn(api, "getRevertPlanFiles").mockResolvedValue({
+				items: Array.from({ length: fileCount }, (_, index) => ({
+					fileKey: `file-${index}`,
+					identityJson: { deviceId: "local", displayPath: `/work/f${index}.ts` },
+					desiredStateJson: { kind: "present" },
+				})),
+				hasMore: false,
+				nextCursor: null,
+				executable: false,
+			} as unknown as Awaited<ReturnType<typeof api.getRevertPlanFiles>>);
+			const save = mock(
+				async (..._args: Parameters<NonNullable<MessageEditorPanelProps["onEditAndRegenerate"]>>) =>
+					false,
+			);
+			await render(editor({ initialText: "keep text", onEditAndRegenerate: save }));
+			await click(button(en.editSubmit));
+			expect(save).not.toHaveBeenCalled();
+			expect(document.body.textContent).toContain(en.editRevertConfirmTitle);
+		},
+	);
 });
 
 test("a pending optimization reaches both the remounted real editor and its submitted snapshot", async () => {
@@ -1812,88 +1814,87 @@ describe("inline queued message mode actions", () => {
 	});
 });
 describe("retry-only queued control commands", () => {
-	test.each([
-		"turn",
-		"tool",
-		"interrupt",
-	] as const)("%s reserved row is excluded from real dnd registrations' enabled collision targets", async (queueMode) => {
-		let dnd!: ReturnType<typeof useDndContext>;
-		function DndProbe() {
-			dnd = useDndContext();
-			return null;
-		}
-		const messages: BufferMessageSummary[] = [
-			{ id: "A", text: "A", bufferedAt: "now", imageCount: 0, queueMode: "turn" },
-			{
-				id: "R",
-				text: "/new task",
-				bufferedAt: "now",
-				imageCount: 0,
-				queueMode,
-				state: "failed",
-				retryOnly: true,
-			},
-			{ id: "B", text: "B", bufferedAt: "now", imageCount: 0, queueMode: "turn" },
-		];
-		await render(
-			<DndContext collisionDetection={closestCenter}>
-				<SortableContext items={["A", "B"]}>
-					{messages.map((msg) => (
-						<div key={msg.id}>{queueRow({ msg })}</div>
-					))}
-					<DndProbe />
-				</SortableContext>
-			</DndContext>,
-		);
-		// These are the real useSortable/useDroppable registrations, not hook mocks.
-		expect(dnd.droppableContainers.get("R")?.disabled).toBe(true);
-		const enabled = dnd.droppableContainers.getEnabled();
-		expect(enabled.map(({ id }) => id)).toEqual(["A", "B"]);
-		for (const id of ["A", "B"]) {
-			const handle = document.querySelector(
-				`[data-queue-message-row="${id}"] [data-queue-drag-handle]`,
+	test.each(["turn", "tool", "interrupt"] as const)(
+		"%s reserved row is excluded from real dnd registrations' enabled collision targets",
+		async (queueMode) => {
+			let dnd!: ReturnType<typeof useDndContext>;
+			function DndProbe() {
+				dnd = useDndContext();
+				return null;
+			}
+			const messages: BufferMessageSummary[] = [
+				{ id: "A", text: "A", bufferedAt: "now", imageCount: 0, queueMode: "turn" },
+				{
+					id: "R",
+					text: "/new task",
+					bufferedAt: "now",
+					imageCount: 0,
+					queueMode,
+					state: "failed",
+					retryOnly: true,
+				},
+				{ id: "B", text: "B", bufferedAt: "now", imageCount: 0, queueMode: "turn" },
+			];
+			await render(
+				<DndContext collisionDetection={closestCenter}>
+					<SortableContext items={["A", "B"]}>
+						{messages.map((msg) => (
+							<div key={msg.id}>{queueRow({ msg })}</div>
+						))}
+						<DndProbe />
+					</SortableContext>
+				</DndContext>,
 			);
-			expect(handle?.getAttribute("aria-disabled")).toBe("false");
-		}
-		// linkedom has no layout: inject rectangles into the real collision algorithm.
-		// A overlaps R's lower half, where the old boolean-disabled R wins closestCenter.
-		const rect = (top: number) => ({
-			left: 0,
-			right: 100,
-			top,
-			bottom: top + 40,
-			width: 100,
-			height: 40,
-		});
-		const droppableRects = new Map([
-			["A", rect(0)],
-			["R", rect(80)],
-			["B", rect(160)],
-		]);
-		const collisionArgs = {
-			active: {
-				id: "A",
-				data: { current: {} },
-				rect: { current: { initial: rect(0), translated: rect(90) } },
-			},
-			collisionRect: rect(90),
-			droppableRects,
-			pointerCoordinates: null,
-		};
-		expect(
-			closestCenter({
-				...collisionArgs,
-				droppableContainers: dnd.droppableContainers.toArray(),
-			})[0]?.id,
-		).toBe("R");
-		const collisions = closestCenter({ ...collisionArgs, droppableContainers: enabled });
-		expect(collisions.map(({ id }) => id)).toEqual(["B", "A"]);
-		expect(moveQueuedTurn(messages, "A", String(collisions[0]?.id)).map(({ id }) => id)).toEqual([
-			"B",
-			"R",
-			"A",
-		]);
-	});
+			// These are the real useSortable/useDroppable registrations, not hook mocks.
+			expect(dnd.droppableContainers.get("R")?.disabled).toBe(true);
+			const enabled = dnd.droppableContainers.getEnabled();
+			expect(enabled.map(({ id }) => id)).toEqual(["A", "B"]);
+			for (const id of ["A", "B"]) {
+				const handle = document.querySelector(
+					`[data-queue-message-row="${id}"] [data-queue-drag-handle]`,
+				);
+				expect(handle?.getAttribute("aria-disabled")).toBe("false");
+			}
+			// linkedom has no layout: inject rectangles into the real collision algorithm.
+			// A overlaps R's lower half, where the old boolean-disabled R wins closestCenter.
+			const rect = (top: number) => ({
+				left: 0,
+				right: 100,
+				top,
+				bottom: top + 40,
+				width: 100,
+				height: 40,
+			});
+			const droppableRects = new Map([
+				["A", rect(0)],
+				["R", rect(80)],
+				["B", rect(160)],
+			]);
+			const collisionArgs = {
+				active: {
+					id: "A",
+					data: { current: {} },
+					rect: { current: { initial: rect(0), translated: rect(90) } },
+				},
+				collisionRect: rect(90),
+				droppableRects,
+				pointerCoordinates: null,
+			};
+			expect(
+				closestCenter({
+					...collisionArgs,
+					droppableContainers: dnd.droppableContainers.toArray(),
+				})[0]?.id,
+			).toBe("R");
+			const collisions = closestCenter({ ...collisionArgs, droppableContainers: enabled });
+			expect(collisions.map(({ id }) => id)).toEqual(["B", "A"]);
+			expect(moveQueuedTurn(messages, "A", String(collisions[0]?.id)).map(({ id }) => id)).toEqual([
+				"B",
+				"R",
+				"A",
+			]);
+		},
+	);
 
 	test("edit-lock still disables dragging without disabling ordinary drop targets", async () => {
 		let dnd!: ReturnType<typeof useDndContext>;
@@ -1918,58 +1919,57 @@ describe("retry-only queued control commands", () => {
 		);
 	});
 
-	test.each([
-		"turn",
-		"tool",
-		"interrupt",
-	] as const)("%s reserved rows expose explicit Retry and Remove without edit, mode or sort controls", async (queueMode) => {
-		const message: BufferMessageSummary = {
-			id: "reserved-new",
-			text: "/new target task",
-			bufferedAt: "now",
-			imageCount: 0,
-			state: "failed",
-			error: "Target initialization failed",
-			retryOnly: true,
-			queueMode,
-		};
-		const retry = mock(async () => ({ ok: true as const, resumed: false }));
-		const remove = mock(() => {});
-		const edit = mock(() => {});
-		const change = mock(async () => true);
-		const move = mock(() => {});
-		await render(
-			queuePanel({
-				queuedMessages: [message],
-				handleRetryQueued: retry,
-				handleRemoveQueued: remove,
-				handleStartEditQueued: edit,
-				handleChangeMode: change,
-				handleMoveQueued: move,
-			}),
-		);
-		expect(button(en.queuedRetry).disabled).toBe(false);
-		expect(button(en.cancelBuffer).disabled).toBe(false);
-		expect(document.querySelector("[data-queue-drag-handle]")).toBeNull();
-		for (const label of [
-			en.queuedActions,
-			en.queuedSwitchToGuidance,
-			en.queuedSwitchToNextStep,
-			en.queuedSendUrgently,
-			en.queuedUrgentRetry,
-		])
-			expect(document.querySelector(`button[aria-label="${label}"]`)).toBeNull();
-		await act(async () =>
-			button(en.queuedExpandText).dispatchEvent(new Event("dblclick", { bubbles: true })),
-		);
-		await click(button(en.queuedRetry));
-		expect(retry).toHaveBeenCalledWith(message.id);
-		await click(button(en.cancelBuffer));
-		expect(remove).toHaveBeenCalledWith(message.id);
-		expect(edit).not.toHaveBeenCalled();
-		expect(change).not.toHaveBeenCalled();
-		expect(move).not.toHaveBeenCalled();
-	});
+	test.each(["turn", "tool", "interrupt"] as const)(
+		"%s reserved rows expose explicit Retry and Remove without edit, mode or sort controls",
+		async (queueMode) => {
+			const message: BufferMessageSummary = {
+				id: "reserved-new",
+				text: "/new target task",
+				bufferedAt: "now",
+				imageCount: 0,
+				state: "failed",
+				error: "Target initialization failed",
+				retryOnly: true,
+				queueMode,
+			};
+			const retry = mock(async () => ({ ok: true as const, resumed: false }));
+			const remove = mock(() => {});
+			const edit = mock(() => {});
+			const change = mock(async () => true);
+			const move = mock(() => {});
+			await render(
+				queuePanel({
+					queuedMessages: [message],
+					handleRetryQueued: retry,
+					handleRemoveQueued: remove,
+					handleStartEditQueued: edit,
+					handleChangeMode: change,
+					handleMoveQueued: move,
+				}),
+			);
+			expect(button(en.queuedRetry).disabled).toBe(false);
+			expect(button(en.cancelBuffer).disabled).toBe(false);
+			expect(document.querySelector("[data-queue-drag-handle]")).toBeNull();
+			for (const label of [
+				en.queuedActions,
+				en.queuedSwitchToGuidance,
+				en.queuedSwitchToNextStep,
+				en.queuedSendUrgently,
+				en.queuedUrgentRetry,
+			])
+				expect(document.querySelector(`button[aria-label="${label}"]`)).toBeNull();
+			await act(async () =>
+				button(en.queuedExpandText).dispatchEvent(new Event("dblclick", { bubbles: true })),
+			);
+			await click(button(en.queuedRetry));
+			expect(retry).toHaveBeenCalledWith(message.id);
+			await click(button(en.cancelBuffer));
+			expect(remove).toHaveBeenCalledWith(message.id);
+			expect(edit).not.toHaveBeenCalled();
+			expect(change).not.toHaveBeenCalled();
+			expect(move).not.toHaveBeenCalled();
+		},
+	);
 
 	test("a stale editing prop cannot render an editor for a retry-only row", async () => {
 		await render(
@@ -1990,34 +1990,34 @@ describe("retry-only queued control commands", () => {
 		expect(button("Cancel").disabled).toBe(false);
 	});
 
-	test.each([
-		"turn",
-		"tool",
-	] as const)("ordinary failed %s rows keep edit and mode controls", async (queueMode) => {
-		const message: BufferMessageSummary = {
-			id: "ordinary-failed",
-			text: "Editable failure",
-			bufferedAt: "now",
-			imageCount: 0,
-			state: "failed",
-			queueMode,
-		};
-		const edit = mock(() => {});
-		const change = mock(async () => true);
-		await render(queueRow({ msg: message, onStartEdit: edit, onChangeMode: change }));
-		expect(button(en.queuedRetry).disabled).toBe(false);
-		expect(button(en.queuedSendUrgently).disabled).toBe(true);
-		const toggle = button(
-			queueMode === "turn" ? en.queuedSwitchToGuidance : en.queuedSwitchToNextStep,
-		);
-		expect(toggle.disabled).toBe(false);
-		await click(toggle);
-		expect(change).toHaveBeenCalledWith(message.id, queueMode === "turn" ? "tool" : "turn");
-		await act(async () =>
-			button(en.queuedExpandText).dispatchEvent(new Event("dblclick", { bubbles: true })),
-		);
-		expect(edit).toHaveBeenCalledWith(message);
-	});
+	test.each(["turn", "tool"] as const)(
+		"ordinary failed %s rows keep edit and mode controls",
+		async (queueMode) => {
+			const message: BufferMessageSummary = {
+				id: "ordinary-failed",
+				text: "Editable failure",
+				bufferedAt: "now",
+				imageCount: 0,
+				state: "failed",
+				queueMode,
+			};
+			const edit = mock(() => {});
+			const change = mock(async () => true);
+			await render(queueRow({ msg: message, onStartEdit: edit, onChangeMode: change }));
+			expect(button(en.queuedRetry).disabled).toBe(false);
+			expect(button(en.queuedSendUrgently).disabled).toBe(true);
+			const toggle = button(
+				queueMode === "turn" ? en.queuedSwitchToGuidance : en.queuedSwitchToNextStep,
+			);
+			expect(toggle.disabled).toBe(false);
+			await click(toggle);
+			expect(change).toHaveBeenCalledWith(message.id, queueMode === "turn" ? "tool" : "turn");
+			await act(async () =>
+				button(en.queuedExpandText).dispatchEvent(new Event("dblclick", { bubbles: true })),
+			);
+			expect(edit).toHaveBeenCalledWith(message);
+		},
+	);
 });
 
 describe("failed queued message retry UI", () => {

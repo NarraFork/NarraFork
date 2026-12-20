@@ -22,13 +22,13 @@ import {
 	digest,
 	HISTORY_FILE,
 	MAX_SNAPSHOT_BYTES,
+	parseHistory,
+	parseJournal,
+	parseSnapshot,
 	PENDING_FILE,
 	type PgHistory,
 	type PgJournal,
 	type PgSnapshot,
-	parseHistory,
-	parseJournal,
-	parseSnapshot,
 	readBounded,
 	readPgMetadata,
 	validateHistory,
@@ -127,16 +127,14 @@ describe("bounded filesystem reads", () => {
 		expect(readBounded(path, 0)).toBe("");
 	});
 
-	test.each([
-		-1,
-		0.5,
-		Number.NaN,
-		Number.POSITIVE_INFINITY,
-	])("rejects invalid byte limit %s", (max) => {
-		const path = join(temp(), "file");
-		writeFileSync(path, "a");
-		expect(() => readBounded(path, max)).toThrow("Invalid byte limit");
-	});
+	test.each([-1, 0.5, Number.NaN, Number.POSITIVE_INFINITY])(
+		"rejects invalid byte limit %s",
+		(max) => {
+			const path = join(temp(), "file");
+			writeFileSync(path, "a");
+			expect(() => readBounded(path, max)).toThrow("Invalid byte limit");
+		},
+	);
 
 	test("rejects symlink, directory, invalid UTF-8, and oversized regular file", () => {
 		const folder = temp();
@@ -203,18 +201,14 @@ describe("strict parsers and lineage", () => {
 		expect(() => parseHistory(pretty(f.history))).toThrow("tag");
 	});
 
-	test.each([
-		-1,
-		1,
-		0.25,
-		"0",
-		null,
-		Number.MAX_SAFE_INTEGER + 1,
-	])("rejects invalid migration idx %s", (idx) => {
-		const f = fixture();
-		const journal = { ...f.journal, entries: [{ ...f.journal.entries[0], idx }] };
-		expect(() => parseJournal(pretty(journal))).toThrow("idx");
-	});
+	test.each([-1, 1, 0.25, "0", null, Number.MAX_SAFE_INTEGER + 1])(
+		"rejects invalid migration idx %s",
+		(idx) => {
+			const f = fixture();
+			const journal = { ...f.journal, entries: [{ ...f.journal.entries[0], idx }] };
+			expect(() => parseJournal(pretty(journal))).toThrow("idx");
+		},
+	);
 
 	test("rejects idx gap, duplicate tag, invalid timestamp, and invalid breakpoint flag", () => {
 		const f = fixture();
@@ -392,16 +386,14 @@ describe("legacy and single-baseline layouts", () => {
 		expect(() => readPgMetadata(f.folder, { allowLegacy: true })).toThrow("Incomplete baseline");
 	});
 
-	test.each([
-		"0002_snapshot.json",
-		"9999_snapshot.json",
-		"other.json",
-		"nested",
-	])("rejects extra/mixed snapshot or unfamiliar metadata %s", (name) => {
-		const f = fixture();
-		writeFileSync(join(f.meta, name), "{}");
-		expect(() => readPgMetadata(f.folder, { allowLegacy: true })).toThrow("Unexpected");
-	});
+	test.each(["0002_snapshot.json", "9999_snapshot.json", "other.json", "nested"])(
+		"rejects extra/mixed snapshot or unfamiliar metadata %s",
+		(name) => {
+			const f = fixture();
+			writeFileSync(join(f.meta, name), "{}");
+			expect(() => readPgMetadata(f.folder, { allowLegacy: true })).toThrow("Unexpected");
+		},
+	);
 
 	test("rejects legacy extra/missing snapshots and wrong snapshot lineage", () => {
 		const extra = fixture("legacy");

@@ -10,11 +10,10 @@ import {
 	MessageContextMenuCtx,
 } from "../message/MessageContextMenuCtx";
 import { makeMessageBlockSelectionId } from "../message/MessageSelectionCtx";
-import { TraceRowInteraction } from "../trace/TraceRowInteraction";
 import type { TraceRowIdentity } from "../trace/trace-row-identity";
+import { TraceRowInteraction } from "../trace/TraceRowInteraction";
 import type { MeasuredCollapsibleTrace, MeasuredTraceRow } from "./measure/measure-tool-run";
 import type { TraceRowInteractionSlot } from "./render/RenderToolRun";
-import { VListRowInteraction } from "./VListRowInteraction";
 import {
 	resolveTraceRowCardData,
 	resolveTraceRowIdentity,
@@ -33,6 +32,7 @@ import {
 import { sameNumberList } from "./vlist-row-payload-reuse";
 import type { SelectionIndex } from "./vlist-selection";
 import type { VListToolMeta } from "./vlist-tool-meta";
+import { VListRowInteraction } from "./VListRowInteraction";
 
 export interface TraceGroupBinding {
 	rowInteraction: TraceRowInteractionSlot;

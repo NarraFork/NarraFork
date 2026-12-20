@@ -24,9 +24,9 @@ import type { NarratorComposerHandle } from "../composer/NarratorComposer";
 import {
 	snapshotComposerFiles,
 	submissionUnknownMessage,
+	useNarratorSend,
 	type UseNarratorSendOptions,
 	type UseNarratorSendResult,
-	useNarratorSend,
 } from "./use-narrator-send";
 
 let root: Root;
@@ -138,30 +138,30 @@ async function render(overrides: Partial<UseNarratorSendOptions> = {}) {
 }
 
 describe("submission receipt integration", () => {
-	test.each([
-		true,
-		false,
-	])("lost response reconciles accepted input without a second POST or restoring a failed draft (busy=%s)", async (isActive) => {
-		send.mockRejectedValue(new Error("response lost"));
-		receipt.mockResolvedValue({
-			status: "accepted",
-			id: "accepted-old",
-			bufferedAt: "2026-01-01",
-			state: "queued",
-			messageId: null,
-			dedupeExpiresAt: "2026-01-08",
-		});
-		await render({ isActive });
-		await act(async () => actions.handleSend());
-		expect(send).toHaveBeenCalledTimes(1);
-		expect(receipt.mock.calls[0]?.slice(0, 2)).toEqual([
-			"n",
-			send.mock.calls[0]?.[10]?.clientSubmissionId,
-		]);
-		expect(options.composerRef.current?.restoreInput).not.toHaveBeenCalled();
-		expect(options.composerRef.current?.commitDraftAfterSend).toHaveBeenCalledTimes(1);
-		expect(queue.some((row) => row.id === "accepted-old")).toBe(true);
-	});
+	test.each([true, false])(
+		"lost response reconciles accepted input without a second POST or restoring a failed draft (busy=%s)",
+		async (isActive) => {
+			send.mockRejectedValue(new Error("response lost"));
+			receipt.mockResolvedValue({
+				status: "accepted",
+				id: "accepted-old",
+				bufferedAt: "2026-01-01",
+				state: "queued",
+				messageId: null,
+				dedupeExpiresAt: "2026-01-08",
+			});
+			await render({ isActive });
+			await act(async () => actions.handleSend());
+			expect(send).toHaveBeenCalledTimes(1);
+			expect(receipt.mock.calls[0]?.slice(0, 2)).toEqual([
+				"n",
+				send.mock.calls[0]?.[10]?.clientSubmissionId,
+			]);
+			expect(options.composerRef.current?.restoreInput).not.toHaveBeenCalled();
+			expect(options.composerRef.current?.commitDraftAfterSend).toHaveBeenCalledTimes(1);
+			expect(queue.some((row) => row.id === "accepted-old")).toBe(true);
+		},
+	);
 	test("unknown keeps the snapshot and only a proven safe receipt404 permits same-ID retry", async () => {
 		send.mockRejectedValueOnce(new Error("response lost"));
 		receipt.mockRejectedValue(
@@ -375,57 +375,55 @@ describe("structured send snapshots", () => {
 			expect(options.clearAttachedFilesAndDraft).not.toHaveBeenCalled();
 		});
 	}
-	test.each([
-		"busy",
-		"idle",
-		"compacting",
-	] as const)("%s sends the exact projection and manifest-ordered resources", async (state) => {
-		const { doc, projection, images, textFiles } = richDraft();
-		await render({
-			isActive: state === "busy",
-			showCompactQueueChoice: state === "compacting",
-			attachedImages: images,
-			attachedTextFiles: textFiles,
-		});
-		await act(async () => actions.handleSend());
-		expect(send.mock.calls[0]?.[1]).toBe(projection.text);
-		expect(send.mock.calls[0]?.[2]).toEqual([images[1], images[0]]);
-		expect(send.mock.calls[0]?.[3]).toEqual(textFiles);
-		expect(send.mock.calls[0]?.[7]).toEqual(projection.fileReferences);
-		expect(send.mock.calls[0]?.[10]).toEqual({
-			composerDocument: doc,
-			clientSubmissionId: expect.any(String),
-		});
-		expect(options.composerRef.current?.noteSent).toHaveBeenCalledWith(
-			projection.text,
-			projection.fileReferences,
-			doc,
-		);
-	});
-	test.each([
-		"busy",
-		"idle",
-		"compacting",
-	] as const)("%s preserves the identical mixed document after cancellation", async (state) => {
-		const { doc, projection, images, textFiles } = richDraft();
-		send.mockRejectedValue(new DOMException("Cancelled", "AbortError"));
-		await render({
-			isActive: state === "busy",
-			showCompactQueueChoice: state === "compacting",
-			attachedImages: images,
-			attachedTextFiles: textFiles,
-		});
-		await act(async () => actions.handleSend());
-		expect(options.composerRef.current?.getDocument?.()).toBe(doc);
-		expect(options.composerRef.current?.getText()).toBe(projection.text);
-		expect(options.composerRef.current?.getFileReferences()).toEqual(projection.fileReferences);
-		expect(options.composerRef.current?.hideTextForSend).not.toHaveBeenCalled();
-		expect(options.composerRef.current?.restoreInput).not.toHaveBeenCalled();
-		expect(options.attachedImages).toEqual(images);
-		expect(options.attachedTextFiles).toEqual(textFiles);
-		expect(options.clearAttachedFilesAndDraft).not.toHaveBeenCalled();
-		expect(options.sendingRef.current).toBe(false);
-	});
+	test.each(["busy", "idle", "compacting"] as const)(
+		"%s sends the exact projection and manifest-ordered resources",
+		async (state) => {
+			const { doc, projection, images, textFiles } = richDraft();
+			await render({
+				isActive: state === "busy",
+				showCompactQueueChoice: state === "compacting",
+				attachedImages: images,
+				attachedTextFiles: textFiles,
+			});
+			await act(async () => actions.handleSend());
+			expect(send.mock.calls[0]?.[1]).toBe(projection.text);
+			expect(send.mock.calls[0]?.[2]).toEqual([images[1], images[0]]);
+			expect(send.mock.calls[0]?.[3]).toEqual(textFiles);
+			expect(send.mock.calls[0]?.[7]).toEqual(projection.fileReferences);
+			expect(send.mock.calls[0]?.[10]).toEqual({
+				composerDocument: doc,
+				clientSubmissionId: expect.any(String),
+			});
+			expect(options.composerRef.current?.noteSent).toHaveBeenCalledWith(
+				projection.text,
+				projection.fileReferences,
+				doc,
+			);
+		},
+	);
+	test.each(["busy", "idle", "compacting"] as const)(
+		"%s preserves the identical mixed document after cancellation",
+		async (state) => {
+			const { doc, projection, images, textFiles } = richDraft();
+			send.mockRejectedValue(new DOMException("Cancelled", "AbortError"));
+			await render({
+				isActive: state === "busy",
+				showCompactQueueChoice: state === "compacting",
+				attachedImages: images,
+				attachedTextFiles: textFiles,
+			});
+			await act(async () => actions.handleSend());
+			expect(options.composerRef.current?.getDocument?.()).toBe(doc);
+			expect(options.composerRef.current?.getText()).toBe(projection.text);
+			expect(options.composerRef.current?.getFileReferences()).toEqual(projection.fileReferences);
+			expect(options.composerRef.current?.hideTextForSend).not.toHaveBeenCalled();
+			expect(options.composerRef.current?.restoreInput).not.toHaveBeenCalled();
+			expect(options.attachedImages).toEqual(images);
+			expect(options.attachedTextFiles).toEqual(textFiles);
+			expect(options.clearAttachedFilesAndDraft).not.toHaveBeenCalled();
+			expect(options.sendingRef.current).toBe(false);
+		},
+	);
 	test("advisory MIME changes do not falsely report missing resources", async () => {
 		const { doc, images, textFiles } = richDraft();
 		doc.assets[0].mimeType = "image/x-png";
@@ -519,25 +517,25 @@ describe("structured send snapshots", () => {
 		if (!sentDocument) throw new Error("Missing new-session document");
 		expect(composerDocumentText(sentDocument).text).toBe("describe this");
 	});
-	test.each([
-		"direct",
-		"forward",
-	] as const)("%s waits until async attachment ingestion finishes", async (path) => {
-		const ingestingRef = { current: true };
-		await render({ ingestingRef });
-		await act(async () => {
-			if (path === "direct") await actions.handleSend();
-			else actions.forwardTextToNarrator("forwarded");
-		});
-		expect(send).not.toHaveBeenCalled();
-		expect(options.composerRef.current?.hideTextForSend).not.toHaveBeenCalled();
-		expect(notify).toHaveBeenCalledWith(
-			expect.objectContaining({ message: "composerAttachmentsProcessing" }),
-		);
-		ingestingRef.current = false;
-		await act(async () => actions.handleSend());
-		expect(send).toHaveBeenCalledTimes(1);
-	});
+	test.each(["direct", "forward"] as const)(
+		"%s waits until async attachment ingestion finishes",
+		async (path) => {
+			const ingestingRef = { current: true };
+			await render({ ingestingRef });
+			await act(async () => {
+				if (path === "direct") await actions.handleSend();
+				else actions.forwardTextToNarrator("forwarded");
+			});
+			expect(send).not.toHaveBeenCalled();
+			expect(options.composerRef.current?.hideTextForSend).not.toHaveBeenCalled();
+			expect(notify).toHaveBeenCalledWith(
+				expect.objectContaining({ message: "composerAttachmentsProcessing" }),
+			);
+			ingestingRef.current = false;
+			await act(async () => actions.handleSend());
+			expect(send).toHaveBeenCalledTimes(1);
+		},
+	);
 	for (const restoreFailed of [false, true]) {
 		test.each([
 			"direct",
@@ -550,90 +548,93 @@ describe("structured send snapshots", () => {
 			"composer interrupt",
 			"forward",
 			"registered forward",
-		] as const)(`%s preserves input and resources while attachment restoration ${restoreFailed ? "has failed" : "is pending"}`, async (path) => {
-			const { doc, images, textFiles } = richDraft();
-			const ingestingRef = { current: true };
-			let registeredForward: ((text: string) => void) | undefined;
-			await render({
-				attachmentsHydrating: !restoreFailed,
-				attachmentsRestoreFailed: restoreFailed,
-				ingestingRef,
-				attachedImages: images,
-				attachedTextFiles: textFiles,
-				registerSubmitToNarrator: (submit) => {
-					registeredForward = submit;
-					return undefined;
-				},
-			});
-			const submit = async () => {
-				switch (path) {
-					case "direct":
-						await actions.handleSend();
-						break;
-					case "send ref":
-						await actions.handleSendRef.current();
-						break;
-					case "turn":
-					case "tool":
-					case "interrupt":
-						await actions.handleSendWithModeRef.current(path);
-						break;
-					case "composer turn":
-						actions.composerSendWithMode("turn");
-						break;
-					case "composer tool":
-						actions.composerSendWithMode("tool");
-						break;
-					case "composer interrupt":
-						actions.composerSendWithMode("interrupt");
-						break;
-					case "forward":
-						actions.forwardTextToNarrator("forwarded");
-						break;
-					case "registered forward":
-						expect(registeredForward).toBeDefined();
-						registeredForward?.("forwarded");
-						break;
-				}
-				await Promise.resolve();
-			};
-			await act(submit);
-			expect(send).not.toHaveBeenCalled();
-			expect(options.createNarrator.mutateAsync).not.toHaveBeenCalled();
-			expect(options.interruptNarrator.mutateAsync).not.toHaveBeenCalled();
-			expect(options.composerRef.current?.hideTextForSend).not.toHaveBeenCalled();
-			expect(options.composerRef.current?.clearTextAndDraft).not.toHaveBeenCalled();
-			expect(options.composerRef.current?.commitDraftAfterSend).not.toHaveBeenCalled();
-			expect(options.composerRef.current?.restoreInput).not.toHaveBeenCalled();
-			expect(options.clearAttachedFilesAndDraft).not.toHaveBeenCalled();
-			expect(options.composerRef.current?.getDocument()).toEqual(doc);
-			expect(options.sendingRef.current).toBe(false);
-			expect(actions.sendingState).toBeNull();
-			expect(queue.map((message) => message.id)).toEqual(["existing"]);
-			expect(notify).toHaveBeenCalledTimes(1);
-			expect(notify).toHaveBeenLastCalledWith(
-				expect.objectContaining({
-					...(!restoreFailed ? { color: "yellow" } : {}),
-					message: restoreFailed ? "composerAttachmentsRestoreFailed" : "composerRestoringAssets",
-				}),
-			);
-			ingestingRef.current = false;
-			await render({ attachmentsHydrating: false, attachmentsRestoreFailed: false });
-			await act(submit);
-			expect(send).toHaveBeenCalledTimes(1);
-			if (path === "forward" || path === "registered forward") {
-				expect(send.mock.calls[0]?.[1]).toBe("forwarded");
-				expect(send.mock.calls[0]?.[2]).toBeUndefined();
-				expect(send.mock.calls[0]?.[3]).toBeUndefined();
-			} else {
-				expect(send.mock.calls[0]?.[2]).toEqual([images[1], images[0]]);
-				expect(send.mock.calls[0]?.[3]).toEqual(textFiles);
-				expect(send.mock.calls[0]?.[10]).toEqual({
-					composerDocument: doc,
-					clientSubmissionId: expect.any(String),
+		] as const)(
+			`%s preserves input and resources while attachment restoration ${restoreFailed ? "has failed" : "is pending"}`,
+			async (path) => {
+				const { doc, images, textFiles } = richDraft();
+				const ingestingRef = { current: true };
+				let registeredForward: ((text: string) => void) | undefined;
+				await render({
+					attachmentsHydrating: !restoreFailed,
+					attachmentsRestoreFailed: restoreFailed,
+					ingestingRef,
+					attachedImages: images,
+					attachedTextFiles: textFiles,
+					registerSubmitToNarrator: (submit) => {
+						registeredForward = submit;
+						return undefined;
+					},
 				});
-			}
-		});
+				const submit = async () => {
+					switch (path) {
+						case "direct":
+							await actions.handleSend();
+							break;
+						case "send ref":
+							await actions.handleSendRef.current();
+							break;
+						case "turn":
+						case "tool":
+						case "interrupt":
+							await actions.handleSendWithModeRef.current(path);
+							break;
+						case "composer turn":
+							actions.composerSendWithMode("turn");
+							break;
+						case "composer tool":
+							actions.composerSendWithMode("tool");
+							break;
+						case "composer interrupt":
+							actions.composerSendWithMode("interrupt");
+							break;
+						case "forward":
+							actions.forwardTextToNarrator("forwarded");
+							break;
+						case "registered forward":
+							expect(registeredForward).toBeDefined();
+							registeredForward?.("forwarded");
+							break;
+					}
+					await Promise.resolve();
+				};
+				await act(submit);
+				expect(send).not.toHaveBeenCalled();
+				expect(options.createNarrator.mutateAsync).not.toHaveBeenCalled();
+				expect(options.interruptNarrator.mutateAsync).not.toHaveBeenCalled();
+				expect(options.composerRef.current?.hideTextForSend).not.toHaveBeenCalled();
+				expect(options.composerRef.current?.clearTextAndDraft).not.toHaveBeenCalled();
+				expect(options.composerRef.current?.commitDraftAfterSend).not.toHaveBeenCalled();
+				expect(options.composerRef.current?.restoreInput).not.toHaveBeenCalled();
+				expect(options.clearAttachedFilesAndDraft).not.toHaveBeenCalled();
+				expect(options.composerRef.current?.getDocument()).toEqual(doc);
+				expect(options.sendingRef.current).toBe(false);
+				expect(actions.sendingState).toBeNull();
+				expect(queue.map((message) => message.id)).toEqual(["existing"]);
+				expect(notify).toHaveBeenCalledTimes(1);
+				expect(notify).toHaveBeenLastCalledWith(
+					expect.objectContaining({
+						...(!restoreFailed ? { color: "yellow" } : {}),
+						message: restoreFailed ? "composerAttachmentsRestoreFailed" : "composerRestoringAssets",
+					}),
+				);
+				ingestingRef.current = false;
+				await render({ attachmentsHydrating: false, attachmentsRestoreFailed: false });
+				await act(submit);
+				expect(send).toHaveBeenCalledTimes(1);
+				if (path === "forward" || path === "registered forward") {
+					expect(send.mock.calls[0]?.[1]).toBe("forwarded");
+					expect(send.mock.calls[0]?.[2]).toBeUndefined();
+					expect(send.mock.calls[0]?.[3]).toBeUndefined();
+				} else {
+					expect(send.mock.calls[0]?.[2]).toEqual([images[1], images[0]]);
+					expect(send.mock.calls[0]?.[3]).toEqual(textFiles);
+					expect(send.mock.calls[0]?.[10]).toEqual({
+						composerDocument: doc,
+						clientSubmissionId: expect.any(String),
+					});
+				}
+			},
+		);
 	}
 	test("old handles without getDocument remain supported", async () => {
 		Reflect.deleteProperty(options.composerRef.current ?? {}, "getDocument");
@@ -670,58 +671,56 @@ describe("narrator interrupt send", () => {
 		expect(options.composerRef.current?.commitDraftAfterSend).toHaveBeenCalledTimes(1);
 	});
 
-	test.each([
-		"turn",
-		"tool",
-		"interrupt",
-	] as const)("after stopping, idle primary preserves %s queue intent", async (mode) => {
-		await render();
-		// A stop leaves earlier buffered messages pending after status turns idle.
-		await render({ isActive: false });
-		await act(async () => {
-			await actions.handleSendWithModeRef.current(mode);
-		});
-		expect(send).toHaveBeenCalledTimes(1);
-		expect(send.mock.calls[0]).toEqual([
-			"n",
-			"replace",
-			undefined,
-			undefined,
-			mode !== "turn",
-			expect.any(Function),
-			expect.any(AbortSignal),
-			[reference],
-			mode === "interrupt" ? true : undefined,
-			mode,
-			{ clientSubmissionId: expect.any(String) },
-			undefined,
-		]);
-		expect(options.interruptNarrator.mutateAsync).not.toHaveBeenCalled();
-		expect(queue.map((message) => message.id)).toEqual(
-			mode === "turn" ? ["existing", "replacement"] : ["replacement", "existing"],
-		);
-		expect(queue.find((message) => message.id === "replacement")?.priority).toBe(
-			mode === "turn" ? undefined : true,
-		);
-		expect(options.composerRef.current?.commitDraftAfterSend).toHaveBeenCalledTimes(1);
-		expect(options.clearAttachedFilesAndDraft).toHaveBeenCalledTimes(1);
-		expect(options.reconcileBufferedMessages).toHaveBeenCalledTimes(1);
-	});
+	test.each(["turn", "tool", "interrupt"] as const)(
+		"after stopping, idle primary preserves %s queue intent",
+		async (mode) => {
+			await render();
+			// A stop leaves earlier buffered messages pending after status turns idle.
+			await render({ isActive: false });
+			await act(async () => {
+				await actions.handleSendWithModeRef.current(mode);
+			});
+			expect(send).toHaveBeenCalledTimes(1);
+			expect(send.mock.calls[0]).toEqual([
+				"n",
+				"replace",
+				undefined,
+				undefined,
+				mode !== "turn",
+				expect.any(Function),
+				expect.any(AbortSignal),
+				[reference],
+				mode === "interrupt" ? true : undefined,
+				mode,
+				{ clientSubmissionId: expect.any(String) },
+				undefined,
+			]);
+			expect(options.interruptNarrator.mutateAsync).not.toHaveBeenCalled();
+			expect(queue.map((message) => message.id)).toEqual(
+				mode === "turn" ? ["existing", "replacement"] : ["replacement", "existing"],
+			);
+			expect(queue.find((message) => message.id === "replacement")?.priority).toBe(
+				mode === "turn" ? undefined : true,
+			);
+			expect(options.composerRef.current?.commitDraftAfterSend).toHaveBeenCalledTimes(1);
+			expect(options.clearAttachedFilesAndDraft).toHaveBeenCalledTimes(1);
+			expect(options.reconcileBufferedMessages).toHaveBeenCalledTimes(1);
+		},
+	);
 
-	test.each([
-		"turn",
-		"tool",
-		"interrupt",
-	] as const)("idle compaction %s mode never hard-interrupts the compaction", async (mode) => {
-		await render({ isActive: false, showCompactQueueChoice: true });
-		await act(async () => {
-			await actions.handleSendWithModeRef.current(mode);
-		});
-		expect(send).toHaveBeenCalledTimes(1);
-		expect(send.mock.calls[0]?.[4]).toBe(mode !== "turn");
-		expect(send.mock.calls[0]?.[8]).toBeUndefined();
-		expect(options.interruptNarrator.mutateAsync).not.toHaveBeenCalled();
-	});
+	test.each(["turn", "tool", "interrupt"] as const)(
+		"idle compaction %s mode never hard-interrupts the compaction",
+		async (mode) => {
+			await render({ isActive: false, showCompactQueueChoice: true });
+			await act(async () => {
+				await actions.handleSendWithModeRef.current(mode);
+			});
+			expect(send).toHaveBeenCalledTimes(1);
+			expect(send.mock.calls[0]?.[4]).toBe(mode !== "turn");
+			expect(send.mock.calls[0]?.[8]).toBeUndefined();
+			expect(options.interruptNarrator.mutateAsync).not.toHaveBeenCalled();
+		},
+	);
 
 	test("idle session preserves urgent guidance intent", async () => {
 		await render({ isActive: false });
@@ -860,36 +859,36 @@ describe("modeltrace immediate control", () => {
 		}
 	}
 
-	test.each([
-		"composer",
-		"forward",
-	] as const)("%s ignores a late modeltrace result after switching narrator", async (source) => {
-		let finish!: (value: { id: string }) => void;
-		start.mockImplementationOnce(
-			() =>
-				new Promise((resolve) => {
-					finish = resolve;
-				}),
-		);
-		const onStarted = mock(() => {});
-		await render({ onModelTraceStarted: onStarted });
-		let pending: Promise<void> | undefined;
-		await act(async () => {
-			if (source === "composer") pending = actions.handleSend();
-			else actions.forwardTextToNarrator("/modeltrace");
-		});
-		expect(start).toHaveBeenCalledTimes(1);
-		await render({ narratorId: "other" });
-		await act(async () => {
-			finish({ id: "late-child" });
-			await pending;
-		});
-		expect(onStarted).not.toHaveBeenCalled();
-		expect(options.navigateToNarrator).not.toHaveBeenCalled();
-		expect(options.composerRef.current?.restoreInput).not.toHaveBeenCalled();
-		expect(options.composerRef.current?.clearTextAndDraft).not.toHaveBeenCalled();
-		expect(options.sendingRef.current).toBe(false);
-	});
+	test.each(["composer", "forward"] as const)(
+		"%s ignores a late modeltrace result after switching narrator",
+		async (source) => {
+			let finish!: (value: { id: string }) => void;
+			start.mockImplementationOnce(
+				() =>
+					new Promise((resolve) => {
+						finish = resolve;
+					}),
+			);
+			const onStarted = mock(() => {});
+			await render({ onModelTraceStarted: onStarted });
+			let pending: Promise<void> | undefined;
+			await act(async () => {
+				if (source === "composer") pending = actions.handleSend();
+				else actions.forwardTextToNarrator("/modeltrace");
+			});
+			expect(start).toHaveBeenCalledTimes(1);
+			await render({ narratorId: "other" });
+			await act(async () => {
+				finish({ id: "late-child" });
+				await pending;
+			});
+			expect(onStarted).not.toHaveBeenCalled();
+			expect(options.navigateToNarrator).not.toHaveBeenCalled();
+			expect(options.composerRef.current?.restoreInput).not.toHaveBeenCalled();
+			expect(options.composerRef.current?.clearTextAndDraft).not.toHaveBeenCalled();
+			expect(options.sendingRef.current).toBe(false);
+		},
+	);
 
 	test("rich composer keeps attachment nodes and resources when removing only the command", async () => {
 		const image = new File(["image"], "image.png", { type: "image/png" });
@@ -941,21 +940,18 @@ describe("modeltrace immediate control", () => {
 		expect(send).not.toHaveBeenCalled();
 	});
 
-	test.each([
-		"extra",
-		"--fork --fork",
-		"-f --fork",
-		"--calibrate -c",
-		"--calibrate=3",
-	])("rejects %s without any parent send or trace request", async (args) => {
-		await render();
-		(options.composerRef.current as NarratorComposerHandle).getText = () => `/modeltrace ${args}`;
-		await act(async () => actions.handleSend());
-		expect(start).not.toHaveBeenCalled();
-		expect(send).not.toHaveBeenCalled();
-		expect(notify).toHaveBeenCalledWith(expect.objectContaining({ message: "modelTraceUsage" }));
-		expect(options.composerRef.current?.restoreInput).not.toHaveBeenCalled();
-	});
+	test.each(["extra", "--fork --fork", "-f --fork", "--calibrate -c", "--calibrate=3"])(
+		"rejects %s without any parent send or trace request",
+		async (args) => {
+			await render();
+			(options.composerRef.current as NarratorComposerHandle).getText = () => `/modeltrace ${args}`;
+			await act(async () => actions.handleSend());
+			expect(start).not.toHaveBeenCalled();
+			expect(send).not.toHaveBeenCalled();
+			expect(notify).toHaveBeenCalledWith(expect.objectContaining({ message: "modelTraceUsage" }));
+			expect(options.composerRef.current?.restoreInput).not.toHaveBeenCalled();
+		},
+	);
 
 	test("file references are rejected and preserved", async () => {
 		(options.composerRef.current as NarratorComposerHandle).getFileReferences = () => [reference];
@@ -995,105 +991,105 @@ describe("modeltrace immediate control", () => {
 		expect(options.composerRef.current?.restoreInput).not.toHaveBeenCalled();
 	});
 
-	test.each([
-		"/modeltrace",
-		"/modeltrace extra",
-	])("forwarded %s never reaches the parent or alters its draft", async (text) => {
-		const onStarted = mock(() => {});
-		await render({ onModelTraceStarted: onStarted });
-		await act(async () => actions.forwardTextToNarrator(text));
-		expect(start).toHaveBeenCalledTimes(text === "/modeltrace" ? 1 : 0);
-		expect(onStarted).toHaveBeenCalledTimes(text === "/modeltrace" ? 1 : 0);
-		expect(send).not.toHaveBeenCalled();
-		expect(options.interruptNarrator.mutateAsync).not.toHaveBeenCalled();
-		expect(options.composerRef.current?.restoreInput).not.toHaveBeenCalled();
-		expect(options.clearAttachedFilesAndDraft).not.toHaveBeenCalled();
-	});
+	test.each(["/modeltrace", "/modeltrace extra"])(
+		"forwarded %s never reaches the parent or alters its draft",
+		async (text) => {
+			const onStarted = mock(() => {});
+			await render({ onModelTraceStarted: onStarted });
+			await act(async () => actions.forwardTextToNarrator(text));
+			expect(start).toHaveBeenCalledTimes(text === "/modeltrace" ? 1 : 0);
+			expect(onStarted).toHaveBeenCalledTimes(text === "/modeltrace" ? 1 : 0);
+			expect(send).not.toHaveBeenCalled();
+			expect(options.interruptNarrator.mutateAsync).not.toHaveBeenCalled();
+			expect(options.composerRef.current?.restoreInput).not.toHaveBeenCalled();
+			expect(options.clearAttachedFilesAndDraft).not.toHaveBeenCalled();
+		},
+	);
 });
 
 describe("save_dump command discovery", () => {
-	test.each([
-		"en",
-		"zh-CN",
-	])("offers one localized immediate command while preserving public command and skill entries in %s", async (language) => {
-		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-		client.setQueryData(["narrator-commands", "n"], {
-			commands: [
-				{ name: "save_dump", prompt: "old implementation", source: "builtin" },
-				{ name: "modeltrace", prompt: "old implementation", source: "builtin" },
-				{
-					name: "existing",
+	test.each(["en", "zh-CN"])(
+		"offers one localized immediate command while preserving public command and skill entries in %s",
+		async (language) => {
+			const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+			client.setQueryData(["narrator-commands", "n"], {
+				commands: [
+					{ name: "save_dump", prompt: "old implementation", source: "builtin" },
+					{ name: "modeltrace", prompt: "old implementation", source: "builtin" },
+					{
+						name: "existing",
+						prompt: "existing prompt",
+						source: "project",
+						runBashFirst: true,
+						bashCommand: "git status --short",
+					},
+				],
+				skills: [
+					{ name: "visible", source: "project", description: "Visible skill" },
+					{ name: "blocked", source: "project", description: "Blocked skill", blocked: true },
+				],
+			});
+			const i18n = createInstance();
+			await i18n.init({ lng: language, resources: {} });
+			let commands: CommandItem[] = [];
+			function CommandProbe() {
+				commands = useNarratorCommands("n").data ?? [];
+				return null;
+			}
+			try {
+				await act(async () => {
+					root.render(
+						<I18nextProvider i18n={i18n}>
+							<QueryClientProvider client={client}>
+								<CommandProbe />
+							</QueryClientProvider>
+						</I18nextProvider>,
+					);
+				});
+				const traces = commands.filter((command) => command.name === "modeltrace");
+				expect(traces).toHaveLength(1);
+				expect(traces[0]).toMatchObject({
+					name: "modeltrace",
+					source: "builtin",
+					prompt: "",
+					type: "command",
+				});
+				expect(traces[0].description).toBe(
+					language === "en"
+						? "Sample the model fingerprint. --fork reuses the conversation prefix; --calibrate takes three samples."
+						: "采样模型指纹。--fork 复用当前会话前缀；--calibrate 采样三次。",
+				);
+				const saves = commands.filter((command) => command.name === "save_dump");
+				expect(saves).toHaveLength(1);
+				expect(saves[0]).toMatchObject({
+					name: "save_dump",
+					source: "builtin",
+					prompt: "",
+					type: "command",
+				});
+				expect(saves[0].description).toBe(
+					language === "en"
+						? "Save recent request and response recordings immediately without interrupting the session"
+						: "立即保存近期请求与响应录制，不中断会话",
+				);
+				expect(commands.find((command) => command.name === "existing")).toMatchObject({
 					prompt: "existing prompt",
 					source: "project",
 					runBashFirst: true,
 					bashCommand: "git status --short",
-				},
-			],
-			skills: [
-				{ name: "visible", source: "project", description: "Visible skill" },
-				{ name: "blocked", source: "project", description: "Blocked skill", blocked: true },
-			],
-		});
-		const i18n = createInstance();
-		await i18n.init({ lng: language, resources: {} });
-		let commands: CommandItem[] = [];
-		function CommandProbe() {
-			commands = useNarratorCommands("n").data ?? [];
-			return null;
-		}
-		try {
-			await act(async () => {
-				root.render(
-					<I18nextProvider i18n={i18n}>
-						<QueryClientProvider client={client}>
-							<CommandProbe />
-						</QueryClientProvider>
-					</I18nextProvider>,
-				);
-			});
-			const traces = commands.filter((command) => command.name === "modeltrace");
-			expect(traces).toHaveLength(1);
-			expect(traces[0]).toMatchObject({
-				name: "modeltrace",
-				source: "builtin",
-				prompt: "",
-				type: "command",
-			});
-			expect(traces[0].description).toBe(
-				language === "en"
-					? "Sample the model fingerprint. --fork reuses the conversation prefix; --calibrate takes three samples."
-					: "采样模型指纹。--fork 复用当前会话前缀；--calibrate 采样三次。",
-			);
-			const saves = commands.filter((command) => command.name === "save_dump");
-			expect(saves).toHaveLength(1);
-			expect(saves[0]).toMatchObject({
-				name: "save_dump",
-				source: "builtin",
-				prompt: "",
-				type: "command",
-			});
-			expect(saves[0].description).toBe(
-				language === "en"
-					? "Save recent request and response recordings immediately without interrupting the session"
-					: "立即保存近期请求与响应录制，不中断会话",
-			);
-			expect(commands.find((command) => command.name === "existing")).toMatchObject({
-				prompt: "existing prompt",
-				source: "project",
-				runBashFirst: true,
-				bashCommand: "git status --short",
-			});
-			expect(commands.find((command) => command.name === "visible")).toMatchObject({
-				type: "skill",
-			});
-			expect(commands.some((command) => command.name === "blocked")).toBeFalse();
-			for (const name of ["new", "fork", "compact", "load skill blocked", "unload skill visible"])
-				expect(commands.some((command) => command.name === name)).toBeTrue();
-		} finally {
-			await act(async () => root.render(null));
-			client.clear();
-		}
-	});
+				});
+				expect(commands.find((command) => command.name === "visible")).toMatchObject({
+					type: "skill",
+				});
+				expect(commands.some((command) => command.name === "blocked")).toBeFalse();
+				for (const name of ["new", "fork", "compact", "load skill blocked", "unload skill visible"])
+					expect(commands.some((command) => command.name === name)).toBeTrue();
+			} finally {
+				await act(async () => root.render(null));
+				client.clear();
+			}
+		},
+	);
 });
 
 describe("save_dump immediate control", () => {
@@ -1120,41 +1116,39 @@ describe("save_dump immediate control", () => {
 		commandModes.map((entry) => ({ ...entry, state })),
 	);
 	for (const state of ["working", "compacting", "idle"] as const) {
-		test.each(
-			commandModes,
-		)(`${state} $command $mode saves directly and preserves staged attachments`, async ({
-			command,
-			mode,
-		}) => {
-			const image = new File(["image"], "image.png", { type: "image/png" });
-			const textFile = new File(["note"], "note.txt");
-			const onSaved = mock(() => {});
-			await render({
-				isActive: state === "working",
-				showCompactQueueChoice: state === "compacting",
-				attachedImages: [image],
-				attachedTextFiles: [textFile],
-				onRequestRecordingSaved: onSaved,
-			});
-			const composer = options.composerRef.current as NarratorComposerHandle;
-			composer.getText = () => ` ${command} `;
-			composer.getFileReferences = () => [];
-			await act(async () => {
-				await actions.handleSendWithModeRef.current(mode);
-			});
-			expect(save).toHaveBeenCalledTimes(1);
-			expect(save.mock.calls[0]).toEqual(["n", expect.any(AbortSignal)]);
-			expect(send).not.toHaveBeenCalled();
-			expect(options.interruptNarrator.mutateAsync).not.toHaveBeenCalled();
-			expect(options.setNarratorWorking).not.toHaveBeenCalled();
-			expect(options.reconcileBufferedMessages).not.toHaveBeenCalled();
-			expect(queue.map((message) => message.id)).toEqual(["existing"]);
-			expect(options.clearAttachedFilesAndDraft).not.toHaveBeenCalled();
-			expect(composer.clearTextAndDraft).toHaveBeenCalledTimes(1);
-			expect(composer.noteSent).not.toHaveBeenCalled();
-			expect(onSaved).toHaveBeenCalledWith(recording);
-			expect(options.sendingRef.current).toBe(false);
-		});
+		test.each(commandModes)(
+			`${state} $command $mode saves directly and preserves staged attachments`,
+			async ({ command, mode }) => {
+				const image = new File(["image"], "image.png", { type: "image/png" });
+				const textFile = new File(["note"], "note.txt");
+				const onSaved = mock(() => {});
+				await render({
+					isActive: state === "working",
+					showCompactQueueChoice: state === "compacting",
+					attachedImages: [image],
+					attachedTextFiles: [textFile],
+					onRequestRecordingSaved: onSaved,
+				});
+				const composer = options.composerRef.current as NarratorComposerHandle;
+				composer.getText = () => ` ${command} `;
+				composer.getFileReferences = () => [];
+				await act(async () => {
+					await actions.handleSendWithModeRef.current(mode);
+				});
+				expect(save).toHaveBeenCalledTimes(1);
+				expect(save.mock.calls[0]).toEqual(["n", expect.any(AbortSignal)]);
+				expect(send).not.toHaveBeenCalled();
+				expect(options.interruptNarrator.mutateAsync).not.toHaveBeenCalled();
+				expect(options.setNarratorWorking).not.toHaveBeenCalled();
+				expect(options.reconcileBufferedMessages).not.toHaveBeenCalled();
+				expect(queue.map((message) => message.id)).toEqual(["existing"]);
+				expect(options.clearAttachedFilesAndDraft).not.toHaveBeenCalled();
+				expect(composer.clearTextAndDraft).toHaveBeenCalledTimes(1);
+				expect(composer.noteSent).not.toHaveBeenCalled();
+				expect(onSaved).toHaveBeenCalledWith(recording);
+				expect(options.sendingRef.current).toBe(false);
+			},
+		);
 	}
 	test.each(modes)("failure in %s mode leaves draft and attachments untouched", async (mode) => {
 		save.mockRejectedValue(new Error("recording unavailable"));
@@ -1179,160 +1173,162 @@ describe("save_dump immediate control", () => {
 		);
 		expect(options.sendingRef.current).toBe(false);
 	});
-	test.each(
-		commands,
-	)("pending %s suppresses duplicates and leaves newer input untouched", async (command) => {
-		const pending = Promise.withResolvers<SavedRecording>();
-		save.mockReturnValue(pending.promise);
-		await render();
-		let text = command;
-		const composer = options.composerRef.current as NarratorComposerHandle;
-		composer.getText = () => text;
-		composer.getFileReferences = () => [];
-		let saving: Promise<void> | void;
-		await act(async () => {
-			saving = actions.handleSendWithModeRef.current("turn");
-			await actions.handleSendWithModeRef.current("interrupt");
-		});
-		expect(save).toHaveBeenCalledTimes(1);
-		expect(actions.sendingState).toEqual({ attachmentCount: 0, progress: null, canCancel: false });
-		expect(composer.clearTextAndDraft).not.toHaveBeenCalled();
-		text = "newer draft";
-		await act(async () => {
-			pending.resolve(recording);
-			await saving;
-		});
-		expect(composer.clearTextAndDraft).not.toHaveBeenCalled();
-		expect(send).not.toHaveBeenCalled();
-	});
-	test.each(
-		activeCommandModes,
-	)("$state $command $mode preserves inline references and staged files", async ({
-		command,
-		mode,
-		state,
-	}) => {
-		const image = new File(["image"], "image.png", { type: "image/png" });
-		const textFile = new File(["note"], "note.txt");
-		await render({
-			isActive: state === "working",
-			showCompactQueueChoice: state === "compacting",
-			attachedImages: [image],
-			attachedTextFiles: [textFile],
-		});
-		const composer = options.composerRef.current as NarratorComposerHandle;
-		composer.getText = () => `${command} #file:a.ts`;
-		composer.getFileReferences = () => [{ ...reference, inputRange: [11, 21] }];
-		await act(async () => actions.handleSendWithModeRef.current(mode));
-		expect(save).toHaveBeenCalledTimes(1);
-		expect(composer.restoreInput).toHaveBeenCalledWith("#file:a.ts", [
-			{ ...reference, inputRange: [0, 10] },
-		]);
-		expect(composer.clearTextAndDraft).not.toHaveBeenCalled();
-		expect(send).not.toHaveBeenCalled();
-		expect(options.interruptNarrator.mutateAsync).not.toHaveBeenCalled();
-		expect(options.clearAttachedFilesAndDraft).not.toHaveBeenCalled();
-		expect(queue.map((message) => message.id)).toEqual(["existing"]);
-	});
-	test.each(
-		commands,
-	)("forwarded %s bypasses queue and never edits the current draft", async (command) => {
-		const onSaved = mock(() => {});
-		await render({ onRequestRecordingSaved: onSaved });
-		await act(async () => actions.forwardTextToNarrator(command));
-		expect(save).toHaveBeenCalledTimes(1);
-		expect(send).not.toHaveBeenCalled();
-		expect(options.interruptNarrator.mutateAsync).not.toHaveBeenCalled();
-		expect(options.composerRef.current?.restoreInput).not.toHaveBeenCalled();
-		expect(options.clearAttachedFilesAndDraft).not.toHaveBeenCalled();
-		expect(onSaved).toHaveBeenCalledWith(recording);
-	});
-	for (const state of ["working", "compacting"] as const) {
-		test.each(
-			commandModes,
-		)(`${state} $command $mode rejects arguments without losing attachments`, async ({
-			command,
-			mode,
-		}) => {
+	test.each(commands)(
+		"pending %s suppresses duplicates and leaves newer input untouched",
+		async (command) => {
+			const pending = Promise.withResolvers<SavedRecording>();
+			save.mockReturnValue(pending.promise);
+			await render();
+			let text = command;
+			const composer = options.composerRef.current as NarratorComposerHandle;
+			composer.getText = () => text;
+			composer.getFileReferences = () => [];
+			let saving: Promise<void> | void;
+			await act(async () => {
+				saving = actions.handleSendWithModeRef.current("turn");
+				await actions.handleSendWithModeRef.current("interrupt");
+			});
+			expect(save).toHaveBeenCalledTimes(1);
+			expect(actions.sendingState).toEqual({
+				attachmentCount: 0,
+				progress: null,
+				canCancel: false,
+			});
+			expect(composer.clearTextAndDraft).not.toHaveBeenCalled();
+			text = "newer draft";
+			await act(async () => {
+				pending.resolve(recording);
+				await saving;
+			});
+			expect(composer.clearTextAndDraft).not.toHaveBeenCalled();
+			expect(send).not.toHaveBeenCalled();
+		},
+	);
+	test.each(activeCommandModes)(
+		"$state $command $mode preserves inline references and staged files",
+		async ({ command, mode, state }) => {
+			const image = new File(["image"], "image.png", { type: "image/png" });
+			const textFile = new File(["note"], "note.txt");
 			await render({
 				isActive: state === "working",
 				showCompactQueueChoice: state === "compacting",
-				attachedImages: [new File(["image"], "image.png")],
-				attachedTextFiles: [new File(["note"], "note.txt")],
+				attachedImages: [image],
+				attachedTextFiles: [textFile],
 			});
 			const composer = options.composerRef.current as NarratorComposerHandle;
-			composer.getText = () => `${command} extra #file:a.ts`;
-			composer.getFileReferences = () => [{ ...reference, inputRange: [17, 27] }];
+			composer.getText = () => `${command} #file:a.ts`;
+			composer.getFileReferences = () => [{ ...reference, inputRange: [11, 21] }];
 			await act(async () => actions.handleSendWithModeRef.current(mode));
-			expect(save).not.toHaveBeenCalled();
+			expect(save).toHaveBeenCalledTimes(1);
+			expect(composer.restoreInput).toHaveBeenCalledWith("#file:a.ts", [
+				{ ...reference, inputRange: [0, 10] },
+			]);
+			expect(composer.clearTextAndDraft).not.toHaveBeenCalled();
 			expect(send).not.toHaveBeenCalled();
 			expect(options.interruptNarrator.mutateAsync).not.toHaveBeenCalled();
 			expect(options.clearAttachedFilesAndDraft).not.toHaveBeenCalled();
-			expect(composer.clearTextAndDraft).not.toHaveBeenCalled();
-			expect(composer.restoreInput).not.toHaveBeenCalled();
+			expect(queue.map((message) => message.id)).toEqual(["existing"]);
+		},
+	);
+	test.each(commands)(
+		"forwarded %s bypasses queue and never edits the current draft",
+		async (command) => {
+			const onSaved = mock(() => {});
+			await render({ onRequestRecordingSaved: onSaved });
+			await act(async () => actions.forwardTextToNarrator(command));
+			expect(save).toHaveBeenCalledTimes(1);
+			expect(send).not.toHaveBeenCalled();
+			expect(options.interruptNarrator.mutateAsync).not.toHaveBeenCalled();
+			expect(options.composerRef.current?.restoreInput).not.toHaveBeenCalled();
+			expect(options.clearAttachedFilesAndDraft).not.toHaveBeenCalled();
+			expect(onSaved).toHaveBeenCalledWith(recording);
+		},
+	);
+	for (const state of ["working", "compacting"] as const) {
+		test.each(commandModes)(
+			`${state} $command $mode rejects arguments without losing attachments`,
+			async ({ command, mode }) => {
+				await render({
+					isActive: state === "working",
+					showCompactQueueChoice: state === "compacting",
+					attachedImages: [new File(["image"], "image.png")],
+					attachedTextFiles: [new File(["note"], "note.txt")],
+				});
+				const composer = options.composerRef.current as NarratorComposerHandle;
+				composer.getText = () => `${command} extra #file:a.ts`;
+				composer.getFileReferences = () => [{ ...reference, inputRange: [17, 27] }];
+				await act(async () => actions.handleSendWithModeRef.current(mode));
+				expect(save).not.toHaveBeenCalled();
+				expect(send).not.toHaveBeenCalled();
+				expect(options.interruptNarrator.mutateAsync).not.toHaveBeenCalled();
+				expect(options.clearAttachedFilesAndDraft).not.toHaveBeenCalled();
+				expect(composer.clearTextAndDraft).not.toHaveBeenCalled();
+				expect(composer.restoreInput).not.toHaveBeenCalled();
+				expect(queue.map((message) => message.id)).toEqual(["existing"]);
+				expect(notify).toHaveBeenCalledWith(expect.objectContaining({ message: "saveDump.usage" }));
+			},
+		);
+	}
+	test.each(commands)(
+		"forwarded %s rejects arguments without touching the composer",
+		async (command) => {
+			await render();
+			await act(async () => actions.forwardTextToNarrator(`${command} extra`));
+			expect(save).not.toHaveBeenCalled();
+			expect(send).not.toHaveBeenCalled();
+			expect(options.composerRef.current?.restoreInput).not.toHaveBeenCalled();
+			expect(options.interruptNarrator.mutateAsync).not.toHaveBeenCalled();
 			expect(queue.map((message) => message.id)).toEqual(["existing"]);
 			expect(notify).toHaveBeenCalledWith(expect.objectContaining({ message: "saveDump.usage" }));
-		});
-	}
-	test.each(
-		commands,
-	)("forwarded %s rejects arguments without touching the composer", async (command) => {
-		await render();
-		await act(async () => actions.forwardTextToNarrator(`${command} extra`));
-		expect(save).not.toHaveBeenCalled();
-		expect(send).not.toHaveBeenCalled();
-		expect(options.composerRef.current?.restoreInput).not.toHaveBeenCalled();
-		expect(options.interruptNarrator.mutateAsync).not.toHaveBeenCalled();
-		expect(queue.map((message) => message.id)).toEqual(["existing"]);
-		expect(notify).toHaveBeenCalledWith(expect.objectContaining({ message: "saveDump.usage" }));
-	});
+		},
+	);
 });
 
 describe("control slash commands", () => {
-	test.each([
-		"/fork",
-		"/compact",
-	] as const)("%s runs its handler immediately without sending or touching attachments", async (command) => {
-		const file = new File(["note"], "note.txt");
-		const onForkCommand = mock(() => {});
-		const onCompactCommand = mock(() => {});
-		await render({ attachedTextFiles: [file], onForkCommand, onCompactCommand });
-		const composer = options.composerRef.current as NarratorComposerHandle;
-		composer.getText = () => command;
-		composer.getFileReferences = () => [];
-		await act(async () => actions.handleSend());
-		expect(send).not.toHaveBeenCalled();
-		expect(onForkCommand).toHaveBeenCalledTimes(command === "/fork" ? 1 : 0);
-		expect(onCompactCommand).toHaveBeenCalledTimes(command === "/compact" ? 1 : 0);
-		expect(composer.hideTextForSend).toHaveBeenCalledTimes(1);
-		expect(composer.commitDraftAfterSend).toHaveBeenCalledTimes(1);
-		// Staged attachments survive a control command for the next message.
-		expect(options.clearAttachedFilesAndDraft).not.toHaveBeenCalled();
-		expect(queue.map((message) => message.id)).toEqual(["existing"]);
-	});
+	test.each(["/fork", "/compact"] as const)(
+		"%s runs its handler immediately without sending or touching attachments",
+		async (command) => {
+			const file = new File(["note"], "note.txt");
+			const onForkCommand = mock(() => {});
+			const onCompactCommand = mock(() => {});
+			await render({ attachedTextFiles: [file], onForkCommand, onCompactCommand });
+			const composer = options.composerRef.current as NarratorComposerHandle;
+			composer.getText = () => command;
+			composer.getFileReferences = () => [];
+			await act(async () => actions.handleSend());
+			expect(send).not.toHaveBeenCalled();
+			expect(onForkCommand).toHaveBeenCalledTimes(command === "/fork" ? 1 : 0);
+			expect(onCompactCommand).toHaveBeenCalledTimes(command === "/compact" ? 1 : 0);
+			expect(composer.hideTextForSend).toHaveBeenCalledTimes(1);
+			expect(composer.commitDraftAfterSend).toHaveBeenCalledTimes(1);
+			// Staged attachments survive a control command for the next message.
+			expect(options.clearAttachedFilesAndDraft).not.toHaveBeenCalled();
+			expect(queue.map((message) => message.id)).toEqual(["existing"]);
+		},
+	);
 
-	test.each([
-		"/fork",
-		"/compact",
-	] as const)("%s rejects file references and keeps the draft", async (command) => {
-		const onForkCommand = mock(() => {});
-		const onCompactCommand = mock(() => {});
-		await render({ onForkCommand, onCompactCommand });
-		(options.composerRef.current as NarratorComposerHandle).getText = () => command;
-		await act(async () => actions.handleSend());
-		expect(onForkCommand).not.toHaveBeenCalled();
-		expect(onCompactCommand).not.toHaveBeenCalled();
-		expect(send).not.toHaveBeenCalled();
-		expect(notify).toHaveBeenCalledWith(
-			expect.objectContaining({
-				title: "sendFailed",
-				message: "fileReferences.controlCommand",
-				color: "red",
-			}),
-		);
-		expect(options.composerRef.current?.commitDraftAfterSend).not.toHaveBeenCalled();
-		expect(options.sendingRef.current).toBe(false);
-	});
+	test.each(["/fork", "/compact"] as const)(
+		"%s rejects file references and keeps the draft",
+		async (command) => {
+			const onForkCommand = mock(() => {});
+			const onCompactCommand = mock(() => {});
+			await render({ onForkCommand, onCompactCommand });
+			(options.composerRef.current as NarratorComposerHandle).getText = () => command;
+			await act(async () => actions.handleSend());
+			expect(onForkCommand).not.toHaveBeenCalled();
+			expect(onCompactCommand).not.toHaveBeenCalled();
+			expect(send).not.toHaveBeenCalled();
+			expect(notify).toHaveBeenCalledWith(
+				expect.objectContaining({
+					title: "sendFailed",
+					message: "fileReferences.controlCommand",
+					color: "red",
+				}),
+			);
+			expect(options.composerRef.current?.commitDraftAfterSend).not.toHaveBeenCalled();
+			expect(options.sendingRef.current).toBe(false);
+		},
+	);
 
 	test("a control command without a registered handler is a no-op", async () => {
 		await render();
@@ -1363,34 +1359,34 @@ describe("new narrator attachments", () => {
 		await render({ isActive: false, ...overrides });
 	}
 
-	test.each([
-		"image",
-		"text file",
-	] as const)("should send %s-only content as the first message when idle /new has no text", async (kind) => {
-		const files = attachments(kind);
-		await renderCommand("/new", files);
-		await act(async () => actions.handleSend());
-		expect(options.createNarrator.mutateAsync).toHaveBeenCalledTimes(1);
-		expect(send).toHaveBeenCalledTimes(1);
-		expect(send.mock.calls[0]).toEqual([
-			"created",
-			"",
-			files.attachedImages.length ? files.attachedImages : undefined,
-			files.attachedTextFiles.length ? files.attachedTextFiles : undefined,
-			undefined,
-			expect.any(Function),
-			expect.any(AbortSignal),
-			undefined,
-			undefined,
-			undefined,
-			{ clientSubmissionId: expect.any(String) },
-		]);
-		expect(options.composerRef.current?.commitDraftAfterSend).toHaveBeenCalledTimes(1);
-		expect(options.clearAttachedFilesAndDraft).toHaveBeenCalledTimes(1);
-		expect(options.navigateToNarrator).toHaveBeenCalledWith("created");
-		expect(notify).not.toHaveBeenCalled();
-		expect(options.sendingRef.current).toBe(false);
-	});
+	test.each(["image", "text file"] as const)(
+		"should send %s-only content as the first message when idle /new has no text",
+		async (kind) => {
+			const files = attachments(kind);
+			await renderCommand("/new", files);
+			await act(async () => actions.handleSend());
+			expect(options.createNarrator.mutateAsync).toHaveBeenCalledTimes(1);
+			expect(send).toHaveBeenCalledTimes(1);
+			expect(send.mock.calls[0]).toEqual([
+				"created",
+				"",
+				files.attachedImages.length ? files.attachedImages : undefined,
+				files.attachedTextFiles.length ? files.attachedTextFiles : undefined,
+				undefined,
+				expect.any(Function),
+				expect.any(AbortSignal),
+				undefined,
+				undefined,
+				undefined,
+				{ clientSubmissionId: expect.any(String) },
+			]);
+			expect(options.composerRef.current?.commitDraftAfterSend).toHaveBeenCalledTimes(1);
+			expect(options.clearAttachedFilesAndDraft).toHaveBeenCalledTimes(1);
+			expect(options.navigateToNarrator).toHaveBeenCalledWith("created");
+			expect(notify).not.toHaveBeenCalled();
+			expect(options.sendingRef.current).toBe(false);
+		},
+	);
 
 	test("should wait for attachment acceptance before clearing input or navigating", async () => {
 		const pending = Promise.withResolvers<{ id: string }>();
@@ -1429,24 +1425,24 @@ describe("new narrator attachments", () => {
 		expect(options.sendingRef.current).toBe(false);
 	});
 
-	test.each([
-		"image",
-		"text file",
-	] as const)("should keep %s attachments with the trimmed initial text when idle /new has text", async (kind) => {
-		const files = attachments(kind);
-		await renderCommand("/new  describe these files  ", files);
-		await act(async () => actions.handleSend());
-		expect(send).toHaveBeenCalledTimes(1);
-		expect(send.mock.calls[0]?.slice(0, 4)).toEqual([
-			"created",
-			"describe these files",
-			files.attachedImages.length ? files.attachedImages : undefined,
-			files.attachedTextFiles.length ? files.attachedTextFiles : undefined,
-		]);
-		expect(options.composerRef.current?.commitDraftAfterSend).toHaveBeenCalledTimes(1);
-		expect(options.clearAttachedFilesAndDraft).toHaveBeenCalledTimes(1);
-		expect(options.navigateToNarrator).toHaveBeenCalledWith("created");
-	});
+	test.each(["image", "text file"] as const)(
+		"should keep %s attachments with the trimmed initial text when idle /new has text",
+		async (kind) => {
+			const files = attachments(kind);
+			await renderCommand("/new  describe these files  ", files);
+			await act(async () => actions.handleSend());
+			expect(send).toHaveBeenCalledTimes(1);
+			expect(send.mock.calls[0]?.slice(0, 4)).toEqual([
+				"created",
+				"describe these files",
+				files.attachedImages.length ? files.attachedImages : undefined,
+				files.attachedTextFiles.length ? files.attachedTextFiles : undefined,
+			]);
+			expect(options.composerRef.current?.commitDraftAfterSend).toHaveBeenCalledTimes(1);
+			expect(options.clearAttachedFilesAndDraft).toHaveBeenCalledTimes(1);
+			expect(options.navigateToNarrator).toHaveBeenCalledWith("created");
+		},
+	);
 
 	test("should only create a narrator when idle /new has neither text nor attachments", async () => {
 		await renderCommand("/new");
@@ -1458,83 +1454,82 @@ describe("new narrator attachments", () => {
 		expect(options.navigateToNarrator).toHaveBeenCalledWith("created");
 	});
 
-	test.each([
-		"create",
-		"send",
-	] as const)("should preserve the command and both attachment types when %s fails", async (failure) => {
-		const files = attachments("mixed");
-		const create = mock(async () => {
-			if (failure === "create") throw new Error("fixture create failed");
-			return { id: "created" };
-		});
-		if (failure === "send") send.mockRejectedValue(new Error("fixture send failed"));
-		await renderCommand("/new", { ...files, createNarrator: { mutateAsync: create } });
-		await act(async () => actions.handleSend());
-		expect(create).toHaveBeenCalledTimes(1);
-		expect(send).toHaveBeenCalledTimes(failure === "send" ? 1 : 0);
-		expect(options.composerRef.current?.getText()).toBe("/new");
-		expect(options.attachedImages).toEqual(files.attachedImages);
-		expect(options.attachedTextFiles).toEqual(files.attachedTextFiles);
-		expect(options.composerRef.current?.hideTextForSend).not.toHaveBeenCalled();
-		expect(options.composerRef.current?.restoreInput).not.toHaveBeenCalled();
-		expect(options.composerRef.current?.commitDraftAfterSend).not.toHaveBeenCalled();
-		expect(options.clearAttachedFilesAndDraft).not.toHaveBeenCalled();
-		expect(options.navigateToNarrator).not.toHaveBeenCalled();
-		expect(notify).toHaveBeenCalledWith(
-			expect.objectContaining({ title: "sendFailed", color: "red" }),
-		);
-		const shown = notify.mock.calls.at(-1)?.[0] as { message: ReactNode };
-		// An unknown outcome names the failure behind it instead of hiding it.
-		expect(renderToStaticMarkup(<section>{shown.message}</section>)).toBe(
-			failure === "send"
-				? '<section><div>submissionReceipt_unknown<div style="margin-top:4px">submissionReceipt_cause</div></div></section>'
-				: `<section>fixture ${failure} failed</section>`,
-		);
-		expect(options.sendingRef.current).toBe(false);
-	});
+	test.each(["create", "send"] as const)(
+		"should preserve the command and both attachment types when %s fails",
+		async (failure) => {
+			const files = attachments("mixed");
+			const create = mock(async () => {
+				if (failure === "create") throw new Error("fixture create failed");
+				return { id: "created" };
+			});
+			if (failure === "send") send.mockRejectedValue(new Error("fixture send failed"));
+			await renderCommand("/new", { ...files, createNarrator: { mutateAsync: create } });
+			await act(async () => actions.handleSend());
+			expect(create).toHaveBeenCalledTimes(1);
+			expect(send).toHaveBeenCalledTimes(failure === "send" ? 1 : 0);
+			expect(options.composerRef.current?.getText()).toBe("/new");
+			expect(options.attachedImages).toEqual(files.attachedImages);
+			expect(options.attachedTextFiles).toEqual(files.attachedTextFiles);
+			expect(options.composerRef.current?.hideTextForSend).not.toHaveBeenCalled();
+			expect(options.composerRef.current?.restoreInput).not.toHaveBeenCalled();
+			expect(options.composerRef.current?.commitDraftAfterSend).not.toHaveBeenCalled();
+			expect(options.clearAttachedFilesAndDraft).not.toHaveBeenCalled();
+			expect(options.navigateToNarrator).not.toHaveBeenCalled();
+			expect(notify).toHaveBeenCalledWith(
+				expect.objectContaining({ title: "sendFailed", color: "red" }),
+			);
+			const shown = notify.mock.calls.at(-1)?.[0] as { message: ReactNode };
+			// An unknown outcome names the failure behind it instead of hiding it.
+			expect(renderToStaticMarkup(<section>{shown.message}</section>)).toBe(
+				failure === "send"
+					? '<section><div>submissionReceipt_unknown<div style="margin-top:4px">submissionReceipt_cause</div></div></section>'
+					: `<section>fixture ${failure} failed</section>`,
+			);
+			expect(options.sendingRef.current).toBe(false);
+		},
+	);
 
-	test.each([
-		"turn",
-		"tool",
-		"interrupt",
-	] as const)("should queue /new with its attachments without spawning when active in %s mode", async (mode) => {
-		const files = attachments("mixed");
-		await renderCommand("/new", { ...files, isActive: true });
-		await act(async () => actions.handleSendWithModeRef.current(mode));
-		expect(options.createNarrator.mutateAsync).not.toHaveBeenCalled();
-		expect(options.interruptNarrator.mutateAsync).not.toHaveBeenCalled();
-		expect(send).toHaveBeenCalledTimes(1);
-		expect(send.mock.calls[0]?.slice(0, 5)).toEqual([
-			"n",
-			"/new",
-			files.attachedImages,
-			files.attachedTextFiles,
-			undefined,
-		]);
-		expect(send.mock.calls[0]?.[8]).toBeUndefined();
-		expect(send.mock.calls[0]?.[9]).toBe("turn");
-		expect(options.clearAttachedFilesAndDraft).toHaveBeenCalledTimes(1);
-	});
+	test.each(["turn", "tool", "interrupt"] as const)(
+		"should queue /new with its attachments without spawning when active in %s mode",
+		async (mode) => {
+			const files = attachments("mixed");
+			await renderCommand("/new", { ...files, isActive: true });
+			await act(async () => actions.handleSendWithModeRef.current(mode));
+			expect(options.createNarrator.mutateAsync).not.toHaveBeenCalled();
+			expect(options.interruptNarrator.mutateAsync).not.toHaveBeenCalled();
+			expect(send).toHaveBeenCalledTimes(1);
+			expect(send.mock.calls[0]?.slice(0, 5)).toEqual([
+				"n",
+				"/new",
+				files.attachedImages,
+				files.attachedTextFiles,
+				undefined,
+			]);
+			expect(send.mock.calls[0]?.[8]).toBeUndefined();
+			expect(send.mock.calls[0]?.[9]).toBe("turn");
+			expect(options.clearAttachedFilesAndDraft).toHaveBeenCalledTimes(1);
+		},
+	);
 
-	test.each([
-		false,
-		true,
-	])("should reject /new file references while retaining the input (active=%s)", async (isActive) => {
-		await renderCommand("/new", { ...attachments("mixed"), isActive });
-		const composer = options.composerRef.current as NarratorComposerHandle;
-		composer.getFileReferences = () => [reference];
-		await act(async () => actions.handleSend());
-		expect(options.createNarrator.mutateAsync).not.toHaveBeenCalled();
-		expect(send).not.toHaveBeenCalled();
-		expect(composer.hideTextForSend).not.toHaveBeenCalled();
-		expect(composer.commitDraftAfterSend).not.toHaveBeenCalled();
-		expect(options.clearAttachedFilesAndDraft).not.toHaveBeenCalled();
-		expect(options.navigateToNarrator).not.toHaveBeenCalled();
-		expect(notify).toHaveBeenCalledWith(
-			expect.objectContaining({ message: "fileReferences.newSessionFirst", color: "red" }),
-		);
-		expect(options.sendingRef.current).toBe(false);
-	});
+	test.each([false, true])(
+		"should reject /new file references while retaining the input (active=%s)",
+		async (isActive) => {
+			await renderCommand("/new", { ...attachments("mixed"), isActive });
+			const composer = options.composerRef.current as NarratorComposerHandle;
+			composer.getFileReferences = () => [reference];
+			await act(async () => actions.handleSend());
+			expect(options.createNarrator.mutateAsync).not.toHaveBeenCalled();
+			expect(send).not.toHaveBeenCalled();
+			expect(composer.hideTextForSend).not.toHaveBeenCalled();
+			expect(composer.commitDraftAfterSend).not.toHaveBeenCalled();
+			expect(options.clearAttachedFilesAndDraft).not.toHaveBeenCalled();
+			expect(options.navigateToNarrator).not.toHaveBeenCalled();
+			expect(notify).toHaveBeenCalledWith(
+				expect.objectContaining({ message: "fileReferences.newSessionFirst", color: "red" }),
+			);
+			expect(options.sendingRef.current).toBe(false);
+		},
+	);
 });
 
 describe("send ownership across narrator switches", () => {
@@ -1548,108 +1543,106 @@ describe("send ownership across narrator switches", () => {
 		return { promise, resolve, reject };
 	}
 
-	test.each([
-		"busy",
-		"idle",
-		"compacting",
-	] as const)("%s cancels on switching, retains files, and ignores late failure while B sends", async (state) => {
-		const first = deferred<{ buffered: boolean; id: string }>();
-		const second = deferred<{ buffered: boolean; id: string }>();
-		send.mockImplementationOnce(() => first.promise).mockImplementationOnce(() => second.promise);
-		const image = new File(["image"], "same.png", { type: "image/png" });
-		const log = new File(["log"], "same.png", { type: "text/plain" });
-		const owner = `switch-${state}`;
-		await render({
-			currentUser: { id: owner },
-			isActive: state === "busy",
-			showCompactQueueChoice: state === "compacting",
-			attachedImages: [image],
-			attachedTextFiles: [log],
-		});
-		let firstSend!: Promise<void>;
-		await act(async () => {
-			firstSend = actions.handleSend();
-		});
-		const firstSignal = send.mock.calls[0]?.[6];
-		const firstProgress = send.mock.calls[0]?.[5];
-		expect(firstSignal?.aborted).toBe(false);
-		const composer = options.composerRef.current;
-		if (!composer) throw new Error("composer was not mounted");
-		const nextComposer = {
-			...composer,
-			restoreInput: mock(() => {}),
-			commitDraftAfterSend: mock(() => {}),
-		};
-		// Real panels can reuse the ref object while swapping the composer handle.
-		options.composerRef.current = nextComposer;
-		await render({ narratorId: "other", attachedImages: [], attachedTextFiles: [] });
-		expect(firstSignal?.aborted).toBe(true);
-		expect(actions.isSending).toBe(false);
-		expect(options.sendingRef.current).toBe(false);
-		const recovered = await loadDraftImageAttachments(owner, "n");
-		expect(recovered.images[0]).toBe(image);
-		expect(recovered.textFiles[0]).toBe(log);
-		let secondSend!: Promise<void>;
-		await act(async () => {
-			secondSend = actions.handleSend();
-		});
-		const secondSignal = send.mock.calls[1]?.[6];
-		await act(async () => {
-			firstProgress?.(0.9);
-			first.reject(new DOMException("Cancelled", "AbortError"));
-			await firstSend;
-		});
-		expect(actions.isSending).toBe(true);
-		expect(actions.sendingState?.progress).toBe(0);
-		expect(options.sendingRef.current).toBe(true);
-		expect(secondSignal?.aborted).toBe(false);
-		expect(nextComposer.restoreInput).not.toHaveBeenCalled();
-		expect(nextComposer.commitDraftAfterSend).not.toHaveBeenCalled();
-		expect(options.clearAttachedFilesAndDraft).not.toHaveBeenCalled();
-		expect(notify).not.toHaveBeenCalled();
-		await act(async () => {
-			second.resolve({ buffered: true, id: "second" });
-			await secondSend;
-		});
-		expect(actions.isSending).toBe(false);
-	});
+	test.each(["busy", "idle", "compacting"] as const)(
+		"%s cancels on switching, retains files, and ignores late failure while B sends",
+		async (state) => {
+			const first = deferred<{ buffered: boolean; id: string }>();
+			const second = deferred<{ buffered: boolean; id: string }>();
+			send.mockImplementationOnce(() => first.promise).mockImplementationOnce(() => second.promise);
+			const image = new File(["image"], "same.png", { type: "image/png" });
+			const log = new File(["log"], "same.png", { type: "text/plain" });
+			const owner = `switch-${state}`;
+			await render({
+				currentUser: { id: owner },
+				isActive: state === "busy",
+				showCompactQueueChoice: state === "compacting",
+				attachedImages: [image],
+				attachedTextFiles: [log],
+			});
+			let firstSend!: Promise<void>;
+			await act(async () => {
+				firstSend = actions.handleSend();
+			});
+			const firstSignal = send.mock.calls[0]?.[6];
+			const firstProgress = send.mock.calls[0]?.[5];
+			expect(firstSignal?.aborted).toBe(false);
+			const composer = options.composerRef.current;
+			if (!composer) throw new Error("composer was not mounted");
+			const nextComposer = {
+				...composer,
+				restoreInput: mock(() => {}),
+				commitDraftAfterSend: mock(() => {}),
+			};
+			// Real panels can reuse the ref object while swapping the composer handle.
+			options.composerRef.current = nextComposer;
+			await render({ narratorId: "other", attachedImages: [], attachedTextFiles: [] });
+			expect(firstSignal?.aborted).toBe(true);
+			expect(actions.isSending).toBe(false);
+			expect(options.sendingRef.current).toBe(false);
+			const recovered = await loadDraftImageAttachments(owner, "n");
+			expect(recovered.images[0]).toBe(image);
+			expect(recovered.textFiles[0]).toBe(log);
+			let secondSend!: Promise<void>;
+			await act(async () => {
+				secondSend = actions.handleSend();
+			});
+			const secondSignal = send.mock.calls[1]?.[6];
+			await act(async () => {
+				firstProgress?.(0.9);
+				first.reject(new DOMException("Cancelled", "AbortError"));
+				await firstSend;
+			});
+			expect(actions.isSending).toBe(true);
+			expect(actions.sendingState?.progress).toBe(0);
+			expect(options.sendingRef.current).toBe(true);
+			expect(secondSignal?.aborted).toBe(false);
+			expect(nextComposer.restoreInput).not.toHaveBeenCalled();
+			expect(nextComposer.commitDraftAfterSend).not.toHaveBeenCalled();
+			expect(options.clearAttachedFilesAndDraft).not.toHaveBeenCalled();
+			expect(notify).not.toHaveBeenCalled();
+			await act(async () => {
+				second.resolve({ buffered: true, id: "second" });
+				await secondSend;
+			});
+			expect(actions.isSending).toBe(false);
+		},
+	);
 
-	test.each([
-		"switch-back",
-		"remount",
-		"account",
-	] as const)("%s does not revive the previous upload when it succeeds late", async (change) => {
-		const request = deferred<{ buffered: boolean; id: string }>();
-		send.mockImplementationOnce(() => request.promise);
-		const file = new File(["contents"], "log.txt", { type: "text/plain" });
-		await render({ currentUser: { id: "owner" }, attachedTextFiles: [file] });
-		let pending!: Promise<void>;
-		await act(async () => {
-			pending = actions.handleSend();
-		});
-		const signal = send.mock.calls[0]?.[6];
-		if (change === "switch-back") {
-			await render({ narratorId: "other" });
-			await render({ narratorId: "n" });
-		} else if (change === "remount") {
-			await act(async () => root.render(null));
-			await render({ sendingRef: { current: false } });
-		} else {
-			await render({ currentUser: { id: "another-user" } });
-		}
-		expect(signal?.aborted).toBe(true);
-		await act(async () => {
-			request.resolve({ buffered: true, id: "stale" });
-			await pending;
-		});
-		expect(queue.map((entry) => entry.id)).toEqual(["existing"]);
-		expect(options.composerRef.current?.commitDraftAfterSend).not.toHaveBeenCalled();
-		expect(options.clearAttachedFilesAndDraft).not.toHaveBeenCalled();
-		expect(options.reconcileBufferedMessages).not.toHaveBeenCalled();
-		expect(options.setNarratorWorking).not.toHaveBeenCalled();
-		expect(actions.sendingState).toBeNull();
-		expect(notify).not.toHaveBeenCalled();
-	});
+	test.each(["switch-back", "remount", "account"] as const)(
+		"%s does not revive the previous upload when it succeeds late",
+		async (change) => {
+			const request = deferred<{ buffered: boolean; id: string }>();
+			send.mockImplementationOnce(() => request.promise);
+			const file = new File(["contents"], "log.txt", { type: "text/plain" });
+			await render({ currentUser: { id: "owner" }, attachedTextFiles: [file] });
+			let pending!: Promise<void>;
+			await act(async () => {
+				pending = actions.handleSend();
+			});
+			const signal = send.mock.calls[0]?.[6];
+			if (change === "switch-back") {
+				await render({ narratorId: "other" });
+				await render({ narratorId: "n" });
+			} else if (change === "remount") {
+				await act(async () => root.render(null));
+				await render({ sendingRef: { current: false } });
+			} else {
+				await render({ currentUser: { id: "another-user" } });
+			}
+			expect(signal?.aborted).toBe(true);
+			await act(async () => {
+				request.resolve({ buffered: true, id: "stale" });
+				await pending;
+			});
+			expect(queue.map((entry) => entry.id)).toEqual(["existing"]);
+			expect(options.composerRef.current?.commitDraftAfterSend).not.toHaveBeenCalled();
+			expect(options.clearAttachedFilesAndDraft).not.toHaveBeenCalled();
+			expect(options.reconcileBufferedMessages).not.toHaveBeenCalled();
+			expect(options.setNarratorWorking).not.toHaveBeenCalled();
+			expect(actions.sendingState).toBeNull();
+			expect(notify).not.toHaveBeenCalled();
+		},
+	);
 
 	describe("a sent text message is not abandoned by switching", () => {
 		let getDraft: ReturnType<typeof spyOn<typeof api, "getNarratorDraft">>;
@@ -1818,85 +1811,84 @@ describe("send ownership across narrator switches", () => {
 });
 
 describe("mounted composer visibility during uploads", () => {
-	test.each([
-		"hidden-tab",
-		"workspace-preview",
-	] as const)("%s cancels even though the send hook stays mounted and preserves the full draft", async (host) => {
-		let finish!: (value: { buffered: boolean; id: string }) => void;
-		send.mockImplementationOnce(
-			() =>
-				new Promise((resolve) => {
-					finish = resolve;
-				}),
-		);
-		const file = new File(["contents"], "log.txt", { type: "text/plain" });
-		await render({ currentUser: { id: host }, attachedTextFiles: [file] });
-		const composer = options.composerRef.current;
-		let pending!: Promise<void>;
-		await act(async () => {
-			pending = actions.handleSend();
-		});
-		const signal = send.mock.calls[0]?.[6];
-		expect(composer?.getText()).toBe("replace");
-		expect(options.attachedTextFiles).toEqual([file]);
-		expect(composer?.hideTextForSend).not.toHaveBeenCalled();
-		// Director previews remove only the composer, not the panel/send hook.
-		if (host === "workspace-preview") options.composerRef.current = null;
-		await render({ composerVisible: false });
-		expect(signal?.aborted).toBe(true);
-		expect(actions.isSending).toBe(false);
-		expect(options.sendingRef.current).toBe(false);
-		expect((await loadDraftImageAttachments(host, "n")).textFiles[0]).toBe(file);
-		await act(async () => actions.handleSend());
-		expect(send).toHaveBeenCalledTimes(1);
-		options.composerRef.current = composer;
-		await render({ composerVisible: true });
-		await act(async () => {
-			finish({ buffered: true, id: "stale" });
-			await pending;
-		});
-		expect(composer?.getText()).toBe("replace");
-		expect(composer?.hideTextForSend).not.toHaveBeenCalled();
-		expect(composer?.commitDraftAfterSend).not.toHaveBeenCalled();
-		expect(options.clearAttachedFilesAndDraft).not.toHaveBeenCalled();
-		expect(queue.map((entry) => entry.id)).toEqual(["existing"]);
-	});
+	test.each(["hidden-tab", "workspace-preview"] as const)(
+		"%s cancels even though the send hook stays mounted and preserves the full draft",
+		async (host) => {
+			let finish!: (value: { buffered: boolean; id: string }) => void;
+			send.mockImplementationOnce(
+				() =>
+					new Promise((resolve) => {
+						finish = resolve;
+					}),
+			);
+			const file = new File(["contents"], "log.txt", { type: "text/plain" });
+			await render({ currentUser: { id: host }, attachedTextFiles: [file] });
+			const composer = options.composerRef.current;
+			let pending!: Promise<void>;
+			await act(async () => {
+				pending = actions.handleSend();
+			});
+			const signal = send.mock.calls[0]?.[6];
+			expect(composer?.getText()).toBe("replace");
+			expect(options.attachedTextFiles).toEqual([file]);
+			expect(composer?.hideTextForSend).not.toHaveBeenCalled();
+			// Director previews remove only the composer, not the panel/send hook.
+			if (host === "workspace-preview") options.composerRef.current = null;
+			await render({ composerVisible: false });
+			expect(signal?.aborted).toBe(true);
+			expect(actions.isSending).toBe(false);
+			expect(options.sendingRef.current).toBe(false);
+			expect((await loadDraftImageAttachments(host, "n")).textFiles[0]).toBe(file);
+			await act(async () => actions.handleSend());
+			expect(send).toHaveBeenCalledTimes(1);
+			options.composerRef.current = composer;
+			await render({ composerVisible: true });
+			await act(async () => {
+				finish({ buffered: true, id: "stale" });
+				await pending;
+			});
+			expect(composer?.getText()).toBe("replace");
+			expect(composer?.hideTextForSend).not.toHaveBeenCalled();
+			expect(composer?.commitDraftAfterSend).not.toHaveBeenCalled();
+			expect(options.clearAttachedFilesAndDraft).not.toHaveBeenCalled();
+			expect(queue.map((entry) => entry.id)).toEqual(["existing"]);
+		},
+	);
 
-	test.each([
-		"busy",
-		"idle",
-		"compacting",
-	] as const)("%s keeps recovery input intact until acceptance, then clears it exactly once", async (state) => {
-		let finish!: (value: { buffered: boolean; id: string }) => void;
-		send.mockImplementationOnce(
-			() =>
-				new Promise((resolve) => {
-					finish = resolve;
-				}),
-		);
-		const file = new File(["contents"], "log.txt", { type: "text/plain" });
-		await render({
-			attachedTextFiles: [file],
-			isActive: state === "busy",
-			showCompactQueueChoice: state === "compacting",
-		});
-		let pending!: Promise<void>;
-		await act(async () => {
-			pending = actions.handleSend();
-		});
-		expect(actions.isSending).toBe(true);
-		expect(options.composerRef.current?.hideTextForSend).not.toHaveBeenCalled();
-		expect(options.composerRef.current?.commitDraftAfterSend).not.toHaveBeenCalled();
-		expect(options.clearAttachedFilesAndDraft).not.toHaveBeenCalled();
-		await act(async () => {
-			finish({ buffered: true, id: "accepted" });
-			await pending;
-		});
-		expect(options.composerRef.current?.hideTextForSend).toHaveBeenCalledTimes(1);
-		expect(options.composerRef.current?.commitDraftAfterSend).toHaveBeenCalledTimes(1);
-		expect(options.clearAttachedFilesAndDraft).toHaveBeenCalledTimes(1);
-		expect(actions.isSending).toBe(false);
-	});
+	test.each(["busy", "idle", "compacting"] as const)(
+		"%s keeps recovery input intact until acceptance, then clears it exactly once",
+		async (state) => {
+			let finish!: (value: { buffered: boolean; id: string }) => void;
+			send.mockImplementationOnce(
+				() =>
+					new Promise((resolve) => {
+						finish = resolve;
+					}),
+			);
+			const file = new File(["contents"], "log.txt", { type: "text/plain" });
+			await render({
+				attachedTextFiles: [file],
+				isActive: state === "busy",
+				showCompactQueueChoice: state === "compacting",
+			});
+			let pending!: Promise<void>;
+			await act(async () => {
+				pending = actions.handleSend();
+			});
+			expect(actions.isSending).toBe(true);
+			expect(options.composerRef.current?.hideTextForSend).not.toHaveBeenCalled();
+			expect(options.composerRef.current?.commitDraftAfterSend).not.toHaveBeenCalled();
+			expect(options.clearAttachedFilesAndDraft).not.toHaveBeenCalled();
+			await act(async () => {
+				finish({ buffered: true, id: "accepted" });
+				await pending;
+			});
+			expect(options.composerRef.current?.hideTextForSend).toHaveBeenCalledTimes(1);
+			expect(options.composerRef.current?.commitDraftAfterSend).toHaveBeenCalledTimes(1);
+			expect(options.clearAttachedFilesAndDraft).toHaveBeenCalledTimes(1);
+			expect(actions.isSending).toBe(false);
+		},
+	);
 
 	test("a failed upload never restores its old snapshot over a synchronized newer draft", async () => {
 		let fail!: (reason: unknown) => void;
@@ -1926,54 +1918,51 @@ describe("mounted composer visibility during uploads", () => {
 });
 
 describe("forwarding never borrows the composer draft", () => {
-	test.each([
-		"success",
-		"failure",
-		"switch",
-		"hidden",
-		"initially-hidden",
-	] as const)("%s leaves the draft untouched both while pending and after settlement", async (outcome) => {
-		let finish!: (value: { buffered: boolean; id: string }) => void;
-		let fail!: (reason: unknown) => void;
-		send.mockImplementationOnce(
-			() =>
-				new Promise((resolve, reject) => {
-					finish = resolve;
-					fail = reject;
-				}),
-		);
-		const file = new File(["contents"], "log.txt", { type: "text/plain" });
-		await render({
-			attachedTextFiles: [file],
-			composerVisible: outcome !== "initially-hidden",
-		});
-		await act(async () => actions.forwardTextToNarrator("forwarded text"));
-		expect(send.mock.calls[0]?.[1]).toBe("forwarded text");
-		expect(send.mock.calls[0]?.[2]).toBeUndefined();
-		expect(send.mock.calls[0]?.[3]).toBeUndefined();
-		expect(send.mock.calls[0]?.[7]).toEqual([]);
-		expect(actions.isSending).toBe(true);
-		expect(options.composerRef.current?.getText()).toBe("replace");
-		expect(options.composerRef.current?.restoreInput).not.toHaveBeenCalled();
-		// Model a remote edit arriving while the independent forward is pending.
-		Object.assign(options.composerRef.current ?? {}, { getText: () => "new remote draft" });
-		if (outcome === "switch") await render({ narratorId: "other" });
-		if (outcome === "hidden") await render({ composerVisible: false });
-		if (outcome === "switch" || outcome === "hidden")
-			expect(send.mock.calls[0]?.[6]?.aborted).toBe(true);
-		await act(async () => {
-			if (outcome === "failure") fail(new Error("forward failed"));
-			else finish({ buffered: true, id: "forwarded" });
-			await Promise.resolve();
-		});
-		expect(options.composerRef.current?.getText()).toBe("new remote draft");
-		expect(options.composerRef.current?.restoreInput).not.toHaveBeenCalled();
-		expect(options.composerRef.current?.hideTextForSend).not.toHaveBeenCalled();
-		expect(options.composerRef.current?.commitDraftAfterSend).not.toHaveBeenCalled();
-		expect(options.clearAttachedFilesAndDraft).not.toHaveBeenCalled();
-		expect(actions.isSending).toBe(false);
-		expect(options.sendingRef.current).toBe(false);
-	});
+	test.each(["success", "failure", "switch", "hidden", "initially-hidden"] as const)(
+		"%s leaves the draft untouched both while pending and after settlement",
+		async (outcome) => {
+			let finish!: (value: { buffered: boolean; id: string }) => void;
+			let fail!: (reason: unknown) => void;
+			send.mockImplementationOnce(
+				() =>
+					new Promise((resolve, reject) => {
+						finish = resolve;
+						fail = reject;
+					}),
+			);
+			const file = new File(["contents"], "log.txt", { type: "text/plain" });
+			await render({
+				attachedTextFiles: [file],
+				composerVisible: outcome !== "initially-hidden",
+			});
+			await act(async () => actions.forwardTextToNarrator("forwarded text"));
+			expect(send.mock.calls[0]?.[1]).toBe("forwarded text");
+			expect(send.mock.calls[0]?.[2]).toBeUndefined();
+			expect(send.mock.calls[0]?.[3]).toBeUndefined();
+			expect(send.mock.calls[0]?.[7]).toEqual([]);
+			expect(actions.isSending).toBe(true);
+			expect(options.composerRef.current?.getText()).toBe("replace");
+			expect(options.composerRef.current?.restoreInput).not.toHaveBeenCalled();
+			// Model a remote edit arriving while the independent forward is pending.
+			Object.assign(options.composerRef.current ?? {}, { getText: () => "new remote draft" });
+			if (outcome === "switch") await render({ narratorId: "other" });
+			if (outcome === "hidden") await render({ composerVisible: false });
+			if (outcome === "switch" || outcome === "hidden")
+				expect(send.mock.calls[0]?.[6]?.aborted).toBe(true);
+			await act(async () => {
+				if (outcome === "failure") fail(new Error("forward failed"));
+				else finish({ buffered: true, id: "forwarded" });
+				await Promise.resolve();
+			});
+			expect(options.composerRef.current?.getText()).toBe("new remote draft");
+			expect(options.composerRef.current?.restoreInput).not.toHaveBeenCalled();
+			expect(options.composerRef.current?.hideTextForSend).not.toHaveBeenCalled();
+			expect(options.composerRef.current?.commitDraftAfterSend).not.toHaveBeenCalled();
+			expect(options.clearAttachedFilesAndDraft).not.toHaveBeenCalled();
+			expect(actions.isSending).toBe(false);
+			expect(options.sendingRef.current).toBe(false);
+		},
+	);
 });
 
 describe("submission outcome notice", () => {

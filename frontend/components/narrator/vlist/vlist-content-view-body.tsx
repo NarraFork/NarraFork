@@ -1,9 +1,9 @@
 import { letterSpacingForFont } from "@shared/pretext-layout/fragment-style";
 import type { CSSProperties } from "react";
 import { ContentBody, contentLanguage } from "../content/ContentBody";
+import { queueDocumentFind } from "../content/document-find-intent";
 import { DocumentCodeBody } from "../content/DocumentCodeBody";
 import { DocumentSourceStatus } from "../content/DocumentSourceStatus";
-import { queueDocumentFind } from "../content/document-find-intent";
 import { AutoFollowScroll, type ContentViewportLayout } from "../scroll/AutoFollowScroll";
 import { detailBodyFont, detailContentLineHeight } from "./measure/measure-tool-call";
 import { typographyMetrics } from "./pretext-fonts";

@@ -16,6 +16,7 @@ import { describe, expect, it } from "bun:test";
 import {
 	createSmoothFollower,
 	resolveSmoothFollowStep,
+	shouldSmoothFollow,
 	SMOOTH_FOLLOW_DELTA_MAX_PX,
 	SMOOTH_FOLLOW_DELTA_MIN_PX,
 	SMOOTH_FOLLOW_DELTA_VIEWPORT_FACTOR,
@@ -23,7 +24,6 @@ import {
 	SMOOTH_FOLLOW_MIN_STEP_PX,
 	SMOOTH_FOLLOW_SETTLE_EPSILON_PX,
 	SMOOTH_FOLLOW_TAU_MS,
-	shouldSmoothFollow,
 	smoothFollowMaxDelta,
 } from "./smooth-scroll";
 

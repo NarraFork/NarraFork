@@ -15,8 +15,8 @@
  */
 
 import {
-	type ConfigField,
 	checkFieldValue,
+	type ConfigField,
 	formatListValue,
 	type JsonValue,
 	parseListValue,

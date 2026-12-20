@@ -3,7 +3,7 @@ import fs, { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanGitEnv, GIT_NO_EXEC_CONFIG, gitConfigEnv } from "../../lib/git-exec-hardening";
-import { type SafeSpawnResult, safeSpawn } from "../../lib/spawn";
+import { safeSpawn, type SafeSpawnResult } from "../../lib/spawn";
 import { auditWorktreeRemovalLoss, type WorktreeLossGitRunner } from "../worktree-removal-loss";
 
 let root: string;

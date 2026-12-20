@@ -33,7 +33,8 @@ export function readIntegrationAuthoritySnapshotTask(
 ): IntegrationAuthoritySnapshotReadResult {
 	signal?.throwIfAborted();
 	const row = client
-		.query<AuthorityRow, [string]>(`
+		.query<AuthorityRow, [string]>(
+			`
 		SELECT id, kind, integration_type AS integrationType, integration_id AS integrationId,
 			owner_user_id AS ownerUserId, source_grant_id AS sourceGrantId, state, revision,
 			CAST(substr(CAST(policy_json AS BLOB), 1, 8193) AS TEXT) AS policyJson,
@@ -43,7 +44,8 @@ export function readIntegrationAuthoritySnapshotTask(
 			expires_at AS expiresAt, created_at AS createdAt, updated_at AS updatedAt,
 			revoked_at AS revokedAt, revoked_reason AS revokedReason
 		FROM integration_authorities WHERE id = ? LIMIT 1
-	`)
+	`,
+		)
 		.get(input.authorityId);
 	if (!row) return { storedAuthority: null, grants: [] };
 	const { policyBytes, metadataBytes, policyJson, metadataJson, ...authority } = row;
@@ -55,7 +57,8 @@ export function readIntegrationAuthoritySnapshotTask(
 		metadataJson: metadataJson === null ? null : JSON.parse(metadataJson),
 	};
 	const rows = client
-		.query<GrantRow, [string, number, string]>(`
+		.query<GrantRow, [string, number, string]>(
+			`
 		SELECT id, authority_id AS authorityId, capability_id AS capabilityId,
 			scope_type AS scopeType, scope_id AS scopeId, scope_key AS scopeKey,
 			CAST(substr(CAST(constraints_json AS BLOB), 1, 4097) AS TEXT) AS constraintsJson,
@@ -65,7 +68,8 @@ export function readIntegrationAuthoritySnapshotTask(
 		FROM integration_capability_grants
 		WHERE authority_id = ? AND revoked_at IS NULL AND (? = 1 OR expires_at IS NULL OR expires_at > ?)
 		ORDER BY capability_id, scope_key, id LIMIT 2001
-	`)
+	`,
+		)
 		.all(input.authorityId, input.includeExpired ? 1 : 0, input.now);
 	const grants = rows.map(({ constraintsBytes, ...row }) => {
 		if (constraintsBytes > 4096)

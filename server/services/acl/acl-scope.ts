@@ -20,7 +20,7 @@
 import { eq } from "drizzle-orm";
 import { db } from "../../db";
 import { knowledgeCollections, knowledgeEntries, narrators } from "../../db/schema";
-import { type ReadQueryOptions, readQueryFirst } from "../../db/worker-read";
+import { readQueryFirst, type ReadQueryOptions } from "../../db/worker-read";
 import { resolveNarratorProjectId } from "../narrator-project";
 
 /**

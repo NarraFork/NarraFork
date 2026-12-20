@@ -89,7 +89,7 @@ if (process.env.NF_SHARED_COLOR_SCHEME_CHILD !== "1") {
 			root?.render(
 				<mantine.MantineProvider {...providerProps}>
 					{Array.from({ length: count }, (_, id) => (
-						// biome-ignore lint/suspicious/noArrayIndexKey: fixed probe list
+						// fixed probe list
 						<Probe key={id} id={id} />
 					))}
 				</mantine.MantineProvider>,
@@ -132,7 +132,7 @@ if (process.env.NF_SHARED_COLOR_SCHEME_CHILD !== "1") {
 			root?.render(
 				<mantine.MantineProvider defaultColorScheme="auto">
 					{Array.from({ length: 8 }, (_, id) => (
-						// biome-ignore lint/suspicious/noArrayIndexKey: fixed probe list
+						// fixed probe list
 						<SharedProbe key={id} id={id} />
 					))}
 				</mantine.MantineProvider>,

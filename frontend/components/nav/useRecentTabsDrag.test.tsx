@@ -19,7 +19,7 @@ import {
 } from "../../lib/panel-drag";
 import { getRecentTabsScope } from "../../lib/recent-tabs-owner";
 import { useRecentTabExternalDrop } from "./useRecentTabExternalDrop";
-import { type UseRecentTabsDragOptions, useRecentTabsDrag } from "./useRecentTabsDrag";
+import { useRecentTabsDrag, type UseRecentTabsDragOptions } from "./useRecentTabsDrag";
 
 const tab = (id: string, fields: Partial<RecentTab> = {}): RecentTab => ({
 	type: "narrator",
@@ -448,28 +448,27 @@ it.each([
 	{ type: "narrator" as const, narratorId: undefined, expected: "a" },
 	{ type: "subagent" as const, narratorId: "stable-subagent", expected: "stable-subagent" },
 	{ type: "subagent" as const, narratorId: undefined, expected: "a" },
-])("$type with narratorId=$narratorId reaches a strict narrator consumer by stable identity", async ({
-	type,
-	narratorId,
-	expected,
-}) => {
-	options = { ...options, tabs: [tab("a", { type, narratorId }), tab("b"), tab("c")] };
-	render();
-	const references: string[] = [];
-	subscriptions.push(
-		registerPanelDropTarget({
-			id: "strict-composer",
-			priority: PANEL_DROP_PRIORITY.composer,
-			hitTest: (state) => (state.subjectKind === "narrator" ? { narratorId: state.id } : null),
-			onDrop: (_state, hit) => references.push(hit.narratorId),
-		}),
-	);
-	start(`${type}:a`);
-	expect(getPanelDrag()).toMatchObject({ id: expected, subjectKind: "narrator" });
-	await end(0, 300);
-	expect(references).toEqual([expected]);
-	expect(getPanelDrag()).toBeNull();
-});
+])(
+	"$type with narratorId=$narratorId reaches a strict narrator consumer by stable identity",
+	async ({ type, narratorId, expected }) => {
+		options = { ...options, tabs: [tab("a", { type, narratorId }), tab("b"), tab("c")] };
+		render();
+		const references: string[] = [];
+		subscriptions.push(
+			registerPanelDropTarget({
+				id: "strict-composer",
+				priority: PANEL_DROP_PRIORITY.composer,
+				hitTest: (state) => (state.subjectKind === "narrator" ? { narratorId: state.id } : null),
+				onDrop: (_state, hit) => references.push(hit.narratorId),
+			}),
+		);
+		start(`${type}:a`);
+		expect(getPanelDrag()).toMatchObject({ id: expected, subjectKind: "narrator" });
+		await end(0, 300);
+		expect(references).toEqual([expected]);
+		expect(getPanelDrag()).toBeNull();
+	},
+);
 
 it("subagent sorting keeps its tab key while global references use its narrator identity", async () => {
 	options = {

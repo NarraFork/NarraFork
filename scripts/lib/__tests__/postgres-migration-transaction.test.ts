@@ -212,36 +212,36 @@ test("PG revision triggers join the generated schema batch before durable receip
 	).toMatchObject({ changed: false });
 });
 
-test.each([
-	"renderer",
-	"suffix",
-])("PG receipt-bound trigger %s tampering fails even with internally matching hashes", async (mode) => {
-	const f = await baseline();
-	const old = hashes(f.folder);
-	await expect(
-		executePostgresMigrations("generate", [], {
-			root: f.root,
-			runKit: generatedRevision(),
-			faultInject: (phase) => {
-				if (phase === "receipt") throw new Error("interrupted");
-			},
-		}),
-	).rejects.toThrow("interrupted");
-	const receipt = pending(f);
-	if (mode === "renderer") receipt.modelHistoryTriggers.sqlDigest = "0".repeat(64);
-	else {
-		const path = join(f.root, receipt.stage, "publish/0002_generated.sql");
-		writeFileSync(path, revisionMigrationSql);
-		receipt.newFiles["0002_generated.sql"] = digest(revisionMigrationSql);
-	}
-	savePending(f, receipt);
-	const { phase: _phase, ...proposal } = receipt;
-	writeFileSync(join(f.root, receipt.stage, ".transaction.json"), JSON.stringify(proposal));
-	await expect(executePostgresMigrations("resume", [], { root: f.root })).rejects.toThrow(
-		mode === "renderer" ? "renderer changed" : "noncanonical",
-	);
-	expect(readPgMetadata(f.folder, { allowPending: true }).files).toEqual(old);
-});
+test.each(["renderer", "suffix"])(
+	"PG receipt-bound trigger %s tampering fails even with internally matching hashes",
+	async (mode) => {
+		const f = await baseline();
+		const old = hashes(f.folder);
+		await expect(
+			executePostgresMigrations("generate", [], {
+				root: f.root,
+				runKit: generatedRevision(),
+				faultInject: (phase) => {
+					if (phase === "receipt") throw new Error("interrupted");
+				},
+			}),
+		).rejects.toThrow("interrupted");
+		const receipt = pending(f);
+		if (mode === "renderer") receipt.modelHistoryTriggers.sqlDigest = "0".repeat(64);
+		else {
+			const path = join(f.root, receipt.stage, "publish/0002_generated.sql");
+			writeFileSync(path, revisionMigrationSql);
+			receipt.newFiles["0002_generated.sql"] = digest(revisionMigrationSql);
+		}
+		savePending(f, receipt);
+		const { phase: _phase, ...proposal } = receipt;
+		writeFileSync(join(f.root, receipt.stage, ".transaction.json"), JSON.stringify(proposal));
+		await expect(executePostgresMigrations("resume", [], { root: f.root })).rejects.toThrow(
+			mode === "renderer" ? "renderer changed" : "noncanonical",
+		);
+		expect(readPgMetadata(f.folder, { allowPending: true }).files).toEqual(old);
+	},
+);
 
 describe("PostgreSQL baseline convergence and generation", () => {
 	test("dry-run validates all legacy snapshots and makes no filesystem changes", async () => {

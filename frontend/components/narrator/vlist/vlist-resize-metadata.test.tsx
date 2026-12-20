@@ -56,7 +56,7 @@ const runtime = {
 				metadataRuns++;
 				return build();
 			},
-			// biome-ignore lint/correctness/useExhaustiveDependencies: Execute the production memo's own dependencies, not a test substitute.
+			// Execute the production memo's own dependencies, not a test substitute.
 			deps,
 		),
 	usePermissionSlots,

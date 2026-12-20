@@ -156,19 +156,19 @@ describe("credential transfer route authorization", () => {
 });
 
 describe("credential import route validation", () => {
-	test.each([
-		"/import/preview",
-		"/import",
-	])("wrong passphrase is rejected by POST %s", async (path) => {
-		const response = await post(path, {
-			bundle: "sealed-bundle",
-			passphrase: "wrong-passphrase",
-			...(path === "/import" ? { choices: [] } : {}),
-		});
+	test.each(["/import/preview", "/import"])(
+		"wrong passphrase is rejected by POST %s",
+		async (path) => {
+			const response = await post(path, {
+				bundle: "sealed-bundle",
+				passphrase: "wrong-passphrase",
+				...(path === "/import" ? { choices: [] } : {}),
+			});
 
-		expect(response.status).toBe(400);
-		expect((await response.json()).code).toBe("BUNDLE_PASSPHRASE");
-	});
+			expect(response.status).toBe(400);
+			expect((await response.json()).code).toBe("BUNDLE_PASSPHRASE");
+		},
+	);
 
 	test("import accepts 5000 choices and rejects 5001 before opening the bundle", async () => {
 		const choices = Array.from({ length: 5000 }, (_, index) => ({ index, action: "import" }));

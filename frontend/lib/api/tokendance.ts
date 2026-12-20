@@ -14,8 +14,8 @@ import {
 	apiBase,
 	authorizedFetch,
 	pickRequestOptions,
-	type RequestOptions,
 	request,
+	type RequestOptions,
 } from "./client";
 
 function transport(options?: RequestOptions, maxResponseBytes = 2 * 1024 * 1024) {

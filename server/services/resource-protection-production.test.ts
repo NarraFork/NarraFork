@@ -52,9 +52,11 @@ test("local hot snapshot stays disabled without inspecting the global inventory"
 		for (let page = 0; page < 128; page++) {
 			await protectionIndex.maintainProtectionIndex(performance.now() + 2000);
 			const incomplete = sqlite
-				.query(`SELECT 1 FROM resource_protection_sources
+				.query(
+					`SELECT 1 FROM resource_protection_sources
 				WHERE (source_id = '' AND complete = 0) OR (source_id != '' AND dirty = 1)
-				LIMIT 1`)
+				LIMIT 1`,
+				)
 				.get();
 			if (!incomplete) {
 				ready = true;
@@ -66,30 +68,38 @@ test("local hot snapshot stays disabled without inspecting the global inventory"
 		// every historical row to be indexed, with none forcing an alias-history scan.
 		expect(
 			sqlite
-				.query<{ n: number; aliases: number }, []>(`SELECT count(*) AS n,
+				.query<{ n: number; aliases: number }, []>(
+					`SELECT count(*) AS n,
 			coalesce(sum(p.alias_sensitive), 0) AS aliases
 			FROM resource_protection_paths p JOIN narrators n ON n.id = p.source_id
-			WHERE p.source = 'narrator' AND n.title = 'historical workspace'`)
+			WHERE p.source = 'narrator' AND n.title = 'historical workspace'`,
+				)
 				.get(),
 		).toEqual({ n: 2500, aliases: 0 });
 		expect(
 			sqlite
-				.query<{ n: number }, []>(`SELECT count(*) AS n
+				.query<{ n: number }, []>(
+					`SELECT count(*) AS n
 			FROM resource_protection_paths p JOIN narrators n ON n.id = p.source_id
-			WHERE p.source = 'narrator' AND n.title = 'root cwd is a reference, not exclusive cache ownership'`)
+			WHERE p.source = 'narrator' AND n.title = 'root cwd is a reference, not exclusive cache ownership'`,
+				)
 				.get()?.n,
 		).toBe(2);
 		// Volume roots must also keep a stable identity, not become drive-relative aliases.
 		expect(
 			sqlite
-				.query<{ n: number }, []>(`SELECT count(*) AS n FROM resource_protection_paths
-			WHERE source = 'narrator' AND alias_sensitive = 1`)
+				.query<{ n: number }, []>(
+					`SELECT count(*) AS n FROM resource_protection_paths
+			WHERE source = 'narrator' AND alias_sensitive = 1`,
+				)
 				.get()?.n,
 		).toBe(0);
 		const heads = () =>
 			sqlite
-				.query(`SELECT source, revision, cursor, complete
-			FROM resource_protection_sources WHERE source_id='' ORDER BY source`)
+				.query(
+					`SELECT source, revision, cursor, complete
+			FROM resource_protection_sources WHERE source_id='' ORDER BY source`,
+				)
 				.all();
 		const before = heads();
 		const readClaims = spyOn(protectionIndex, "readProtectionClaims").mockImplementation(
@@ -198,8 +208,10 @@ test("production journal handles idempotency and results without writing resourc
 		}
 		expect(
 			sqlite
-				.query(`SELECT 1 FROM resource_protection_sources
-			WHERE source = 'receipt' AND source_id = ?`)
+				.query(
+					`SELECT 1 FROM resource_protection_sources
+			WHERE source = 'receipt' AND source_id = ?`,
+				)
 				.get(filePath),
 		).toBeNull();
 	} finally {

@@ -159,7 +159,7 @@ export function normalizeWatchPattern(pattern: string): string {
 function lastEchoLine(input: string): string | undefined {
 	const lines = input
 		.split(/\r\n|\r|\n/)
-		// biome-ignore lint/suspicious/noControlCharactersInRegex: control keys are not echoed verbatim
+		// control keys are not echoed verbatim
 		.map((line) => line.replace(/[\x00-\x1f\x7f]/g, "").trim())
 		.filter((line) => line.length > 0);
 	return lines.at(-1);
@@ -442,7 +442,7 @@ export interface StartWatchInput {
 }
 
 type TerminalLifecycleService = Pick<
-	typeof import("./terminal-service")["terminalService"],
+	(typeof import("./terminal-service"))["terminalService"],
 	"isAttached" | "getActiveBuffer"
 >;
 

@@ -13,9 +13,8 @@ import type { ReleaseInfo } from "../update-service";
 
 // Only the pipeline seam and helper install are mocked. The actual service,
 // frozen transport, download wrappers and source context remain in the path.
-const { createGithubUpdateDeadline, downloadGithubUpdateToFile: realPipeline } = await import(
-	"../github-release-patch-apply"
-);
+const { createGithubUpdateDeadline, downloadGithubUpdateToFile: realPipeline } =
+	await import("../github-release-patch-apply");
 const helperExports = { ...(await import("../../lib/helper-binaries")) };
 type PipelineOptions = Parameters<typeof realPipeline>[0];
 type HelperCall = { spec: HelperBinarySpec; options: DownloadHelperBinaryOptions };
@@ -72,9 +71,8 @@ mock.module("../../lib/helper-binaries", () => ({
 		return helperMode === "missing" ? null : "/mock/verified/zstd";
 	},
 }));
-const { downloadUpdate, getCurrentUpdateSourceIdentity, getUpdateDirectory } = await import(
-	"../update-service"
-);
+const { downloadUpdate, getCurrentUpdateSourceIdentity, getUpdateDirectory } =
+	await import("../update-service");
 const { resetUpdateCoordinationForTests } = await import("../update-coordinator");
 let whichSpy: ReturnType<typeof spyOn<typeof Bun, "which">>;
 let spawnSpy: ReturnType<typeof spyOn<typeof Bun, "spawn">>;
@@ -193,56 +191,60 @@ afterEach(() => {
 afterAll(() => mock.restore());
 
 describe("main downloadUpdate helper/transport wiring", () => {
-	test.each([
-		false,
-		true,
-	])("missing PATH zstd uses one frozen GitHub helper context and proxy (force=%s)", async (forceDownload) => {
-		const info = fixtureRelease();
-		seam = async (options, dependencies) => {
-			expect(options.currentVersion).toBe(APP_VERSION);
-			expect(options.release.sourceIdentity).toEqual(info.sourceIdentity);
-			expect(await dependencies.resolveZstd(options.signal)).toBe("/mock/verified/zstd");
-			if (!settings.update) throw new Error("Missing update settings");
-			settings.update.proxy = { mode: "direct" };
-			expect(await dependencies.resolveZstd(options.signal)).toBe("/mock/verified/zstd");
-			expect(helpers[1]?.options.context).toBe(helpers[0]?.options.context);
-			expect(helpers[0]?.options.context?.isCurrent()).toBe(true);
-			expect(helpers[0]?.options.context?.isTransportCurrent?.()).toBe(false);
-			const patchPath = `${options.outputPath}.probe-patch`;
-			try {
-				await dependencies.downloadPatch(
-					info._github?.patchChain?.[0] as GithubPatchStep,
-					patchPath,
-					{ signal: options.signal, timeoutMs: 2000 },
-				);
-				expect(readFileSync(patchPath)).toEqual(patchPayload);
-			} finally {
-				rmSync(patchPath, { force: true });
-			}
-			await dependencies.downloadFull(info, options.outputPath, {
-				signal: options.signal,
-				timeoutMs: 2000,
+	test.each([false, true])(
+		"missing PATH zstd uses one frozen GitHub helper context and proxy (force=%s)",
+		async (forceDownload) => {
+			const info = fixtureRelease();
+			seam = async (options, dependencies) => {
+				expect(options.currentVersion).toBe(APP_VERSION);
+				expect(options.release.sourceIdentity).toEqual(info.sourceIdentity);
+				expect(await dependencies.resolveZstd(options.signal)).toBe("/mock/verified/zstd");
+				if (!settings.update) throw new Error("Missing update settings");
+				settings.update.proxy = { mode: "direct" };
+				expect(await dependencies.resolveZstd(options.signal)).toBe("/mock/verified/zstd");
+				expect(helpers[1]?.options.context).toBe(helpers[0]?.options.context);
+				expect(helpers[0]?.options.context?.isCurrent()).toBe(true);
+				expect(helpers[0]?.options.context?.isTransportCurrent?.()).toBe(false);
+				const patchPath = `${options.outputPath}.probe-patch`;
+				try {
+					await dependencies.downloadPatch(
+						info._github?.patchChain?.[0] as GithubPatchStep,
+						patchPath,
+						{ signal: options.signal, timeoutMs: 2000 },
+					);
+					expect(readFileSync(patchPath)).toEqual(patchPayload);
+				} finally {
+					rmSync(patchPath, { force: true });
+				}
+				await dependencies.downloadFull(info, options.outputPath, {
+					signal: options.signal,
+					timeoutMs: 2000,
+				});
+				return "full";
+			};
+			const result = await downloadUpdate(info, undefined, {
+				forceDownload,
+				signal: parent.signal,
 			});
-			return "full";
-		};
-		const result = await downloadUpdate(info, undefined, { forceDownload, signal: parent.signal });
-		expect(result.success).toBe(true);
-		expect(helpers).toHaveLength(2);
-		expect(
-			helpers.every(
-				({ spec, options }) => spec.tool === "zstd" && options.bypassFailureCache === forceDownload,
-			),
-		).toBe(true);
-		expect(wireRequests).toHaveLength(4);
-		expect(
-			wireRequests.every(
-				({ init }) => init.proxy === "http://user:secret@update.proxy-fixture.example:3128/",
-			),
-		).toBe(true);
-		expect(wireRequests.every(({ init }) => init.signal && !init.signal.aborted)).toBe(true);
-		expect(result.preparedIdentity?.sourceIdentity).toEqual(info.sourceIdentity ?? null);
-		expect(JSON.stringify(result.preparedIdentity)).not.toContain("secret");
-	});
+			expect(result.success).toBe(true);
+			expect(helpers).toHaveLength(2);
+			expect(
+				helpers.every(
+					({ spec, options }) =>
+						spec.tool === "zstd" && options.bypassFailureCache === forceDownload,
+				),
+			).toBe(true);
+			expect(wireRequests).toHaveLength(4);
+			expect(
+				wireRequests.every(
+					({ init }) => init.proxy === "http://user:secret@update.proxy-fixture.example:3128/",
+				),
+			).toBe(true);
+			expect(wireRequests.every(({ init }) => init.signal && !init.signal.aborted)).toBe(true);
+			expect(result.preparedIdentity?.sourceIdentity).toEqual(info.sourceIdentity ?? null);
+			expect(JSON.stringify(result.preparedIdentity)).not.toContain("secret");
+		},
+	);
 
 	test("explicit mirror helper and main-program full delivery share the frozen mirror source", async () => {
 		if (!settings.update) throw new Error("Missing update settings");

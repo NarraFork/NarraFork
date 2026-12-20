@@ -35,7 +35,6 @@ import {
 	serverText,
 	settle,
 } from "./editor/outline-live-harness.browser-fixture";
-import type { FoldRowDom } from "./outline-mindmap.browser-fixture";
 import {
 	type MapEditor,
 	type MapHarness,
@@ -46,6 +45,7 @@ import {
 	startMapHarness,
 	stopMapHarness,
 } from "./outline-mindmap-harness.browser-fixture";
+import type { FoldRowDom } from "./outline-mindmap.browser-fixture";
 
 let h: MapHarness;
 
@@ -1387,8 +1387,7 @@ test("an unanswered question is never folded away; a closed row's count opens to
 		const mark = () =>
 			a.page.evaluate((selector) => {
 				const el = document.querySelector(selector) as
-					| (HTMLTextAreaElement & { __kept?: 1 })
-					| null;
+					(HTMLTextAreaElement & { __kept?: 1 }) | null;
 				if (!el) return null;
 				const kept = el.__kept === 1;
 				el.__kept = 1;

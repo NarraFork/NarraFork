@@ -10,9 +10,9 @@ import { useTranslation } from "react-i18next";
 import type { KnowledgeOpenSubmission, KnowledgePersonalEntrySummary } from "../../../lib/api";
 import { formatLocaleDateTime } from "../../../lib/intl-format";
 import { knowledgePersonalEntryDestination } from "../../../lib/knowledge-review-nav";
-import cardClasses from "../KnowledgeCards.module.css";
 import { SubmissionStatusBadge } from "../SubmissionStatusBadge";
 import { personalEntryDisplayTitle } from "./personal-entry-view";
+import cardClasses from "../KnowledgeCards.module.css";
 
 /** "Linked to «title»" / "Standalone · target" — shared by the list and the request rows. */
 export function PersonalEntryKindLabel({

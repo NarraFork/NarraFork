@@ -9,8 +9,8 @@ import {
 	type Mark,
 	type OutlineItem,
 	parseBlock,
-	type SourceMap,
 	serializeBody,
+	type SourceMap,
 } from "@shared/outline";
 import {
 	LIVE_STATUS_OF_TASK,

@@ -15,15 +15,15 @@ import {
 } from "../../../frontend/components/plugins/asset-shell";
 import { routePluginUiHostLocalRequest } from "../../../frontend/components/plugins/host-local-router";
 import {
+	RuntimeContext,
+	type RuntimeContextValue,
+} from "../../../frontend/components/plugins/plugin-ui-runtime-context";
+import {
 	PluginContributionStore,
 	toPluginUiContribution,
 } from "../../../frontend/components/plugins/PluginContributionStore";
 import { PluginDockPanelView } from "../../../frontend/components/plugins/PluginDockPanel";
 import { PluginUiSurfaceProvider } from "../../../frontend/components/plugins/PluginUiSurfaceContext";
-import {
-	RuntimeContext,
-	type RuntimeContextValue,
-} from "../../../frontend/components/plugins/plugin-ui-runtime-context";
 import type {
 	JsonValue,
 	PluginDockPanelParams,
@@ -296,32 +296,32 @@ function chromiumExecutable(): string {
 }
 
 describe("hostile iframe acceptance fixture", () => {
-	test.each([
-		"NF_TEST_CHROMIUM_PATH",
-		"PUPPETEER_EXECUTABLE_PATH",
-	] as const)("invalid explicit %s never falls back to another browser", (key) => {
-		const saved = {
-			NF_TEST_CHROMIUM_PATH: process.env.NF_TEST_CHROMIUM_PATH,
-			PUPPETEER_EXECUTABLE_PATH: process.env.PUPPETEER_EXECUTABLE_PATH,
-		};
-		try {
-			delete process.env.NF_TEST_CHROMIUM_PATH;
-			delete process.env.PUPPETEER_EXECUTABLE_PATH;
-			if (key === "NF_TEST_CHROMIUM_PATH") {
-				// This existing alternative must not hide the invalid authoritative path.
-				process.env.PUPPETEER_EXECUTABLE_PATH = import.meta.filename;
+	test.each(["NF_TEST_CHROMIUM_PATH", "PUPPETEER_EXECUTABLE_PATH"] as const)(
+		"invalid explicit %s never falls back to another browser",
+		(key) => {
+			const saved = {
+				NF_TEST_CHROMIUM_PATH: process.env.NF_TEST_CHROMIUM_PATH,
+				PUPPETEER_EXECUTABLE_PATH: process.env.PUPPETEER_EXECUTABLE_PATH,
+			};
+			try {
+				delete process.env.NF_TEST_CHROMIUM_PATH;
+				delete process.env.PUPPETEER_EXECUTABLE_PATH;
+				if (key === "NF_TEST_CHROMIUM_PATH") {
+					// This existing alternative must not hide the invalid authoritative path.
+					process.env.PUPPETEER_EXECUTABLE_PATH = import.meta.filename;
+				}
+				process.env[key] = join(hostileFixture, "missing-chromium-executable");
+				expect(() => chromiumExecutable()).toThrow("Configured Chromium path does not exist");
+				process.env[key] = "";
+				expect(() => chromiumExecutable()).toThrow("Configured Chromium path does not exist");
+			} finally {
+				for (const name of ["NF_TEST_CHROMIUM_PATH", "PUPPETEER_EXECUTABLE_PATH"] as const) {
+					if (saved[name] === undefined) delete process.env[name];
+					else process.env[name] = saved[name];
+				}
 			}
-			process.env[key] = join(hostileFixture, "missing-chromium-executable");
-			expect(() => chromiumExecutable()).toThrow("Configured Chromium path does not exist");
-			process.env[key] = "";
-			expect(() => chromiumExecutable()).toThrow("Configured Chromium path does not exist");
-		} finally {
-			for (const name of ["NF_TEST_CHROMIUM_PATH", "PUPPETEER_EXECUTABLE_PATH"] as const) {
-				if (saved[name] === undefined) delete process.env[name];
-				else process.env[name] = saved[name];
-			}
-		}
-	});
+		},
+	);
 
 	test("is a strict self-contained view package with distinct per-view assets", async () => {
 		const manifest = parseManifest(

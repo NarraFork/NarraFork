@@ -48,9 +48,9 @@ import {
 	SPEC_TASK_LOCK,
 	SPEC_TASK_LOCK_GAP,
 	SPEC_TASK_ROW_GAP,
+	specTaskChromeWidth,
 	type SpecTaskData,
 	type SpecTaskRow,
-	specTaskChromeWidth,
 	specTaskRows,
 } from "../measure/measure-spec-task";
 import type { MeasuredElement } from "../prepared-block";
@@ -121,7 +121,7 @@ export function RenderSpecTask({
 			}}
 		>
 			{rows.map((row, index) => (
-				// biome-ignore lint/suspicious/noArrayIndexKey: rows are a stable ordered list
+				// rows are a stable ordered list
 				<SpecTaskRowView key={index} row={row} innerWidth={innerWidth} live={live} />
 			))}
 		</div>

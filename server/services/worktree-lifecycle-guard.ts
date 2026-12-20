@@ -849,9 +849,8 @@ export async function withProjectRetirement<T>(
 			async () => {
 				const { db } = await import("../db");
 				// Both sides of the transactional hand-off must be read from a single snapshot.
-				const { narratorWorktreeResources, narratorWorktreeRetirements } = await import(
-					"../db/schema"
-				);
+				const { narratorWorktreeResources, narratorWorktreeRetirements } =
+					await import("../db/schema");
 				const scopedResource = await readQueryFirst(
 					db
 						.select({

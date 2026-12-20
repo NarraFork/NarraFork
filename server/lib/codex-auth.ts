@@ -83,7 +83,7 @@ function pfetch(
 	const target = typeof input === "string" || input instanceof URL ? input : input.url;
 	const effective = proxy ? applyProxyExemptions(proxy, target) : undefined;
 	if (effective) {
-		// biome-ignore lint/suspicious/noExplicitAny: Bun-specific `proxy` extension on RequestInit
+		// Bun-specific `proxy` extension on RequestInit
 		return fetch(input, { ...init, proxy: effective } as any);
 	}
 	return fetch(input, init);

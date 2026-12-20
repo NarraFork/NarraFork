@@ -15,9 +15,8 @@ mock.module("../agent-runtime/postgres-runtime-publication", () => ({
 		},
 	}),
 }));
-const { getRuntimePublicationService, runtimePublication } = await import(
-	"../agent-runtime/publication"
-);
+const { getRuntimePublicationService, runtimePublication } =
+	await import("../agent-runtime/publication");
 runtimePublication.stop();
 
 let invalidations = 0;

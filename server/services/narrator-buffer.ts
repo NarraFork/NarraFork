@@ -12,8 +12,8 @@ import {
 import { readFile, rm, stat } from "node:fs/promises";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import {
-	type BufferQueueMode,
 	bufferedModePatch,
+	type BufferQueueMode,
 	ordinaryBufferReorder,
 	resolveBufferQueueMode,
 } from "@shared/buffer-queue-mode";
@@ -149,9 +149,7 @@ function copyMediaRef(item: MediaRef, fallbackNarratorId?: string): MediaRef {
 
 type StagingAwareMailbox = RuntimeQueuePort["mailbox"] & RuntimeMailboxStagingLookup;
 type StagingResolution =
-	| { kind: "owned"; row: RuntimeMailboxRow }
-	| { kind: "absent" }
-	| { kind: "unknown" };
+	{ kind: "owned"; row: RuntimeMailboxRow } | { kind: "absent" } | { kind: "unknown" };
 
 /** The bound PostgreSQL queue port, or undefined on SQLite. Throws on explicit-PG-unbound. */
 function pgQueue(): RuntimeQueuePort | undefined {
@@ -1674,17 +1672,15 @@ export async function takeBufferedMessageForIndependentCommand(
 		)
 			return projectMailboxUserMessage(row);
 		const claim = options.claimed;
-		if (
-			!(
-				row.state === "queued" ||
-				(row.state === "failed" && options.retry === true) ||
-				(row.state === "claimed" &&
-					claim?.id === row.id &&
-					claim.narratorId === narratorId &&
-					claim.token === row.claimToken &&
-					claim.epoch === row.claimEpoch)
-			)
-		)
+		if (!(
+			row.state === "queued" ||
+			(row.state === "failed" && options.retry === true) ||
+			(row.state === "claimed" &&
+				claim?.id === row.id &&
+				claim.narratorId === narratorId &&
+				claim.token === row.claimToken &&
+				claim.epoch === row.claimEpoch)
+		))
 			return undefined;
 		const message = projectMailboxUserMessage(row);
 		if (!accepts(message)) return undefined;

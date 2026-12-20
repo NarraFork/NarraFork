@@ -48,9 +48,8 @@ describe("cleanupForWorktree", () => {
 	});
 
 	test("the retirement reservation rejects terminal creation before a PTY or row is allocated", async () => {
-		const { withLifecycleGuardPorts, withProtectionReservation } = await import(
-			"../worktree-lifecycle-guard"
-		);
+		const { withLifecycleGuardPorts, withProtectionReservation } =
+			await import("../worktree-lifecycle-guard");
 		sqlite.run("INSERT INTO narrators (id,cwd,created_at,updated_at) VALUES ('owner',?,?,?)", [
 			`${CHECKOUT}/nested`,
 			NOW,

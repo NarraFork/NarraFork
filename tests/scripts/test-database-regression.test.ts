@@ -22,10 +22,10 @@ import {
 	BATCH_STAGE2,
 	BATCHES,
 	buildChildEnv,
-	type ClassifyInput,
 	capList,
 	capOptionalText,
 	capText,
+	type ClassifyInput,
 	classifyRunOutcome,
 	looksLikeFilterMiss,
 	MAX_CONCURRENCY,
@@ -34,9 +34,9 @@ import {
 	MAX_SKIPPED_NAMES_PER_FILE,
 	MAX_TEST_NAME_CHARS,
 	NON_PASS_STATUSES,
-	PREFLIGHT_FILE,
 	parseCliArgs,
 	parseJunit,
+	PREFLIGHT_FILE,
 	readBoundedStream,
 	resolveConcurrency,
 	resolveFileList,
@@ -598,6 +598,25 @@ describe("end-to-end subprocess behaviour", () => {
 		});
 		expect(result.status).toBe("crash");
 		expect(result.exitCode).not.toBe(0);
+		expect(result.failures.items[0].message?.text).toContain("boom at import");
+	});
+
+	test("a real test named like Bun's unhandled error marker is still a test failure", async () => {
+		fixture(
+			"named-error.test.ts",
+			'import { test } from "bun:test";\n' +
+				'test("(unhandled error)", () => { throw new Error("inside test"); });\n',
+		);
+		const result = await runTestFile({
+			file: "named-error.test.ts",
+			cwd: workspace,
+			timeoutMs: 30_000,
+			outputCapBytes: 64 * 1024,
+			reportDir: freshReportDir("named-error"),
+		});
+		expect(result.status).toBe("fail");
+		expect(result.failures.items[0].line).toBe(2);
+		expect(result.failures.items[0].message?.text).toContain("inside test");
 	});
 
 	test("a skip/todo-only fixture is not a pass", async () => {

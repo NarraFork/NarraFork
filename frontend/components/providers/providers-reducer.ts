@@ -351,10 +351,10 @@ export function providersReducer(state: ProvidersState, action: ProvidersAction)
 
 		case "INIT_FROM_SETTINGS": {
 			if (state.initialized) return state;
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic settings JSON
+			// dynamic settings JSON
 			const s: any = action.settings;
 
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+			// dynamic JSON structure
 			const openai = (s.openaiProviders ?? []).map((p: any) => ({
 				id: p.id ?? "",
 				name: p.name ?? "",
@@ -375,7 +375,7 @@ export function providersReducer(state: ProvidersState, action: ProvidersAction)
 				disabled: p.disabled ?? false,
 			}));
 
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+			// dynamic JSON structure
 			const anthropic = (s.anthropicProviders ?? []).map((p: any) => ({
 				id: p.id ?? "",
 				name: p.name ?? "",
@@ -394,7 +394,7 @@ export function providersReducer(state: ProvidersState, action: ProvidersAction)
 			}));
 
 			const gemini = (Array.isArray(s.geminiProviders) ? s.geminiProviders : []).map(
-				// biome-ignore lint/suspicious/noExplicitAny: dynamic settings JSON
+				// dynamic settings JSON
 				(p: any) => ({
 					...p,
 					protocol: "gemini-compatible" as const,
@@ -414,7 +414,7 @@ export function providersReducer(state: ProvidersState, action: ProvidersAction)
 					: deriveCustomApiProvidersFromLegacy(openai, anthropic, gemini);
 			const splitCustomApiProviders = deriveSplitProviders(customApiProviders);
 
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+			// dynamic JSON structure
 			const nug = (s.nugProviders ?? []).map((p: any) => ({
 				toolResultImages:
 					p.toolResultImages === "off" ||
@@ -440,7 +440,7 @@ export function providersReducer(state: ProvidersState, action: ProvidersAction)
 				egressAllowDirectFallback: p.egressAllowDirectFallback,
 			}));
 
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+			// dynamic JSON structure
 			const agent: any = s.agent ?? {};
 			// Legacy migration: convert old-format hidden model names (without provider prefix)
 			// to new prefixed format. Bare claude names resolve to the Anthropic provider.
@@ -458,7 +458,7 @@ export function providersReducer(state: ProvidersState, action: ProvidersAction)
 				return `openai:${v}`;
 			});
 
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+			// dynamic JSON structure
 			const custom = (agent.customModels ?? []).map((m: any) => ({
 				value: m.value?.includes(":") ? m.value : `${m.provider ?? "openai"}:${m.value}`,
 				label: m.label ?? "",
@@ -774,8 +774,7 @@ export function useProvidersDispatch(dispatch: React.Dispatch<ProvidersAction>) 
 	const setCustomApiProviders = useCallback(
 		(
 			updater:
-				| CustomApiProviderState[]
-				| ((prev: CustomApiProviderState[]) => CustomApiProviderState[]),
+				CustomApiProviderState[] | ((prev: CustomApiProviderState[]) => CustomApiProviderState[]),
 		) => dispatch({ type: "SET_CUSTOM_API_PROVIDERS", providers: updater }),
 		[dispatch],
 	);
@@ -789,8 +788,7 @@ export function useProvidersDispatch(dispatch: React.Dispatch<ProvidersAction>) 
 	const setAnthropicProviders = useCallback(
 		(
 			updater:
-				| AnthropicProviderState[]
-				| ((prev: AnthropicProviderState[]) => AnthropicProviderState[]),
+				AnthropicProviderState[] | ((prev: AnthropicProviderState[]) => AnthropicProviderState[]),
 		) => dispatch({ type: "SET_ANTHROPIC_PROVIDERS", providers: updater }),
 		[dispatch],
 	);

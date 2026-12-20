@@ -13,16 +13,16 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { MantineProvider } from "@mantine/core";
 import {
 	classifyToolDetail,
-	type ToolCappedDetail,
 	toolBodyId,
+	type ToolCappedDetail,
 } from "@shared/pretext-layout/tool-detail";
 import { parseHTML } from "linkedom";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { MeasuredSubagent } from "../measure/measure-subagent";
 import type { MeasuredToolCall } from "../measure/measure-tool-call";
 import {
-	type MeasuredTraceRow,
 	measureActivityTrace,
+	type MeasuredTraceRow,
 	TRACE_ROW_HEIGHT,
 } from "../measure/measure-tool-run";
 import { installCanvasStub } from "../measure/test-canvas-stub";

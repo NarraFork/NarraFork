@@ -7,8 +7,8 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
-	ApiError,
 	api,
+	ApiError,
 	type BlacklistCmd,
 	type BlacklistDir,
 	type PaginatedNarrators,
@@ -27,8 +27,8 @@ import {
 	type RevertPlanFile,
 	type RevertPlanPreviewIssue,
 	type RevertScopePreviews,
-	type ToolCallDetailRef,
 	toolCallDetailQueryKey,
+	type ToolCallDetailRef,
 } from "../lib/api/narrators";
 import type {
 	CommandBlacklistRuleInput,

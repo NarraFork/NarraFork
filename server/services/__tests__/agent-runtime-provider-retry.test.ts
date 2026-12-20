@@ -30,9 +30,8 @@ const { db, sqlite } = await import("../../db");
 const { closePrefixSnapshotStore } = await import("../narrator-prefix-snapshots");
 const { settings, usesStatefulModel } = await import("../../lib/settings");
 const { runAgentLoopUnlocked } = await import("../agent-runtime/orchestrator");
-const { tryClaimExecution, getExecutionOwner, setRunControl } = await import(
-	"../agent-runtime/ownership"
-);
+const { tryClaimExecution, getExecutionOwner, setRunControl } =
+	await import("../agent-runtime/ownership");
 const { activeNarrators } = await import("../narrator-session-state");
 const { backgroundOccupancyStore } = await import("../background-occupancy-store");
 const { narratorService } = await import("../narrator-service");

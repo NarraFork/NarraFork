@@ -25,8 +25,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { installCanvasStub } from "./measure/test-canvas-stub";
 import { clearPretextDocumentCache, peekCachedPretextDocument } from "./pretext-document-cache";
 import {
-	type PretextDocumentFetchPage,
 	preloadPretextDocumentTail,
+	type PretextDocumentFetchPage,
 } from "./pretext-document-loader";
 import type { PretextDocumentView, UsePretextDocumentResult } from "./usePretextDocument";
 import { usePretextDocument } from "./usePretextDocument";

@@ -164,22 +164,22 @@ describe("WorkspaceTitleGenerator", () => {
 		expect(document.body.textContent).not.toContain("workspaceTitleReplaceHint");
 	});
 
-	test.each([
-		"manual",
-		"auto",
-	] as const)("%s title requires explicit confirmation", async (source) => {
-		await render({ titleSource: source });
-		await click();
-		await finish();
-		expect(document.body.textContent).toContain("Generated title");
-		expect(document.body.textContent).toContain("workspaceTitleReplaceHint");
-		expect(updateSpy).not.toHaveBeenCalled();
-		await click("workspaceTitleReplace");
-		expect(updateSpy).toHaveBeenCalledWith("workspace-1", {
-			title: "Generated title",
-			expectedTitleRevision: 7,
-		});
-	});
+	test.each(["manual", "auto"] as const)(
+		"%s title requires explicit confirmation",
+		async (source) => {
+			await render({ titleSource: source });
+			await click();
+			await finish();
+			expect(document.body.textContent).toContain("Generated title");
+			expect(document.body.textContent).toContain("workspaceTitleReplaceHint");
+			expect(updateSpy).not.toHaveBeenCalled();
+			await click("workspaceTitleReplace");
+			expect(updateSpy).toHaveBeenCalledWith("workspace-1", {
+				title: "Generated title",
+				expectedTitleRevision: 7,
+			});
+		},
+	);
 
 	test("cancel dismisses the candidate without renaming", async () => {
 		await render({ titleSource: "manual" });
@@ -217,18 +217,18 @@ describe("WorkspaceTitleGenerator", () => {
 		);
 	});
 
-	test.each([
-		"default",
-		"manual",
-	] as const)("entering then abandoning edit invalidates an in-flight %s generation", async (source) => {
-		await render({ titleSource: source });
-		await click();
-		await render({ editing: true });
-		await render({ editing: false });
-		await finish();
-		expect(updateSpy).not.toHaveBeenCalled();
-		expect(document.body.textContent).not.toContain("Generated title");
-	});
+	test.each(["default", "manual"] as const)(
+		"entering then abandoning edit invalidates an in-flight %s generation",
+		async (source) => {
+			await render({ titleSource: source });
+			await click();
+			await render({ editing: true });
+			await render({ editing: false });
+			await finish();
+			expect(updateSpy).not.toHaveBeenCalled();
+			expect(document.body.textContent).not.toContain("Generated title");
+		},
+	);
 
 	test("a title revision change during generation rejects the response", async () => {
 		await render();

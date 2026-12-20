@@ -63,9 +63,8 @@ await dbFixture.ready;
 const realDbModule = { ...(await import("../../../db")) };
 mock.module("../../../db", () => ({ db, sqlite }));
 
-const { registrationCodeService, hashRegistrationCode } = await import(
-	"../../registration-code-service"
-);
+const { registrationCodeService, hashRegistrationCode } =
+	await import("../../registration-code-service");
 const { sqliteRegistrationAccountStore } = await import("../../registration/sqlite-account-store");
 const { registrationAccountStore } = await import("../../registration/store");
 

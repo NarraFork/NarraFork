@@ -9,10 +9,10 @@ import { isNugPaymentContext } from "@shared/nug-payment";
 import type { TextDocumentStreamUpdate } from "@shared/pretext-layout/text-document";
 import { coerceProgressSnapshot, type ProgressSnapshot } from "@shared/progress-phase";
 import {
-	type ReasoningTranslationPatch,
-	type ReasoningTranslationStatusFrame,
 	readReasoningTranslationPatch,
 	readReasoningTranslationStatus,
+	type ReasoningTranslationPatch,
+	type ReasoningTranslationStatusFrame,
 } from "@shared/reasoning-translation";
 import { readStreamingEditOrigin, type StreamingEditOrigin } from "@shared/streaming-edit-origin";
 import {
@@ -1559,28 +1559,13 @@ export function useNarratorWS(
 					case "reflection_overrides_changed":
 						callbackOwner.callbacks.onReflectionOverridesChanged?.({
 							planReflectionAutoApproveOverride: data.planReflectionAutoApproveOverride as
-								| "inherit"
-								| "on"
-								| "off"
-								| undefined,
+								"inherit" | "on" | "off" | undefined,
 							dangerReflectionOverride: data.dangerReflectionOverride as
-								| "inherit"
-								| "on"
-								| "off"
-								| "light"
-								| "standard"
-								| "strict"
-								| undefined,
+								"inherit" | "on" | "off" | "light" | "standard" | "strict" | undefined,
 							questionReflectionOverride: data.questionReflectionOverride as
-								| "inherit"
-								| "on"
-								| "off"
-								| undefined,
+								"inherit" | "on" | "off" | undefined,
 							compactUsePrimaryModelOverride: data.compactUsePrimaryModelOverride as
-								| "inherit"
-								| "on"
-								| "off"
-								| undefined,
+								"inherit" | "on" | "off" | undefined,
 						});
 						break;
 					case "compacting":
@@ -1698,11 +1683,7 @@ export function useNarratorWS(
 							providerPrefix: data.providerPrefix as string | undefined,
 							nugModelId: data.nugModelId as string | undefined,
 							waitKind: data.waitKind as
-								| "credentials"
-								| "quota"
-								| "capacity"
-								| "rate_limit"
-								| undefined,
+								"credentials" | "quota" | "capacity" | "rate_limit" | undefined,
 							quotaProvider: data.quotaProvider as "kimi" | "opencode" | undefined,
 							resumeAt: data.resumeAt as number | undefined,
 							quotaBucket: data.quotaBucket as string | undefined,
@@ -1713,11 +1694,7 @@ export function useNarratorWS(
 							model: data.model as string,
 							nugModelId: data.nugModelId as string | undefined,
 							waitKind: data.waitKind as
-								| "credentials"
-								| "quota"
-								| "capacity"
-								| "rate_limit"
-								| undefined,
+								"credentials" | "quota" | "capacity" | "rate_limit" | undefined,
 							quotaProvider: data.quotaProvider as "kimi" | "opencode" | undefined,
 						});
 						break;
@@ -1964,11 +1941,7 @@ export function useNarratorWS(
 								model: data.model as string,
 								nugModelId: data.nugModelId as string | undefined,
 								waitKind: data.waitKind as
-									| "credentials"
-									| "quota"
-									| "capacity"
-									| "rate_limit"
-									| undefined,
+									"credentials" | "quota" | "capacity" | "rate_limit" | undefined,
 								quotaProvider: data.quotaProvider as "kimi" | "opencode" | undefined,
 								quotaBucket: data.quotaBucket as string | undefined,
 								resumeAt: data.resumeAt as number | undefined,
@@ -1982,11 +1955,7 @@ export function useNarratorWS(
 								model: data.model as string,
 								nugModelId: data.nugModelId as string | undefined,
 								waitKind: data.waitKind as
-									| "credentials"
-									| "quota"
-									| "capacity"
-									| "rate_limit"
-									| undefined,
+									"credentials" | "quota" | "capacity" | "rate_limit" | undefined,
 								quotaProvider: data.quotaProvider as "kimi" | "opencode" | undefined,
 							},
 						);
@@ -2300,7 +2269,7 @@ export function useNarratorsListWS(
 	const listenerHandleRef = useRef<ListenerHandle | null>(null);
 	const globalListenerHandleRef = useRef<ListenerHandle | null>(null);
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: idsKey is a stable memoized serialization of narratorIds
+	// idsKey is a stable memoized serialization of narratorIds
 	useEffect(() => {
 		if (!narratorIds.length) {
 			// No narrators to watch — release any stale subscription/listener from a previous run.

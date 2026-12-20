@@ -220,12 +220,14 @@ withTypescript("real structural worker", () => {
 			message: /Structural parser returned no tree/,
 		},
 	] as const) {
-		test(fault.name, async () => {
-			const core = new URL("../tree-sitter-core.ts", import.meta.url).href;
-			const parsers = new URL("../parser-pool.ts", import.meta.url).href;
-			const runtime = new URL("../tree-sitter-runtime.ts", import.meta.url).href;
-			const worker = new Worker(
-				`
+		test(
+			fault.name,
+			async () => {
+				const core = new URL("../tree-sitter-core.ts", import.meta.url).href;
+				const parsers = new URL("../parser-pool.ts", import.meta.url).href;
+				const runtime = new URL("../tree-sitter-runtime.ts", import.meta.url).href;
+				const worker = new Worker(
+					`
 				const { parentPort, workerData, threadId } = require("node:worker_threads");
 				(async () => {
 					const { handleStructuralRequest } = await import(${JSON.stringify(core)});
@@ -254,35 +256,37 @@ withTypescript("real structural worker", () => {
 					}
 				})().catch(error => { throw error; });
 			`,
-				{
-					eval: true,
-					workerData: { fault: fault.kind, operation: fault.operation, doc: document() },
-				},
-			);
-			let timeout: ReturnType<typeof setTimeout> | undefined;
-			try {
-				const result = await new Promise<{
-					rejected: boolean;
-					threadId: number;
-					injectedCalls: number;
-					name?: string;
-					message?: string;
-				}>((resolve, reject) => {
-					timeout = setTimeout(() => reject(new Error("Core failure probe timed out")), 15_000);
-					worker.once("message", resolve);
-					worker.once("error", reject);
-					worker.once("exit", (code) => reject(new Error(`Core failure probe exited: ${code}`)));
-				});
-				expect(result.threadId).toBeGreaterThan(0);
-				expect(result.injectedCalls).toBe(1);
-				expect(result.rejected).toBe(true);
-				expect(result.name).toBe("Error");
-				expect(result.message).toMatch(fault.message);
-			} finally {
-				clearTimeout(timeout);
-				await worker.terminate();
-			}
-		}, 30_000);
+					{
+						eval: true,
+						workerData: { fault: fault.kind, operation: fault.operation, doc: document() },
+					},
+				);
+				let timeout: ReturnType<typeof setTimeout> | undefined;
+				try {
+					const result = await new Promise<{
+						rejected: boolean;
+						threadId: number;
+						injectedCalls: number;
+						name?: string;
+						message?: string;
+					}>((resolve, reject) => {
+						timeout = setTimeout(() => reject(new Error("Core failure probe timed out")), 15_000);
+						worker.once("message", resolve);
+						worker.once("error", reject);
+						worker.once("exit", (code) => reject(new Error(`Core failure probe exited: ${code}`)));
+					});
+					expect(result.threadId).toBeGreaterThan(0);
+					expect(result.injectedCalls).toBe(1);
+					expect(result.rejected).toBe(true);
+					expect(result.name).toBe("Error");
+					expect(result.message).toMatch(fault.message);
+				} finally {
+					clearTimeout(timeout);
+					await worker.terminate();
+				}
+			},
+			30_000,
+		);
 	}
 
 	test("sequential outline and statistics requests reuse the same real worker thread", async () => {

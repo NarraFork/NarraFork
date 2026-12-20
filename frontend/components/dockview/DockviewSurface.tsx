@@ -71,7 +71,7 @@ const NARRAFORK_DOCKVIEW_THEME = {
 
 export interface DockviewSurfaceProps {
 	/** Panel component registry passed to DockviewReact. */
-	// biome-ignore lint/suspicious/noExplicitAny: dockview panel registry is heterogeneous
+	// dockview panel registry is heterogeneous
 	components: Record<string, React.FunctionComponent<IDockviewPanelProps<any>>>;
 	/** Called once the DockviewApi is ready (after internal wiring). */
 	onReady?: (api: DockviewApi) => void;

@@ -787,9 +787,8 @@ export async function delegateOutlineTask(args: {
 		toolCallId: args.toolCallId,
 		locale: args.locale,
 	};
-	const { getRuntimeRegistration, setRuntimeRegistration } = await import(
-		"../narrator-runtime-registration"
-	);
+	const { getRuntimeRegistration, setRuntimeRegistration } =
+		await import("../narrator-runtime-registration");
 	const current = await getRuntimeRegistration(subagentId);
 	await setRuntimeRegistration(subagentId, {
 		...(current ?? { version: 1 as const }),
@@ -1291,7 +1290,7 @@ export async function attachDelegatedReport(args: {
 async function reportSize(store: OutlineStore, spaceId: string, id: string): Promise<number> {
 	const max = OUTLINE_DELEGATION_LIMITS.reportBlocksCounted;
 	let count = 1;
-	for (let level = [id]; level.length > 0 && count < max; ) {
+	for (let level = [id]; level.length > 0 && count < max;) {
 		const below = await store.listChildMetas(spaceId, level, max - count);
 		count += below.length;
 		level = below.map((block) => block.id);

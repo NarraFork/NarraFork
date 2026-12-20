@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { ApiError } from "./api/client";
 import { describeApiError, hasDistinctRawMessage } from "./api-error";
+import { ApiError } from "./api/client";
 
 /**
  * A `t` that resolves against the real `errors.json` bundles.

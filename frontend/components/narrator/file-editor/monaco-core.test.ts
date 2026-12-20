@@ -4,15 +4,15 @@ import type { editor, IPosition } from "monaco-editor/editor/editor.api";
 import { resolveMonacoLanguage } from "./monaco-languages";
 import { loadMonaco } from "./monaco-loader";
 import {
-	MonacoNavigationHighlight,
 	monacoFileSelection,
 	monacoFileSelectionRange,
+	MonacoNavigationHighlight,
 	monacoNavigationLines,
 } from "./monaco-navigation";
 import {
 	MONACO_LONG_LINE_LIMIT,
-	MonacoLongLineTracker,
 	monacoEditorOptions,
+	MonacoLongLineTracker,
 } from "./monaco-profile";
 
 function textModel(text: string) {

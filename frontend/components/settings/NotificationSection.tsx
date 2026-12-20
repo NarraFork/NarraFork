@@ -30,9 +30,9 @@ import {
 } from "../../lib/notification-sound";
 import { normalizeUrlProtocol } from "../../lib/url";
 
-// biome-ignore lint/suspicious/noExplicitAny: dynamic prefs type
+// dynamic prefs type
 type AnyPrefs = any;
-// biome-ignore lint/suspicious/noExplicitAny: mutation hook type
+// mutation hook type
 type AnyMutation = UseMutationResult<any, any, any, any>;
 
 export interface NotificationSectionProps {

@@ -104,9 +104,8 @@ mock.module("../narrator-service", () => ({
 	},
 }));
 
-const { persistBrowserSessionsForUpdate, restoreBrowserSessionsAfterUpdate } = await import(
-	"../browser-session-recovery"
-);
+const { persistBrowserSessionsForUpdate, restoreBrowserSessionsAfterUpdate } =
+	await import("../browser-session-recovery");
 
 describe("browser session update recovery", () => {
 	beforeEach(() => {

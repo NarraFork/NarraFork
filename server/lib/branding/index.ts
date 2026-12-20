@@ -8,8 +8,8 @@
 import {
 	normalizeBrandIconColor,
 	normalizeBrandName,
-	type ResolvedBranding,
 	resolveBranding,
+	type ResolvedBranding,
 } from "@shared/branding";
 import type { NarraForkSettings } from "../settings/types";
 import { clearBrandIconCache } from "./icons";

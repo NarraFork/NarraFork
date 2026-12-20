@@ -9,8 +9,8 @@
 
 import { describe, expect, it } from "bun:test";
 import {
-	type MessageWithBody,
 	messageBody,
+	type MessageWithBody,
 	rowWithElements,
 } from "@shared/narrator-blocks/message-blocks";
 import type { AppendCandidate } from "./vlist-message-append";
@@ -116,23 +116,23 @@ describe("upsertLoadedMessage preserves subagent file evidence", () => {
 		);
 		for (const next of activities(result.messages[0])) expect(next?.fileChanges).toBeUndefined();
 	});
-	it.each([
-		{},
-		{ executionAttempt: null },
-	])("keeps attempt ownership across sparse updates before retry: %j", (sparseExtra) => {
-		const previous = toolMessage("m1", "fail", {
-			executionAttempt: 1,
-			_subagentActivity: activity,
-		});
-		const sparse = upsertLoadedMessage([previous], toolMessage("m1", "running", sparseExtra));
-		for (const summary of activities(sparse.messages[0]))
-			expect(summary?.fileChanges).toEqual(fileChanges);
-		const retry = upsertLoadedMessage(
-			sparse.messages,
-			toolMessage("m1", "initializing", { executionAttempt: 2 }),
-		);
-		for (const summary of activities(retry.messages[0])) expect(summary).toBeUndefined();
-	});
+	it.each([{}, { executionAttempt: null }])(
+		"keeps attempt ownership across sparse updates before retry: %j",
+		(sparseExtra) => {
+			const previous = toolMessage("m1", "fail", {
+				executionAttempt: 1,
+				_subagentActivity: activity,
+			});
+			const sparse = upsertLoadedMessage([previous], toolMessage("m1", "running", sparseExtra));
+			for (const summary of activities(sparse.messages[0]))
+				expect(summary?.fileChanges).toEqual(fileChanges);
+			const retry = upsertLoadedMessage(
+				sparse.messages,
+				toolMessage("m1", "initializing", { executionAttempt: 2 }),
+			);
+			for (const summary of activities(retry.messages[0])) expect(summary).toBeUndefined();
+		},
+	);
 	it("does not restore a tool block removed by an authoritative edit", () => {
 		const previous = toolMessage("m1", "running", { _subagentActivity: activity });
 		const incoming = rowWithElements(

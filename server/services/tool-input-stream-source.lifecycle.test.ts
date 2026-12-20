@@ -486,36 +486,42 @@ test("throwing scalar-only historical diagnostic sink cannot replace publication
 test.each([
 	["crash", "TEXT_DOCUMENT_WORKER_FAILED"],
 	["invalid", "TEXT_DOCUMENT_WORKER_PROTOCOL"],
-])("running worker %s does not become empty success or replay its historical read", async (mode, code) => {
-	const { path, runtime } = await fixture();
-	const state = new Int32Array(new SharedArrayBuffer(20));
-	const launch = WorkerHandle.thread;
-	spies.push(
-		spyOn(WorkerHandle, "thread").mockImplementation(() => {
-			const handle = launch(new URL("./git-current-baseline-session.fixture.ts", import.meta.url), {
-				workerData: { mode, state: state.buffer },
-			});
-			handles.push(handle);
-			return handle;
-		}),
-	);
-	let sinkCalls = 0;
-	await expect(
-		runtime.stream(
-			path,
-			identity,
-			async () => {
-				sinkCalls++;
-			},
-			controller().signal,
-			10_000,
-		),
-	).rejects.toMatchObject({ code });
-	await handles[0].exited;
-	expect(handles).toHaveLength(1);
-	expect(Atomics.load(state, 1)).toBe(1);
-	expect(sinkCalls).toBe(0);
-});
+])(
+	"running worker %s does not become empty success or replay its historical read",
+	async (mode, code) => {
+		const { path, runtime } = await fixture();
+		const state = new Int32Array(new SharedArrayBuffer(20));
+		const launch = WorkerHandle.thread;
+		spies.push(
+			spyOn(WorkerHandle, "thread").mockImplementation(() => {
+				const handle = launch(
+					new URL("./git-current-baseline-session.fixture.ts", import.meta.url),
+					{
+						workerData: { mode, state: state.buffer },
+					},
+				);
+				handles.push(handle);
+				return handle;
+			}),
+		);
+		let sinkCalls = 0;
+		await expect(
+			runtime.stream(
+				path,
+				identity,
+				async () => {
+					sinkCalls++;
+				},
+				controller().signal,
+				10_000,
+			),
+		).rejects.toMatchObject({ code });
+		await handles[0].exited;
+		expect(handles).toHaveLength(1);
+		expect(Atomics.load(state, 1)).toBe(1);
+		expect(sinkCalls).toBe(0);
+	},
+);
 
 test("HMR retains the real owner and old untracked shape fails closed without losing its aliases", async () => {
 	const first = await import("./tool-input-stream-source");

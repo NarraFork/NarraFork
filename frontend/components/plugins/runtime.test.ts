@@ -94,95 +94,97 @@ describe("PluginUiSession", () => {
 	] satisfies Array<{
 		binding: PluginDockPanelParams["binding"];
 		transparent: boolean;
-	}>)("derives transparent presentation only from the host binding: %j", ({
-		binding,
-		transparent,
-	}) => {
-		const session = new PluginUiSession({
-			params: { ...params, binding, viewState: { transparent: true, surface: "overlay" } },
-			contribution: { ...contribution, surfaces: ["overlay"] },
-		});
-		try {
-			for (const reload of [false, true]) {
-				if (reload) session.reload();
-				const { document } = parseHTML(session.getSrcdoc());
-				expect(document.getElementById("plugin-shell-splash") === null).toBe(transparent);
-				expect(
-					document.head.querySelector("style")?.textContent?.includes("background:transparent"),
-				).toBe(transparent);
-			}
-		} finally {
-			session.dispose();
-		}
-	});
-
-	for (const overlay of [false, true]) {
-		test.each([
-			false,
-			true,
-		])(`actual shell asset failure crashes and cancels work (overlay=${overlay}, host runtime=%s)`, async (hostRuntime) => {
-			const notifications: UiRpcNotification[] = [];
-			const states: string[] = [];
-			let requestSignal: AbortSignal | undefined;
+	}>)(
+		"derives transparent presentation only from the host binding: %j",
+		({ binding, transparent }) => {
 			const session = new PluginUiSession({
-				params: overlay
-					? { ...params, binding: { kind: "host-surface", surface: "overlay" } }
-					: params,
-				contribution: {
-					...contribution,
-					...(hostRuntime ? { runtime: "host-react" as const } : {}),
-				},
-				onStateChange: (snapshot) => states.push(snapshot.status),
-				onNotification: (_params, notification) => notifications.push(notification),
-				onRequest: ({ signal }) => {
-					requestSignal = signal;
-					return new Promise((_resolve, reject) =>
-						signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true }),
-					);
-				},
+				params: { ...params, binding, viewState: { transparent: true, surface: "overlay" } },
+				contribution: { ...contribution, surfaces: ["overlay"] },
 			});
-			const shell = shellIframe(session);
 			try {
-				session.attach(shell.iframe);
-				await waitFor(() => shell.document.querySelector("script[src]") !== null);
-				expect(session.getSnapshot().status).toBe("ready");
-				shell.post({
-					protocol: "narrafork.ui/1",
-					kind: "request",
-					id: "in_flight",
-					method: "context.get",
-				});
-				await waitFor(() => requestSignal !== undefined);
-				const pending = session.request("slow").catch((error: Error) => error.message);
-				const src = shell.document.querySelector("script[src]")?.getAttribute("src");
-				if (!src) throw new Error("Shell did not load an asset");
-				if (hostRuntime) expect(src).not.toBe(contribution.entryUrl);
-				else expect(src).toBe(contribution.entryUrl);
-				shell.fire(src, "error");
-				await waitFor(() => session.getSnapshot().status === "crashed");
-				expect(session.getSnapshot()).toMatchObject({
-					status: "crashed",
-					error: hostRuntime ? "runtime-load-failed" : "asset-load-failed",
-					diagnosticId: expect.stringContaining("pui_"),
-				});
-				expect(states).toEqual(["connecting", "ready", "crashed"]);
-				expect(requestSignal?.aborted).toBe(true);
-				expect(await pending).toBe("Plugin UI session disposed");
-				expect(notifications).toHaveLength(1);
-				expect(notifications[0].method).toBe("plugin.lifecycle");
-				await expect(session.request("context.get")).rejects.toThrow("not ready");
-				if (overlay) expect(shell.document.getElementById("plugin-shell-splash")).toBeNull();
-				if (hostRuntime) {
-					expect(shell.document.querySelector(`script[src="${contribution.entryUrl}"]`)).toBeNull();
+				for (const reload of [false, true]) {
+					if (reload) session.reload();
+					const { document } = parseHTML(session.getSrcdoc());
+					expect(document.getElementById("plugin-shell-splash") === null).toBe(transparent);
+					expect(
+						document.head.querySelector("style")?.textContent?.includes("background:transparent"),
+					).toBe(transparent);
 				}
-				session.reload();
-				expect(session.getSnapshot().status).toBe("registered");
-				expect(session.getSnapshot().error).toBeUndefined();
 			} finally {
 				session.dispose();
-				shell.close();
 			}
-		});
+		},
+	);
+
+	for (const overlay of [false, true]) {
+		test.each([false, true])(
+			`actual shell asset failure crashes and cancels work (overlay=${overlay}, host runtime=%s)`,
+			async (hostRuntime) => {
+				const notifications: UiRpcNotification[] = [];
+				const states: string[] = [];
+				let requestSignal: AbortSignal | undefined;
+				const session = new PluginUiSession({
+					params: overlay
+						? { ...params, binding: { kind: "host-surface", surface: "overlay" } }
+						: params,
+					contribution: {
+						...contribution,
+						...(hostRuntime ? { runtime: "host-react" as const } : {}),
+					},
+					onStateChange: (snapshot) => states.push(snapshot.status),
+					onNotification: (_params, notification) => notifications.push(notification),
+					onRequest: ({ signal }) => {
+						requestSignal = signal;
+						return new Promise((_resolve, reject) =>
+							signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true }),
+						);
+					},
+				});
+				const shell = shellIframe(session);
+				try {
+					session.attach(shell.iframe);
+					await waitFor(() => shell.document.querySelector("script[src]") !== null);
+					expect(session.getSnapshot().status).toBe("ready");
+					shell.post({
+						protocol: "narrafork.ui/1",
+						kind: "request",
+						id: "in_flight",
+						method: "context.get",
+					});
+					await waitFor(() => requestSignal !== undefined);
+					const pending = session.request("slow").catch((error: Error) => error.message);
+					const src = shell.document.querySelector("script[src]")?.getAttribute("src");
+					if (!src) throw new Error("Shell did not load an asset");
+					if (hostRuntime) expect(src).not.toBe(contribution.entryUrl);
+					else expect(src).toBe(contribution.entryUrl);
+					shell.fire(src, "error");
+					await waitFor(() => session.getSnapshot().status === "crashed");
+					expect(session.getSnapshot()).toMatchObject({
+						status: "crashed",
+						error: hostRuntime ? "runtime-load-failed" : "asset-load-failed",
+						diagnosticId: expect.stringContaining("pui_"),
+					});
+					expect(states).toEqual(["connecting", "ready", "crashed"]);
+					expect(requestSignal?.aborted).toBe(true);
+					expect(await pending).toBe("Plugin UI session disposed");
+					expect(notifications).toHaveLength(1);
+					expect(notifications[0].method).toBe("plugin.lifecycle");
+					await expect(session.request("context.get")).rejects.toThrow("not ready");
+					if (overlay) expect(shell.document.getElementById("plugin-shell-splash")).toBeNull();
+					if (hostRuntime) {
+						expect(
+							shell.document.querySelector(`script[src="${contribution.entryUrl}"]`),
+						).toBeNull();
+					}
+					session.reload();
+					expect(session.getSnapshot().status).toBe("registered");
+					expect(session.getSnapshot().error).toBeUndefined();
+				} finally {
+					session.dispose();
+					shell.close();
+				}
+			},
+		);
 	}
 
 	test("normal dock entry load removes its splash and non-crash notifications stay compatible", async () => {

@@ -10,8 +10,8 @@ import {
 	optionalToolDescription,
 	PrefixContextChangedError,
 	type ReconciledEpoch,
-	type ReconcileEpochInput,
 	reconcileEpoch,
+	type ReconcileEpochInput,
 } from "../narrator-epochs";
 import { narratorService } from "../narrator-service";
 import type { RuntimeHistoryOptions } from "./history";
@@ -50,8 +50,9 @@ export interface PreparePrefixRequestOptions<
 	) => Promise<Prompt>;
 }
 
-export interface PreparedPrefixRequest<Prompt extends RequestPrefixPrompt = RequestPrefixPrompt>
-	extends RequestModelIdentity {
+export interface PreparedPrefixRequest<
+	Prompt extends RequestPrefixPrompt = RequestPrefixPrompt,
+> extends RequestModelIdentity {
 	/** Exact builder result used for reconciliation, including caller-owned summary metadata. */
 	prompt?: Prompt;
 	reconciled?: ReconciledEpoch;

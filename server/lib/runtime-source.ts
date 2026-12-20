@@ -10,9 +10,9 @@
 import { and, eq, inArray, isNull, or, type SQL, sql } from "drizzle-orm";
 import { narratorMessages, narrators } from "../db/schema";
 import {
+	readRuntimeRegistrationColumn,
 	type RunDeliverTo,
 	type RuntimeRegistration,
-	readRuntimeRegistrationColumn,
 } from "./validators/runtime-registration";
 
 export { MAX_POLICY_SOURCE_DEPTH } from "./validators/runtime-registration";

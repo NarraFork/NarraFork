@@ -35,10 +35,10 @@ import {
 import { resolveLocalExecutorBinary } from "../binary";
 import { LOCAL_EXECUTOR_ENDPOINT_ID, LOCAL_EXECUTOR_PREDECESSOR_ENDPOINT_ID } from "../endpoint";
 import {
-	LocalExecutorSupervisor,
 	localExecutorPaths,
-	type ProcessRecord,
+	LocalExecutorSupervisor,
 	processAlive,
+	type ProcessRecord,
 	readProcessRecord,
 } from "../supervisor";
 

@@ -33,19 +33,19 @@ import {
 	takeDashboardComposerFocusRequest,
 } from "../../lib/dashboard-composer-focus";
 import { getRecentTabsScope, type RecentTabsScope } from "../../lib/recent-tabs-owner";
-import { DeviceDirectoryModal } from "../common/DeviceDirectoryPicker";
 import { deviceSelectData, LOCAL_DEVICE } from "../common/device-directory-options";
-import {
-	CreateNarratorLazyModal,
-	preloadCreateNarratorModal,
-} from "../narrator/CreateNarratorLazyModal";
-import type { CreateNarratorResult } from "../narrator/CreateNarratorModal";
+import { DeviceDirectoryModal } from "../common/DeviceDirectoryPicker";
 import { hasSendableComposerContent } from "../narrator/composer/composer-send-gate";
 import { trimFileReferenceInput } from "../narrator/composer/file-reference-input";
 import {
 	NarratorComposer,
 	type NarratorComposerHandle,
 } from "../narrator/composer/NarratorComposer";
+import {
+	CreateNarratorLazyModal,
+	preloadCreateNarratorModal,
+} from "../narrator/CreateNarratorLazyModal";
+import type { CreateNarratorResult } from "../narrator/CreateNarratorModal";
 import { DropOverlay } from "../narrator/interaction/DropOverlay";
 import { PermissionModePickerMenu } from "../narrator/interaction/PermissionModePickerMenu";
 import { UploadProgressBar } from "../narrator/interaction/UploadProgressBar";

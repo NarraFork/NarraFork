@@ -98,7 +98,7 @@ function adaptSubagent(
 			{
 				blockIndex: 0,
 				isSubagent: true,
-				// biome-ignore lint/suspicious/noExplicitAny: structural tool-call mirror
+				// structural tool-call mirror
 				tc: { toolUseId: "tu-agent", toolName: "Agent", status: "success", inputJson } as any,
 			},
 		],

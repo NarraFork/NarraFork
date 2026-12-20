@@ -19,9 +19,8 @@ await import("../narrator-service");
 const { narratorStore } = await import("../narrator-store");
 const { settings } = await import("../../lib/settings");
 const blockSync = await import("../narrator-block-sync");
-const { queryModelHistory, sqliteHistoryQuery } = await import(
-	"../agent-runtime/model-history-query"
-);
+const { queryModelHistory, sqliteHistoryQuery } =
+	await import("../agent-runtime/model-history-query");
 const { queryModelHistoryDelta } = await import("../agent-runtime/model-history-delta");
 const { runDisplayPageQuery } = await import("../../lib/db-worker/display-page-query");
 const { readBodies, bodySql } = await import("../../lib/narrator-bodies");

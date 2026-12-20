@@ -16,7 +16,6 @@ import {
 	writeNarraForkSettings,
 	writePreferences,
 } from "./manager-config";
-
 import { MANAGER_LANGUAGES, type ManagerLang, setLanguage, t } from "./manager-i18n";
 import { DEFAULT_BRAND_COLOR, fromColorRef, mixColor, toColorRef } from "./theme";
 import {
@@ -26,9 +25,9 @@ import {
 	type UpdateCheckSummary,
 } from "./update-client";
 import {
+	brushFor,
 	BS_AUTOCHECKBOX,
 	BS_OWNERDRAW,
-	brushFor,
 	checkBoxSetChecked,
 	chooseColor,
 	comboBoxAddItem,
@@ -41,8 +40,8 @@ import {
 	destroyWindow,
 	drawRoundedRect,
 	drawText,
-	ES_AUTOHSCROLL,
 	enableWindow,
+	ES_AUTOHSCROLL,
 	fillRect,
 	focusWindow,
 	getControlId,
@@ -56,9 +55,9 @@ import {
 	type Pointer,
 	readDrawItem,
 	readWstr,
-	SS_LEFT,
 	setText,
 	setVisible,
+	SS_LEFT,
 	WM_COMMAND,
 	WM_CTLCOLORSTATIC,
 	WM_DESTROY,

@@ -13,9 +13,8 @@ const execute = mock(
 );
 mock.module("../../../server/lib/platform", () => ({ ...platform, IS_WINDOWS: true }));
 mock.module("node:child_process", () => ({ ...childProcess, execFile: execute }));
-const { readWindowsExcludedPortRangesAsync } = await import(
-	"../../../server/lib/windows-excluded-ports"
-);
+const { readWindowsExcludedPortRangesAsync } =
+	await import("../../../server/lib/windows-excluded-ports");
 
 afterEach(() => {
 	mock.restore();

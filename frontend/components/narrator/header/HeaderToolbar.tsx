@@ -3,16 +3,16 @@ import { IconFlask, IconX } from "@tabler/icons-react";
 import { memo, useMemo } from "react";
 import type { NarratorDockContextValue } from "../dock/NarratorDockContext";
 import { usePanelHeaderControls } from "../panels/panel-header-controls";
-import { NarratorToolbarItem, type NarratorToolbarItemProps } from "./NarratorToolbarItem";
-import {
-	NarratorToolbarOverflowMenu,
-	type NarratorToolbarOverflowMenuProps,
-} from "./NarratorToolbarOverflowMenu";
 import {
 	HEADER_TOOLBAR_FIXED_ATTR,
 	selectHeaderToolbarEntries,
 } from "./narrator-header-toolbar-capacity";
 import type { NarratorToolbarHost } from "./narrator-toolbar-items";
+import { NarratorToolbarItem, type NarratorToolbarItemProps } from "./NarratorToolbarItem";
+import {
+	NarratorToolbarOverflowMenu,
+	type NarratorToolbarOverflowMenuProps,
+} from "./NarratorToolbarOverflowMenu";
 
 export interface HeaderToolbarProps extends Omit<NarratorToolbarItemProps, "def" | "mode"> {
 	headerHostCapabilities: readonly NarratorToolbarHost[];

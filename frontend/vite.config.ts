@@ -144,7 +144,7 @@ function shikiLanguageAliases(required = true): Plugin {
  * process: editing `shared/**` leaves the browser importing the PREVIOUS version.
  * The failure is silent and misleading — a newly added export shows up as
  * "does not provide an export named 'X'" even though the file on disk has it, and
- * disk-based checks (`bun test`, `tsgo`) all pass because they never consult the
+ * disk-based checks (tests, type checking) pass because they never consult the
  * dev server's graph. Adding the directory to the watcher makes an edit under
  * `shared/` invalidate the module the same way an in-root edit does.
  */

@@ -389,7 +389,7 @@ export function usePretextDocument(
 	);
 	// Never repaint or publish a previous principal's loaded window, even if auth
 	// becomes an in-page transition instead of today's full-navigation logout.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: a session change retires the coordinator's private input
+	// a session change retires the coordinator's private input
 	const coordinator = useMemo(
 		() => (enabled ? new PretextLayoutCoordinator() : null),
 		[enabled, sessionEpoch],
@@ -800,7 +800,7 @@ export function usePretextDocument(
 	// `reset()` already publishes on the narrator-switch path, but an unmount does
 	// not route through it (the route destroys the whole subtree under
 	// `key={narratorId}`), which is precisely the case this cache exists for.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: narratorId drives the cleanup that publishes the outgoing narrator's document
+	// narratorId drives the cleanup that publishes the outgoing narrator's document
 	useEffect(() => {
 		if (!coordinator) return;
 		const sessionEpoch = pretextSessionEpoch();

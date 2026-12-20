@@ -79,10 +79,7 @@ interface OverflowCompacted extends OverflowResultBase {
 }
 
 export type ContextOverflowFailureReason =
-	| "max_retries_exceeded"
-	| "no_compact_boundary"
-	| "compact_noop"
-	| "compact_failed";
+	"max_retries_exceeded" | "no_compact_boundary" | "compact_noop" | "compact_failed";
 
 interface OverflowFailed extends OverflowResultBase {
 	action: "failed";

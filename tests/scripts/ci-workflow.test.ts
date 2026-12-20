@@ -63,6 +63,8 @@ const workflow = Bun.YAML.parse(
 ) as Workflow;
 const packageManager = JSON.parse(readFileSync(join(repository, "package.json"), "utf8"))
 	.packageManager as string;
+// Plain `bun check` would dispatch the repository's unrelated `check` script.
+const rootTypecheck = "bun check --no-script";
 const pins = {
 	checkout: "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
 	bun: "oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6",
@@ -266,6 +268,28 @@ describe("generic CI workflow", () => {
 		}
 	});
 
+	test("uses the native toolchain without reinstalling legacy packages transitively", () => {
+		const pkg = JSON.parse(readFileSync(join(repository, "package.json"), "utf8"));
+		expect(pkg.scripts.typecheck).toBe(rootTypecheck);
+		expect(pkg.scripts.check).toBe("bun lint --quiet . && bun fmt --check .");
+		expect(pkg.scripts.format).toBe("bun fmt .");
+		const lock = Bun.JSONC.parse(readFileSync(join(repository, "bun.lock"), "utf8")) as {
+			packages: Record<string, [string, string?, { dependencies?: Record<string, string> }?]>;
+		};
+		const consumers: string[] = [];
+		for (const [name, [resolved, , metadata]] of Object.entries(lock.packages)) {
+			if (metadata?.dependencies?.diff) consumers.push(name);
+			if (/^(?:diff@|@biomejs\/|@typescript\/native-preview)/.test(resolved)) {
+				throw new Error(`Unexpected legacy dependency: ${resolved}`);
+			}
+		}
+		// The local build-only adapter implements only the router's debug logger contract.
+		expect(consumers).toEqual(["@tanstack/router-utils"]);
+		expect(lock.packages["@tanstack/router-utils/diff"]?.[0]).toStartWith(
+			"@narrafork/router-log-diff@file:",
+		);
+	});
+
 	test("uses the official registry for every GitHub Bun install step", () => {
 		for (const file of new Bun.Glob(".github/workflows/*.yml").scanSync({ cwd: repository })) {
 			const value = Bun.YAML.parse(readFileSync(join(repository, file), "utf8")) as Workflow;
@@ -284,7 +308,7 @@ describe("generic CI workflow", () => {
 	});
 
 	test("installs the packageManager Bun version with the frozen lockfile before any check", () => {
-		expect(packageManager).toBe("bun@1.4.5");
+		expect(packageManager).toBe("bun@1.5.0");
 		for (const id of ["static-checks", "build", "tests"]) {
 			const steps = job(id).steps;
 			const checkout = step(id, (value) => value.uses === pins.checkout);
@@ -307,9 +331,7 @@ describe("generic CI workflow", () => {
 		expect(steps.indexOf(command("build", "bun install --frozen-lockfile"))).toBeLessThan(
 			steps.indexOf(install),
 		);
-		expect(steps.indexOf(install)).toBeLessThan(
-			steps.indexOf(command("build", "bunx tsgo --noEmit")),
-		);
+		expect(steps.indexOf(install)).toBeLessThan(steps.indexOf(command("build", rootTypecheck)));
 		expect(install.if).toBeUndefined();
 		for (const id of ["static-checks", "tests"]) {
 			expect(job(id).steps.some((value) => value.run?.includes("--cwd vscode-extension"))).toBe(
@@ -468,9 +490,7 @@ describe("generic CI workflow", () => {
 				readFileSync(join(repository, ".github/workflows", name), "utf8"),
 			) as Workflow;
 			for (const [id, value] of Object.entries(auxiliary.jobs)) {
-				const typecheck = value.steps.findIndex(
-					(entry) => entry.run?.trim() === "bunx tsgo --noEmit",
-				);
+				const typecheck = value.steps.findIndex((entry) => entry.run?.trim() === rootTypecheck);
 				if (typecheck < 0) continue;
 				checked.push(`${name}:${id}`);
 				const before = value.steps.slice(0, typecheck);
@@ -496,10 +516,10 @@ describe("generic CI workflow", () => {
 			"plugin-platform-acceptance.yml:contract-tests",
 		]);
 	});
-	test("enforces migration assets, whole-repository lint, translation and knowledge tree checks", () => {
+	test("enforces migration assets, whole-repository lint and format, translation and knowledge checks", () => {
 		for (const run of [
 			"bun scripts/check-sqlite-migration-assets.ts",
-			"bunx @biomejs/biome check .",
+			"bun run check",
 			"bun run i18n:check",
 			"bun scripts/knowledge.ts check",
 		]) {
@@ -514,7 +534,7 @@ describe("generic CI workflow", () => {
 			"build",
 			(value) => !!value.run?.includes("test -f frontend/routeTree.gen.ts"),
 		);
-		const typecheck = command("build", "bunx tsgo --noEmit");
+		const typecheck = command("build", rootTypecheck);
 		const upload = step(
 			"build",
 			(value) => value.uses === pins.upload && value.with?.name === "ci-frontend",
@@ -536,24 +556,24 @@ describe("generic CI workflow", () => {
 		);
 	});
 
-	test.each([
-		"update-first",
-		"install-first",
-	] as const)("switches signed Ubuntu mirrors after %s failure without dropping dependencies", (mode) => {
-		const { result, script, sources, actual, trace } = aptMirrorScenario(mode);
-		expect(result.stderr).toBe("");
-		expect(result.status).toBe(0);
-		expect(actual).toBe(
-			sources.replace(/^URIs:.*$/gm, "URIs: https://azure.archive.ubuntu.com/ubuntu/"),
-		);
-		expect(trace).toEqual([
-			"update https://archive.ubuntu.com/ubuntu/",
-			...(mode === "install-first" ? ["install https://archive.ubuntu.com/ubuntu/"] : []),
-			"update https://azure.archive.ubuntu.com/ubuntu/",
-			"install https://azure.archive.ubuntu.com/ubuntu/",
-		]);
-		expect(script).not.toMatch(/allow-unauthenticated|trusted=yes|Check-Valid-Until=false/);
-	});
+	test.each(["update-first", "install-first"] as const)(
+		"switches signed Ubuntu mirrors after %s failure without dropping dependencies",
+		(mode) => {
+			const { result, script, sources, actual, trace } = aptMirrorScenario(mode);
+			expect(result.stderr).toBe("");
+			expect(result.status).toBe(0);
+			expect(actual).toBe(
+				sources.replace(/^URIs:.*$/gm, "URIs: https://azure.archive.ubuntu.com/ubuntu/"),
+			);
+			expect(trace).toEqual([
+				"update https://archive.ubuntu.com/ubuntu/",
+				...(mode === "install-first" ? ["install https://archive.ubuntu.com/ubuntu/"] : []),
+				"update https://azure.archive.ubuntu.com/ubuntu/",
+				"install https://azure.archive.ubuntu.com/ubuntu/",
+			]);
+			expect(script).not.toMatch(/allow-unauthenticated|trusted=yes|Check-Valid-Until=false/);
+		},
+	);
 
 	test("touches neither apt nor its mirrors when the runner image has every tool", () => {
 		const { result, sources, actual, trace } = aptMirrorScenario("none-missing");
@@ -689,7 +709,7 @@ describe("generic CI workflow", () => {
 		) as Workflow;
 		const contract = plugin.jobs["contract-tests"];
 		const typecheck = contract.steps.find((value) => value.name === "Check TypeScript");
-		expect(typecheck?.run).toBe("bunx tsgo --noEmit");
+		expect(typecheck?.run).toBe(rootTypecheck);
 		expect(typecheck?.if).toBeUndefined();
 		expect(typecheck?.["continue-on-error"]).toBeUndefined();
 		expect(contract.if).toBeUndefined();
@@ -703,7 +723,7 @@ describe("generic CI workflow", () => {
 		expect(native["timeout-minutes"]).toBe(20);
 		expect(native.if).toBeUndefined();
 		expect(native["continue-on-error"]).toBeUndefined();
-		expect(native.steps.some((value) => value.run?.includes("tsgo --noEmit"))).toBe(false);
+		expect(native.steps.some((value) => value.run?.includes(rootTypecheck))).toBe(false);
 		const security = native.steps.find(
 			(value) => value.name === "Run path and runner security tests",
 		);

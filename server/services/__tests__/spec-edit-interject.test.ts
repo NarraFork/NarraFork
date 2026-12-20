@@ -112,9 +112,8 @@ mock.module("../../websocket/narrator-ws", () => ({
 	},
 }));
 
-const { formatSpecEditInterjection, interjectSpecEditAsUserMessage } = await import(
-	"../spec-edit-interject"
-);
+const { formatSpecEditInterjection, interjectSpecEditAsUserMessage } =
+	await import("../spec-edit-interject");
 
 function tasksUpdate(taskSummary: string): PendingSpecUpdate {
 	return {

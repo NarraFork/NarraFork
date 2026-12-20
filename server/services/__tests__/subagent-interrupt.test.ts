@@ -40,9 +40,8 @@ if (process.env.NARRAFORK_SUBAGENT_INTERRUPT_FIXTURE !== "1") {
 		updateBufferedMessage,
 		updateBufferedMessageMode,
 	} = await import("../narrator-buffer");
-	const { getExecutionOwner, getRunControl, setRunControl, tryClaimExecution } = await import(
-		"../agent-runtime/ownership"
-	);
+	const { getExecutionOwner, getRunControl, setRunControl, tryClaimExecution } =
+		await import("../agent-runtime/ownership");
 	type RunControl = import("../agent-runtime/ownership").RunControl;
 	type ExecutionOwner = import("../agent-runtime/ownership").ExecutionOwner;
 	const { controlRun } = await import("../agent-runtime/run");
@@ -528,22 +527,22 @@ if (process.env.NARRAFORK_SUBAGENT_INTERRUPT_FIXTURE !== "1") {
 	});
 
 	describe("run control on the owner record", () => {
-		test.each([
-			"stop",
-			"cancel",
-		] as const)("%s reaches the run and active turn without consuming the queued next input", async (kind) => {
-			const active = liveTurn();
-			const { run } = mountRun(SUBAGENT_ID);
-			const queued = await pushRow("next input");
-			expect(await controlRun(SUBAGENT_ID, { kind })).toBe(true);
-			expect(run.cancel.signal.aborted).toBe(true);
-			expect(active.abortController.signal.aborted).toBe(true);
-			expect(await peekInbox(SUBAGENT_ID)).toMatchObject({
-				id: queued.id,
-				state: "queued",
-				claimToken: null,
-			});
-		});
+		test.each(["stop", "cancel"] as const)(
+			"%s reaches the run and active turn without consuming the queued next input",
+			async (kind) => {
+				const active = liveTurn();
+				const { run } = mountRun(SUBAGENT_ID);
+				const queued = await pushRow("next input");
+				expect(await controlRun(SUBAGENT_ID, { kind })).toBe(true);
+				expect(run.cancel.signal.aborted).toBe(true);
+				expect(active.abortController.signal.aborted).toBe(true);
+				expect(await peekInbox(SUBAGENT_ID)).toMatchObject({
+					id: queued.id,
+					state: "queued",
+					claimToken: null,
+				});
+			},
+		);
 		test("a stop after the finalizer claimed a run cannot turn its result into a cancellation", async () => {
 			const { run } = mountRun(SUBAGENT_ID);
 			run.finalizing = true;

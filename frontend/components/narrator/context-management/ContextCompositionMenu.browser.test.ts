@@ -154,10 +154,10 @@ const data: ContextComposition = {
 							noDialog: !document.querySelector('[role="dialog"]'),
 							popupContained: Boolean(
 								popup &&
-									popup.left >= 0 &&
-									popup.right <= innerWidth &&
-									popup.top >= 0 &&
-									popup.bottom <= innerHeight,
+								popup.left >= 0 &&
+								popup.right <= innerWidth &&
+								popup.top >= 0 &&
+								popup.bottom <= innerHeight,
 							),
 							count: bar.querySelectorAll("button").length,
 							width: bounds.width,

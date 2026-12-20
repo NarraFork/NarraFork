@@ -11,8 +11,8 @@ import { type ComposerDocument, composerQuoteBlock } from "@shared/composer-docu
 import { FILE_CHANGE_LIMITS, isFileHistoryEnabledForDevice } from "@shared/file-change-protocol";
 import {
 	type FileReference,
-	type FileReferenceSnapshot,
 	fileReferenceMessageForDisplay,
+	type FileReferenceSnapshot,
 } from "@shared/file-reference";
 import { HISTORY_DETAIL_MAX_BYTES } from "@shared/history-display";
 import { MAX_MEDIA_ATTACHMENTS, type MediaRef } from "@shared/media-attachments";
@@ -45,8 +45,8 @@ import {
 	notInArray,
 	or,
 	type SQL,
-	type SQLWrapper,
 	sql,
+	type SQLWrapper,
 } from "drizzle-orm";
 import { type Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
@@ -328,8 +328,8 @@ import {
 	resolveCommand,
 } from "../services/command-service";
 import {
-	type LiveCompactStreamEvent,
 	liveCompactProgress,
+	type LiveCompactStreamEvent,
 	subscribeLiveCompactProgress,
 } from "../services/compact-live-state";
 import { readContextUpdateDetail } from "../services/context-update-detail";
@@ -406,9 +406,9 @@ import { queueLiveCompactModel } from "../services/narrator-compact";
 import { readCommittedComposerDocument } from "../services/narrator-composer-document";
 import {
 	type LegacyNarratorBlobKey,
+	narratorContextBlobExtras,
 	type NarratorContextBlobs,
 	type NarratorRecord,
-	narratorContextBlobExtras,
 } from "../services/narrator-context-blobs";
 import { getNarratorContextComposition } from "../services/narrator-context-composition";
 import {
@@ -459,12 +459,12 @@ import {
 	listQuestionSummaries,
 	supplementAsyncQuestion,
 } from "../services/narrator-question-service";
-import { dbTransactionWithSeqFloor } from "../services/narrator-refs/seq-floor-tx";
-import { claimShiftInsertSlot } from "../services/narrator-refs/seq-store";
 import {
 	requireSqliteLazyRefsBackfill,
 	resolveLazyLineage,
 } from "../services/narrator-refs-backfill";
+import { dbTransactionWithSeqFloor } from "../services/narrator-refs/seq-floor-tx";
+import { claimShiftInsertSlot } from "../services/narrator-refs/seq-store";
 import { listNarratorRounds } from "../services/narrator-rounds";
 import { bumpMessageVersionSync, messageCountOf } from "../services/narrator-runtime-counters";
 import { previewNarratorScopedForToolUses } from "../services/narrator-scoped-revert";
@@ -569,9 +569,9 @@ import { buildSessionDownload, writeSessionExport } from "../services/session-in
 import { skillService } from "../services/skill-service";
 import {
 	DEFAULT_REVERT_SCOPE,
+	resolveNarratorCwd,
 	type RevertResult,
 	type RevertScope,
-	resolveNarratorCwd,
 	SnapshotRevertError,
 	unavailableSnapshotRevert,
 } from "../services/snapshot-revert";
@@ -1946,8 +1946,7 @@ narratorRoutes.get("/", async (c) => {
 	// Batch fetch active background task counts (subagents + bash + transfers).
 	// Lazy import matches the other background-task routes in this file.
 	let backgroundTaskCounts:
-		| Map<string, import("@shared/background-task-list").BackgroundTaskActiveCounts>
-		| undefined;
+		Map<string, import("@shared/background-task-list").BackgroundTaskActiveCounts> | undefined;
 	try {
 		const { backgroundTaskService } = await import("../services/background-task-service");
 		backgroundTaskCounts = await backgroundTaskService.countActiveKindsByParentBatch(narratorIds);
@@ -2760,9 +2759,8 @@ narratorRoutes.post("/:id/optimize-prompt", async (c) => {
 	// Load context if requested
 	let contextText = "";
 	if (withContext) {
-		const { loadRecentMessages, formatMessagesAsContext, getMaxContextMessages } = await import(
-			"../lib/prompts/prompt-optimize-context"
-		);
+		const { loadRecentMessages, formatMessagesAsContext, getMaxContextMessages } =
+			await import("../lib/prompts/prompt-optimize-context");
 		const maxMessages = getMaxContextMessages();
 		const contextMessages = await loadRecentMessages(narratorId, messageId, maxMessages);
 		contextText = formatMessagesAsContext(contextMessages);
@@ -2842,9 +2840,8 @@ async function updateNarratorTraits(
 	// edit here would appear to relax a restriction that the project/user layer
 	// enforces. The narrator's own row keeps only what was written above.
 	const narratorRow = await narratorService.getById(id, undefined, { signal });
-	const { resolveEffectiveTraits, resolveNarratorProjectId } = await import(
-		"../services/trait-layer-service"
-	);
+	const { resolveEffectiveTraits, resolveNarratorProjectId } =
+		await import("../services/trait-layer-service");
 	const effective = await resolveEffectiveTraits({
 		narratorTraits: traits,
 		projectId: await resolveNarratorProjectId(narratorRow),
@@ -3220,13 +3217,11 @@ narratorRoutes.post("/:id/messages", async (c) => {
 					projectMailboxUserMessage,
 					readBufferedMessageDeliveryReceipt,
 				} = await import("../services/narrator-buffer");
-				const { isNarratorRuntimeBusy, withNarratorStartAdmission } = await import(
-					"../services/narrator-session-state"
-				);
+				const { isNarratorRuntimeBusy, withNarratorStartAdmission } =
+					await import("../services/narrator-session-state");
 				const { getExecutionOwner } = await import("../services/agent-runtime/ownership");
-				const { claimInboxHead, withInboxOwner, wakeInboxIfEligible } = await import(
-					"../services/agent-runtime/inbox"
-				);
+				const { claimInboxHead, withInboxOwner, wakeInboxIfEligible } =
+					await import("../services/agent-runtime/inbox");
 				const result = await withNarratorStartAdmission(id, async () => {
 					// Recheck under admission: an idle HTTP snapshot does not own execution.
 					if (getExecutionOwner(id) || isNarratorRuntimeBusy(id) || isCompactInProgress(id))
@@ -3768,8 +3763,7 @@ async function editAndRegenerateResponse(c: Context, id: string, messageId: stri
 	let skipRevert: boolean | undefined;
 	let legacyRollback: boolean | undefined;
 	let revertPlan:
-		| import("../services/narrator-scoped-revert").ConfirmedScopedRevertPlan
-		| undefined;
+		import("../services/narrator-scoped-revert").ConfirmedScopedRevertPlan | undefined;
 	let scope: RevertScope | undefined;
 	// undefined => keep all existing images (legacy); array => keep only these ids.
 	let keepImageIds: string[] | undefined;
@@ -4408,9 +4402,8 @@ async function applyPendingBufferModeControl(
 	mid: string,
 	mode: import("@shared/buffer-queue-mode").BufferQueueMode,
 ): Promise<boolean> {
-	const { applyBufferedQueueModeControl: applyControl } = await import(
-		"../services/narrator-session"
-	);
+	const { applyBufferedQueueModeControl: applyControl } =
+		await import("../services/narrator-session");
 	// Always consult async authority: PostgreSQL must not fall into SQLite probes.
 	// Resolve imports first so there is no async gap between authority and signaling.
 	const remaining = await getBufferedMessagesAsync(id);
@@ -4583,9 +4576,8 @@ narratorRoutes.post("/:id/inbox/resume", async (c) => {
 	const id = c.req.param("id");
 	const narrator = await narratorService.getById(id, undefined, { signal: c.req.raw.signal });
 	if (narrator.status === "archived") throw new ValidationError("Narrator is archived");
-	const { wakeInboxIfEligible, notifyAgentInboxChanged } = await import(
-		"../services/agent-runtime/inbox"
-	);
+	const { wakeInboxIfEligible, notifyAgentInboxChanged } =
+		await import("../services/agent-runtime/inbox");
 	const locale = await getUserLanguage(c.get("user").sub);
 	const resumed = await wakeInboxIfEligible(id, locale, {
 		resumeStopped: ["error", "user_interrupt"],
@@ -4597,9 +4589,8 @@ narratorRoutes.post("/:id/inbox/resume", async (c) => {
 narratorRoutes.delete("/:id/inbox/agent-messages/:mid", async (c) => {
 	const id = c.req.param("id");
 	const mid = c.req.param("mid");
-	const { discardPendingAgentMessage, notifyAgentInboxChanged } = await import(
-		"../services/agent-runtime/inbox"
-	);
+	const { discardPendingAgentMessage, notifyAgentInboxChanged } =
+		await import("../services/agent-runtime/inbox");
 	if (!(await discardPendingAgentMessage(id, mid, "Discarded by user")))
 		throw new NotFoundError("Queued agent message", mid);
 	notifyAgentInboxChanged(id);
@@ -6433,9 +6424,8 @@ narratorRoutes.route("/", narratorWorkspaceContextRoutes);
 narratorRoutes.route("/", narratorManualResourceRoutes);
 narratorRoutes.route("/", narratorDrawioRoutes);
 narratorRoutes.get("/:id/permission-rule-requests", async (c) => {
-	const { listPermissionRuleRequests } = await import(
-		"../services/permission-rule-request-service"
-	);
+	const { listPermissionRuleRequests } =
+		await import("../services/permission-rule-request-service");
 	return c.json(await listPermissionRuleRequests(c.req.param("id"), c.req.query()));
 });
 
@@ -8436,9 +8426,8 @@ narratorRoutes.get("/:id/background-tasks/:taskId/output/tail", async (c) => {
 	const narratorId = c.req.param("id");
 	const taskId = c.req.param("taskId");
 	const requestedChars = Number.parseInt(c.req.query("chars") ?? "", 10);
-	const { backgroundTaskService, OUTPUT_TAIL_MAX_CHARS } = await import(
-		"../services/background-task-service"
-	);
+	const { backgroundTaskService, OUTPUT_TAIL_MAX_CHARS } =
+		await import("../services/background-task-service");
 	const task = await backgroundTaskService.getById(taskId);
 	if (!task) {
 		return c.json({ error: "Task not found" }, 404);

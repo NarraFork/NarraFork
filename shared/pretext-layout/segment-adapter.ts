@@ -33,7 +33,7 @@ import {
 import { normalizeFileReferenceContext } from "../file-reference-context";
 import { knowledgeExcerpt } from "../knowledge-excerpt";
 import { isSubagentModelInheritance } from "../model-inheritance";
-import { blockAtIndex, type MessageWithBody, messageBody } from "../narrator-blocks/message-blocks";
+import { blockAtIndex, messageBody, type MessageWithBody } from "../narrator-blocks/message-blocks";
 import {
 	contextBlockViews,
 	injectionBlockViews,
@@ -53,9 +53,9 @@ import {
 	rawSideCarToMarkdown,
 	readSideCarBody,
 	type SideCarBody,
-	type SideCarInboundMessage,
 	sideCarBodyToMarkdown,
 	sideCarBodyToPlainText,
+	type SideCarInboundMessage,
 	verbatimOutputToMarkdown,
 } from "../sidecar-body";
 import { isClearedToolOutput } from "../storage-retention";
@@ -88,15 +88,15 @@ import { dangerCopyEnglishFallbacks } from "../danger-copy";
 import { isToolQueuedBehindUpstream, type ToolUpstreamPeer } from "../tool-shimmer";
 import { watchNoticeFromTask } from "../watch-command";
 import {
-	type AuxiliaryContentProjection,
 	auxiliaryContentKey,
+	type AuxiliaryContentProjection,
 	auxiliaryContentViews,
 	buildAuxiliaryContentData,
 	watchNoticeOutcomeLabel,
 } from "./auxiliary-content";
 import {
-	type CommunicationState,
 	communicationSelectors,
+	type CommunicationState,
 	communicationTargetLabel,
 	deriveCommunicationState,
 	resolveCommunicationTargets,
@@ -121,8 +121,8 @@ import {
 import {
 	appendReasoningTranslationParagraph,
 	mergedReasoningTranslationEvidence,
-	type ReasoningTranslationEvidence,
 	reasoningBlockDisplayText,
+	type ReasoningTranslationEvidence,
 	reasoningTranslationSources,
 } from "./reasoning-translation-sources";
 import {
@@ -144,8 +144,8 @@ import { contextUpdateKeys, taskNoticeFromBody, taskNoticeFromContextUpdate } fr
 import { teamStatusNoticeFromInjection } from "./team-status-notice";
 import { TEXT_PREVIEW_MAX_CHARS } from "./text-preview";
 import {
-	type ClassifyToolDetailInput,
 	classifyToolDetail,
+	type ClassifyToolDetailInput,
 	describeToolBody,
 	isTruncated,
 	resolveFileDiffStats,
@@ -2020,7 +2020,7 @@ function adaptMessage(
 						originLabel: "async_question_answer",
 						title: `${msg.creator?.username ?? ctx.labels?.asyncQuestionUser ?? "User"} · ${(
 							ctx.labels?.[label] ??
-								(answerBody.supplement ? "Supplemented question {id}" : "Answered question {id}")
+							(answerBody.supplement ? "Supplemented question {id}" : "Answered question {id}")
 						).replace("{id}", answerBody.questionId)}`,
 						text: answerBody.items.map((item) => item.header).join(" · ") || answerBody.questionId,
 						timeLabel: formatOriginNoticeTime(msg.createdAt),
@@ -5024,10 +5024,9 @@ function buildToolCardData(
 		// because an earlier sibling finishing is the ONLY thing that clears this
 		// while this call's own status stays `initializing`.
 		...(runContext.queuedBehindUpstream ? { queuedBehindUpstream: true } : {}),
-		// `+N -N` for a settled Write/Edit. Height-neutral (one nowrap span in the
-		// fixed header row) but PAINTED from the cached payload, so it is keyed in
-		// `extractDataRevision` — see CONTRACT.md §4.5 constraint 3.
-		...toolDiffStatsFields(item, isStreaming, metadata),
+		// `+N -N` is height-neutral but painted from the cached payload, so it is
+		// keyed in `extractDataRevision` — see CONTRACT.md §4.5 constraint 3.
+		...toolDiffStatsFields(item.tc.toolName, isStreaming, metadata),
 		inRun: runContext.inRun,
 		isLast: runContext.isLast,
 		category,
@@ -5087,33 +5086,19 @@ function buildToolCardData(
 	};
 }
 
-/**
- * `{ diffStats }` for a Write/Edit whose line counts are known, else `{}`.
- *
- * Suppressed WHILE STREAMING: an Edit's `old_string` and `new_string` arrive
- * progressively, so a figure derived mid-stream changes with every chunk — the
- * header would show a counter racing upward and settling on a different number,
- * which reads as a bug rather than as progress. A folded trace row only ever holds
- * settled calls, so this only matters for the standalone card.
- */
+/** Full cards and folded rows show only settled, tool-reported figures. */
 function toolDiffStatsFields(
-	item: AdapterToolItem,
+	toolName: string,
 	isStreaming: boolean,
 	metadata: unknown,
 ): { diffStats?: { added: number; removed: number; done?: number; commit?: number } } {
 	if (isStreaming) return {};
-	// An outline edit's figures: tasks ticked done, blocks added and deleted, its commit.
-	if (item.tc.toolName === "OutlineEdit") {
-		const stats = outlineEditHeaderStats(
-			metadata && typeof metadata === "object" ? (metadata as Record<string, unknown>) : null,
-		);
-		return stats ? { diffStats: stats } : {};
-	}
-	const stats = resolveFileDiffStats(
-		item.tc.toolName,
-		item.tc.inputJson,
-		metadata && typeof metadata === "object" ? (metadata as Record<string, unknown>) : null,
-	);
+	const meta =
+		metadata && typeof metadata === "object" ? (metadata as Record<string, unknown>) : null;
+	const stats =
+		toolName === "OutlineEdit"
+			? outlineEditHeaderStats(meta)
+			: resolveFileDiffStats(toolName, meta);
 	return stats ? { diffStats: stats } : {};
 }
 
@@ -5776,9 +5761,12 @@ function toolTraceItem(
 		status: item.tc.status ?? null,
 		// Height-neutral shimmer input — same contract as `reflectionStatus`.
 		...(queuedBehindUpstream ? { queuedBehindUpstream: true } : {}),
-		// `+N -N` for a Write/Edit row. Same lane as `status` / `timing`: painted
-		// inside the row's fixed line, height-neutral, and keyed in `traceRevision`.
-		...toolDiffStatsFields(item, isStreamingToolItem(item), resolveToolMetadata(item.tc)),
+		// The fixed-height row paints counts from the cache keyed by `traceRevision`.
+		...toolDiffStatsFields(
+			item.tc.toolName,
+			isStreamingToolItem(item),
+			resolveToolMetadata(item.tc),
+		),
 		// A live reflection gate's status, so a folded row can show the PURPLE
 		// "deliberating" shimmer instead of reading its tool's `pending` as something
 		// else. Render-only and height-neutral — same lane as `status`.

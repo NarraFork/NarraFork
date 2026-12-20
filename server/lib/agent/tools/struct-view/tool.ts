@@ -23,7 +23,7 @@ import { languageIdForExtension, resolveProvider, type StructDocument } from "..
 import type { ToolDefinition, ToolResult } from "../../types";
 import { decodeFileBytes } from "../encoding";
 import { looseNumber } from "../number-param";
-import { MAX_FILE_BYTES, MODES, type Mode, REPO_MODES } from "./constants";
+import { MAX_FILE_BYTES, type Mode, MODES, REPO_MODES } from "./constants";
 import { runCalls, runRefs, runReport } from "./modes/analysis";
 import { runFind } from "./modes/find";
 import { runApi, runEnclosing, runExtract, runImports, runOutline } from "./modes/outline-api";

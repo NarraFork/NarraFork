@@ -5,10 +5,10 @@ import {
 	PLUGIN_UI_RUNTIME_JS_URL,
 } from "@frontend/plugin-runtime/paths";
 import {
+	GEN_UI_KIT_LIMITS as LIMITS,
 	type GenUiKitBundle,
 	type GenUiKitRequest,
 	type GenUiKitStatus,
-	GEN_UI_KIT_LIMITS as LIMITS,
 } from "@shared/gen-ui-kit";
 
 export interface KitOverview {
@@ -84,14 +84,12 @@ export function loadBuiltinRuntime(signal: AbortSignal): Promise<UiRuntime> {
 		const pending = Promise.all([
 			runtimeAsset(PLUGIN_UI_RUNTIME_JS_URL),
 			runtimeAsset(PLUGIN_UI_RUNTIME_CSS_URL),
-		]).then(
-			([runtimeJs, runtimeCss]): UiRuntime => ({
-				runtimeJs,
-				runtimeCss,
-				kit: false,
-				id: "builtin",
-			}),
-		);
+		]).then(([runtimeJs, runtimeCss]): UiRuntime => ({
+			runtimeJs,
+			runtimeCss,
+			kit: false,
+			id: "builtin",
+		}));
 		builtin = pending;
 		pending.catch(() => {
 			if (builtin === pending) builtin = undefined;
@@ -252,8 +250,7 @@ export async function dismissKitRequest(narratorId: string, requestId: string): 
 }
 
 export type GenUiFormAnswer =
-	| { status: "submitted"; message: string; fields: Record<string, unknown> }
-	| { status: "closed" };
+	{ status: "submitted"; message: string; fields: Record<string, unknown> } | { status: "closed" };
 
 /** Model-generated tool use IDs can repeat, even in one conversation. */
 export function genUiFormKey(

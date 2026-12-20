@@ -1,8 +1,8 @@
 import type { BaseContentBlock, ToolCallRecord, TreeMessage } from "@frontend/lib/api/types";
 import {
-	type MessageBodySource,
 	messageBlocks,
 	messageBody,
+	type MessageBodySource,
 } from "@shared/narrator-blocks/message-blocks";
 import { isLiveToolStatusRegression } from "@shared/tool-row-status";
 

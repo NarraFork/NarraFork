@@ -3,14 +3,14 @@
  * independent of Git, terminals and permission prompts. No authorization is persisted. */
 import { createHash } from "node:crypto";
 import { TEAM_ISOLATED_WORK_KIND, TEAM_WORK_ITEM_FINISHED_STATES } from "@shared/project-teams";
-import { and, eq, getTableColumns, isNull, notExists, type SQLWrapper, sql } from "drizzle-orm";
+import { and, eq, getTableColumns, isNull, notExists, sql, type SQLWrapper } from "drizzle-orm";
 import { db } from "../db";
 import {
-	teamWorkItems as items,
-	narratorWorktreeRetirements as journal,
-	terminalViewState as layouts,
-	portAllocations as ports,
 	narratorWorktreeResources as resources,
+	narratorWorktreeRetirements as journal,
+	portAllocations as ports,
+	teamWorkItems as items,
+	terminalViewState as layouts,
 } from "../db/schema";
 import { AppError } from "../lib/errors";
 import { eventBus } from "../lib/event-bus";

@@ -15,9 +15,8 @@ import { workspaceContextService } from "../services/workspace-context-service";
  */
 async function resolveWorkspaceDevice(narratorId: string, deviceId: string): Promise<string> {
 	if (deviceId === "local") return "local";
-	const { getNarratorExecutionDeviceState, resolveNarratorDefaultDeviceRequest } = await import(
-		"../services/narrator-session"
-	);
+	const { getNarratorExecutionDeviceState, resolveNarratorDefaultDeviceRequest } =
+		await import("../services/narrator-session");
 	const state = await getNarratorExecutionDeviceState(narratorId);
 	return (
 		resolveNarratorDefaultDeviceRequest(deviceId, state.devices, { allowLocal: true }) ?? "local"

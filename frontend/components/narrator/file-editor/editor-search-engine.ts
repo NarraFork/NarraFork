@@ -423,7 +423,7 @@ export async function encodeText(
 		// In Unicode mode a valid surrogate pair is one astral code point, outside
 		// this range. Reject lone units before TextEncoder could repair them to U+FFFD.
 		if (/[\uD800-\uDFFF]/u.test(value)) throw new Error("EDITOR_INVALID_UNICODE");
-		for (let offset = 0; offset < value.length; ) {
+		for (let offset = 0; offset < value.length;) {
 			let end = Math.min(value.length, offset + 16000);
 			if (end < value.length && /[\uD800-\uDBFF]/.test(value[end - 1])) end--;
 			const encoded = encoder.encode(value.slice(offset, end));

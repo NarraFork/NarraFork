@@ -122,29 +122,25 @@ test("a small attachment still uses the existing send path", async () => {
 	expect(send).toHaveBeenCalledTimes(1);
 	expect(options.composerRef.current?.hideTextForSend).toHaveBeenCalledTimes(1);
 });
-test.each([
-	"/new",
-	"/fork",
-	"/save_dump",
-	"/modeltrace test",
-])("%s does not enter an unbridged client control path", async (command) => {
-	text = command;
-	await submit();
-	expect(send).not.toHaveBeenCalled();
-	expect(transportRequests).not.toHaveBeenCalled();
-	expect(options.createNarrator.mutateAsync).not.toHaveBeenCalled();
-	expect(notify.mock.calls.at(-1)?.[0].message).toBe("remote:unsupported");
-});
-test.each([
-	"/new",
-	"/fork",
-	"/save_dump",
-	"/modeltrace",
-])("forwarded %s cannot bypass the unsupported control gate", async (command) => {
-	await act(async () => root.render(<Probe />));
-	await act(async () => actions.forwardTextToNarrator(command));
-	expect(send).not.toHaveBeenCalled();
-	expect(transportRequests).not.toHaveBeenCalled();
-	expect(options.composerRef.current?.hideTextForSend).not.toHaveBeenCalled();
-	expect(notify.mock.calls.at(-1)?.[0].message).toBe("remote:unsupported");
-});
+test.each(["/new", "/fork", "/save_dump", "/modeltrace test"])(
+	"%s does not enter an unbridged client control path",
+	async (command) => {
+		text = command;
+		await submit();
+		expect(send).not.toHaveBeenCalled();
+		expect(transportRequests).not.toHaveBeenCalled();
+		expect(options.createNarrator.mutateAsync).not.toHaveBeenCalled();
+		expect(notify.mock.calls.at(-1)?.[0].message).toBe("remote:unsupported");
+	},
+);
+test.each(["/new", "/fork", "/save_dump", "/modeltrace"])(
+	"forwarded %s cannot bypass the unsupported control gate",
+	async (command) => {
+		await act(async () => root.render(<Probe />));
+		await act(async () => actions.forwardTextToNarrator(command));
+		expect(send).not.toHaveBeenCalled();
+		expect(transportRequests).not.toHaveBeenCalled();
+		expect(options.composerRef.current?.hideTextForSend).not.toHaveBeenCalled();
+		expect(notify.mock.calls.at(-1)?.[0].message).toBe("remote:unsupported");
+	},
+);

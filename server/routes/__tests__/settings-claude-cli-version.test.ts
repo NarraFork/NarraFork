@@ -7,9 +7,8 @@ import { authMfaStore, authSessionStore, setAuthStores } from "../../services/au
 
 const { narraforkDir, settings, reloadSettings, saveSettings } = await import("../../lib/settings");
 const { settingsRoutes, updateSettingsSchema } = await import("../settings");
-const { DEFAULT_CLAUDE_CLI_VERSION, getHttpClaudeCliUserAgent } = await import(
-	"../../lib/user-agent"
-);
+const { DEFAULT_CLAUDE_CLI_VERSION, getHttpClaudeCliUserAgent } =
+	await import("../../lib/user-agent");
 const { AppError } = await import("../../lib/errors");
 const snapshot = structuredClone(settings);
 

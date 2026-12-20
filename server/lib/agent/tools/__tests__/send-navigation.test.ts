@@ -87,32 +87,31 @@ test("queued receipts stream before completion and remain in final target metada
 	expect(showIntents.at(-1)).toBe(false);
 });
 
-test.each([
-	undefined,
-	false,
-	true,
-])("tool schema accepts optional display intent %s and sends a concrete boolean", async (showToUser) => {
-	const args = {
-		id: "worker-a",
-		message: "Report",
-		...(showToUser === undefined ? {} : { show_to_user: showToUser }),
-	};
-	expect(sendTool.parameters.safeParse(args).success).toBe(true);
-	pauseDelivery = false;
-	try {
-		const result = await sendTool.execute(args, {
-			narratorId: "primary",
-			currentToolUseId: "display-intent",
-			signal: new AbortController().signal,
-			locale: "en",
-		} as ToolContext);
-		expect(result.isError).toBeFalsy();
-		expect(showIntents.at(-1)).toBe(showToUser ?? false);
-		expect(result.metadata?.targets).toEqual(deliveryTargets);
-	} finally {
-		pauseDelivery = true;
-	}
-});
+test.each([undefined, false, true])(
+	"tool schema accepts optional display intent %s and sends a concrete boolean",
+	async (showToUser) => {
+		const args = {
+			id: "worker-a",
+			message: "Report",
+			...(showToUser === undefined ? {} : { show_to_user: showToUser }),
+		};
+		expect(sendTool.parameters.safeParse(args).success).toBe(true);
+		pauseDelivery = false;
+		try {
+			const result = await sendTool.execute(args, {
+				narratorId: "primary",
+				currentToolUseId: "display-intent",
+				signal: new AbortController().signal,
+				locale: "en",
+			} as ToolContext);
+			expect(result.isError).toBeFalsy();
+			expect(showIntents.at(-1)).toBe(showToUser ?? false);
+			expect(result.metadata?.targets).toEqual(deliveryTargets);
+		} finally {
+			pauseDelivery = true;
+		}
+	},
+);
 
 test("raw and Zod schemas agree on optional boolean display intent", () => {
 	const raw = sendTool.rawJsonSchema;

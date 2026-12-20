@@ -130,9 +130,8 @@ describe("codex credential transfer", () => {
 
 describe("unified credential transfer", () => {
 	test("NUG, singleton credentials and group secrets round-trip with fresh ids", async () => {
-		const { exportCredentialItems, matchCredentialItem, importCredentialItems } = await import(
-			"../credential-transfer/kinds"
-		);
+		const { exportCredentialItems, matchCredentialItem, importCredentialItems } =
+			await import("../credential-transfer/kinds");
 		const { getProviderKeyStore } = await import("../provider-keys");
 		const { saveSettings, settings } = await import("../settings");
 		const original = structuredClone(settings);
@@ -219,9 +218,8 @@ describe("unified credential transfer", () => {
 	});
 
 	test("distinct groups with the same endpoint do not collapse during one import", async () => {
-		const { exportCredentialItems, importCredentialItems } = await import(
-			"../credential-transfer/kinds"
-		);
+		const { exportCredentialItems, importCredentialItems } =
+			await import("../credential-transfer/kinds");
 		const { getProviderKeyStore } = await import("../provider-keys");
 		const { saveSettings, settings } = await import("../settings");
 		const original = structuredClone(settings);
@@ -262,9 +260,8 @@ describe("unified credential transfer", () => {
 
 	test("rotated Codex tokens retain JWT identity matching in both old and unified bundles", async () => {
 		const { getCodexManager, __setCodexManagerForTests } = await import("../codex-manager");
-		const { previewCredentialImport, applyCredentialImport } = await import(
-			"../credential-transfer"
-		);
+		const { previewCredentialImport, applyCredentialImport } =
+			await import("../credential-transfer");
 		const previous = getCodexManager();
 		const target = manager([account("local-jwt", { sub: "jwt-sub", priority: 7 })]);
 		__setCodexManagerForTests(target);
@@ -311,9 +308,8 @@ describe("unified credential transfer", () => {
 	});
 
 	test("old api-key and codex bundles are normalized and imported with new credential ids", async () => {
-		const { previewCredentialImport, applyCredentialImport } = await import(
-			"../credential-transfer"
-		);
+		const { previewCredentialImport, applyCredentialImport } =
+			await import("../credential-transfer");
 		const { getProviderKeyStore } = await import("../provider-keys");
 		const { getCodexManager } = await import("../codex-manager");
 		const { saveSettings, settings } = await import("../settings");
@@ -389,9 +385,8 @@ describe("unified credential transfer", () => {
 
 describe("api key transfer", () => {
 	test("keys travel with their provider config and recreate it where it is missing", async () => {
-		const { exportCredentialItems, matchCredentialItem, importCredentialItems } = await import(
-			"../credential-transfer/kinds"
-		);
+		const { exportCredentialItems, matchCredentialItem, importCredentialItems } =
+			await import("../credential-transfer/kinds");
 		const { getProviderKeyStore } = await import("../provider-keys");
 		const { saveSettings, settings } = await import("../settings");
 		const saved = structuredClone(settings.customApiProviders);

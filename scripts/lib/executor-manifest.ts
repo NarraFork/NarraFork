@@ -17,10 +17,7 @@ import {
 } from "../../shared/executor";
 import { EXECUTOR_VERSION_RE, ExecutorManifestError } from "../../shared/executor-manifest";
 
-export {
-	ExecutorManifestError,
-	parseExecutorManifest,
-} from "../../shared/executor-manifest";
+export { ExecutorManifestError, parseExecutorManifest } from "../../shared/executor-manifest";
 
 export interface ExecutorArtifactInput {
 	platform: ExecutorPlatform;

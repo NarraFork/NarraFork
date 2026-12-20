@@ -4,12 +4,12 @@ import { identifyModel } from "@shared/model-catalog/resolve";
 import type { RawCatalog, RawModel } from "@shared/model-catalog/schema/catalog";
 import {
 	type ModelOptionInput,
+	modelOptionPrice,
 	type ModelOptionRow,
-	type ModelOptionSourceCandidate,
 	ModelOptionsError,
+	type ModelOptionSourceCandidate,
 	type ModelOptionsPage,
 	type ModelOptionsQuery,
-	modelOptionPrice,
 	OPTIONS_BUDGET,
 } from "./model-options-contract";
 

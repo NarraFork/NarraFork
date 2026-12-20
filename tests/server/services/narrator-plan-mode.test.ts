@@ -79,11 +79,7 @@ function seedNarrator(
 	id = "n1",
 	relaxedPlan = false,
 	permissionMode:
-		| "default"
-		| "acceptEdits"
-		| "bypassPermissions"
-		| "readOnly"
-		| "dontAsk" = "default",
+		"default" | "acceptEdits" | "bypassPermissions" | "readOnly" | "dontAsk" = "default",
 ) {
 	db.insert(narrators)
 		.values({

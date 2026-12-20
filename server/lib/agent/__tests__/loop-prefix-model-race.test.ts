@@ -80,9 +80,8 @@ mock.module("../provider", () => ({
 	},
 }));
 const { agentLoop } = await import("../loop");
-const { preparePrefixRequest } = await import(
-	"../../../services/agent-runtime/prepare-prefix-request"
-);
+const { preparePrefixRequest } =
+	await import("../../../services/agent-runtime/prepare-prefix-request");
 const { buildRuntimeHistory } = await import("../../../services/agent-runtime/history");
 const { buildContextManagementHooks } = await import("../../../services/narrator-session");
 

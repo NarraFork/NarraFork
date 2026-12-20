@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { seedCurrentUser } from "@frontend/hooks/useCurrentUser";
-import { ApiError, api } from "@frontend/lib/api";
+import { api, ApiError } from "@frontend/lib/api";
 import { clearToken, confirmAuthUser, getAuthSnapshot, setToken } from "@frontend/lib/api/client";
 import type {
 	NarratorPanelStateOptions,
@@ -25,7 +25,7 @@ import { I18nextProvider, initReactI18next } from "react-i18next";
 import { quotaSnapshotsReadKey } from "../../hooks/useQuotaSnapshots";
 import { runtimeSettingsQueryKey } from "../../hooks/useRuntimeSettings";
 import { useNugQuota } from "./model/use-nug-quota";
-import { type UseNarratorPanelWSReturn, useNarratorPanelWS } from "./useNarratorPanelWS";
+import { useNarratorPanelWS, type UseNarratorPanelWSReturn } from "./useNarratorPanelWS";
 import { findPendingForKey } from "./vlist/vlist-permission-match";
 
 let quotaProviderId: string | null = null;
@@ -691,41 +691,43 @@ describe("scoped unified NUG snapshots with the real panel", () => {
 		expect(other.reads).toBe(0);
 		expect(qc.getQueryState(other.key)?.isInvalidated).toBe(false);
 	});
-	test.each([
-		"narrator",
-		"provider",
-		"runtime generation",
-		"A→B→A",
-	])("%s changes reset payment state and retire queued quota/payment listeners", async (change) => {
-		identify();
-		const cached = spyOn(api, "quotaSnapshots").mockResolvedValue(result(3));
-		restores.push(() => cached.mockRestore());
-		await render();
-		await waitForQuota(() => remaining() === 3);
-		await event({ type: "payment_required", providerId: "nug-current", balance: 0 });
-		expect(current.paymentRequired?.providerId).toBe("nug-current");
-		const old = [...listeners.values()];
-		const oldNarrator = narratorId;
-		if (change === "narrator") narratorId = "n2";
-		else if (change === "provider") nugProvider = { id: "nug-other", generation: 7 };
-		else if (change === "runtime generation") nugProvider = { id: "nug-current", generation: 8 };
-		else
+	test.each(["narrator", "provider", "runtime generation", "A→B→A"])(
+		"%s changes reset payment state and retire queued quota/payment listeners",
+		async (change) => {
+			identify();
+			const cached = spyOn(api, "quotaSnapshots").mockResolvedValue(result(3));
+			restores.push(() => cached.mockRestore());
+			await render();
+			await waitForQuota(() => remaining() === 3);
+			await event({ type: "payment_required", providerId: "nug-current", balance: 0 });
+			expect(current.paymentRequired?.providerId).toBe("nug-current");
+			const old = [...listeners.values()];
+			const oldNarrator = narratorId;
+			if (change === "narrator") narratorId = "n2";
+			else if (change === "provider") nugProvider = { id: "nug-other", generation: 7 };
+			else if (change === "runtime generation") nugProvider = { id: "nug-current", generation: 8 };
+			else
+				await act(async () => {
+					setToken("other-token");
+					bindUser("quota-token");
+				});
+			await render();
+			expect(current.paymentRequired).toBeNull();
+			const reads = cached.mock.calls.length;
 			await act(async () => {
-				setToken("other-token");
-				bindUser("quota-token");
+				for (const listener of old) {
+					listener({ narratorId: oldNarrator, type: "quota_balance", quotaBalance: "old" });
+					listener({
+						narratorId: oldNarrator,
+						type: "payment_required",
+						providerId: "nug-current",
+					});
+				}
 			});
-		await render();
-		expect(current.paymentRequired).toBeNull();
-		const reads = cached.mock.calls.length;
-		await act(async () => {
-			for (const listener of old) {
-				listener({ narratorId: oldNarrator, type: "quota_balance", quotaBalance: "old" });
-				listener({ narratorId: oldNarrator, type: "payment_required", providerId: "nug-current" });
-			}
-		});
-		expect(cached).toHaveBeenCalledTimes(reads);
-		expect(current.paymentRequired).toBeNull();
-	});
+			expect(cached).toHaveBeenCalledTimes(reads);
+			expect(current.paymentRequired).toBeNull();
+		},
+	);
 	test("ordinary quota values preserve an armed payment state and do not replace its listener", async () => {
 		identify();
 		const cached = spyOn(api, "quotaSnapshots").mockResolvedValue(result(3));

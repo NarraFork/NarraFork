@@ -144,7 +144,7 @@ export function RenderWebSearch({
 					>
 						{lines.map((line, lineIndex) => (
 							<div
-								// biome-ignore lint/suspicious/noArrayIndexKey: lines are a stable ordered list
+								// lines are a stable ordered list
 								key={lineIndex}
 								data-vlist-ws-line=""
 								style={{
@@ -165,7 +165,7 @@ export function RenderWebSearch({
 								<LineFragments>
 									{line.fragments.map((frag, fi) => (
 										<Fragment
-											// biome-ignore lint/suspicious/noArrayIndexKey: fragments are a stable ordered list
+											// fragments are a stable ordered list
 											key={fi}
 										>
 											<FragmentGap gapBefore={frag.gapBefore} />

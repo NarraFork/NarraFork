@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import {
 	MCP_SECRET_KEEP_PLACEHOLDER,
-	type McpJsonDraft,
 	mcpDraftToJsonText,
+	type McpJsonDraft,
 	parseMcpDraftJson,
 } from "./mcp-json-draft";
 import { buildMcpSecretPatch } from "./mcp-secrets";

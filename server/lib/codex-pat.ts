@@ -54,7 +54,7 @@ export function isCodexPersonalAccessToken(token: string | undefined): boolean {
 
 function pfetch(url: string, init: RequestInit, proxy?: string): Promise<Response> {
 	if (proxy) {
-		// biome-ignore lint/suspicious/noExplicitAny: Bun-specific `proxy` extension on RequestInit
+		// Bun-specific `proxy` extension on RequestInit
 		return fetch(url, { ...init, proxy } as any);
 	}
 	return fetch(url, init);

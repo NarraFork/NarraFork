@@ -304,7 +304,7 @@ describe("page assembly bookkeeping", () => {
 		const page = assemblePage(
 			[{ refId: "r1", messageId: "m1", seq: 1, isCompact: 0, folded: false }],
 			new Map([["m1", message]]),
-			// biome-ignore lint/suspicious/noExplicitAny: narrowed fixture rows
+			// narrowed fixture rows
 			rows as any,
 			[],
 			true,
@@ -320,7 +320,7 @@ describe("page assembly bookkeeping", () => {
 		const page = assemblePage(
 			[{ refId: "r1", messageId: "m1", seq: 1, isCompact: 0, folded: false }],
 			new Map([["m1", message]]),
-			// biome-ignore lint/suspicious/noExplicitAny: narrowed fixture rows
+			// narrowed fixture rows
 			[toolRow(0, { outputBytes: EXPORT_TOOL_FIELD_LIMIT + 999 })] as any,
 			[],
 			true,
@@ -336,7 +336,7 @@ describe("page assembly bookkeeping", () => {
 		const page = assemblePage(
 			[{ refId: "r1", messageId: "m1", seq: 1, isCompact: 0, folded: false }],
 			new Map([["m1", message]]),
-			// biome-ignore lint/suspicious/noExplicitAny: narrowed fixture rows
+			// narrowed fixture rows
 			[toolRow(0, { input: null, output: null, outputBytes: EXPORT_TOOL_FIELD_LIMIT + 1 })] as any,
 			[],
 			false,
@@ -352,7 +352,7 @@ describe("page assembly bookkeeping", () => {
 		const page = assemblePage(
 			[{ refId: "r1", messageId: "m1", seq: 1, isCompact: 0, folded: false }],
 			new Map([["m1", message]]),
-			// biome-ignore lint/suspicious/noExplicitAny: narrowed fixture rows
+			// narrowed fixture rows
 			[toolRow(0), toolRow(1)] as any,
 			[child],
 			true,

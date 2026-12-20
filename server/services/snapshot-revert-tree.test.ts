@@ -11,8 +11,8 @@ import {
 	assertSnapshotRevertComplete,
 	emptyRevertResult,
 	resolveNarratorCwd,
-	SnapshotRevertError,
 	snapshotHistoryFailure,
+	SnapshotRevertError,
 	unavailableSnapshotRevert,
 } from "./snapshot-revert";
 import { treeSnapshotPhysicalDir } from "./tree-snapshot-paths";
@@ -62,19 +62,17 @@ describe("per-file restore results are independent of message history", () => {
 		});
 		expect(error.result.files).toBe(result.files);
 	});
-	test.each([
-		"conflict",
-		"failed",
-		"unknown",
-		"not_attempted",
-	] as const)("%s cannot commit history even under a malformed success summary", (status) => {
-		expect(() =>
-			assertSnapshotRevertComplete({
-				...emptyRevertResult(),
-				files: [{ deviceId: "local", filePath: "a", status }],
-			}),
-		).toThrow(SnapshotRevertError);
-	});
+	test.each(["conflict", "failed", "unknown", "not_attempted"] as const)(
+		"%s cannot commit history even under a malformed success summary",
+		(status) => {
+			expect(() =>
+				assertSnapshotRevertComplete({
+					...emptyRevertResult(),
+					files: [{ deviceId: "local", filePath: "a", status }],
+				}),
+			).toThrow(SnapshotRevertError);
+		},
+	);
 	test("only explicit empty selection is a successful no-op", () => {
 		expect(() => assertSnapshotRevertComplete(emptyRevertResult())).not.toThrow();
 		expect(unavailableSnapshotRevert("missing target").files).toHaveLength(1);

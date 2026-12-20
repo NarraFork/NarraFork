@@ -2,9 +2,9 @@ import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { createDomainReadParams } from "../../../server/lib/db-worker/domain-protocol";
 import {
-	RECALL_DETAIL_BYTES,
 	readRecallConversation,
 	readRecallMessage,
+	RECALL_DETAIL_BYTES,
 	recallConversationQueries,
 } from "../../../server/lib/db-worker/recall-reader";
 

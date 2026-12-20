@@ -12,10 +12,7 @@ export const LOCAL_IMPORT_SOURCES = ["claude", "codex", "opencode", "deepseek-ha
 export type LocalImportSource = (typeof LOCAL_IMPORT_SOURCES)[number];
 
 export type LocalImportProtocol =
-	| "anthropic-messages"
-	| "openai-responses"
-	| "completions-compatible"
-	| "gemini-compatible";
+	"anthropic-messages" | "openai-responses" | "completions-compatible" | "gemini-compatible";
 
 /** Upper bound on how many candidates one resolve request may ask for. */
 export const LOCAL_IMPORT_MAX_RESOLVE_IDS = 32;

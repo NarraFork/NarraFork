@@ -35,9 +35,8 @@ const {
 	runBlockReindexSlice,
 	runBlockProjectionSlice,
 } = await import("../../lib/db-worker/block-backfill-query");
-const { queryModelHistory, sqliteHistoryQuery } = await import(
-	"../agent-runtime/model-history-query"
-);
+const { queryModelHistory, sqliteHistoryQuery } =
+	await import("../agent-runtime/model-history-query");
 
 const NOW = "2026-10-01T00:00:00.000Z";
 
@@ -777,8 +776,7 @@ function legacyProjectionHarness(normal = false) {
 		upgradeTimer: undefined as number | undefined,
 		upgradeResume: false,
 		upgradeBackfill: undefined as
-			| { reader: typeof defaultBlockReader; readProjection: typeof defaultReader }
-			| undefined,
+			{ reader: typeof defaultBlockReader; readProjection: typeof defaultReader } | undefined,
 	};
 	const activeProjection = () =>
 		(["clear", "restore"] as const).find((job) => !jobs[job].complete && !jobs[job].paused);

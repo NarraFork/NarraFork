@@ -14,9 +14,8 @@ mock.module("@server/generated/build-info", () => ({
 	buildCommit: "frozen",
 }));
 
-const { applyUpdate, downloadUpdate, getUpdateInstructions, getUpdateStatus } = await import(
-	"../update-service"
-);
+const { applyUpdate, downloadUpdate, getUpdateInstructions, getUpdateStatus } =
+	await import("../update-service");
 
 afterAll(() => mock.restore());
 

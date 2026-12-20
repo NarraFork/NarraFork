@@ -27,9 +27,8 @@ mock.module("../narrator-service", () => ({
 	...realService,
 	narratorService: { ...realService.narratorService, updateStatus: async () => {} },
 }));
-const { handlePermission, resolvePermission, cancelDangerReflection } = await import(
-	"../narrator-permission"
-);
+const { handlePermission, resolvePermission, cancelDangerReflection } =
+	await import("../narrator-permission");
 const { pendingPermissions, pendingDangerReflections } = await import("../narrator-session-state");
 const realProvider = { ...(await import("../../lib/agent/provider")) };
 let reflectionStarts = 0;
@@ -40,9 +39,8 @@ mock.module("../../lib/agent/provider", () => ({
 		throw new Error("simulated recovery provider unavailable");
 	},
 }));
-const { buildDangerReflectionPrompt, executePersistedToolAfterReflections } = await import(
-	"../../lib/agent/loop"
-);
+const { buildDangerReflectionPrompt, executePersistedToolAfterReflections } =
+	await import("../../lib/agent/loop");
 const {
 	cleanupTaskReflection,
 	createTaskReflectionDecision,

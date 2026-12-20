@@ -399,7 +399,7 @@ export async function importBehaviorFenceText(
 	// an item over a block's size with, say, a code fence cut through) goes to the write path as
 	// is, which splits it the same way.
 	const cut = nodes.filter((node) => node.piece);
-	for (let i = 0; i < cut.length; ) {
+	for (let i = 0; i < cut.length;) {
 		const job: ImportNode[] = [];
 		let bytes = 0;
 		for (; i < cut.length; i++) {

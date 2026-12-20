@@ -1,4 +1,4 @@
-import { type TrackApiRequestOptions, trackApiRequest } from "../api-request-tracker";
+import { trackApiRequest, type TrackApiRequestOptions } from "../api-request-tracker";
 import { logger } from "../logger";
 import { isProviderUnavailableError } from "../provider-availability-error";
 import { type ModelProtocol, parseModelId, settings } from "../settings";

@@ -1,8 +1,8 @@
 import { RichTextEditor } from "@mantine/tiptap";
 import { useEditor } from "@tiptap/react";
 import { useEffect, useMemo, useRef } from "react";
-import classes from "./SpecMarkdownEditor.module.css";
 import { createSpecMarkdownExtensions } from "./spec-markdown-extensions";
+import classes from "./SpecMarkdownEditor.module.css";
 
 interface SpecMarkdownEditorProps {
 	/** Initial markdown content (loaded once per revision). */

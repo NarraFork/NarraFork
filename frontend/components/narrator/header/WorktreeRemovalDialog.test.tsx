@@ -89,11 +89,11 @@ const removed = (): WorktreeRemovalResult => ({
 	relocatedTo: "/repo",
 });
 
-const plans = mock(
-	async (_id: string, _input: unknown): Promise<WorktreeRemovalPlan> => blockedPlan(),
+const plans = mock(async (_id: string, _input: unknown): Promise<WorktreeRemovalPlan> =>
+	blockedPlan(),
 );
-const remove = mock(
-	async (_id: string, _input: unknown): Promise<WorktreeRemovalResult> => removed(),
+const remove = mock(async (_id: string, _input: unknown): Promise<WorktreeRemovalResult> =>
+	removed(),
 );
 const archive = mock(async (_id: string) => ({}));
 const reconcile = mock(async (_id: string, _input: unknown) => ({ outcome: "restored" }));

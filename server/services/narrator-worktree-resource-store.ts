@@ -19,7 +19,7 @@ export interface WorktreeResourceRegistration {
 	scope?: VerifiedWorktreeScope;
 }
 export interface WorktreeResourceRegistry {
-	// biome-ignore lint/suspicious/noConfusingVoidType: Legacy registries return Promise<void>, not Promise<undefined>.
+	// Legacy registries return Promise<void>, not Promise<undefined>.
 	register(resource: WorktreeResourceRegistration): Promise<void | { inserted: boolean }>;
 	setState(resource: WorktreeResourceRegistration, state: "ready" | "unknown"): Promise<void>;
 	/** Only the fresh creator with this call's inserted:true evidence, before Git dispatch. No disk cleanup. */

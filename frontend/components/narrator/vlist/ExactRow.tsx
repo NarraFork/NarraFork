@@ -35,6 +35,7 @@ import { openCommunicationRecipient } from "./communication-navigation";
 import type { MeasuredSubagent } from "./measure/measure-subagent";
 import { isRunningStatus, type MeasuredToolCall } from "./measure/measure-tool-call";
 import type { MeasuredTraceRow } from "./measure/measure-tool-run";
+import { renderElement, resolveRenderExtra } from "./render-registry";
 import { CaretFiller } from "./render/caret-filler";
 import type { AskInPassingPendingInteraction } from "./render/RenderAskInPassing";
 import type {
@@ -44,11 +45,8 @@ import type {
 } from "./render/RenderSystemText";
 import type { ContentTargetResolver } from "./render/RenderToolCall";
 import type { TraceRowInteractionSlot } from "./render/RenderToolRun";
-import { renderElement, resolveRenderExtra } from "./render-registry";
 import { renderLabelsForKind, type VListRenderLabels } from "./useVListLabels";
 import type { UseVListToolDetailsResult } from "./useVListToolDetails";
-import { VListContentViewHost, type VListViewControls } from "./VListContentViewHost";
-import { VListRowInteraction } from "./VListRowInteraction";
 import type { VListCompactRowActions } from "./vlist-compact-bridge";
 import {
 	resolvePrimaryViewTarget,
@@ -59,16 +57,16 @@ import type { VListToolDetailRef } from "./vlist-data-source";
 import { resolveVListEditorWidth } from "./vlist-edit-target";
 import {
 	ownerRequestKey,
-	type RowInteraction,
-	type RowToggles,
 	resolveItemViewTargets,
 	resolveTraceRowCardData,
+	type RowInteraction,
+	type RowToggles,
 	TOGGLEABLE_CARD_KINDS,
 	TRACE_KINDS,
 } from "./vlist-exact-row-state";
 import {
-	type InjectionNavigation,
 	injectInjectionBubbleChrome,
+	type InjectionNavigation,
 	resolveInjectionOpener,
 } from "./vlist-injection-header";
 import { VListInteractionRowBoundsContext } from "./vlist-interaction-admission-context";
@@ -82,6 +80,8 @@ import {
 	injectUserBubbleHeader,
 	injectUserBubbleIsSelf,
 } from "./vlist-user-bubble-header";
+import { VListContentViewHost, type VListViewControls } from "./VListContentViewHost";
+import { VListRowInteraction } from "./VListRowInteraction";
 
 /**
  * Shell-runnable tools whose execution can be interrupted mid-flight.

@@ -37,8 +37,8 @@ import {
 	sameToolDetailRequests,
 	type ToolDetailQueryResult,
 	toolDetailRequestFromData,
-	type UseVListToolDetailsResult,
 	useVListToolDetails,
+	type UseVListToolDetailsResult,
 	type VListToolDetailRequest,
 } from "./useVListToolDetails";
 
@@ -312,26 +312,30 @@ describe("mergeToolDetailPayloads", () => {
 		expect(payloads.get("b")).toEqual({ inputJson: "new", outputJson: undefined });
 	});
 
-	test.each([
-		"native-output",
-		"dto",
-	])("a %s tombstone evicts both retained payloads and cannot be undone by a late response", (source) => {
-		const secret = {
-			inputJson: { content: "INTERNAL_REPLAY_SECRET" },
-			outputJson: "OLD_OUTPUT_SECRET",
-		};
-		const incoming =
-			source === "native-output"
-				? { ...secret, outputJson: clearedToolOutput("2026-01-01T00:00:00.000Z") }
-				: { ...secret, payloadCleared: true };
-		const cleared = mergeToolDetailPayloads(new Map([["a", secret]]), ["a"], [{ data: incoming }]);
-		expect(cleared.get("a")?.inputJson).toBeUndefined();
-		expect(cleared.get("a")?.payloadCleared).toBe(true);
-		expect(isClearedToolOutput(cleared.get("a")?.outputJson)).toBe(true);
-		expect(JSON.stringify([...cleared])).not.toContain("SECRET");
-		expect(mergeToolDetailPayloads(cleared, ["a"], [{ data: secret }])).toBe(cleared);
-		expect(mergeToolDetailPayloads(cleared, ["a"], [{ data: incoming }])).toBe(cleared);
-	});
+	test.each(["native-output", "dto"])(
+		"a %s tombstone evicts both retained payloads and cannot be undone by a late response",
+		(source) => {
+			const secret = {
+				inputJson: { content: "INTERNAL_REPLAY_SECRET" },
+				outputJson: "OLD_OUTPUT_SECRET",
+			};
+			const incoming =
+				source === "native-output"
+					? { ...secret, outputJson: clearedToolOutput("2026-01-01T00:00:00.000Z") }
+					: { ...secret, payloadCleared: true };
+			const cleared = mergeToolDetailPayloads(
+				new Map([["a", secret]]),
+				["a"],
+				[{ data: incoming }],
+			);
+			expect(cleared.get("a")?.inputJson).toBeUndefined();
+			expect(cleared.get("a")?.payloadCleared).toBe(true);
+			expect(isClearedToolOutput(cleared.get("a")?.outputJson)).toBe(true);
+			expect(JSON.stringify([...cleared])).not.toContain("SECRET");
+			expect(mergeToolDetailPayloads(cleared, ["a"], [{ data: secret }])).toBe(cleared);
+			expect(mergeToolDetailPayloads(cleared, ["a"], [{ data: incoming }])).toBe(cleared);
+		},
+	);
 
 	test("returns the same map when nothing new settled", () => {
 		const retained = new Map([["a", { inputJson: "kept" }]]);

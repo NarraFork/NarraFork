@@ -137,9 +137,7 @@ export function getNoProxyRules(): NoProxyRule[] {
 
 /** Why a target bypasses the proxy. */
 export type ProxyBypassReason =
-	| { kind: "loopback" }
-	| { kind: "no_proxy_env" }
-	| { kind: "rule"; match: NoProxyRuleMatch };
+	{ kind: "loopback" } | { kind: "no_proxy_env" } | { kind: "rule"; match: NoProxyRuleMatch };
 
 /**
  * Explain why `target` bypasses the proxy, or `undefined` when it does not.

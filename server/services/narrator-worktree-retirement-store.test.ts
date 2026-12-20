@@ -6,8 +6,8 @@ import {
 } from "./narrator-worktree-resource-store";
 import { hasPendingRetirementConflict } from "./narrator-worktree-retirement-guard";
 import {
-	inspectRetirement,
 	durableRetirement as store,
+	inspectRetirement,
 } from "./narrator-worktree-retirement-store";
 
 // Tests use only the migrated SQLite database created by the isolated test preload. No checkout

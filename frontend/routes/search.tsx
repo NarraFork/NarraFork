@@ -5,7 +5,6 @@ import { createFileRoute } from "@tanstack/react-router";
 import { useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { EntityResultCard } from "../components/search/EntityResultCard";
-import classes from "../components/search/Search.module.css";
 import { SearchFilterBar, type SearchFilterState } from "../components/search/SearchFilterBar";
 import { SearchQueryBox } from "../components/search/SearchQueryBox";
 import { SessionResultCard } from "../components/search/SessionResultCard";
@@ -30,11 +29,12 @@ import {
 	normalizeSearchRange,
 	normalizeSearchSort,
 	normalizeSearchTab,
-	type SearchTab,
-	type SearchTimeRange,
 	searchPageCount,
 	searchRangeStart,
+	type SearchTab,
+	type SearchTimeRange,
 } from "../lib/search-utils";
+import classes from "../components/search/Search.module.css";
 
 interface SearchParams {
 	q?: string;

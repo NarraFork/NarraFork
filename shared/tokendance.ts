@@ -16,10 +16,7 @@ export function parseTokenDanceRecoveryAction(
 }
 
 export type TokenDanceProtocol =
-	| "openai-responses"
-	| "anthropic-messages"
-	| "completions-compatible"
-	| "gemini-compatible";
+	"openai-responses" | "anthropic-messages" | "completions-compatible" | "gemini-compatible";
 
 export interface TokenDanceCatalogModel {
 	id: string;
@@ -104,12 +101,7 @@ export interface TokenDanceBalance {
 }
 
 export type TokenDancePaymentStatus =
-	| "pending"
-	| "paid"
-	| "failed"
-	| "closed"
-	| "refunded"
-	| "expired";
+	"pending" | "paid" | "failed" | "closed" | "refunded" | "expired";
 
 /** Sanitized payment data only; upstream status URL and API Key are server-only. */
 export interface TokenDancePaymentSession {

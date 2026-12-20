@@ -243,7 +243,7 @@ const RESOLVE_EXTENSIONS = [".ts", ".tsx", ".js", ".jsx"] as const;
  * `./server/*` alias. Extensionless specifiers try the extensions above and then an
  * `index.*` barrel — the two shapes the repo actually uses. Returns null when nothing
  * exists, which keeps a stale import from failing the guard for the wrong reason
- * (tsgo is the tool that reports an unresolvable import).
+ * (the type checker reports unresolvable imports).
  */
 function resolveServerSpecifier(specifier: string): string | null {
 	const relativePath = specifier.slice("@server/".length);
@@ -297,7 +297,7 @@ function collectBundledServerFiles(
 		const code = stripComments(source);
 		const pattern = new RegExp(SERVER_IMPORT_PATTERN.source, SERVER_IMPORT_PATTERN.flags);
 		let match: RegExpExecArray | null;
-		// biome-ignore lint/suspicious/noAssignInExpressions: idiomatic regex exec loop
+		// idiomatic regex exec loop
 		while ((match = pattern.exec(code)) !== null) {
 			const specifier = match[1];
 			if (!specifier) continue;
@@ -350,7 +350,7 @@ function scanFile(file: string, source: string): Hit[] {
 	for (const builtin of GUARDED_BUILTINS) {
 		const pattern = new RegExp(builtin.pattern.source, builtin.pattern.flags);
 		let match: RegExpExecArray | null;
-		// biome-ignore lint/suspicious/noAssignInExpressions: idiomatic regex exec loop
+		// idiomatic regex exec loop
 		while ((match = pattern.exec(code)) !== null) {
 			const line = code.slice(0, match.index).split("\n").length;
 			const snippet = source.split("\n")[line - 1]?.trim() ?? match[0];

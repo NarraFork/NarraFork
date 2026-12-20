@@ -36,6 +36,7 @@ import {
 	type TeamActivityEvent,
 	type TeamActivityPage,
 	type TeamAgentRef,
+	teamApprovalKind,
 	type TeamApprovalsResponse,
 	type TeamBoardColumn,
 	type TeamBoardColumnPage,
@@ -47,7 +48,6 @@ import {
 	type TeamQuestionForm,
 	type TeamRunningResponse,
 	type TeamWorkerActivity,
-	teamApprovalKind,
 } from "@shared/project-teams";
 import {
 	and,
@@ -578,7 +578,7 @@ export async function readTeamCards(
 	const [firstFinished, ...moreFinished] = finishedParts;
 	const finishedRows = firstFinished
 		? await readQuery(
-				// biome-ignore lint/suspicious/noExplicitAny: one UNION ALL of same-shaped selects
+				// one UNION ALL of same-shaped selects
 				moreFinished.reduce<any>((query, part) => query.unionAll(part), firstFinished),
 				read(finishedParts.length, "teams.cards.finished"),
 			)

@@ -10,7 +10,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 import { api } from "../lib/api";
-
 import {
 	isUserPreferencesScopeCurrent,
 	userPreferencesQueryKey,

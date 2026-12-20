@@ -21,7 +21,6 @@ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { MyRequestsSection } from "../../../components/knowledge/personal/MyRequestsSection";
-import { PersonalEntryRow } from "../../../components/knowledge/personal/PersonalEntryRow";
 import {
 	hasUnknownDrafts,
 	myRequestSections,
@@ -29,6 +28,7 @@ import {
 	parseKnowledgeMineSearch,
 	visiblePersonalEntries,
 } from "../../../components/knowledge/personal/personal-entry-view";
+import { PersonalEntryRow } from "../../../components/knowledge/personal/PersonalEntryRow";
 import {
 	useMyKnowledgeSubmissionOutcomes,
 	useMyOpenKnowledgeSubmissions,

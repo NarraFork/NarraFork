@@ -8,9 +8,9 @@ import type { RecordingSettings, SavedRecording } from "../../../shared/request-
 import { DEFAULT_DISK_SAFETY } from "../disk-safety-config";
 import { RequestRecorderClient } from "../request-recorder";
 import {
+	type RecorderOperation,
 	RECORDING_QUEUE_BYTES,
 	REQUEST_RECORDING_SAVED_DIR,
-	type RecorderOperation,
 } from "../request-recorder-protocol";
 import { settings } from "../settings";
 

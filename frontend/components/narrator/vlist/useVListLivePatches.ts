@@ -241,7 +241,7 @@ export function useVListLivePatches(
 	// Drop anything still queued on unmount / narrator switch: those patches target
 	// a document this hook no longer owns. narratorId/enabled are cleanup TRIGGERS
 	// (not values the effect reads), so they must stay in the dependency list.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: intentional reset triggers
+	// intentional reset triggers
 	useEffect(() => {
 		return () => {
 			pendingCompletionsRef.current.clear();

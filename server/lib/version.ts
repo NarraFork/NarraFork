@@ -6,7 +6,6 @@ import {
 	type HelperDistributionDependencies,
 	parseHelperDistributionDependencies,
 } from "../../shared/helper-distribution";
-
 import type { RemotePeerDistribution } from "../../shared/remote-peer";
 import { REMOTE_PEER_DISTRIBUTION } from "../../shared/remote-peer-distribution";
 import { parseRemotePeerDistribution } from "../../shared/remote-peer-manifest";

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import type { Browser, ConnectionTransport, connect } from "puppeteer-core";
+import type { Browser, connect, ConnectionTransport } from "puppeteer-core";
 import type WebSocket from "ws";
 import type { WebSocketServer as ServerType } from "ws";
 // Exercise real RFC6455 fragmentation, not Bun's non-fragmenting ws server shim.

@@ -19,7 +19,7 @@ function streamUsage(events: Record<string, unknown>[]) {
 	let last: unknown;
 	for (const event of events) {
 		const parsed = parseAnthropicEvent(
-			// biome-ignore lint/suspicious/noExplicitAny: minimal SSE frames
+			// minimal SSE frames
 			event as any,
 			new Map(),
 			new Map(),

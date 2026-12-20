@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import {
+	HELD_OUTPUT_ITEM_BYTES as OVERHEAD,
 	HELD_OUTPUT_LIMITS,
 	HeldOutputBudget,
 	type HeldOutputQueue,
 	type HeldOutputRetry,
 	HeldOutputTooLargeError,
-	HELD_OUTPUT_ITEM_BYTES as OVERHEAD,
 } from "./held-output";
 
 function blocked(result: undefined | HeldOutputRetry): HeldOutputRetry {

@@ -40,8 +40,12 @@ anchors:
   - server/services/file-change-write-footprint.ts
   - server/services/struct-sed-remote-change.ts
   - server/routes/fs.ts
+  - server/lib/agent/tools/file-diff-stats-worker.ts
+  - server/lib/agent/tools/__tests__/file-diff-stats.test.ts
+  - server/lib/agent/tools/__tests__/write-serialization.test.ts
+  - server/routes/__tests__/fs-write.test.ts
 status: draft
-verified_at: 3682bce78f1b2b7edd83f785e1b609942587910b
+verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
 ---
 # 文件写入与变更记录
 
@@ -51,6 +55,7 @@ Write/Edit/StructSed/GenUI 等改文件的工具、编辑器保存和回退都�
 - 队列按 `(deviceId, pathFlavor, 路径身份键)` 做 FIFO；路径必须是绝对路径，含 \0 或缺设备即抛 TypeError（`file-write-queue.ts:fileKey`）。
 - 限额：默认等待 30s，上限 60s，单文件最多 64 个等待者，全局 1024；超时报 `file_busy`，满了报 `queue_full`（`FILE_WRITE_QUEUE_LIMITS`、`FileWriteQueueError`）。`waitTimeoutMs: 0` 表示忙就立刻失败。
 - 取消只影响排队；已获得槽位的写体必须自己结束才释放（`FileWriteQueue.run`）。队列状态用 `hotSafe` 跨热重载保留。
+- 本机 Write、Edit 和 `/api/fs/write` 的 `construct(before)` 在队列内异步请求行统计。`requestFileLineStats` 沿用操作的取消信号，给共享差异 Worker 最多 1 秒；超限、超时、取消或 Worker 不可用时统计为 `null`，不在主线程重算。统计缺失不代表写入失败，也不是零行改动；落盘前仍须复核授权。
 
 ## 写入结果与历史状态
 - 写入结果四种：`applied | not_applied | conflict | unknown`；历史状态三种：`complete | unavailable | disabled`（`shared/file-change-protocol.ts`）。`isFileHistoryEnabledForDevice`：deviceId 存在且不等于 `"local"` 才为真。

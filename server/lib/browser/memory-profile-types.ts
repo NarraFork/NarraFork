@@ -23,13 +23,7 @@ export function profileDiagnosticBrowserVersion(value: unknown): string {
 
 export type MemoryProfileMode = "allocation" | "gc" | "both";
 export type MemoryProfileState =
-	| "idle"
-	| "starting"
-	| "recording"
-	| "finalizing"
-	| "completed"
-	| "failed"
-	| "cancelled";
+	"idle" | "starting" | "recording" | "finalizing" | "completed" | "failed" | "cancelled";
 export interface MemoryProfileConfig {
 	mode: MemoryProfileMode;
 	durationMs: number;
@@ -103,8 +97,7 @@ export type MemoryProfileWorkerReply =
 			diagnostic?: MemoryProfileFailureDiagnostic;
 	  };
 export type MemoryProfileWorkerCommand =
-	| { kind: "start"; request: MemoryProfileRequest }
-	| { kind: "stop" | "cancel"; profileId: string };
+	{ kind: "start"; request: MemoryProfileRequest } | { kind: "stop" | "cancel"; profileId: string };
 export interface MemoryProfileView {
 	profileId?: string;
 	state: MemoryProfileState;

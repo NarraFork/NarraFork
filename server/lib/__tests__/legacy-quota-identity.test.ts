@@ -238,65 +238,66 @@ describe("TokenDance real legacy fingerprints", () => {
 		});
 	}
 
-	test.each([
-		"getter",
-		"ttl",
-	] as const)("another manual key's first %s cannot consume the matching key's legacy balance", async (reader) => {
-		settings.proxy = { mode: "direct" };
-		settings.tokendance = { apiKey: "legacy-matching-key", disabled: false, generation: 321 };
-		const config = structuredClone(settings.tokendance);
-		const keys = getProviderKeyStore();
-		// First in the pool is deliberately not the key named by the old fingerprint.
-		// The TTL case also uses a transport the old serializer could not identify.
-		const other = keys.add(TOKENDANCE_KEY_OWNER, {
-			apiKey: "unrelated-manual-key",
-			...(reader === "ttl" ? { network: { userAgentMode: "codex" as const } } : {}),
-		});
-		const matching = keys.add(TOKENDANCE_KEY_OWNER, { apiKey: config.apiKey });
-		for (const key of [other, matching])
-			owned.push({ providerId: TOKENDANCE_KEY_OWNER, keyId: key.id });
-		const legacy = createPersistedCredentialCache("tokendance-balance.json", (raw) => raw);
-		legacy.save("tokendance", JSON.stringify([config.apiKey, config.generation]), {
-			credits: 8_000_000,
-			creditsUsed: 3_000_000,
-			balance: 5_000_000,
-			updatedAt: Date.now(),
-		});
-		await legacy.flush();
-		globalThis.fetch = (async () => new Response(null, { status: 503 })) as unknown as typeof fetch;
-		const service = (await import(
-			`../../services/tokendance-service.ts?legacy=${crypto.randomUUID()}`
-		)) as typeof import("../../services/tokendance-service");
-		if (reader === "getter") {
-			expect(service.getTokenDanceQuotaSnapshot(other.id)).toEqual({
-				credentialId: other.id,
-				snapshot: undefined,
+	test.each(["getter", "ttl"] as const)(
+		"another manual key's first %s cannot consume the matching key's legacy balance",
+		async (reader) => {
+			settings.proxy = { mode: "direct" };
+			settings.tokendance = { apiKey: "legacy-matching-key", disabled: false, generation: 321 };
+			const config = structuredClone(settings.tokendance);
+			const keys = getProviderKeyStore();
+			// First in the pool is deliberately not the key named by the old fingerprint.
+			// The TTL case also uses a transport the old serializer could not identify.
+			const other = keys.add(TOKENDANCE_KEY_OWNER, {
+				apiKey: "unrelated-manual-key",
+				...(reader === "ttl" ? { network: { userAgentMode: "codex" as const } } : {}),
 			});
-		} else {
-			await expect(service.refreshTokenDanceBalance(false, other.id)).rejects.toMatchObject({
-				code: "TOKENDANCE_ERROR",
-				statusCode: 502,
+			const matching = keys.add(TOKENDANCE_KEY_OWNER, { apiKey: config.apiKey });
+			for (const key of [other, matching])
+				owned.push({ providerId: TOKENDANCE_KEY_OWNER, keyId: key.id });
+			const legacy = createPersistedCredentialCache("tokendance-balance.json", (raw) => raw);
+			legacy.save("tokendance", JSON.stringify([config.apiKey, config.generation]), {
+				credits: 8_000_000,
+				creditsUsed: 3_000_000,
+				balance: 5_000_000,
+				updatedAt: Date.now(),
 			});
-			expect(service.getTokenDanceQuotaSnapshot(other.id)?.snapshot?.detail).toMatchObject({
-				balance: null,
-				hasError: true,
-			});
-		}
-		const restored = service.getTokenDanceQuotaSnapshot(matching.id);
-		expect(restored?.credentialId).toBe(matching.id);
-		expect(restored?.snapshot?.balances[0]?.remaining).toBe(5);
-		expect(restored?.snapshot?.detail).toMatchObject({ balance: 5_000_000, hasError: false });
-		expect(keys.list(TOKENDANCE_KEY_OWNER).some(isTokenDanceLoginKey)).toBe(false);
-		expect(service.getTokenDanceQuotaSnapshot()).toBeUndefined();
-		const connection = service.getTokenDanceConnection();
-		if (!connection.billingInstance) throw new Error("Missing billing instance");
-		await expect(
-			service.createTokenDancePaymentSession("legacy-admin", {
-				amount: 10,
-				generation: connection.generation,
-				billingInstance: connection.billingInstance,
-				requestId: "legacy-nonportal-check",
-			}),
-		).rejects.toThrow("sign in again");
-	});
+			await legacy.flush();
+			globalThis.fetch = (async () =>
+				new Response(null, { status: 503 })) as unknown as typeof fetch;
+			const service = (await import(
+				`../../services/tokendance-service.ts?legacy=${crypto.randomUUID()}`
+			)) as typeof import("../../services/tokendance-service");
+			if (reader === "getter") {
+				expect(service.getTokenDanceQuotaSnapshot(other.id)).toEqual({
+					credentialId: other.id,
+					snapshot: undefined,
+				});
+			} else {
+				await expect(service.refreshTokenDanceBalance(false, other.id)).rejects.toMatchObject({
+					code: "TOKENDANCE_ERROR",
+					statusCode: 502,
+				});
+				expect(service.getTokenDanceQuotaSnapshot(other.id)?.snapshot?.detail).toMatchObject({
+					balance: null,
+					hasError: true,
+				});
+			}
+			const restored = service.getTokenDanceQuotaSnapshot(matching.id);
+			expect(restored?.credentialId).toBe(matching.id);
+			expect(restored?.snapshot?.balances[0]?.remaining).toBe(5);
+			expect(restored?.snapshot?.detail).toMatchObject({ balance: 5_000_000, hasError: false });
+			expect(keys.list(TOKENDANCE_KEY_OWNER).some(isTokenDanceLoginKey)).toBe(false);
+			expect(service.getTokenDanceQuotaSnapshot()).toBeUndefined();
+			const connection = service.getTokenDanceConnection();
+			if (!connection.billingInstance) throw new Error("Missing billing instance");
+			await expect(
+				service.createTokenDancePaymentSession("legacy-admin", {
+					amount: 10,
+					generation: connection.generation,
+					billingInstance: connection.billingInstance,
+					requestId: "legacy-nonportal-check",
+				}),
+			).rejects.toThrow("sign in again");
+		},
+	);
 });

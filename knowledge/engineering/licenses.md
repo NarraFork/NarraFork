@@ -4,6 +4,7 @@ title: 第三方许可
 summary: 许可证清单如何由 node_modules 与 licenses/extra 手工声明合成、构建时的阻断规则、/licenses 页。
 anchors:
   - licenses/extra/entries.json
+  - licenses/extra/bun.txt
   - server/lib/licenses/
   - server/routes/licenses.ts
   - server/lib/licenses/__tests__/manifest-extra.test.ts
@@ -29,7 +30,7 @@ keywords:
   - bun.txt
   - useLicenses
 status: draft
-verified_at: d5149778b81995ac802b8e62a8a1660120713de6
+verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
 ---
 # 第三方许可
 

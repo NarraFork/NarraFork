@@ -983,9 +983,8 @@ describe("PretextLayoutCoordinator", () => {
 	 * `key={narratorId}` teardown loses the document before anything can cache it.
 	 */
 	it("publishes the document on reset so a later restore can adopt it", async () => {
-		const { clearPretextDocumentCache, peekCachedPretextDocument } = await import(
-			"./pretext-document-cache"
-		);
+		const { clearPretextDocumentCache, peekCachedPretextDocument } =
+			await import("./pretext-document-cache");
 		clearPretextDocumentCache();
 		try {
 			const coordinator = new PretextLayoutCoordinator();
@@ -1023,9 +1022,8 @@ describe("PretextLayoutCoordinator", () => {
 	});
 
 	it("drops both caches and rebuilds when the font generation moves", async () => {
-		const { getPreparedMarkdownBlocks } = await import(
-			"@shared/pretext-layout/prepared-markdown-cache"
-		);
+		const { getPreparedMarkdownBlocks } =
+			await import("@shared/pretext-layout/prepared-markdown-cache");
 		const { measureCache } = await import("./measure-cache");
 		const coordinator = new PretextLayoutCoordinator();
 		await coordinator.load("n1", buildOptions, { fetchPage: async () => page() });

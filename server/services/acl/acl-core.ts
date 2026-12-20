@@ -22,7 +22,7 @@
 import { and, eq, inArray, or, sql } from "drizzle-orm";
 import { db } from "../../db";
 import { aclGrants } from "../../db/schema";
-import { type ReadQueryOptions, readQuery } from "../../db/worker-read";
+import { readQuery, type ReadQueryOptions } from "../../db/worker-read";
 import { logger } from "../../lib/logger";
 import { type AclScope, GLOBAL_SCOPE, resolveAncestorChain, scopeKey } from "./acl-scope";
 

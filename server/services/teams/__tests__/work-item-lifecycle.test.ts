@@ -58,8 +58,8 @@ import {
 	startTeamWorkLifecycle,
 	updateBrief,
 	type WorkActor,
-	type WorkItemWorktreePorts,
 	workItemBranchName,
+	type WorkItemWorktreePorts,
 	worktreePathOf,
 } from "../work-items";
 

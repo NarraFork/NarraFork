@@ -12,9 +12,8 @@ const { reconcileEpoch } = await import("../narrator-epochs");
 const { narratorPersistence } = await import("../narrator-persistence");
 const { loadPrefixState } = await import("../narrator-prefix-state");
 const { buildRuntimeHistory } = await import("../agent-runtime/history");
-const { clearModelHistorySourceCacheForTest } = await import(
-	"../agent-runtime/model-history-source"
-);
+const { clearModelHistorySourceCacheForTest } =
+	await import("../agent-runtime/model-history-source");
 const originalProviders = settings.anthropicProviders;
 const provider = "sender-context-integration";
 

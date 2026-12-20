@@ -84,32 +84,32 @@ function setup(stableResourceKey?: string) {
 		},
 	};
 }
-test.each([
-	"denied",
-	"rebound",
-] as const)("cancelled source authorization cannot freeze a live copy on a late %s response", async (outcome) => {
-	const value = setup("root-A");
-	await value.session.load();
-	let resolve!: (document: typeof value.document) => void, reject!: (error: unknown) => void;
-	value.api.create.mockImplementationOnce(
-		() =>
-			new Promise((yes, no) => {
-				resolve = yes;
-				reject = no;
-			}),
-	);
-	const loading = value.session.load(true);
-	value.session.change({ revision: 2, alternativeVersionId: 2, length: 3 });
-	value.session.cancelSourceLoad();
-	if (outcome === "denied")
-		reject(new ApiError("old response", 403, { code: "EDITOR_IDENTITY_CHANGED" }));
-	else resolve({ ...value.document, resourceKey: "late-root-B", stableResourceKey: "root-B" });
-	expect(await loading).toBe(false);
-	expect(value.session.state.invalidated).not.toBe(true);
-	expect(value.session.state.baseHash).toBe(value.document.baseHash);
-	expect(value.installed).toBe(1);
-	value.session.dispose();
-});
+test.each(["denied", "rebound"] as const)(
+	"cancelled source authorization cannot freeze a live copy on a late %s response",
+	async (outcome) => {
+		const value = setup("root-A");
+		await value.session.load();
+		let resolve!: (document: typeof value.document) => void, reject!: (error: unknown) => void;
+		value.api.create.mockImplementationOnce(
+			() =>
+				new Promise((yes, no) => {
+					resolve = yes;
+					reject = no;
+				}),
+		);
+		const loading = value.session.load(true);
+		value.session.change({ revision: 2, alternativeVersionId: 2, length: 3 });
+		value.session.cancelSourceLoad();
+		if (outcome === "denied")
+			reject(new ApiError("old response", 403, { code: "EDITOR_IDENTITY_CHANGED" }));
+		else resolve({ ...value.document, resourceKey: "late-root-B", stableResourceKey: "root-B" });
+		expect(await loading).toBe(false);
+		expect(value.session.state.invalidated).not.toBe(true);
+		expect(value.session.state.baseHash).toBe(value.document.baseHash);
+		expect(value.installed).toBe(1);
+		value.session.dispose();
+	},
+);
 
 test("runtime-only fresh authorization forces version verification, preserves dirty revision/base/format, and root changes freeze", async () => {
 	const value = setup("verified-root-A");

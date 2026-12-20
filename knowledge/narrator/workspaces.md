@@ -31,7 +31,7 @@ keywords:
   - /narrators/workspace/$workspaceId
   - /windows/workspaces/$workspaceId
 status: draft
-verified_at: 55b79065d450250338de328b6cd703573def4a77
+verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
 ---
 # 工作区布局
 

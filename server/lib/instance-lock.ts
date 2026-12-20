@@ -17,9 +17,9 @@ import {
 import { hostname, uptime } from "node:os";
 import { basename, dirname, join } from "node:path";
 import {
+	instanceProcessEndReason,
 	type InstanceProcessIdentity,
 	type InstanceProcessObservation,
-	instanceProcessEndReason,
 	isInstanceProcessIdentity,
 	observeInstanceProcess,
 	sameInstanceProcessDomain,
@@ -145,7 +145,7 @@ type LockHolderVerdict =
 	| { kind: "unknown"; reason: string; observation: ProcessObservation };
 
 function lockState(): InstanceLockState {
-	// biome-ignore lint/suspicious/noExplicitAny: global symbol storage survives hot reload
+	// global symbol storage survives hot reload
 	const g = globalThis as any;
 	if (!g[LOCK_STATE_KEY]) {
 		g[LOCK_STATE_KEY] = { path: null, token: null, acquired: false } satisfies InstanceLockState;
@@ -872,7 +872,7 @@ export function acquireInstanceLock(dbPath: string): void {
 	// Those re-checks are not evidence of anything and must not consume the real attempts, but they
 	// are bounded too — an unbounded loop would spin forever against a process that keeps rewriting.
 	let contendedRechecks = 0;
-	for (let attempt = 0; attempt < 2; ) {
+	for (let attempt = 0; attempt < 2;) {
 		attempt++;
 		const token = randomUUID();
 		try {
@@ -1178,7 +1178,7 @@ export function releaseInstanceLock(): void {
 }
 
 // Register synchronously: exit handlers cannot await cleanup.
-// biome-ignore lint/suspicious/noExplicitAny: global symbol storage survives hot reload
+// global symbol storage survives hot reload
 const g = globalThis as any;
 const EXIT_HANDLER_KEY = Symbol.for("narrafork.instanceLock.exitHandler");
 if (!g[EXIT_HANDLER_KEY]) {

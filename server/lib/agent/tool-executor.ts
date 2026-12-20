@@ -676,9 +676,8 @@ async function acquireFinalToolExecution(
 		if (state.deferred) {
 			resumed = true;
 			const deferred = state.deferred;
-			const { toolContinuationService } = await import(
-				"@server/services/tool-continuation-service"
-			);
+			const { toolContinuationService } =
+				await import("@server/services/tool-continuation-service");
 			if (!deferred.carryover)
 				await toolContinuationService.checkpoint({
 					toolCallId: deferred.toolCallId,
@@ -852,8 +851,7 @@ async function executeToolUntraced(
 		? (tu.name as "Write" | "Edit" | "StructSed")
 		: undefined;
 	let preparedNoDispatch:
-		| Awaited<ReturnType<NonNullable<AgentConfig["prepareToolNoDispatch"]>>>
-		| undefined;
+		Awaited<ReturnType<NonNullable<AgentConfig["prepareToolNoDispatch"]>>> | undefined;
 	const proofContext = (): ToolContext => ({
 		narratorId: config.narratorId,
 		cwd: config.cwd,
@@ -881,13 +879,11 @@ async function executeToolUntraced(
 		if (config.prepareToolNoDispatch) {
 			preparedNoDispatch = await config.prepareToolNoDispatch(proofContext(), fileToolName);
 		} else if (!config.recordToolNoDispatch) {
-			const { getDefaultLocalFileChangeRuntime } = await import(
-				"@server/services/file-change-runtime"
-			);
-			preparedNoDispatch = await (await getDefaultLocalFileChangeRuntime()).prepareHostNoDispatch(
-				proofContext(),
-				fileToolName,
-			);
+			const { getDefaultLocalFileChangeRuntime } =
+				await import("@server/services/file-change-runtime");
+			preparedNoDispatch = await (
+				await getDefaultLocalFileChangeRuntime()
+			).prepareHostNoDispatch(proofContext(), fileToolName);
 		}
 	};
 	const persistNoDispatch = async (
@@ -912,15 +908,11 @@ async function executeToolUntraced(
 				} else if (config.recordToolNoDispatch) {
 					await config.recordToolNoDispatch(proofContext(), fileToolName, reason, claimed);
 				} else {
-					const { getDefaultLocalFileChangeRuntime } = await import(
-						"@server/services/file-change-runtime"
-					);
-					await (await getDefaultLocalFileChangeRuntime()).recordHostNoDispatch(
-						proofContext(),
-						fileToolName,
-						reason,
-						claimed,
-					);
+					const { getDefaultLocalFileChangeRuntime } =
+						await import("@server/services/file-change-runtime");
+					await (
+						await getDefaultLocalFileChangeRuntime()
+					).recordHostNoDispatch(proofContext(), fileToolName, reason, claimed);
 				}
 			});
 		} catch (error) {
@@ -1192,9 +1184,8 @@ async function executeToolUntraced(
 					onInputResolved: frozenExecution
 						? async (resolvedInput) => {
 								if (config.requireToolCallBinding && toolCallBinding) {
-									const { persistPermissionResolvedInput } = await import(
-										"@server/services/tool-final-start-authorization"
-									);
+									const { persistPermissionResolvedInput } =
+										await import("@server/services/tool-final-start-authorization");
 									await persistPermissionResolvedInput(
 										config.narratorId,
 										tu.toolUseId,
@@ -1732,9 +1723,8 @@ async function executeToolUntraced(
 				let authorizeFinalStart = config.onToolExecutionFinalAuthorization;
 				if (!authorizeFinalStart && config.requireToolCallBinding && !config.reflectionLoop) {
 					// Durable recovery/direct runners must not silently omit the production gate.
-					const { buildFinalToolStartAuthorization } = await import(
-						"@server/services/tool-final-start-authorization"
-					);
+					const { buildFinalToolStartAuthorization } =
+						await import("@server/services/tool-final-start-authorization");
 					authorizeFinalStart = buildFinalToolStartAuthorization(config);
 				}
 				const finalTicket = authorizeFinalStart
@@ -1961,9 +1951,8 @@ async function executeToolUntraced(
 		if (tu.name === "RequestPermissionRule" && toolCallBinding && !permissionRuleCheckpointPaused) {
 			// Final deny, abort, routing failures and every early return must close an
 			// unconsumed approval. The service CAS protects applied/existing/denied receipts.
-			const { terminatePermissionRuleRequest } = await import(
-				"@server/services/permission-rule-request-service"
-			);
+			const { terminatePermissionRuleRequest } =
+				await import("@server/services/permission-rule-request-service");
 			terminatePermissionRuleRequest({
 				narratorId: config.narratorId,
 				toolCallId: toolCallBinding.toolCallId,

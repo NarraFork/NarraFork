@@ -6,9 +6,9 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ModelOption } from "../../../lib/constants";
 import {
+	useModelSelection,
 	type UseModelSelectionOptions,
 	type UseModelSelectionResult,
-	useModelSelection,
 } from "./use-model-selection";
 
 const catalog = bundledCatalog as RawCatalog;
@@ -104,18 +104,18 @@ describe("model-card reasoning selection", () => {
 		).toBe("high");
 	});
 
-	test.each([
-		"gpt-6.2-sol",
-		"gpt-6.2-astra",
-	])("exact Codex route for %s gets xhigh and max but not none without a declaration", (model) => {
-		const selection = select(model, {
-			resolvedModel: `relay:codex:${model}`,
-			resolvedModelOption: { channelType: "codex", bareModel: model } as ModelOption,
-			narratorReasoningEffort: "ultra",
-		});
-		expect(selection.reasoningEffortOptions).toEqual(["low", "medium", "high", "xhigh", "max"]);
-		expect(selection.displayedReasoningEffort).toBe("xhigh");
-	});
+	test.each(["gpt-6.2-sol", "gpt-6.2-astra"])(
+		"exact Codex route for %s gets xhigh and max but not none without a declaration",
+		(model) => {
+			const selection = select(model, {
+				resolvedModel: `relay:codex:${model}`,
+				resolvedModelOption: { channelType: "codex", bareModel: model } as ModelOption,
+				narratorReasoningEffort: "ultra",
+			});
+			expect(selection.reasoningEffortOptions).toEqual(["low", "medium", "high", "xhigh", "max"]);
+			expect(selection.displayedReasoningEffort).toBe("xhigh");
+		},
+	);
 
 	test("a per-model protocol switch beats a Codex connection default", () => {
 		const model = "gpt-6.2-sol";

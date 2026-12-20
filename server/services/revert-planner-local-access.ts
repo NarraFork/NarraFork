@@ -461,8 +461,7 @@ async function prepareLocalRevertPlanCore(request: RevertPlannerRequest & { sign
 				throw error;
 			const dependencies = (
 				error.details as
-					| { lazyDependencies?: Array<{ narratorId: string; minSeq: number }> }
-					| undefined
+					{ lazyDependencies?: Array<{ narratorId: string; minSeq: number }> } | undefined
 			)?.lazyDependencies;
 			if (!Array.isArray(dependencies) || dependencies.length === 0 || dependencies.length > 1000)
 				throw error;

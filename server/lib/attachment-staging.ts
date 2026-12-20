@@ -120,7 +120,7 @@ function sanitizeMediaType(raw: string | null | undefined): string {
 
 export function sanitizeAttachmentFilename(raw: string | null | undefined): string {
 	const base = (raw ?? "").split(/[\\/]/).pop() ?? "";
-	// biome-ignore lint/suspicious/noControlCharactersInRegex: strip control characters
+	// strip control characters
 	const cleaned = base.replace(/[\u0000-\u001f\u007f]/g, "").trim();
 	if (!cleaned || cleaned === "." || cleaned === "..") return "attachment";
 	return cleaned.slice(0, MAX_FILENAME_CHARS);

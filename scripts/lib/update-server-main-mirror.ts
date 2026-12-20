@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	MIRROR_ASSET_HEADERS,
-	type MirrorSnapshot,
 	mirrorAssetLimit,
 	mirrorAssetsForTarget,
+	type MirrorSnapshot,
 } from "../../shared/independent-update-mirror";
 import {
 	mirrorJobTimeoutMs,
@@ -41,8 +41,8 @@ import {
 } from "./mirror-relay-stage";
 import {
 	groupMirrorUploads,
-	MirrorUploadPool,
 	mirrorUploadDiskBytes,
+	MirrorUploadPool,
 	orderMirrorUploads,
 } from "./mirror-upload-pool";
 import type { PublicationReceipt } from "./publication-receipt";

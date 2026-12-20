@@ -753,9 +753,8 @@ describe("live event → patch field mapping", () => {
 	it("live tail receipt survives the explicit streaming field projection and reaches adapter", async () => {
 		const { applyStreamingToolStarted, applyStreamingSendDelivery, createStreamingToolStore } =
 			await import("./streaming-tool-chunks");
-		const { buildTopLevelStreamingChunksMsg, topLevelStreamingChunkToToolFields } = await import(
-			"../narrator-message-helpers"
-		);
+		const { buildTopLevelStreamingChunksMsg, topLevelStreamingChunkToToolFields } =
+			await import("../narrator-message-helpers");
 		const { resolveAllToolCallsFromMsg } = await import("../message/message-segments");
 		const { adaptSegment } = await import("./segment-adapter");
 		const store = createStreamingToolStore();
@@ -1097,9 +1096,8 @@ describe("live event → patch field mapping", () => {
 
 	it("count-only target resolution survives partial fanout and every projection", async () => {
 		const { sendDeliveryResolvedPatch } = await import("./vlist-live-events");
-		const { applyStreamingSendDelivery, createStreamingToolStore } = await import(
-			"./streaming-tool-chunks"
-		);
+		const { applyStreamingSendDelivery, createStreamingToolStore } =
+			await import("./streaming-tool-chunks");
 		const { buildTopLevelStreamingChunksMsg } = await import("../narrator-message-helpers");
 		const { resolveAllToolCallsFromMsg } = await import("../message/message-segments");
 		const event = {

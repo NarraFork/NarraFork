@@ -6,7 +6,7 @@
  * The read is per user: another account signing in never sees the previous account's answer.
  */
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
-import type { RecentTabStateResult, RecentTabsMutationResult } from "@shared/recent-tabs";
+import type { RecentTabsMutationResult, RecentTabStateResult } from "@shared/recent-tabs";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { parseHTML } from "linkedom";
 import { act, type ReactNode } from "react";
@@ -66,9 +66,8 @@ const { narratorWSManager } = await import("../../lib/narrator-ws-manager");
 const { queryClient } = await import("../../lib/query-client");
 const { getRecentTabsScope, recentTabsFlatQueryKey } = await import("../../lib/recent-tabs-owner");
 const { seedCurrentUser } = await import("../../hooks/useCurrentUser");
-const { applyRecentTabsDeltaAndFollowUp, recentTabStateQueryKey } = await import(
-	"../../hooks/useRecentTabs"
-);
+const { applyRecentTabsDeltaAndFollowUp, recentTabStateQueryKey } =
+	await import("../../hooks/useRecentTabs");
 const { applySession } = await import("../../hooks/useAuth");
 const { PinToSidebarButton } = await import("./PinToSidebarButton");
 

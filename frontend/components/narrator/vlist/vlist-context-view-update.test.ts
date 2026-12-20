@@ -13,10 +13,10 @@ import type { NarratorMsg } from "../narrator-panel-types";
 import type { MeasuredTraceRow } from "./measure/measure-tool-run";
 import { installCanvasStub } from "./measure/test-canvas-stub";
 import {
+	adaptActivityUnit,
 	type AdapterContext,
 	type AdapterMessage,
 	type AdapterSegment,
-	adaptActivityUnit,
 	adaptSegment,
 } from "./segment-adapter";
 import { resolveTraceRowIdentity } from "./vlist-exact-row-state";

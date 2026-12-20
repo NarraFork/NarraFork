@@ -24,7 +24,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { parseHTML } from "linkedom";
 import { createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { type UseVListContentViewResult, useVListContentView } from "./useVListContentView";
+import { useVListContentView, type UseVListContentViewResult } from "./useVListContentView";
 import type { VListViewOwner, VListViewTarget } from "./vlist-content-view-target";
 
 const DOM_GLOBAL_KEYS = [

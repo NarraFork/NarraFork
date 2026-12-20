@@ -22,9 +22,8 @@ mock.module("../net/outbound-fetch", () => ({
 		});
 	},
 }));
-const { getKimiKeyUsages, refreshAllKimiUsages, purgeKimiUsageCache } = await import(
-	"../kimi-usage-cache"
-);
+const { getKimiKeyUsages, refreshAllKimiUsages, purgeKimiUsageCache } =
+	await import("../kimi-usage-cache");
 afterAll(() => {
 	purgeKimiUsageCache([owner]);
 	getProviderKeyStore().removeProvider(owner);

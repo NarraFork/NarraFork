@@ -21,10 +21,10 @@ import { useSettingsFeatureCapability } from "../../hooks/usePlatform";
 import { useProjectDirStatus } from "../../hooks/useProjectDirStatus";
 import { api } from "../../lib/api";
 import {
-	type UpdateSource,
-	type UpdateSourceSettings,
 	updateCheckErrorKey,
 	updateSettingsKey,
+	type UpdateSource,
+	type UpdateSourceSettings,
 } from "../../lib/update-source";
 import { PathInput } from "../common/PathInput";
 import type { UpdateModalData } from "../UpdateModal";
@@ -148,7 +148,7 @@ export function ServerSystemSection({
 				product: savedUpdateSettings?.product,
 				channel: updateChannel,
 			});
-	// biome-ignore lint/correctness/useExhaustiveDependencies: clear the result whenever saved update settings change
+	// clear the result whenever saved update settings change
 	useEffect(() => {
 		setCheckResult(null);
 	}, [savedUpdateKey]);

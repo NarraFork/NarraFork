@@ -11,12 +11,12 @@ import {
 	isWithinStagingRoot,
 	pendingStagedUploads,
 	releaseStagedAttachment,
-	STAGED_ATTACHMENT_TTL_MS,
 	sanitizeAttachmentFilename,
 	setStagedAttachmentCeilingForTests,
 	setStagedAttachmentLimitsForTests,
 	setStagedAttachmentsDirForTests,
 	stageAttachment,
+	STAGED_ATTACHMENT_TTL_MS,
 	stagedAttachmentAsFile,
 	sweepStagedAttachments,
 } from "../attachment-staging";

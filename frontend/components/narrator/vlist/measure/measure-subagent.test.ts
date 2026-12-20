@@ -81,32 +81,33 @@ describe("resolveSubagentExpanded — LOD / exemption main switch", () => {
 		).toBe(true);
 	});
 
-	it.each([
-		2, 3, 4, 5,
-	] as const)("L%i expands untouched cards regardless of recency and honours explicit folding", async (lod) => {
-		const { measureSubagentCard, resolveSubagentExpanded } = await import("./measure-subagent");
-		for (const isRecent of [false, true]) {
-			const input = {
-				isActive: false,
-				hasSelfPermission: false,
-				pendingPermissionCount: 0,
-				isRecent,
-				opened: false,
-			};
-			expect(resolveSubagentExpanded(lod, input)).toBe(true);
-			expect(resolveSubagentExpanded(lod, { ...input, userCollapsed: true })).toBe(false);
-			expect(
-				resolveSubagentExpanded(lod, { ...input, userCollapsed: true, lodUserOverride: true }),
-			).toBe(true);
-			expect(measureSubagentCard(BASE, WIDTH, lod, { isRecent }).effectiveExpanded).toBe(true);
-			expect(
-				measureSubagentCard(BASE, WIDTH, lod, { isRecent, opened: false }).effectiveExpanded,
-			).toBe(false);
-			expect(
-				measureSubagentCard(BASE, WIDTH, lod, { isRecent, opened: true }).effectiveExpanded,
-			).toBe(true);
-		}
-	});
+	it.each([2, 3, 4, 5] as const)(
+		"L%i expands untouched cards regardless of recency and honours explicit folding",
+		async (lod) => {
+			const { measureSubagentCard, resolveSubagentExpanded } = await import("./measure-subagent");
+			for (const isRecent of [false, true]) {
+				const input = {
+					isActive: false,
+					hasSelfPermission: false,
+					pendingPermissionCount: 0,
+					isRecent,
+					opened: false,
+				};
+				expect(resolveSubagentExpanded(lod, input)).toBe(true);
+				expect(resolveSubagentExpanded(lod, { ...input, userCollapsed: true })).toBe(false);
+				expect(
+					resolveSubagentExpanded(lod, { ...input, userCollapsed: true, lodUserOverride: true }),
+				).toBe(true);
+				expect(measureSubagentCard(BASE, WIDTH, lod, { isRecent }).effectiveExpanded).toBe(true);
+				expect(
+					measureSubagentCard(BASE, WIDTH, lod, { isRecent, opened: false }).effectiveExpanded,
+				).toBe(false);
+				expect(
+					measureSubagentCard(BASE, WIDTH, lod, { isRecent, opened: true }).effectiveExpanded,
+				).toBe(true);
+			}
+		},
+	);
 
 	it("L1 folds even a sole/default-open card, but keeps manual overrides and live controls", async () => {
 		const { measureSubagentCard } = await import("./measure-subagent");
@@ -764,9 +765,8 @@ describe("measureSubagent — file changes", () => {
 	});
 
 	it("keeps device/workspace/child identity and unknown location distinct", async () => {
-		const { subagentFileChangeIdentityKey, measureSubagentCard } = await import(
-			"./measure-subagent"
-		);
+		const { subagentFileChangeIdentityKey, measureSubagentCard } =
+			await import("./measure-subagent");
 		const rows = [
 			{ ...file("same.ts"), deviceId: "remote-a", workspacePath: "/repo" },
 			{ ...file("same.ts"), deviceId: "remote-b", workspacePath: "/repo" },

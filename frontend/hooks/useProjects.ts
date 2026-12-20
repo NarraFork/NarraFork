@@ -169,7 +169,7 @@ export function useCreateProjectStream() {
 export function useUpdateProject() {
 	const qc = useQueryClient();
 	return useMutation({
-		// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+		// dynamic JSON structure
 		mutationFn: ({ id, data }: { id: string; data: any }) => api.updateProject(id, data),
 		onSuccess: (saved, { id }) => {
 			// The response is the saved row: put it in the cache at once, so an editor that

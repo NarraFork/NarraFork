@@ -22,12 +22,12 @@ import {
 	FOLD_MARK_KEYS,
 	type FoldAction,
 	type FoldMarkKey,
-	type FoldPreview,
-	type FoldTree,
-	type FoldView,
 	foldPageControl,
+	type FoldPreview,
 	foldPreviewLine,
 	foldQuestionsUnder,
+	type FoldTree,
+	type FoldView,
 	visibleFoldRows,
 } from "@shared/outline-fold";
 import { IconFoldDown, IconFoldUp } from "@tabler/icons-react";
@@ -37,11 +37,11 @@ import { reportLineDisplay } from "../../lib/outline-report-line";
 import type { OutlineBlockSearch } from "../../lib/outline-view";
 import { viewFoldSource, viewFoldTree } from "../../lib/outline-view";
 import { ownKeys, plainClick, spokenLabel } from "./fold-controls";
-import classes from "./Outline.module.css";
+import { FOCUS_ICON, FOLD_ICONS, QUESTION_ICON, rowMarker } from "./outline-icons";
+import { outlineBlockTarget, OutlineLink } from "./outline-nav";
 import { OutlineBlockBody } from "./OutlineBlockBody";
 import { OutlineStatusChip, OutlineStatusIcon } from "./OutlineStatusIcon";
-import { FOCUS_ICON, FOLD_ICONS, QUESTION_ICON, rowMarker } from "./outline-icons";
-import { OutlineLink, outlineBlockTarget } from "./outline-nav";
+import classes from "./Outline.module.css";
 
 /** Indentation stops growing past this depth so deep outlines stay inside a phone's width. */
 const MAX_INDENT_DEPTH = 8;
@@ -406,7 +406,7 @@ const OutlineRow = memo(function OutlineRow({
 				{marker !== "bullet" && focusLink(<FocusIcon />, classes.focusHandle, t("page.focus"))}
 			</div>
 			{previewKind && (
-				// biome-ignore lint/a11y/useSemanticElements: a line of text that opens its row, laid out as one
+				// a line of text that opens its row, laid out as one
 				<div
 					role="button"
 					tabIndex={0}

@@ -154,7 +154,7 @@ export function PathInput(props: PathInputProps) {
 	// field has focus: suggestions that arrive after the user left the field — the browse
 	// query settles ~150ms+ after the last keystroke — must not pop back over whatever the
 	// user moved on to, such as the dialog's submit button below).
-	// biome-ignore lint/correctness/useExhaustiveDependencies: combobox methods are unstable refs — depend only on data triggers
+	// combobox methods are unstable refs — depend only on data triggers
 	useEffect(() => {
 		if (!interactedRef.current) return;
 		if (hasDropdownContent && value.length > 0 && isFocused(inputRef.current)) {
@@ -167,7 +167,7 @@ export function PathInput(props: PathInputProps) {
 	// A long path shows its end, where folders differ, while the field is not being edited
 	// (inputs otherwise show the start, so sibling folders under one long prefix look the same).
 	// The full path is the field's tooltip.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: re-run for each new value (prefill, browse pick)
+	// re-run for each new value (prefill, browse pick)
 	useLayoutEffect(() => {
 		const input = inputRef.current;
 		if (input && !isFocused(input)) showPathEnd(input);

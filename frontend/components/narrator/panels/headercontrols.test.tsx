@@ -6,10 +6,10 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { cancelDrag, getPanelDrag } from "../../../lib/panel-drag";
 import { ToolPanelHeader, ToolPanelShell } from "../dock/panels";
-import { HeaderToolbar, type HeaderToolbarProps } from "../header/HeaderToolbar";
 import { HEADER_PIN_WIDTH_PX } from "../header/header-title-width";
-import { NarratorHeaderLayout } from "../header/NarratorHeaderLayout";
+import { HeaderToolbar, type HeaderToolbarProps } from "../header/HeaderToolbar";
 import { HEADER_TOOLBAR_FIXED_ATTR } from "../header/narrator-header-toolbar-capacity";
+import { NarratorHeaderLayout } from "../header/NarratorHeaderLayout";
 import {
 	type PanelHeaderControls,
 	PanelHeaderControlsProvider,
@@ -226,18 +226,18 @@ describe("host-supplied panel header controls", () => {
 		expect(close).toHaveBeenCalledTimes(1);
 	});
 
-	test.each([
-		true,
-		false,
-	])("narrator layout forwards to the dock adapter with one host invocation (consumed=%s)", async (consumed) => {
-		const onPointerDown = mock(() => consumed);
-		await render(<NarratorHeaderProbe />, { pinAction: pinAction(), onPointerDown });
-		pointer(host.querySelector(".nf-panel-header") as HTMLElement, "pointerdown");
-		pointer(document, "pointermove", 40);
-		expect(onPointerDown).toHaveBeenCalledTimes(1);
-		if (consumed) expect(getPanelDrag()).toBeNull();
-		else expect(getPanelDrag()).toMatchObject({ panelId: "panel-subagent", id: "subagent-a" });
-	});
+	test.each([true, false])(
+		"narrator layout forwards to the dock adapter with one host invocation (consumed=%s)",
+		async (consumed) => {
+			const onPointerDown = mock(() => consumed);
+			await render(<NarratorHeaderProbe />, { pinAction: pinAction(), onPointerDown });
+			pointer(host.querySelector(".nf-panel-header") as HTMLElement, "pointerdown");
+			pointer(document, "pointermove", 40);
+			expect(onPointerDown).toHaveBeenCalledTimes(1);
+			if (consumed) expect(getPanelDrag()).toBeNull();
+			else expect(getPanelDrag()).toMatchObject({ panelId: "panel-subagent", id: "subagent-a" });
+		},
+	);
 
 	test("narrator layout uses host drag when no adapter is present, excluding buttons", async () => {
 		const onPointerDown = mock(() => true);

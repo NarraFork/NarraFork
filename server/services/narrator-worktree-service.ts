@@ -25,16 +25,16 @@ import {
 	ensureConfigOverridesHonored,
 	ensureNoUnguardedLazyFetch,
 	GIT_NO_EXEC_CONFIG,
-	type GitConfiguredPrograms,
 	gitConfigEnv,
+	type GitConfiguredPrograms,
 	noTransportEnv,
-	PROGRAM_CONFIG_QUERY,
 	parseProgramConfig,
+	PROGRAM_CONFIG_QUERY,
 	TRUE_HISTORY_ENV,
 	untrustedProgramOverrides,
 } from "../lib/git-exec-hardening";
 import { logger } from "../lib/logger";
-import { type SafeSpawnOptions, type SafeSpawnResult, safeSpawn } from "../lib/spawn";
+import { safeSpawn, type SafeSpawnOptions, type SafeSpawnResult } from "../lib/spawn";
 import {
 	type WorktreeCreateRequest,
 	worktreeCreateSchema,
@@ -187,9 +187,7 @@ export interface WorktreeTarget {
  * one specific checkout (dirty-state inspection of a worktree the caller is not in).
  */
 export type WorktreeGitScope =
-	| { kind: "workspace" }
-	| { kind: "repository" }
-	| { kind: "directory"; path: string };
+	{ kind: "workspace" } | { kind: "repository" } | { kind: "directory"; path: string };
 export interface WorktreeServicePorts<Principal> {
 	authorizeRemoval?(
 		principal: Principal,

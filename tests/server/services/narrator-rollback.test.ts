@@ -183,9 +183,9 @@ async function simulateRollbackToBlock(narratorId: string, messageId: string, bl
 	if (effectiveBlockIndex < blocks.length - 1) {
 		const truncated = blocks.slice(0, effectiveBlockIndex + 1);
 		const contentText = truncated
-			// biome-ignore lint/suspicious/noExplicitAny: test helper
+			// test helper
 			.filter((b: any) => b.type === "text")
-			// biome-ignore lint/suspicious/noExplicitAny: test helper
+			// test helper
 			.map((b: any) => b.text ?? "")
 			.join("\n");
 		db.update(narratorMessages)

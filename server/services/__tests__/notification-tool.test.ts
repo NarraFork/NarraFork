@@ -19,9 +19,8 @@ await ready;
 const realDbModule = { ...(await import("../../db")) };
 mock.module("../../db", () => ({ ...realDbModule, db, sqlite }));
 const { listNotificationChannels, sendUserNotification } = await import("../notification-service");
-const { notificationTool, notificationParameters } = await import(
-	"../../lib/agent/tools/notification"
-);
+const { notificationTool, notificationParameters } =
+	await import("../../lib/agent/tools/notification");
 const { executeTool } = await import("../../lib/agent/tool-executor");
 const originalFetch = globalThis.fetch;
 const now = "2026-10-02T00:00:00.000Z";

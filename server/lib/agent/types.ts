@@ -1,8 +1,8 @@
 import type { RuntimePolicy } from "@server/services/agent-runtime/policy";
 import type {
 	AgentToolUse,
-	ApiRequestDiagnosticSource,
 	ApiRequestDiagnostics,
+	ApiRequestDiagnosticSource,
 	KnowledgeInjectionRecord,
 	ReasoningProviderMetadata,
 	ReferencePricingSnapshot,
@@ -68,8 +68,7 @@ export interface ReflectionLoopContext {
 }
 
 export type DangerTextDecision =
-	| { action: "confirm"; reflection: string }
-	| { action: "cancel"; reason: string };
+	{ action: "confirm"; reflection: string } | { action: "cancel"; reason: string };
 
 export interface ReflectionLoopConfig {
 	/** Tools available inside this bounded reflection loop. */
@@ -1356,7 +1355,7 @@ export interface AgentConfig {
 	 * `{ reprepare }` also prevents dispatch of this prepared request: the loop rebuilds
 	 * it from current history (`rebuildRequestHistory`) on a fresh upstream session and
 	 * asks again; without a rebuild hook, or after repeated losses, it throws `reprepare`. */
-	// biome-ignore lint/suspicious/noConfusingVoidType: Existing admission hooks return Promise<void>, not Promise<undefined>.
+	// Existing admission hooks return Promise<void>, not Promise<undefined>.
 	beforeProviderRequest?: () => Promise<void | { reprepare: unknown }>;
 	/**
 	 * Called before each non-first turn in the agent loop.
@@ -1403,9 +1402,7 @@ export interface AgentConfig {
 	 * Called once per turn, after tool results are settled.
 	 */
 	getAfterToolsInjections?: () =>
-		| Promise<string | AgentAfterToolsInput>
-		| string
-		| AgentAfterToolsInput;
+		Promise<string | AgentAfterToolsInput> | string | AgentAfterToolsInput;
 	/** Exact source history adopted at the provider-input boundary, never during preparation. */
 	onModelInputConsumed?: (
 		sourceHistory: unknown[],
@@ -1467,9 +1464,7 @@ export interface AgentConfig {
 	 * resolution; synchronous callers remain supported. Never aborts in-flight work.
 	 */
 	getRuntimeSettingsOverride?: () =>
-		| RuntimeSettingsOverride
-		| null
-		| Promise<RuntimeSettingsOverride | null>;
+		RuntimeSettingsOverride | null | Promise<RuntimeSettingsOverride | null>;
 	/**
 	 * Legacy model-only override hook. Prefer getRuntimeSettingsOverride for new callers.
 	 * Returns the new model string (e.g. "nug:claude-opus-4.6") or null to keep current.

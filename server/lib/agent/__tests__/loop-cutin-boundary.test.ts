@@ -329,165 +329,171 @@ describe("model input adoption boundary", () => {
 		return { calls, results };
 	}
 
-	test.each([
-		...historyFormats,
-	])("%s keeps rebuilt first-turn tool IDs after reasoning-only compact", async (format) => {
-		const provider = historyProvider(format);
-		const rows = [
-			completedHistoryTool("old-prefix", "call_same", "old-prefix"),
-			completedHistoryTool("kept-tail", "call_same", "kept-tail"),
-		];
-		const initial = await provider.buildHistory(
-			uniquifyDbMessageToolUseIds(rows),
-			"history-probe-model",
-		);
-		const rebuilt = await provider.buildHistory(
-			uniquifyDbMessageToolUseIds(rows.slice(1)),
-			"history-probe-model",
-		);
-		let compacts = 0;
-		const requests = await runHistoryInput(
-			format,
-			[
-				[{ contextUsagePercentage: 96 }, { reasoning: "context is full" }],
-				[historyTool("post-compact", "after-compact")],
-				[{ text: "finished" }],
-			],
-			{
-				onReasoningOnlyHighContext: async () => {
-					compacts++;
-					return { history: rebuilt.history, rows: rows.slice(1) };
+	test.each([...historyFormats])(
+		"%s keeps rebuilt first-turn tool IDs after reasoning-only compact",
+		async (format) => {
+			const provider = historyProvider(format);
+			const rows = [
+				completedHistoryTool("old-prefix", "call_same", "old-prefix"),
+				completedHistoryTool("kept-tail", "call_same", "kept-tail"),
+			];
+			const initial = await provider.buildHistory(
+				uniquifyDbMessageToolUseIds(rows),
+				"history-probe-model",
+			);
+			const rebuilt = await provider.buildHistory(
+				uniquifyDbMessageToolUseIds(rows.slice(1)),
+				"history-probe-model",
+			);
+			let compacts = 0;
+			const requests = await runHistoryInput(
+				format,
+				[
+					[{ contextUsagePercentage: 96 }, { reasoning: "context is full" }],
+					[historyTool("post-compact", "after-compact")],
+					[{ text: "finished" }],
+				],
+				{
+					onReasoningOnlyHighContext: async () => {
+						compacts++;
+						return { history: rebuilt.history, rows: rows.slice(1) };
+					},
 				},
-			},
-			{ rows, built: initial.history },
-		);
-		expect(compacts).toBe(1);
-		expect(requests).toHaveLength(3);
-		expect(toolPairIds(requests[0]).calls).toEqual(["call_same", "call_same_nfdup2"]);
-		expect(toolPairIds(requests[1]).calls).toEqual(["call_same"]);
-		expect(toolPairIds(requests[2]).calls).toEqual(["call_same", "post-compact"]);
-		for (const request of requests) {
-			const pairs = toolPairIds(request);
-			expect(pairs.results).toEqual(pairs.calls);
-		}
-		expect(occurrences(requests[2], "call_same_nfdup2")).toBe(0);
-		expect(occurrences(requests[2], "done:after-compact")).toBe(1);
-	});
+				{ rows, built: initial.history },
+			);
+			expect(compacts).toBe(1);
+			expect(requests).toHaveLength(3);
+			expect(toolPairIds(requests[0]).calls).toEqual(["call_same", "call_same_nfdup2"]);
+			expect(toolPairIds(requests[1]).calls).toEqual(["call_same"]);
+			expect(toolPairIds(requests[2]).calls).toEqual(["call_same", "post-compact"]);
+			for (const request of requests) {
+				const pairs = toolPairIds(request);
+				expect(pairs.results).toEqual(pairs.calls);
+			}
+			expect(occurrences(requests[2], "call_same_nfdup2")).toBe(0);
+			expect(occurrences(requests[2], "done:after-compact")).toBe(1);
+		},
+	);
 
-	test.each([
-		"responses",
-		"completions",
-	] as const)("%s does not reappend initial tool results moved into rebuilt history", async (format) => {
-		const provider = historyProvider(format);
-		const row = completedHistoryTool("initial-tool", "initial-tool", "initial-tool");
-		const initial = await provider.buildHistory([row], "history-probe-model");
-		const rebuiltRows: DbMessage[] = [
-			row,
-			{
-				id: "new-context",
-				role: "sys",
-				contentJson: [{ type: "text", text: "context added during preparation" }],
-				contentText: "context added during preparation",
-				parentToolUseId: null,
-				messageUuid: null,
-			},
-		];
-		const rebuilt = await provider.buildHistory(rebuiltRows, "history-probe-model");
-		let switched = false;
-		const requests = await runHistoryInput(
-			format,
-			[[historyTool("after-rebuild", "after-rebuild")], [{ text: "finished" }]],
-			{
-				getModelOverride: () => (switched ? null : "test:rebuilt-model"),
-				onBeforeTurn: async (turn, reason) => {
-					if (!reason?.force) return null;
-					expect(turn).toBe(0);
-					expect(reason.cause).toBe("model_switch");
-					switched = true;
-					return { history: rebuilt.history, rows: rebuiltRows };
+	test.each(["responses", "completions"] as const)(
+		"%s does not reappend initial tool results moved into rebuilt history",
+		async (format) => {
+			const provider = historyProvider(format);
+			const row = completedHistoryTool("initial-tool", "initial-tool", "initial-tool");
+			const initial = await provider.buildHistory([row], "history-probe-model");
+			const rebuiltRows: DbMessage[] = [
+				row,
+				{
+					id: "new-context",
+					role: "sys",
+					contentJson: [{ type: "text", text: "context added during preparation" }],
+					contentText: "context added during preparation",
+					parentToolUseId: null,
+					messageUuid: null,
 				},
-			},
-			{ rows: [row], built: initial.history },
-		);
-		expect(switched).toBe(true);
-		expect(requests).toHaveLength(2);
-		for (const request of requests) {
-			const pairs = toolPairIds(request);
-			expect(pairs.results).toEqual(pairs.calls);
-			expect(occurrences(request, "done:initial-tool")).toBe(1);
-		}
-		expect(occurrences(requests[1], "done:after-rebuild")).toBe(1);
-	});
+			];
+			const rebuilt = await provider.buildHistory(rebuiltRows, "history-probe-model");
+			let switched = false;
+			const requests = await runHistoryInput(
+				format,
+				[[historyTool("after-rebuild", "after-rebuild")], [{ text: "finished" }]],
+				{
+					getModelOverride: () => (switched ? null : "test:rebuilt-model"),
+					onBeforeTurn: async (turn, reason) => {
+						if (!reason?.force) return null;
+						expect(turn).toBe(0);
+						expect(reason.cause).toBe("model_switch");
+						switched = true;
+						return { history: rebuilt.history, rows: rebuiltRows };
+					},
+				},
+				{ rows: [row], built: initial.history },
+			);
+			expect(switched).toBe(true);
+			expect(requests).toHaveLength(2);
+			for (const request of requests) {
+				const pairs = toolPairIds(request);
+				expect(pairs.results).toEqual(pairs.calls);
+				expect(occurrences(request, "done:initial-tool")).toBe(1);
+			}
+			expect(occurrences(requests[1], "done:after-rebuild")).toBe(1);
+		},
+	);
 
-	test.each([
-		...historyFormats,
-	])("%s retains rebuilt tool results when the run started without any", async (format) => {
-		const rebuiltRows = [
-			completedHistoryTool("newly-completed", "newly-completed", "newly-completed"),
-		];
-		const rebuilt = await historyProvider(format).buildHistory(rebuiltRows, "history-probe-model");
-		let switched = false;
-		const requests = await runHistoryInput(
-			format,
-			[[historyTool("after-rebuild", "after-rebuild")], [{ text: "finished" }]],
-			{
-				getModelOverride: () => (switched ? null : "test:rebuilt-model"),
-				onBeforeTurn: async (_turn, reason) => {
-					if (!reason?.force) return null;
-					switched = true;
-					return { history: rebuilt.history, rows: rebuiltRows };
+	test.each([...historyFormats])(
+		"%s retains rebuilt tool results when the run started without any",
+		async (format) => {
+			const rebuiltRows = [
+				completedHistoryTool("newly-completed", "newly-completed", "newly-completed"),
+			];
+			const rebuilt = await historyProvider(format).buildHistory(
+				rebuiltRows,
+				"history-probe-model",
+			);
+			let switched = false;
+			const requests = await runHistoryInput(
+				format,
+				[[historyTool("after-rebuild", "after-rebuild")], [{ text: "finished" }]],
+				{
+					getModelOverride: () => (switched ? null : "test:rebuilt-model"),
+					onBeforeTurn: async (_turn, reason) => {
+						if (!reason?.force) return null;
+						switched = true;
+						return { history: rebuilt.history, rows: rebuiltRows };
+					},
 				},
-			},
-		);
-		expect(requests).toHaveLength(2);
-		expect(toolPairIds(requests[0]).calls).toEqual(["newly-completed"]);
-		expect(toolPairIds(requests[1]).calls).toEqual(["newly-completed", "after-rebuild"]);
-		for (const request of requests) {
-			const pairs = toolPairIds(request);
-			expect(pairs.results).toEqual(pairs.calls);
-			expect(occurrences(request, "done:newly-completed")).toBe(1);
-		}
-	});
+			);
+			expect(requests).toHaveLength(2);
+			expect(toolPairIds(requests[0]).calls).toEqual(["newly-completed"]);
+			expect(toolPairIds(requests[1]).calls).toEqual(["newly-completed", "after-rebuild"]);
+			for (const request of requests) {
+				const pairs = toolPairIds(request);
+				expect(pairs.results).toEqual(pairs.calls);
+				expect(occurrences(request, "done:newly-completed")).toBe(1);
+			}
+		},
+	);
 
-	test.each([
-		...historyFormats,
-	])("%s retains adopted completion input across later tool requests", async (format) => {
-		let supplied = false;
-		let consumed = 0;
-		const requests = await runHistoryInput(
-			format,
-			[
-				[historyTool("history-first", "first")],
-				[historyTool("history-second", "second")],
-				[historyTool("history-third", "third")],
-				[{ text: "finished after adopting the completion" }],
-			],
-			{
-				getAfterToolsInjections: () => {
-					if (supplied) return "";
-					supplied = true;
-					return {
-						text: completionNotice,
-						onConsumed: () => {
-							consumed++;
-						},
-					};
+	test.each([...historyFormats])(
+		"%s retains adopted completion input across later tool requests",
+		async (format) => {
+			let supplied = false;
+			let consumed = 0;
+			const requests = await runHistoryInput(
+				format,
+				[
+					[historyTool("history-first", "first")],
+					[historyTool("history-second", "second")],
+					[historyTool("history-third", "third")],
+					[{ text: "finished after adopting the completion" }],
+				],
+				{
+					getAfterToolsInjections: () => {
+						if (supplied) return "";
+						supplied = true;
+						return {
+							text: completionNotice,
+							onConsumed: () => {
+								consumed++;
+							},
+						};
+					},
 				},
-			},
-		);
-		expect(requests).toHaveLength(4);
-		expect(occurrences(requests[0], completionNotice)).toBe(0);
-		expect(consumed).toBe(1);
-		// Every later request is the transcript's projection: the notice is an input row.
-		for (const request of requests.slice(1)) {
-			expect(request.content).toBe("");
-			expect(occurrences(request.history, completionNotice)).toBe(1);
-			expect(occurrences(request, "done:first")).toBe(1);
-		}
-		for (const request of requests.slice(2)) {
-			expect(occurrences(request, "done:second")).toBe(1);
-		}
-	});
+			);
+			expect(requests).toHaveLength(4);
+			expect(occurrences(requests[0], completionNotice)).toBe(0);
+			expect(consumed).toBe(1);
+			// Every later request is the transcript's projection: the notice is an input row.
+			for (const request of requests.slice(1)) {
+				expect(request.content).toBe("");
+				expect(occurrences(request.history, completionNotice)).toBe(1);
+				expect(occurrences(request, "done:first")).toBe(1);
+			}
+			for (const request of requests.slice(2)) {
+				expect(occurrences(request, "done:second")).toBe(1);
+			}
+		},
+	);
 
 	async function rebuiltCompletionHistory(format: (typeof historyFormats)[number]) {
 		const rows: DbMessage[] = [
@@ -573,166 +579,170 @@ describe("model input adoption boundary", () => {
 		}
 	});
 
-	test.each([
-		...historyFormats,
-	])("%s retains uncovered and same-text distinct input rows after rebuild", async (format) => {
-		let supplied = false;
-		const replacement = await rebuiltCompletionHistory(format);
-		const newNotice = "A second background completion arrived after the rebuild snapshot.";
-		const requests = await runHistoryInput(
-			format,
-			[
-				[historyTool("history-first", "first")],
-				[historyTool("history-second", "second")],
-				[{ text: "finished" }],
-			],
-			{
-				onBeforeTurn: async (turn) => (turn === 1 ? replacement : null),
-				getAfterToolsInjections: () => {
-					if (supplied) return "";
-					supplied = true;
-					const parts = [
-						{ messageId: "completion-row", text: completionNotice },
-						{ messageId: "distinct-completion-row", text: completionNotice },
-						{ messageId: "new-completion-row", text: newNotice },
-						{ text: "An unpersisted question hint remains pending." },
-					];
-					return { text: parts.map((part) => part.text).join("\n\n"), parts };
-				},
-			},
-		);
-		for (const request of requests.slice(1)) {
-			expect(occurrences(request, completionNotice)).toBe(2);
-			expect(occurrences(request, newNotice)).toBe(1);
-			expect(occurrences(request, "An unpersisted question hint remains pending.")).toBe(1);
-			expect(occurrences(request, "done:first")).toBe(1);
-		}
-	});
-
-	test.each([
-		...historyFormats,
-	])("%s reprojects adopted input after a retry rebuild without another receipt", async (format) => {
-		let supplied = false;
-		let consumed = 0;
-		let attempts = 0;
-		let switchQueued = false;
-		let rebuilt = 0;
-		const replacement = await rebuiltCompletionHistory(format);
-		const requests = await runHistoryInput(
-			format,
-			[
-				[historyTool("history-first", "first")],
-				new ApiError(502, "temporary upstream failure"),
-				[historyTool("history-second", "second")],
-				[{ text: "finished" }],
-			],
-			{
-				maxTransientRetries: 1,
-				retryBackoffCeilMs: 1,
-				onModelInputConsumed: () => {
-					if (++attempts === 2) switchQueued = true;
-				},
-				getModelOverride: () => (switchQueued ? "test:retry-model" : null),
-				onBeforeTurn: async (_turn, reason) => {
-					if (!reason?.force) return null;
-					switchQueued = false;
-					rebuilt++;
-					return replacement;
-				},
-				getAfterToolsInjections: () => {
-					if (supplied) return "";
-					supplied = true;
-					return {
-						text: completionNotice,
-						parts: [{ messageId: "completion-row", text: completionNotice }],
-						onConsumed: () => {
-							consumed++;
-						},
-					};
-				},
-			},
-		);
-		expect(rebuilt).toBe(1);
-		expect(consumed).toBe(1);
-		expect(requests).toHaveLength(4);
-		for (const request of requests.slice(1)) {
-			expect(occurrences(request, completionNotice)).toBe(1);
-			expect(occurrences(request, "done:first")).toBe(1);
-		}
-	});
-
-	test.each([
-		...historyFormats,
-	])("%s retains completion input while recovering truncated tool arguments", async (format) => {
-		let supplied = false;
-		let consumed = 0;
-		const requests = await runHistoryInput(
-			format,
-			[
-				[historyTool("truncated-first", "first")],
+	test.each([...historyFormats])(
+		"%s retains uncovered and same-text distinct input rows after rebuild",
+		async (format) => {
+			let supplied = false;
+			const replacement = await rebuiltCompletionHistory(format);
+			const newNotice = "A second background completion arrived after the rebuild snapshot.";
+			const requests = await runHistoryInput(
+				format,
 				[
-					{ text: "starting another tool" },
+					[historyTool("history-first", "first")],
+					[historyTool("history-second", "second")],
+					[{ text: "finished" }],
+				],
+				{
+					onBeforeTurn: async (turn) => (turn === 1 ? replacement : null),
+					getAfterToolsInjections: () => {
+						if (supplied) return "";
+						supplied = true;
+						const parts = [
+							{ messageId: "completion-row", text: completionNotice },
+							{ messageId: "distinct-completion-row", text: completionNotice },
+							{ messageId: "new-completion-row", text: newNotice },
+							{ text: "An unpersisted question hint remains pending." },
+						];
+						return { text: parts.map((part) => part.text).join("\n\n"), parts };
+					},
+				},
+			);
+			for (const request of requests.slice(1)) {
+				expect(occurrences(request, completionNotice)).toBe(2);
+				expect(occurrences(request, newNotice)).toBe(1);
+				expect(occurrences(request, "An unpersisted question hint remains pending.")).toBe(1);
+				expect(occurrences(request, "done:first")).toBe(1);
+			}
+		},
+	);
+
+	test.each([...historyFormats])(
+		"%s reprojects adopted input after a retry rebuild without another receipt",
+		async (format) => {
+			let supplied = false;
+			let consumed = 0;
+			let attempts = 0;
+			let switchQueued = false;
+			let rebuilt = 0;
+			const replacement = await rebuiltCompletionHistory(format);
+			const requests = await runHistoryInput(
+				format,
+				[
+					[historyTool("history-first", "first")],
+					new ApiError(502, "temporary upstream failure"),
+					[historyTool("history-second", "second")],
+					[{ text: "finished" }],
+				],
+				{
+					maxTransientRetries: 1,
+					retryBackoffCeilMs: 1,
+					onModelInputConsumed: () => {
+						if (++attempts === 2) switchQueued = true;
+					},
+					getModelOverride: () => (switchQueued ? "test:retry-model" : null),
+					onBeforeTurn: async (_turn, reason) => {
+						if (!reason?.force) return null;
+						switchQueued = false;
+						rebuilt++;
+						return replacement;
+					},
+					getAfterToolsInjections: () => {
+						if (supplied) return "";
+						supplied = true;
+						return {
+							text: completionNotice,
+							parts: [{ messageId: "completion-row", text: completionNotice }],
+							onConsumed: () => {
+								consumed++;
+							},
+						};
+					},
+				},
+			);
+			expect(rebuilt).toBe(1);
+			expect(consumed).toBe(1);
+			expect(requests).toHaveLength(4);
+			for (const request of requests.slice(1)) {
+				expect(occurrences(request, completionNotice)).toBe(1);
+				expect(occurrences(request, "done:first")).toBe(1);
+			}
+		},
+	);
+
+	test.each([...historyFormats])(
+		"%s retains completion input while recovering truncated tool arguments",
+		async (format) => {
+			let supplied = false;
+			let consumed = 0;
+			const requests = await runHistoryInput(
+				format,
+				[
+					[historyTool("truncated-first", "first")],
+					[
+						{ text: "starting another tool" },
+						{
+							toolUseChunk: {
+								toolUseId: "truncated-ghost",
+								name: FAST,
+								input: '{"value":"unfinished',
+							},
+						},
+					],
+					[historyTool("truncated-third", "third")],
+					[{ text: "finished after recovery" }],
+				],
+				{
+					getAfterToolsInjections: () => {
+						if (supplied) return "";
+						supplied = true;
+						return {
+							text: completionNotice,
+							onConsumed: () => {
+								consumed++;
+							},
+						};
+					},
+				},
+			);
+			expect(requests).toHaveLength(4);
+			expect(consumed).toBe(1);
+			for (const request of requests.slice(1)) {
+				expect(occurrences(request, completionNotice)).toBe(1);
+				expect(occurrences(request, "done:first")).toBe(1);
+			}
+			// The recovery reminder is the next request's input, and stays in the transcript once.
+			expect(requests[2].content).toBe("");
+			expect(requests[2].toolResults).toEqual([]);
+			expect(occurrences(requests[2].history, BROKEN_REMINDER)).toBe(1);
+			expect(modelStrings(requests[2].history).some((part) => part.includes(FAST))).toBe(true);
+			expect(occurrences(requests[3].history, BROKEN_REMINDER)).toBe(1);
+		},
+	);
+
+	test.each([...historyFormats])(
+		"%s retains content-only recovery input without pending tool results",
+		async (format) => {
+			const requests = await runHistoryInput(format, [
+				[
+					{ text: "starting a tool" },
 					{
 						toolUseChunk: {
-							toolUseId: "truncated-ghost",
+							toolUseId: "content-only-ghost",
 							name: FAST,
 							input: '{"value":"unfinished',
 						},
 					},
 				],
-				[historyTool("truncated-third", "third")],
-				[{ text: "finished after recovery" }],
-			],
-			{
-				getAfterToolsInjections: () => {
-					if (supplied) return "";
-					supplied = true;
-					return {
-						text: completionNotice,
-						onConsumed: () => {
-							consumed++;
-						},
-					};
-				},
-			},
-		);
-		expect(requests).toHaveLength(4);
-		expect(consumed).toBe(1);
-		for (const request of requests.slice(1)) {
-			expect(occurrences(request, completionNotice)).toBe(1);
-			expect(occurrences(request, "done:first")).toBe(1);
-		}
-		// The recovery reminder is the next request's input, and stays in the transcript once.
-		expect(requests[2].content).toBe("");
-		expect(requests[2].toolResults).toEqual([]);
-		expect(occurrences(requests[2].history, BROKEN_REMINDER)).toBe(1);
-		expect(modelStrings(requests[2].history).some((part) => part.includes(FAST))).toBe(true);
-		expect(occurrences(requests[3].history, BROKEN_REMINDER)).toBe(1);
-	});
-
-	test.each([
-		...historyFormats,
-	])("%s retains content-only recovery input without pending tool results", async (format) => {
-		const requests = await runHistoryInput(format, [
-			[
-				{ text: "starting a tool" },
-				{
-					toolUseChunk: {
-						toolUseId: "content-only-ghost",
-						name: FAST,
-						input: '{"value":"unfinished',
-					},
-				},
-			],
-			[historyTool("content-only-second", "second")],
-			[{ text: "finished after content-only input" }],
-		]);
-		expect(requests).toHaveLength(3);
-		expect(requests[1].content).toBe("");
-		expect(requests[1].toolResults).toEqual([]);
-		expect(occurrences(requests[1].history, BROKEN_REMINDER)).toBe(1);
-		expect(occurrences(requests[2].history, BROKEN_REMINDER)).toBe(1);
-	});
+				[historyTool("content-only-second", "second")],
+				[{ text: "finished after content-only input" }],
+			]);
+			expect(requests).toHaveLength(3);
+			expect(requests[1].content).toBe("");
+			expect(requests[1].toolResults).toEqual([]);
+			expect(occurrences(requests[1].history, BROKEN_REMINDER)).toBe(1);
+			expect(occurrences(requests[2].history, BROKEN_REMINDER)).toBe(1);
+		},
+	);
 
 	test("aborted initial input is not acknowledged", async () => {
 		const abort = new AbortController();

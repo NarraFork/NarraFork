@@ -15,9 +15,8 @@ const {
 	COMMUNICATION_BODY_MAX_HEIGHT,
 	COMMUNICATION_ERROR_MAX_CHARS,
 } = await import("./measure-communication-bubble");
-const { measureInjectionBubble, INJECTION_BUBBLE_PADDING, INJECTION_NOTE_GAP } = await import(
-	"./measure-injection-bubble"
-);
+const { measureInjectionBubble, INJECTION_BUBBLE_PADDING, INJECTION_NOTE_GAP } =
+	await import("./measure-injection-bubble");
 
 describe("shared communication preview budget", () => {
 	test("leaves exactly-budget input intact and clips larger single-line input", () => {

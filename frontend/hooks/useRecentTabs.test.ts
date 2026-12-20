@@ -1346,8 +1346,7 @@ describe("recent tabs loaded-window refresh", () => {
 		);
 		const original = api.getRecentTabsPage;
 		let resolvePage:
-			| ((page: Awaited<ReturnType<typeof api.getRecentTabsPage>>) => void)
-			| undefined;
+			((page: Awaited<ReturnType<typeof api.getRecentTabsPage>>) => void) | undefined;
 		api.getRecentTabsPage = () =>
 			new Promise((resolve) => {
 				resolvePage = resolve;

@@ -337,8 +337,8 @@ async function authorizeGitTargetWithinBudget(
 					id === "local"
 						? "host"
 						: binding?.sourceType === "oauth_client" &&
-								binding.sourceId === policy.clientId &&
-								binding.authorityId === policy.grantId
+							  binding.sourceId === policy.clientId &&
+							  binding.authorityId === policy.grantId
 							? "selfRegistered"
 							: "global";
 				const level = policy.policy.deviceAccess[deviceClass];

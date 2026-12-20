@@ -87,8 +87,12 @@ export const permissionRuleRequests = sqliteTable(
 		approvalUserId: text("approval_user_id"),
 		reflectionConclusion: text("reflection_conclusion"),
 		error: text("error"),
-		createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
-		updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
+		createdAt: text("created_at")
+			.notNull()
+			.default(sql`(datetime('now'))`),
+		updatedAt: text("updated_at")
+			.notNull()
+			.default(sql`(datetime('now'))`),
 	},
 	(table) => [
 		uniqueIndex("uq_permission_rule_request_attempt").on(table.toolCallId, table.attempt),
@@ -194,8 +198,12 @@ export const narratorWorktreeResources = sqliteTable(
 		worktreePath: text("worktree_path").notNull(),
 		state: text("state", { enum: ["preparing", "ready", "unknown"] }).notNull(),
 		createRequestId: text("create_request_id").notNull(),
-		createdAt: text("created_at").notNull().default(sql`(datetime('now'))`),
-		updatedAt: text("updated_at").notNull().default(sql`(datetime('now'))`),
+		createdAt: text("created_at")
+			.notNull()
+			.default(sql`(datetime('now'))`),
+		updatedAt: text("updated_at")
+			.notNull()
+			.default(sql`(datetime('now'))`),
 	},
 	(table) => [
 		uniqueIndex("uq_narrator_worktree_resource_path").on(table.deviceId, table.worktreePath),
@@ -279,7 +287,7 @@ export const projects = sqliteTable(
 		 * predates project ACLs, which the migration marks `public`. Those are
 		 * admin-managed until someone is handed ownership.
 		 */
-		// biome-ignore lint/suspicious/noExplicitAny: forward reference to users
+		// forward reference to users
 		ownerUserId: text("owner_user_id").references((): any => users.id, { onDelete: "set null" }),
 		/**
 		 * Who may reach the project at all — the outermost gate in the ACL chain.
@@ -306,7 +314,9 @@ export const projects = sqliteTable(
 		updatedAt: text("updated_at").notNull(),
 	},
 	(table) => [
-		uniqueIndex("uq_projects_root_key").on(table.rootKey).where(sql`"root_key" IS NOT NULL`),
+		uniqueIndex("uq_projects_root_key")
+			.on(table.rootKey)
+			.where(sql`"root_key" IS NOT NULL`),
 		// FK covering index for user deletion (releaseUserForeignKeys nulls the owner) and
 		// the "projects I own" ACL branch.
 		index("idx_projects_owner_user").on(table.ownerUserId),
@@ -348,7 +358,7 @@ export const narrators = sqliteTable(
 		logicalRunId: text("logical_run_id"),
 		/** Mailbox arrival counter; capacity reservations never increment it. */
 		inboxSequence: integer("inbox_sequence").notNull().default(0),
-		// biome-ignore lint/suspicious/noExplicitAny: forward reference to narratorMessages
+		// forward reference to narratorMessages
 		forkMessageId: text("fork_message_id").references((): any => narratorMessages.id),
 		type: text("type", { enum: ["primary", "subagent"] })
 			.notNull()
@@ -378,7 +388,7 @@ export const narrators = sqliteTable(
 		inheritMode: text("inherit_mode", { enum: ["full", "compressed", "fresh"] })
 			.notNull()
 			.default("fresh"),
-		// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+		// dynamic JSON structure
 		parentNarratorId: text("parent_narrator_id").references((): any => narrators.id),
 		/** Display group for ask-in-passing forks, independent of their actual fork source. */
 		askInPassingGroupId: text("ask_in_passing_group_id").references(
@@ -537,7 +547,7 @@ export const narrators = sqliteTable(
 		 * Distinct from `parentNarratorId`, which records provenance forever;
 		 * this column is cleared once the backfill completes.
 		 */
-		// biome-ignore lint/suspicious/noExplicitAny: self-reference
+		// self-reference
 		refsInheritedFrom: text("refs_inherited_from").references((): any => narrators.id),
 		/**
 		 * Lowest seq this narrator has materialized from the parent. Refs with
@@ -596,7 +606,7 @@ export const narrators = sqliteTable(
 		defaultDeviceId: text("default_device_id"),
 		/** @deprecated Migration-only OAuth ownership shadow; use integration_resource_bindings. */
 		oauthOwnerGrantId: text("oauth_owner_grant_id").references(
-			// biome-ignore lint/suspicious/noExplicitAny: forward reference to oauthGrants
+			// forward reference to oauthGrants
 			(): any => oauthGrants.id,
 			{ onDelete: "set null" },
 		),
@@ -627,7 +637,7 @@ export const narrators = sqliteTable(
 		 * backfill marks `public`. Such rows are manageable by admins only, who can hand
 		 * one over with `POST /api/narrators/:id/transfer-owner`.
 		 */
-		// biome-ignore lint/suspicious/noExplicitAny: forward reference to users
+		// forward reference to users
 		ownerUserId: text("owner_user_id").references((): any => users.id, {
 			onDelete: "set null",
 		}),
@@ -694,7 +704,7 @@ export const narrators = sqliteTable(
 		 * consistency check — never on a decision path, because a second source of truth
 		 * is what lets the list predicate and the row check disagree.
 		 */
-		// biome-ignore lint/suspicious/noExplicitAny: self-module forward reference
+		// self-module forward reference
 		aclRootNarratorId: text("acl_root_narrator_id").references((): any => narrators.id, {
 			onDelete: "set null",
 		}),
@@ -721,7 +731,7 @@ export const narrators = sqliteTable(
 		 * never widens a dependent.
 		 */
 		policySourceNarratorId: text("policy_source_narrator_id").references(
-			// biome-ignore lint/suspicious/noExplicitAny: self-module forward reference
+			// self-module forward reference
 			(): any => narrators.id,
 			{ onDelete: "set null" },
 		),
@@ -891,7 +901,7 @@ export const narratorGrants = sqliteTable(
 		id: text("id").primaryKey(),
 		narratorId: text("narrator_id")
 			.notNull()
-			// biome-ignore lint/suspicious/noExplicitAny: self-module forward reference
+			// self-module forward reference
 			.references((): any => narrators.id, { onDelete: "cascade" }),
 		/**
 		 * "user" — principalId is a users.id.
@@ -910,7 +920,7 @@ export const narratorGrants = sqliteTable(
 			.notNull()
 			.default("read"),
 		/** Who issued the grant. `set null` keeps the row auditable after user deletion. */
-		// biome-ignore lint/suspicious/noExplicitAny: forward reference to users
+		// forward reference to users
 		grantedBy: text("granted_by").references((): any => users.id, { onDelete: "set null" }),
 		createdAt: text("created_at").notNull(),
 	},
@@ -987,7 +997,7 @@ export const aclGrants = sqliteTable(
 		/** Shape B only: a clearance level name or a tag id. NULL on capability rows. */
 		domainValue: text("domain_value"),
 		/** Who issued it. `set null` keeps the row auditable after user deletion. */
-		// biome-ignore lint/suspicious/noExplicitAny: forward reference to users
+		// forward reference to users
 		grantedBy: text("granted_by").references((): any => users.id, { onDelete: "set null" }),
 		createdAt: text("created_at").notNull(),
 	},
@@ -1163,7 +1173,7 @@ export const remoteDevices = sqliteTable(
 		createdBy: text("created_by").notNull(),
 		/** @deprecated Migration-only OAuth ownership shadow; use integration_resource_bindings. */
 		oauthOwnerGrantId: text("oauth_owner_grant_id").references(
-			// biome-ignore lint/suspicious/noExplicitAny: forward reference to oauthGrants
+			// forward reference to oauthGrants
 			(): any => oauthGrants.id,
 			{ onDelete: "set null" },
 		),
@@ -1276,7 +1286,7 @@ export const specNamespaces = sqliteTable(
 			.notNull()
 			.references(() => narrators.id, { onDelete: "cascade" }),
 		forkedFromNamespaceId: text("forked_from_namespace_id").references(
-			// biome-ignore lint/suspicious/noExplicitAny: self reference
+			// self reference
 			(): any => specNamespaces.id,
 			{ onDelete: "set null" },
 		),
@@ -1301,13 +1311,13 @@ export const specFileRevisions = sqliteTable(
 		content: text("content").notNull(),
 		contentHash: text("content_hash").notNull(),
 		parentRevisionId: text("parent_revision_id").references(
-			// biome-ignore lint/suspicious/noExplicitAny: self reference
+			// self reference
 			(): any => specFileRevisions.id,
 			{ onDelete: "set null" },
 		),
 		sourceToolUseId: text("source_tool_use_id"),
 		sourceMessageId: text("source_message_id").references(
-			// biome-ignore lint/suspicious/noExplicitAny: forward reference to narratorMessages
+			// forward reference to narratorMessages
 			(): any => narratorMessages.id,
 			{ onDelete: "set null" },
 		),
@@ -1619,8 +1629,12 @@ export const narratorMessages = sqliteTable(
 		// Partial index: the legacy (not yet block-format) envelopes, which the backfill
 		// converts and body scans still match on content_json. Empty once the backfill is
 		// done, so finding them never walks message bodies (docs/BLOCK_STORAGE-DESIGN.md §10.3).
-		index("idx_messages_legacy_body").on(table.bodyFormat).where(sql`"body_format" = 1`),
-		index("idx_messages_rows_only").on(table.bodyRowsOnly).where(sql`"body_rows_only" = 1`),
+		index("idx_messages_legacy_body")
+			.on(table.bodyFormat)
+			.where(sql`"body_format" = 1`),
+		index("idx_messages_rows_only")
+			.on(table.bodyRowsOnly)
+			.where(sql`"body_rows_only" = 1`),
 	],
 );
 
@@ -1940,12 +1954,18 @@ export const narratorBlocks = sqliteTable(
 			.on(table.messageId)
 			.where(sql`${table.kind} in ('input', 'context')`),
 		// Whether an envelope may be shared, and the startup recovery scan.
-		index("idx_blocks_open").on(table.messageId).where(sql`${table.phase} = 'open'`),
+		index("idx_blocks_open")
+			.on(table.messageId)
+			.where(sql`${table.phase} = 'open'`),
 		index("idx_blocks_origin")
 			.on(table.originBlockId)
 			.where(sql`${table.originBlockId} is not null`),
-		index("idx_blocks_context_subtype").on(table.subtype).where(sql`${table.kind} = 'context'`),
-		index("idx_blocks_tool_wire").on(table.wireId).where(sql`${table.kind} = 'tool'`),
+		index("idx_blocks_context_subtype")
+			.on(table.subtype)
+			.where(sql`${table.kind} = 'context'`),
+		index("idx_blocks_tool_wire")
+			.on(table.wireId)
+			.where(sql`${table.kind} = 'tool'`),
 		check(
 			"ck_blocks_kind",
 			sql`${table.kind} in ('input', 'output', 'reasoning', 'tool', 'context')`,
@@ -3104,7 +3124,9 @@ export const chatRooms = sqliteTable(
 	(table) => [
 		uniqueIndex("idx_chat_rooms_dm_key").on(table.dmKey),
 		// One discussion room per narrator. Partial because a bot owns a room per person.
-		uniqueIndex("idx_chat_rooms_narrator").on(table.narratorId).where(sql`"kind" = 'narrator'`),
+		uniqueIndex("idx_chat_rooms_narrator")
+			.on(table.narratorId)
+			.where(sql`"kind" = 'narrator'`),
 		// FK covering index for narrator deletion (cascade) and bot-room lookups; the
 		// partial index above serves neither, since those queries do not constrain kind.
 		index("idx_chat_rooms_narrator_id").on(table.narratorId),
@@ -4526,7 +4548,9 @@ export const backgroundTasks = sqliteTable(
 	},
 	(table) => [
 		index("idx_bg_tasks_parent").on(table.parentNarratorId, table.status),
-		index("idx_bg_tasks_active").on(table.status).where(sql`"status" IN ('running','paused')`),
+		index("idx_bg_tasks_active")
+			.on(table.status)
+			.where(sql`"status" IN ('running','paused')`),
 		index("idx_bg_tasks_subagent").on(table.subagentNarratorId),
 		uniqueIndex("idx_bg_tasks_tool_attempt").on(table.toolCallId, table.executionAttempt),
 		// The transfer runner reaches the projection by the OWNING row's id (it never
@@ -4640,7 +4664,9 @@ export const fileAttributions = sqliteTable(
 		index("idx_file_attr_narrator").on(table.narratorId),
 		// FK covering index for user deletion (ON DELETE SET NULL). Partial: user_id is set
 		// only for human editor saves, so agent and external rows skip this b-tree.
-		index("idx_file_attr_user").on(table.userId).where(sql`"user_id" IS NOT NULL`),
+		index("idx_file_attr_user")
+			.on(table.userId)
+			.where(sql`"user_id" IS NOT NULL`),
 		index("idx_file_attr_workspace").on(table.workspacePath, table.changedAt),
 		uniqueIndex("idx_file_attr_effect").on(table.effectId),
 		index("idx_file_attr_operation").on(table.operationId),
@@ -6096,10 +6122,18 @@ export const outlineSpaces = sqliteTable(
 			.on(table.id)
 			.where(sql`"last_commit_at" IS NULL AND "next_seq" > 1`),
 		// Spaces the in-process rebuild still has to visit; empty once it has run.
-		index("idx_outline_spaces_in_process_pending").on(table.id).where(sql`"in_process_ready" = 0`),
-		uniqueIndex("uq_outline_spaces_project").on(table.projectId).where(sql`"kind" = 'project'`),
-		uniqueIndex("uq_outline_spaces_personal").on(table.ownerUserId).where(sql`"kind" = 'personal'`),
-		uniqueIndex("uq_outline_spaces_session").on(table.narratorId).where(sql`"kind" = 'session'`),
+		index("idx_outline_spaces_in_process_pending")
+			.on(table.id)
+			.where(sql`"in_process_ready" = 0`),
+		uniqueIndex("uq_outline_spaces_project")
+			.on(table.projectId)
+			.where(sql`"kind" = 'project'`),
+		uniqueIndex("uq_outline_spaces_personal")
+			.on(table.ownerUserId)
+			.where(sql`"kind" = 'personal'`),
+		uniqueIndex("uq_outline_spaces_session")
+			.on(table.narratorId)
+			.where(sql`"kind" = 'session'`),
 		// FK covering indexes: a partial index cannot serve the FK actions.
 		index("idx_outline_spaces_project").on(table.projectId),
 		index("idx_outline_spaces_narrator").on(table.narratorId),
@@ -6426,8 +6460,12 @@ export const outlinePending = sqliteTable(
 	(table) => [
 		// FK covering index (a partial index cannot serve the FK action); open rows of a space.
 		index("idx_outline_pending_space").on(table.spaceId),
-		index("idx_outline_pending_page_open").on(table.pageId).where(sql`"status" = 'open'`),
-		index("idx_outline_pending_root_open").on(table.rootBlockId).where(sql`"status" = 'open'`),
+		index("idx_outline_pending_page_open")
+			.on(table.pageId)
+			.where(sql`"status" = 'open'`),
+		index("idx_outline_pending_root_open")
+			.on(table.rootBlockId)
+			.where(sql`"status" = 'open'`),
 		uniqueIndex("uq_outline_pending_open_proposer")
 			.on(table.requesterSession, table.rootBlockId)
 			.where(sql`"status" = 'open'`),
@@ -6435,7 +6473,9 @@ export const outlinePending = sqliteTable(
 		index("idx_outline_pending_unreported")
 			.on(table.requesterSession, table.pageId)
 			.where(sql`"reported_at" IS NULL AND "status" <> 'open'`),
-		index("idx_outline_pending_decider_open").on(table.deciderUserId).where(sql`"status" = 'open'`),
+		index("idx_outline_pending_decider_open")
+			.on(table.deciderUserId)
+			.where(sql`"status" = 'open'`),
 		uniqueIndex("uq_outline_pending_decision_commit").on(table.decisionCommitId),
 		// Confirmations an agent made on a locker's behalf that the locker has not seen: their digest.
 		index("idx_outline_pending_digest")
@@ -6487,9 +6527,13 @@ export const outlineQuestions = sqliteTable(
 	},
 	(table) => [
 		// A person's open questions: their inbox.
-		index("idx_outline_questions_to_open").on(table.toUserId).where(sql`"state" = 'open'`),
+		index("idx_outline_questions_to_open")
+			.on(table.toUserId)
+			.where(sql`"state" = 'open'`),
 		// Open questions of a space: what makes its tasks wait for people.
-		index("idx_outline_questions_space_open").on(table.spaceId).where(sql`"state" = 'open'`),
+		index("idx_outline_questions_space_open")
+			.on(table.spaceId)
+			.where(sql`"state" = 'open'`),
 		// A session's open questions: its limit, and what archiving it withdraws.
 		index("idx_outline_questions_asker_open")
 			.on(table.askerNarratorId)
@@ -6625,7 +6669,9 @@ export const outlineDigests = sqliteTable(
 		// One per person, kind and day; also the person's reports by day (and the FK's index).
 		uniqueIndex("uq_outline_digests_user_period").on(table.userId, table.kind, table.periodKey),
 		// A person's unread reports: the inbox row.
-		index("idx_outline_digests_unseen").on(table.userId).where(sql`"seen_at" IS NULL`),
+		index("idx_outline_digests_unseen")
+			.on(table.userId)
+			.where(sql`"seen_at" IS NULL`),
 	],
 );
 
@@ -6821,7 +6867,7 @@ export const scheduledTasks = sqliteTable(
 			.default({ mode: "none" }),
 		// reuse mode: the narrator remembered across runs.
 		reuseNarratorId: text("reuse_narrator_id").references(
-			// biome-ignore lint/suspicious/noExplicitAny: forward reference to narrators
+			// forward reference to narrators
 			(): any => narrators.id,
 			{ onDelete: "set null" },
 		),

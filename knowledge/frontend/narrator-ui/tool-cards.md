@@ -41,7 +41,7 @@ keywords:
   - LeakedToolCallModal
   - DiffView
 status: draft
-verified_at: 35cd5a437df8c884a8c5db52e22b644d70d1998d
+verified_at: 9789f07839015dd3f00fb98cb5b2e410d19d5876
 ---
 # 工具卡片
 
@@ -63,7 +63,7 @@ verified_at: 35cd5a437df8c884a8c5db52e22b644d70d1998d
 - `shared/prefer-open-tool.ts` 只按持久事实决定历史提问的默认折叠。收件箱加载、答案、失败和重试更新框内状态，不参与默认分组。问答/大纲/权限桥把真实交互组件装进首帧确定的滚动视口，不把 DOM 自然高度回写给 `ExactRow`。错误卡的特权按钮由实时资格控制，和重试等共用固定操作栏。
 - 终态长文本按通道共有的显示界限预留视口；仅 `_metadata` 截断不扩大 Bash `_text`。完整与否另行决定是否能请求详情。补齐后以原始投影定外框，正文可在内部滚动；Markdown 计划上限 400px，大纲树盒子上限 720px，均不跟随容器高度分桶。
 - 详情查看器 `ToolCallInspector` 只在需要时懒加载（`tool-call-inspector-host.tsx`）：虚拟行出视口会卸载，所以列表挂一个宿主，行调 `openHostedToolCallInspector`；无宿主时返回 `false` 由行自己兜底。JSON 预览上限 80000 字符。
-- 编辑差异（`tool-call/tool-edit-diff.ts:buildToolEditDiff`）有界：新旧文本合计 >2MB 返回 `unavailable`；`diff` 库 75ms 超时、`maxEditLength` 10000；行数上限 5000、累计字符上限 240000 时标记 `truncated`；上下文 3 行。
+- 编辑差异（`tool-call/tool-edit-diff.ts:buildToolEditDiff`）有界：新旧文本合计 >2MB 返回 `unavailable`；`shared/pretext-layout/bounded-diff.ts` 的行差异计算 75ms 超时、`maxEditLength` 10000；行数上限 5000、累计字符上限 240000 时标记 `truncated`；上下文 3 行。
 - 工具文件目标只信持久化的执行事实（`tool-file-target.ts:toolFileTarget`）：无 `deviceId` 返回 null，输入/输出文本不作授权依据；重试/COW 行不得借用别的行的执行身份（`toolExecutionFallback`）。接收文件导航的面板不是文件授权者（`useToolFileNavigation`）。
 - 权限审批（`permission/InlinePermission.tsx`）：
   - 能力不支持（`useNarratorPermissionsCapability` 的 `approveDeny` 为假）或 `readOnly`：只读展示。

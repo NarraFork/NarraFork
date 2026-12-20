@@ -32,7 +32,7 @@ import {
 	type ResolvedTraitsResult,
 	resolveLayeredTraits,
 } from "../lib/trait-resolution";
-import { type RuntimePolicy, resolveRuntimePolicy } from "./agent-runtime/policy";
+import { resolveRuntimePolicy, type RuntimePolicy } from "./agent-runtime/policy";
 import { narratorProjectIdColumn, resolveNarratorProjectId } from "./narrator-project";
 
 /**

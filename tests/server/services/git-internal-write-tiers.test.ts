@@ -53,15 +53,15 @@ describe(".git forbidden tier: hard deny in every mode", () => {
 		expect(decision).toBe("deny");
 	});
 
-	test.each([
-		"echo x > .git/hooks/pre-commit",
-		"cp evil .git/config",
-	])("shell write %s", async (command) => {
-		const bashAnalysis = await analyzeBashCommand(command, cwd);
-		const { decision, meta } = decide("Bash", { command }, "bypassPermissions", { bashAnalysis });
-		expect(decision).toBe("deny");
-		expect(meta.blacklistReason).toContain("forbidden");
-	});
+	test.each(["echo x > .git/hooks/pre-commit", "cp evil .git/config"])(
+		"shell write %s",
+		async (command) => {
+			const bashAnalysis = await analyzeBashCommand(command, cwd);
+			const { decision, meta } = decide("Bash", { command }, "bypassPermissions", { bashAnalysis });
+			expect(decision).toBe("deny");
+			expect(meta.blacklistReason).toContain("forbidden");
+		},
+	);
 
 	test("rm -rf .git stays a structural deny", async () => {
 		const command = "rm -rf .git";

@@ -248,29 +248,29 @@ describe("runWithScanBudget", () => {
 		).rejects.toBe(failure);
 	});
 
-	test.each([
-		"success",
-		"failure",
-	] as const)("removes its linked abort listener on %s", async (outcome) => {
-		const removed: EventListenerOrEventListenerObject[] = [];
-		const failure = new Error("operation failed");
-		const running = runWithScanBudget(5_000, undefined, (linked) => {
-			const remove = linked.removeEventListener.bind(linked);
-			linked.removeEventListener = (
-				type: string,
-				listener: EventListenerOrEventListenerObject,
-				options?: boolean | EventListenerOptions,
-			) => {
-				if (type === "abort" && listener) removed.push(listener);
-				remove(type, listener, options);
-			};
-			if (outcome === "failure") throw failure;
-			return Promise.resolve("done");
-		});
-		if (outcome === "failure") await expect(running).rejects.toBe(failure);
-		else await expect(running).resolves.toBe("done");
-		expect(removed).toHaveLength(1);
-	});
+	test.each(["success", "failure"] as const)(
+		"removes its linked abort listener on %s",
+		async (outcome) => {
+			const removed: EventListenerOrEventListenerObject[] = [];
+			const failure = new Error("operation failed");
+			const running = runWithScanBudget(5_000, undefined, (linked) => {
+				const remove = linked.removeEventListener.bind(linked);
+				linked.removeEventListener = (
+					type: string,
+					listener: EventListenerOrEventListenerObject,
+					options?: boolean | EventListenerOptions,
+				) => {
+					if (type === "abort" && listener) removed.push(listener);
+					remove(type, listener, options);
+				};
+				if (outcome === "failure") throw failure;
+				return Promise.resolve("done");
+			});
+			if (outcome === "failure") await expect(running).rejects.toBe(failure);
+			else await expect(running).resolves.toBe("done");
+			expect(removed).toHaveLength(1);
+		},
+	);
 
 	test("aborts the work when the budget expires, and reports a timeout", async () => {
 		let observedAbort = false;

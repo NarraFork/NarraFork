@@ -196,7 +196,7 @@ export function prepareWindowChoices(
 		// auxiliary rows, cards and answers. Never infer runs from raw adjacency.
 		captureReasoningRuns(items: readonly ActivityInput[]) {
 			if (!restoring) return;
-			for (let end = items.length; end > 0; ) {
+			for (let end = items.length; end > 0;) {
 				const last = items[end - 1];
 				if (last.kind !== "reasoning" || !last.stableKeyOffset) {
 					end--;

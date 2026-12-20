@@ -647,59 +647,61 @@ describe("unified quota API", () => {
 		});
 		expect(text).not.toMatch(/private-plus|private-team|"plan"|detail|accountId/);
 	});
-	test.each([
-		false,
-		true,
-	])("unclassified Codex duration leaves known five-hour coverage unknown (also monthly: %s)", async (hasMonthly) => {
-		const manager = getCodexManager();
-		Object.defineProperty(manager, "quotaCredentialIds", {
-			configurable: true,
-			value: ["known-five-hour", "unknown-duration"],
-		});
-		spyOn(manager, "usageOf").mockImplementation((id) => ({
-			plan_type: "team",
-			queriedAt: new Date().toISOString(),
-			primary_window:
-				id === "known-five-hour"
+	test.each([false, true])(
+		"unclassified Codex duration leaves known five-hour coverage unknown (also monthly: %s)",
+		async (hasMonthly) => {
+			const manager = getCodexManager();
+			Object.defineProperty(manager, "quotaCredentialIds", {
+				configurable: true,
+				value: ["known-five-hour", "unknown-duration"],
+			});
+			spyOn(manager, "usageOf").mockImplementation((id) => ({
+				plan_type: "team",
+				queriedAt: new Date().toISOString(),
+				primary_window:
+					id === "known-five-hour"
+						? {
+								window_type: "5h",
+								limit_window_seconds: 18000,
+								used_percent: 20,
+								remaining_percent: 80,
+								reset_at: 1800000000,
+								reset_after_seconds: 100,
+							}
+						: {
+								window_type: "unknown",
+								limit_window_seconds: 12345,
+								used_percent: 60,
+								remaining_percent: 40,
+								reset_at: 1800000000,
+								reset_after_seconds: 100,
+							},
+				...(id === "unknown-duration" && hasMonthly
 					? {
-							window_type: "5h",
-							limit_window_seconds: 18000,
-							used_percent: 20,
-							remaining_percent: 80,
-							reset_at: 1800000000,
-							reset_after_seconds: 100,
+							secondary_window: {
+								window_type: "monthly" as const,
+								limit_window_seconds: 30 * 86400,
+								used_percent: 70,
+								remaining_percent: 30,
+								reset_at: 1800000000,
+								reset_after_seconds: 100,
+							},
 						}
-					: {
-							window_type: "unknown",
-							limit_window_seconds: 12345,
-							used_percent: 60,
-							remaining_percent: 40,
-							reset_at: 1800000000,
-							reset_after_seconds: 100,
-						},
-			...(id === "unknown-duration" && hasMonthly
-				? {
-						secondary_window: {
-							window_type: "monthly" as const,
-							limit_window_seconds: 30 * 86400,
-							used_percent: 70,
-							remaining_percent: 30,
-							reset_at: 1800000000,
-							reset_after_seconds: 100,
-						},
-					}
-				: {}),
-		}));
-		const response = await app("user").request("/api/quota-snapshots");
-		expect(response.status).toBe(200);
-		const entry = byGroup(await response.json(), "codex")[0];
-		expect(entry.snapshot?.windows.find((window) => window.kind === "5h")?.usedRatio).toBeNull();
-		expect(entry.snapshot?.windows.find((window) => window.kind === "other")?.usedRatio).toBeNull();
-		if (hasMonthly)
-			expect(entry.snapshot?.windows.find((window) => window.kind === "monthly")?.usedRatio).toBe(
-				0.7,
-			);
-	});
+					: {}),
+			}));
+			const response = await app("user").request("/api/quota-snapshots");
+			expect(response.status).toBe(200);
+			const entry = byGroup(await response.json(), "codex")[0];
+			expect(entry.snapshot?.windows.find((window) => window.kind === "5h")?.usedRatio).toBeNull();
+			expect(
+				entry.snapshot?.windows.find((window) => window.kind === "other")?.usedRatio,
+			).toBeNull();
+			if (hasMonthly)
+				expect(entry.snapshot?.windows.find((window) => window.kind === "monthly")?.usedRatio).toBe(
+					0.7,
+				);
+		},
+	);
 	test("Codex custom windows aggregate by label, with unnamed and null-ratio coverage kept unknown", () => {
 		const manager = getCodexManager();
 		Object.defineProperty(manager, "quotaCredentialIds", { configurable: true, value: ["a", "b"] });
@@ -739,48 +741,48 @@ describe("unified quota API", () => {
 			{ kind: "monthly", usedRatio: null, resetsAt: null },
 		]);
 	});
-	test.each([
-		"missing",
-		"empty",
-	] as const)("anonymous Codex projection keeps %s account coverage unknown without exposing accounts", (coverage) => {
-		const manager = getCodexManager();
-		Object.defineProperty(manager, "quotaCredentialIds", {
-			configurable: true,
-			value: ["codex-private-a", "codex-private-b"],
-		});
-		spyOn(manager, "usageOf").mockImplementation((id) =>
-			id === "codex-private-a"
-				? {
-						plan_type: "pro",
-						queriedAt: new Date().toISOString(),
-						primary_window: {
-							window_type: "5h",
-							limit_window_seconds: 18000,
-							used_percent: 30,
-							remaining_percent: 70,
-							reset_at: 1800000000,
-							reset_after_seconds: 100,
-						},
-					}
-				: coverage === "missing"
-					? undefined
-					: { plan_type: "team", queriedAt: new Date().toISOString() },
-		);
-		const status = spyOn(manager, "snapshot");
-		const getUsage = spyOn(manager, "getUsage");
-		const user = byGroup(readQuotaSnapshots(false, false), "codex");
-		expect(user).toHaveLength(1);
-		expect(user[0]).toMatchObject({
-			credentialId: null,
-			snapshot: { balances: [], windows: [{ usedRatio: null }] },
-		});
-		expect(JSON.stringify(user)).not.toMatch(/codex-private|"plan"|account|email/);
-		expect(status).not.toHaveBeenCalled();
-		expect(getUsage).not.toHaveBeenCalled();
-		expect(
-			byGroup(readQuotaSnapshots(true, false), "codex").map((entry) => entry.credentialId),
-		).toEqual(["codex-private-a", "codex-private-b"]);
-	});
+	test.each(["missing", "empty"] as const)(
+		"anonymous Codex projection keeps %s account coverage unknown without exposing accounts",
+		(coverage) => {
+			const manager = getCodexManager();
+			Object.defineProperty(manager, "quotaCredentialIds", {
+				configurable: true,
+				value: ["codex-private-a", "codex-private-b"],
+			});
+			spyOn(manager, "usageOf").mockImplementation((id) =>
+				id === "codex-private-a"
+					? {
+							plan_type: "pro",
+							queriedAt: new Date().toISOString(),
+							primary_window: {
+								window_type: "5h",
+								limit_window_seconds: 18000,
+								used_percent: 30,
+								remaining_percent: 70,
+								reset_at: 1800000000,
+								reset_after_seconds: 100,
+							},
+						}
+					: coverage === "missing"
+						? undefined
+						: { plan_type: "team", queriedAt: new Date().toISOString() },
+			);
+			const status = spyOn(manager, "snapshot");
+			const getUsage = spyOn(manager, "getUsage");
+			const user = byGroup(readQuotaSnapshots(false, false), "codex");
+			expect(user).toHaveLength(1);
+			expect(user[0]).toMatchObject({
+				credentialId: null,
+				snapshot: { balances: [], windows: [{ usedRatio: null }] },
+			});
+			expect(JSON.stringify(user)).not.toMatch(/codex-private|"plan"|account|email/);
+			expect(status).not.toHaveBeenCalled();
+			expect(getUsage).not.toHaveBeenCalled();
+			expect(
+				byGroup(readQuotaSnapshots(true, false), "codex").map((entry) => entry.credentialId),
+			).toEqual(["codex-private-a", "codex-private-b"]);
+		},
+	);
 });
 
 function stubFetch(handler: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>) {

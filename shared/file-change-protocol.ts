@@ -131,9 +131,7 @@ export type KnownFileChangeState = Exclude<FileChangeState, { kind: "unknown" }>
 
 export type FileChangeCaptureCoverage = "complete" | "partial" | "unavailable" | "legacy_unknown";
 export type FileChangeTemporalConsistency =
-	| "platform_quiescent"
-	| "concurrent_observation"
-	| "unknown";
+	"platform_quiescent" | "concurrent_observation" | "unknown";
 
 /** One scan attempt, NOT a property of the deduplicated tree object. */
 export interface FileChangeCaptureReceipt {
@@ -155,11 +153,7 @@ export interface FileChangeCaptureReceipt {
 export type FileChangeExecutionOutcome = "running" | "succeeded" | "failed" | "interrupted";
 export type FileChangeEffectOutcome = "pending" | "no_change" | "changed" | "unknown";
 export type FileChangeSettlement =
-	| "preparing"
-	| "intent_durable"
-	| "applying"
-	| "settled"
-	| "reconcile_required";
+	"preparing" | "intent_durable" | "applying" | "settled" | "reconcile_required";
 
 /**
  * Verdict from re-observing an unsettled effect's physical file during external
@@ -169,11 +163,7 @@ export type FileChangeSettlement =
  * "unobservable" means the object could not be read within evidence limits.
  */
 export type FileChangeRecoveryVerdict =
-	| "applied"
-	| "not_applied"
-	| "not_dispatched"
-	| "foreign"
-	| "unobservable";
+	"applied" | "not_applied" | "not_dispatched" | "foreign" | "unobservable";
 
 /** One acknowledged per-effect decision inside a scope recovery audit row. */
 export interface FileChangeRecoveryDecision {
@@ -291,10 +281,7 @@ export type FileChangeRevertSelector =
 	| { kind: "after_block"; messageId: string; keepThroughBlockIndex: number };
 
 export type FileChangeRevertAction =
-	| "revert_files"
-	| "rollback_to_block"
-	| "delete_tool_block"
-	| "edit_and_regenerate";
+	"revert_files" | "rollback_to_block" | "delete_tool_block" | "edit_and_regenerate";
 
 /** Bind a UI consent action to its immutable journal program, not an apply-time selector. */
 export function fileChangeRevertActionMatches(

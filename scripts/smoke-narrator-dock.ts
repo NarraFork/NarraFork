@@ -338,8 +338,7 @@ async function main() {
 		});
 
 		let mergeResult:
-			| { ok: true; dragActivated: boolean; overlayVisible: boolean }
-			| { ok: false; reason: string };
+			{ ok: true; dragActivated: boolean; overlayVisible: boolean } | { ok: false; reason: string };
 		if (geom.ok) {
 			// Install an in-page probe: count document-capture pointermove events
 			// and watch for the drop overlay (a sibling of .dv-dockview). This lets

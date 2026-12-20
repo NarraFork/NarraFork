@@ -119,20 +119,21 @@ export class EditorDocumentRegistry {
 		const generation = this.generations.get(options.narratorId) ?? 0;
 		// Each new consumer is reauthorized. No provisional sharing without a complete known scope.
 		this.pendingLoads++;
-		const descriptor = await (options.readOnlySource
-			? Promise.resolve(undefined)
-			: editorDocumentApi.create(
-					options.narratorId,
-					{
-						path: options.path,
-						deviceId: options.deviceId,
-						origin: options.origin(),
-						...(options.protocol === "raw-v2"
-							? { protocol: "raw-v2" as const, encodingHint: options.encodingHint }
-							: {}),
-					},
-					signal,
-				)
+		const descriptor = await (
+			options.readOnlySource
+				? Promise.resolve(undefined)
+				: editorDocumentApi.create(
+						options.narratorId,
+						{
+							path: options.path,
+							deviceId: options.deviceId,
+							origin: options.origin(),
+							...(options.protocol === "raw-v2"
+								? { protocol: "raw-v2" as const, encodingHint: options.encodingHint }
+								: {}),
+						},
+						signal,
+					)
 		).finally(() => {
 			this.pendingLoads--;
 		});

@@ -48,7 +48,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { useNarrator } from "../../../hooks/useNarrator";
 import { useOutlinePlanDiff } from "../../../hooks/useOutline";
-import { ApiError, api } from "../../../lib/api";
+import { api, ApiError } from "../../../lib/api";
 import { outlineTargetHref } from "../../../lib/outline-href";
 import { useOutlineOpener } from "../../../lib/outline-opener";
 import type { PendingPermission } from "../../../types/narrator";

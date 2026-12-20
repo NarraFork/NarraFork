@@ -32,9 +32,9 @@ import {
 import {
 	type BenchmarkNarratorMetrics,
 	type BenchmarkRead,
-	type BenchmarkTaskMetrics,
 	benchmarkReadPlan,
 	benchmarkReadRowLimit,
+	type BenchmarkTaskMetrics,
 } from "./benchmark-read";
 import { createBenchmarkReadStream, readSqliteBenchmark } from "./benchmark-suite-stream";
 import { narratorService } from "./narrator-service";

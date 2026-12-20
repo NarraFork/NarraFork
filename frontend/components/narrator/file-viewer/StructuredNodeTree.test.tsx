@@ -6,8 +6,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import en from "../../../locales/en/narrator.json";
-import { StructuredNodeTree, toTreeData } from "./StructuredNodeTree";
 import type { StructuredNode } from "./structured-parse";
+import { StructuredNodeTree, toTreeData } from "./StructuredNodeTree";
 
 const globalKeys = [
 	"window",

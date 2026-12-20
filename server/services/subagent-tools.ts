@@ -5,8 +5,8 @@ import { settings } from "@server/lib/settings";
 import {
 	compileDelegationPolicy,
 	isRuntimeToolAllowed,
-	type RuntimePolicy,
 	resolveRuntimePolicy,
+	type RuntimePolicy,
 	UNRESTRICTED_RUNTIME_POLICY,
 } from "./agent-runtime/policy";
 import { type CustomSubagentDef, customSubagentService } from "./custom-subagent-service";

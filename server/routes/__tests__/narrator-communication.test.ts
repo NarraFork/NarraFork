@@ -49,27 +49,27 @@ test("candidate route forwards the authenticated principal, query, limit and abo
 		{ query: "中", limit: 50, signal: expect.any(AbortSignal) },
 	]);
 });
-test.each([
-	false,
-	true,
-])("candidate route forwards manual purpose for ranked or exact requests (%j)", async (exact) => {
-	const { app, calls, userId } = fixture();
-	const response = await app.request(
-		`/source/communication/candidates?purpose=manual-connect${exact ? "&targetId=target" : "&q=term"}`,
-	);
-	expect(response.status).toBe(200);
-	expect(calls[0]?.args).toEqual([
-		"source",
-		{ userId, isAdmin: false },
-		{
-			query: exact ? undefined : "term",
-			limit: undefined,
-			purpose: "manual-connect",
-			signal: expect.any(AbortSignal),
-			...(exact && { targetId: "target" }),
-		},
-	]);
-});
+test.each([false, true])(
+	"candidate route forwards manual purpose for ranked or exact requests (%j)",
+	async (exact) => {
+		const { app, calls, userId } = fixture();
+		const response = await app.request(
+			`/source/communication/candidates?purpose=manual-connect${exact ? "&targetId=target" : "&q=term"}`,
+		);
+		expect(response.status).toBe(200);
+		expect(calls[0]?.args).toEqual([
+			"source",
+			{ userId, isAdmin: false },
+			{
+				query: exact ? undefined : "term",
+				limit: undefined,
+				purpose: "manual-connect",
+				signal: expect.any(AbortSignal),
+				...(exact && { targetId: "target" }),
+			},
+		]);
+	},
+);
 test.each([
 	"limit=0",
 	"limit=51",

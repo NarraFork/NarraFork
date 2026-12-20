@@ -11,8 +11,8 @@ import type { ToolRoutineMode, ToolRoutineModeOverride } from "@shared/routine-m
 import type { WorkspacePanel, WorkspacePanelInput } from "@shared/workspace-panels";
 import type { PreparedUpdateStatus, UpdateCoordinationPhase } from "../update-state";
 import {
-	ApiError,
 	apiBase,
+	ApiError,
 	authorizedFetch,
 	pickRequestOptions,
 	readFetchError,

@@ -359,7 +359,7 @@ export function RoundRail({
 	};
 	const roundsRef = React.useRef(rounds);
 	roundsRef.current = rounds;
-	// biome-ignore lint/correctness/useExhaustiveDependencies: 轨道从「不足两轮」变成可见时容器才挂载，需重挂监听。
+	// 轨道从「不足两轮」变成可见时容器才挂载，需重挂监听。
 	React.useEffect(() => {
 		const container = containerRef.current;
 		if (!container) return;

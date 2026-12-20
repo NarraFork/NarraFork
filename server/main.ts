@@ -63,6 +63,7 @@ import { inspectApplicationDataDirectory } from "./lib/data-directory-security";
 import { resolveAdvertisedAppUrl } from "./lib/dev-app-url";
 import { startEventLoopMonitor } from "./lib/event-loop-monitor";
 import { hotOnce, hotSafe } from "./lib/hot-safe";
+import { publicListenerTransport } from "./lib/http-listener-protocol";
 import { rebindHttpListener } from "./lib/http-listener-rebind";
 import { logger } from "./lib/logger";
 import {
@@ -79,7 +80,7 @@ import { listenWithLanFallback, resolveListenHost } from "./lib/net/listen-host"
 import { warmWindowsSystemProxy } from "./lib/net/windows-system-proxy";
 import { startNugRelayOwner, stopAllNugRelayClients } from "./lib/nug-relay/manager";
 import { openFrontendOnce } from "./lib/open-frontend";
-import { IS_WINDOWS, initWslFlag } from "./lib/platform";
+import { initWslFlag, IS_WINDOWS } from "./lib/platform";
 import { runPostShutdownHooks } from "./lib/post-shutdown-hooks";
 import { isProviderUnavailableError } from "./lib/provider-availability-error";
 import { IS_LOCAL_RUNTIME, isCompiledRuntime } from "./lib/runtime-target";
@@ -794,15 +795,7 @@ function startServer(
 	tlsCfg: typeof settings.server.tls,
 	allowHostFallback = false,
 ) {
-	const tls =
-		tlsCfg?.enabled && tlsCfg.certFile && tlsCfg.keyFile
-			? {
-					cert: Bun.file(tlsCfg.certFile),
-					key: Bun.file(tlsCfg.keyFile),
-					...(tlsCfg.passphrase && { passphrase: tlsCfg.passphrase }),
-					...(tlsCfg.caFile && { ca: Bun.file(tlsCfg.caFile) }),
-				}
-			: undefined;
+	const { tls, http2 } = publicListenerTransport(tlsCfg, process.env.NARRAFORK_EXPERIMENTAL_HTTP2);
 
 	const group = startManagerListenerGroup({
 		bindPublic: () => {
@@ -816,6 +809,7 @@ function startServer(
 					// 流式附件上传（≤ 1 GiB）在暂存层按实际字节自行限流。
 					maxRequestBodySize: MAX_IMPORT_BYTES,
 					tls,
+					http2,
 					fetch: fetchRequest,
 					websocket: wsHandlers,
 				}),
@@ -1442,9 +1436,8 @@ async function initializeDatabaseStartup(): Promise<void> {
 	 */
 	async function reportBrokenModelNarrators(recoveryError: string): Promise<void> {
 		try {
-			const { scanBrokenModelNarrators } = await import(
-				"./services/broken-model-migration-service"
-			);
+			const { scanBrokenModelNarrators } =
+				await import("./services/broken-model-migration-service");
 			const scan = await scanBrokenModelNarrators();
 			if (scan.totalBroken === 0 && scan.totalSuspect === 0) return;
 
@@ -2285,6 +2278,7 @@ async function performGracefulShutdown(
 				),
 				import("./lib/share-preview-html").then((owner) => owner.closeSharePreviewHtmlWorkers()),
 				import("./lib/agent/request-json").then((owner) => owner.closeRequestJsonWorkers()),
+				import("./lib/diff-worker/client").then((owner) => owner.closeDiffWorkers()),
 				import("./lib/agent/structural/worker-client").then((owner) =>
 					owner.closeStructuralWorkers(),
 				),
@@ -2309,6 +2303,9 @@ async function performGracefulShutdown(
 						owner.closeGitCurrentBaselineWorkers(),
 					),
 					import("./services/git-line-stats").then((owner) => owner.closeGitLineStatsWorkers()),
+					import("./services/git-staging-lists-service").then((owner) =>
+						owner.closeGitStagingWorkers(),
+					),
 				]);
 				const failures = results.flatMap((result) =>
 					result.status === "rejected" ? [result.reason] : [],

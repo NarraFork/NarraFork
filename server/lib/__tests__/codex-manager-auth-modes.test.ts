@@ -171,26 +171,27 @@ describe("CodexManager import auth modes", () => {
 			{ refreshToken: "refresh-first", accountId: "account", email: "user@example.com" },
 			{ refreshToken: "refresh-second", accountId: "account", email: "user@example.com" },
 		],
-	] satisfies Array<
-		[string, CodexImportCredentialInput, CodexImportCredentialInput]
-	>)("import and transfer still dedupe by %s", (_kind, first, second) => {
-		const { manager, tmpHome } = createManager();
-		cleanup.push(tmpHome);
-		try {
-			expect(manager.importCredentials([first])).toEqual({ added: 1, duplicates: 0, skipped: 0 });
-			const id = manager.snapshot().entries[0]?.id;
-			expect(id).toBeDefined();
-			expect(manager.importCredentials([second])).toEqual({
-				added: 0,
-				duplicates: 1,
-				skipped: 0,
-			});
-			expect(manager.matchForTransfer([{ ...second, id: "incoming" }])[0]?.existingId).toBe(id);
-			expect(manager.snapshot().entries).toHaveLength(1);
-		} finally {
-			manager.dispose();
-		}
-	});
+	] satisfies Array<[string, CodexImportCredentialInput, CodexImportCredentialInput]>)(
+		"import and transfer still dedupe by %s",
+		(_kind, first, second) => {
+			const { manager, tmpHome } = createManager();
+			cleanup.push(tmpHome);
+			try {
+				expect(manager.importCredentials([first])).toEqual({ added: 1, duplicates: 0, skipped: 0 });
+				const id = manager.snapshot().entries[0]?.id;
+				expect(id).toBeDefined();
+				expect(manager.importCredentials([second])).toEqual({
+					added: 0,
+					duplicates: 1,
+					skipped: 0,
+				});
+				expect(manager.matchForTransfer([{ ...second, id: "incoming" }])[0]?.existingId).toBe(id);
+				expect(manager.snapshot().entries).toHaveLength(1);
+			} finally {
+				manager.dispose();
+			}
+		},
+	);
 
 	test("snapshot never exposes the agent private key", () => {
 		const { manager, tmpHome } = createManager();

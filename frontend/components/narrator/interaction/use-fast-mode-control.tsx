@@ -2,8 +2,8 @@ import type { FastModeOverride, FastModeTier } from "@shared/fast-mode";
 import type React from "react";
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { FastModeControl } from "./FastModeControl";
 import { fastModePresentation } from "./fast-mode-state";
+import { FastModeControl } from "./FastModeControl";
 import type { Mutate } from "./mutate";
 
 export interface UseFastModeControlOptions {

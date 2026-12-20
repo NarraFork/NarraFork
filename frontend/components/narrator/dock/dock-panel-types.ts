@@ -9,6 +9,7 @@
 import type { IDockviewPanel } from "dockview-react";
 import type { PluginDockPanelParams } from "../../plugins/protocol";
 import {
+	dockPanelId as sharedDockPanelId,
 	type FilePanelParams,
 	type KnowledgePanelParams,
 	type NarratorBoundPanelParams,
@@ -18,7 +19,6 @@ import {
 	type PanelKind,
 	type ResourcePanelKind,
 	type SubagentPanelParams,
-	dockPanelId as sharedDockPanelId,
 	type TeamItemPanelParams,
 	type TeamPanelParams,
 } from "../panels/panel-kind";

@@ -17,10 +17,18 @@ import { mantineTheme } from "./mantine-theme";
 let root: Root | undefined;
 let restoreDom: (() => void) | undefined;
 
-afterEach(() => {
-	restoreDom?.();
-	restoreDom = undefined;
-	root = undefined;
+afterEach(async () => {
+	try {
+		await act(async () => {
+			// Mantine schedules initial focus on a timer that still needs the mounted DOM.
+			await new Promise<void>((resolve) => setTimeout(resolve));
+			root?.unmount();
+		});
+	} finally {
+		restoreDom?.();
+		restoreDom = undefined;
+		root = undefined;
+	}
 });
 
 test("mantineTheme stamps nf-overlay-layer on Modal root and Menu dropdown", async () => {

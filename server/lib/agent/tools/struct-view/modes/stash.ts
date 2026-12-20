@@ -24,8 +24,8 @@ import {
 	resolveAddress,
 	StashNameError,
 	StashTooLargeError,
-	type StructDocument,
 	stashTtlRemainingMs,
+	type StructDocument,
 } from "../../../structural";
 import type { ToolResult } from "../../../types";
 import type { Resolved } from "../render";
