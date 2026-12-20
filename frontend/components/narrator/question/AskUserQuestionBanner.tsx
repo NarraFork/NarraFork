@@ -122,8 +122,8 @@ interface AskUserQuestionBannerProps {
 	/** Stable local draft identity (the tool-call id survives deferral). Never used for API calls. */
 	draftId?: string;
 	questions: Question[];
-	/** Inbox mutations own draft cleanup and errors. Only the notification card folds actions. */
-	inbox?: "row" | "card";
+	/** Inside the notification card the parent owns errors and draft cleanup. */
+	inbox?: boolean;
 	/** Pre-filled answers — used for read-only display of completed questions */
 	answers?: Record<string, string>;
 	/** When true, render in read-only mode (no submit/skip, selections locked) */
@@ -481,7 +481,7 @@ export function AskUserQuestionBanner({
 					>
 						{t("submitAnswer")}
 					</Button>
-					{inbox === "card" ? (
+					{inbox ? (
 						<Menu position="bottom-end" shadow="md">
 							<Menu.Target>
 								<Button size="xs" variant="subtle" color="gray" disabled={busy}>
@@ -552,9 +552,9 @@ export function AskUserQuestionBanner({
 			)}
 		</Stack>
 	);
-	if (inbox === "card") return form;
+	if (inbox) return form;
 	return (
-		<Alert color={alertColor} radius="md" role={inbox ? "group" : "alert"}>
+		<Alert color={alertColor} radius="md" role="alert">
 			{form}
 		</Alert>
 	);

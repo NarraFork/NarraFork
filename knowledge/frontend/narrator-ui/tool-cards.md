@@ -40,7 +40,7 @@ keywords:
   - LeakedToolCallModal
   - DiffView
 status: draft
-verified_at: cdbcd23a7edfbf90c3b767cfe202fbfcecfac000
+verified_at: 598eeb35a9b384e85052cf443ce302d9cb6de71b
 ---
 # 工具卡片
 
@@ -48,7 +48,7 @@ verified_at: cdbcd23a7edfbf90c3b767cfe202fbfcecfac000
 
 ## 关键规则
 - `RemoveWorktree` 的摘要和全局审批收件箱共用 `worktreeRemovalLabel`，仅 `preview:true` 显示预检。卡片详情用独立的等宽行显示目标路径，审批说明允许长路径换行，不用当前会话 cwd 代替删除目标。
-- 消息里的持久 GenUI 表单只在成功的 `request` 返回宿主请求 ID 后挂载 `gen-ui/GenUiRequestCard`。消息、独窗和通知单卡都按账号、会话和工具行校验受保护详情；答案不能回退到普通聊天。内置沙箱只收绑定值和 submit，收起预览不等于跳过。网络结果不明时按原提交 ID 查回执，不自动重发。
+- 消息里的持久 GenUI 表单只在成功的 `request` 返回宿主请求 ID 后挂载 `gen-ui/GenUiRequestCard`。消息、独窗和通知单卡都按账号、会话和工具行校验受保护详情；答案不能回退到普通聊天。内置沙箱只收绑定值和 submit，收起预览不等于跳过。网络结果不明时按原提交 ID 查回执，不自动重发。待办先消失时保留的回执监听器也区分本人成功与其他窗口已答，不把冲突当作完成。
 - 分类（`tool-call/tool-display.ts:getCategory`）把工具名/输入映射到 `ToolCategory`（read、file、bash、search、structure、structureEdit、webSearch、webFetch、tasks、agent、await、watch、send、ask、plan、pipeline、terminal、share、transfer、recall、skill、browser、knowledge、outline、schedule、contextAsk、workspace、generic 等）；`Shell`/`Execute` 是 `Bash` 的旧别名；`getSummary` 产出折叠行摘要。协调者的 `Team` 调用在 `getSummary` 里单独处理（`teamToolSummary`）：动作名取 `@shared/team-tool-actions` 的表（`narrator:teamTool.*`，经 `useVListLabels` 的 `teamTool_*` 注入，与团队模式的芯片同一张表，且必须等于动态里同一动作的事件文案，`team-conversation.test.ts` 核对两种语言；`work.update` 可改依赖或基线（P3a），记两种事件之一，所以表里不对应事件、文案是中性的「更新工作项」），后接所指：`work.create` 的标题、按项动作的 item id、评审结论、自检的分钟数、决定的正文、`lock.assign`/`lock.release` 的路径（指定时再加 `→ 持有者`）；被截断的输入从 `preview` 读动作。不再显示 `Team · Team`。
 - `Agent` 摘要优先读可选的 `template`，兼容历史 `subagent_type`；只给 `task` 也能显示任务摘要，`update` 显示被调整的目标，不作新会话启动回执。
 - 默认展开（`measure-tool-call.ts:computeDefaultOpen`）：
@@ -75,7 +75,7 @@ verified_at: cdbcd23a7edfbf90c3b767cfe202fbfcecfac000
 - 权限规则回执只认输出里 `status` 为 `applied`/`alreadyExists`、`scope` 为 `narrator` 且带 requestId/ruleId/deviceId 的结果，字符串输出超 32000 字符直接忽略（`PermissionRuleResultNotice.tsx:readPermissionRuleReceipt`）；规则请求视图只做展示，权限以服务端冻结的提案为准（`permission-rule-request-view.ts`）。
 - `PermissionRulePolicySync` 直接消费 PanelWS 的 `pendingPermissions`，不为规则回执再调 `usePermissions`；已见 RequestPermissionRule 的 toolUseId 保留到完成回执处理，不能因 `permission_resolved` 先移除待审批行就丢失关联。仍按 receipt/requestId、实际子代理 owner 和策略变更事件失效相关规则列表（`PermissionRuleResultNotice.tsx`、`PermissionRulePolicySync.test.tsx`）。
 - 待决权限集合更新用结构共享的深比较（`pending-permissions-reconcile.ts`），整份 JSON 都参与比较，不用字段白名单。
-- 提问：`AskUserQuestionBanner`（同步提问）、`AsyncQuestionDetail`/`GlobalQuestionInbox`（异步提问与统一人工决策中心）、`AskInPassingCard`（顺便提问）；历史回执只读（`AsyncQuestionHistoricalSnapshot`）。会话收件箱展开行与通知中心 `HumanAttentionDecisionCard` 共享 `HumanAttentionReview` 和专用表单。按事项加载详情，隔离会话 Enter 快捷键，失败保留草稿；普通端点确认 `ok` 才通知推进，计划反思仅启动不算决定。
+- 提问：`AskUserQuestionBanner` 复用在会话和通知中心，`AsyncQuestionDetail` 按需读取异步问题，`AskInPassingCard` 展示顺便提问。`GlobalQuestionInbox` 只提供单卡与历史分组，不再挂独立抽屉。单卡由 `HumanAttentionDecisionCard` 隔离会话 Enter 快捷键、处理失败和清理草稿；普通端点确认 `ok` 才推进，开始计划反思不算决定。历史快照 `AsyncQuestionHistoricalSnapshot` 只读。
 - 顺便提问的答案是独立的只读子叙述者：有 dock 时在聊天旁开面板，没有 dock（移动页、工作区预览）才导航（`ask-in-passing-open-target.ts`）。
 - 错误请求转储（`useErrorRequestDump.ts:downloadErrorRequestDump`）：先取详情并校验 narratorId/requestId 一致；已保存的录制只有恰好含这一个请求才复用，否则只为该请求保存一份，不会下载整个窗口或别的请求。`LeakedToolCallModal` 提供流式 XML 工具调用泄漏的证据下载。
 

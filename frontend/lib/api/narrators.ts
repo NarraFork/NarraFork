@@ -1672,17 +1672,7 @@ export const narratorsApi = {
 		}),
 	getPendingPermissions: (id: string, signal?: AbortSignal) =>
 		request<PendingPermission[]>(`/narrators/${id}/permissions`, { signal }),
-	// Async AskUserQuestion inbox — separate from permissions because nothing is
-	// suspended waiting for these (see the AsyncQuestion type).
-	//
-	// The GLOBAL variant answers "is anything waiting on me anywhere", which the
-	// per-narrator one structurally cannot.
-	getAllAsyncQuestions: () =>
-		request<{
-			items: (AsyncQuestion & { narratorTitle: string | null })[];
-			openCount: number;
-			awaitedCount: number;
-		}>("/narrators/questions/all"),
+	// Session question summaries. The notification center uses the paginated attention list.
 	getAsyncQuestions: (
 		id: string,
 		params?: {

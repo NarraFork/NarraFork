@@ -5,7 +5,7 @@ const executablePath =
 	process.env.NF_TEST_CHROMIUM_PATH ??
 	"/home/fulcrum/.cache/puppeteer/chrome/linux-146.0.7680.31/chrome-linux64/chrome";
 
-test("bottom round preview fits the actual scroll pane after wrapping, zoom and resize", async () => {
+test("round preview tracks the first user line and fits the pane after wrapping, zoom and resize", async () => {
 	const build = await Bun.build({
 		entrypoints: [`${import.meta.dir}/round-rail.browser-fixture.tsx`],
 		target: "browser",
@@ -43,9 +43,31 @@ test("bottom round preview fits the actual scroll pane after wrapping, zoom and 
 				{},
 				selector,
 			);
-			await page.hover(selector);
+			const point = await page.$eval(selector, (tick) => {
+				const { left, top, width, height } = tick.getBoundingClientRect();
+				return { x: left + width / 2, y: top + height / 2 };
+			});
+			await page.mouse.move(point.x, point.y);
 			await page.waitForSelector(`[data-round-hover-card] [title="${41 - nth} / 40"]`);
+			return point;
 		};
+		const checkFirstLine = async (mouseY: number) => {
+			const center = await page.$eval(
+				"[data-round-hover-card] [data-round-card-select] > span:last-child > span:first-child",
+				(text) => {
+					const lineHeight = Number.parseFloat(getComputedStyle(text).lineHeight);
+					return text.getBoundingClientRect().top + (lineHeight * text.currentCSSZoom) / 2;
+				},
+			);
+			expect(Math.abs(center - mouseY)).toBeLessThan(1);
+		};
+		// Adjacent rounds: no reply, a wrapped prompt with a long reply, then a compaction note.
+		await checkFirstLine((await hover(23)).y);
+		const { x, y } = await hover(22);
+		await checkFirstLine(y);
+		await page.mouse.move(x, y + 3);
+		await checkFirstLine(y + 3);
+		await checkFirstLine((await hover(21)).y);
 		await hover(1);
 		// The active favorite is the widest tick. Its dot must fit inside both the
 		// clipping strip and the button at non-default zoom, without covering text.

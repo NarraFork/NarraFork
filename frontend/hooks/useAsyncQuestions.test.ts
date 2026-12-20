@@ -1,15 +1,4 @@
-/**
- * Cache reconciliation for pushed async-question changes.
- *
- * The classification is the whole logic and the easy mistake is subtle: `awaited` /
- * `await_ended` are NOT decisions — the question stays open and merely changes urgency —
- * so treating them like `answered` would drop a question from the inbox at the exact
- * moment an agent started waiting for it.
- *
- * The reducer is imported, not reproduced: a local copy would keep passing while the
- * real one drifted, which is the opposite of what this file is for.
- */
-
+/** Exercise live cache reconciliation through the same hooks as the session and notification center. */
 import { describe, expect, it, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { parseHTML } from "linkedom";
@@ -23,13 +12,13 @@ import { updateAsyncQuestionAttention } from "../lib/notification";
 import { getRecentTabsScope } from "../lib/recent-tabs-owner";
 import type { AsyncQuestion } from "../types/narrator";
 import {
-	applyAsyncQuestionChangeToList,
 	asyncQuestionsQueryKey,
 	readAsyncQuestionPush,
 	useAnswerAsyncQuestion,
 	useApplyAsyncQuestionChange,
 	useDismissAsyncQuestion,
 } from "./useAsyncQuestions";
+import { invalidateHumanAttentionDecision } from "./useHumanAttention";
 import { type NarratorListWSEvent, useNarratorsListWS } from "./useNarratorWS";
 import { useRecentTabsWS } from "./useRecentTabsWS";
 
@@ -49,7 +38,7 @@ const q = (id: string, overrides: Partial<AsyncQuestion> = {}): AsyncQuestion =>
 	...overrides,
 });
 
-const globalKey = ["async-questions", "all"];
+const globalKey = ["async-questions", "all", "history"];
 const page = (items: AsyncQuestion[]) => ({ items, nextCursor: null, openCount: items.length });
 
 async function withHook<T>(
@@ -365,55 +354,32 @@ for (const [name, useList] of [
 	});
 }
 
-describe("applyAsyncQuestionChangeToList", () => {
-	it("removes a question once it is decided", () => {
-		const items = [q("a"), q("b")];
-		for (const change of ["answered", "dismissed", "withdrawn"] as const) {
-			expect(applyAsyncQuestionChangeToList(items, change, q("a")).map((i) => i.id)).toEqual(["b"]);
-		}
+it("a decision refreshes history and older session pages without a socket echo", async () => {
+	const client = new QueryClient();
+	const keys = [
+		globalKey,
+		["async-questions", "all", "pending"],
+		[...asyncQuestionsQueryKey("n1"), "older", "cursor"],
+	];
+	for (const key of keys) client.setQueryData(key, { pages: [] });
+	client.setQueryData(asyncQuestionsQueryKey("other"), page([]));
+	await invalidateHumanAttentionDecision(client, {
+		id: "question:a",
+		kind: "async_question",
+		source: "question",
+		requestId: "a",
+		toolCallId: "call-a",
+		toolName: "AskUserQuestion",
+		narratorId: "n1",
+		narratorTitle: null,
+		parentNarratorId: null,
+		rootNarratorId: null,
+		createdAt: q("a").createdAt,
+		blocking: false,
+		canAct: true,
+		summary: "h",
 	});
-
-	it("keeps a question when an agent starts waiting on it", () => {
-		const next = applyAsyncQuestionChangeToList([q("a")], "awaited", q("a", { awaited: true }));
-		expect(next.map((i) => i.id)).toEqual(["a"]);
-		expect(next[0]?.awaited).toBe(true);
-	});
-
-	it("keeps it when the wait ends without a decision", () => {
-		const next = applyAsyncQuestionChangeToList(
-			[q("a", { awaited: true })],
-			"await_ended",
-			q("a", { awaited: false }),
-		);
-		expect(next.map((i) => i.id)).toEqual(["a"]);
-		expect(next[0]?.awaited).toBe(false);
-	});
-
-	it("upserts rather than duplicating on a replayed open event", () => {
-		// A reconnect refetches the page AND replays pushed events, so the same question
-		// legitimately arrives twice.
-		expect(applyAsyncQuestionChangeToList([q("a")], "opened", q("a")).map((i) => i.id)).toEqual([
-			"a",
-		]);
-	});
-
-	it("floats an awaited question above newer unawaited ones", () => {
-		const items = [
-			q("new", { createdAt: "2026-02-01T00:00:00.000Z" }),
-			q("old", { createdAt: "2026-01-01T00:00:00.000Z" }),
-		];
-		const next = applyAsyncQuestionChangeToList(items, "awaited", q("old", { awaited: true }));
-		// An agent is blocked on "old", which makes it the one worth answering first
-		// despite being older.
-		expect(next.map((i) => i.id)).toEqual(["old", "new"]);
-	});
-
-	it("orders unawaited questions newest first", () => {
-		const next = applyAsyncQuestionChangeToList(
-			[q("old", { createdAt: "2026-01-01T00:00:00.000Z" })],
-			"opened",
-			q("new", { createdAt: "2026-02-01T00:00:00.000Z" }),
-		);
-		expect(next.map((i) => i.id)).toEqual(["new", "old"]);
-	});
+	for (const key of keys) expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+	expect(client.getQueryState(asyncQuestionsQueryKey("other"))?.isInvalidated).toBe(false);
+	client.clear();
 });
