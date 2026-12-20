@@ -164,7 +164,10 @@ async function withDirectory<T>(
 				const next = await fs
 					.open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
 					.catch(missing);
-				if (!next) return;
+				if (!next) {
+					if (part === root) throw new Error("Worktree audit root disappeared");
+					return;
+				}
 				const previous = pin;
 				pin = next;
 				await previous?.close();
@@ -172,7 +175,10 @@ async function withDirectory<T>(
 				path = `/proc/self/fd/${pin.fd}`;
 			} else {
 				info = await fs.lstat(path, { bigint: true }).catch(missing);
-				if (!info) return;
+				if (!info) {
+					if (part === root) throw new Error("Worktree audit root disappeared");
+					return;
+				}
 			}
 			if (
 				!info.isDirectory() ||
@@ -190,7 +196,8 @@ async function withDirectory<T>(
 
 interface LossPath {
 	path: string;
-	deleted?: boolean;
+	/** Only ENOENT is evidence of an expected absence, not a failed metadata read. */
+	absentAs?: "deleted" | "sparse";
 	ignored?: boolean;
 	gitlink?: boolean;
 }
@@ -306,8 +313,8 @@ export async function auditWorktreeRemovalLoss(
 			for (const [i, item] of batch.entries()) {
 				const info = stats[i];
 				versions.update(item.path).update("\0");
-				if (!info && item.deleted) {
-					versions.update("deleted\0");
+				if (!info && item.absentAs) {
+					versions.update(item.absentAs).update("\0");
 					continue;
 				}
 				if (
@@ -392,7 +399,9 @@ export async function auditWorktreeRemovalLoss(
 			}
 			if (!hidden) return;
 			hiddenFileCount++;
-			return { path, gitlink };
+			// An excluded sparse path may have no file or parent. Keep it in the
+			// hidden count and fingerprint its absence separately from a present file.
+			return { path, gitlink, absentAs: /[Ss]/.test(prefix[1]) ? "sparse" : undefined };
 		});
 
 		let dirtyFileCount = 0;
@@ -422,7 +431,11 @@ export async function auditWorktreeRemovalLoss(
 				dirtyFileCount++;
 				const status = record.slice(0, 2);
 				needsSource = /[RC]/.test(status);
-				return { path, deleted: status.includes("D"), gitlink: gitlinks.includes(path) };
+				return {
+					path,
+					absentAs: status.includes("D") ? "deleted" : undefined,
+					gitlink: gitlinks.includes(path),
+				};
 			},
 		);
 		if (needsSource) throw new Error("Missing original path for a Git rename or copy");

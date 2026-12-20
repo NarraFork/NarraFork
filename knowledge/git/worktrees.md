@@ -46,7 +46,7 @@ keywords:
   - 叙事线遗留
   - worktree 删除
 status: draft
-verified_at: da2604d8e2a993753c7b7a03068030c24f56ac4a
+verified_at: 4a4c5cf20a10f6b7a0c666cf157d39d53ea4ca56
 ---
 # 会话 worktree
 
@@ -63,6 +63,7 @@ verified_at: da2604d8e2a993753c7b7a03068030c24f56ac4a
 - 保护声明是 `narrators.cwd` / `workspace_context.cwd`，不是状态：归档的会话仍占着目录，所以移除时要把它们迁到别处（`relocate`）；终端先于所有者行关闭（`onDelete: restrict`），后台任务先取消并确认停止才动 git（`narrator-worktree-retirement.ts` 文件头）。
 - 终端预检与 `terminal-service.ts:cleanupForWorktree` 使用同一套分页扫描：只计本机的登记及目录内终端，排除同路径远程终端；复核数量变化就拒绝。终端从本机启动到登记受 workspace admission 保护，不能在预留后抢占目录。
 - `worktree-removal-loss.ts` 流式核查 Git 索引与状态，未提交、忽略项和隐藏索引项分开计数；后两项需要单独确认。游离提交仍按真实历史计数。计划摘要绑定仓库、路径、工作区版本、登记世代、依赖、关联数据、Git 路径/状态以及待丢弃文件的版本信息（设备、inode、模式、大小和纳秒级修改与状态变更时间）；同路径原地改写也会使确认失效。审计逐批等待文件元数据，不读取文件正文。摘要不是授权令牌。清单截断或无法证明目录状态时不进入仅撤记录模式。
+- 稀疏检出中，`skip-worktree`（`S` / `s`）路径确认不存在时也计入隐藏项，允许用户确认后删除。缺失标记参与摘要，文件重新出现会使旧确认失效。访问失败、根目录消失或文件类型不明不能视为缺失。
 - 预检、锁内与最终保护检查共用路径语义：对核实过的独立 Git 工作树，严格祖先会话不占用；同目录、子目录、别名、其他登记及回执仍受保护。仅首次检查能排除本登记和逐个匹配的待迁移会话，最终保护仅排除同次退役记录与自己的创建回执。通用资源的双向重叠规则不变。
 - 撤登记事务把关联数据写进 `narrator_worktree_retirements`（prepared → dispatching → git_removed）。确定未分发或可证明原检出完整时恢复原登记、端口、布局和工作项关联；证据冲突或收尾失败保留记录。`POST removal/reconcile` 在同仓锁内逐条核验恢复或补齐收尾，不会重新执行删除。历史 unknown 需创建回执、主体、当前分支及历史验证；`GetWorktreeOperation` 仍只对账创建。
 - 对账时，精确 `full` 规则可依据同一设备、同仓、同路径的原 `ready` 登记快照完成恢复或收尾，不要求已撤销的实时登记仍在。`prepared` 证明 Git 没有启动，只复核检出身份，保留中断后的编辑；`dispatching` 仍需严格核对损失证据；`git_removed` 只能补收尾。下一次删除必须重新预检。

@@ -1549,6 +1549,52 @@ describe("registered checkout retirement with real SQLite claims", () => {
 			expect(calls).toEqual([]);
 		});
 	}
+	async function sparseCheckout() {
+		for (const directory of ["frontend", "server"]) {
+			await mkdir(join(worktreePath, directory));
+			await writeFile(join(worktreePath, directory, "index.ts"), "export {};\n");
+		}
+		await git(["add", "frontend", "server"], worktreePath);
+		await git(
+			["-c", "user.name=F", "-c", "user.email=f@e.test", "commit", "-qm", "sparse fixture"],
+			worktreePath,
+		);
+		await git(["sparse-checkout", "set", "--cone", "frontend"], worktreePath);
+		const excluded = join(worktreePath, "server", "index.ts");
+		expect(await Bun.file(excluded).exists()).toBe(false);
+		expect(await git(["ls-files", "-v", "server/index.ts"], worktreePath)).toBe(
+			"S server/index.ts",
+		);
+		const plan = await preview();
+		expect(plan.status).toBe("ready");
+		expect(plan.confirmations).toEqual(["ignored"]);
+		expect(plan.worktree).toMatchObject({ hiddenCount: 1, dirtyFileCount: 0 });
+		return {
+			excluded,
+			confirmed: { ...request(), planDigest: plan.digest, acknowledgeIgnored: true },
+		};
+	}
+
+	test("sparse checkout can be removed after confirming the hidden index entries", async () => {
+		const { confirmed } = await sparseCheckout();
+		const result = await service.remove("actor", "narrator", confirmed, signal());
+		expect(result.outcome).toBe("removed");
+		expect(ownerState()).toBeNull();
+	});
+
+	test("sparse checkout rejects the previous confirmation after an excluded path reappears", async () => {
+		const { excluded, confirmed } = await sparseCheckout();
+		await mkdir(join(worktreePath, "server"), { recursive: true });
+		await writeFile(excluded, "export {};\n");
+		expect((await preview()).digest).not.toBe(confirmed.planDigest);
+		const stale = await service
+			.remove("actor", "narrator", confirmed, signal())
+			.catch((error: unknown) => error);
+		expect(stale).toMatchObject({ code: "WORKTREE_REMOVAL_CHANGED" });
+		expect(calls).toEqual([]);
+		expect(await Bun.file(excluded).exists()).toBe(true);
+		expect(ownerState()).toEqual({ state: "ready" });
+	});
 	test("same count with different ignored paths invalidates a confirmation", async () => {
 		await writeFile(join(source, ".git", "info", "exclude"), "*.local\n");
 		await writeFile(join(worktreePath, "a.local"), "keep");

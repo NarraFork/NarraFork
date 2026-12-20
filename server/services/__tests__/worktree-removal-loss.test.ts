@@ -230,13 +230,46 @@ describe("streamed evidence", () => {
 		);
 	});
 
+	test("skip-worktree encodes absence, never treating it as a missing unflagged file", async () => {
+		for (const flag of ["S", "s"]) {
+			const inspect = () =>
+				auditWorktreeRemovalLoss(checkout, signal(), fixture(normal.replace(/^H/, flag), ""));
+			const absent = await inspect();
+			expect(absent.hiddenFileCount).toBe(1);
+			expect(await inspect()).toEqual(absent);
+			await writeFile(join(checkout, "a"), "restored");
+			const present = await inspect();
+			expect(present.hiddenFileCount).toBe(1);
+			expect(present.lossDigest).not.toBe(absent.lossDigest);
+			await rm(join(checkout, "a"));
+		}
+	});
+	test("an inaccessible skip-worktree path is not proof of sparse absence", async () => {
+		const original = fs.lstat;
+		const denied = Object.assign(new Error("access denied"), { code: "EACCES" });
+		const mock = spyOn(fs, "lstat").mockImplementation((async (
+			...args: Parameters<typeof fs.lstat>
+		) => {
+			if (typeof args[0] === "string" && args[0].endsWith(join("/", "a"))) throw denied;
+			return original(...args);
+		}) as typeof fs.lstat);
+		try {
+			const result = await auditWorktreeRemovalLoss(
+				checkout,
+				signal(),
+				fixture(normal.replace(/^H/, "S"), ""),
+			).catch((error: unknown) => error);
+			expect(result).toBe(denied);
+		} finally {
+			mock.mockRestore();
+		}
+	});
 	test("missing version evidence is never clean, even for an exact trusted name", async () => {
 		for (const [index, status] of [
 			[normal, "!! bundle.js\0"],
 			[normal, "?? missing\0"],
 			[normal, " M a\0"],
 			[normal.replace(/^H/, "h"), ""],
-			[normal.replace(/^H/, "S"), ""],
 		]) {
 			await expect(
 				auditWorktreeRemovalLoss(
