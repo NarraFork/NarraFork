@@ -31,6 +31,7 @@ import {
 	type AdapterToolItem,
 	type ElementSpec,
 	restoredActivityFold,
+	restoredReasoningSteps,
 	toolItemKey,
 } from "./segment-adapter";
 import {
@@ -333,11 +334,11 @@ function buildSourceResolver(
 			}
 		}
 	}
-	const all = renderUnits.flatMap((unit, unitIndex) => {
+	for (const unit of groupedUnits) {
+		if (unit.kind === "activity") exact.set(unit.key, unit.sourceMessages as SourceMessage[]);
+	}
+	const all = renderUnits.flatMap((unit) => {
 		const sources = sourceMessagesForUnit(unit);
-		// Use the exact key chosen before the optional team transformation.
-		const grouped = groupedUnits[unitIndex];
-		if (grouped.kind === "activity") exact.set(grouped.key, sources);
 		if (unit.kind === "segment" && unit.seg.kind === "message" && unit.seg.msg.id)
 			exact.set(unit.seg.msg.id, sources);
 		if (unit.kind === "segment" && unit.seg.kind === "tool-run") {
@@ -445,10 +446,62 @@ function planRestoredFolds(
 			context,
 			unit.roundFold,
 		);
-		if (fold) choices.shareFold(unit.items.slice(0, fold.end), fold.visibleSuffix);
+		if (fold) choices.shareFold(unit.items.slice(0, fold.end), fold.visibleSuffix, fold.stepOwners);
 	}
 }
 
+/** A recovered card can separate two visible steps. Give their source blocks
+ * distinct frames before the first paint, without parsing continuation prose
+ * as another step or changing the canonical cross-LOD step indices. */
+function appendRestoredStepFrames(
+	out: AdapterRenderUnit[],
+	unit: Extract<RenderUnit, { kind: "activity" }>,
+	index: number,
+	occurrence: NonNullable<ReturnType<typeof prepareWindowChoices>>["occurrence"],
+	start: number,
+	slots: number[],
+) {
+	const inputs = unit.items as unknown as AdapterActivityInput[];
+	const run = inputs
+		.slice(start)
+		.filter(
+			(item): item is Extract<AdapterActivityInput, { kind: "reasoning" }> =>
+				item.kind === "reasoning",
+		);
+	const { steps, owners } = restoredReasoningSteps(
+		run.flatMap((item) => (item.block ? [item.block] : [])),
+	);
+	const first = run[0];
+	let offset = 0;
+	for (let i = 0; i < slots.length; i++) {
+		if (i && !slots[i]) continue;
+		let next = i + 1;
+		while (next < slots.length && !slots[next]) next++;
+		let end = offset;
+		while (end < steps.length && owners[end] < next) end++;
+		if (end === offset) continue;
+		const head = {
+			...first,
+			// Each frame after the prefix starts its own first local run.
+			...(offset ? { stableKeyBase: "run0" } : {}),
+			restoredSteps: { rows: steps.slice(offset, end), offset, last: end === steps.length },
+		};
+		out.push({
+			kind: "activity",
+			key: activityUnitKey(unit, index, occurrence, unit.items[start + i]),
+			items: [
+				...(offset ? [] : inputs.slice(0, start)),
+				head,
+				...(head.restoredSteps.last ? run.slice(1) : []),
+			],
+			sourceMessages: (offset
+				? [unit.items[start].msg]
+				: unit.sourceMessages) as unknown as AdapterMessage[],
+			visibleSuffix: slots[i],
+		});
+		offset = end;
+	}
+}
 export function buildPretextDocumentLayout(
 	messages: readonly NarratorMsg[],
 	options: BuildPretextDocumentLayoutOptions,
@@ -498,26 +551,32 @@ export function buildPretextDocumentLayout(
 	}
 	const segments = prepareSegments(segmentOptions);
 	const renderUnits = groupRenderUnits(segments, options.lod <= 2, foldOptions);
-	const groupedUnits: AdapterRenderUnit[] = renderUnits.map((unit, index) => {
-		if (unit.kind === "segment")
-			return { kind: "segment", seg: unit.seg as unknown as AdapterSegment };
+	const groupedUnits: AdapterRenderUnit[] = [];
+	for (const [index, unit] of renderUnits.entries()) {
+		if (unit.kind === "segment") {
+			groupedUnits.push({ kind: "segment", seg: unit.seg as unknown as AdapterSegment });
+			continue;
+		}
 		const last = unit.items[unit.items.length - 1];
 		const visibleSuffix = choices?.visibleSuffix(last.msg.id, last.blockIndex);
-		// Only a multi-step run can straddle the cut. Its first block owns
-		// the visible frame even if a newly recovered tool splits the prefix.
-		const anchor =
-			visibleSuffix && last.kind === "reasoning"
-				? unit.items[unit.items.length - 1 - (last.stableKeyOffset ?? 0)]
-				: unit.items[0];
-		return {
+		if (choices && visibleSuffix != null && last.kind === "reasoning" && last.stableKeyOffset) {
+			const start = unit.items.length - 1 - last.stableKeyOffset;
+			const run = unit.items.slice(start);
+			const slots = run.map((item) => choices.visibleSuffix(item.msg.id, item.blockIndex) ?? 0);
+			if (slots.some(Boolean)) {
+				appendRestoredStepFrames(groupedUnits, unit, index, choices.occurrence, start, slots);
+				continue;
+			}
+		}
+		groupedUnits.push({
 			kind: "activity",
-			key: activityUnitKey(unit, index, choices?.occurrence, anchor),
+			key: activityUnitKey(unit, index, choices?.occurrence, visibleSuffix ? last : unit.items[0]),
 			items: unit.items as unknown as AdapterActivityInput[],
 			sourceMessages: unit.sourceMessages as unknown as AdapterMessage[],
 			...(unit.roundFold ? { roundFold: unit.roundFold } : {}),
 			visibleSuffix,
-		};
-	});
+		});
+	}
 	// Team page only (opt-in): chips and dividers. The default build skips this entirely.
 	const team = options.teamConversation
 		? applyTeamConversationMode(groupedUnits, options.teamConversation, {

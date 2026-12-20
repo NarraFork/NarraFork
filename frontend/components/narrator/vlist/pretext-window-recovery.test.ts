@@ -976,6 +976,86 @@ describe("verified history window", () => {
 				co.cancel();
 			}
 		});
+		test(`L${lod}: a repaired card between reasoning blocks preserves visible steps on both sides`, async () => {
+			const n = `restore-split-steps-${lod}`;
+			const build = { ...mobile, lod };
+			const msg = { ...text("thought", 0), model: "gpt-5" };
+			const left = { type: "reasoning", id: "r1", text: "**first**\n\na\n\n**second**\n\nb" };
+			const right = { type: "reasoning", id: "r2", text: "**third**\n\nc" };
+			const card = {
+				...messageBody(tool("between", 0))[0],
+				name: "Read",
+				inputJson: { file_path: "spec://tasks.json" },
+			};
+			const tail = Array.from({ length: 8 }, (_, i) => tool(`after-${i}`, i + 1));
+			const { source } = fixture(
+				[rowWithElements(msg, [left, right]) as TreeMessage, ...tail],
+				[rowWithElements(msg, [left, card, right]) as TreeMessage, ...tail],
+			);
+			const cold = new PretextLayoutCoordinator();
+			await cold.load(n, build, source);
+			const rows = (co: PretextLayoutCoordinator) =>
+				co.getSnapshot().items?.flatMap(({ spec, measured }) => {
+					if (spec.kind !== "activity-trace") return [spec.key];
+					const t = measured as MeasuredCollapsibleTrace;
+					return [
+						...(t.toggle ? [`earlier:${t.toggle.hiddenCount}`] : []),
+						...t.rows.map((r) => r.title),
+					];
+				});
+			const expected = rows(cold);
+			expect(expected?.slice(0, 3)).toEqual(["earlier:1", "second", "third"]);
+			cold.reset();
+			const co = new PretextLayoutCoordinator();
+			const frames = () =>
+				new Map(co.getSnapshot().items?.map((it) => [it.spec.key, it.measured.height]));
+			try {
+				expect(co.restore(n, build, source)).toBe(true);
+				expect(rows(co)).toEqual(expected);
+				// The reader can already have opened the last step when repair arrives.
+				const third = co
+					.getSnapshot()
+					.items?.find((it) =>
+						(it.measured as MeasuredCollapsibleTrace).rows.some((r) => r.title === "third"),
+					);
+				const rowKey = (third?.measured as MeasuredCollapsibleTrace).rows.find(
+					(r) => r.title === "third",
+				)?.key;
+				const opened = {
+					...build,
+					isRowExpanded: (key: string, row: string) => key === third?.spec.key && row === rowKey,
+				};
+				const expanded = () =>
+					co
+						.getSnapshot()
+						.items?.flatMap((it) =>
+							it.spec.kind === "activity-trace"
+								? (it.measured as MeasuredCollapsibleTrace).rows
+										.filter((r) => r.expanded)
+										.map((r) => r.title)
+								: [],
+						);
+				co.rebuild(opened);
+				expect(expanded()).toEqual(["third"]);
+				const original = frames();
+				expect(await co.historyRecovery("ready", view)).toBe(true);
+				expect(rows(co)?.slice(0, 4)).toEqual(["earlier:1", "second", "tool-between", "third"]);
+				expect(rows(co)?.filter((row) => row !== "tool-between")).toEqual(expected);
+				expect(expanded()).toEqual(["third"]);
+				const repaired = frames();
+				for (const [key, height] of original) expect(repaired.get(key)).toBe(height);
+				co.rebuild({ ...build, showEarlier: () => true });
+				expect(rows(co)?.slice(0, 5)).toEqual([
+					"earlier:1",
+					"first",
+					"second",
+					"tool-between",
+					"third",
+				]);
+			} finally {
+				co.cancel();
+			}
+		});
 		test(`L${lod}: newly published single-line activity keeps the same pitch across batches`, async () => {
 			const co = new PretextLayoutCoordinator();
 			const a = tool("a", 0),

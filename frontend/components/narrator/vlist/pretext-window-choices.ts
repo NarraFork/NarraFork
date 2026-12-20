@@ -192,19 +192,28 @@ export function prepareWindowChoices(
 		restoring,
 		// Only the hidden prefix shares a fold control. The visible blocks retain
 		// their own batches, so inserting B between A and C cannot resize either.
-		shareFold(items: readonly { msg: NarratorMsg; blockIndex: number }[], visibleSuffix?: number) {
+		shareFold(
+			items: readonly { msg: NarratorMsg; blockIndex: number }[],
+			visibleSuffix?: number,
+			stepOwners?: readonly number[],
+		) {
 			if (!restoring) return;
 			const first = items[0];
 			const prefix = next.blocks.get(first.msg.id)?.[first.blockIndex];
 			if (!prefix) return;
-			for (const item of items) {
+			for (const [index, item] of items.entries()) {
 				const choice = next.blocks.get(item.msg.id)?.[item.blockIndex];
-				if (choice) {
-					choice.batch = prefix.batch;
-					// Only the end of a partial fold owns visible steps. If a
-					// recovered row cuts the prefix, earlier pieces are toggle-only.
-					choice.visibleSuffix = visibleSuffix && item !== items.at(-1) ? 0 : visibleSuffix;
-				}
+				if (!choice) continue;
+				choice.batch = prefix.batch;
+				// A missing card can split a reasoning run at any block. Remember
+				// the visible steps per source, never the joined text or prior window.
+				choice.visibleSuffix = visibleSuffix == null ? undefined : 0;
+				if (!stepOwners && index === items.length - 1) choice.visibleSuffix = visibleSuffix;
+			}
+			for (const index of stepOwners ?? []) {
+				const item = items[index];
+				const choice = next.blocks.get(item.msg.id)?.[item.blockIndex];
+				if (choice) choice.visibleSuffix = (choice.visibleSuffix ?? 0) + 1;
 			}
 		},
 		visibleSuffix: (messageId: string, index: number) =>
