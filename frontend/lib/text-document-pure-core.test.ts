@@ -124,7 +124,7 @@ describe("incremental TextMate grammar checkpoints", () => {
 		expect(dark.range(source, 0, source.length)).not.toEqual(light.range(source, 0, source.length));
 	});
 	test("Worker requires an explicit absolute mount base and failed imports can retry", async () => {
-		expect(createWorkerShiki("/nf/")).rejects.toThrow();
+		await expect(createWorkerShiki("/nf/")).rejects.toThrow();
 		let failed = true;
 		const module = await createWorkerShiki("https://example.test/nf/", async (url) => {
 			if (failed) {

@@ -132,7 +132,7 @@ describe("resolveOptionalToolState", () => {
 	});
 
 	test("throws for a missing narrator", async () => {
-		expect(resolveOptionalToolState("does-not-exist", "Browser")).rejects.toThrow();
+		await expect(resolveOptionalToolState("does-not-exist", "Browser")).rejects.toThrow();
 	});
 });
 

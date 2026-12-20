@@ -4,7 +4,7 @@
 	"version": "0.9.20",
 	"private": true,
 	"license": "MPL-2.0",
-	"packageManager": "bun@1.4.5",
+	"packageManager": "bun@1.5.0",
 	"dependencies": {
 		"@babel/parser": "7.29.0",
 		"@chenglou/pretext": "^0.0.8",
@@ -101,7 +101,7 @@
 		"@biomejs/biome": "^2.4.12",
 		"@tanstack/router-plugin": "1.168.18",
 		"@types/archiver": "^7.0.0",
-		"@types/bun": "^1.4.5",
+		"@types/bun": "^1.5.0",
 		"@types/dagre": "^0.7.54",
 		"@types/katex": "^0.16.8",
 		"@types/qrcode": "^1.5.6",

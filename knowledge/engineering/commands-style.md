@@ -35,11 +35,11 @@ keywords:
   - 41221
   - static-checks
 status: draft
-verified_at: c6c6098fd868110146b5b4877a0495955d830cfc
+verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
 ---
 # 开发命令与代码规范
 
-所有脚本都通过 `bun run`/`bunx` 执行（`packageManager` 为 bun 1.4.5，CI 用同一版本）。
+所有脚本都通过 `bun run`/`bunx` 执行（`packageManager` 为 bun 1.5.0，CI 用同一版本）。
 
 ## 关键规则
 - 开发：`bun run dev:all`（`server/dev-all.ts`）同时起后端和 Vite；后端固定端口 7778（`server/lib/dev-app-url.ts:DEV_ALL_BACKEND_PORT`），Vite 默认 41221（`DEFAULT_DEV_FRONTEND_PORT`，可用 `VITE_PORT` 改），打开的是 Vite 地址。`dev:cold` 不带 `--hot`。
