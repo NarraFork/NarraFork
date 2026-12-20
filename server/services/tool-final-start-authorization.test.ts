@@ -25,14 +25,14 @@ import { getSettingsRevision, saveSettings, settings } from "../lib/settings";
 import { executionPolicyEngine } from "./execution-policy/engine";
 import { executionPolicyRepository } from "./execution-policy/repository";
 import { materializeLegacyDelegations } from "./legacy-delegation-materializer";
-import { handlePermission } from "./narrator-permission";
+import { handlePermission, reprocessAllPendingPermissions } from "./narrator-permission";
 import { narratorPersistence } from "./narrator-persistence";
 import { permissionPolicyChanges, permissionRuleService } from "./permission-rule-service";
 import {
 	buildFinalToolStartAuthorization,
 	persistPermissionResolvedInput,
 } from "./tool-final-start-authorization";
-import { resetTraitLayerCaches } from "./trait-layer-service";
+import { resetTraitLayerCaches, resolveNarratorRuntimePolicy } from "./trait-layer-service";
 
 const { db } = await import("../db");
 toolRegistry.register(writeTool);
@@ -400,6 +400,84 @@ describe("real final-start policy after snapshot/slot waits", () => {
 			expect(await missing(f.output)).toBe(true);
 			expect(writeSpy).not.toHaveBeenCalled();
 		});
+	function makeReadOnly(id: string) {
+		db.update(narrators)
+			.set({
+				traits: withRuntimePolicyTrait([], { version: 1, readOnly: true, readOnlyGitShell: true }),
+			})
+			.where(eq(narrators.id, id))
+			.run();
+	}
+	test("a still-allowed tool receives the final ceiling without mutating shared config", async () => {
+		const f = await fixture("subagent", "Read");
+		await Bun.write(f.output, "readable");
+		f.config.runtimePolicy = await resolveNarratorRuntimePolicy(f.id, owner);
+		f.config.onToolExecutionBefore = async () => makeReadOnly(parentId);
+		const read = spyOn(readTool, "execute");
+		try {
+			const result = await executeTool(f.tu, f.config, { toolCallBinding: f.binding });
+			expect(result.output).toContain("readable");
+			expect(read.mock.calls[0][1].runtimePolicy?.readOnlyGitShell).toBe(true);
+			expect(f.config.runtimePolicy.readOnlyGitShell).toBe(false);
+		} finally {
+			read.mockRestore();
+		}
+	});
+	for (const tool of ["Write", "Bash"] as const) {
+		test(`reprocessing an open ${tool} approval under a new read-only ceiling releases it without execution`, async () => {
+			const f = await fixture("subagent", tool);
+			await db.update(narrators).set({ permissionMode: "default" }).where(eq(narrators.id, f.id));
+			const waiting = Promise.withResolvers<void>();
+			const check = f.config.permissionHandler;
+			f.config.permissionHandler = (name, args, useId, options) =>
+				check(name, args, useId, {
+					...options,
+					onAwaitingUserDecision() {
+						options?.onAwaitingUserDecision?.();
+						waiting.resolve();
+					},
+				});
+			const running = executeTool(f.tu, f.config, { toolCallBinding: f.binding });
+			await Promise.race([
+				waiting.promise,
+				running.then((result) => {
+					throw new Error(`Expected pending approval, got ${result.output}`);
+				}),
+			]);
+			makeReadOnly(f.id);
+			expect(reprocessAllPendingPermissions(f.id)).toBe(1);
+			expect((await running).isError).toBe(true);
+			expect(await missing(f.output)).toBe(true);
+			expect(writeSpy).not.toHaveBeenCalled();
+			expect(execSpy).not.toHaveBeenCalled();
+		});
+	}
+	test("parallel starts cannot use their old capability tickets after a source revocation", async () => {
+		const calls = [await fixture("subagent", "Write"), await fixture("subagent", "Bash")];
+		const prepared = Promise.withResolvers<void>();
+		let ready = 0;
+		for (const { config } of calls) {
+			const authorize = buildFinalToolStartAuthorization(config);
+			config.onToolExecutionFinalAuthorization = async (context) => {
+				const ticket = await authorize(context);
+				if (++ready === calls.length) {
+					makeReadOnly(parentId);
+					prepared.resolve();
+				}
+				await prepared.promise;
+				return ticket;
+			};
+		}
+		const results = await Promise.all(
+			calls.map((f) => executeTool(f.tu, f.config, { toolCallBinding: f.binding })),
+		);
+		for (const result of results) {
+			expect(result.isError).toBe(true);
+			expect(result.output).toContain("capability ceiling changed");
+		}
+		expect(writeSpy).not.toHaveBeenCalled();
+		expect(execSpy).not.toHaveBeenCalled();
+	});
 	test("revoking the actual triggering actor's ownership during preparation denies the previously allowed Write", async () => {
 		const f = await fixture("primary", "Write");
 		f.config.onToolExecutionBefore = async () => {

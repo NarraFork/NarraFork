@@ -3,6 +3,7 @@ import { realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { isReadOnlyAgentLaunch } from "@shared/agent-capabilities";
 import { isParentSelector } from "@shared/communication-tool";
 import { matchCustomDangerRule } from "@shared/custom-danger-rules";
 import { isGenUiReadAction } from "@shared/gen-ui-tool-policy";
@@ -538,8 +539,7 @@ function resolveWhitelistDecision(
 		if (typeof workdir !== "string" || !workdir) return null;
 		const resolvedWorkdir = resolveDecisionPath(cwd, workdir, context);
 		if (decisionPaths(context).equals(resolvedWorkdir, decisionCwd(cwd, context))) return null;
-		const operation =
-			input.subagent_type === "explore" || input.subagent_type === "plan" ? "read" : "full";
+		const operation = isReadOnlyAgentLaunch(input) ? "read" : "full";
 		return compiledPolicy.evaluatePath({ path: resolvedWorkdir, operation }).decision === "allow"
 			? "allow"
 			: null;
@@ -853,8 +853,7 @@ function resolveReviewBoundaryDeny(
 			return "Inherited review boundary cannot verify shell path identity";
 		}
 	}
-	if (toolName === "Agent" && (input.subagent_type === "explore" || input.subagent_type === "plan"))
-		return null;
+	if (toolName === "Agent" && isReadOnlyAgentLaunch(input)) return null;
 	if (
 		toolName === "Browser" &&
 		(input.action !== "screenshot" || typeof input.file_path !== "string")
@@ -1296,7 +1295,7 @@ export function resolvePermissionDecision(
 				!paths.equals(resolvedWorkdir, normalizedCwd));
 
 		if (effectiveMode === "readOnly") {
-			if (input.subagent_type !== "explore" && input.subagent_type !== "plan") return "deny";
+			if (!isReadOnlyAgentLaunch(input)) return "deny";
 			if (isOutsideCwd) return "ask";
 			return "allow";
 		}
@@ -1464,7 +1463,7 @@ function resolveBlacklistDecision(
 
 	const operation =
 		toolName === "Agent"
-			? input.subagent_type === "explore" || input.subagent_type === "plan"
+			? isReadOnlyAgentLaunch(input)
 				? "read"
 				: "full"
 			: isBashToolName(toolName)
@@ -1561,7 +1560,7 @@ const READ_ONLY_TOOLS = [
  * direction, so they must stay identical.
  *
  * Per-call classification is the established shape in this file, not a new idea: the blacklist
- * decision below already splits `Agent` by `subagent_type` and Bash by its parsed command.
+ * decision below already splits `Agent` by requested capabilities and Bash by its parsed command.
  */
 function isReadOnlyCall(toolName: string, input: Record<string, unknown>): boolean {
 	if (READ_ONLY_TOOLS.includes(toolName)) return true;
@@ -3786,7 +3785,7 @@ function classifyToolDanger(
 	}
 
 	if (toolName === "Agent") {
-		if (input.subagent_type === "explore" || input.subagent_type === "plan") return null;
+		if (isReadOnlyAgentLaunch(input)) return null;
 		const workdir = typeof input.workdir === "string" ? input.workdir : "";
 		if (workdir) {
 			const resolvedWorkdir = resolveDecisionPath(cwd, workdir, executionContext);
@@ -3806,7 +3805,7 @@ function classifyToolDanger(
 					],
 					[
 						"Use the inherited working directory when possible.",
-						"Use an explore/plan subagent for read-only investigation first.",
+						"Use readOnly: true for read-only investigation first.",
 					],
 					[`Requested workdir: ${resolvedWorkdir}`],
 				);
@@ -6295,6 +6294,21 @@ export async function handlePermission(
 	);
 	// A nested subagent's requests also reach its ACL root's page (see nested-subagent-routing).
 	if (narrator) rememberNestedSubagentRoot({ id: narratorId, ...narrator });
+	// A queued call or a reprocessed approval can outlive the model request that produced it.
+	// Do not ask a person to approve a revoked tool. The final start gate still checks again.
+	if (narrator?.type === "subagent") {
+		const ceiling = await resolveNarratorRuntimePolicy(
+			narratorId,
+			activeNarrators.get(narratorId)?._currentUserId ?? null,
+		);
+		if (!isRuntimeToolNameAllowed(ceiling, toolName)) {
+			return {
+				behavior: "deny",
+				message: `Tool outside the current capability ceiling: ${toolName}`,
+			};
+		}
+		reviewReadOnlyBash ||= ceiling.readOnlyGitShell;
+	}
 	const permMode = runtimeConstraint?.permissionMode ?? narrator?.permissionMode ?? "default";
 	// OAuth runtime constraints are hard ceilings and never inherit relaxed-plan expansion.
 	const isRelaxedPlan = runtimeConstraint

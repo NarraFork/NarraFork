@@ -26,7 +26,12 @@ test("bots and ordinary narrators launch the same independent task with no impli
 			const result = await agentTool.execute({ task: "Check the release note" }, ctx);
 			expect(result.output).toBe("session link");
 			const launch = runner.mock.calls.at(-1)?.[0];
-			expect(launch?.task).toBe("Check the release note");
+			expect(launch).toMatchObject({
+				task: "Check the release note",
+				subagentType: "general",
+				inheritCapabilities: true,
+			});
+			expect(launch?.capabilities).toBeUndefined();
 			expect(launch?.prompt).toBeUndefined();
 			expect(launch).not.toHaveProperty("background");
 			expect(launch).not.toHaveProperty("takeoverByUser");

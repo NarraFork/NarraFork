@@ -5,6 +5,12 @@ import {
 	OUTLINE_READ_TOOLS,
 } from "@server/lib/agent/tools/outline-names";
 import type { RuntimePolicyTrait } from "@server/lib/runtime-policy-trait";
+import {
+	AGENT_CAPABILITY_KEYS,
+	type AgentCapabilityKey,
+	type AgentCapabilityPatch,
+	type AgentCapabilityView,
+} from "@shared/agent-capabilities";
 
 /**
  * Server-resolved capability ceiling for one narrator. It is derived from traits
@@ -155,16 +161,7 @@ export function isBrowserReadAction(input: Record<string, unknown>): boolean {
  * The optional tools a template's subagent starts with loaded. Only what its ceiling (and the
  * delegator's, `isRuntimeToolAllowed` on the merged policy) allows is kept by the caller.
  */
-export function delegationPreloadTools(template: string): readonly string[] {
-	switch (template) {
-		case "worker":
-			return [TERMINAL_TOOL, BROWSER_TOOL];
-		case "review":
-			return [BROWSER_TOOL];
-		default:
-			return [];
-	}
-}
+export const DELEGATION_OPTIONAL_TOOLS = [TERMINAL_TOOL, BROWSER_TOOL] as const;
 
 /**
  * Subagents nest at most this many levels below a primary narrator: a primary's subagent
@@ -222,6 +219,7 @@ export const BUILTIN_DELEGATION_TEMPLATES: ReadonlySet<string> = new Set([
 
 export interface DelegationTemplateInput {
 	template: string;
+	inheritCapabilities?: boolean;
 	customDefinition?: {
 		toolAccess: "readOnly" | "general" | "custom";
 		customTools: readonly string[];
@@ -249,12 +247,11 @@ export function compileDelegationPolicy(input: DelegationTemplateInput): Runtime
 	// A template's built-in list, without the outline tools for an outline session's subagent.
 	const builtin = (tools: readonly string[]) =>
 		input.outlineSession ? tools.filter((name) => !isOutlineTool(name)) : [...tools];
-	switch (input.template) {
+	// No preset: use the full delegable surface, independently of the historical model pool name.
+	switch (input.inheritCapabilities ? "worker" : input.template) {
 		case "general":
 			return { ...base, tools: builtin(GENERAL_TOOLS), mcp: "nonDenied" };
 		case "worker":
-			// Nesting is a template grant, never a loosening of the others: only a worker may
-			// spawn, and only while it sits above the deepest level (`withDelegationDepth`).
 			return { ...base, deny: [...WORKER_DENY], tools: builtin(WORKER_TOOLS), mcp: "nonDenied" };
 		case "search":
 			return { ...base, tools: [...SEARCH_TOOLS], mcp: "none", readOnly: true, searchOnly: true };
@@ -282,6 +279,82 @@ export function compileDelegationPolicy(input: DelegationTemplateInput): Runtime
 			mcp: "nonDenied",
 		};
 	return { ...base, tools: builtin(READ_TOOLS), mcp: "readOnly", readOnly: true };
+}
+
+const capabilityTools = {
+	terminal: TERMINAL_TOOL,
+	browser: BROWSER_TOOL,
+	delegate: "Agent",
+} as const;
+
+/** The stored delegation is already compiled. Never reload a mutable template during an edit. */
+export function delegationSettings(
+	trait: RuntimePolicyTrait,
+): Pick<AgentCapabilityView, "capabilities" | "locked"> {
+	if (trait.agent) return trait.agent;
+	const mode = (key: AgentCapabilityKey) => {
+		if (key === "write")
+			return trait.readOnly ||
+				(trait.tools && !trait.tools.includes("Write") && !trait.tools.includes("Edit"))
+				? "deny"
+				: "inherit";
+		if (key === "delegate" && trait.deny?.includes("spawnAgent")) return "deny";
+		return trait.tools && !trait.tools.includes(capabilityTools[key]) ? "deny" : "inherit";
+	};
+	return {
+		capabilities: {
+			write: mode("write"),
+			terminal: mode("terminal"),
+			browser: mode("browser"),
+			delegate: mode("delegate"),
+		},
+		locked: [],
+	};
+}
+
+/** Edit only the child's own declaration. All other ceilings still intersect it at resolution. */
+export function editDelegationPolicy(
+	trait: RuntimePolicyTrait,
+	patch: AgentCapabilityPatch,
+): RuntimePolicyTrait {
+	const next = { ...trait };
+	const tools = new Set(trait.tools ?? WORKER_TOOLS);
+	const deny = new Set(trait.deny);
+	const settings = delegationSettings(trait);
+	const locked = new Set(settings.locked);
+	for (const key of AGENT_CAPABILITY_KEYS) {
+		const lock = patch.locks?.[key];
+		if (lock !== undefined) {
+			if (lock) locked.add(key);
+			else locked.delete(key);
+		}
+		const mode = patch.capabilities?.[key];
+		if (mode === undefined) continue;
+		if (key === "write") {
+			// Use the strict executable read-only shell, not just a prompt or a Write filter.
+			next.readOnly = mode === "deny";
+			next.readOnlyGitShell = next.readOnly;
+			if (mode !== "deny") {
+				for (const tool of ["Write", "Edit", BASH_TOOL_NAME]) tools.add(tool);
+				if (next.mcp === "readOnly") next.mcp = "nonDenied";
+			}
+		} else {
+			const name = capabilityTools[key];
+			if (mode === "deny") tools.delete(name);
+			else tools.add(name);
+			if (key === "delegate") {
+				if (mode === "deny") deny.add("spawnAgent");
+				else deny.delete("spawnAgent");
+			}
+		}
+	}
+	next.tools = [...tools];
+	next.deny = [...deny];
+	next.agent = {
+		capabilities: { ...settings.capabilities, ...patch.capabilities },
+		locked: [...locked],
+	};
+	return next;
 }
 
 /**
@@ -346,6 +419,8 @@ export function resolveRuntimePolicy(declarations: readonly RuntimePolicyTrait[]
 		for (const key of trait.deny ?? []) denied.add(key);
 	}
 	if (readOnly) {
+		// Keep the stored preference; read-only agents cannot control existing helpers either.
+		if (declarations.some((trait) => trait.agent)) denied.add("spawnAgent");
 		builtin = intersect(builtin, READ_ONLY_CEILING_TOOLS);
 		if (mcp === "nonDenied") mcp = "readOnly";
 	}

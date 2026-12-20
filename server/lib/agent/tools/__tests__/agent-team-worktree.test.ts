@@ -213,6 +213,7 @@ describe("Agent with a team work item", () => {
 		expect(runCalls[0]).toMatchObject({
 			cwd: path,
 			subagentType: "worker",
+			inheritCapabilities: true,
 			title: "Try the parser",
 		});
 		expect(result.output).toContain(`Team work item ${item.id}`);
@@ -261,8 +262,12 @@ describe("Agent with a team work item", () => {
 			signal: new AbortController().signal,
 		});
 		const path = items.worktreePathOf(queued) ?? "";
-		await agentTool.execute({ workdir: path, prompt: "go", subagent_type: "worker" }, ctx());
-		expect(runCalls[0]?.cwd).toBe(path);
+		await agentTool.execute({ workdir: path, task: "go" }, ctx());
+		expect(runCalls[0]).toMatchObject({
+			cwd: path,
+			subagentType: "general",
+			inheritCapabilities: true,
+		});
 		expect(only()).toMatchObject({ state: "in_progress", workerNarratorId: "p3a-worker-1" });
 	});
 

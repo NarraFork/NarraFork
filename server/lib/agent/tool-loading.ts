@@ -480,8 +480,9 @@ export function undeclaredExplicitLoads(
 	messages: readonly DbMessage[],
 	managed: ReadonlySet<string>,
 	current: ReadonlySet<string>,
-	epoch: Pick<ToolLoadingEpoch, "markerId" | "baseToolNames" | "toolNames">,
+	epoch: Pick<ToolLoadingEpoch, "markerId" | "baseToolNames" | "toolNames" | "strategy" | "prefix">,
 	candidates: readonly ToolDefinition[],
+	grantedBuiltins?: readonly string[],
 ): string[] {
 	const declared = new Set(epoch.baseToolNames ?? epoch.toolNames);
 	const declarable = new Set(
@@ -489,9 +490,13 @@ export function undeclaredExplicitLoads(
 			.filter((tool) => !managed.has(tool.name) || current.has(tool.name))
 			.map((tool) => tool.name),
 	);
-	return [...rebaselineRequests(messages, epoch.markerId)]
-		.filter((name) => !declared.has(name) && declarable.has(name))
-		.sort();
+	const requested = rebaselineRequests(messages, epoch.markerId);
+	// A delegate's newly granted built-ins have no /load notice. Prefer an ordinary
+	// addition where possible, otherwise declare them in the next baseline.
+	if (grantedBuiltins) {
+		for (const name of classifyToolAdditions(epoch, grantedBuiltins).blocked) requested.add(name);
+	}
+	return [...requested].filter((name) => !declared.has(name) && declarable.has(name)).sort();
 }
 
 /** Tool names whose load notices inside this epoch asked for a new baseline. */
