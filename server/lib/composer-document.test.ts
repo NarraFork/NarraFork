@@ -304,12 +304,14 @@ describe("composer MIME is advisory across upload and persistence", () => {
 			type: "application/x-zip-compressed",
 		});
 		const document = filesDocument([original], "textFile");
-		const uploads = await multipartFiles([original]);
+		// Set the wire MIME explicitly: multipart parsers need not infer it from the filename.
+		const upload = new File([original], original.name, { type: "application/zip" });
+		const uploads = await multipartFiles([upload]);
 		expect(uploads[0].type).toBe("application/zip");
 		expect(uploads[0].name).toBe(original.name);
 		expect(uploads[0].size).toBe(original.size);
 		validateComposerAssets(document, [], uploads);
-		validatePersistedComposerDocument(document, [
+		const persisted = validatePersistedComposerDocument(document, [
 			{
 				type: "text_file",
 				filename: original.name,
@@ -317,6 +319,7 @@ describe("composer MIME is advisory across upload and persistence", () => {
 				sourceMimeType: uploads[0].type,
 			},
 		]);
+		expect(persisted?.assets[0].mimeType).toBe("application/x-zip-compressed");
 	});
 
 	test("accepts empty, source-code and image MIME changes without rewriting documents", async () => {

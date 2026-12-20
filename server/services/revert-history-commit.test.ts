@@ -6,7 +6,7 @@ import { Worker } from "node:worker_threads";
 import { FILE_CHANGE_LIMITS, type FileChangeRevertSelector } from "@shared/file-change-protocol";
 import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/bun-sqlite";
-import { openSchemaCopyInMemory } from "../../tests/sqlite-schema-image";
+import { openSchemaCopyAt, openSchemaCopyInMemory } from "../../tests/sqlite-schema-image";
 import { insertToolCalls, setStoredToolOutput } from "../../tests/tool-output";
 import { sqlite as isolatedTemplate } from "../db";
 import * as schema from "../db/schema";
@@ -55,17 +55,8 @@ function query<T>(text: string, ...params: SQLQueryBindings[]) {
 function scalar(text: string, ...params: SQLQueryBindings[]) {
 	return query<{ n: number }>(text, ...params)[0].n;
 }
-function seedSchema(client: Database, options: { schemaAlreadyCopied?: boolean } = {}) {
+function configureSchemaCopy(client: Database) {
 	client.exec("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=0;");
-	if (!options.schemaAlreadyCopied) {
-		const definitions = isolatedTemplate
-			.query<{ sql: string }, []>(
-				"SELECT sql FROM sqlite_master WHERE type IN ('table','index') AND sql IS NOT NULL AND name NOT LIKE 'sqlite_%' AND name NOT GLOB '*_fts*' ORDER BY type DESC LIMIT 2048",
-			)
-			.all();
-		expect(definitions.length).toBeLessThan(2048);
-		for (const row of definitions) client.exec(row.sql);
-	}
 	// Pending schema changes are exercised without generating/running a migration.
 	const columns = new Set(
 		client
@@ -95,11 +86,9 @@ beforeEach(async () => {
 	await resetRevertRewriteWorkersForTests();
 	expect(process.env.NARRAFORK_TEST).toBe("1");
 	expect(process.env.HOME).not.toBe(process.env.NARRAFORK_ORIGINAL_HOME);
-	// Byte copy of the same schema, built once per process (see tests/sqlite-schema-image.ts);
-	// replaying ~550 DDL statements per case dominated this file's runtime.
 	sqlite = openSchemaCopyInMemory(isolatedTemplate);
 	connections = [sqlite];
-	seedSchema(sqlite, { schemaAlreadyCopied: true });
+	configureSchemaCopy(sqlite);
 	db = database(sqlite);
 	serial = 0;
 	authorized = [];
@@ -1653,9 +1642,10 @@ describe("drift, ACL and capability/transaction boundaries", () => {
 	});
 	test("external metadata-only writes preserve selected message versions", async () => {
 		const filename = join(process.env.HOME as string, `history-${Date.now()}.sqlite`);
-		const fileDb = new Database(filename);
+		// Use the same schema image as the in-memory fixture, not a disk commit per DDL.
+		const fileDb = openSchemaCopyAt(isolatedTemplate, filename);
 		connections.push(fileDb);
-		seedSchema(fileDb);
+		configureSchemaCopy(fileDb);
 		fileDb.exec("PRAGMA journal_mode=WAL");
 		fileDb
 			.query(

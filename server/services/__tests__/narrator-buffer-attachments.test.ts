@@ -162,7 +162,7 @@ test("ZIP MIME alias survives durable queue reload and editing a kept attachment
 		type: "application/x-zip-compressed",
 	});
 	const body = new FormData();
-	body.append("textFiles", zip);
+	body.append("textFiles", new File([zip], zip.name, { type: "application/zip" }));
 	const parsed = await new Request("http://localhost", { method: "POST", body }).formData();
 	const files = parsed.getAll("textFiles") as File[];
 	const document = {
@@ -200,7 +200,9 @@ test("ZIP MIME alias survives durable queue reload and editing a kept attachment
 	expect(
 		await updateBufferedMessage(NARRATOR_ID, result.id, "", { composerDocument: document }),
 	).toBe(true);
-	expect((await getBufferedMessages(NARRATOR_ID))[0].composerDocument).toEqual(document);
+	const [edited] = await getBufferedMessages(NARRATOR_ID);
+	expect(edited.composerDocument).toEqual(document);
+	expect(edited.textFiles?.[0].type).toBe("application/zip");
 	await removeBufferedMessage(NARRATOR_ID, result.id);
 });
 

@@ -365,7 +365,12 @@ test("multiple context consumers share a single WS listener", async () => {
 				<Probe />
 			</QueryClientProvider>,
 		);
-		await flush();
 	});
+	// The initial query starts at commit. Drain its notifications before restoring window.
+	await act(flush);
+	expect(Array.from(container.querySelectorAll("output"), (node) => node.textContent)).toEqual([
+		old.contextKey,
+		old.contextKey,
+	]);
 	expect(listeners).toHaveBeenCalledTimes(1);
 });
