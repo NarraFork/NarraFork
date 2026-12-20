@@ -43,6 +43,7 @@ export const knowledgeReviewTool: ToolDefinition = {
 		"Review publish requests (submissions) into the shared knowledge base — for admins and " +
 		"users with review/write authority. " +
 		"Read actions (no approval): list_submissions, get_submission. " +
+		"A null diff means the comparison is unavailable, not that the proposal is unchanged. " +
 		"Write actions (require approval): approve (publish the proposal into the global base), " +
 		"request_changes (bounce back for another round — the author may resubmit), " +
 		"reject (refuse for good; TERMINAL, not resubmittable — use request_changes if the author " +
@@ -199,6 +200,8 @@ export const knowledgeReviewTool: ToolDefinition = {
 					return deny(`Unknown action: ${action}`);
 			}
 		} catch (err) {
+			ctx.signal.throwIfAborted();
+			if (err instanceof DOMException && err.name === "AbortError") throw err;
 			return deny(
 				`KnowledgeReview ${action} failed: ${err instanceof Error ? err.message : String(err)}`,
 			);
