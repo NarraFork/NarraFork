@@ -40,7 +40,7 @@ keywords:
   - LeakedToolCallModal
   - DiffView
 status: draft
-verified_at: 598eeb35a9b384e85052cf443ce302d9cb6de71b
+verified_at: 35cd5a437df8c884a8c5db52e22b644d70d1998d
 ---
 # 工具卡片
 

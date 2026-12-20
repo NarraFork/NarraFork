@@ -268,8 +268,6 @@ export interface UseNarratorPanelWSReturn {
 	// Browser sessions
 	browserSessionCount: number;
 	browserVisualChange: { sessionId: string; seq: number } | null;
-	// draw.io canvases
-	drawioSessionCount: number;
 	// Retry
 	retryInfo: RetryInfo | null;
 	/**
@@ -650,7 +648,6 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 		[statusState.contextPercent, statusState.contextWindow],
 	);
 	const [browserSessionCount, setBrowserSessionCount] = useState(0);
-	const [drawioSessionCount, setDrawioSessionCount] = useState(0);
 	// Carries a monotonic seq alongside the sessionId so consecutive visual
 	// changes to the SAME session still produce a new object reference and
 	// trigger the screenshot auto-refresh (a bare string would bail out of
@@ -1488,10 +1485,6 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 				setBrowserSessionCount(count);
 				qc.invalidateQueries({ queryKey: ["browser-sessions", narratorId] });
 			},
-			onDrawioSessionCount: (count) => {
-				setDrawioSessionCount(count);
-				qc.invalidateQueries({ queryKey: ["drawio-sessions", narratorId] });
-			},
 			onBrowserSessionVisualChange: (sessionId) => {
 				setBrowserVisualChange((prev) => ({ sessionId, seq: (prev?.seq ?? 0) + 1 }));
 			},
@@ -1948,7 +1941,6 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 			compactProgress,
 			compactFailure,
 			browserSessionCount,
-			drawioSessionCount,
 			browserVisualChange,
 			retryInfo,
 			quotaWaitInfo,
@@ -1985,7 +1977,6 @@ export function useNarratorPanelWS(opts: UseNarratorPanelWSOptions): UseNarrator
 			compactProgress,
 			compactFailure,
 			browserSessionCount,
-			drawioSessionCount,
 			browserVisualChange,
 			retryInfo,
 			quotaWaitInfo,

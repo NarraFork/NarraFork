@@ -1313,7 +1313,6 @@ describe("real workspace Dockview resource lifecycle", () => {
 			BrowserDockPanel: ResourceWrapper,
 			CommunicationDockPanel: ResourceWrapper,
 			DetailsDockPanel: ResourceWrapper,
-			DrawioDockPanel: ResourceWrapper,
 			FileTreeDockPanel: ResourceWrapper,
 			FileDockPanel: ResourceWrapper,
 			GitDockPanel: ResourceWrapper,

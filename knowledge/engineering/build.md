@@ -8,6 +8,7 @@ anchors:
   - scripts/lib/build-profile.ts
   - scripts/build-runtime.ts
   - scripts/lib/runtime-compiler.ts
+  - tests/scripts/build-runtime.test.ts
   - server/lib/local-executor/build.ts
   - server/lib/local-executor/binary.ts
   - server/lib/local-executor/__tests__/binary.test.ts
@@ -46,7 +47,7 @@ keywords:
   - __NARRAFORK_BUILD_REPOSITORY__
   - BUILD_GITHUB_REPOSITORY
 status: draft
-verified_at: 469a73619ec52591c2e6cf2bbff413f2b7524948
+verified_at: 35cd5a437df8c884a8c5db52e22b644d70d1998d
 ---
 # 构建与打包
 
@@ -54,6 +55,7 @@ verified_at: 469a73619ec52591c2e6cf2bbff413f2b7524948
 
 ## 关键规则
 - `bun run build`：删除旧的 `server/generated/embedded-frontend.ts`，用 `frontend/vite.config.ts` 构建前端到 `dist/frontend/`，再跑 `scripts/generate-builtin-plugins.ts`（把内置插件包文本嵌入生成模块；编译后的二进制没有源码目录，只能靠内联）。Vite 同时生成路由树（`routeTree.gen.ts`）并通过 `vite-plugin-pwa` 的 injectManifest 构建 `src-sw.ts`。
+- `frontend/vite.config.ts:publicRootAssets` 只发布 `frontend/public/` 顶层普通文件，不递归复制本地遗留目录。本地后端构建也只读取顶层文件；嵌入完整前端时，`scripts/lib/build-materials.ts:assetsUnder` 只递归 `assets/`、`plugin-runtime/`、`shiki/`，新增输出目录时同步检查收集范围和 `tests/scripts/build-runtime.test.ts`。
 - `scripts/lib/build-materials.ts:collectBuildModules` 在 `server/generated/` 下生成：`embedded-frontend.ts`、`embedded-migrations-data.ts`、`embedded-postgres-migrations-data.ts`、`build-info.ts`、`embedded-changelog.ts`、`embedded-licenses.ts`、`embedded-builtin-plugins.ts`、`embedded-executor.ts`（默认 `embeddedExecutor = null`，`renderEmbeddedExecutor`）。有上限：前端资产 ≤20000 个文件、单文件 ≤64MB、总计 ≤512MB。许可证清单有 error 级问题时直接抛错中断构建（见[第三方许可](licenses.md)）。
 - `scripts/build-cross-platform.ts`：先构建前端（`--skip-frontend` 跳过）、下载 `@parcel/watcher` 各平台原生件、生成上述模块，再对每个目标**串行**执行 `bun build ./server/index.ts --target <bun-target> --outfile dist/narrafork-<版本>-<平台>`（因为共享的 `build-info.ts` 要逐平台写入 `platform`）；编译后每个平台在独立 worker 线程里做后处理（`post-process-worker.ts`：签名、SHA-512、zstd 补丁、`latest.yml` 元数据）。worker 入口随 `compiledWorkerBuildEntrypoints()` 一起传给编译器。
 - 目标平台表（`PLATFORMS`）：darwin-arm64、darwin-x64、linux-x64、linux-x64-baseline、linux-arm64、win-x64、win-x64-baseline、win-arm64；`--platform=` 可选其一。`platformId` 须与 `update-service.ts:getPlatform()` 的返回值一致。macOS 目标在 `--release-ci` 下要求原生 macOS 运行器；Windows 目标加 `--windows-hide-console`。

@@ -431,6 +431,29 @@ function webManifestAsset(appName: string, shortName: string): Plugin {
 	} satisfies Plugin;
 }
 
+/** Only flat public files are inputs. Don't mount or bundle leftover generated trees. */
+function publicRootAssets(): Plugin {
+	const directory = resolve(__dirname, "public");
+	const files = readdirSync(directory, { withFileTypes: true })
+		.filter((entry) => entry.isFile())
+		.map((entry) => entry.name);
+	return {
+		name: "narrafork-public-root-assets",
+		configureServer(server) {
+			const urls = new Set(files.map((name) => `/${name}`));
+			server.middlewares.use((req, _res, next) => {
+				if (req.url && urls.has(req.url.split("?", 1)[0])) req.url = `/public${req.url}`;
+				next();
+			});
+		},
+		generateBundle() {
+			for (const fileName of files) {
+				this.emitFile({ type: "asset", fileName, source: readFileSync(join(directory, fileName)) });
+			}
+		},
+	};
+}
+
 function shikiRuntimeAssets(): Plugin {
 	const packageRoots = {
 		langs: resolve(__dirname, "..", "node_modules/@shikijs/langs/dist"),
@@ -498,6 +521,8 @@ export default defineConfig(({ mode, command }) => {
 
 	return {
 		root: resolve(__dirname),
+		// Keep Vite's public asset URL handling for HTML in builds, but not its recursive dev mount.
+		publicDir: isServe ? false : "public",
 		/*
 		 * Emit RELATIVE asset references (`./assets/…`) instead of rooted ones.
 		 *
@@ -541,6 +566,7 @@ export default defineConfig(({ mode, command }) => {
 			shikiLanguageAliases(),
 			shikiRuntimeAssets(),
 			pluginUiRuntimeAssets(),
+			publicRootAssets(),
 			webManifestAsset(appName, shortName),
 			TanStackRouterVite({
 				target: "react",
@@ -643,6 +669,7 @@ export default defineConfig(({ mode, command }) => {
 			target: ["es2020", "safari14"],
 			outDir: frontendOutDir,
 			emptyOutDir: true,
+			copyPublicDir: false,
 			rolldownOptions: {
 				output: {
 					// Keep the app shell at medium granularity while leaving heavy route-only

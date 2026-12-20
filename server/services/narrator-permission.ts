@@ -367,22 +367,6 @@ export function extractToolPaths(toolName: string, input: Record<string, unknown
 				input.file_path.length > 0
 				? [input.file_path]
 				: [];
-		case "Drawio": {
-			// `import` reads a workspace document; `export` and `screenshot` write one.
-			// Every other action stays in the canvas store and never touches disk.
-			if (input.action === "import") {
-				return typeof input.path === "string" && input.path.length > 0 ? [input.path] : [];
-			}
-			if (input.action === "export") {
-				return typeof input.path === "string" && input.path.length > 0 ? [input.path] : [];
-			}
-			if (input.action === "screenshot") {
-				return typeof input.file_path === "string" && input.file_path.length > 0
-					? [input.file_path]
-					: [];
-			}
-			return [];
-		}
 		case SHELL_TOOL_NAME: {
 			const paths: string[] = [];
 			if (typeof input.workdir === "string") paths.push(input.workdir);
@@ -394,16 +378,6 @@ export function extractToolPaths(toolName: string, input: Record<string, unknown
 		default:
 			return [];
 	}
-}
-
-function isDrawioFileWrite(input: Record<string, unknown>): boolean {
-	if (input.action === "export") {
-		return typeof input.path === "string" && input.path.length > 0;
-	}
-	if (input.action === "screenshot") {
-		return typeof input.file_path === "string" && input.file_path.length > 0;
-	}
-	return false;
 }
 
 function resolveToolCwd(cwd: string, input: Record<string, unknown>): string {
@@ -901,14 +875,7 @@ function resolveReviewBoundaryDeny(
 		(input.action !== "screenshot" || typeof input.file_path !== "string")
 	)
 		return null;
-	if (toolName === "Drawio" && !isDrawioFileWrite(input)) return null;
-	if (
-		!WRITE_TOOLS.has(toolName) &&
-		toolName !== "Browser" &&
-		toolName !== "Drawio" &&
-		toolName !== "Agent"
-	)
-		return null;
+	if (!WRITE_TOOLS.has(toolName) && toolName !== "Browser" && toolName !== "Agent") return null;
 	const targets =
 		toolName === "Agent" && typeof input.workdir === "string" && input.workdir
 			? [resolveDecisionPath(cwd, input.workdir, context)]
@@ -2311,14 +2278,9 @@ function resolveProtectedPathDeny(
 		executionTarget?.cwd ??
 		toolBaseCwd(backend ?? localBackend, cwd);
 	const targetPaths = executionContext?.paths ?? backend?.paths ?? localPathSemantics;
-	if (WRITE_TOOLS.has(toolName) || toolName === "Browser" || toolName === "Drawio") {
+	if (WRITE_TOOLS.has(toolName) || toolName === "Browser") {
 		const filePath = extractToolPaths(toolName, input)[0] ?? "";
-		if (
-			!filePath ||
-			(toolName === "Browser" && input.action !== "screenshot") ||
-			(toolName === "Drawio" && !isDrawioFileWrite(input))
-		)
-			return null;
+		if (!filePath || (toolName === "Browser" && input.action !== "screenshot")) return null;
 		const absPath = resolveProtectedTargetPath(
 			filePath,
 			cwd,

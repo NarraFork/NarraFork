@@ -10,8 +10,13 @@ import type { LocalizedValue } from "../../shared/i18n-locales";
 import type { RemotePeerDistribution } from "../../shared/remote-peer";
 import { renderBuiltinPluginModule } from "../generate-builtin-plugins";
 
+// Public assets are flat. Only Vite and its runtime plugins emit nested assets;
+// don't re-embed generated trees left in a public directory or an older build.
+const BUILT_ASSET_DIRS = new Set(["assets", "plugin-runtime", "shiki"]);
+type AssetSource = "public" | "built";
+
 /** Shared by release and local builds; these functions never write into the checkout. */
-function collectAssetFiles(directory: string): string[] {
+function collectAssetFiles(directory: string, source: AssetSource): string[] {
 	const files: string[] = [];
 	const pending = [directory];
 	let entries = 0;
@@ -21,8 +26,11 @@ function collectAssetFiles(directory: string): string[] {
 			for (let entry = dir.readSync(); entry; entry = dir.readSync()) {
 				if (++entries > 20_000) throw new Error("Build asset tree exceeds 20000 entries");
 				const path = join(current, entry.name);
-				if (entry.isDirectory()) pending.push(path);
-				else if (entry.isFile()) files.push(path);
+				if (entry.isDirectory()) {
+					if (current !== directory || (source === "built" && BUILT_ASSET_DIRS.has(entry.name))) {
+						pending.push(path);
+					}
+				} else if (entry.isFile()) files.push(path);
 				else throw new Error(`Build assets must be regular files/directories: ${path}`);
 			}
 		} finally {
@@ -43,9 +51,9 @@ function renderEmbeddedAssets(files: ReadonlyMap<string, string>): string {
 	return `${imports.join("\n")}\nexport const embeddedAssets: Record<string, string> = {${entries.join(",\n")}};\n`;
 }
 
-export function assetsUnder(directory: string): Map<string, string> {
+export function assetsUnder(directory: string, source: AssetSource): Map<string, string> {
 	return new Map(
-		collectAssetFiles(directory).map((path) => [
+		collectAssetFiles(directory, source).map((path) => [
 			`/${relative(directory, path).replaceAll("\\", "/")}`,
 			path,
 		]),

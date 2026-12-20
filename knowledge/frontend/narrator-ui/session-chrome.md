@@ -65,7 +65,7 @@ keywords:
   - 导入会话
   - 访问权限
 status: draft
-verified_at: cdbcd23a7edfbf90c3b767cfe202fbfcecfac000
+verified_at: 35cd5a437df8c884a8c5db52e22b644d70d1998d
 ---
 # 会话外框
 
@@ -75,6 +75,7 @@ verified_at: cdbcd23a7edfbf90c3b767cfe202fbfcecfac000
 - [子代理](../../agent/subagents.md)会话的「更多工具」打开 `AgentCapabilitiesModal`：按需读取写入、终端、浏览器和委派能力。每项分开显示有效状态、继承/允许/禁止和用户锁；只读用户只能查看。保存只发变化项，`custom_traits_changed` 失效刷新不覆盖正在编辑的字段。
 - 面板种类统一在 `panels/panel-kind.ts:PanelKind`：chat、terminal、details、spec、git、browser、tasks、communication、search、userchat、appearance、timeline、filetree、subagent、file、knowledge、outline、webview、plugin、mock。`ResourcePanelKind` 是工具栏控制的单例资源面板，排除 chat/subagent/file/knowledge/outline/webview/plugin（file、subagent 多实例，每路径/每子会话一个）。
 - 单叙述者 dock 布局存 localStorage（`dock/narrator-dock-layout.ts`），key 为 `narrafork_ndock_<narratorId>_<desktop|mobile>`，桌面与手机各一份；启动时清理 30 天未打开或格式损坏的布局（`narrator-dock-storage-cleanup.ts`，时间未知的保留）。恢复时分支：
+  - 先用当前组件注册表裁掉失效面板，保留其他面板和分组；工作区的 `narrator-tool` 面板还要校验 `toolType`。
   - 没有 chat 面板，或 chat 面板的 narratorId 与当前不符：丢弃并重建默认布局（只含不可关闭的 chat）。
   - `fromJSON` 抛错：同样回落默认布局。
 - 工作区布局存服务端 `workspaces.tree`（dockview 序列化加版本信封），只记录位置；面板成员由服务端 `workspace_panels` 权威决定，布局里不是成员的条目被丢弃（`workspace/workspace-panel-set.ts`），布局丢失只损失排布不损失面板。
