@@ -70,6 +70,7 @@ import {
 	removalDirectory,
 	removalEvidence,
 	removalFingerprint,
+	removalIdentity,
 	removalTargetClaims,
 } from "./worktree-removal-plan";
 
@@ -2206,7 +2207,7 @@ export class NarratorWorktreeService<Principal> {
 				const { listing, entry, worktreePath } = await this.removalEntry(target, path, signal);
 				if (entry === listing.entries[0] || samePath(worktreePath, target.repositoryPath ?? ""))
 					return conflict();
-				if (target.removalOnlyPath && (!samePath(target.removalOnlyPath, worktreePath) || !entry))
+				if (target.removalOnlyPath && !samePath(target.removalOnlyPath, worktreePath))
 					return conflict();
 				const pending = await ports.pendingRetirement(worktreePath);
 				const inspection = await ports.inspect({
@@ -2218,8 +2219,22 @@ export class NarratorWorktreeService<Principal> {
 				if (inspection.revision !== expectedRevision)
 					error("WORKTREE_REMOVAL_STALE", "Workspace changed; reload before reconciling", 409);
 				const registration = inspection.registration;
-				if (target.removalOnlyPath && (pending || registration?.state !== "ready"))
-					return conflict();
+				// A narrow path grant must still refer to the same registered checkout. During
+				// retirement the durable snapshot replaces the detached owner, even after Git
+				// has dropped the entry. This exception never authorizes a fresh removal.
+				if (target.removalOnlyPath) {
+					const owner = pending ? pending.registration : registration;
+					if (
+						(!pending && !entry) ||
+						!owner ||
+						owner.state !== "ready" ||
+						owner.deviceId !== "local" ||
+						owner.repositoryKey !== repositoryKey ||
+						owner.worktreePath !== worktreePath ||
+						!owner.createRequestId
+					)
+						return conflict();
+				}
 				const present = !!(await removalDirectory(worktreePath));
 				if (pending) {
 					if (pending.repositoryKey !== repositoryKey || registration) return conflict();
@@ -2231,8 +2246,20 @@ export class NarratorWorktreeService<Principal> {
 						return conflict();
 					}
 					const rows = evidence.mode === "rows";
-					if (!rows && !evidence.lossDigest) return conflict();
-					if (!entry && (!present || rows) && pending.phase !== "prepared") {
+					if ((rows && target.removalOnlyPath) || (!rows && !evidence.lossDigest))
+						return conflict();
+					if (pending.phase === "prepared") {
+						// No Git write was dispatched. Restore the original links without making
+						// the user undo edits made since the interruption. No consent is reused.
+						if (entry && present) await this.verifyRemovalRoot(target, worktreePath, signal);
+						const current = await removalIdentity(worktreePath, entry);
+						if (current.mode !== evidence.mode || current.identity !== evidence.identity)
+							return conflict();
+						signal.throwIfAborted();
+						await ports.restoreRetirement(operationId);
+						return { outcome: "restored" };
+					}
+					if (!entry && (!present || rows)) {
 						if (rows && !(await this.sameRetirementEvidence(target, { ...pending, worktreePath })))
 							return conflict();
 						await ports.markGitRemoved(operationId);

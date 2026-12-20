@@ -35,12 +35,8 @@ export async function removalDirectory(path: string) {
 	return node;
 }
 
-/** Persist compact identity evidence, not a copy of the user's files or the permission ticket. */
-export async function removalEvidence(
-	path: string,
-	entry: WorktreeEntry | null,
-	lossDigest?: string,
-) {
+/** Stable checkout evidence is independent of what a person agreed to discard. */
+export async function removalIdentity(path: string, entry: WorktreeEntry | null) {
 	const root = await removalDirectory(path);
 	let existing = path;
 	let parent = root;
@@ -51,7 +47,7 @@ export async function removalEvidence(
 	if (!parent || !paths.equals(await realpath(existing), existing)) removalChanged();
 	const admin = root && entry ? await lstat(join(path, ".git"), { bigint: true }) : null;
 	if (admin && !admin.isFile()) removalChanged();
-	return JSON.stringify({
+	return {
 		mode: !entry ? "rows" : root ? "remove" : "prune",
 		identity: removalFingerprint([
 			path,
@@ -64,8 +60,16 @@ export async function removalEvidence(
 			entry?.locked,
 			entry?.prunable,
 		]),
-		lossDigest,
-	});
+	};
+}
+
+/** Persist compact identity and loss evidence, never file contents or a permission ticket. */
+export async function removalEvidence(
+	path: string,
+	entry: WorktreeEntry | null,
+	lossDigest?: string,
+) {
+	return JSON.stringify({ ...(await removalIdentity(path, entry)), lossDigest });
 }
 
 /** Only a verified linked checkout gets the narrower, directional cwd test. */

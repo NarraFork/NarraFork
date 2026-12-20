@@ -496,6 +496,93 @@ describe("single-worktree retirement authorization", () => {
 		});
 	}
 
+	for (const phase of ["prepared", "dispatching", "git_removed"] as const) {
+		test(`an exact grant reconciles its recorded ${phase} operation without a live owner`, async () => {
+			const { sqlite } = await import("../db");
+			const { maintainProtectionIndex } = await import("./resource-protection-index");
+			const { durableRetirement } = await import("./narrator-worktree-retirement-store");
+			const path = join(repo, ".worktrees", "recover");
+			await git(repo, "worktree", "add", "-b", "recover", path);
+			await grant(path);
+			const id = worktreeResourceId("local", path);
+			await db.insert(narratorWorktreeResources).values({
+				id,
+				ownerNarratorId: narratorId,
+				deviceId: "local",
+				repositoryKey: gitWorkspaceIdentity(localBackend, join(repo, ".git")),
+				worktreePath: path,
+				state: "ready",
+				createRequestId: generateId(),
+				scopeKind: "standalone",
+				scopeOwnerUserId: owner,
+			});
+			for (let i = 0; i < 3; i++) await maintainProtectionIndex(performance.now() + 5000);
+			const target = { workspaceKey: gitWorkspaceIdentity(localBackend, repo), path };
+			const plan = await narratorWorktreeService.planRemoval(actor(), narratorId, target, signal());
+			expect(plan.blockers).toEqual([]);
+			const request = { ...target, expectedRevision: plan.expectedRevision };
+			// Preserve the journal as a process interruption would. The temporary triggers
+			// live only in this test's isolated DB, never in a production migration.
+			const stopAt =
+				phase === "git_removed"
+					? ""
+					: `CREATE TEMP TRIGGER stop_dispatch BEFORE UPDATE OF phase ON narrator_worktree_retirements WHEN NEW.phase='dispatching' BEGIN SELECT RAISE(ABORT,'stopped before Git'); END;`;
+			sqlite.exec(
+				`${stopAt} CREATE TEMP TRIGGER stop_cleanup BEFORE DELETE ON narrator_worktree_retirements BEGIN SELECT RAISE(ABORT,'stopped before cleanup'); END;`,
+			);
+			try {
+				const failure = await narratorWorktreeService
+					.remove(actor(), narratorId, { ...request, planDigest: plan.digest }, signal())
+					.catch((error: unknown) => error);
+				expect(failure).toMatchObject({ code: "WORKTREE_REMOVAL_RECOVERY_REQUIRED" });
+			} finally {
+				sqlite.exec(
+					"DROP TRIGGER IF EXISTS temp.stop_cleanup; DROP TRIGGER IF EXISTS temp.stop_dispatch;",
+				);
+			}
+			const saved = await durableRetirement.pendingRetirement(path);
+			if (!saved) throw new Error("expected interrupted retirement");
+			expect(saved.registration?.id).toBe(id);
+			if (phase === "dispatching") await durableRetirement.markDispatching(saved.operationId);
+			expect((await durableRetirement.pendingRetirement(path))?.phase).toBe(phase);
+			expect(
+				await narratorWorktreeService
+					.planRemoval(actor(), narratorId, target, signal())
+					.catch((error: unknown) => error),
+			).toMatchObject({ code: "WORKTREE_REMOVAL_UNKNOWN_PATH" });
+			const note = join(path, "untracked.txt");
+			if (phase !== "git_removed") await writeFile(note, "after interruption");
+			const recover = () =>
+				narratorWorktreeService.reconcileRemoval(actor(), narratorId, request, signal());
+			if (phase === "prepared") {
+				// An edit is harmless to restoration, but a replaced checkout is not.
+				await git(path, "switch", "-c", "replacement");
+				expect(await recover().catch((error: unknown) => error)).toMatchObject({
+					code: "WORKTREE_REMOVAL_RECOVERY_CONFLICT",
+				});
+				await git(path, "switch", "recover");
+			}
+			if (phase === "dispatching") {
+				expect(await recover().catch((error: unknown) => error)).toMatchObject({
+					code: "WORKTREE_REMOVAL_RECOVERY_CONFLICT",
+				});
+				expect((await durableRetirement.pendingRetirement(path))?.phase).toBe(phase);
+				await rm(note);
+			}
+			expect(await recover()).toEqual({
+				outcome: phase === "git_removed" ? "finalized" : "restored",
+			});
+			expect(await durableRetirement.pendingRetirement(path)).toBeNull();
+			if (phase === "prepared") expect(await readFile(note, "utf8")).toBe("after interruption");
+			const row = await db
+				.select({ state: narratorWorktreeResources.state })
+				.from(narratorWorktreeResources)
+				.where(eq(narratorWorktreeResources.id, id))
+				.get();
+			expect(row?.state).toBe(phase === "git_removed" ? undefined : "ready");
+			expect(await git(repo, "rev-parse", "recover")).toBe(plan.worktree.head ?? "");
+		}, 15000);
+	}
 	test("only an exact full grant or an immediate child of the main .worktrees directory qualifies", async () => {
 		const managed = join(repo, ".worktrees");
 		const path = join(managed, "task");
