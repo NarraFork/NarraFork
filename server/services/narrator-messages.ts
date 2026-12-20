@@ -177,6 +177,7 @@ import {
 	narratorSurfaceReadOptions,
 } from "./narrator-surface-reads";
 import { toolDetailSelectionRequired, validateToolDetailReference } from "./narrator-tool-detail";
+import { assertDisplayReadActive, getPretextWindowManifest } from "./narrator-window";
 import { shouldHidePendingPermission } from "./pending-permission-visibility";
 import { attachSendTargetDetails } from "./send-delivery-resolution";
 import {
@@ -2985,17 +2986,6 @@ function loadAggregateRefMessagesTx(tx: MessageTx, narratorId: string, messageId
 	return refs;
 }
 
-function assertDisplayReadActive(signal?: AbortSignal, deadlineAt?: number): void {
-	if (signal?.aborted)
-		throw new AppError("History display read was cancelled", 499, "DISPLAY_PAGE_CANCELLED");
-	if (deadlineAt !== undefined && deadlineAt <= Date.now())
-		throw new AppError(
-			"History display read exceeded its total deadline",
-			504,
-			"DISPLAY_PAGE_DEADLINE",
-		);
-}
-
 function sameTransportWindow(
 	left: ReadonlyArray<{ messageId: string; seq: number }>,
 	right: ReadonlyArray<{ messageId: string; seq: number }>,
@@ -4409,7 +4399,8 @@ const narratorMessageQueriesUnlocked = {
 		// fork has not materialized yet. Resolve it against the lineage and pull in
 		// everything down to it, so the location — and the surrounding page the client
 		// fetches next — actually exist locally.
-		await ensureRefsCoverMessage(narratorId, messageId);
+		if (modelHistoryDatabase.activeDatabaseBackend === "sqlite")
+			await ensureRefsCoverMessage(narratorId, messageId);
 
 		const findVisibleRef = async (candidateMessageId: string) =>
 			db.query.narratorMessageRefs.findFirst({
@@ -4469,6 +4460,8 @@ const narratorMessageQueriesUnlocked = {
 		throw new NotFoundError("Message", messageId);
 	},
 
+	getPretextWindowManifest,
+
 	/**
 	 * A transport window, not a unit of layout. A resource boundary can shorten the
 	 * contiguous sequence of refs, never change the projection of an admitted row.
@@ -4511,7 +4504,7 @@ const narratorMessageQueriesUnlocked = {
 				Math.trunc(opts.beforeSeq as number) - limit,
 				readBudget,
 			);
-		} else if (aroundTarget != null) {
+		} else if (canProbeLineage && aroundTarget != null) {
 			await ensureRefsCoverSeq(narratorId, aroundTarget - aroundBeforeLimit, readBudget);
 		}
 		// The version check below is an optimistic-concurrency guard, and on a live

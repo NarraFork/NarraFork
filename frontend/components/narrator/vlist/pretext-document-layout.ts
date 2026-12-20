@@ -45,6 +45,8 @@ export interface BuildPretextDocumentLayoutOptions {
 	compactAuxiliaryContent?: boolean;
 	/** Transient document-owned caches/providers, not part of the persisted snapshot. */
 	segmentationCache?: MessageSegmentationCache;
+	/** Do not coalesce unverified cached neighbours into a permanent trace. */
+	isolateRestoredRows?: boolean;
 	/** Actual coordinator scope, not the storage owner of a shared fork prefix. */
 	layoutNarratorId?: string;
 	measure?: MeasureElement;
@@ -103,6 +105,7 @@ export interface BuildPretextDocumentLayoutOptions {
 	canOfferModelTest?: (errorText: string) => boolean;
 	resolveHasPendingPermission?: (toolUseId: string | undefined) => boolean;
 	resolveQuestionStatus?: (toolUseId: string | undefined) => string | undefined;
+	closedGenUiRequests?: ReadonlySet<string>;
 	/** First-frame layout of a live InlinePermission form (see AdapterContext). */
 	resolvePermissionFormPrediction?: (toolUseId: string | undefined) => unknown;
 	/** Painted height of that form once it has mounted (see AdapterContext). */

@@ -111,6 +111,135 @@ describe("coercePermissionRoutingFields", () => {
 	});
 });
 
+describe("useNarratorWS window recovery", () => {
+	test("keeps the current scope, forwards streaming and translation, and never acknowledges legacy history", async () => {
+		const { window } = parseHTML("<!doctype html><html><body></body></html>");
+		const globals = { window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true };
+		const originals = new Map(
+			Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]),
+		);
+		for (const [key, value] of Object.entries(globals)) {
+			Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+		}
+		const id = "window-recovery";
+		const manager = narratorWSManager as unknown as {
+			ws: { readyState: number; send(payload: string): void } | null;
+			catchUpCursors: Map<string, CatchUpCursor>;
+			_dispatchImmediate(data: Record<string, unknown>): void;
+		};
+		const previous = manager.ws;
+		const requests: string[] = [];
+		const sent: Record<string, unknown>[] = [];
+		const events: string[] = [];
+		manager.ws = {
+			readyState: 1,
+			send(raw) {
+				const frame = JSON.parse(raw);
+				sent.push(frame);
+				if (frame.type === "subscribe") requests.push(frame.requestId);
+			},
+		};
+		const receive = (type: string, frame?: Record<string, unknown>) =>
+			manager._dispatchImmediate({ narratorId: id, type, ...frame });
+		let checkDuringRender = false;
+		function Harness({ scope, label }: { scope: string; label: string }) {
+			useNarratorWS(
+				id,
+				{
+					onHistoryRecovery: (phase) => events.push(`${label}:${phase}:${requests.length}`),
+					onStreamingSnapshot: (snapshot) => events.push(`${label}:${snapshot.model}`),
+					onSubscribeDenied: () => events.push(`${label}:denied`),
+					onMessage: () => events.push(`${label}:live`),
+					onCatchUp: () => {
+						events.push("legacy catch-up");
+						return false;
+					},
+					onSyncOk: () => events.push("legacy sync"),
+					onFullReload: () => events.push("legacy reload"),
+				},
+				undefined,
+				{ callbackScope: scope },
+			);
+			useNarratorWS(id, {
+				onReasoningTranslationPatch: (patch) => events.push(patch.part.translatedText),
+				onStreamingSnapshot: () => events.push("auxiliary snapshot"),
+			});
+			if (checkDuringRender) {
+				checkDuringRender = false;
+				narratorWSManager.checkSync(id);
+			}
+			return null;
+		}
+		const root = createRoot(document.createElement("div"));
+		const render = (scope: string, label: string) =>
+			act(async () => root.render(createElement(Harness, { scope, label })));
+		try {
+			narratorWSManager.updateMessageVersion(id, 90);
+			await render("first", "mount");
+			expect(events).toEqual(["mount:begin:0"]);
+			await render("first", "latest");
+			expect(requests).toHaveLength(2);
+			const [documentRequest, observerRequest] = requests;
+			receive("streaming_snapshot", { subscriptionRequestId: observerRequest, incomplete: true });
+			expect(events).toEqual(["mount:begin:0"]);
+			receive("streaming_snapshot", { subscriptionRequestId: observerRequest });
+			receive("catch_up", { subscriptionRequestId: documentRequest, messageVersion: 200 });
+			receive("sync_ok", { subscriptionRequestId: documentRequest, version: 200 });
+			receive("full_reload");
+			narratorWSManager.checkSync(id);
+			expect(narratorWSManager.getMessageVersion(id)).toBe(90);
+			receive("streaming_snapshot", { subscriptionRequestId: documentRequest, model: "model" });
+			receive("reasoning_translation_patch", {
+				ownerNarratorId: id,
+				messageId: "m",
+				blockId: "b",
+				elementId: "e",
+				blockRevision: 1,
+				stateRevision: 2,
+				translationGeneration: "g",
+				part: { id: "p", generation: "g", start: 0, end: 1, sourceText: "A", translatedText: "甲" },
+			});
+			receive("message", { message: { id: "streamed" } });
+			receive("user_message", { message: { id: "optimistic" } });
+			expect(manager.catchUpCursors.has(id)).toBeFalse();
+			receive("full_reload");
+			receive("full_reload");
+			expect(events).toEqual([
+				"mount:begin:0",
+				"auxiliary snapshot",
+				"latest:ready:2",
+				"latest:model",
+				"甲",
+				"latest:live",
+				"latest:ready:2",
+				"latest:ready:2",
+			]);
+			events.length = 0;
+			checkDuringRender = true;
+			await render("second", "new");
+			receive("streaming_snapshot", { subscriptionRequestId: documentRequest });
+			receive("subscribe_denied", { subscriptionRequestId: requests[2] });
+			receive("streaming_snapshot", { subscriptionRequestId: requests[2] });
+			narratorWSManager.checkSync(id);
+			expect(events).toEqual(["new:begin:2", "new:denied"]);
+			expect(requests).toHaveLength(3);
+			for (const frame of sent) {
+				expect(frame.type).not.toBe("sync_check");
+				expect(frame).not.toHaveProperty("version");
+				expect(frame).not.toHaveProperty("catchUpCursor");
+			}
+		} finally {
+			await act(async () => root.unmount());
+			manager.ws = previous;
+			narratorWSManager.clearCatchUpState(id);
+			for (const [key, descriptor] of originals) {
+				if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+				else delete (globalThis as Record<string, unknown>)[key];
+			}
+		}
+	});
+});
+
 describe("useNarratorWS initial catch-up cursor ownership", () => {
 	test("only a fully applied document batch can publish a coordinate; a failed batch requests one reload", async () => {
 		const { window } = parseHTML("<!doctype html><html><body></body></html>");

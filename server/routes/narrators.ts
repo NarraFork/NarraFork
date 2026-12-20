@@ -4626,6 +4626,32 @@ narratorRoutes.delete("/:id/buffer", async (c) => {
 // batches only; they are never scrollbar units and carry no height estimates.
 narratorRoutes.get("/:id/pretext-document", async (c) => {
 	const id = c.req.param("id");
+	if (c.req.query("manifest") !== undefined) {
+		getAuthorizedNarratorGate(c, id, "read") ?? (await requireNarratorGateAccess(c, id, "read"));
+		const query = c.req.query();
+		if (
+			query.manifest !== "1" ||
+			Object.keys(query).some(
+				(key) => !["manifest", "afterSeq", "throughSeq", "limit"].includes(key),
+			)
+		)
+			throw new ValidationError("Invalid history window parameters");
+		const integer = (value: string) => {
+			if (!/^(?:-1|0|[1-9]\d{0,15})$/.test(value) || !Number.isSafeInteger(Number(value)))
+				throw new ValidationError("Invalid history window cursor or limit");
+			return Number(value);
+		};
+		const manifest = await narratorService.getPretextWindowManifest(id, {
+			afterSeq: integer(query.afterSeq ?? "-1"),
+			throughSeq: query.throughSeq == null ? undefined : integer(query.throughSeq),
+			limit: query.limit == null ? undefined : integer(query.limit),
+			signal: c.req.raw.signal,
+		});
+		await requireNarratorGateAccess(c, id, "read");
+		c.req.raw.signal.throwIfAborted();
+		c.header("Cache-Control", "no-store");
+		return c.json(manifest);
+	}
 	const afterSeqRaw = c.req.query("afterSeq");
 	const beforeSeqRaw = c.req.query("beforeSeq");
 	const aroundSeqRaw = c.req.query("aroundSeq");
@@ -7188,6 +7214,7 @@ narratorRoutes.get("/:id/questions", async (c) => {
 		return c.json(
 			await listQuestionSummaries({
 				signal: c.req.raw.signal,
+				questionnaireOnly: true,
 				narratorId: id,
 				filter: parsed.data.filter ?? "all",
 				cursor: parsed.data.cursor,
@@ -7202,7 +7229,10 @@ narratorRoutes.get("/:id/questions", async (c) => {
 		cursor: parsed.data.cursor,
 		limit: parsed.data.limit,
 	});
-	const openCount = await countOpenAsyncQuestions(id, { signal: c.req.raw.signal });
+	const openCount = await countOpenAsyncQuestions(id, {
+		signal: c.req.raw.signal,
+		questionnaireOnly: true,
+	});
 	return c.json({ items, nextCursor, openCount });
 });
 
@@ -7220,7 +7250,8 @@ narratorRoutes.get("/:id/questions/:questionId", async (c) => {
 	if (detail.tooLarge) {
 		return c.json({ error: "Question detail exceeds the byte limit", tooLarge: true }, 413);
 	}
-	if (!detail.record) return c.json({ error: "Question not found" }, 404);
+	if (!detail.record || detail.record.origin === "input_request")
+		return c.json({ error: "Question not found" }, 404);
 	const narrator = await readQueryFirst(
 		db.query.narrators.findMany({
 			limit: 1,

@@ -1024,6 +1024,7 @@ export interface AdapterContext {
 	compactAuxiliaryContent?: boolean;
 	/** Actual question lifecycle from the existing async-question slot, never tool success alone. */
 	resolveQuestionStatus?: (toolUseId: string | undefined) => string | undefined;
+	closedGenUiRequests?: ReadonlySet<string>;
 	/** Explicit interaction override; undefined preserves the measure's default. */
 	isExpanded?: (key: string) => boolean | undefined;
 	/** Full body expansion; separate from the surrounding card's fold. */
@@ -4985,6 +4986,7 @@ function buildToolCardData(
 		// null when the tool call has no meaningful detail body.
 		detail: classifyCardDetail(item, ctx, !!truncation.truncatedLeafCount, {
 			toolCallId: resolveToolDetailRef(item).toolCallId,
+			closedGenUiRequests: ctx.closedGenUiRequests,
 			...(item.dedupeSuffix ? { occurrence: item.dedupeSuffix } : {}),
 			...(item.tc.toolUseId ? { toolUseId: item.tc.toolUseId } : { previewId: toolItemKey(item) }),
 			toolName: item.tc.toolName,

@@ -25,7 +25,7 @@ keywords:
   - POST /api/narrators/:id/messages
   - 流式输出
 status: draft
-verified_at: dc73d49fa6c947b5efe97dae7d2c8981cf1b5f34
+verified_at: d42df3d140b7e52ac9e879c7f18086b4be3b63a3
 ---
 # 一轮对话
 
@@ -49,7 +49,9 @@ verified_at: dc73d49fa6c947b5efe97dae7d2c8981cf1b5f34
 - 危险反思是嵌套请求，复用父请求的历史和工具声明。审查通知仅随本次请求发送；内部 `done` 上的结构化文本决策由 `runReflectionLoop` 消费，不写回父会话。
 10. 消费事件：`executeAgentLoop` 对每个事件调 `narrator-event-handler.ts:processEvent`：`stream_text` 等只广播；`block_complete`、`assistant_message`、`tool_result` 落库后再广播。落库失败：`block_complete` / `assistant_message` 抛 `CriticalEventPersistenceError` 中止，`tool_result` 则广播 `warning` 继续。`executeAgentLoop` 等 `processEvent` 返回才取下一个事件，所以落库在 `withDbRetry` 里重试锁冲突的整个预算期间，循环停在这里等；预算用尽或遇到未重试的原始锁错误时，`CriticalEventPersistenceError` 的文字以 `DB_BUSY` 目录句子结尾并带 `messageCode: "DB_BUSY"`，`warning` 的文字是 `DB_BUSY` 的 catalog_error 串，编排器收尾时把原始锁错误也换成 `DbBusyError`，所以界面显示本地化文案而不是 "database is locked"。运行照旧停止，不重放这一轮。
 11. 广播：`dualBroadcast` → `narrator-ws.ts:broadcastToNarrator` 发给订阅了该叙述者的 WebSocket 连接，同时向事件总线发 `narrator:message_broadcast`。见 [HTTP 与 WebSocket](../platform/http-ws.md)、[事件总线](../platform/event-bus.md)。
-12. 前端接收：`narratorWSManager` 单连接分发 → `useNarratorWS` 按 `type`（`message`、`user_message`、`stream_event`、`permission_request` 等）调回调更新面板。重连补拉的游标和版本只由持有消息快照的订阅在整批应用后确认。见 [数据获取与实时同步](../frontend/data-flow.md)。
+12. 前端接收：`narratorWSManager` 单连接分发 → `useNarratorWS` 按 `type`（`message`、`user_message`、`stream_event`、`permission_request` 等）调回调更新面板。见 [数据获取与实时同步](../frontend/data-flow.md)。
+   - 原生[消息列表](../frontend/narrator-ui/message-list.md)初订和重连都等本订阅的 `streaming_snapshot`，再经 REST 核对窗口，补回断线期间的缺口。流式快照本身不证明历史完整。
+   - 旧式 WS 补拉仍由持有消息快照的订阅整批应用后一起确认游标和版本。
 13. 分支，模型本轮带 tool_use：转 [一次工具调用](tool-call.md)，工具结果回到步骤 9 的下一轮；无 tool_use 则 `done`。
 14. 分支，上下文占用超阈值：转 [一次上下文压缩](compaction.md)。
 15. 分支，请求出错：`executeAgentLoop` 把结果归类（上下文超长、可重试错误、余额不足、模型不可用、中断、最大轮数），orchestrator 据此调 `handleContextOverflow` / `handleTransientError` 或收尾。见 [中断与恢复](../narrator/recovery.md)。

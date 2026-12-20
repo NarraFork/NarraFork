@@ -27,6 +27,8 @@ export interface PreviewShellOptions {
 	mode?: "app" | "markup";
 	/** `runtimeJs` is a project component kit (`globalThis.__nfKit`), not the built-in runtime. */
 	kit?: boolean;
+	/** Frozen input request: only a trusted click on a built-in submit control can answer. */
+	request?: boolean;
 	/** Offline inspection, including project kits; host actions are disabled. */
 	inspection?: boolean;
 	/**
@@ -73,7 +75,10 @@ export function createPreviewShell(
 ): string {
 	const kit = options.kit === true;
 	const mode = options.mode ?? "app";
+	if (options.request && (kit || mode !== "markup"))
+		throw new Error("Input requests require built-in markup");
 	const config = scriptJson({
+		request: options.request === true,
 		runtimeJs: source.runtimeJs,
 		runtimeCss: source.runtimeCss,
 		js: source.js ?? "",
@@ -234,9 +239,14 @@ export function createPreviewShell(
     let lastGesture = -Infinity;
     for (const type of ["pointerdown", "keydown", "click"])
       document.addEventListener(type, event => { if (event.isTrusted) lastGesture = performance.now(); }, true);
+    // One extra character/item makes an overlong request detectable by the host instead
+    // of turning an answer the reader never submitted into a valid, truncated one.
+    const fieldLimit = config.request ? 2001 : 2000;
+    const listLimit = config.request ? 201 : 200;
     const act = (action, value, form) => {
       if (config.inspection || performance.now() - lastGesture > 1000) return;
-      parent.postMessage({type: "narrafork:ui-action", action, value: String(value).slice(0, 2000), ...(form ? {fields: form.fields, message: form.message.slice(0, 2000)} : {})}, "*");
+      if (config.request && action !== "submit") return;
+      parent.postMessage({type: "narrafork:ui-action", action, value: String(value).slice(0, 2000), ...(form ? {fields: form.fields, message: form.message.slice(0, fieldLimit)} : {})}, "*");
     };
     // Named state: what a bind="x" control holds, read by $x and by the actions. It lives
     // for the frame, so a newer tree posted while the UI streams keeps what was typed.
@@ -248,8 +258,8 @@ export function createPreviewShell(
       : typeof value === "object" ? JSON.stringify(value) : String(value);
     // Only plain data leaves the frame: what controls hold is strings, numbers, booleans,
     // arrays of those, or null.
-    const plain = (value) => value == null ? null : Array.isArray(value) ? value.slice(0, 200).map((item) => Array.isArray(item) ? shown(item).slice(0, 2000) : plain(item))
-      : typeof value === "string" ? value.slice(0, 2000) : typeof value === "number" || typeof value === "boolean" ? value : shown(value).slice(0, 2000);
+    const plain = (value) => value == null ? null : Array.isArray(value) ? value.slice(0, listLimit).map((item) => Array.isArray(item) ? shown(item).slice(0, fieldLimit) : plain(item))
+      : typeof value === "string" ? value.slice(0, fieldLimit) : typeof value === "number" || typeof value === "boolean" ? value : shown(value).slice(0, fieldLimit);
     const fill = (text) => text.replace(/\\{([A-Za-z_][A-Za-z0-9_]{0,63})\\}/g, (match, name) => state.has(name) ? shown(state.get(name)) : match);
     const perform = (action, value) => {
       if (action === "sendPrompt") return act(action, fill(value));
@@ -397,6 +407,12 @@ export function createPreviewShell(
         if ("$ref" in value) return typeof value.$ref === "string" && state.has(value.$ref) && !actionProps.has(name) ? state.get(value.$ref) : undefined;
         if ("$action" in value) {
           if (!actionProps.has(name) || !["sendPrompt", "openLink", "submit"].includes(value.$action) || typeof value.value !== "string") return undefined;
+          if (config.request) {
+            if (name !== "onClick" || value.$action !== "submit") return undefined;
+            return event => {
+              if (event?.isTrusted && event.type === "click") perform("submit", value.value);
+            };
+          }
           return () => perform(value.$action, value.value);
         }
         const out = {};

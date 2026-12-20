@@ -188,7 +188,10 @@ class Parser {
 	readonly diagnostics: UiDiagnostic[] = [];
 	private readonly open: string[] = [];
 
-	constructor(private readonly s: string) {}
+	constructor(
+		private readonly s: string,
+		private readonly strict: boolean,
+	) {}
 
 	private report(message: string, offset = this.i): void {
 		if (this.diagnostics.length < UI_MARKUP_LIMITS.diagnostics)
@@ -219,7 +222,10 @@ class Parser {
 	/** Children of `parent` (null at the top level) are appended as they complete. */
 	parseChildren(into: UiNode[], parent: string | null): void {
 		for (;;) {
-			if (this.eof()) return;
+			if (this.eof()) {
+				if (this.strict && parent !== null) this.report("Missing closing tag");
+				return;
+			}
 			const char = this.s[this.i];
 			// HTML comments are not JSX, but models write them; they are not content.
 			if (char === "<" && this.s[this.i + 1] === "!") {
@@ -394,6 +400,8 @@ class Parser {
 					value = this.parseAttributeValue();
 				} else if (this.eof()) throw INCOMPLETE;
 				const prop = PROP_ALIASES[raw] ?? raw;
+				if (this.strict && Object.hasOwn(element.props, prop))
+					this.report("Duplicate attribute", begin);
 				if (REACT_OWNED.has(prop)) {
 					this.report(`"${prop}" is not supported`, begin);
 					continue;
@@ -551,6 +559,7 @@ class Parser {
 					return null;
 				}
 				if (word[0] === "undefined") {
+					if (this.strict) this.report("Undefined values are not supported", start);
 					this.i = after;
 					return OMIT;
 				}
@@ -723,6 +732,14 @@ class Parser {
 			// `$node` and `$action` are how the parser marks what it made from real tags
 			// and real calls. A literal that could carry them would be markup in
 			// disguise: an element with no tag check, a handler with no gesture.
+			if (
+				this.strict &&
+				(Object.hasOwn(object, key) ||
+					key === "__proto__" ||
+					key === "constructor" ||
+					key === "prototype")
+			)
+				this.report("Duplicate or reserved object key", at);
 			if (RESERVED_KEYS.has(key)) {
 				this.report(`"${key}" is reserved`, at);
 				continue;
@@ -825,15 +842,16 @@ function stripFence(source: string, complete: boolean): string {
 
 /**
  * Parse a complete or still-streaming document. With `complete: false` an unfinished
- * tail is silently dropped; with `complete: true` it is reported.
+ * tail is silently dropped; with `complete: true` it is reported. `strict` additionally
+ * diagnoses silently dropped/overwritten values and implicit closes in frozen forms.
  */
 export function parseUiMarkup(
 	source: string,
-	options: { complete?: boolean } = {},
+	options: { complete?: boolean; strict?: boolean } = {},
 ): UiMarkupResult {
 	const complete = options.complete !== false;
 	const text = stripFence(source.slice(0, UI_MARKUP_LIMITS.sourceChars), complete);
-	const parser = new Parser(text);
+	const parser = new Parser(text, options.strict === true);
 	const nodes: UiNode[] = [];
 	try {
 		parser.parseChildren(nodes, null);

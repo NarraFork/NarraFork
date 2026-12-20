@@ -119,10 +119,15 @@ async function readBounded(
 	if (!stat?.isFile) return null;
 	if (stat.size > maxBytes)
 		throw uiError(`${backend.paths.basename(path)} exceeds its ${maxBytes}-byte limit`, 413);
-	await authorize(path, signal);
+	const expectedResolvedPath = await authorize(path, signal);
 	let read: Awaited<ReturnType<ExecutionBackend["readFileBytes"]>>;
 	try {
-		read = await backend.readFileBytes(path, { maxBytes, signal, timeoutMs: 15_000 });
+		read = await backend.readFileBytes(path, {
+			maxBytes,
+			expectedResolvedPath,
+			signal,
+			timeoutMs: 15_000,
+		});
 	} catch (error) {
 		// Deleted between the stat and the read (a rebuild, a branch switch): absent.
 		if (!(await backend.fileExists(path))) return null;

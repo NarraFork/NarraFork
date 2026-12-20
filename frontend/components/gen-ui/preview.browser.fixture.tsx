@@ -4,16 +4,25 @@ import { notifyPluginThemeChanged } from "@frontend/components/plugins/host-pres
 import { clearToken, setToken } from "@frontend/lib/api/client";
 import { mantineTheme } from "@frontend/lib/mantine-theme";
 import { MantineProvider, v8CssVariablesResolver } from "@mantine/core";
+import {
+	createMemoryHistory,
+	createRootRoute,
+	createRouter,
+	RouterContextProvider,
+} from "@tanstack/react-router";
 import { createInstance } from "i18next";
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { GenUICard } from "./GenUICard";
+import { PreviewHost } from "./PreviewHost";
 import { fileReference } from "./test-fixtures";
 
+const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() });
 const i18n = createInstance();
 await i18n.init({
 	lng: "en",
+	interpolation: { escapeValue: false },
 	resources: {
 		en: {
 			narrator: {
@@ -39,6 +48,8 @@ await i18n.init({
 					linkOpen: "Open",
 					cancel: "Cancel",
 					sendFailed: "Send failed",
+					formFailed: "Answer failed",
+					formConfirm: "Submit this answer? {{text}}",
 				},
 			},
 		},
@@ -51,14 +62,19 @@ function Fixture() {
 	const [mounted, setMounted] = useState(true);
 	const [shared, setShared] = useState(false);
 	const [shownAt, setShownAt] = useState<string | undefined>(undefined);
+	const [waiting, setWaiting] = useState(false);
+	const [login, setLogin] = useState(0);
 	Object.assign(window, {
 		previewFixture: {
 			theme: setScheme,
 			mount: setMounted,
 			share: setShared,
 			show: setShownAt,
+			back: () => router.history.back(),
+			wait: setWaiting,
 			logout: clearToken,
-			login: () => setToken("fixture-private-token"),
+			// After login the host reloads the private conversation. switchAccount alone leaves stale rows mounted.
+			login: () => setLogin(setToken("fixture-private-token")),
 			switchAccount: () => setToken("fixture-other-account"),
 			tokens: (css: string) => {
 				let style = document.getElementById("fixture-theme");
@@ -79,17 +95,27 @@ function Fixture() {
 				cssVariablesResolver={v8CssVariablesResolver}
 				forceColorScheme={scheme}
 			>
-				<RenderLodCtx.Provider value={{ lod: 5, interactive: !shared }}>
-					{mounted && (
-						<GenUICard
-							narratorId="narrator/id"
-							file={fileReference}
-							publicSummary={shared}
-							appShownAt={shownAt}
-							height={shownAt ? 400 : 88}
-						/>
-					)}
-				</RenderLodCtx.Provider>
+				<RouterContextProvider router={router}>
+					<RenderLodCtx.Provider value={{ lod: 5, interactive: !shared }}>
+						<div style={{ height: "100dvh" }}>
+							<PreviewHost narratorId="narrator/id" enabled={!shared}>
+								{mounted && (
+									<GenUICard
+										key={login}
+										narratorId="narrator/id"
+										file={fileReference}
+										inline={
+											waiting ? { live: false, formToolUseId: fileReference.toolUseId } : undefined
+										}
+										publicSummary={shared}
+										appShownAt={shownAt}
+										height={shownAt ? 400 : 88}
+									/>
+								)}
+							</PreviewHost>
+						</div>
+					</RenderLodCtx.Provider>
+				</RouterContextProvider>
 			</MantineProvider>
 		</I18nextProvider>
 	);

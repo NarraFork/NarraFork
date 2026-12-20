@@ -19,6 +19,7 @@ import {
 	Stack,
 	Text,
 } from "@mantine/core";
+import type { GenUiRequestReceipt } from "@shared/gen-ui-request";
 import type { HumanAttentionItem } from "@shared/human-attention";
 import { isOutlinePlanInput, outlinePlanSubmissionOf } from "@shared/outline-plan-submission";
 import { parsePlanTree } from "@shared/outline-plan-tree";
@@ -57,13 +58,13 @@ import {
 	useHumanAttentionDetail,
 } from "../../../hooks/useHumanAttention";
 import { useMobileDrawerHistory } from "../../../hooks/useMobileDrawerHistory";
-import { api } from "../../../lib/api";
+import { ApiError, api } from "../../../lib/api";
 import {
 	outlineRouterLink,
 	useOutlineRouterHrefNavigate,
 	useOutlineRouterNavigate,
 } from "../../../lib/outline-router";
-import { readSession, writeSession } from "../../../lib/session-store";
+import { readSession, removeSession, writeSession } from "../../../lib/session-store";
 import { OutlineAttentionDetail } from "../../outline/OutlineQuestions";
 import { OutlineNavProvider } from "../../outline/outline-nav";
 import { OutlinePlanTree } from "../../outline/plan/OutlinePlanTree";
@@ -84,6 +85,9 @@ import { toBannerQuestions } from "./async-question-questions";
  */
 const ReviewMarkdownBody = lazy(() =>
 	import("../markdown/MarkdownContent").then((m) => ({ default: m.MarkdownContent })),
+);
+const GenUiRequestCard = lazy(() =>
+	import("../../gen-ui/GenUiRequestCard").then((m) => ({ default: m.GenUiRequestCard })),
 );
 
 /**
@@ -195,7 +199,7 @@ export function HumanAttentionInboxButton({
 }
 
 const noop = () => {};
-const CloseAttentionContext = createContext<() => void>(noop);
+export const CloseAttentionContext = createContext<() => void>(noop);
 const isolatedPermissionKeys = {
 	focusIndex: null,
 	setFocusIndex: noop,
@@ -247,9 +251,15 @@ export function HumanAttentionInboxDrawer({
 	);
 }
 
-function QuestionLifecycleGroup({ filter }: { filter: "pending" | "history" }) {
+export function QuestionLifecycleGroup({
+	filter,
+	compact = false,
+}: {
+	filter: "pending" | "history";
+	compact?: boolean;
+}) {
 	const { t } = useTranslation("narrator");
-	const [expanded, setExpanded] = useState(filter === "pending");
+	const [expanded, setExpanded] = useState(!compact && filter === "pending");
 	const query = useInfiniteQuery({
 		queryKey: [...globalQuestionsQueryKey, filter],
 		initialPageParam: undefined as string | undefined,
@@ -261,6 +271,9 @@ function QuestionLifecycleGroup({ filter }: { filter: "pending" | "history" }) {
 		<Stack gap="sm" data-question-group={filter}>
 			<Button
 				variant="subtle"
+				color={compact ? "gray" : undefined}
+				size={compact ? "xs" : undefined}
+				justify={compact ? "start" : undefined}
 				aria-expanded={expanded}
 				onClick={() => setExpanded((value) => !value)}
 			>
@@ -270,7 +283,10 @@ function QuestionLifecycleGroup({ filter }: { filter: "pending" | "history" }) {
 				<>
 					{query.isLoading && <Text size="xs">{t("humanAttentionLoading")}</Text>}
 					{query.isError && (
-						<RetryNotice message={query.error.message} retry={() => void query.refetch()} />
+						<RetryNotice
+							message={t("humanAttentionLoadError")}
+							retry={() => void query.refetch()}
+						/>
 					)}
 					{query.data?.pages
 						.flatMap((page) => page.items ?? [])
@@ -399,10 +415,11 @@ function RetryNotice({
 	);
 }
 
-function OwnerLink({ item }: { item: HumanAttentionItem }) {
+export function OwnerLink({ item }: { item: HumanAttentionItem }) {
 	const { t } = useTranslation("narrator");
 	const navigate = useNavigate();
 	const onClose = useContext(CloseAttentionContext);
+	if (!item.narratorId || item.outline?.sessionHidden) return null;
 	return (
 		<Button
 			onClick={() => {
@@ -418,7 +435,7 @@ function OwnerLink({ item }: { item: HumanAttentionItem }) {
 }
 
 /** What an outline row says (its group's title, the change's summary, the digest's count). */
-function outlineRowText(
+export function outlineRowText(
 	t: (key: string, options?: Record<string, unknown>) => string,
 	item: HumanAttentionItem,
 ) {
@@ -441,112 +458,182 @@ function outlineRowText(
 	return t("outlineAttention.questions", { title: item.summary, count: ref.count });
 }
 
+export type HumanAttentionDecision =
+	| "allow"
+	| "deny"
+	| "answer"
+	| "defer"
+	| "dismiss"
+	| "ignore"
+	| GenUiRequestReceipt["status"];
+
+interface DecisionCardProps {
+	item: HumanAttentionItem;
+	awaitingFormReceipt?: boolean;
+	onDecided: (result?: HumanAttentionDecision) => void;
+	onBusyChange: (busy: boolean) => void;
+}
+
+/** Optional for the same forms used outside the single-card flow. */
+export interface AttentionDecisionEvents {
+	awaitingFormReceipt?: boolean;
+	onDecided: DecisionCardProps["onDecided"];
+	onBusyChange: DecisionCardProps["onBusyChange"];
+	/** For independent outline endpoints that do not invalidate the inbox themselves. */
+	refresh: () => void;
+	/** Only the outline plan feedback and pending reason lack their own draft store. */
+	readDraft: () => string;
+	writeDraft: (value: string) => void;
+}
+
+export function HumanAttentionDecisionCard({
+	item,
+	onDecided,
+	onBusyChange,
+	awaitingFormReceipt,
+}: DecisionCardProps) {
+	const client = useQueryClient();
+	const draftKey = `attention:${item.id}`;
+	const attention: AttentionDecisionEvents = {
+		awaitingFormReceipt,
+		onBusyChange,
+		refresh: () => void invalidateHumanAttentionDecision(client, item),
+		onDecided: (result) => {
+			removeSession("permission-draft", draftKey);
+			onDecided(result);
+		},
+		readDraft: () => readSession("permission-draft", draftKey) ?? "",
+		writeDraft: (value) => {
+			if (value) writeSession("permission-draft", draftKey, value);
+			else removeSession("permission-draft", draftKey);
+		},
+	};
+	return (
+		<PermEnterHintCtx.Provider value={isolatedPermissionKeys}>
+			<HumanAttentionReview key={item.id} item={item} attention={attention} />
+		</PermEnterHintCtx.Provider>
+	);
+}
+
 function HumanAttentionRow({ item }: { item: HumanAttentionItem }) {
-	const { t } = useTranslation("narrator");
 	const [expanded, setExpanded] = useState(false);
+	return (
+		<Paper withBorder p="sm" data-attention-id={item.id} data-attention-kind={item.kind}>
+			<HumanAttentionReview
+				item={item}
+				expanded={expanded}
+				onToggle={() => setExpanded((value) => !value)}
+			/>
+		</Paper>
+	);
+}
+
+function HumanAttentionReview({
+	item,
+	expanded = true,
+	onToggle,
+	attention,
+}: {
+	item: HumanAttentionItem;
+	expanded?: boolean;
+	onToggle?: () => void;
+	attention?: AttentionDecisionEvents;
+}) {
+	const { t } = useTranslation("narrator");
 	const onClose = useContext(CloseAttentionContext);
-	// Links of an outline row go through the app's routes (the outline's components are router-free).
 	const navigateOutline = useOutlineRouterNavigate();
 	const navigateHref = useOutlineRouterHrefNavigate();
-	if (item.source === "outline") {
-		return (
-			<Paper withBorder p="sm" data-attention-id={item.id} data-attention-kind={item.kind}>
-				<Stack gap="xs">
-					<Group gap="xs">
-						<Badge size="xs" variant="light" color="teal">
-							{t(`humanAttentionKind.${item.kind}`)}
-						</Badge>
-						{!item.canAct && (
-							<Badge size="xs" color="gray" variant="outline">
-								{t("humanAttentionReadOnly")}
-							</Badge>
-						)}
-					</Group>
-					<Text size="sm" style={{ overflowWrap: "anywhere" }}>
-						{outlineRowText(t, item)}
-					</Text>
-					{item.outline?.sessionHidden ? (
-						<Text size="xs" c="dimmed">
-							{t("outlineAttention.fromHidden")}
-						</Text>
-					) : (
-						item.narratorId && (
-							<Text size="xs" c="dimmed">
-								{t("outlineAttention.from", { narrator: item.narratorTitle || item.narratorId })}
-							</Text>
-						)
-					)}
-					<Group justify="space-between">
-						<Button
-							size="compact-xs"
-							variant="light"
-							aria-expanded={expanded}
-							onClick={() => setExpanded((value) => !value)}
-							data-testid="outline-attention-review"
-						>
-							{t(expanded ? "humanAttentionCollapse" : "humanAttentionReview")}
-						</Button>
-						{item.narratorId && <OwnerLink item={item} />}
-					</Group>
-					{expanded && (
-						<OutlineNavProvider
-							onNavigate={navigateOutline}
-							renderLink={outlineRouterLink}
-							onNavigateHref={navigateHref}
-						>
-							<OutlineAttentionDetail item={item} onOpen={onClose} />
-						</OutlineNavProvider>
-					)}
-				</Stack>
-			</Paper>
-		);
-	}
+	const outline = item.source === "outline";
+	const narrator = item.narratorTitle || item.narratorId;
+	// The expanded question already contains the full heading and every option. Do not
+	// echo the tool name, synthetic request id and a truncated copy above the same text.
+	const questionCard =
+		!!attention && (item.source === "question" || item.kind === "blocking_question");
+	const pendingOnly = attention?.awaitingFormReceipt && !item.canAct;
+	const source = !outline
+		? t("humanAttentionSource", { tool: item.toolName, narrator })
+		: item.outline?.sessionHidden
+			? t("outlineAttention.fromHidden")
+			: item.narratorId && t("outlineAttention.from", { narrator });
 	return (
-		<Paper withBorder p="sm" data-attention-id={item.id}>
-			<Stack gap="xs">
-				<Group gap="xs">
-					<Badge size="xs" variant="light">
+		<Stack
+			gap="xs"
+			style={{ minWidth: 0, overflowWrap: "anywhere" }}
+			onKeyDown={(event) => {
+				if (["Enter", "ArrowLeft", "ArrowRight"].includes(event.key)) event.stopPropagation();
+			}}
+		>
+			<Group gap="xs" wrap="wrap">
+				{!questionCard && (
+					<Badge size="xs" variant="light" color={outline ? "teal" : undefined}>
 						{t(`humanAttentionKind.${item.kind}`)}
 					</Badge>
+				)}
+				{!outline && (!attention || item.blocking) && (
 					<Badge size="xs" color={item.blocking ? "yellow" : "gray"}>
 						{t(item.blocking ? "humanAttentionBlocking" : "humanAttentionLater")}
 					</Badge>
-					{!item.canAct && (
-						<Badge size="xs" color="gray" variant="outline">
-							{t("humanAttentionReadOnly")}
-						</Badge>
+				)}
+				{!pendingOnly && !item.canAct && (
+					<Badge size="xs" color="gray" variant="outline">
+						{t("humanAttentionReadOnly")}
+					</Badge>
+				)}
+				{questionCard && !pendingOnly && (
+					<Text size="sm" fw={600} truncate style={{ flex: 1, minWidth: 80 }} title={narrator}>
+						{narrator}
+					</Text>
+				)}
+				{attention && !pendingOnly && <OwnerLink item={item} />}
+			</Group>
+			{!questionCard && (
+				<>
+					<Text size="sm">
+						{outline
+							? outlineRowText(t, item)
+							: item.summary ||
+								t(
+									item.source === "question"
+										? item.blocking
+											? "asyncQuestionAwaitedNotice"
+											: "asyncQuestionInboxTitle"
+										: `humanAttentionKind.${item.kind}`,
+								)}
+					</Text>
+					{source && (
+						<Text size="xs" c="dimmed">
+							{source}
+						</Text>
 					)}
-				</Group>
-				<Text size="sm" style={{ overflowWrap: "anywhere" }}>
-					{item.summary ||
-						t(
-							item.source === "question"
-								? item.blocking
-									? "asyncQuestionAwaitedNotice"
-									: "asyncQuestionInboxTitle"
-								: `humanAttentionKind.${item.kind}`,
-						)}
-				</Text>
-				<Text size="xs" c="dimmed">
-					{t("humanAttentionSource", {
-						tool: item.toolName,
-						narrator: item.narratorTitle || item.narratorId,
-					})}
-				</Text>
+				</>
+			)}
+			{onToggle && (
 				<Group justify="space-between">
 					<Button
 						size="compact-xs"
 						variant="light"
 						aria-expanded={expanded}
-						onClick={() => setExpanded((value) => !value)}
+						onClick={onToggle}
+						data-testid={outline ? "outline-attention-review" : undefined}
 					>
 						{t(expanded ? "humanAttentionCollapse" : "humanAttentionReview")}
 					</Button>
 					<OwnerLink item={item} />
 				</Group>
-				{expanded && <HumanAttentionForm item={item} />}
-			</Stack>
-		</Paper>
+			)}
+			{expanded &&
+				(outline ? (
+					<OutlineNavProvider
+						onNavigate={navigateOutline}
+						renderLink={outlineRouterLink}
+						onNavigateHref={navigateHref}
+					>
+						<OutlineAttentionDetail item={item} onOpen={onClose} attention={attention} />
+					</OutlineNavProvider>
+				) : (
+					<HumanAttentionForm item={item} attention={attention} />
+				))}
+		</Stack>
 	);
 }
 
@@ -974,7 +1061,15 @@ function ReviewMarkdown({ label, value }: { label: string; value: string }) {
 	);
 }
 
-function HumanAttentionForm({ item: summary }: { item: HumanAttentionItem }) {
+type DecisionAction = () => Promise<{ ok: boolean }>;
+
+function HumanAttentionForm({
+	item: summary,
+	attention,
+}: {
+	item: HumanAttentionItem;
+	attention?: AttentionDecisionEvents;
+}) {
 	const { t } = useTranslation("narrator");
 	const client = useQueryClient();
 	const query = useHumanAttentionDetail(summary.id);
@@ -984,36 +1079,43 @@ function HumanAttentionForm({ item: summary }: { item: HumanAttentionItem }) {
 	const [previewPlan, setPreviewPlan] = useState<string | null>(null);
 	const preview = useCallback((_id: string, plan: string | null) => setPreviewPlan(plan), []);
 	const actionLock = useRef(false);
-	const drafts = useRef<{ kind: "ask-draft" | "permission-draft"; id: string; value: string }[]>(
-		[],
-	);
-	const captureDrafts = useCallback(() => {
-		// Never overwrite the pre-submit snapshot after a descendant has begun clearing it.
-		if (actionLock.current) return;
-		const kind =
-			question || permission?.toolName === "AskUserQuestion" ? "ask-draft" : "permission-draft";
-		const ids = new Set([item.toolCallId, item.requestId]);
-		drafts.current = [...ids].flatMap((id) => {
-			const value = readSession(kind, id);
-			return value === null ? [] : [{ kind, id, value }];
-		});
-	}, [question, permission?.toolName, item.toolCallId, item.requestId]);
-	useEffect(captureDrafts, [captureDrafts]);
+	const askDraft =
+		question?.toolCallId ?? (permission?.toolName === "AskUserQuestion" ? item.toolCallId : null);
+	// Only InlinePermission clears its draft before confirmation. Questions keep theirs until success.
+	const permissionDraft = useRef<string | null>(null);
+	const captureDraft = useCallback(() => {
+		if (!actionLock.current && !askDraft)
+			permissionDraft.current = readSession("permission-draft", item.requestId);
+	}, [askDraft, item.requestId]);
+	useEffect(captureDraft, [captureDraft]);
 	const mutation = useMutation({
-		mutationFn: (action: () => Promise<unknown>) => action(),
+		mutationFn: async ({
+			action,
+		}: {
+			action: DecisionAction;
+			result: HumanAttentionDecision | null;
+		}) => {
+			const response = await action();
+			if (response?.ok !== true) throw new Error(t("humanAttentionDecisionError"));
+		},
+		onSuccess: (_, { result }) => {
+			// Starting a plan review is not a verdict. Notify before reconciliation removes the row.
+			if (!result) return;
+			if (askDraft && result !== "defer") removeSession("ask-draft", askDraft);
+			attention?.onDecided(result);
+		},
 		onError: () => {
-			// Existing forms clear storage on submit. Restore it if the original endpoint failed.
-			for (const draft of drafts.current) writeSession(draft.kind, draft.id, draft.value);
+			// A sibling surface may have saved a newer draft while this request was in flight.
+			if (!askDraft && permissionDraft.current && !readSession("permission-draft", item.requestId))
+				writeSession("permission-draft", item.requestId, permissionDraft.current);
 		},
-		onSettled: async () => {
-			try {
-				await invalidateHumanAttentionDecision(client, item);
-			} finally {
+		onSettled: () =>
+			invalidateHumanAttentionDecision(client, item).finally(() => {
 				actionLock.current = false;
-			}
-		},
+				attention?.onBusyChange(false);
+			}),
 	});
-	const run = async (action: () => Promise<unknown>, propagate = false) => {
+	const run = (result: HumanAttentionDecision | null, action: DecisionAction) => {
 		if (
 			actionLock.current ||
 			!summary.canAct ||
@@ -1023,32 +1125,66 @@ function HumanAttentionForm({ item: summary }: { item: HumanAttentionItem }) {
 		)
 			return;
 		actionLock.current = true;
-		try {
-			await mutation.mutateAsync(action);
-		} catch (error) {
-			if (propagate) throw error;
-			/* Inline retry notice keeps the request and draft. */
-		}
+		attention?.onBusyChange(true);
+		mutation.mutate({ result, action });
 	};
 
 	if (query.isLoading) return <Text size="sm">{t("humanAttentionLoading")}</Text>;
-	if (query.isError)
-		return (
-			<RetryNotice
-				message={t(isAttentionGone(query.error) ? "humanAttentionGone" : "humanAttentionLoadError")}
-				retry={() => void query.refetch()}
-				busy={query.isFetching}
-			/>
-		);
+	const loadError = query.isError && (
+		<RetryNotice
+			message={t(isAttentionGone(query.error) ? "humanAttentionGone" : "humanAttentionLoadError")}
+			retry={() => void query.refetch()}
+			busy={query.isFetching}
+		/>
+	);
+	// GenUI also has regular permission gates. Only its assigned questions use the form endpoint.
+	if (item.source === "question" && item.toolName === "GenUI") {
+		const visible = query.isSuccess && !query.data.tooLarge && summary.canAct && item.canAct;
+		if (visible || attention?.awaitingFormReceipt) {
+			// A WS invalidation may beat the POST receipt. Hide the form immediately without
+			// unmounting the request listener or counting an unrelated removal as success.
+			return (
+				<>
+					{!visible && <Text size="sm">{t("humanAttentionLoading")}</Text>}
+					<Suspense fallback={<Text size="sm">{t("humanAttentionLoading")}</Text>}>
+						<GenUiRequestCard
+							narratorId={item.narratorId}
+							requestId={item.requestId}
+							toolCallId={item.toolCallId}
+							toolUseId={item.toolUseId}
+							pendingOnly={!visible}
+							onBusyChange={attention?.onBusyChange}
+							onDecided={(status) => {
+								attention?.onDecided(status);
+								void invalidateHumanAttentionDecision(client, item);
+							}}
+						/>
+					</Suspense>
+				</>
+			);
+		}
+		if (query.isError) return loadError;
+	}
+	// Keep the editor mounted on transient refetch failures, never on a rejected access check.
+	if (
+		query.isError &&
+		(!query.data || (query.error instanceof ApiError && query.error.status < 500))
+	)
+		return loadError;
 	if (query.data?.tooLarge || (!question && !permission))
 		return (
 			<Alert color="yellow">
 				<Text size="sm">
 					{t(query.data?.tooLarge ? "humanAttentionTooLarge" : "humanAttentionUnavailable")}
 				</Text>
-				<OwnerLink item={item} />
 			</Alert>
 		);
+	const questionContext = question
+		? question.context
+		: permission?.toolName === "AskUserQuestion" &&
+				typeof permission.inputJson?.context === "string"
+			? permission.inputJson.context
+			: null;
 	const readOnly = !summary.canAct || !item.canAct;
 	// Where the tool would run only means something for tools that run somewhere:
 	// a question and a plan approval route nowhere, which is why InlinePermission
@@ -1061,19 +1197,23 @@ function HumanAttentionForm({ item: summary }: { item: HumanAttentionItem }) {
 		(readOnly || !!question);
 	return (
 		<Stack gap="sm">
-			<Text size="xs" c="dimmed">
-				{t("humanAttentionOwner", { narrator: item.narratorId, request: item.requestId })}
-			</Text>
-			{question && (
-				<Text size="sm" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
-					{question.context || t("asyncQuestionContextUnknown")}
-				</Text>
-			)}
-			{permission?.subagentNarratorId && (
+			{(!attention || (permission && permission.toolName !== "AskUserQuestion")) && (
 				<Text size="xs" c="dimmed">
-					{t("humanAttentionChild", { narrator: permission.subagentNarratorId })}
+					{t("humanAttentionOwner", { narrator: item.narratorId, request: item.requestId })}
 				</Text>
 			)}
+			{loadError}
+			{questionContext && (
+				<Text size="sm" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
+					{questionContext}
+				</Text>
+			)}
+			{permission?.subagentNarratorId &&
+				(!attention || permission.toolName !== "AskUserQuestion") && (
+					<Text size="xs" c="dimmed">
+						{t("humanAttentionChild", { narrator: permission.subagentNarratorId })}
+					</Text>
+				)}
 			{permission && (
 				<PermissionReviewContext
 					permission={permission}
@@ -1086,25 +1226,29 @@ function HumanAttentionForm({ item: summary }: { item: HumanAttentionItem }) {
 					{t("humanAttentionReadOnlyNotice")}
 				</Text>
 			)}
-			{mutation.isError && (
-				<RetryNotice
-					message={`${t(isAttentionGone(mutation.error) ? "humanAttentionGone" : "humanAttentionDecisionError")} ${mutation.error.message}`}
-					retry={() => void query.refetch()}
-					busy={query.isFetching}
-				/>
+			{mutation.isError && !query.isError && !readOnly && (
+				<Text role="alert" c="red" size="sm">
+					{t(
+						mutation.variables.result === "answer"
+							? "humanAttentionSubmitFailed"
+							: "humanAttentionDecisionError",
+					)}
+				</Text>
 			)}
 			<Box
 				component="fieldset"
+				key={readOnly ? "read-only" : "edit"}
 				// Background WS reconciliation must not disable inputs: browsers blur a focused
-				// textarea when its fieldset becomes disabled. The endpoint validates authority.
-				disabled={mutation.isPending}
+				// textarea when its fieldset becomes disabled. A failed read does block submission.
+				disabled={mutation.isPending || query.isError}
 				style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}
-				onClickCapture={captureDrafts}
-				onKeyDownCapture={captureDrafts}
+				onClickCapture={captureDraft}
+				onKeyDownCapture={captureDraft}
 				aria-busy={mutation.isPending}
 			>
 				{question ? (
 					<AskUserQuestionBanner
+						inbox={attention ? "card" : "row"}
 						requestId={item.requestId}
 						draftId={question.toolCallId}
 						answerKey="id"
@@ -1113,23 +1257,24 @@ function HumanAttentionForm({ item: summary }: { item: HumanAttentionItem }) {
 						busy={mutation.isPending}
 						denyLabel={t("asyncQuestionDismiss")}
 						onSubmit={(_id, answers) =>
-							run(
-								() =>
-									api.answerAsyncQuestion(item.narratorId, item.requestId, {
-										answers,
-										...(question.annotations ? { annotations: question.annotations } : {}),
-									}),
-								true,
+							run("answer", () =>
+								api.answerAsyncQuestion(item.narratorId, item.requestId, {
+									answers,
+									...(question.annotations ? { annotations: question.annotations } : {}),
+								}),
 							)
 						}
-						onDeny={() => void run(() => api.dismissAsyncQuestion(item.narratorId, item.requestId))}
+						onDeny={() =>
+							run("dismiss", () => api.dismissAsyncQuestion(item.narratorId, item.requestId))
+						}
 						onIgnore={() =>
-							void run(() => api.ignoreAsyncQuestion(item.narratorId, item.requestId))
+							run("ignore", () => api.ignoreAsyncQuestion(item.narratorId, item.requestId))
 						}
 						ignoreLabel={t("asyncQuestionIgnore")}
 					/>
 				) : permission?.toolName === "AskUserQuestion" ? (
 					<AskUserQuestionBanner
+						inbox={attention ? "card" : "row"}
 						requestId={item.requestId}
 						draftId={item.toolCallId}
 						questions={coerceQuestions(permission.inputJson?.questions)}
@@ -1137,21 +1282,21 @@ function HumanAttentionForm({ item: summary }: { item: HumanAttentionItem }) {
 						busy={mutation.isPending}
 						reflectionDeadline={permission.reflectionDeadline}
 						onSubmit={(_id, answers) =>
-							void run(() => api.approvePermission(item.requestId, { answers }))
+							run("answer", () => api.approvePermission(item.requestId, { answers }))
 						}
-						onDeny={() => void run(() => api.denyPermission(item.requestId))}
-						onDefer={() => run(() => api.deferPermissionQuestion(item.requestId))}
-						// As with submit, the shared mutation owns busy/error state and restores
-						// the draft after a failed request; the banner may clear its draft now.
-						onReflect={() => void run(() => api.reflectQuestion(item.requestId))}
+						onDeny={() => run("deny", () => api.denyPermission(item.requestId))}
+						onDefer={() => run("defer", () => api.deferPermissionQuestion(item.requestId))}
+						// This endpoint returns the generated answers only after submitting them.
+						onReflect={() => run("answer", () => api.reflectQuestion(item.requestId))}
 					/>
 				) : permission && !readOnly ? (
 					<InlinePermission
 						permission={{ ...permission, id: item.requestId }}
+						attention={attention}
 						onPlanPreviewChange={preview}
-						onPlanReflect={(requestId) => run(() => api.reflectPlan(requestId))}
+						onPlanReflect={(requestId) => run(null, () => api.reflectPlan(requestId))}
 						onDecision={(_id, decision, feedbackText, compactAfter, updatedPlan) =>
-							void run(() =>
+							run(decision, () =>
 								decision === "allow"
 									? api.approvePermission(item.requestId, {
 											feedbackText,

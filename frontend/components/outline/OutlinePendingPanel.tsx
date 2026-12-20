@@ -42,6 +42,7 @@ import {
 } from "../../hooks/useOutline";
 import { ApiError, api } from "../../lib/api";
 import { formatSmartTime } from "../../lib/format";
+import type { AttentionDecisionEvents } from "../narrator/question/GlobalQuestionInbox";
 import classes from "./Outline.module.css";
 
 type Translate = ReturnType<typeof useTranslation>["t"];
@@ -245,35 +246,49 @@ export function OutlinePendingList({
 export function PendingDetail({
 	spaceId,
 	summary,
+	readOnly = false,
+	attention,
 }: {
 	spaceId: string;
 	summary: OutlinePendingSummary;
+	readOnly?: boolean;
+	attention?: AttentionDecisionEvents;
 }) {
 	const { t } = useTranslation("outline");
 	const detail = useOutlinePendingDetail(summary.id);
 	const decide = useDecideOutlinePending(spaceId);
-	const [reason, setReason] = useState("");
+	const [reason, setReason] = useState(() => attention?.readDraft() ?? "");
 	const decider = summary.decider;
 	const by = lockerName(t, decider);
-	const run = (decision: "confirm" | "reject") =>
-		decide.mutate(
-			{ pendingId: summary.id, decision, reason },
-			{
-				onSuccess: () =>
-					notifications.show({
-						color: decision === "confirm" ? "green" : "gray",
-						message: t(decision === "confirm" ? "pending.confirmed" : "pending.rejected", {
-							label: summary.label,
-						}),
-					}),
-				onError: (error) =>
-					notifications.show({
-						color: "red",
-						title: t("pending.failed", { label: summary.label }),
-						message: errorText(error),
-					}),
-			},
-		);
+	const canDecide = !readOnly && summary.canDecide && summary.status === "open";
+	const run = async (decision: "confirm" | "reject") => {
+		if (!canDecide || decide.isPending) return;
+		attention?.onBusyChange(true);
+		try {
+			const { pending } = await decide.mutateAsync({ pendingId: summary.id, decision, reason });
+			if (
+				pending.id !== summary.id ||
+				pending.status !== (decision === "confirm" ? "confirmed" : "rejected")
+			)
+				return;
+			attention?.onDecided(decision === "confirm" ? "allow" : "deny");
+			notifications.show({
+				color: decision === "confirm" ? "green" : "gray",
+				message: t(decision === "confirm" ? "pending.confirmed" : "pending.rejected", {
+					label: summary.label,
+				}),
+			});
+		} catch (error) {
+			notifications.show({
+				color: "red",
+				title: t("pending.failed", { label: summary.label }),
+				message: errorText(error),
+			});
+		} finally {
+			attention?.refresh();
+			attention?.onBusyChange(false);
+		}
+	};
 	return (
 		<Stack gap={6} mt={6}>
 			<Text size="xs" c="dimmed">
@@ -298,7 +313,7 @@ export function PendingDetail({
 					{t("pending.truncated")}
 				</Text>
 			)}
-			{summary.canDecide ? (
+			{canDecide ? (
 				<Stack gap={4}>
 					<Textarea
 						size="xs"
@@ -307,13 +322,18 @@ export function PendingDetail({
 						maxRows={4}
 						placeholder={t("pending.reasonPlaceholder")}
 						value={reason}
-						onChange={(e) => setReason(e.currentTarget.value)}
+						disabled={decide.isPending}
+						onChange={(e) => {
+							setReason(e.currentTarget.value);
+							attention?.writeDraft(e.currentTarget.value);
+						}}
 						data-testid="outline-pending-reason"
 					/>
 					<Group gap="xs">
 						<Button
 							size="compact-xs"
 							color="green"
+							disabled={decide.isPending}
 							loading={decide.isPending && decide.variables?.decision === "confirm"}
 							onClick={() => run("confirm")}
 							data-testid="outline-pending-confirm"
@@ -324,6 +344,7 @@ export function PendingDetail({
 							size="compact-xs"
 							variant="light"
 							color="red"
+							disabled={decide.isPending}
 							loading={decide.isPending && decide.variables?.decision === "reject"}
 							onClick={() => run("reject")}
 							data-testid="outline-pending-reject"

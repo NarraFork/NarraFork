@@ -1738,6 +1738,7 @@ export async function runAgentLoopUnlocked(
 			const ctxMgmt = buildContextManagementHooks({
 				narratorId,
 				locale,
+				questionReceipts: active._questionAnswerModelReceipts,
 				getReplyContext,
 				ensureRequestIdentity: async () => {
 					await ensureConversationIdentityPersisted(narratorId, active);

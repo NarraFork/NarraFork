@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readSubmittedForm, submittedText } from "./InlineRender";
+import { readSubmittedForm, submittedText } from "./form-delivery";
 
 describe("what a submit sends", () => {
 	test("the confirmed text is built from the values that are sent, not from the frame", () => {
@@ -33,5 +33,18 @@ describe("what a submit sends", () => {
 	test("a submit without a form object is not a form", () => {
 		expect(readSubmittedForm({ message: "x", fields: [] })).toBeNull();
 		expect(readSubmittedForm({ fields: {} })).toBeNull();
+		expect(readSubmittedForm({ message: "x", fields: new Map() })).toBeNull();
+		expect(readSubmittedForm({ message: "x", fields: null })).toBeNull();
+	});
+
+	test("rejects non-JSON fields and oversized lists without losing the frame", () => {
+		const fields: Record<string, unknown> = {};
+		fields.cycle = fields;
+		expect(readSubmittedForm({ message: "x", fields })).toBeNull();
+		expect(readSubmittedForm({ message: "x", fields: { bigint: 1n } })).toBeNull();
+		const list = Array(200).fill("x".repeat(100));
+		expect(
+			readSubmittedForm({ message: "x", fields: { a: list, b: list, c: list, d: list } }),
+		).toBeNull();
 	});
 });

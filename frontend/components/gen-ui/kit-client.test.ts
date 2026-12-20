@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { setToken } from "@frontend/lib/api/client";
 import { parseHTML } from "linkedom";
+import { act, createElement } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { useFormDelivery } from "./form-delivery";
 import {
+	answerGenUiForm,
 	approveKitRequest,
 	forgetKitOverview,
 	loadKitOverview,
@@ -13,8 +18,9 @@ const saved = new Map<string, PropertyDescriptor | undefined>();
 let requests: Array<{ url: string; method: string; token: string | null }>;
 /** What the stand-in server answers for the kit overview and bundle. */
 let server: {
-	overview?: () => Response;
-	bundle?: () => Response;
+	overview?: () => Response | Promise<Response>;
+	bundle?: () => Response | Promise<Response>;
+	form?: (init: RequestInit) => Response | Promise<Response>;
 };
 
 function putGlobal(key: string, value: unknown) {
@@ -33,10 +39,15 @@ const kitOverview = (hash?: string) =>
 
 beforeEach(() => {
 	const { window } = parseHTML("<html><head></head><body></body></html>");
+	const storage = new Map([["narrafork_token", "private-login-token"]]);
 	for (const [key, value] of Object.entries({
 		window,
 		document: window.document,
-		localStorage: { getItem: () => "private-login-token", removeItem: () => {} },
+		localStorage: {
+			getItem: (key: string) => storage.get(key) ?? null,
+			setItem: (key: string, value: string) => storage.set(key, value),
+			removeItem: (key: string) => storage.delete(key),
+		},
 	}))
 		putGlobal(key, value);
 	resetUiRuntimeCachesForTest();
@@ -49,6 +60,8 @@ beforeEach(() => {
 			method: init?.method ?? "GET",
 			token: new Headers(init?.headers).get("Authorization"),
 		});
+		if (url.includes("/gen-ui/form/"))
+			return server.form?.(init ?? {}) ?? Response.json({ ok: true });
 		if (url.endsWith("/gen-ui/kit/bundle"))
 			return (
 				server.bundle?.() ??
@@ -67,6 +80,235 @@ afterEach(() => {
 		else Reflect.deleteProperty(globalThis, key);
 	}
 	saved.clear();
+});
+
+describe("the receipt for a waiting form", () => {
+	const answer = { status: "submitted", message: "Details", fields: { size: "M" } } as const;
+
+	test("requires a positive acknowledgement, with no automatic retry or other endpoint", async () => {
+		let body: BodyInit | null | undefined;
+		server.form = (init) => {
+			body = init.body;
+			return Response.json({ code: "UI_FORM_NOT_WAITING" }, { status: 409 });
+		};
+		const send = () => answerGenUiForm("n/1", "tool/1", answer, undefined, "row");
+		expect(await send()).toBe("not-waiting");
+		expect(requests).toEqual([
+			{
+				url: "/api/narrators/n%2F1/gen-ui/form/tool%2F1?toolCallId=row",
+				method: "POST",
+				token: "Bearer private-login-token",
+			},
+		]);
+		expect(body).toBe(JSON.stringify(answer));
+		for (const receipt of [null, {}, { ok: false }, { ok: "true" }]) {
+			server.form = () => Response.json(receipt);
+			await expect(send()).rejects.toThrow("Invalid form acknowledgement");
+		}
+		server.form = () => new Response("Unavailable", { status: 503 });
+		await expect(send()).rejects.toThrow("503");
+		server.form = undefined;
+		expect(await send()).toBe("answered");
+		expect(count("/gen-ui/form/")).toBe(7);
+		expect(requests).toHaveLength(7);
+	});
+
+	test("one outstanding answer per credential, narrator and call, including close", async () => {
+		const gate = Promise.withResolvers<Response>();
+		server.form = () => gate.promise;
+		const close = () => answerGenUiForm("n1", "tool", { status: "closed" }, undefined, "row");
+		const first = answerGenUiForm("n1", "tool", answer, undefined, "row");
+		expect(await close()).toBe("duplicate");
+		server.form = undefined;
+		expect(await answerGenUiForm("n2", "tool", answer, undefined, "row")).toBe("answered");
+		expect(await answerGenUiForm("n1", "other", answer, undefined, "row")).toBe("answered");
+		gate.resolve(Response.json({ ok: true }));
+		expect(await first).toBe("answered");
+		expect(await close()).toBe("duplicate");
+		expect(requests).toHaveLength(3);
+		setToken("next-account");
+		expect(await close()).toBe("answered");
+	});
+
+	test("the same tool use on different rows has independent locks and encoded targets", async () => {
+		const gate = Promise.withResolvers<Response>();
+		server.form = () => gate.promise;
+		const first = answerGenUiForm("n", "use", answer, undefined, "row/1&arg");
+		expect(await answerGenUiForm("n", "use", { status: "closed" }, undefined, "row/1&arg")).toBe(
+			"duplicate",
+		);
+		server.form = undefined;
+		expect(await answerGenUiForm("n", "use", { status: "closed" }, undefined, "row 2")).toBe(
+			"answered",
+		);
+		gate.resolve(Response.json({ ok: true }));
+		expect(await first).toBe("answered");
+		expect(requests.map(({ url }) => url)).toEqual([
+			"/api/narrators/n/gen-ui/form/use?toolCallId=row%2F1%26arg",
+			"/api/narrators/n/gen-ui/form/use?toolCallId=row%202",
+		]);
+	});
+
+	test("a late acknowledgement cannot outlive its frame or credentials", async () => {
+		const controller = new AbortController();
+		setToken("first-account");
+		for (const action of ["abort", "login", "storage"]) {
+			const gate = Promise.withResolvers<Response>();
+			let observed: AbortSignal | null | undefined;
+			server.form = (init) => {
+				observed = init.signal;
+				return gate.promise;
+			};
+			const signal = action === "abort" ? controller.signal : undefined;
+			const pending = answerGenUiForm("n", "tool", answer, signal, "row");
+			if (action === "abort") controller.abort();
+			if (action === "login") setToken("second-account");
+			if (action === "storage") localStorage.setItem("narrafork_token", "before-storage-event");
+			else expect(observed?.aborted).toBe(true);
+			gate.resolve(Response.json({ ok: true }));
+			await expect(pending).rejects.toThrow();
+		}
+		await expect(answerGenUiForm("n", "tool", answer, controller.signal, "row")).rejects.toThrow();
+		await expect(answerGenUiForm("n", "tool", answer, undefined, "")).rejects.toThrow("Missing");
+		expect(requests).toHaveLength(3);
+	});
+});
+
+describe("the frame that owns a form answer", () => {
+	let root: Root;
+	let delivery: ReturnType<typeof useFormDelivery>;
+	let received: string[];
+	const data = { value: "untrusted", message: "Selected", fields: { size: "M" } };
+	function Probe({ id, row }: { id: string; row?: string }) {
+		delivery = useFormDelivery({
+			narratorId: "n1",
+			formToolUseId: id,
+			toolCallId: row ?? id,
+			documentKey: "builtin",
+			onSubmitted: () => received.push(row ?? id),
+		});
+		return null;
+	}
+	const show = (id: string, row?: string) =>
+		act(async () => root.render(createElement(Probe, { id, row })));
+	beforeEach(() => {
+		putGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+		putGlobal("HTMLElement", window.HTMLElement);
+		root = createRoot(document.createElement("div"));
+		received = [];
+	});
+	afterEach(async () => {
+		await act(async () => root.unmount());
+	});
+
+	test("bad data and conflicts stay in the frame; an explicit retry is acknowledged once", async () => {
+		await show("retry");
+		await act(async () => {
+			expect(delivery.prepareForm({ value: "not a chat message" })).toBeNull();
+		});
+		expect(delivery.formFailed).toBe(true);
+		expect(requests).toHaveLength(0);
+		server.form = () => new Response(null, { status: 409 });
+		await act(async () => {
+			const answer = delivery.prepareForm(data);
+			expect(JSON.parse(answer?.text ?? "null")).toEqual({
+				message: "Selected",
+				fields: { size: "M" },
+			});
+			answer?.submit();
+			answer?.submit();
+		});
+		expect(delivery.formFailed).toBe(true);
+		expect(received).toEqual([]);
+		expect(requests).toHaveLength(1);
+		server.form = undefined;
+		await act(async () => delivery.prepareForm(data)?.submit());
+		expect(received).toEqual(["retry"]);
+		expect(delivery.formFailed).toBe(false);
+		expect(delivery.prepareForm(data)).toBeNull();
+		expect(requests).toHaveLength(2);
+	});
+
+	test("an explicit close beats delayed confirmation and blocks all repeat gestures", async () => {
+		await show("close");
+		const fields = { reason: "x".repeat(2000), last: "also confirmed" };
+		const pending = delivery.prepareForm({ ...data, fields });
+		expect(JSON.parse(pending?.text ?? "null")).toEqual({ message: data.message, fields });
+		const gate = Promise.withResolvers<Response>();
+		server.form = () => gate.promise;
+		await act(async () => delivery.closeForm());
+		expect(delivery.status).toBe("pending");
+		pending?.submit();
+		expect(delivery.prepareForm(data)).toBeNull();
+		await act(async () => gate.resolve(Response.json({ ok: true })));
+		expect(delivery.status).toBe("answered");
+		pending?.submit();
+		delivery.closeForm();
+		expect(delivery.prepareForm({})).toBeNull();
+		expect(delivery.formFailed).toBe(false);
+		expect(received).toEqual(["close"]);
+		expect(requests).toHaveLength(1);
+	});
+
+	test("a token change before the storage event blocks both actions on the mounted row", async () => {
+		await show("before-login");
+		const prepared = delivery.prepareForm(data);
+		localStorage.setItem("narrafork_token", "replacement");
+		delivery.closeForm();
+		prepared?.submit();
+		expect(delivery.prepareForm(data)).toBeNull();
+		expect(requests).toHaveLength(0);
+	});
+
+	test("changing just the row detaches pending confirmations, receipts and success state", async () => {
+		await show("reused", "old");
+		const confirmation = delivery.prepareForm(data);
+		const staleClose = delivery.closeForm;
+		await show("reused", "inflight");
+		confirmation?.submit();
+		staleClose();
+		expect(requests).toHaveLength(0);
+		const gate = Promise.withResolvers<Response>();
+		server.form = () => gate.promise;
+		await act(async () => delivery.prepareForm(data)?.submit());
+		await show("reused", "new");
+		await act(async () => gate.resolve(Response.json({ ok: true })));
+		expect(received).toEqual([]);
+		server.form = undefined;
+		await act(async () => delivery.prepareForm(data)?.submit());
+		await show("reused", "another");
+		await act(async () => delivery.prepareForm(data)?.submit());
+		expect(received).toEqual(["new", "another"]);
+		expect(requests.map(({ url }) => url)).toEqual([
+			"/api/narrators/n1/gen-ui/form/reused?toolCallId=inflight",
+			"/api/narrators/n1/gen-ui/form/reused?toolCallId=new",
+			"/api/narrators/n1/gen-ui/form/reused?toolCallId=another",
+		]);
+	});
+
+	test("a confirmation and a late response cannot follow a change of call or unmount", async () => {
+		await show("first");
+		const confirmation = delivery.prepareForm(data);
+		await show("next");
+		confirmation?.submit();
+		expect(requests).toHaveLength(0);
+		for (const action of ["replace", "unmount"]) {
+			const gate = Promise.withResolvers<Response>();
+			let signal: AbortSignal | null | undefined;
+			server.form = (init) => {
+				signal = init.signal;
+				return gate.promise;
+			};
+			await act(async () => delivery.prepareForm(data)?.submit());
+			expect(signal?.aborted).toBe(false);
+			if (action === "replace") await show("last");
+			else await act(async () => root.render(null));
+			expect(signal?.aborted).toBe(true);
+			await act(async () => gate.resolve(Response.json({ ok: true })));
+		}
+		expect(received).toEqual([]);
+		expect(requests).toHaveLength(2);
+	});
 });
 
 describe("which runtime a card renders with", () => {
@@ -106,6 +348,58 @@ describe("which runtime a card renders with", () => {
 		expect(requests.find((r) => r.url.endsWith("/kit/bundle"))?.token).toBe(
 			"Bearer private-login-token",
 		);
+	});
+
+	test("a new account must fetch its own overview and bundle even for the same build", async () => {
+		server.overview = () => kitOverview("h1");
+		expect((await loadUiRuntime("n1", signal())).runtimeJs).toBe("kitRuntime()");
+		setToken("other-account");
+		server.bundle = () => Response.json({ hash: "h1", js: "otherRuntime()", css: "" });
+		expect((await loadUiRuntime("n1", signal())).runtimeJs).toBe("otherRuntime()");
+		expect(requests.map(({ token }) => token)).toEqual([
+			"Bearer private-login-token",
+			"Bearer private-login-token",
+			"Bearer other-account",
+			"Bearer other-account",
+		]);
+		forgetKitOverview("n1");
+		await loadUiRuntime("n1", signal());
+		expect(requests).toHaveLength(5);
+		expect(count("/kit/bundle")).toBe(2);
+	});
+
+	test("an old overview cannot trigger a bundle fetch or a fallback after switching accounts", async () => {
+		const gate = Promise.withResolvers<Response>();
+		server.overview = () => gate.promise;
+		const stale = loadUiRuntime("n1", signal());
+		const direct = loadKitOverview("n1", signal());
+		setToken("other-account");
+		gate.resolve(kitOverview("h1"));
+		for (const result of await Promise.allSettled([stale, direct])) {
+			expect(result.status).toBe("rejected");
+			if (result.status === "rejected") expect(result.reason.message).toBe("Session changed");
+		}
+		expect(requests).toHaveLength(1);
+		expect(count("/kit/bundle")).toBe(0);
+		expect(count("vendor.js")).toBe(0);
+	});
+
+	test("a late bundle cannot cross a credential change even before its storage event", async () => {
+		const started = Promise.withResolvers<void>();
+		const gate = Promise.withResolvers<Response>();
+		server.overview = () => kitOverview("h1");
+		server.bundle = () => {
+			started.resolve();
+			return gate.promise;
+		};
+		const stale = loadUiRuntime("n1", signal());
+		await started.promise;
+		localStorage.setItem("narrafork_token", "next");
+		gate.resolve(Response.json({ hash: "h1", js: "old()", css: "" }));
+		await expect(stale).rejects.toThrow("Session changed");
+		const builtin = loadUiRuntime("n1", signal(), "builtin");
+		setToken("next-again");
+		await expect(builtin).rejects.toThrow("Session changed");
 	});
 
 	test("UI recorded as drawn with built-in components keeps them after a kit appears", async () => {

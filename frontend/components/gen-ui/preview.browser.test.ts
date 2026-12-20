@@ -6,6 +6,7 @@ import { LocalBackend } from "@server/lib/agent/execution/local-backend";
 import { compilePreview } from "@server/services/gen-ui/compiler";
 import { collectSources } from "@server/services/gen-ui/files";
 import puppeteer, { type Page } from "puppeteer-core";
+import { buildBrowserAssets } from "./browser-test-assets";
 import { browserLaunchEnvironment } from "./test-fixtures";
 
 function appSource(label: string): string {
@@ -32,6 +33,8 @@ interface FixtureControls {
 	switchAccount(): void;
 	tokens(css: string): void;
 	show(shownAt: string | undefined): void;
+	back(): void;
+	wait(waiting: boolean): void;
 }
 declare global {
 	interface Window {
@@ -62,37 +65,12 @@ async function previewFrame(page: Page) {
 	return frame;
 }
 
-const browserTest = process.env.BROWSER_EXECUTABLE ? test : test.skip;
+const executablePath = process.env.BROWSER_EXECUTABLE || process.env.NF_TEST_CHROMIUM_PATH;
+const browserTest = executablePath ? test : test.skip;
 browserTest(
 	"actual opaque iframe: default Mantine controls, live theme, refresh, close, logout and public summary",
 	async () => {
-		const [fixture, runtime] = await Promise.all([
-			Bun.build({
-				entrypoints: [join(import.meta.dir, "preview.browser.fixture.tsx")],
-				target: "browser",
-				define: { "process.env.NODE_ENV": '"production"' },
-			}),
-			Bun.build({
-				entrypoints: [join(import.meta.dir, "../../plugin-runtime/vendor.ts")],
-				target: "browser",
-				format: "iife",
-				minify: true,
-				define: { "process.env.NODE_ENV": '"production"' },
-			}),
-		]);
-		if (!fixture.success || !runtime.success)
-			throw new AggregateError([...fixture.logs, ...runtime.logs], "Browser fixture build failed");
-		const text = async (build: typeof fixture, extension: string) => {
-			const output = build.outputs.find((file) => file.path.endsWith(extension));
-			if (!output) throw new Error(`Missing ${extension} output`);
-			return output.text();
-		};
-		const [script, css, runtimeJs, runtimeCss] = await Promise.all([
-			text(fixture, ".js"),
-			text(fixture, ".css"),
-			text(runtime, ".js"),
-			text(runtime, ".css"),
-		]);
+		const asset = await buildBrowserAssets("preview.browser.fixture.tsx");
 		const temporary = await mkdtemp(join(tmpdir(), "nf-file-ui-browser-"));
 		const root = await realpath(temporary);
 		const directory = join(root, ".narrafork", "gen_ui", "demo-123");
@@ -141,14 +119,8 @@ browserTest(
 					return new Response("<p>external destination</p>", {
 						headers: { "Content-Type": "text/html" },
 					});
-				const assets: Record<string, [string, string]> = {
-					"/nf/fixture.js": [script, "text/javascript"],
-					"/nf/fixture.css": [css, "text/css"],
-					"/nf/plugin-runtime/vendor.js": [runtimeJs, "text/javascript"],
-					"/nf/plugin-runtime/vendor.css": [runtimeCss, "text/css"],
-				};
-				if (assets[path])
-					return new Response(assets[path][0], { headers: { "Content-Type": assets[path][1] } });
+				const file = asset(path);
+				if (file) return file;
 				return new Response(
 					'<!doctype html><html><head><base href="/nf/"><link rel="stylesheet" href="fixture.css"></head><body><div id="root"></div><script type="module" src="fixture.js"></script></body></html>',
 					{
@@ -163,7 +135,7 @@ browserTest(
 		let browser: Awaited<ReturnType<typeof puppeteer.launch>> | undefined;
 		try {
 			browser = await puppeteer.launch({
-				executablePath: process.env.BROWSER_EXECUTABLE,
+				executablePath,
 				headless: true,
 				args: ["--no-sandbox", "--no-first-run"],
 				env: browserLaunchEnvironment(),
@@ -227,6 +199,43 @@ browserTest(
 
 			await frame.click("#increment");
 			await frame.type("#name", "keep this input");
+			// The split is not a backdrop over the conversation. Pointer and keyboard sizing,
+			// zoom, and maximizing all keep the original iframe (including React state).
+			const width = () => page.$eval("[data-preview-surface]", (el) => el.clientWidth);
+			const start = await width();
+			expect(start).toBeGreaterThan(450);
+			expect(start).toBeLessThan(650);
+			const separator = await page.waitForSelector('[role="separator"]');
+			const box = await separator?.boundingBox();
+			if (!box) throw new Error("Missing preview splitter");
+			await page.mouse.move(box.x + box.width / 2, 148);
+			await page.mouse.down();
+			await page.mouse.move(box.x - 80 + box.width / 2, 148, { steps: 4 });
+			await page.mouse.up();
+			await page.waitForFunction(
+				(w) => document.querySelector("[data-preview-surface]")?.clientWidth === w + 80,
+				{},
+				start,
+			);
+			await separator?.focus();
+			await page.keyboard.press("ArrowRight");
+			expect(await width()).toBe(start + 56);
+			await page.click("[data-zoom-in]");
+			expect(await page.$eval("[data-zoom-reset]", (el) => el.textContent)).toBe("110%");
+			expect(
+				await page.$eval("[data-preview-viewport]", (el) => el.scrollWidth > el.clientWidth),
+			).toBe(true);
+			await page.click("[data-zoom-reset]");
+			await page.click("[data-zoom-out]");
+			expect(
+				await page.$eval("iframe", (el) => el.clientWidth > el.getBoundingClientRect().width),
+			).toBe(true);
+			await page.click("[data-preview-size]");
+			expect(await width()).toBe(1100);
+			expect(await page.$('[role="separator"]')).toBeNull();
+			await page.click("[data-preview-size]");
+			expect(await width()).toBe(start + 56);
+			await page.click("[data-zoom-reset]");
 			await page.evaluate(() => window.previewFixture.theme("light"));
 			await frame.waitForFunction(
 				() => document.documentElement.dataset.mantineColorScheme === "light",
@@ -277,11 +286,15 @@ browserTest(
 			await previewFrame(page);
 			await page.evaluate(() => window.previewFixture.switchAccount());
 			await page.waitForFunction(() => !document.querySelector("iframe"));
+			expect(await page.$("button")).toBeNull();
 			await page.evaluate(() => window.previewFixture.login());
 			await clickText(page, "Open preview");
 			await previewFrame(page);
+			// Removing the message row does not own the split, but a transition to a public
+			// summary must drop the authenticated surface even if the row is gone.
 			await page.evaluate(() => window.previewFixture.mount(false));
-			await page.waitForFunction(() => !document.querySelector("iframe"));
+			await page.waitForFunction(() => !document.body.textContent?.includes("Open preview"));
+			expect(await page.$("[data-preview-surface] iframe")).not.toBeNull();
 			await page.evaluate(() => {
 				window.previewFixture.mount(true);
 				window.previewFixture.share(true);
@@ -307,6 +320,14 @@ browserTest(
 			await clickText(page, "Open preview");
 			frame = await previewFrame(page);
 			expect(await page.$('[role="dialog"]')).not.toBeNull();
+			expect(await width()).toBe(390);
+			expect(await page.$('[role="separator"], [data-preview-size]')).toBeNull();
+			await page.click("[data-zoom-in]");
+			expect(await page.$eval("[data-zoom-reset]", (el) => el.textContent)).toBe("110%");
+			await page.evaluate(() => window.previewFixture.back());
+			await page.waitForFunction(() => !document.querySelector("[data-preview-surface]"));
+			await clickText(page, "Open preview");
+			frame = await previewFrame(page);
 			expect(await page.evaluate(() => document.body.textContent)).toContain(
 				"Do not preview secret files",
 			);
