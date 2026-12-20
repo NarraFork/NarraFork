@@ -162,6 +162,7 @@ function history(id: string, placement: string) {
 				role,
 				parentToolUseId: placement,
 				contentText: text,
+				contextCharsJson: { segments: [{ category: role, chars: text.length }] },
 				contentJson: [
 					{ type: "text", text },
 					...(index === 1
@@ -212,8 +213,10 @@ function expectPriorHistory(request: string) {
 		expect(request).toContain(text);
 }
 async function expectHistoryEstimate(id: string) {
+	const buildsBefore = builtHistories.length;
 	const estimate = await estimateNarratorBuildHistoryTokens(id, "en");
 	expect(estimate?.promptTokens).toBeGreaterThan(0);
+	expect(builtHistories.length).toBe(buildsBefore);
 	expectPriorHistory(builtHistories[builtHistories.length - 1]);
 }
 async function expectExports(id: string) {

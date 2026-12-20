@@ -61,7 +61,7 @@ keywords:
   - api_conversation_id
   - model_history_revision
 status: draft
-verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
+verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
 ---
 # 上下文与压缩
 
@@ -98,7 +98,9 @@ verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
 - 普通、分段标记从等待首段起即可打开详情。`GET /api/narrators/:id/compact/:messageId/live` 用 `streamVersion`、`outputOffset` 和 `thinkingOffset` 续接 SSE。失败请求的草稿会回退，手动换模重跑时清空旧草稿；分段摘要被编辑时只改摘要，保留生成模型。
 - 对话身份：`narrators.api_conversation_id` 由 `claimConversationIdentity` 以 `model_history_revision` 做乐观比对后写入，比对失败报 409 `CONVERSATION_IDENTITY_CHANGED`；须在叙述者变更准入内、任何 provider 请求之前完成，不轮换前缀纪元（`narrator-conversation-identity.ts`）。
   - 比对失败的含义是「这份请求是在一次历史/身份写入之前准备的」，处理是重新准备而不是让这一轮报错：`preparePrefixRequest` 捕获后调用 `adoptRequestIdentity`（`adoptPersistedConversationIdentity`：把库里当前的身份采纳为本会话的写回基线并置 `_resetUpstreamSessionOnNextRequest`，等同协作写入方调用的 `resetActiveUpstreamSession`），再重读历史并重新认领，最多 `CONVERSATION_IDENTITY_REPREPARE_ATTEMPTS`（3）次。叙述者上的重置标记只在 loop 启动时读取，所以轮内重建（`narrator-session.ts:rebuildHistoryForCurrentContext`）发生过采纳时，在返回的 replacement 上带 `resetUpstreamSession: true`，由 `applyHistoryReplacement` 让下一次请求开新的上游会话；每次请求前的 `beforeProviderRequest` 失败时返回 `{ reprepare }`，`loop.ts` 用 `rebuildRequestHistory` 在新的上游会话上重建请求再准入，最多 3 次，没有重建钩子（反思等）或仍失败才抛出。认领本身照旧拒绝发送写入前准备的请求；被替换掉的会话对象（`activeNarrators` 已非本对象）采纳也会拒绝。
-- 压缩后的占用估计：`estimateNarratorBuildHistoryTokens` 用与主循环相同的构建历史与系统提示路径估算下一次请求的 prompt 规模，仅作显示用的临时值，超时 10 秒（`narrator-history-token-estimate.ts`）。
+- 压缩后的占用估计：普通和区段压缩在请求摘要前用 `captureCompactBasis` 保存会话的数字基准。`compactBasis` 优先用运行中、其次用已落库的 `source: "usage"` 快照，以同一次请求的 `occupiedTokens / inputCharacters.totalChars` 得到系数；没有实测配对时每字符按 0.3 token 估算。
+- `estimateNarratorBuildHistoryTokens` 用 `liveCharacters` 读取最新压缩点之后的字符统计，而非上次请求冻结的分段。系统提示（不含旧摘要）、工具定义、当前摘要和保留历史各算一次；不重建模型请求，不读图片字节。扫描截断不发布部分估计。估算只用于展示，预算 10 秒（编辑摘要后 5 秒）。
+- 主模型压缩只用能分离出的正文输出 token 替换新摘要本身的换算值，追加的紧急提示仍按字符计。`primarySummaryTokens` 对 OpenAI 协议扣除已知推理数，Gemini 的候选正文数不再扣；推理消耗无法分离时按字符估算。摘要请求的输入占用不作压缩后百分比。
 - 摘要模型不可用：轻量 runtime 设置接口的 `summaryModelAvailable === false` 且已配置摘要模型时，管理员会看到摘要模型选择弹窗；非管理员或向导未完成时不弹（`frontend/components/settings/SummaryModelPickerHost.tsx`、`SummaryModelPickerModal.tsx`）。
 - `ContextBrief` 工具（`lib/agent/tools/context-ask.ts`；旧名 `ContextAsk` 的历史卡片和策略名单照常识别）：异步、只读，不给目标发消息、不唤醒、不中断、不改它的上下文。最多 8 个问题、每个 ≤ 2000 字符、合计 ≤ 8000 字符，不传问题则给状态简报。
   - `contextAskService.startAsync` 建一条命令前缀为 `[context-brief]` 的后台 Bash 任务（`context-brief-constants.ts`），立刻返回任务别名；结果作为任务通知进调用方收件箱，Stop 可取消。

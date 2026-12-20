@@ -355,6 +355,96 @@ describe("compact context occupancy bookkeeping", () => {
 		mock.restore();
 	});
 
+	test("uses the session's measured ratio and the actual tail at background compact completion", async () => {
+		const { storeNarratorContextUsage } = await import("../narrator-context-composition");
+		const { measureMessageCharacters } = await import("../../lib/context-characters");
+		const now = new Date().toISOString();
+		sqlite.run(
+			`UPDATE narrators SET context_summary_chars=10000, context_system_chars=20000,
+			context_tools_chars=30000 WHERE id=?`,
+			[narratorId],
+		);
+		sqlite.run("UPDATE narrator_messages SET context_chars_json=? WHERE id='m-occupancy'", [
+			JSON.stringify({ segments: [{ category: "user", chars: 500_000 }] }),
+		]);
+		const append = (id: string, seq: number, size: number) => {
+			const content = [
+				{ type: "text", text: "x".repeat(size) },
+				{ type: "image", source: { type: "base64", data: "a".repeat(700_000) } },
+			];
+			db.insert(narratorMessages)
+				.values({
+					id,
+					narratorId,
+					role: "user",
+					contentJson: content,
+					contextCharsJson: measureMessageCharacters("user", content),
+					createdAt: now,
+				})
+				.run();
+			sqlite.run(
+				"INSERT INTO narrator_message_refs (id, narrator_id, message_id, seq) VALUES (?, ?, ?, ?)",
+				[`r-${id}`, narratorId, id, seq],
+			);
+		};
+		append("kept", 1, 40_000);
+		await storeNarratorContextUsage(narratorId, {
+			requestId: "pre-compact",
+			startedAt: now,
+			source: "usage",
+			percentage: 75,
+			contextWindow: 200_000,
+			occupiedTokens: 150_000,
+			inputCharacters: { totalChars: 600_000, systemChars: 30_000, toolsChars: 30_000 },
+			composition: null,
+		});
+		spyOn(narratorContext, "generateCompactSummary").mockImplementation(async () => {
+			append("arrived-during-compact", 3, 2_000);
+			return { summary: "s".repeat(12_000), contextPercent: 99 };
+		});
+		await runCustomCompact(narratorId, "en", "kept", {
+			mode: "background",
+			contextPercentBefore: 75,
+		});
+		// (20k system + 30k tools + 40k retained + 2k new + 12k summary) × 0.25.
+		const marker = db
+			.select()
+			.from(narratorMessages)
+			.where(eq(narratorMessages.role, "system"))
+			.get();
+		expect(marker?.tokensIn).toBe(26_000);
+		expect(marker?.turnUsageJson).toMatchObject({
+			prompt_tokens: 26_000,
+			context_window: 200_000,
+			is_estimated: true,
+		});
+		expect(await narratorService.getCompactSummary(narratorId, marker?.id ?? "")).toMatchObject({
+			contextPercentBefore: 75,
+			contextPercentAfter: 13,
+		});
+		expect(broadcasts.find((event) => event.type === "compact_done")?.contextPercentAfter).toBe(13);
+	});
+
+	test("segment occupancy never uses the summary request's window", async () => {
+		const { storeNarratorContextUsage } = await import("../narrator-context-composition");
+		await storeNarratorContextUsage(narratorId, {
+			requestId: "segment",
+			startedAt: new Date().toISOString(),
+			source: "usage",
+			percentage: 50,
+			contextWindow: 10_000,
+			occupiedTokens: 5_000,
+			inputCharacters: { totalChars: 10_000, systemChars: 200, toolsChars: 100 },
+			composition: null,
+		});
+		spyOn(narratorContext, "generateCompactSummary").mockResolvedValue({
+			summary: "s".repeat(100),
+			contextPercent: 77,
+		});
+		await runSegmentCompact(narratorId, "en", ["m-occupancy"]);
+		expect(broadcasts.find((event) => event.type === "compact_done")?.contextPercentAfter).toBe(2);
+	});
+
 	test("records the narrator's own occupancy on both ends of a manual compact", async () => {
 		// The regression this covers: `before` was never recorded for a manual compact, and
 		// `after` was the summary model's own request occupancy (a percentage of a different

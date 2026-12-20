@@ -32,7 +32,6 @@ const { narratorService } = await import("../narrator-service");
 const { narratorContext } = await import("../narrator-context");
 const { settings, resolveEffectiveModel } = await import("../../lib/settings");
 const cachedPrefix = await import("../../lib/agent/cached-prefix-fork");
-const historyTokens = await import("../narrator-history-token-estimate");
 type ChatParams = import("../../lib/agent/provider").ChatParams;
 type ProviderAdapter = import("../../lib/agent/provider").ProviderAdapter;
 
@@ -120,12 +119,6 @@ beforeEach(() => {
 	}
 	settings.agent.compactUsePrimaryModel = true;
 	settings.agent.summaryModel = narratorModel;
-	spyOn(historyTokens, "estimateNarratorBuildHistoryTokens").mockImplementation(async () => ({
-		promptTokens: 500,
-		contextWindow: 10_000,
-		contextPercent: 5,
-		turnUsage: { prompt_tokens: 500, input_tokens: 500, is_estimated: true },
-	}));
 });
 
 afterEach(() => {
@@ -152,6 +145,42 @@ async function compactedMarker() {
 }
 
 describe("runCustomCompact with the cached primary-model prefix", () => {
+	test("counts only primary summary text tokens, plus fixed input, the retained tail and the local hint", async () => {
+		const { noteNarratorContextUsage, flushNarratorContextUsage } = await import(
+			"../narrator-context-composition"
+		);
+		const anchor = rememberAnchor({});
+		anchor.adapter.toolLoadingTarget = () => ({ protocol: "openai-responses" });
+		anchor.adapter.chat = async function* () {
+			yield { reasoning: "hidden work" };
+			yield {
+				text: "s".repeat(800),
+				contextUsagePercentage: 98,
+				usage: { promptTokens: 9800, completionTokens: 400, reasoningTokens: 300 },
+			};
+		};
+		sqlite.run("UPDATE narrator_messages SET context_chars_json=? WHERE id='m-4'", [
+			JSON.stringify({ segments: [{ category: "assistant", chars: 196 }] }),
+		]);
+		await noteNarratorContextUsage(narratorId, {
+			requestId: "active-request",
+			startedAt: new Date().toISOString(),
+			source: "usage",
+			percentage: 80,
+			contextWindow: 10_000,
+			occupiedTokens: 8_000,
+			inputCharacters: { totalChars: 16_000, systemChars: 300, toolsChars: 100 },
+			composition: null,
+		});
+		try {
+			await runCustomCompact(narratorId, "en", "m-3", { appendHint: "ok" });
+			// (300 system + 100 tools + 196 kept + 4 hint incl. separator) × 0.5 + (400 − 300).
+			expect((await compactedMarker()).contextPercentAfter).toBe(4);
+		} finally {
+			await flushNarratorContextUsage(narratorId);
+		}
+	});
+
 	test("an automatic boundary compact uses the primary model and keeps the boundary verbatim", async () => {
 		let suffix = "";
 		rememberAnchor({

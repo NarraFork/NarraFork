@@ -330,6 +330,43 @@ export function createContextCharacterServiceFromQuery(query: ContextQuery) {
 				preparing.delete(id);
 			}
 		},
+		/** Capture numbers only, before finalize clears the request's usage snapshot. */
+		async compactBasis(id: string) {
+			const meta = await metadata(id);
+			if (!meta) throw new NotFoundError("Narrator", id);
+			// A newly frozen request may not have usage yet. Never pair its character
+			// count with the previous request's tokens.
+			const held = unwritten.get(id);
+			const stored = parseContextSnapshot(meta.usage);
+			const measuredRatio = (snapshot?: ContextUsageSnapshot | null) =>
+				snapshot?.source === "usage" && snapshot.occupiedTokens && snapshot.inputCharacters
+					? snapshot.occupiedTokens / snapshot.inputCharacters.totalChars
+					: undefined;
+			const input = held?.inputCharacters ?? stored?.inputCharacters;
+			return {
+				tokensPerChar: measuredRatio(held) ?? measuredRatio(stored),
+				contextWindow: held?.contextWindow ?? stored?.contextWindow ?? undefined,
+				// The request's system count includes the OLD summary. Runtime columns
+				// already separate it; keep only the fixed part for older/missing columns.
+				systemChars: input ? Math.max(0, input.systemChars - meta.summaryChars) : 0,
+				toolsChars: input?.toolsChars ?? 0,
+			};
+		},
+		/** The viewer's live projection, never the pin of a still-running pre-compact request. */
+		async liveCharacters(id: string, signal?: AbortSignal) {
+			signal?.throwIfAborted();
+			const meta = await metadata(id);
+			if (!meta) throw new NotFoundError("Narrator", id);
+			const history = await historySegments(id, placementOf(meta), signal);
+			signal?.throwIfAborted();
+			if (history.truncated) return null;
+			return {
+				systemChars: safeCharacters(meta.systemChars),
+				toolsChars: safeCharacters(meta.toolsChars),
+				summaryChars: safeCharacters(meta.summaryChars),
+				historyChars: history.segments.reduce((total, segment) => total + segment.chars, 0),
+			};
+		},
 		async get(id: string, signal?: AbortSignal): Promise<ContextComposition> {
 			signal?.throwIfAborted();
 			const meta = await metadata(id);
@@ -466,6 +503,20 @@ export async function storeContextRuntimeCharacters(
 	values: { systemChars?: number; toolsChars?: number },
 ): Promise<void> {
 	await (await currentService()).storeRuntime(narratorId, values);
+}
+
+export async function captureCompactBasis(narratorId: string) {
+	try {
+		return await (await currentService()).compactBasis(narratorId);
+	} catch (error) {
+		// Calibration is optional: a failed read must not prevent the summary request.
+		logger.warn("Failed to read pre-compact usage", { narratorId, error: String(error) });
+		return null;
+	}
+}
+
+export async function getLiveContextCharacters(narratorId: string, signal?: AbortSignal) {
+	return (await currentService()).liveCharacters(narratorId, signal);
 }
 
 export async function getNarratorContextComposition(
