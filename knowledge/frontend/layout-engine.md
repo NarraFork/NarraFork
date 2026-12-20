@@ -7,6 +7,7 @@ anchors:
   - shared/pretext-layout/auxiliary-content.ts
   - shared/pretext-layout/communication-state.ts
   - shared/pretext-layout/diff-core.ts
+  - shared/pretext-layout/bounded-diff.ts
   - shared/pretext-layout/diff-layout.ts
   - shared/pretext-layout/diff-word-tokens.ts
   - shared/pretext-layout/element-kinds.ts
@@ -79,7 +80,7 @@ keywords:
   - KaTeX 几何
   - shared-core.guard
 status: draft
-verified_at: cdbcd23a7edfbf90c3b767cfe202fbfcecfac000
+verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
 ---
 # 前端排版引擎
 
@@ -100,7 +101,7 @@ verified_at: cdbcd23a7edfbf90c3b767cfe202fbfcecfac000
 - `fragment-style.ts:fragmentTextStyle` 是“测量过的文本片段变成 CSS”的唯一入口，让字距与字体一起被绘制；`typography-css.ts` + `frontend/lib/typography-css-vars.ts` 把同一组数值发布成 `<html>` 上的 `--nf-type-*` 变量，供大纲等由浏览器自己排版的界面共用；`frontend/lib/typography-preferences.ts` 是旋钮与用户偏好字段的双向映射，行高存 `narratorLineHeightV2Percent`（新刻度，100 即旧的 120%），不能读写旧字段 `narratorLineHeightScalePercent`。
 - 图片、媒体、数学：`image-fit.ts` 只用上传时持久化的像素尺寸算盒子；`media-attachment-layout.ts` 固定音视频高度（音频 54+24、视频 200+24）；`katex-geometry.ts` 用 KaTeX 的布局树（不触 DOM）算公式盒子，`math-delimiters.ts` 决定哪些文本算公式（`$..$`、`$$..$$`、`\(..\)`、`\[..\]`）。
 - `math`、`katex`、`latex` 围栏也要被首屏预扫描识别。浏览器在静态页有界等待公式运行时和常用字体；冷态先展示的公式沿用首个槽位，运行时就绪仅在框内补绘，过宽或过高可滚动，不用 DOM 改写行高。测量缓存区分冷态槽与可精确测量的公式。
-- 服务端也在用的部分：`diff-core.ts`（`MAX_DIFF_LINES`=500、`MAX_DIFF_INPUT_CHARS`=240000、`MAX_WORD_DIFF_CHARS`=4000，`countDiffLineStats` 被文件编辑工具与团队限额使用）、`text-document.ts`（`TEXT_DOCUMENT_PAGE_CHARS`=8 KiB、`TEXT_DOCUMENT_PACKET_BYTES`=64 KiB，流式工具输入的引用与区间）、`tool-io-projection.ts`（`TOOL_IO_BUDGETS`：叶子 8 KiB、`plan` 类 Markdown 32 KiB、总量 256 KiB、深度 8、数组与对象键各 200；没有字段需要截断时返回原引用）、`reasoning-segments.ts`、`reflection.ts`、`parse-unified-diff.ts`。
+- 服务端也在用的部分：`diff-core.ts`（`MAX_DIFF_LINES`=500、`MAX_DIFF_INPUT_CHARS`=240000、从 `bounded-diff.ts` 重导出的 `MAX_WORD_DIFF_CHARS`=4000，`countDiffLineStats` 由[服务端差异 Worker](../platform/workers.md)用于文件工具行数统计）、`text-document.ts`（`TEXT_DOCUMENT_PAGE_CHARS`=8 KiB、`TEXT_DOCUMENT_PACKET_BYTES`=64 KiB，流式工具输入的引用与区间）、`tool-io-projection.ts`（`TOOL_IO_BUDGETS`：叶子 8 KiB、`plan` 类 Markdown 32 KiB、总量 256 KiB、深度 8、数组与对象键各 200；没有字段需要截断时返回原引用）、`reasoning-segments.ts`、`reflection.ts`、`parse-unified-diff.ts`。
 - 工具详情补全时保留首次展示投影的几何约束（含嵌入轨迹的卡片），完整数据只更新对应内容和查看器；不能因完整文本实际较短而收缩已提交的截断外框。
 - `protocol.ts` 定义了布局清单分块传输的消息类型与上限（每块 512 条、总计 50000 条、每块 512 KiB），但在 `server/`、`frontend/` 里没有找到使用它的代码，只能视为预留（未核实）。
 
