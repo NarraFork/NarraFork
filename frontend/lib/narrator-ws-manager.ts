@@ -11,7 +11,7 @@
  */
 
 import { businessTransport } from "@frontend/lib/business-transport";
-import { type MessageBodySource, messageBody } from "@shared/narrator-blocks/message-blocks";
+import { messageBody, type MessageBodySource } from "@shared/narrator-blocks/message-blocks";
 import type { CatchUpChildAnchor, CatchUpCursor } from "@shared/narrator-catch-up";
 import { MAX_CATCH_UP_CHILD_ANCHORS } from "@shared/narrator-catch-up";
 import {

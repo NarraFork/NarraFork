@@ -3,10 +3,10 @@ import { isValidElement } from "react";
 import { FileReferenceScopeProvider } from "../composer/FileReferenceScope";
 import type { MeasuredElement } from "./prepared-block";
 import { VLIST_ELEMENT_KINDS, type VListElementKind } from "./registry";
+import { renderElement, type RenderExtra } from "./render-registry";
 import { RenderMarkdown } from "./render/RenderMarkdown";
 import { RenderMessageBubble } from "./render/RenderMessageBubble";
 import { RenderToolRun, RenderTraceCountLine } from "./render/RenderToolRun";
-import { type RenderExtra, renderElement } from "./render-registry";
 
 // A minimal MeasuredElement stub — renderElement only forwards it as a prop, so
 // element-type routing can be asserted without running the component bodies.

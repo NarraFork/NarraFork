@@ -22,6 +22,12 @@
 import type { VListElementKind } from "@shared/pretext-layout/element-kinds";
 import type { MeasureElement } from "@shared/pretext-layout/layout-pipeline";
 import { TEXT_PREVIEW_MAX_CHARS } from "@shared/pretext-layout/text-preview";
+import {
+	buildCacheKey,
+	captureMeasureRevision,
+	isStreamingKey,
+	measureCache,
+} from "./measure-cache";
 import { measureAskInPassing } from "./measure/measure-ask-in-passing";
 import { measureCommunicationBubble } from "./measure/measure-communication-bubble";
 import { measureInjectionBubble } from "./measure/measure-injection-bubble";
@@ -52,12 +58,6 @@ import {
 } from "./measure/measure-tool-run";
 import { measureTurnUsage } from "./measure/measure-turn-usage";
 import { measureWebSearch } from "./measure/measure-web-search";
-import {
-	buildCacheKey,
-	captureMeasureRevision,
-	isStreamingKey,
-	measureCache,
-} from "./measure-cache";
 import type { MeasuredElement, RenderLod } from "./prepared-block";
 import { getStreamingPreparedBlocks, type StreamingBlockCache } from "./streaming-block-cache";
 

@@ -474,18 +474,16 @@ describe("compileThemeTokens - background images", () => {
 			expect(parsed.success).toBe(false);
 		});
 
-		test.each([
-			"assets/bg.png",
-			"assets/bg.JPG",
-			"assets/bg.jpeg",
-			"assets/bg.webp",
-		])("still accepts the raster image %s", (image) => {
-			const parsed = safeParseManifest(manifestWithBackground(image));
-			expect(parsed.success).toBe(true);
-			if (parsed.success) {
-				expect(collectThemeImages(parsed.data.contributes.themes[0])).toEqual([image]);
-			}
-		});
+		test.each(["assets/bg.png", "assets/bg.JPG", "assets/bg.jpeg", "assets/bg.webp"])(
+			"still accepts the raster image %s",
+			(image) => {
+				const parsed = safeParseManifest(manifestWithBackground(image));
+				expect(parsed.success).toBe(true);
+				if (parsed.success) {
+					expect(collectThemeImages(parsed.data.contributes.themes[0])).toEqual([image]);
+				}
+			},
+		);
 	});
 
 	test("supports different backgrounds per light/dark variant", () => {
@@ -776,24 +774,21 @@ describe("compileThemeTokens - gradient security / defense in depth", () => {
 		expect(css).not.toContain("linear-gradient");
 	});
 
-	test.each([
-		-1,
-		361,
-		45.5,
-		Number.NaN,
-		Number.POSITIVE_INFINITY,
-	])("falls back to 180deg for the out-of-policy angle %p", (angle) => {
-		const css = compileThemeTokens(
-			// out-of-policy on purpose
-			{ gradients: { header: { from: "#fff", to: "#ccc", angle: angle as any } } },
-			pid,
-			tid,
-			"both",
-			ctx,
-		);
-		expect(css).toContain("linear-gradient(180deg,");
-		expect(css).not.toContain(String(angle));
-	});
+	test.each([-1, 361, 45.5, Number.NaN, Number.POSITIVE_INFINITY])(
+		"falls back to 180deg for the out-of-policy angle %p",
+		(angle) => {
+			const css = compileThemeTokens(
+				// out-of-policy on purpose
+				{ gradients: { header: { from: "#fff", to: "#ccc", angle: angle as any } } },
+				pid,
+				tid,
+				"both",
+				ctx,
+			);
+			expect(css).toContain("linear-gradient(180deg,");
+			expect(css).not.toContain(String(angle));
+		},
+	);
 
 	test.each([-5, 101, 50.5])("falls back to 50%% for the out-of-policy viaAt %p", (viaAt) => {
 		const css = compileThemeTokens(
@@ -1036,22 +1031,19 @@ describe("compileThemeTokens - fonts, shadows and per-surface text colors", () =
 	 * The host owns the shadow geometry and alpha. A theme supplying a raw
 	 * `box-shadow` could paint far outside its element or fake host chrome.
 	 */
-	test.each([
-		-1,
-		49,
-		8.5,
-		"12px",
-		"0 0 40px red",
-	])("drops the out-of-policy shadow %p", (shadow) => {
-		const css = compileThemeTokens(
-			// out-of-policy on purpose
-			{ shadow: shadow as any },
-			pid,
-			tid,
-			"both",
-		);
-		expect(css).toBe("");
-	});
+	test.each([-1, 49, 8.5, "12px", "0 0 40px red"])(
+		"drops the out-of-policy shadow %p",
+		(shadow) => {
+			const css = compileThemeTokens(
+				// out-of-policy on purpose
+				{ shadow: shadow as any },
+				pid,
+				tid,
+				"both",
+			);
+			expect(css).toBe("");
+		},
+	);
 
 	test("shadow alpha is host-fixed and never plugin-supplied", () => {
 		const css = compileThemeTokens({ shadow: 20 }, pid, tid, "both");
@@ -1631,25 +1623,20 @@ describe("compileThemeTokens - frame security / defense in depth", () => {
 		}
 	});
 
-	test.each([
-		0,
-		-4,
-		65,
-		1024,
-		8.5,
-		Number.NaN,
-		Number.POSITIVE_INFINITY,
-	])("drops an out-of-policy slice value %p", (slice) => {
-		const css = compileThemeTokens(
-			// out-of-policy on purpose
-			{ frames: { button: { image: "b.png", slice: slice as any } } },
-			pid,
-			tid,
-			"both",
-			ctx,
-		);
-		expect(css).toBe("");
-	});
+	test.each([0, -4, 65, 1024, 8.5, Number.NaN, Number.POSITIVE_INFINITY])(
+		"drops an out-of-policy slice value %p",
+		(slice) => {
+			const css = compileThemeTokens(
+				// out-of-policy on purpose
+				{ frames: { button: { image: "b.png", slice: slice as any } } },
+				pid,
+				tid,
+				"both",
+				ctx,
+			);
+			expect(css).toBe("");
+		},
+	);
 
 	test("falls back to the slice size when width is out of policy", () => {
 		const css = compileThemeTokens(

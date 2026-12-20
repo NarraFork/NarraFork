@@ -18,8 +18,8 @@ import {
 	dropUnsavedText,
 	onUnsavedTexts,
 	UNSAVED_LIMITS,
-	type UnsavedReason,
 	unsavedDroppedOf,
+	type UnsavedReason,
 	unsavedTextsOf,
 	unsavedTextsVersion,
 } from "./unsaved-texts";

@@ -200,9 +200,8 @@ async function fetchFinalScript(script: string, platform: ExecutorPlatform = "li
 	const url = installUrls(script).get(platform);
 	expect(url).toBeDefined();
 	if (!url) throw new Error(`Bootstrap is missing ${platform}`);
-	const { executorBootstrapRoutes, resetExecutorBootstrapRateLimit } = await import(
-		"../executor-bootstrap"
-	);
+	const { executorBootstrapRoutes, resetExecutorBootstrapRateLimit } =
+		await import("../executor-bootstrap");
 	resetExecutorBootstrapRateLimit();
 	const bootstrap = new Hono();
 	bootstrap.route("/api/executor", executorBootstrapRoutes);
@@ -212,48 +211,47 @@ async function fetchFinalScript(script: string, platform: ExecutorPlatform = "li
 }
 
 describe("server URL composition", () => {
-	test.each([
-		"freebsd",
-		"linux-amd64",
-		"macos",
-	])("unsupported target %s stays a client validation error", async (target) => {
-		const id = await makeDevice();
-		const response = await generate(id, { body: { target } });
-		expect(response.status).toBe(400);
-		expect((await response.json()).error).toContain("target");
-		expect(countLiveExecutorTickets()).toBe(0);
-	});
-	test.each([
-		"repository",
-		"tag",
-	] as const)("canonical %s mismatch cannot mint an install ticket", async (change) => {
-		const id = await makeDevice();
-		if (!settings.update) throw new Error("Missing update settings");
-		const expectedRepository = `fixture/install-${change}-change`;
-		settings.update.githubRepository = expectedRepository;
-		const metadata = canonicalManifest();
-		if (change === "tag") {
-			metadata.repository = expectedRepository;
-			metadata.tag = "executor-v99.0.0";
-		}
-		const calls: string[] = [];
-		globalThis.fetch = Object.assign(
-			async (input: RequestInfo | URL) => {
-				calls.push(String(input));
-				manifestRequests.push(String(input));
-				expect(String(input)).toBe(manifestUrl);
-				return Response.json(metadata);
-			},
-			{ preconnect: originalFetch.preconnect },
-		);
-		const response = await generate(id, { body: { serverBaseUrl: "https://nf.example.com" } });
-		expect(response.status).toBe(400);
-		expect((await response.json()).error).toContain("No compatible executor release");
-		// Repository is verified in the envelope; mirror namespace URLs remain pinned
-		// to the selected product/component/tag rather than becoming GitHub URLs.
-		expect(calls).toEqual([manifestUrl]);
-		expect(countLiveExecutorTickets()).toBe(0);
-	});
+	test.each(["freebsd", "linux-amd64", "macos"])(
+		"unsupported target %s stays a client validation error",
+		async (target) => {
+			const id = await makeDevice();
+			const response = await generate(id, { body: { target } });
+			expect(response.status).toBe(400);
+			expect((await response.json()).error).toContain("target");
+			expect(countLiveExecutorTickets()).toBe(0);
+		},
+	);
+	test.each(["repository", "tag"] as const)(
+		"canonical %s mismatch cannot mint an install ticket",
+		async (change) => {
+			const id = await makeDevice();
+			if (!settings.update) throw new Error("Missing update settings");
+			const expectedRepository = `fixture/install-${change}-change`;
+			settings.update.githubRepository = expectedRepository;
+			const metadata = canonicalManifest();
+			if (change === "tag") {
+				metadata.repository = expectedRepository;
+				metadata.tag = "executor-v99.0.0";
+			}
+			const calls: string[] = [];
+			globalThis.fetch = Object.assign(
+				async (input: RequestInfo | URL) => {
+					calls.push(String(input));
+					manifestRequests.push(String(input));
+					expect(String(input)).toBe(manifestUrl);
+					return Response.json(metadata);
+				},
+				{ preconnect: originalFetch.preconnect },
+			);
+			const response = await generate(id, { body: { serverBaseUrl: "https://nf.example.com" } });
+			expect(response.status).toBe(400);
+			expect((await response.json()).error).toContain("No compatible executor release");
+			// Repository is verified in the envelope; mirror namespace URLs remain pinned
+			// to the selected product/component/tag rather than becoming GitHub URLs.
+			expect(calls).toEqual([manifestUrl]);
+			expect(countLiveExecutorTickets()).toBe(0);
+		},
+	);
 
 	test("an explicit base URL is what lands in the command", async () => {
 		const id = await makeDevice();
@@ -388,67 +386,69 @@ describe("token delivery gating", () => {
 });
 
 describe("the generated command is self-serving", () => {
-	test.each([
-		"unix",
-		"windows",
-	] as const)("%s bootstrap serves every matching platform under one ticket", async (target) => {
-		const id = await makeDevice();
-		const response = await generate(id, {
-			body: { target, serverBaseUrl: "https://nf.example.com" },
-		});
-		expect(response.status).toBe(200);
-		const result = await response.json();
-		const expected = EXECUTOR_PLATFORMS.filter(
-			(platform) => platform.startsWith("windows-") === (target === "windows"),
-		);
-		expect(result.target).toBe(target);
-		expect(result.platforms).toEqual(expected);
-		expect(result.shell).toBe(target === "unix" ? "sh" : "powershell");
-		expect(result.filename).toBe(
-			`install-narrafork-executor-${target}.${target === "unix" ? "sh" : "ps1"}`,
-		);
-		expect(result.executorVersion).toBe(EXECUTOR_VERSION);
-		expect(Date.parse(result.expiresAt)).toBeGreaterThan(Date.now());
-		expect(result).not.toHaveProperty("scriptUrl");
-		const urls = installUrls(result.script);
-		expect([...urls.keys()]).toEqual(expected);
-		expect(
-			new Set([...urls.values()].map((url) => new URL(url).searchParams.get("ticket"))).size,
-		).toBe(1);
-		expect(countLiveExecutorTickets()).toBe(1);
-		for (const platform of expected) {
-			const url = urls.get(platform);
-			expect(url).toStartWith(`https://nf.example.com/api/executor/install/${platform}?ticket=`);
-			expect(result.oneLiner).toContain(url);
-			const finalScript = await fetchFinalScript(result.script, platform);
-			expect(finalScript).not.toBe(result.script);
-			if (!url) throw new Error(`Missing ${platform} URL`);
-			const ticket = new URL(url).searchParams.get("ticket");
-			const binary = redeemExecutorTicket(ticket, platform, "binary");
-			expect(binary.ok).toBe(true);
-			expect(binary.artifact?.filename).toBe(executorPublishedFilename(EXECUTOR_VERSION, platform));
-			expect(binary.artifact?.sha256).toBe(platformSha256(platform));
-			expect(binary.artifact?.source).toEqual({
-				source: "update-server",
-				serverUrl: mirrorOrigin,
-				product,
-				repository,
+	test.each(["unix", "windows"] as const)(
+		"%s bootstrap serves every matching platform under one ticket",
+		async (target) => {
+			const id = await makeDevice();
+			const response = await generate(id, {
+				body: { target, serverBaseUrl: "https://nf.example.com" },
 			});
-			expect(binary.artifact?.tag).toBe(tag);
-			expect(finalScript).toContain(
-				target === "unix"
-					? `EXPECTED_SHA256='${platformSha256(platform)}'`
-					: `$expectedSha256 = '${platformSha256(platform)}'`,
+			expect(response.status).toBe(200);
+			const result = await response.json();
+			const expected = EXECUTOR_PLATFORMS.filter(
+				(platform) => platform.startsWith("windows-") === (target === "windows"),
 			);
-			expect(finalScript).toContain(
-				`https://nf.example.com/api/executor/download/${platform}?ticket=${ticket}`,
+			expect(result.target).toBe(target);
+			expect(result.platforms).toEqual(expected);
+			expect(result.shell).toBe(target === "unix" ? "sh" : "powershell");
+			expect(result.filename).toBe(
+				`install-narrafork-executor-${target}.${target === "unix" ? "sh" : "ps1"}`,
 			);
-			expect(finalScript).toContain("wss://nf.example.com/ws/device");
-			expect(finalScript).toContain(`/api/executor/enroll/${platform}?ticket=${ticket}`);
-			const outsideGroup = target === "unix" ? "windows-amd64" : "linux-amd64";
-			expect(redeemExecutorTicket(ticket, outsideGroup, "script").ok).toBe(false);
-		}
-	});
+			expect(result.executorVersion).toBe(EXECUTOR_VERSION);
+			expect(Date.parse(result.expiresAt)).toBeGreaterThan(Date.now());
+			expect(result).not.toHaveProperty("scriptUrl");
+			const urls = installUrls(result.script);
+			expect([...urls.keys()]).toEqual(expected);
+			expect(
+				new Set([...urls.values()].map((url) => new URL(url).searchParams.get("ticket"))).size,
+			).toBe(1);
+			expect(countLiveExecutorTickets()).toBe(1);
+			for (const platform of expected) {
+				const url = urls.get(platform);
+				expect(url).toStartWith(`https://nf.example.com/api/executor/install/${platform}?ticket=`);
+				expect(result.oneLiner).toContain(url);
+				const finalScript = await fetchFinalScript(result.script, platform);
+				expect(finalScript).not.toBe(result.script);
+				if (!url) throw new Error(`Missing ${platform} URL`);
+				const ticket = new URL(url).searchParams.get("ticket");
+				const binary = redeemExecutorTicket(ticket, platform, "binary");
+				expect(binary.ok).toBe(true);
+				expect(binary.artifact?.filename).toBe(
+					executorPublishedFilename(EXECUTOR_VERSION, platform),
+				);
+				expect(binary.artifact?.sha256).toBe(platformSha256(platform));
+				expect(binary.artifact?.source).toEqual({
+					source: "update-server",
+					serverUrl: mirrorOrigin,
+					product,
+					repository,
+				});
+				expect(binary.artifact?.tag).toBe(tag);
+				expect(finalScript).toContain(
+					target === "unix"
+						? `EXPECTED_SHA256='${platformSha256(platform)}'`
+						: `$expectedSha256 = '${platformSha256(platform)}'`,
+				);
+				expect(finalScript).toContain(
+					`https://nf.example.com/api/executor/download/${platform}?ticket=${ticket}`,
+				);
+				expect(finalScript).toContain("wss://nf.example.com/ws/device");
+				expect(finalScript).toContain(`/api/executor/enroll/${platform}?ticket=${ticket}`);
+				const outsideGroup = target === "unix" ? "windows-amd64" : "linux-amd64";
+				expect(redeemExecutorTicket(ticket, outsideGroup, "script").ok).toBe(false);
+			}
+		},
+	);
 
 	test("regenerating after an address change updates every platform's final configuration", async () => {
 		const id = await makeDevice();

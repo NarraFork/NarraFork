@@ -428,8 +428,7 @@ describe("search flags drifted draft hits", () => {
 
 		const res = await knowledgeService.search({ q: driftTerm, collectionId, draftUserId: userId });
 		const hit = res.find((r) => r.id === entry.id) as
-			| { fromDraft?: boolean; drifted?: boolean }
-			| undefined;
+			{ fromDraft?: boolean; drifted?: boolean } | undefined;
 		expect(hit).toBeDefined();
 		expect(hit?.fromDraft).toBe(true);
 		expect(hit?.drifted).toBe(true);

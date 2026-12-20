@@ -36,6 +36,7 @@ import {
 	type TeamActivityEvent,
 	type TeamActivityPage,
 	type TeamAgentRef,
+	teamApprovalKind,
 	type TeamApprovalsResponse,
 	type TeamBoardColumn,
 	type TeamBoardColumnPage,
@@ -47,7 +48,6 @@ import {
 	type TeamQuestionForm,
 	type TeamRunningResponse,
 	type TeamWorkerActivity,
-	teamApprovalKind,
 } from "@shared/project-teams";
 import {
 	and,

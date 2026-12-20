@@ -206,12 +206,10 @@ test("picked uncreated target succeeds through the real worktree service fixture
 	const { tmpdir } = await import("node:os");
 	const { join } = await import("node:path");
 	const { LocalBackend } = await import("../../../server/lib/agent/execution/local-backend");
-	const { FileWorktreeJournal } = await import(
-		"../../../server/services/narrator-worktree-journal"
-	);
-	const { NarratorWorktreeService } = await import(
-		"../../../server/services/narrator-worktree-service"
-	);
+	const { FileWorktreeJournal } =
+		await import("../../../server/services/narrator-worktree-journal");
+	const { NarratorWorktreeService } =
+		await import("../../../server/services/narrator-worktree-service");
 	const temporary = await mkdtemp(join(tmpdir(), "directory-picker-service-"));
 	try {
 		parent = temporary;
@@ -282,46 +280,39 @@ test("picked uncreated target succeeds through the real worktree service fixture
 		await rm(temporary, { recursive: true, force: true });
 	}
 });
-test.each([
-	"existing",
-	"../escape",
-	"bad/name",
-	"bad\\name",
-	".",
-	"..",
-])("new target rejects %s and never overwrites/mkdirs", async (name) => {
-	entries = [{ name: "existing", path: "/repo/existing", isDirectory: false }];
-	await render();
-	await input(name);
-	await select();
-	expect(selected).not.toHaveBeenCalled();
-	expect(mkdir).not.toHaveBeenCalled();
-	expect(container.textContent).toContain("never overwrite");
-});
-test.each([
-	"C:\\repo",
-	"\\\\host\\share",
-	"/repo",
-])("target retains parent %s path semantics", async (path) => {
-	parent = path;
-	await render();
-	await input("new");
-	await select();
-	expect(selected.mock.calls[0]?.[0]).toBe(`${path}${path.startsWith("/") ? "/" : "\\"}new`);
-	expect(mkdir).not.toHaveBeenCalled();
-});
-test.each([
-	"CON",
-	"NUL.txt",
-	"tail.",
-	"bad:name",
-])("Windows invalid leaf %s cannot be selected", async (leaf) => {
-	parent = "C:\\repo";
-	await render();
-	await input(leaf);
-	await select();
-	expect(selected).not.toHaveBeenCalled();
-});
+test.each(["existing", "../escape", "bad/name", "bad\\name", ".", ".."])(
+	"new target rejects %s and never overwrites/mkdirs",
+	async (name) => {
+		entries = [{ name: "existing", path: "/repo/existing", isDirectory: false }];
+		await render();
+		await input(name);
+		await select();
+		expect(selected).not.toHaveBeenCalled();
+		expect(mkdir).not.toHaveBeenCalled();
+		expect(container.textContent).toContain("never overwrite");
+	},
+);
+test.each(["C:\\repo", "\\\\host\\share", "/repo"])(
+	"target retains parent %s path semantics",
+	async (path) => {
+		parent = path;
+		await render();
+		await input("new");
+		await select();
+		expect(selected.mock.calls[0]?.[0]).toBe(`${path}${path.startsWith("/") ? "/" : "\\"}new`);
+		expect(mkdir).not.toHaveBeenCalled();
+	},
+);
+test.each(["CON", "NUL.txt", "tail.", "bad:name"])(
+	"Windows invalid leaf %s cannot be selected",
+	async (leaf) => {
+		parent = "C:\\repo";
+		await render();
+		await input(leaf);
+		await select();
+		expect(selected).not.toHaveBeenCalled();
+	},
+);
 test("existing caller still selects an existing directory and mkdir still creates", async () => {
 	await render("existing");
 	await select();

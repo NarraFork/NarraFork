@@ -11,7 +11,6 @@ import {
 	resolveUpdateServerBridgeConfig,
 	UpdateServerBridgeHttp,
 } from "../../scripts/lib/update-server-bridge-http";
-
 import { MAX_RELEASE_BINARY_BYTES } from "../../shared/release-patch";
 
 const TOKEN = "test-only-secret-do-not-log";
@@ -335,32 +334,32 @@ describe("bounded bridge HTTP", () => {
 		await expect(client.readJson("/api/v2/tools/state", { maxBytes: -1 })).rejects.toThrow();
 		expect(calls).toBe(0);
 	});
-	test.each([
-		false,
-		true,
-	])("PUT immutable snapshot prevents source inode/path changes during fetch await %#", async (replace) => {
-		const root = await directory();
-		const path = join(root, "file");
-		const original = Buffer.alloc(2 * 1024 * 1024, 65);
-		await writeFile(path, original);
-		const expected = {
-			size: original.length,
-			sha256: createHash("sha256").update(original).digest("hex"),
-			sha512: createHash("sha512").update(original).digest("base64"),
-		};
-		const client = http(async (_url, init) => {
-			const changed = Buffer.alloc(original.length, 66);
-			if (replace) {
-				writeFileSync(`${path}.replacement`, changed);
-				renameSync(`${path}.replacement`, path);
-			} else writeFileSync(path, changed);
-			const received = Buffer.from(await new Response(init?.body).arrayBuffer());
-			expect(received.length).toBe(expected.size);
-			expect(createHash("sha256").update(received).digest("hex")).toBe(expected.sha256);
-			return Response.json({ success: true });
-		});
-		await client.put("/api/v2/tools/file", path, { maxBytes: 3 * 1024 * 1024, expected });
-	});
+	test.each([false, true])(
+		"PUT immutable snapshot prevents source inode/path changes during fetch await %#",
+		async (replace) => {
+			const root = await directory();
+			const path = join(root, "file");
+			const original = Buffer.alloc(2 * 1024 * 1024, 65);
+			await writeFile(path, original);
+			const expected = {
+				size: original.length,
+				sha256: createHash("sha256").update(original).digest("hex"),
+				sha512: createHash("sha512").update(original).digest("base64"),
+			};
+			const client = http(async (_url, init) => {
+				const changed = Buffer.alloc(original.length, 66);
+				if (replace) {
+					writeFileSync(`${path}.replacement`, changed);
+					renameSync(`${path}.replacement`, path);
+				} else writeFileSync(path, changed);
+				const received = Buffer.from(await new Response(init?.body).arrayBuffer());
+				expect(received.length).toBe(expected.size);
+				expect(createHash("sha256").update(received).digest("hex")).toBe(expected.sha256);
+				return Response.json({ success: true });
+			});
+			await client.put("/api/v2/tools/file", path, { maxBytes: 3 * 1024 * 1024, expected });
+		},
+	);
 	test("PUT rejects frozen expected hash mismatch before transport", async () => {
 		const root = await directory();
 		const path = join(root, "file");

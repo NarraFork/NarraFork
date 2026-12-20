@@ -1,10 +1,10 @@
 import { expect, it } from "bun:test";
 import {
 	measureSubagentRecovery,
-	ROW_GAP,
-	ROWS_MAX,
 	resolvedHeight,
+	ROW_GAP,
 	rowHeight,
+	ROWS_MAX,
 	subagentRecoveryPendingHeight,
 } from "./measure-subagent-recovery";
 

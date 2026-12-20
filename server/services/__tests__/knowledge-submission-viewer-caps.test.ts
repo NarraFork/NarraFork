@@ -26,13 +26,7 @@ import { knowledgeService } from "../knowledge-service";
 const TAG = `svc-${Date.now()}`;
 
 type Role =
-	| "admin"
-	| "entryOwner"
-	| "collectionOwner"
-	| "writer"
-	| "reviewer"
-	| "reader"
-	| "submitter";
+	"admin" | "entryOwner" | "collectionOwner" | "writer" | "reviewer" | "reader" | "submitter";
 const ROLES: Role[] = [
 	"admin",
 	"entryOwner",

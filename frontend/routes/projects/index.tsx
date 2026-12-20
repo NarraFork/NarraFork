@@ -1,6 +1,6 @@
 import { MobileNavButton } from "@frontend/components/nav/MobileNavButton";
-import { ProjectListCard } from "@frontend/components/project/ProjectListCard";
 import { sortProjects } from "@frontend/components/project/project-page-model";
+import { ProjectListCard } from "@frontend/components/project/ProjectListCard";
 import {
 	Alert,
 	Button,

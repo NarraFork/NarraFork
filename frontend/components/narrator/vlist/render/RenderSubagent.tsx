@@ -56,8 +56,8 @@ import {
 } from "@tabler/icons-react";
 import type { CSSProperties, ReactNode } from "react";
 import {
-	BLOCK_PADDING_X,
 	badgeRowHeight,
+	BLOCK_PADDING_X,
 	CARD_PADDING,
 	CHEVRON_SIZE,
 	DELEGATION_ROW_MARGIN_TOP,
@@ -73,9 +73,9 @@ import {
 	RECENT_TITLE_MARGIN_BOTTOM,
 	SELF_PERMISSION_MARGIN_X,
 	STATUS_ICON_SIZE,
-	type SubagentFileChangesData,
 	subagentFileChangeIdentityKey,
 	subagentFileChangeScopeKey,
+	type SubagentFileChangesData,
 	THEME_ICON_SIZE,
 } from "../measure/measure-subagent";
 import { HEADER_CELL_GAP, type ToolCategory } from "../measure/measure-tool-call";
@@ -83,8 +83,8 @@ import { HEADER_CELL_GAP, type ToolCategory } from "../measure/measure-tool-call
 // height model rather than a second set of numbers.
 import { TRACE_CHEVRON, TRACE_ROW_GAP, TRACE_ROW_ICON } from "../measure/measure-tool-run";
 import { typographyMetrics } from "../pretext-fonts";
-import type { VListViewControls } from "../VListContentViewHost";
 import { findViewTarget, type VListViewTarget } from "../vlist-content-view-target";
+import type { VListViewControls } from "../VListContentViewHost";
 import { CategoryChip } from "./category-chip";
 import { categoryIcon } from "./category-icons";
 import { DiffStatsText } from "./diff-stats-text";

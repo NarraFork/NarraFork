@@ -41,9 +41,8 @@ afterAll(() => disposeCanvasStub());
 const katexModule = await import("katex");
 const math = { katex: katexModule.default as never };
 
-const { REASONING_ROUNDS, TEXT_ROUNDS, TOOL_ROUNDS, MOCK_ROUND_COUNT } = await import(
-	"./mock-stream-corpus"
-);
+const { REASONING_ROUNDS, TEXT_ROUNDS, TOOL_ROUNDS, MOCK_ROUND_COUNT } =
+	await import("./mock-stream-corpus");
 const { parseMarkdownToPreparedBlocks } = await import("@shared/pretext-layout/parse-markdown");
 
 // prepared-block union is read structurally here

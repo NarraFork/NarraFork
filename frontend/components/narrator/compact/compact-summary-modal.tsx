@@ -27,13 +27,13 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAllModels } from "../../../hooks/useModels";
-import { ApiError, api } from "../../../lib/api";
+import { api, ApiError } from "../../../lib/api";
 import type { CompactRetryModel, RetryFailedCompactResponse } from "../../../lib/api/narrators";
 import { consumeCompactLiveStream } from "../../../lib/compact-live-stream";
 import { narratorWSManager } from "../../../lib/narrator-ws-manager";
 import { MarkdownContent } from "../markdown/MarkdownContent";
-import { ModelMenuItems } from "../model/ModelMenuItems";
 import { MODEL_MENU_POSITIONING } from "../model/model-menu-selection";
+import { ModelMenuItems } from "../model/ModelMenuItems";
 
 export const COMPACTING_MARKER_ATTR = "data-compacting-marker";
 export const COMPACT_DETAIL_QUERY_GC_TIME_MS = 30_000;

@@ -193,8 +193,7 @@ export type { PgRuntimeTx };
 // ─────────────────────────────────────────────────────────────────────────────
 
 export type RuntimeQueueBinding =
-	| { backend: "sqlite" }
-	| { backend: "postgres"; queue: RuntimeQueuePort };
+	{ backend: "sqlite" } | { backend: "postgres"; queue: RuntimeQueuePort };
 
 let binding: RuntimeQueueBinding | undefined;
 

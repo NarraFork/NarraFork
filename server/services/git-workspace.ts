@@ -6,7 +6,7 @@ import { recordedDeviceDirectory } from "@shared/workspace-directories";
 import { eq } from "drizzle-orm";
 import { db } from "../db";
 import { narrators, projects } from "../db/schema";
-import { type ReadQueryOptions, readQueryFirst } from "../db/worker-read";
+import { readQueryFirst, type ReadQueryOptions } from "../db/worker-read";
 import type { ExecutionBackend } from "../lib/agent/execution/backend";
 import { localBackend, resolveBackend } from "../lib/agent/execution/registry";
 import { AppError, NotFoundError, ValidationError } from "../lib/errors";
@@ -575,9 +575,8 @@ export async function resolveNarratorGitTarget(
 	workspace.workspaceKey = gitWorkspaceIdentity(backend, probe.rootPath);
 	workspace.repositoryKey = gitWorkspaceIdentity(backend, probe.repositoryPath);
 	if (backend.kind === "local" && (!cachedDiscovery || !committedContext?.git?.repositoryPath)) {
-		const { cacheLocalWorkspaceContext, localWorkspaceContext } = await import(
-			"./workspace-context-service"
-		);
+		const { cacheLocalWorkspaceContext, localWorkspaceContext } =
+			await import("./workspace-context-service");
 		await cacheLocalWorkspaceContext(
 			narratorId,
 			narrator,

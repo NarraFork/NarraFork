@@ -14,22 +14,22 @@ import {
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { useContentViewport } from "../scroll/AutoFollowScroll";
-import { DocumentSearch } from "./DocumentSearch";
-import { DocumentSourceStatus } from "./DocumentSourceStatus";
-import { DocumentTextFragment } from "./DocumentTextFragment";
 import { nativeDocumentCaretOffset } from "./document-caret";
 import { copyDocument } from "./document-clipboard";
 import { takeDocumentFind } from "./document-find-intent";
 import { type DocumentPaintToken, documentPaintTokens } from "./document-paint-tokens";
 import { type DocumentMatch, findDocumentMatch } from "./document-search";
 import {
-	type DocumentSelection,
 	documentAutoscroll,
+	type DocumentSelection,
 	markedIntervals,
 	moveSelectionOnBoundaries,
 	selectionRange,
 	selectOffset,
 } from "./document-selection";
+import { DocumentSearch } from "./DocumentSearch";
+import { DocumentSourceStatus } from "./DocumentSourceStatus";
+import { DocumentTextFragment } from "./DocumentTextFragment";
 
 export interface DocumentCodeBodyProps {
 	document: TextDocumentRef;

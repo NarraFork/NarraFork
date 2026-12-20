@@ -29,9 +29,9 @@
 import { X509Certificate } from "node:crypto";
 import {
 	EXECUTOR_PLATFORMS,
+	executorInstalledFilename,
 	type ExecutorInstallTarget,
 	type ExecutorPlatform,
-	executorInstalledFilename,
 	executorPublishedFilename,
 	getExecutorPlatformInfo,
 } from "@shared/executor";

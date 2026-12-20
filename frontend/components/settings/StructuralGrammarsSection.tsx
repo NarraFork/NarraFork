@@ -27,8 +27,7 @@ function formatBytes(bytes: number): string {
 }
 
 type GrammarOperation =
-	| { action: "download" | "remove"; id: string }
-	| { action: "update"; id: string; current: number };
+	{ action: "download" | "remove"; id: string } | { action: "update"; id: string; current: number };
 
 /** StructView never downloads missing grammars during a tool call. */
 export function StructuralGrammarsSection() {

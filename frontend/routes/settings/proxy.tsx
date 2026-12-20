@@ -721,8 +721,7 @@ function GatewayOverrides() {
 
 	// dynamic JSON structure
 	const gatewayConfig = (prefs as any)?.gatewayConfig as
-		| { platforms?: GatewayPlatformLike[] }
-		| undefined;
+		{ platforms?: GatewayPlatformLike[] } | undefined;
 	const platforms = gatewayConfig?.platforms ?? [];
 
 	const saveMut = useMutation({

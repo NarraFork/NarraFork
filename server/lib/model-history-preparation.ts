@@ -216,8 +216,8 @@ export class ModelHistoryPreparation {
 		const outcome: HistoryPreparationOutcome = this.options.signal?.aborted
 			? "cancelled"
 			: this.clock.wall() >= this.deadline ||
-					historyErrorCauses(error).some((cause) => cause instanceof ModelHistoryTimeoutError) ||
-					this.signal.reason instanceof ModelHistoryTimeoutError
+				  historyErrorCauses(error).some((cause) => cause instanceof ModelHistoryTimeoutError) ||
+				  this.signal.reason instanceof ModelHistoryTimeoutError
 				? "timeout"
 				: error === undefined
 					? "success"

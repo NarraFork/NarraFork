@@ -11,8 +11,8 @@ import type { NarratorRound } from "@shared/narrator-rounds";
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { RoundRail } from "./RoundRail";
 import { TICK_HEIGHT_PX, TICK_PITCH_PX } from "./round-rail-geometry";
+import { RoundRail } from "./RoundRail";
 
 function round(seq: number): NarratorRound {
 	return {

@@ -1,7 +1,7 @@
 import {
-	type ConnectedWorker,
 	compiledWorkerSpecifiers,
 	connectCompiledWorker,
+	type ConnectedWorker,
 } from "../../compiled-worker";
 import { hotSafe } from "../../hot-safe";
 import { logger } from "../../logger";

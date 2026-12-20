@@ -1,8 +1,8 @@
 import {
+	measureModelJsonShape,
 	MODEL_JSON_CONTAINER_BYTES,
 	MODEL_JSON_SLOT_BYTES,
 	ModelJsonBudgetError,
-	measureModelJsonShape,
 } from "../../services/agent-runtime/model-history-json";
 import { DISPLAY_PAGE_LIMITS, DisplayPageReadError } from "./display-page-protocol";
 

@@ -14,7 +14,6 @@ import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEFAULT_DATABASE_STORAGE_SCAN_BUDGET_MS } from "../../../services/storage/database-storage-port";
 import {
 	type DatabaseObjectStorageResult,
 	isSqliteBusyError,
@@ -22,6 +21,7 @@ import {
 	loadScanContext,
 	measureTable,
 } from "../../../services/storage-scan-queries";
+import { DEFAULT_DATABASE_STORAGE_SCAN_BUDGET_MS } from "../../../services/storage/database-storage-port";
 import * as pool from "../pool";
 import { resetDbWorkerPoolForTest, shutdownDbWorkerPool } from "../pool";
 import type { StorageScanContextResult } from "../protocol";

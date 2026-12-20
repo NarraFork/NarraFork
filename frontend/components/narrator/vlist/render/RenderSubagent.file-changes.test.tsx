@@ -229,23 +229,22 @@ describe("subagent file-change rendering", () => {
 		expect(inside.textContent).not.toContain("will restore");
 	});
 
-	it.each([
-		{ bashTouchedCount: 4 },
-		{ countsTruncated: true },
-		{ totalUnmeasured: 2 },
-	])("renders summary-only evidence with no file rows: %j", (over) => {
-		const { root, measured } = render(changes({ files: [], totalFiles: 0, ...over }));
-		expect(root.querySelectorAll('[data-testid="subagent-file-change"]')).toHaveLength(0);
-		const summary = root.querySelector<HTMLButtonElement>(
-			'[data-testid="subagent-file-changes-overflow"]',
-		);
-		expect(summary?.textContent?.trim()).not.toBe("");
-		expect(summary?.disabled).toBe(true);
-		if ("bashTouchedCount" in over) expect(summary?.textContent).toContain("4 touched by shell");
-		if ("countsTruncated" in over)
-			expect(summary?.textContent).toContain("totals are lower bounds");
-		expectHeightParity(root, measured.fileChangesHeight);
-	});
+	it.each([{ bashTouchedCount: 4 }, { countsTruncated: true }, { totalUnmeasured: 2 }])(
+		"renders summary-only evidence with no file rows: %j",
+		(over) => {
+			const { root, measured } = render(changes({ files: [], totalFiles: 0, ...over }));
+			expect(root.querySelectorAll('[data-testid="subagent-file-change"]')).toHaveLength(0);
+			const summary = root.querySelector<HTMLButtonElement>(
+				'[data-testid="subagent-file-changes-overflow"]',
+			);
+			expect(summary?.textContent?.trim()).not.toBe("");
+			expect(summary?.disabled).toBe(true);
+			if ("bashTouchedCount" in over) expect(summary?.textContent).toContain("4 touched by shell");
+			if ("countsTruncated" in over)
+				expect(summary?.textContent).toContain("totals are lower bounds");
+			expectHeightParity(root, measured.fileChangesHeight);
+		},
+	);
 
 	it("does not render the legacy warning for exact or mixed current-run evidence", () => {
 		for (const attributionScope of ["exact_attempt", "mixed"] as const) {
@@ -331,53 +330,53 @@ describe("subagent file-change rendering", () => {
 		expect(root.textContent).toContain("lines not measured");
 	});
 
-	it.each([
-		"en",
-		"zh-CN",
-	])("injects the real %s labels into every new file-change field", async (language) => {
-		const i18n = createInstance();
-		await i18n.init({
-			lng: language,
-			fallbackLng: "en",
-			ns: ["narrator", "common"],
-			resources: { en: { narrator: en, common: {} }, "zh-CN": { narrator: zh, common: {} } },
-		});
-		const props = card(
-			changes({
-				files: [{ ...FILE, deviceId: null, workspacePath: null, outsideParentWorkspace: null }],
-				bashTouchedCount: 2,
-				totalUnmeasured: 3,
-				countsTruncated: true,
-				scope: { sourceToolUseId: null },
-			}),
-		);
-		function LocalizedCard() {
-			const { renderLabels } = useVListLabels();
-			return <RenderSubagent {...props} labels={renderLabels.subagent} />;
-		}
-		const root = parse(
-			renderToStaticMarkup(
-				<I18nextProvider i18n={i18n}>
-					<MantineProvider>
-						<LocalizedCard />
-					</MantineProvider>
-				</I18nextProvider>,
-			),
-		);
-		const locale = language === "zh-CN" ? zh : en;
-		for (const key of [
-			"subagentFileChangesLegacyBadge",
-			"subagentFileChangesUnknownDevice",
-			"subagentFileChangesUnknownWorkspace",
-			"subagentFileChangesUnknownCoverage",
-			"subagentFileChangesTruncated",
-		] as const)
-			expect(root.textContent).toContain(locale[key]);
-		expect(root.textContent).toContain(locale.subagentFileChangesEdits.replace("{{count}}", "2"));
-		expect(root.textContent).toContain(
-			locale.subagentFileChangesUnmeasured.replace("{{count}}", "3"),
-		);
-		expect(root.textContent).not.toContain("{{count}}");
-		expectHeightParity(root, props.measured.fileChangesHeight);
-	});
+	it.each(["en", "zh-CN"])(
+		"injects the real %s labels into every new file-change field",
+		async (language) => {
+			const i18n = createInstance();
+			await i18n.init({
+				lng: language,
+				fallbackLng: "en",
+				ns: ["narrator", "common"],
+				resources: { en: { narrator: en, common: {} }, "zh-CN": { narrator: zh, common: {} } },
+			});
+			const props = card(
+				changes({
+					files: [{ ...FILE, deviceId: null, workspacePath: null, outsideParentWorkspace: null }],
+					bashTouchedCount: 2,
+					totalUnmeasured: 3,
+					countsTruncated: true,
+					scope: { sourceToolUseId: null },
+				}),
+			);
+			function LocalizedCard() {
+				const { renderLabels } = useVListLabels();
+				return <RenderSubagent {...props} labels={renderLabels.subagent} />;
+			}
+			const root = parse(
+				renderToStaticMarkup(
+					<I18nextProvider i18n={i18n}>
+						<MantineProvider>
+							<LocalizedCard />
+						</MantineProvider>
+					</I18nextProvider>,
+				),
+			);
+			const locale = language === "zh-CN" ? zh : en;
+			for (const key of [
+				"subagentFileChangesLegacyBadge",
+				"subagentFileChangesUnknownDevice",
+				"subagentFileChangesUnknownWorkspace",
+				"subagentFileChangesUnknownCoverage",
+				"subagentFileChangesTruncated",
+			] as const)
+				expect(root.textContent).toContain(locale[key]);
+			expect(root.textContent).toContain(locale.subagentFileChangesEdits.replace("{{count}}", "2"));
+			expect(root.textContent).toContain(
+				locale.subagentFileChangesUnmeasured.replace("{{count}}", "3"),
+			);
+			expect(root.textContent).not.toContain("{{count}}");
+			expectHeightParity(root, props.measured.fileChangesHeight);
+		},
+	);
 });

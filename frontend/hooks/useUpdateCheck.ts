@@ -6,7 +6,7 @@ import {
 import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import i18n from "i18next";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, api, authorizedFetch, readFetchError } from "../lib/api";
+import { api, ApiError, authorizedFetch, readFetchError } from "../lib/api";
 import {
 	sameUpdateSource,
 	settingsSourceIdentity,

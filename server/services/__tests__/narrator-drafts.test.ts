@@ -50,45 +50,45 @@ afterAll(async () => {
 });
 
 describe("per-user narrator drafts", () => {
-	test.each([
-		"",
-		" \n\t",
-	])("empty rich drafts persist and return the same tombstone: %j", async (text) => {
-		await seedUser("rich-user");
-		await seedNarrator("rich-narrator");
-		const document: ComposerDocument = {
-			version: 1,
-			paragraphs: [{ children: text ? [{ type: "text", text }] : [] }],
-			assets: [],
-		};
-		const saved = await updateNarratorDraft(
-			"rich-user",
-			"rich-narrator",
-			text,
-			"tab",
-			[],
-			document,
-		);
-		expect(saved).toMatchObject({
-			hasDraft: false,
-			text: "",
-			composerDocument: undefined,
-			revision: 1,
-			previousHasDraft: false,
-		});
-		const { previousHasDraft: _previous, continues: _continues, ...state } = saved;
-		expect(await getNarratorDraft("rich-user", "rich-narrator")).toEqual(state);
-		expect(await getNarratorDraftMetadata("rich-user", "rich-narrator")).toEqual({
-			hasDraft: false,
-			revision: 1,
-			updatedAt: state.updatedAt,
-		});
-		expect(await narratorHasDraft("rich-user", "rich-narrator")).toBe(false);
-		expect(await getNarratorIdsWithDraft("rich-user", ["rich-narrator"])).toEqual(new Set());
-		const row = await db.select().from(narratorDrafts).get();
-		expect(row?.composerDocument).toBeNull();
-		expect(row?.text).toBe("");
-	});
+	test.each(["", " \n\t"])(
+		"empty rich drafts persist and return the same tombstone: %j",
+		async (text) => {
+			await seedUser("rich-user");
+			await seedNarrator("rich-narrator");
+			const document: ComposerDocument = {
+				version: 1,
+				paragraphs: [{ children: text ? [{ type: "text", text }] : [] }],
+				assets: [],
+			};
+			const saved = await updateNarratorDraft(
+				"rich-user",
+				"rich-narrator",
+				text,
+				"tab",
+				[],
+				document,
+			);
+			expect(saved).toMatchObject({
+				hasDraft: false,
+				text: "",
+				composerDocument: undefined,
+				revision: 1,
+				previousHasDraft: false,
+			});
+			const { previousHasDraft: _previous, continues: _continues, ...state } = saved;
+			expect(await getNarratorDraft("rich-user", "rich-narrator")).toEqual(state);
+			expect(await getNarratorDraftMetadata("rich-user", "rich-narrator")).toEqual({
+				hasDraft: false,
+				revision: 1,
+				updatedAt: state.updatedAt,
+			});
+			expect(await narratorHasDraft("rich-user", "rich-narrator")).toBe(false);
+			expect(await getNarratorIdsWithDraft("rich-user", ["rich-narrator"])).toEqual(new Set());
+			const row = await db.select().from(narratorDrafts).get();
+			expect(row?.composerDocument).toBeNull();
+			expect(row?.text).toBe("");
+		},
+	);
 
 	test("removing the last attachment clears layout in the response and storage", async () => {
 		await seedUser("rich-user");

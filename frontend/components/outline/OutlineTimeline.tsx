@@ -32,8 +32,8 @@ import { useOutlineTimeline, useRevertOutlineCommit } from "../../hooks/useOutli
 import { describeApiError } from "../../lib/api-error";
 import { formatFullLocaleDateTime, formatSmartTime } from "../../lib/format";
 import { timelineOldestFirst, timelinePosition } from "../../lib/outline-view";
-import classes from "./Outline.module.css";
 import { useOutlineHost } from "./outline-host";
+import classes from "./Outline.module.css";
 
 /** Who wrote a commit, as a short label. */
 export function commitActorLabel(commit: OutlineCommitSummary, t: TFunction): string {

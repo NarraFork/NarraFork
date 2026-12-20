@@ -51,12 +51,10 @@ const { MobileToolPanelHost } = await import("./MobileToolPanelHost");
 const { narratorDockComponents } = await import("./dock/panels");
 const { NarratorDockProvider } = await import("./dock/NarratorDockContext");
 const { workspacePanelComponents } = await import("./workspace/panels");
-const { createWorkspaceDockStore, WorkspaceDockProvider } = await import(
-	"./workspace/workspace-dock"
-);
-const { createTeamHighlightStore, TeamSessionContext } = await import(
-	"../teams/team-session-context"
-);
+const { createWorkspaceDockStore, WorkspaceDockProvider } =
+	await import("./workspace/workspace-dock");
+const { createTeamHighlightStore, TeamSessionContext } =
+	await import("../teams/team-session-context");
 
 let root: Root;
 let client: QueryClient;

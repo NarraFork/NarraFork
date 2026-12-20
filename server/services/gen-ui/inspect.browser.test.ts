@@ -6,7 +6,7 @@ import { LocalBackend } from "@server/lib/agent/execution/local-backend";
 import type { ToolContext } from "@server/lib/agent/types";
 import type { WorkspaceContext } from "@shared/workspace-context";
 import { workspaceKey } from "./files";
-import { type InspectionDependencies, inspectGenUi } from "./inspect";
+import { inspectGenUi, type InspectionDependencies } from "./inspect";
 import type { InspectionToolRecord } from "./inspection-target";
 import type { KitSnapshot } from "./kit";
 import type { KitToolEnvironment } from "./kit-runtime";

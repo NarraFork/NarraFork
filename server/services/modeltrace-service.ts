@@ -850,15 +850,14 @@ async function launchProbe(
 		await narratorPersistence.updateStatus(id, "working", { setTurnStart: true, substatus: [] });
 		let progress: Round["progress"];
 		if (plan.calibrate) {
-			const states = slots.map(
-				(slot): ModelTraceSampleProgress =>
-					slot
-						? {
-								state: "complete",
-								attempt: slot.attempt,
-								text: slot.sample.text.slice(0, MAX_PROGRESS_TEXT),
-							}
-						: { state: "pending" },
+			const states = slots.map((slot): ModelTraceSampleProgress =>
+				slot
+					? {
+							state: "complete",
+							attempt: slot.attempt,
+							text: slot.sample.text.slice(0, MAX_PROGRESS_TEXT),
+						}
+					: { state: "pending" },
 			);
 			const card = await report(id, {
 				type: "modeltrace_result",

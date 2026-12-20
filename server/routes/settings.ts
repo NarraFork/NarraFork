@@ -8,8 +8,8 @@ import {
 	MAX_CUSTOM_DANGER_RULES,
 } from "@shared/custom-danger-rules";
 import {
-	type ExecutorRoutesResponse,
 	executorRouteSettingsSchema,
+	type ExecutorRoutesResponse,
 	mergeExecutorRouteSettings,
 } from "@shared/executor-routes";
 import { parseModelId } from "@shared/model-id";
@@ -2248,13 +2248,11 @@ settingsRoutes.post("/generate-tls", requireAdmin, async (c) => {
 });
 
 const addRetryRuleSchema = retryRuleFields
-	.transform(
-		(fields): z.input<typeof retryRuleSchema> => ({
-			...fields,
-			id: generateShortId(),
-			enabled: true,
-		}),
-	)
+	.transform((fields): z.input<typeof retryRuleSchema> => ({
+		...fields,
+		id: generateShortId(),
+		enabled: true,
+	}))
 	.pipe(retryRuleSchema);
 
 settingsRoutes.post("/retry-rules", requireAdmin, async (c) => {

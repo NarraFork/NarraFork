@@ -151,7 +151,7 @@ import {
 import { canonicalizeToolName, isBashToolName, isValidToolName } from "./tool-name";
 import { toolRegistry } from "./tool-registry";
 import { DANGER_REFLECTION_TOOLS } from "./tools/danger-reflection";
-import { replace as applyEditReplacement, findReplaceMatch } from "./tools/edit";
+import { findReplaceMatch, replace as applyEditReplacement } from "./tools/edit";
 import { readFileText } from "./tools/encoding";
 import {
 	broadcastPlanReflectionProgress,
@@ -1729,9 +1729,8 @@ async function runDangerReflectionLoop(
 	isCurrentDangerPause: () => boolean,
 ): Promise<ReflectionLoopObservation> {
 	const locale = (parentConfig.locale as Locale) ?? "en";
-	const { broadcastDangerReflectionProgress } = await import(
-		"@server/services/narrator-permission"
-	);
+	const { broadcastDangerReflectionProgress } =
+		await import("@server/services/narrator-permission");
 	return runReflectionLoop({
 		parentConfig,
 		rows,
@@ -1982,9 +1981,8 @@ export async function resolveExitPlanModeReflection(
 	recoveryGate?: PersistedRecoveryGate,
 ): Promise<ExitPlanReflectionGateResult> {
 	const locale = (config.locale as Locale) ?? "en";
-	const { loadPlanFileReadPolicy, resolveExitPlanModeInputWithBackend } = await import(
-		"@server/services/narrator-permission"
-	);
+	const { loadPlanFileReadPolicy, resolveExitPlanModeInputWithBackend } =
+		await import("@server/services/narrator-permission");
 	const planReadPolicy = await loadPlanFileReadPolicy(config.narratorId);
 	// The ExitPlanMode call: an outline plan's review is written for it and handed on by it.
 	const toolCallId =
@@ -3546,9 +3544,9 @@ async function* agentLoopInMetadataSnapshot(
 			// its own wording (review round 1 N4). A plan-file cycle keeps the file's (S7).
 			const outlineView =
 				config.taskBackend === "outline"
-					? await (await import("@server/services/outline-plan-mode")).outlinePlanPromptRoot(
-							config.narratorId,
-						)
+					? await (
+							await import("@server/services/outline-plan-mode")
+						).outlinePlanPromptRoot(config.narratorId)
 					: null;
 			queueLoopInjection({
 				source: "relaxed_plan",
@@ -4369,15 +4367,18 @@ async function* agentLoopInMetadataSnapshot(
 			const orderedAssistantContent = (historyTools: readonly AgentToolUse[]): ContentBlock[] =>
 				outputContent.orderedContent([
 					...historyTools.map((tool): ContentBlock => ({ type: "tool_use", ...tool })),
-					...(collectCompletedWebSearches(webSearchAccum) ?? []).map(
-						(block): ContentBlock => ({ type: "web_search", ...block }),
-					),
-					...(collectCompletedImageGenerations(imageGenAccum) ?? []).map(
-						(block): ContentBlock => ({ type: "image_generation", ...block }),
-					),
-					...redactedThinkingBlocks.map(
-						(block): ContentBlock => ({ type: "redacted_thinking", ...block }),
-					),
+					...(collectCompletedWebSearches(webSearchAccum) ?? []).map((block): ContentBlock => ({
+						type: "web_search",
+						...block,
+					})),
+					...(collectCompletedImageGenerations(imageGenAccum) ?? []).map((block): ContentBlock => ({
+						type: "image_generation",
+						...block,
+					})),
+					...redactedThinkingBlocks.map((block): ContentBlock => ({
+						type: "redacted_thinking",
+						...block,
+					})),
 				]);
 			// Gates on this step's calls read the step as it stands when they start.
 			openStep = {

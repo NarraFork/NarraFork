@@ -28,7 +28,9 @@ describe("frozen artifact formatting", () => {
 		const bank = "server/lib/modeltrace/unified_bank.json";
 		const inputs = [`${artifacts}/**/*.json`, bank];
 		const selected = execFileSync(process.execPath, ["fmt", "--list-files", ...inputs], options);
-		expect(selected.trim().replaceAll("\\", "/").split(/\r?\n/).sort()).toEqual([...files, bank].sort());
+		expect(selected.trim().replaceAll("\\", "/").split(/\r?\n/).sort()).toEqual(
+			[...files, bank].sort(),
+		);
 		execFileSync(process.execPath, ["fmt", "--check", ...inputs], options);
 	});
 

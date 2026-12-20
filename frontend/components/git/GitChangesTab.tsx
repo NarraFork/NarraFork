@@ -16,7 +16,6 @@ import {
 	Tooltip,
 	VisuallyHidden,
 } from "@mantine/core";
-
 import {
 	IconCheck,
 	IconFilter,
@@ -55,21 +54,29 @@ import {
 } from "../../hooks/useGit";
 import { useGitFolderPrefs } from "../../hooks/useGitFolderPrefs";
 import { useGitStatusFilter } from "../../hooks/useGitStatusFilter";
-import { useGitStatusPageStats } from "../../hooks/useGitStatusPageStats";
 import { useGitStatusPages } from "../../hooks/useGitStatusPages";
+import { useGitStatusPageStats } from "../../hooks/useGitStatusPageStats";
 import { useGitViewMode } from "../../hooks/useGitViewMode";
 import { ApiError } from "../../lib/api/client";
 import {
 	GIT_FILE_ACTION_MAX_FILES,
-	type GitTarget,
 	gitCanWrite,
+	type GitTarget,
 	gitTargetKey,
 } from "../../lib/api/git";
 import { formatLocaleDateTime } from "../../lib/intl-format";
 import { observePageLifecycle } from "../../lib/page-lifecycle";
 import { useConfirmDialog } from "../common/confirm-dialog-context";
 import { buildAttributionLabels } from "./attribution-label";
-import classes from "./GitChangesTab.module.css";
+import {
+	GIT_CHANGES_ROW_HEIGHT,
+	type GitChangesDisplayFile as DisplayFile,
+	type GitChangesListConfig,
+	type GitChangesRow,
+} from "./git-changes-list-model";
+import { gitFileBadgeChar, type GitFileSection } from "./git-file-status";
+import { formatGitSectionCount } from "./git-status-counts";
+import { type GitStatusFilterChar, visibleFilterChars } from "./git-status-filter";
 import { GitFileDiff } from "./GitFileDiff";
 import { GitLineStatsSummary } from "./GitLineStatsSummary";
 import { GitStagingWorkspace } from "./GitStagingLists";
@@ -80,16 +87,8 @@ import {
 	STATUS_BADGE_WIDTH,
 	TreeRow,
 } from "./GitTreeRow";
-import {
-	type GitChangesDisplayFile as DisplayFile,
-	GIT_CHANGES_ROW_HEIGHT,
-	type GitChangesListConfig,
-	type GitChangesRow,
-} from "./git-changes-list-model";
-import { type GitFileSection, gitFileBadgeChar } from "./git-file-status";
-import { formatGitSectionCount } from "./git-status-counts";
-import { type GitStatusFilterChar, visibleFilterChars } from "./git-status-filter";
 import { useGitChangesList } from "./useGitChangesList";
+import classes from "./GitChangesTab.module.css";
 
 type Translate = (key: string, opts?: Record<string, unknown>) => string;
 

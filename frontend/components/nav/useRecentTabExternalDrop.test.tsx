@@ -14,8 +14,8 @@ import {
 import type { RecentTabDropRow } from "./recent-tab-drop-target";
 import {
 	type RecentTabExternalDropState,
-	type UseRecentTabExternalDropOptions,
 	useRecentTabExternalDrop,
+	type UseRecentTabExternalDropOptions,
 } from "./useRecentTabExternalDrop";
 
 let root: Root;

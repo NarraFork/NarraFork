@@ -21,9 +21,9 @@ import {
 } from "@shared/subagent-nested";
 import { parseHTML } from "linkedom";
 import { renderToStaticMarkup } from "react-dom/server";
+import { extractDataRevision } from "../measure-cache";
 import { measureSubagentCard, type SubagentCardData } from "../measure/measure-subagent";
 import { installCanvasStub } from "../measure/test-canvas-stub";
-import { extractDataRevision } from "../measure-cache";
 import { adaptSegment } from "../segment-adapter";
 import { patchSubagentNested } from "../vlist-live-patch";
 import { RenderSubagent } from "./RenderSubagent";

@@ -461,9 +461,8 @@ describe("offline database repair", () => {
 	test("an explicit repair startup verifies the WAL recovery before clearing the finding", async () => {
 		process.env.NARRAFORK_DB_REPAIR = "1";
 		const lifecycle = await newSeededLifecycle();
-		const { recordCorruptionFinding, readPendingDatabaseRepair } = await import(
-			"../../integrity-state"
-		);
+		const { recordCorruptionFinding, readPendingDatabaseRepair } =
+			await import("../../integrity-state");
 		expect(recordCorruptionFinding(finding).action).toBe("recorded");
 		const resilience = await import("../../../lib/db-resilience");
 		const full = spyOn(resilience, "checkIntegrity");
@@ -504,9 +503,8 @@ describe("offline database repair", () => {
 		process.env.NARRAFORK_DB_REPAIR = "1";
 		// The failure this pins: retrying an unrepairable database forever turned one bad file into a
 		// permanently unbootable server, because each attempt costs minutes and a full-size copy.
-		const { MAX_AUTOMATIC_REPAIR_ATTEMPTS, writePendingDatabaseRepair } = await import(
-			"../../integrity-state"
-		);
+		const { MAX_AUTOMATIC_REPAIR_ATTEMPTS, writePendingDatabaseRepair } =
+			await import("../../integrity-state");
 		expect(
 			writePendingDatabaseRepair({
 				mode: "full",

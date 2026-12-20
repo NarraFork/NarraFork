@@ -24,7 +24,6 @@ import { IconArrowLeft, IconDownload, IconSearch } from "@tabler/icons-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError } from "../../lib/api";
-import classes from "./AddProviderPage.module.css";
 import {
 	hasDetectedLocalSources,
 	LOCAL_IMPORT_SOURCE_LABELS,
@@ -48,6 +47,7 @@ import {
 	searchProviderPresets,
 	useProviderPresets,
 } from "./provider-catalog";
+import classes from "./AddProviderPage.module.css";
 
 const PROTOCOL_KEYS: Record<AddProviderType, string> = {
 	"anthropic-messages": "addProviderAnthropicMessages",

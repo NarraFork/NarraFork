@@ -51,7 +51,6 @@ import {
 import { lazy, type ReactNode, Suspense, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AskUserQuestionBanner, coerceQuestions } from "../narrator/question/AskUserQuestionBanner";
-import { MergeRequestButton } from "./TeamMergeRequest";
 import {
 	type AttentionEntry,
 	type AttentionSource,
@@ -67,6 +66,7 @@ import {
 	MONO,
 	TABULAR,
 } from "./team-page-ui";
+import { MergeRequestButton } from "./TeamMergeRequest";
 
 const MarkdownContent = lazy(() =>
 	import("../narrator/markdown/MarkdownContent").then((module) => ({

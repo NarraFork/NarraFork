@@ -285,23 +285,23 @@ describe("canonical independent main mirror", () => {
 			"notes",
 		]);
 	});
-	test.each([
-		true,
-		false,
-	])("build metadata version mirrors canonical assets (patch=%s)", async (withPatch) => {
-		const f = mirrorFixture(withPatch, true, "1.2.0+build.42");
-		const receipt = await mirrorPublishedGitHubRelease(options(f));
-		expect(receipt.status).toBe("MIRRORED");
-		expect(receipt.tag).toBe("v1.2.0+build.42");
-		expect(receipt.snapshotCommitted).toBe(true);
-		expect(f.committed?.targetVersion).toBe("1.2.0+build.42");
-		for (const asset of f.committed?.assets ?? []) {
-			const expected = asset.kind === "notes" ? Buffer.from(f.notesRaw) : f.raw.get(asset.name);
-			expect(f.stored.get(asset.sha256)).toEqual(expected);
-		}
-		expect(receipt.uploaded.some((name) => name.includes("+build.42"))).toBe(true);
-		expect(receipt.uploaded).toContain(f.name);
-	});
+	test.each([true, false])(
+		"build metadata version mirrors canonical assets (patch=%s)",
+		async (withPatch) => {
+			const f = mirrorFixture(withPatch, true, "1.2.0+build.42");
+			const receipt = await mirrorPublishedGitHubRelease(options(f));
+			expect(receipt.status).toBe("MIRRORED");
+			expect(receipt.tag).toBe("v1.2.0+build.42");
+			expect(receipt.snapshotCommitted).toBe(true);
+			expect(f.committed?.targetVersion).toBe("1.2.0+build.42");
+			for (const asset of f.committed?.assets ?? []) {
+				const expected = asset.kind === "notes" ? Buffer.from(f.notesRaw) : f.raw.get(asset.name);
+				expect(f.stored.get(asset.sha256)).toEqual(expected);
+			}
+			expect(receipt.uploaded.some((name) => name.includes("+build.42"))).toBe(true);
+			expect(receipt.uploaded).toContain(f.name);
+		},
+	);
 	test("no-patch current release mirrors its full binary even with unrelated old v999 data", async () => {
 		const f = mirrorFixture(false);
 		f.stored.set(sha("historical-v999"), Buffer.from("unrelated old data"));

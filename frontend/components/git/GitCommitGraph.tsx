@@ -20,9 +20,8 @@ import {
 	useGitGraphHeight,
 } from "../../hooks/useGitGraphHeight";
 import { api } from "../../lib/api";
-import { type GitLogEntry, type GitTarget, gitBasePath, gitTargetKey } from "../../lib/api/git";
+import { gitBasePath, type GitLogEntry, type GitTarget, gitTargetKey } from "../../lib/api/git";
 import { buildCommitPreviewBrowserHref } from "../../lib/git-commit-preview-navigation";
-import { GitCommitDetailModal } from "./GitCommitDetailModal";
 import {
 	buildRowCircles,
 	buildRowSvgPaths,
@@ -32,6 +31,7 @@ import {
 	graphRowWidth,
 	layoutCommitGraph,
 } from "./git-graph-layout";
+import { GitCommitDetailModal } from "./GitCommitDetailModal";
 
 const MESSAGE_CLAMP = 200;
 

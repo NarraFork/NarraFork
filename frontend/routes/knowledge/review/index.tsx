@@ -34,17 +34,17 @@ import {
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import cardClasses from "../../../components/knowledge/KnowledgeCards.module.css";
 import { ReviewScopeNotice } from "../../../components/knowledge/ReviewScopeNotice";
 import { SubmissionStatusBadge } from "../../../components/knowledge/SubmissionStatusBadge";
 import { useKnowledgeCollections, useKnowledgeSubmissions } from "../../../hooks/useKnowledge";
 import type { KnowledgeSubmissionListItem } from "../../../lib/api";
 import { formatLocaleDateTime } from "../../../lib/intl-format";
 import {
-	type KnowledgeReviewStatusFilter,
 	knowledgeRequestDestination,
+	type KnowledgeReviewStatusFilter,
 	parseKnowledgeReviewSearch,
 } from "../../../lib/knowledge-review-nav";
+import cardClasses from "../../../components/knowledge/KnowledgeCards.module.css";
 
 export const Route = createFileRoute("/knowledge/review/")({
 	component: ReviewInboxPage,

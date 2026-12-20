@@ -68,9 +68,7 @@ export interface InterchangeToolUseBlock {
 
 export type InterchangeUserBlock = InterchangeTextBlock | InterchangeImageBlock;
 export type InterchangeAssistantBlock =
-	| InterchangeTextBlock
-	| InterchangeReasoningBlock
-	| InterchangeToolUseBlock;
+	InterchangeTextBlock | InterchangeReasoningBlock | InterchangeToolUseBlock;
 
 export interface InterchangeUserMessage {
 	role: "user";

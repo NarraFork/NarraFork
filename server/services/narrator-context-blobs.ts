@@ -30,7 +30,7 @@
 import type { Database } from "bun:sqlite";
 import type { ContextCharCache } from "@shared/context-composition";
 import type { ContextUsageSnapshot } from "@shared/context-usage";
-import { type AnyColumn, and, eq, inArray, isNotNull, or, type SQL, sql } from "drizzle-orm";
+import { and, type AnyColumn, eq, inArray, isNotNull, or, type SQL, sql } from "drizzle-orm";
 import type { BaseSQLiteDatabase } from "drizzle-orm/sqlite-core";
 import { narratorContextBlobs, narrators } from "../db/schema";
 import type { ContextQuery } from "./context-composition-history";

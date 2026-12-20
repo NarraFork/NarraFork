@@ -49,8 +49,8 @@ import { MarkdownImage } from "../../markdown/MarkdownImage";
 import { MarkdownLink } from "../../markdown/MarkdownLink";
 import {
 	MermaidViewBodyKeyContext,
-	MermaidViewRowScopeContext,
 	mermaidViewId,
+	MermaidViewRowScopeContext,
 } from "../../markdown/mermaid-view-state";
 import { getKatexRuntime, subscribeKatexPaint } from "../katex-runtime";
 import { MEASURE_MARKDOWN_CODE_PADDING } from "../measure/measure-markdown";
@@ -87,16 +87,16 @@ import { CaretFiller } from "./caret-filler";
 import {
 	FragmentGap,
 	LINE_FRAGMENTS_STYLE,
-	LineFragments,
 	lineChipAttribute,
+	LineFragments,
 } from "./line-fragments";
 import { MarkdownLineFragments } from "./MarkdownLineFragments";
 import { staticInlineMarkupCache } from "./static-inline-markup";
 import {
 	graphemeAnimAge,
+	splitFragmentForAnim,
 	type StreamAnimFrame,
 	StreamAnimStore,
-	splitFragmentForAnim,
 } from "./stream-token-anim";
 
 /**

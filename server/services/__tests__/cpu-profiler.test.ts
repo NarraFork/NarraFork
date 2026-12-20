@@ -122,14 +122,13 @@ test("shutdown cancels an owned recording and fences new ones", async () => {
 	}
 });
 
-test.each([
-	"argv",
-	"BUN_OPTIONS",
-])("Bun CLI sampling via %s writes a usable profile after online refusal", async (via) => {
-	const home = await mkdtemp(join(testEnvironment.isolatedHome, "cli-profiler-"));
-	try {
-		const args = ["--cpu-prof", "--cpu-prof-name=cli.cpuprofile"];
-		const source = `
+test.each(["argv", "BUN_OPTIONS"])(
+	"Bun CLI sampling via %s writes a usable profile after online refusal",
+	async (via) => {
+		const home = await mkdtemp(join(testEnvironment.isolatedHome, "cli-profiler-"));
+		try {
+			const args = ["--cpu-prof", "--cpu-prof-name=cli.cpuprofile"];
+			const source = `
 			import { CpuProfiler } from ${profilerImport};
 			function burnFixtureCpu() {
 				const end = Date.now() + 150;
@@ -144,21 +143,22 @@ test.each([
 			}
 			burnFixtureCpu();
 		`;
-		const result = await safeSpawn({
-			cmd: [process.execPath, ...(via === "argv" ? args : []), "-e", source],
-			cwd: home,
-			env: { ...process.env, BUN_OPTIONS: via === "BUN_OPTIONS" ? args.join(" ") : "" },
-			timeout: 5_000,
-			maxOutputBytes: 8_192,
-		});
-		expect(result.exitCode).toBe(0);
-		expect(result.stdout.trim()).toBe("CPU profiling is unavailable");
-		const profile = JSON.parse(await readFile(join(home, "cli.cpuprofile"), "utf8"));
-		const hotNode = profile.nodes.find(
-			(node: Profiler.ProfileNode) => node.callFrame.functionName === "burnFixtureCpu",
-		);
-		expect(profile.samples).toContain(hotNode?.id);
-	} finally {
-		await rm(home, { recursive: true, force: true });
-	}
-});
+			const result = await safeSpawn({
+				cmd: [process.execPath, ...(via === "argv" ? args : []), "-e", source],
+				cwd: home,
+				env: { ...process.env, BUN_OPTIONS: via === "BUN_OPTIONS" ? args.join(" ") : "" },
+				timeout: 5_000,
+				maxOutputBytes: 8_192,
+			});
+			expect(result.exitCode).toBe(0);
+			expect(result.stdout.trim()).toBe("CPU profiling is unavailable");
+			const profile = JSON.parse(await readFile(join(home, "cli.cpuprofile"), "utf8"));
+			const hotNode = profile.nodes.find(
+				(node: Profiler.ProfileNode) => node.callFrame.functionName === "burnFixtureCpu",
+			);
+			expect(profile.samples).toContain(hotNode?.id);
+		} finally {
+			await rm(home, { recursive: true, force: true });
+		}
+	},
+);

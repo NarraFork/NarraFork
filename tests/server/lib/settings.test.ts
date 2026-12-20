@@ -7,12 +7,12 @@ import { getNarraforkHome } from "../../../server/lib/narrafork-home";
 import {
 	deepMerge,
 	getDefaults,
-	settings as liveSettings,
 	type McpServerConfig,
 	normalizeMcpServerIds,
 	parseSettingsText,
 	reloadSettings,
 	saveSettings,
+	settings as liveSettings,
 	stripObsoleteSettingsKeys,
 } from "../../../server/lib/settings";
 import { StartupError } from "../../../server/lib/startup-status/startup-error";

@@ -55,10 +55,10 @@ import {
 	shouldIgnoreMessageBlockSelection,
 	useMessageSelection,
 } from "../message/MessageSelectionCtx";
-import { VListRowInteractionControls } from "./VListRowInteractionControls";
 import { useDeferredInteractionMount } from "./vlist-interaction-admission-context";
 import type { VListRowToolActions } from "./vlist-row-actions";
 import type { VListToolMeta } from "./vlist-tool-meta";
+import { VListRowInteractionControls } from "./VListRowInteractionControls";
 
 const SWIPE_REVEAL_WIDTH = 180;
 

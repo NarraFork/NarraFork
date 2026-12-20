@@ -32,8 +32,8 @@ import {
 import { narratorWSManager } from "@frontend/lib/narrator-ws-manager";
 import {
 	createSmoothFollower,
-	type SmoothFollower,
 	shouldSmoothFollow,
+	type SmoothFollower,
 } from "@frontend/lib/smooth-scroll";
 import { Anchor, Box, Group, Loader, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
@@ -49,8 +49,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import {
 	forwardRef,
 	lazy,
-	type MutableRefObject,
 	memo,
+	type MutableRefObject,
 	type ReactNode,
 	type RefObject,
 	Suspense,
@@ -75,22 +75,22 @@ import {
 	useWriteDocumentSources,
 	type WriteDocumentSourceEnsurer,
 } from "../content/useWriteDocumentSources";
-import { HistoryRecoveryPanel } from "../HistoryRecoveryPanel";
 import { ManualOlderHistoryLoad } from "../history/ManualOlderHistoryLoad";
 import {
 	resolveOlderHistoryAutoLoad,
 	resolveOlderHistoryAutoLoadEnabled,
 } from "../history/older-history-auto-load";
+import { HistoryRecoveryPanel } from "../HistoryRecoveryPanel";
 import { useRenderLod } from "../lod/RenderLodCtx";
 import { MermaidViewMemory, MermaidViewMemoryContext } from "../markdown/mermaid-view-state";
-import { type MessageSelectionResolver, useMessageSelection } from "../message/MessageSelectionCtx";
 import { resolveEditorInitialText } from "../message/message-edit-text";
 import type { MessageListHandle, MessageListTailMeta } from "../message/message-list-handle";
+import { type MessageSelectionResolver, useMessageSelection } from "../message/MessageSelectionCtx";
 import { isForeignSubagentRow } from "../message/nested-rows";
-import { NarratorMessageListSkeleton } from "../NarratorMessageListSkeleton";
 import { findLatestSpecTasksToolUseId } from "../narrator-message-helpers";
 import type { NarratorMsg, PermissionCallbacks } from "../narrator-panel-types";
 import { useNarratorPanelVisible } from "../narrator-panel-visibility";
+import { NarratorMessageListSkeleton } from "../NarratorMessageListSkeleton";
 import { getGlobalSwipeAnchor, subscribeGlobalSwipeAnchor } from "../scroll/swipeState";
 import { useTeamConversationMode } from "../team-conversation-mode";
 import { useToolCallInspectorHost } from "../tool-call/tool-call-inspector-host";
@@ -117,20 +117,20 @@ import {
 	ReasoningTranslationVisibilityContext,
 	useReasoningTranslationVisibility,
 } from "./reasoning-translation-visibility";
-import { GenUiRequestLayoutContext } from "./render/RenderToolCall";
 import { resolveRenderExtra } from "./render-registry";
-import type { RoundRailLabels } from "./round-rail/RoundRail";
-import { RoundRail } from "./round-rail/RoundRail";
+import { GenUiRequestLayoutContext } from "./render/RenderToolCall";
 import {
 	readRoundFavorites,
 	toggleRoundFavorite as toggleRoundFavoriteSeq,
 	writeRoundFavorites,
 } from "./round-rail/round-rail-favorites";
 import { resolveActiveRoundIndex } from "./round-rail/round-rail-geometry";
+import type { RoundRailLabels } from "./round-rail/RoundRail";
+import { RoundRail } from "./round-rail/RoundRail";
 import { narratorRoundsQueryKey, useNarratorRounds } from "./round-rail/useNarratorRounds";
 import { useRoundPreviews } from "./round-rail/useRoundPreviews";
 import { resolveTextExpansionPreference } from "./segment-adapter";
-import { type UsePretextDocumentResult, usePretextDocument } from "./usePretextDocument";
+import { usePretextDocument, type UsePretextDocumentResult } from "./usePretextDocument";
 import { useReasoningTranslationLivePatches } from "./useReasoningTranslationLivePatches";
 import { useVListContentView } from "./useVListContentView";
 import { useVListLabels } from "./useVListLabels";
@@ -144,8 +144,6 @@ import {
 } from "./useVListToolDetails";
 import { useVListTraceBindings } from "./useVListTraceBindings";
 import { useVListWindowRows } from "./useVListWindowRows";
-import { VListContentViewModal } from "./VListContentViewModal";
-import { HistoryDetailContext, useVListHistoryDetail } from "./VListHistoryDetail";
 import { useVListAskInPassing } from "./vlist-ask-in-passing-bridge";
 import { askInPassingBlock } from "./vlist-ask-in-passing-sync";
 import { resolveVListBlockTarget, toolUseIdFromBlockId } from "./vlist-block-target";
@@ -155,8 +153,8 @@ import { installVListCopyHandler } from "./vlist-copy-text";
 import type { VListDataSource } from "./vlist-data-source";
 import {
 	buildDrillSnapshots,
-	type DrillRowSnapshot,
 	diffDrillSnapshots,
+	type DrillRowSnapshot,
 } from "./vlist-drill-morph";
 import {
 	drillBorderKeyframesFrom,
@@ -188,14 +186,14 @@ import {
 } from "./vlist-exact-layout";
 import {
 	ownerRequestKey,
-	type RowInteraction,
-	type RowToggles,
 	resolveItemViewTargets,
 	resolveRowOpenState,
 	resolveTraceRowCardData,
 	resolveTraceRowViewTargets,
+	type RowInteraction,
 	rowInteractionSig,
 	rowSelectionBlockIds,
+	type RowToggles,
 	sameRowInteraction,
 	TRACE_ROW_INTERACTION_KINDS,
 } from "./vlist-exact-row-state";
@@ -334,8 +332,8 @@ import {
 import {
 	beginRowPayloadFrame,
 	commitRowPayloadFrame,
-	type RowPayloadReuseState,
 	reuseRowPayload,
+	type RowPayloadReuseState,
 } from "./vlist-row-payload-reuse";
 import {
 	buildSelectionIndex,
@@ -361,6 +359,8 @@ import { createVListVisibleViewport } from "./vlist-visible-viewport";
 import { createVisualStateStore } from "./vlist-visual-state";
 import { bucketViewportHeight } from "./vlist-width-settle";
 import type { WindowRowProjection } from "./vlist-window-row-reuse";
+import { VListContentViewModal } from "./VListContentViewModal";
+import { HistoryDetailContext, useVListHistoryDetail } from "./VListHistoryDetail";
 
 // Editing chrome is lazy: a list that is only being read never pays for the
 // editor's module graph (attachment thumbs, upload flow) or the modal.
@@ -1619,8 +1619,7 @@ export const PretextExactMessageList = memo(
 						},
 						onToggleItems: () => {
 							const measured = measuredByKeyRef.current.get(key) as
-								| { header?: { opened?: boolean } }
-								| undefined;
+								{ header?: { opened?: boolean } } | undefined;
 							captureFoldBefore(key);
 							setInteraction((prev) =>
 								setVListExpanded(prev, key, !(measured?.header?.opened ?? false)),
@@ -1641,8 +1640,7 @@ export const PretextExactMessageList = memo(
 							// reasoning body, has nothing to retain.
 							if (rowKey !== undefined) {
 								const measured = measuredByKeyRef.current.get(key) as
-									| { rows?: readonly { key: string; cardMeasured?: unknown }[] }
-									| undefined;
+									{ rows?: readonly { key: string; cardMeasured?: unknown }[] } | undefined;
 								const row = measured?.rows?.find((r) => r.key === rowKey);
 								// Without a capture (reduced motion or unavailable geometry), no
 								// resize op will run and no onDone will release the card. Commit
@@ -3407,8 +3405,7 @@ export const PretextExactMessageList = memo(
 					// the rows above, so the two can never disagree.
 					nested: captureFoldNestedRows(keys, (key) => {
 						const measured = measuredByKeyRef.current.get(key) as
-							| { rows?: readonly { key: string; top: number; blockHeight: number }[] }
-							| undefined;
+							{ rows?: readonly { key: string; top: number; blockHeight: number }[] } | undefined;
 						return measured?.rows;
 					}),
 					documentRevision: revision,

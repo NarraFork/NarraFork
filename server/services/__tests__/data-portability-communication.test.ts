@@ -251,69 +251,69 @@ describe("explicit message tasks", () => {
 });
 
 describe("data portability · communication forest", () => {
-	test.each([
-		"current",
-		"legacy",
-	])("%s snapshot preserves explicit NULL and restores exact peers with new IDs", async (format) => {
-		pairFixture();
-		narrator("c", "writer", "a");
-		communicationNode("c", null, null, 4);
-		const preview = await archive();
-		expect(SNAPSHOT_TABLES.sessions).toContain("narrator_communication_nodes");
-		expect(SNAPSHOT_TABLES.sessions).toContain("narrator_communication_peers");
-		alterSnapshot(preview.snapshotPath, (snapshot) => {
+	test.each(["current", "legacy"])(
+		"%s snapshot preserves explicit NULL and restores exact peers with new IDs",
+		async (format) => {
+			pairFixture();
+			narrator("c", "writer", "a");
+			communicationNode("c", null, null, 4);
+			const preview = await archive();
+			expect(SNAPSHOT_TABLES.sessions).toContain("narrator_communication_nodes");
+			expect(SNAPSHOT_TABLES.sessions).toContain("narrator_communication_peers");
+			alterSnapshot(preview.snapshotPath, (snapshot) => {
+				expect(
+					snapshot
+						.query(
+							"SELECT name FROM pragma_table_info('narrator_communication_peers') WHERE name = 'generation'",
+						)
+						.get(),
+				).toBeNull();
+				if (format === "legacy") {
+					snapshot.run(
+						"ALTER TABLE narrator_communication_peers ADD COLUMN generation INTEGER NOT NULL DEFAULT 7 CHECK (generation >= 1)",
+					);
+				}
+				expect(
+					snapshot.query("SELECT COUNT(*) AS n FROM narrator_communication_peers").get(),
+				).toEqual({ n: 1 });
+				expect(
+					snapshot
+						.query(
+							"SELECT original_parent_narrator_id FROM narrator_communication_nodes WHERE narrator_id = 'c'",
+						)
+						.get(),
+				).toEqual({ original_parent_narrator_id: null });
+			});
+			await clearData("sessions");
+			const { db } = await import("../../db");
+			const { currentCommunicationPrincipalTx } = await import("../narrator-communication/access");
+			expect(currentCommunicationPrincipalTx(db, "importer")).toEqual({
+				userId: "importer",
+				isAdmin: true,
+			});
+			const result = await applyImport(preview.token, { include, importingUserId: "importer" });
+			expect(result.communication.nodesInserted).toBe(3);
+			expect(node("b")).toEqual({
+				parent_narrator_id: "a",
+				original_parent_narrator_id: "a",
+				version: 1,
+			});
+			expect(node("c")).toEqual({
+				parent_narrator_id: null,
+				original_parent_narrator_id: null,
+				version: 4,
+			});
+			expect(result.communication.peersRestored).toBe(1);
 			expect(
-				snapshot
-					.query(
-						"SELECT name FROM pragma_table_info('narrator_communication_peers') WHERE name = 'generation'",
-					)
-					.get(),
-			).toBeNull();
-			if (format === "legacy") {
-				snapshot.run(
-					"ALTER TABLE narrator_communication_peers ADD COLUMN generation INTEGER NOT NULL DEFAULT 7 CHECK (generation >= 1)",
-				);
-			}
+				sqlite
+					.query("SELECT endpoint_lo, endpoint_hi, created_by FROM narrator_communication_peers")
+					.all(),
+			).toEqual([{ endpoint_lo: "a", endpoint_hi: "b", created_by: "importer" }]);
 			expect(
-				snapshot.query("SELECT COUNT(*) AS n FROM narrator_communication_peers").get(),
-			).toEqual({ n: 1 });
-			expect(
-				snapshot
-					.query(
-						"SELECT original_parent_narrator_id FROM narrator_communication_nodes WHERE narrator_id = 'c'",
-					)
-					.get(),
-			).toEqual({ original_parent_narrator_id: null });
-		});
-		await clearData("sessions");
-		const { db } = await import("../../db");
-		const { currentCommunicationPrincipalTx } = await import("../narrator-communication/access");
-		expect(currentCommunicationPrincipalTx(db, "importer")).toEqual({
-			userId: "importer",
-			isAdmin: true,
-		});
-		const result = await applyImport(preview.token, { include, importingUserId: "importer" });
-		expect(result.communication.nodesInserted).toBe(3);
-		expect(node("b")).toEqual({
-			parent_narrator_id: "a",
-			original_parent_narrator_id: "a",
-			version: 1,
-		});
-		expect(node("c")).toEqual({
-			parent_narrator_id: null,
-			original_parent_narrator_id: null,
-			version: 4,
-		});
-		expect(result.communication.peersRestored).toBe(1);
-		expect(
-			sqlite
-				.query("SELECT endpoint_lo, endpoint_hi, created_by FROM narrator_communication_peers")
-				.all(),
-		).toEqual([{ endpoint_lo: "a", endpoint_hi: "b", created_by: "importer" }]);
-		expect(
-			(sqlite.query("SELECT id FROM narrator_communication_peers").get() as { id: string }).id,
-		).not.toBe("peer-a-b");
-	});
+				(sqlite.query("SELECT id FROM narrator_communication_peers").get() as { id: string }).id,
+			).not.toBe("peer-a-b");
+		},
+	);
 
 	test("the disconnect route accepts newly allocated peer IDs even with a shadowed snapshot rowid", async () => {
 		narrator("a");
@@ -337,9 +337,8 @@ describe("data portability · communication forest", () => {
 		if (!imported) throw new Error("Expected the archive's peer to be restored");
 		expect(imported.id).not.toBe("peer-a-b");
 
-		const { registerNarratorCommunicationRoutes } = await import(
-			"../../routes/narrator-communication"
-		);
+		const { registerNarratorCommunicationRoutes } =
+			await import("../../routes/narrator-communication");
 		const app = new Hono();
 		app.use("*", async (c, next) => {
 			c.set("user", { sub: "importer", role: "admin", iat: 0, exp: Number.MAX_SAFE_INTEGER });

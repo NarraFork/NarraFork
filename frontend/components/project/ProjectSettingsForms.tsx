@@ -238,10 +238,7 @@ export function ProjectBasicsForm({
 }
 
 export type ProjectRuleKey =
-	| "whitelistDirs"
-	| "blacklistDirs"
-	| "commandWhitelist"
-	| "commandBlacklist";
+	"whitelistDirs" | "blacklistDirs" | "commandWhitelist" | "commandBlacklist";
 
 const RULE_KIND = {
 	whitelistDirs: "directoryWhitelist",

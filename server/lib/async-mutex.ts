@@ -12,8 +12,7 @@ import { normalizePathForComparison } from "./platform-path";
 
 /** Outcome of a bounded lock attempt. */
 export type TryAcquireResult<T> =
-	| { acquired: true; value: T }
-	| { acquired: false; waitedMs: number };
+	{ acquired: true; value: T } | { acquired: false; waitedMs: number };
 
 export class AsyncMutex {
 	private locks = new Map<string, Promise<void>>();

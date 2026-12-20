@@ -134,8 +134,8 @@ import { assertToolSpecPaths, toolSpecPathError } from "../lib/spec-uri";
 import { broadcastToNarrator } from "../websocket/narrator-ws";
 import {
 	isBrowserReadAction,
-	type RuntimePolicy,
 	resolveRuntimePolicy,
+	type RuntimePolicy,
 } from "./agent-runtime/policy";
 import {
 	type NarratorSurfaceReadBudget,
@@ -203,18 +203,18 @@ import { narratorService } from "./narrator-service";
 import {
 	activeNarrators,
 	isNarratorRuntimeBusy,
-	type PendingDangerReflection,
-	type PendingExecutionTarget,
-	type PendingPermission,
-	type PendingPlanSource,
 	pendingDangerConfirmations,
+	type PendingDangerReflection,
 	pendingDangerReflections,
+	type PendingExecutionTarget,
 	pendingFeedback,
+	type PendingPermission,
 	pendingPermissions,
 	pendingPlanApprover,
 	pendingPlanApproverSource,
 	pendingPlanCompact,
 	pendingPlanDiff,
+	type PendingPlanSource,
 	planModeAskedOnce,
 } from "./narrator-session-state";
 import { broadcastPermissionFrame, rememberNestedSubagentRoot } from "./nested-subagent-routing";
@@ -222,8 +222,8 @@ import {
 	completePermissionRuleRequestReflection as completeRuleReflection,
 	failPermissionRuleRequest,
 	PERMISSION_RULE_REQUEST_TTL_MS,
-	type PermissionRuleReflectionCompletion,
 	permissionRuleContextRevisionNow,
+	type PermissionRuleReflectionCompletion,
 	preparePermissionRuleRequest,
 	recordPermissionRuleRequestDecision,
 	terminatePermissionRuleRequest,
@@ -4511,9 +4511,8 @@ export async function resolveExitPlanModeInputWithBackend(
 ): Promise<ExitPlanModeInputResolution> {
 	// An outline session plans in the outline (outline P2 PR 8): the plan is its task tree, read
 	// as of now. A plan-file cycle begun before that keeps this flow (null).
-	const { resolveOutlineExitPlanInput, withoutOutlinePlanKeys } = await import(
-		"./outline-plan-mode"
-	);
+	const { resolveOutlineExitPlanInput, withoutOutlinePlanKeys } =
+		await import("./outline-plan-mode");
 	const outline = await resolveOutlineExitPlanInput(narratorId, rawInput, locale, {
 		recovered,
 		toolUseId: call.toolUseId ?? null,
@@ -8184,9 +8183,8 @@ export async function resolveDecisionNarratorId(
 	const { getTaskReflectionNarratorId } = await import("@server/lib/agent/tools/task-reflection");
 	const taskReflectionNarratorId = getTaskReflectionNarratorId(requestId);
 	if (taskReflectionNarratorId) return taskReflectionNarratorId;
-	const { getExitPlanReflectionNarratorId } = await import(
-		"@server/lib/agent/tools/exit-plan-reflection"
-	);
+	const { getExitPlanReflectionNarratorId } =
+		await import("@server/lib/agent/tools/exit-plan-reflection");
 	const planReflectionNarratorId = getExitPlanReflectionNarratorId(requestId);
 	if (planReflectionNarratorId) return planReflectionNarratorId;
 	const row = await readQueryFirst(
@@ -8237,9 +8235,8 @@ export async function resolvePermissionOrDangerReflection(
 		!pendingDangerReflections.has(requestId) &&
 		(opts.decidedBy ?? "user") === "user"
 	) {
-		const { manuallyResumeRestartRecovery, pausedRestartToolCallForRequest } = await import(
-			"./restart-recovery-service"
-		);
+		const { manuallyResumeRestartRecovery, pausedRestartToolCallForRequest } =
+			await import("./restart-recovery-service");
 		const stored = await readQueryFirst(
 			db.query.narratorToolCalls.findMany({
 				limit: 1,
@@ -8290,9 +8287,8 @@ export async function resolvePermissionOrDangerReflection(
 
 	// Task reflection taken over by the user: their approve/deny resolves the
 	// reflection decision (allow → confirm/execute, deny → revise/feedback).
-	const { hasPendingTaskReflection, confirmTaskReflection, reviseTaskReflection } = await import(
-		"@server/lib/agent/tools/task-reflection"
-	);
+	const { hasPendingTaskReflection, confirmTaskReflection, reviseTaskReflection } =
+		await import("@server/lib/agent/tools/task-reflection");
 	if (hasPendingTaskReflection(requestId)) {
 		if (decision === "allow") {
 			const evidence =

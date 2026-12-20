@@ -56,9 +56,9 @@ import {
 import {
 	boundedFoldView,
 	type FoldAction,
+	foldPageControl,
 	type FoldTree,
 	type FoldView,
-	foldPageControl,
 } from "@shared/outline-fold";
 import {
 	IconClock,
@@ -95,27 +95,26 @@ import {
 	useOutlineTreeSpaces,
 	useOutlineViewStateSync,
 } from "../../../hooks/useOutline";
-import { ApiError, api } from "../../../lib/api";
+import { api, ApiError } from "../../../lib/api";
 import { formatSmartTime } from "../../../lib/format";
 import { readOutlineRecents } from "../../../lib/outline-recents";
 import { reportLineDisplay } from "../../../lib/outline-report-line";
 import { viewFoldSource, viewFoldTree } from "../../../lib/outline-view";
 import { plainClick } from "../fold-controls";
-import classes from "../Outline.module.css";
+import { FOLD_ICONS, QUESTION_ICON } from "../outline-icons";
+import { outlineBlockTarget, OutlineLink } from "../outline-nav";
 import { OutlineBlockBody } from "../OutlineBlockBody";
 import { OutlineBlockTree, OutlineTaskIcon } from "../OutlineBlockTree";
 import { OutlineQuestionsForm } from "../OutlineQuestions";
 import { useOutlineSpaceName } from "../OutlineSpaceName";
 import { OutlineStatusChip, OutlineStatusIcon } from "../OutlineStatusIcon";
-import { FOLD_ICONS, QUESTION_ICON } from "../outline-icons";
-import { OutlineLink, outlineBlockTarget } from "../outline-nav";
 import { OutlineViewState } from "../view-state";
-import { locateKeys, type TreeLocateTarget, takeTreeLocate } from "./tree-locate";
+import { locateKeys, takeTreeLocate, type TreeLocateTarget } from "./tree-locate";
 import {
 	isPageKey,
+	treeCountLabel,
 	type TreeHost,
 	TreeOpenState,
-	treeCountLabel,
 	treeOpenStorageKey,
 } from "./tree-open-state";
 import {
@@ -126,6 +125,7 @@ import {
 	TREE_SCROLL_WAIT_MS,
 	writeTreeAnchor,
 } from "./tree-scroll";
+import classes from "../Outline.module.css";
 
 /** Reads one "everything inside" may follow (each brings the next level of what was left out). */
 const OPEN_INSIDE_READS = 4;

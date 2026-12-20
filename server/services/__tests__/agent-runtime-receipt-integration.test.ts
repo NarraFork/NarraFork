@@ -41,9 +41,8 @@ const {
 	consumeAgentMessageHistory,
 	markMailboxDeliveryConsumed,
 } = await import("../agent-message-delivery");
-const { loadSendTargetDetails, attachSendTargetDetails } = await import(
-	"../send-delivery-resolution"
-);
+const { loadSendTargetDetails, attachSendTargetDetails } =
+	await import("../send-delivery-resolution");
 const { getExecutionOwner, tryClaimExecution } = await import("../agent-runtime/ownership");
 const store = createMailboxStore(db);
 afterEach(() => {
@@ -418,75 +417,75 @@ test("clearContext hides old history without acknowledging, deleting or requeuei
 	expect(store.claimBatch("recipient", { token: "later", epoch: claim.epoch })).toHaveLength(0);
 });
 
-test.each([
-	"user_input",
-	"task_notice",
-] as const)("generic %s adoption survives a cold history build, while prepare/abort does not acknowledge", async (kind) => {
-	const owner = tryClaimExecution("recipient", "run");
-	if (!owner) throw new Error("Missing test owner");
-	const input = { narratorId: "recipient", text: "durable input", projectedByteSize: 13 };
-	const accepted = store.enqueue(
-		kind === "user_input"
-			? { ...input, kind, requestKey: `generic-${++serial}` }
-			: { ...input, kind, noticeKind: "agent", sourceKey: `notice-${++serial}` },
-	);
-	if (accepted.status !== "accepted") throw new Error(accepted.status);
-	const row = store.claimBatch("recipient", { token: "generic", epoch: owner.epoch })[0];
-	const claim = {
-		id: row.id,
-		narratorId: row.narratorId,
-		token: row.claimToken as string,
-		epoch: row.claimEpoch as string,
-	};
-	const message =
-		kind === "user_input"
-			? await narratorPersistence.persistUserMessage(
-					"recipient",
-					input.text,
-					undefined,
-					undefined,
-					undefined,
-					undefined,
-					{ mailboxClaim: claim },
-				)
-			: await narratorPersistence.persistSystemMessage(
-					"recipient",
-					input.text,
-					undefined,
-					undefined,
-					undefined,
-					{ mailboxClaim: claim },
-				);
-	const candidates = [
-		{
-			id: message.id,
-			narratorId: "recipient",
-			role: message.role,
-			contentJson: message.contentJson,
-		},
-	];
-	const abortedHistory: unknown[] = [];
-	await trackAgentMessageHistory("recipient", abortedHistory, candidates);
-	expect((await store.getByDelivery(row.deliveryId as string))?.adoptedAt).toBeNull();
-	await Promise.resolve();
-	expect((await store.getByDelivery(row.deliveryId as string))?.adoptedAt).toBeNull();
-	const coldHistory: unknown[] = [];
-	await trackAgentMessageHistory("recipient", coldHistory, candidates);
-	await consumeAgentMessageHistory(coldHistory);
-	await drainRuntimeTestWork();
-	expect((await store.getByDelivery(row.deliveryId as string))?.adoptedAt).toBeString();
-	await markMailboxDeliveryConsumed({
-		deliveryId: row.deliveryId as string,
-		recipientNarratorId: "recipient",
-		revision: row.contentRevision,
-	});
-	expect(await store.getByDelivery(row.deliveryId as string)).toMatchObject({
-		adoptedRevision: row.contentRevision,
-		state: "materialized",
-	});
-	expect(ref(message.id)?.injectionConsumedAt).toBeInstanceOf(Date);
-	expect(db.select().from(narratorMessages).all()).toHaveLength(1);
-});
+test.each(["user_input", "task_notice"] as const)(
+	"generic %s adoption survives a cold history build, while prepare/abort does not acknowledge",
+	async (kind) => {
+		const owner = tryClaimExecution("recipient", "run");
+		if (!owner) throw new Error("Missing test owner");
+		const input = { narratorId: "recipient", text: "durable input", projectedByteSize: 13 };
+		const accepted = store.enqueue(
+			kind === "user_input"
+				? { ...input, kind, requestKey: `generic-${++serial}` }
+				: { ...input, kind, noticeKind: "agent", sourceKey: `notice-${++serial}` },
+		);
+		if (accepted.status !== "accepted") throw new Error(accepted.status);
+		const row = store.claimBatch("recipient", { token: "generic", epoch: owner.epoch })[0];
+		const claim = {
+			id: row.id,
+			narratorId: row.narratorId,
+			token: row.claimToken as string,
+			epoch: row.claimEpoch as string,
+		};
+		const message =
+			kind === "user_input"
+				? await narratorPersistence.persistUserMessage(
+						"recipient",
+						input.text,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						{ mailboxClaim: claim },
+					)
+				: await narratorPersistence.persistSystemMessage(
+						"recipient",
+						input.text,
+						undefined,
+						undefined,
+						undefined,
+						{ mailboxClaim: claim },
+					);
+		const candidates = [
+			{
+				id: message.id,
+				narratorId: "recipient",
+				role: message.role,
+				contentJson: message.contentJson,
+			},
+		];
+		const abortedHistory: unknown[] = [];
+		await trackAgentMessageHistory("recipient", abortedHistory, candidates);
+		expect((await store.getByDelivery(row.deliveryId as string))?.adoptedAt).toBeNull();
+		await Promise.resolve();
+		expect((await store.getByDelivery(row.deliveryId as string))?.adoptedAt).toBeNull();
+		const coldHistory: unknown[] = [];
+		await trackAgentMessageHistory("recipient", coldHistory, candidates);
+		await consumeAgentMessageHistory(coldHistory);
+		await drainRuntimeTestWork();
+		expect((await store.getByDelivery(row.deliveryId as string))?.adoptedAt).toBeString();
+		await markMailboxDeliveryConsumed({
+			deliveryId: row.deliveryId as string,
+			recipientNarratorId: "recipient",
+			revision: row.contentRevision,
+		});
+		expect(await store.getByDelivery(row.deliveryId as string)).toMatchObject({
+			adoptedRevision: row.contentRevision,
+			state: "materialized",
+		});
+		expect(ref(message.id)?.injectionConsumedAt).toBeInstanceOf(Date);
+		expect(db.select().from(narratorMessages).all()).toHaveLength(1);
+	},
+);
 
 test("legacy reserved address resolves indexed COW and later deletion through actual Send page hydration", async () => {
 	const { row, claim } = enqueue();
@@ -532,69 +531,69 @@ test("legacy reserved address resolves indexed COW and later deletion through ac
 	});
 });
 
-test.each([
-	false,
-	true,
-])("semantic current revisions adopt independently of original Send (original adopted=%s)", async (adopted) => {
-	const { row, claim } = enqueue();
-	const message = await persist(row, claim);
-	if (adopted) await markAgentMessageConsumed(delivery(row));
-	const originalAt = (await store.getByDelivery(row.deliveryId as string))?.adoptedAt;
-	await narratorPersistence.copyOnWriteMessage("recipient", message.id, {
-		contentText: "edited second",
-		contentJson: [{ type: "text", text: "edited second" }],
-	});
-	const history2: unknown[] = [];
-	await trackAgentMessageHistory("recipient", history2, [
-		{
-			id: message.id,
-			narratorId: "recipient",
-			role: "user",
+test.each([false, true])(
+	"semantic current revisions adopt independently of original Send (original adopted=%s)",
+	async (adopted) => {
+		const { row, claim } = enqueue();
+		const message = await persist(row, claim);
+		if (adopted) await markAgentMessageConsumed(delivery(row));
+		const originalAt = (await store.getByDelivery(row.deliveryId as string))?.adoptedAt;
+		await narratorPersistence.copyOnWriteMessage("recipient", message.id, {
+			contentText: "edited second",
 			contentJson: [{ type: "text", text: "edited second" }],
-		},
-	]);
-	expect(await store.getByDelivery(row.deliveryId as string)).toMatchObject({
-		currentRevision: 2,
-		currentAdoptedAt: null,
-	});
-	await narratorPersistence.copyOnWriteMessage("recipient", message.id, {
-		contentText: "edited third",
-		contentJson: [{ type: "text", text: "edited third" }],
-	});
-	await consumeAgentMessageHistory(history2);
-	await drainRuntimeTestWork();
-	expect(await store.getByDelivery(row.deliveryId as string)).toMatchObject({
-		currentRevision: 3,
-		currentAdoptedAt: null,
-		adoptedAt: originalAt,
-	});
-	const history3: unknown[] = [];
-	await trackAgentMessageHistory("recipient", history3, [
-		{
-			id: message.id,
-			narratorId: "recipient",
-			role: "user",
+		});
+		const history2: unknown[] = [];
+		await trackAgentMessageHistory("recipient", history2, [
+			{
+				id: message.id,
+				narratorId: "recipient",
+				role: "user",
+				contentJson: [{ type: "text", text: "edited second" }],
+			},
+		]);
+		expect(await store.getByDelivery(row.deliveryId as string)).toMatchObject({
+			currentRevision: 2,
+			currentAdoptedAt: null,
+		});
+		await narratorPersistence.copyOnWriteMessage("recipient", message.id, {
+			contentText: "edited third",
 			contentJson: [{ type: "text", text: "edited third" }],
-		},
-	]);
-	await consumeAgentMessageHistory(history3);
-	await drainRuntimeTestWork();
-	expect(await store.getByDelivery(row.deliveryId as string)).toMatchObject({
-		contentRevision: 1,
-		currentRevision: 3,
-		currentAdoptedRevision: 3,
-		adoptedAt: originalAt,
-		receiptDisposition: "superseded",
-	});
-	expect((await store.getByDelivery(row.deliveryId as string))?.currentAdoptedAt).toBeString();
-	expect(ref(message.id)?.injectionConsumedAt).toBeInstanceOf(Date);
-	const [receipt] = await loadSendTargetDetails(
-		[{ id: "recipient", deliveryMessageId: message.id }],
-		db,
-	);
-	expect(receipt.revision).toBe(1);
-	expect(receipt.injectionConsumedAt ?? null).toBe(originalAt ?? null);
-});
+		});
+		await consumeAgentMessageHistory(history2);
+		await drainRuntimeTestWork();
+		expect(await store.getByDelivery(row.deliveryId as string)).toMatchObject({
+			currentRevision: 3,
+			currentAdoptedAt: null,
+			adoptedAt: originalAt,
+		});
+		const history3: unknown[] = [];
+		await trackAgentMessageHistory("recipient", history3, [
+			{
+				id: message.id,
+				narratorId: "recipient",
+				role: "user",
+				contentJson: [{ type: "text", text: "edited third" }],
+			},
+		]);
+		await consumeAgentMessageHistory(history3);
+		await drainRuntimeTestWork();
+		expect(await store.getByDelivery(row.deliveryId as string)).toMatchObject({
+			contentRevision: 1,
+			currentRevision: 3,
+			currentAdoptedRevision: 3,
+			adoptedAt: originalAt,
+			receiptDisposition: "superseded",
+		});
+		expect((await store.getByDelivery(row.deliveryId as string))?.currentAdoptedAt).toBeString();
+		expect(ref(message.id)?.injectionConsumedAt).toBeInstanceOf(Date);
+		const [receipt] = await loadSendTargetDetails(
+			[{ id: "recipient", deliveryMessageId: message.id }],
+			db,
+		);
+		expect(receipt.revision).toBe(1);
+		expect(receipt.injectionConsumedAt ?? null).toBe(originalAt ?? null);
+	},
+);
 
 test("edited revision cannot be adopted through a fork COW or after recipient deletion", async () => {
 	const { row, claim } = enqueue();

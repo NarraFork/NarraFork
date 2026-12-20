@@ -22,9 +22,9 @@ import {
 	type WatchObservation,
 } from "./watch-observation";
 import {
+	restartWatchDeadline,
 	type RestartWatchRow,
 	type ResumableWatchTarget,
-	restartWatchDeadline,
 } from "./watch-restart";
 import { subscribeWatchSource } from "./watch-source";
 

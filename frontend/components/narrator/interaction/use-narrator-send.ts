@@ -24,8 +24,8 @@ import { api, type BufferMessageSummary, isAbortError } from "../../../lib/api";
 import { getToken } from "../../../lib/api/client";
 import {
 	NarratorSubmissionReconciler,
-	SubmissionOutcomeUnknown,
 	submissionFingerprint,
+	SubmissionOutcomeUnknown,
 } from "../../../lib/narrator-submission";
 import { narratorWSManager } from "../../../lib/narrator-ws-manager";
 import { hasSendableComposerContent } from "../composer/composer-send-gate";
@@ -35,11 +35,11 @@ import {
 	retainInterruptedDraftAttachments,
 } from "../composer/draft-image-attachments";
 import { editFileReferenceInput, trimFileReferenceInput } from "../composer/file-reference-input";
-import type { NarratorComposerHandle } from "../composer/NarratorComposer";
 import {
 	persistNarratorInputDraft,
 	readNarratorInputDraft,
 } from "../composer/narrator-draft-storage";
+import type { NarratorComposerHandle } from "../composer/NarratorComposer";
 import type { QueueMode } from "../composer/SendOptionsSplitButton";
 import { revokeContentBlockPreviewUrls } from "../narrator-message-helpers";
 import type { ContentBlock } from "../narrator-panel-types";

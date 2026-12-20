@@ -1,4 +1,4 @@
-import { readQuery, readQueryFirst } from "../db/worker-read";
+import { db } from "@server/db";
 /**
  * Passkey (WebAuthn) service — all database-backed credential operations and
  * the four WebAuthn ceremony steps (registration options/verify,
@@ -13,8 +13,6 @@ import { readQuery, readQueryFirst } from "../db/worker-read";
  *  - a second factor after password (the user id is already known).
  * Both roles share the same registration + verification code here.
  */
-
-import { db } from "@server/db";
 import { userPasskeys } from "@server/db/schema";
 import { generateId } from "@server/lib/id";
 import { consumeChallenge, type ResolvedRp, resolveRp, saveChallenge } from "@server/lib/webauthn";
@@ -27,6 +25,7 @@ import {
 } from "@simplewebauthn/server";
 import { isoBase64URL } from "@simplewebauthn/server/helpers";
 import { and, desc, eq } from "drizzle-orm";
+import { readQuery, readQueryFirst } from "../db/worker-read";
 
 export interface PasskeySummary {
 	id: string;

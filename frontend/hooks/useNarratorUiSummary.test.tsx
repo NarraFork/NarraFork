@@ -27,9 +27,8 @@ mock.module("../lib/narrator-ws-manager", () => ({
 	},
 }));
 const { businessTransport } = await import("../lib/business-transport");
-const { clearToken, confirmAuthUser, getAuthSnapshot, setToken } = await import(
-	"../lib/api/client"
-);
+const { clearToken, confirmAuthUser, getAuthSnapshot, setToken } =
+	await import("../lib/api/client");
 const { getNarratorUiSummary } = await import("../lib/api/narrator-ui-summary");
 const { narratorUiSummaryKey, useNarratorUiSummary } = await import("./useNarratorUiSummary");
 const { useCanOpenTerminals, useNarratorTerminals } = await import("./useTerminals");

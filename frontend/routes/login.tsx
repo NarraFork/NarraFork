@@ -30,7 +30,7 @@ import {
 	useSsoExchange,
 	useSsoProviders,
 } from "../hooks/useAuth";
-import { type ApiError, api, getToken } from "../lib/api";
+import { api, type ApiError, getToken } from "../lib/api";
 import {
 	isMfaChallenge,
 	isPasskeySupported,

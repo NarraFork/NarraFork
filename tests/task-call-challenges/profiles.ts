@@ -3,9 +3,9 @@ import { createHash } from "node:crypto";
 import {
 	CODE_DESCRIPTION,
 	EVAL_DESCRIPTION,
+	renderApiGuide,
 	RUNTIME_CONTRACT,
 	type RuntimeContract,
-	renderApiGuide,
 } from "./contract";
 
 export interface BenchProfile {

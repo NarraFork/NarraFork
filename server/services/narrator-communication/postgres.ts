@@ -1,4 +1,4 @@
-import { COMMUNICATION_LIMITS, canonicalCommunicationPair } from "@shared/narrator-communication";
+import { canonicalCommunicationPair, COMMUNICATION_LIMITS } from "@shared/narrator-communication";
 import { type SQL, sql } from "drizzle-orm";
 import type { BunSQLDatabase } from "drizzle-orm/bun-sql";
 import { withPgRetry } from "../../db/pg-retry";

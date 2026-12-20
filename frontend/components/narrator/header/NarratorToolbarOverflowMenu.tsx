@@ -73,8 +73,8 @@ import {
 import {
 	isNarratorToolbarItemAvailable,
 	type NarratorToolbarHost,
-	type NarratorToolbarItemDef,
 	narratorToolbarItem,
+	type NarratorToolbarItemDef,
 } from "./narrator-toolbar-items";
 
 function entryId(entry: NarratorToolbarEntry): string {

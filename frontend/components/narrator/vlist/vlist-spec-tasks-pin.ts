@@ -1,4 +1,4 @@
-import { type MessageWithBody, messageBody } from "@shared/narrator-blocks/message-blocks";
+import { messageBody, type MessageWithBody } from "@shared/narrator-blocks/message-blocks";
 import { isNestedRow } from "../message/nested-rows";
 
 /**
@@ -28,8 +28,12 @@ export interface SpecTasksToolCallLike {
 }
 
 /** Structural minimum of a message (its tool_use elements + toolCalls). */
-export interface SpecTasksMessageLike
-	extends MessageWithBody<{ type?: unknown; id?: unknown; name?: unknown; input?: unknown }> {
+export interface SpecTasksMessageLike extends MessageWithBody<{
+	type?: unknown;
+	id?: unknown;
+	name?: unknown;
+	input?: unknown;
+}> {
 	toolCalls?: readonly SpecTasksToolCallLike[] | null;
 	parentMessageId?: string | null;
 }

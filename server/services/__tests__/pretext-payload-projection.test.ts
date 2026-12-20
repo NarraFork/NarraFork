@@ -16,9 +16,8 @@ afterAll(() => {
 	mock.restore();
 });
 
-const { stripRedundantToolCallRows, stripProviderMetadata, enrichToolUseBlocks } = await import(
-	"../narrator-messages"
-);
+const { stripRedundantToolCallRows, stripProviderMetadata, enrichToolUseBlocks } =
+	await import("../narrator-messages");
 
 const {
 	getReasoningEncryptionState,

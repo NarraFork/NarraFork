@@ -13,11 +13,11 @@ import { type OutlineItem, serializeMarkdownOutline } from "@shared/outline";
 import {
 	applyPlanTreeAction,
 	DEFAULT_PLAN_TREE_VIEW,
+	parsePlanTree,
 	PLAN_TREE_CLAMP_LINES,
 	type PlanTree,
 	type PlanTreeAction,
 	type PlanTreeView,
-	parsePlanTree,
 	resetPlanTreeCacheForTest,
 } from "@shared/outline-plan-tree";
 import {

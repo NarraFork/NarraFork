@@ -59,7 +59,7 @@ async function buildPage(blocks: number, versions: number) {
 	// Sections of 20 under the page, items under sections: three levels.
 	const ids: string[] = [];
 	const sections: string[] = [];
-	for (let made = 1; made < blocks; ) {
+	for (let made = 1; made < blocks;) {
 		const ops: OutlineOp[] = [];
 		for (let k = 0; k < 200 && made < blocks; k++, made++) {
 			const section = made % 21 === 1 || sections.length === 0;

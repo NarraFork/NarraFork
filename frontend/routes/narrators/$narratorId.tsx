@@ -49,8 +49,8 @@ const BotChatPage = lazy(() =>
 import { FocusChatHost } from "../../components/narrator/dock/FocusChatHost";
 import { NarratorDock } from "../../components/narrator/dock/NarratorDock";
 import { NarratorDockProvider } from "../../components/narrator/dock/NarratorDockContext";
-import { TeamSessionProvider } from "../../components/teams/TeamSessionProvider";
 import { teamSessionTarget } from "../../components/teams/team-session-context";
+import { TeamSessionProvider } from "../../components/teams/TeamSessionProvider";
 import { useMobileDrawerHistory } from "../../hooks/useMobileDrawerHistory";
 import { useMobileTerminalDrawerOpen } from "../../hooks/useMobileTerminalDrawerOpen";
 import { useNarrator } from "../../hooks/useNarrator";

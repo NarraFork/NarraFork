@@ -1,5 +1,5 @@
 import { dirname } from "node:path";
-import { LocalFileValidationError, localDirectoryIdentity } from "./file-change-local-io";
+import { localDirectoryIdentity, LocalFileValidationError } from "./file-change-local-io";
 
 /** Operation-local parent identity and the bounded directory effects a write may create. */
 export interface LocalWriteFootprint {

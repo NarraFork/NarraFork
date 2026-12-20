@@ -65,12 +65,7 @@ export const OPENCODE_RATE_LIMIT_SUSPEND_MIN_MS = 30_000;
 const ROLLING_WINDOW_MS = 5 * 60 * 60 * 1000;
 
 export type OpencodeQuotaBucket =
-	| "fiveHour"
-	| "weekly"
-	| "monthly"
-	| "rateLimit"
-	| "capacity"
-	| "other";
+	"fiveHour" | "weekly" | "monthly" | "rateLimit" | "capacity" | "other";
 
 /** Where a resolved reset instant came from, for logs. */
 export type OpencodeResetSource = "retry-after" | "usage" | "message" | "window-rule";

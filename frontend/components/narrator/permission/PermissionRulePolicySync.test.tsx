@@ -72,21 +72,21 @@ const receipt = {
 const keys = (owner: string) =>
 	["whitelist-dirs", "blacklist-dirs", "cmd-whitelist", "cmd-blacklist"].map((key) => [key, owner]);
 
-test.each([
-	"applied",
-	"alreadyExists",
-])("%s refreshes existing lists without a banner", (status) => {
-	const invalidate = spyOn(client, "invalidateQueries");
-	emit({ type: "tool_started", toolName: "RequestPermissionRule", toolUseId: "tool" });
-	emit({
-		type: "tool_completed",
-		toolUseId: "tool",
-		status: "success",
-		output: { ...receipt, status },
-	});
-	expect(invalidate.mock.calls.map((call) => call[0]?.queryKey)).toEqual(keys("owner"));
-	expect(container.innerHTML).toBe("");
-});
+test.each(["applied", "alreadyExists"])(
+	"%s refreshes existing lists without a banner",
+	(status) => {
+		const invalidate = spyOn(client, "invalidateQueries");
+		emit({ type: "tool_started", toolName: "RequestPermissionRule", toolUseId: "tool" });
+		emit({
+			type: "tool_completed",
+			toolUseId: "tool",
+			status: "success",
+			output: { ...receipt, status },
+		});
+		expect(invalidate.mock.calls.map((call) => call[0]?.queryKey)).toEqual(keys("owner"));
+		expect(container.innerHTML).toBe("");
+	},
+);
 test("approval, failed receipts and unrelated tools cannot activate a rule", () => {
 	const invalidate = spyOn(client, "invalidateQueries");
 	emit({ type: "tool_completed", toolUseId: "unrelated", status: "success", output: receipt });

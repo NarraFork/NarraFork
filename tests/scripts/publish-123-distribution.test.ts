@@ -12,8 +12,8 @@ import { CI_RELEASE_TARGETS, type CiReleaseManifest } from "../../scripts/lib/ci
 import type { MainMirrorSeal } from "../../scripts/lib/update-server-main-mirror";
 import {
 	flatName,
-	type PrepareOptions,
 	prepareDistribution,
+	type PrepareOptions,
 	type RcloneRunner,
 	uploadDistribution,
 } from "../../scripts/publish-123-distribution";

@@ -38,12 +38,10 @@ mock.module("../../../server/db", () => ({ db, sqlite }));
 const { narratorService } = await import("../../../server/services/narrator-service");
 await import("../../../server/services/narrator-messages");
 const { narratorContext } = await import("../../../server/services/narrator-context");
-const { recoverStaleCompactingMessages } = await import(
-	"../../../server/services/narrator-persistence"
-);
-const { cancelCompact, compactLocks, retryFailedCompact, runCustomCompact } = await import(
-	"../../../server/services/narrator-compact"
-);
+const { recoverStaleCompactingMessages } =
+	await import("../../../server/services/narrator-persistence");
+const { cancelCompact, compactLocks, retryFailedCompact, runCustomCompact } =
+	await import("../../../server/services/narrator-compact");
 const { getNarratorConnections } = await import("../../../server/websocket/narrator-ws");
 const bodies = await import("../../../server/services/narrator-body-writes");
 const originalGenerateCompactSummary = narratorContext.generateCompactSummary.bind(narratorContext);
@@ -1272,38 +1270,39 @@ describe("narratorService message query regressions", () => {
 		}
 	});
 
-	it.each([
-		999, 1000,
-	])("logs startup recovery at the appropriate level for %i ms", async (durationMs) => {
-		seedBase();
-		const info = spyOn(logger, "info").mockImplementation(() => {});
-		const warn = spyOn(logger, "warn").mockImplementation(() => {});
-		const clock = spyOn(performance, "now")
-			.mockReturnValueOnce(100)
-			.mockReturnValueOnce(200)
-			.mockReturnValue(100 + durationMs);
-		try {
-			expect(await recoverStaleCompactingMessages()).toEqual({ preserved: 0, deleted: 0 });
-			const expected = durationMs >= 1000 ? warn : info;
-			const unexpected = durationMs >= 1000 ? info : warn;
-			expect(expected).toHaveBeenCalledWith(expect.any(String), {
-				batches: 0,
-				candidates: 0,
-				skipped: 0,
-				failed: 0,
-				preserved: 0,
-				deleted: 0,
-				selectionMs: 100,
-				recoveryMs: 0,
-				durationMs,
-			});
-			expect(unexpected).not.toHaveBeenCalled();
-		} finally {
-			clock.mockRestore();
-			warn.mockRestore();
-			info.mockRestore();
-		}
-	});
+	it.each([999, 1000])(
+		"logs startup recovery at the appropriate level for %i ms",
+		async (durationMs) => {
+			seedBase();
+			const info = spyOn(logger, "info").mockImplementation(() => {});
+			const warn = spyOn(logger, "warn").mockImplementation(() => {});
+			const clock = spyOn(performance, "now")
+				.mockReturnValueOnce(100)
+				.mockReturnValueOnce(200)
+				.mockReturnValue(100 + durationMs);
+			try {
+				expect(await recoverStaleCompactingMessages()).toEqual({ preserved: 0, deleted: 0 });
+				const expected = durationMs >= 1000 ? warn : info;
+				const unexpected = durationMs >= 1000 ? info : warn;
+				expect(expected).toHaveBeenCalledWith(expect.any(String), {
+					batches: 0,
+					candidates: 0,
+					skipped: 0,
+					failed: 0,
+					preserved: 0,
+					deleted: 0,
+					selectionMs: 100,
+					recoveryMs: 0,
+					durationMs,
+				});
+				expect(unexpected).not.toHaveBeenCalled();
+			} finally {
+				clock.mockRestore();
+				warn.mockRestore();
+				info.mockRestore();
+			}
+		},
+	);
 
 	it("advances past failed and concurrently completed rows without revisiting them or chasing new rows", async () => {
 		seedBase();

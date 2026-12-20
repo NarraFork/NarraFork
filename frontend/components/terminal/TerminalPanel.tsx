@@ -24,9 +24,9 @@ import { copyTextToClipboard } from "../../lib/clipboard";
 import { Z } from "../../lib/z-index";
 import { SelectionPopover } from "../common/SelectionPopover";
 import { setupOsc52Handler } from "./osc52-handler";
-import { type Modifiers, TerminalAuxKeys } from "./TerminalAuxKeys";
 import { isHeadlessTerminalReply } from "./terminal-reply";
 import { getTerminalTheme } from "./terminal-theme";
+import { type Modifiers, TerminalAuxKeys } from "./TerminalAuxKeys";
 
 export const TERM_BG = "#1a1b26"; // Default fallback, actual bg comes from theme
 

@@ -25,9 +25,8 @@ afterAll(() => mock.module("../db", () => realDbModule));
 const { eventBus } = await import("../lib/event-bus");
 const { generateId } = await import("../lib/id");
 const { ensureNarratorDiscussionRoomForShare } = await import("../services/chat-service");
-const { revokePublicShare, hashPublicShareToken } = await import(
-	"../services/public-narrator-share-service"
-);
+const { revokePublicShare, hashPublicShareToken } =
+	await import("../services/public-narrator-share-service");
 const {
 	handleNarratorWS,
 	broadcastToAll,
@@ -36,9 +35,8 @@ const {
 	broadcastToNarrator,
 	broadcastToChatRoom,
 } = await import("./narrator-ws");
-const { PublicShareConnectionBudget } = await import(
-	"../services/public-narrator-share-connections"
-);
+const { PublicShareConnectionBudget } =
+	await import("../services/public-narrator-share-connections");
 
 type SentMessage = Record<string, unknown>;
 type FakeNarratorWS = Parameters<typeof handleNarratorWS.open>[0];

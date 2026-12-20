@@ -57,7 +57,6 @@ import type { AttachmentInsertionBookmark } from "../interaction/use-composer-fi
 import { useEditorPanelVisible } from "../narrator-panel-visibility";
 import { CommandParamHelper } from "./CommandParamHelper";
 import { type CommandItem, CommandPopover } from "./CommandPopover";
-import { ComposerTextAttachmentPreview } from "./ComposerTextAttachmentPreview";
 import {
 	composerAssetsFromFiles,
 	composerInputFromDocument,
@@ -73,9 +72,8 @@ import {
 	joinQuotedComposerInput,
 	MAX_COMPOSER_QUOTES,
 } from "./composer-quotes";
+import { ComposerTextAttachmentPreview } from "./ComposerTextAttachmentPreview";
 import { getComposerAssetId } from "./draft-image-attachments";
-import { FileReferencePopover } from "./FileReferencePopover";
-import { useFileReferenceScope } from "./FileReferenceScope";
 import {
 	copyFileReferences,
 	editFileReferenceInput,
@@ -87,13 +85,14 @@ import {
 	rememberFileReference,
 	sameFileReferenceInput,
 } from "./file-reference-input";
+import { FileReferencePopover } from "./FileReferencePopover";
+import { useFileReferenceScope } from "./FileReferenceScope";
 import {
 	InlineComposerEditor,
 	type InlineComposerEditorHandle,
 	type InlineComposerTextContext,
 } from "./InlineComposerEditor";
 import { getMentionQuery, type MentionCandidate, MentionPopover } from "./MentionPopover";
-import classes from "./NarratorComposer.module.css";
 import {
 	canHydrateNarratorDraftFromMeta,
 	cleanupLegacyNarratorInputStorage,
@@ -106,11 +105,12 @@ import {
 	readNarratorInputDraft,
 	resolveHydratedNarratorDraft,
 } from "./narrator-draft-storage";
+import { revealComposerQuote, revealQuotedFile } from "./quote-jump";
 import { QuoteDetailModal } from "./QuoteDetailModal";
 import { QuoteSelectionButton } from "./QuoteSelectionButton";
-import { revealComposerQuote, revealQuotedFile } from "./quote-jump";
 import { TextareaOptimizeControls } from "./TextareaOptimizeControls";
 import { type QuoteCandidate, useQuoteCandidate } from "./use-quote-candidate";
+import classes from "./NarratorComposer.module.css";
 
 const INPUT_DRAFT_SYNC_DEBOUNCE_MS = 800;
 const EMPTY_FILES: File[] = [];

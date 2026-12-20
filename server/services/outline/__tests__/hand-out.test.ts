@@ -913,9 +913,7 @@ describe("team events and the digest", () => {
 			target: { kind: "person", userId: mate.id, username: mate.username },
 		});
 		const projectSpace = (await outlineStore.getSpace(
-			(
-				await ensureProjectSpace(projectId)
-			).id,
+			(await ensureProjectSpace(projectId)).id,
 		)) as OutlineSpaceRow;
 		const summary = await summarizeSpaceWindow(
 			outlineStore,

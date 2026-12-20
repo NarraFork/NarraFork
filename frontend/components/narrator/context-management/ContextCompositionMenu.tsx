@@ -15,9 +15,9 @@ import {
 import {
 	CONTEXT_CATEGORIES,
 	type ContextCategory,
+	contextCharacterPercent,
 	type ContextComposition,
 	type ContextSegment,
-	contextCharacterPercent,
 	isToolCategory,
 } from "@shared/context-composition";
 import type { ContextUsageSnapshot } from "@shared/context-usage";

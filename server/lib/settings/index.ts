@@ -53,8 +53,8 @@ import { normalizeSearchSettings } from "../search/settings";
 import { changeSecretEncryption, setSecretEncryption } from "../secret-store";
 import { withSettingsFileLock } from "../settings-file-lock";
 import {
-	type ManagerOwnedFields,
 	managerFieldsFromSettings,
+	type ManagerOwnedFields,
 	preserveExternalManagerFields,
 	readManagerOwnedFields,
 } from "../settings-manager-fields";
@@ -1018,8 +1018,7 @@ export function migrateGlobalProxy(
 	// reading deprecated fields from raw for migration
 	const r = raw as any;
 	const legacyWebFetch = r.agent?.webFetchPolicy?.proxy as
-		| { mode?: string; url?: string }
-		| undefined;
+		{ mode?: string; url?: string } | undefined;
 	const legacyCodex = r.codex?.proxy as string | undefined;
 	const legacyAnthropic = (Array.isArray(r.anthropicProviders) ? r.anthropicProviders : []).find(
 		(p: { proxy?: string }) => p?.proxy,

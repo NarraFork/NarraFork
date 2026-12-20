@@ -1,4 +1,4 @@
-import { type ComponentType, type LazyExoticComponent, lazy } from "react";
+import { type ComponentType, lazy, type LazyExoticComponent } from "react";
 
 export interface LazyRetryOptions {
 	/** Additional attempts after the initial request. Defaults to one. */

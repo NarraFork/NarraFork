@@ -24,8 +24,8 @@ import {
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { PANZOOM_TOOLTIP_Z, PanZoomStage } from "../../common/PanZoomStage";
-import classes from "./MarkdownContent.module.css";
 import type { MermaidSizeMode, MermaidViewMemory } from "./mermaid-view-state";
+import classes from "./MarkdownContent.module.css";
 
 /**
  * Lazily-loaded mermaid renderer. mermaid is a large dependency (~500KB+), so it

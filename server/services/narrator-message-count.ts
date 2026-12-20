@@ -32,7 +32,7 @@
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../db";
 import { narratorMessageRefs, narratorMessages, narrators } from "../db/schema";
-import { type ReadQueryOptions, readQuery, readQueryFirst } from "../db/worker-read";
+import { readQuery, readQueryFirst, type ReadQueryOptions } from "../db/worker-read";
 import { messageVersionOf } from "./narrator-runtime-counters";
 
 const exactRefCounts = new Map<string, { version: number; count: number }>();

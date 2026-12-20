@@ -30,7 +30,7 @@ function lex(sql: string): Token[] {
 		if (tokens.length >= MAX_TOKENS) throw new Error("SQL token limit exceeded");
 		tokens.push({ kind, value, start: tokenStart, end });
 	};
-	for (let i = 0; i < sql.length; ) {
+	for (let i = 0; i < sql.length;) {
 		tokenStart = i;
 		const char = sql[i];
 		if (/\s/.test(char)) {

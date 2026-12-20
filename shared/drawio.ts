@@ -285,9 +285,7 @@ export interface DrawioSessionCountMessage {
 }
 
 export type DrawioWsMessage =
-	| DrawioSessionCreatedMessage
-	| DrawioSessionChangedMessage
-	| DrawioSessionCountMessage;
+	DrawioSessionCreatedMessage | DrawioSessionChangedMessage | DrawioSessionCountMessage;
 
 // ---------------------------------------------------------------------------
 // 静态资源

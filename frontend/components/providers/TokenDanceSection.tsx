@@ -15,7 +15,7 @@ import {
 	useQuotaSnapshot,
 	useRefreshQuotaSnapshots,
 } from "../../hooks/useQuotaSnapshots";
-import { ApiError, api } from "../../lib/api";
+import { api, ApiError } from "../../lib/api";
 import { useConfirmDialog } from "../common/confirm-dialog-context";
 import { QuotaSnapshotIndicator } from "../narrator/model/QuotaSnapshotIndicator";
 import { TokenDanceRechargeDialog } from "../settings/TokenDanceRechargeDialog";

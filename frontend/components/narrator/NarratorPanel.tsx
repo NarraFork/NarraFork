@@ -108,10 +108,10 @@ import {
 	workspaceDirectoryRequiredDeviceId,
 	workspaceFileTarget,
 } from "../../hooks/useWorkspaceContext";
-import { ApiError, api } from "../../lib/api";
+import { api, ApiError } from "../../lib/api";
+import { describeApiError } from "../../lib/api-error";
 import type { RevertActionConfirmOptions } from "../../lib/api/narrators";
 import type { SpecTaskItem } from "../../lib/api/spec";
-import { describeApiError } from "../../lib/api-error";
 import { statusRegistry } from "../../lib/constants";
 import { collectElementTextPreview, compactWhitespacePreview } from "../../lib/dom-text";
 import {
@@ -166,9 +166,15 @@ import {
 } from "./context-management/types";
 import { useNarratorDockContext } from "./dock/NarratorDockContext";
 import { DeviceDirectoryDialog } from "./header/DeviceDirectoryDialog";
-import { HeaderToolbar } from "./header/HeaderToolbar";
 import { showHeaderLeadingChrome } from "./header/header-leading-chrome";
 import { HEADER_LEADING_GAP_PX, headerTitleLayoutWidth } from "./header/header-title-width";
+import { HeaderToolbar } from "./header/HeaderToolbar";
+import {
+	getNarratorStatusBarDisplay,
+	planNarratorWorkIndicator,
+} from "./header/narrator-status-bar";
+import type { NarratorToolbarBadgeCounts } from "./header/narrator-toolbar-badges";
+import type { NarratorToolbarHost } from "./header/narrator-toolbar-items";
 import { NarratorHeaderLayout } from "./header/NarratorHeaderLayout";
 import { NarratorPanelHeaderTitle } from "./header/NarratorPanelHeaderTitle";
 import {
@@ -179,23 +185,17 @@ import {
 	useNarratorTeamBadge,
 } from "./header/NarratorTeamBadge";
 import { buildBottomToolbarActions } from "./header/NarratorToolbarItem";
-import {
-	getNarratorStatusBarDisplay,
-	planNarratorWorkIndicator,
-} from "./header/narrator-status-bar";
-import type { NarratorToolbarBadgeCounts } from "./header/narrator-toolbar-badges";
-import type { NarratorToolbarHost } from "./header/narrator-toolbar-items";
 import { useHeaderToolbar } from "./header/use-header-toolbar";
 import { DropOverlay } from "./interaction/DropOverlay";
 import { isFastModeSubagent } from "./interaction/fast-mode-state";
 import { buildMobileToolbarActions } from "./interaction/mobile-toolbar-actions";
 import { returnFromModelTrace } from "./interaction/model-trace-return";
-import { ReflectionSwitchMenuControl } from "./interaction/ReflectionSwitchMenuControl";
 import {
 	normalizeBooleanOverride,
 	normalizeDangerReflectionLevel,
 	normalizeDangerReflectionOverride,
 } from "./interaction/reflection-types";
+import { ReflectionSwitchMenuControl } from "./interaction/ReflectionSwitchMenuControl";
 import { useAskSelectionInPassing } from "./interaction/use-ask-selection-in-passing";
 import { useComposerAttachments } from "./interaction/use-composer-attachments";
 import { useComposerFileIngest } from "./interaction/use-composer-file-ingest";
@@ -209,12 +209,12 @@ import { runtimeSummaryToResolvedModel } from "./interaction/use-resolved-model"
 import { useSubagentSessionOpener } from "./interaction/use-subagent-session-opener";
 import { LodSwitchToast } from "./lod/LodSwitchToast";
 import { type RenderLod, RenderLodCtx } from "./lod/RenderLodCtx";
-import { MobileToolPanelHost, type MobileToolPanelKind } from "./MobileToolPanelHost";
 import { AgentReferenceOpenerContext } from "./markdown/AgentReferenceLink";
 import { inputBlockIdOf } from "./message/block-target";
 import { EditingMessageCtx, type EditingMessageState } from "./message/EditingMessageCtx";
-import { BLOCK_ID_ATTR, MessageSelectionCtx } from "./message/MessageSelectionCtx";
 import type { MessageListHandle, MessageListTailMeta } from "./message/message-list-handle";
+import { BLOCK_ID_ATTR, MessageSelectionCtx } from "./message/MessageSelectionCtx";
+import { MobileToolPanelHost, type MobileToolPanelKind } from "./MobileToolPanelHost";
 // TEMPORARY: streaming harness activity flag (see ./mock/README-REMOVAL.md).
 // Store-only import — the panel component itself is lazy-loaded by the dock.
 import { useMockStreamActive } from "./mock/mock-stream-store";
@@ -222,11 +222,11 @@ import { NugRechargeDialog } from "./model/NugRechargeDialog";
 import { useModelMenuRefreshProps } from "./model/use-model-menu-refresh-props";
 import { useNarratorQuota } from "./model/use-narrator-quota";
 import { useNugQuota } from "./model/use-nug-quota";
+import type { NarratorPanelProps } from "./narrator-panel-types";
+import { useNarratorPanelVisible } from "./narrator-panel-visibility";
 import { NarratorInteractionArea } from "./NarratorInteractionArea";
 import { NarratorMessageListSkeleton } from "./NarratorMessageListSkeleton";
 import { NarratorPanelSkeleton } from "./NarratorPanelSkeleton";
-import type { NarratorPanelProps } from "./narrator-panel-types";
-import { useNarratorPanelVisible } from "./narrator-panel-visibility";
 import { OutlineDrawerHost } from "./OutlineDrawerHost";
 import {
 	createResponsiveNarratorPanel,
@@ -243,9 +243,9 @@ import { filePanelBaseName } from "./panels/panel-kind";
 import { preloadPendingPanelTail } from "./preload-panel-tail";
 import { compactProgressLabel } from "./progress-label";
 import { RemoteUnsupported } from "./RemoteUnsupported";
-import { SwipeAnchorOverlay } from "./scroll/SwipeAnchorOverlay";
 import { resolveSelectionOverlayBlockId } from "./scroll/selection-anchor-overlay";
-import { type SwipeAnchorInfo, setGlobalOnSwipeAnchorInfo } from "./scroll/swipeState";
+import { SwipeAnchorOverlay } from "./scroll/SwipeAnchorOverlay";
+import { setGlobalOnSwipeAnchorInfo, type SwipeAnchorInfo } from "./scroll/swipeState";
 import { useMessageSelection } from "./selection/use-message-selection";
 import { revealSpecFile } from "./spec/spec-file-reveal";
 import {
@@ -723,9 +723,9 @@ function NarratorPanelBody({
 	)?.snapshot;
 	const tokenDanceRechargeEnabled = Boolean(
 		!REMOTE_BUILD &&
-			currentRuntimeProvider?.quotaKind === "tokendance" &&
-			typeof currentRuntimeProvider.generation === "number" &&
-			currentUser?.role === "admin",
+		currentRuntimeProvider?.quotaKind === "tokendance" &&
+		typeof currentRuntimeProvider.generation === "number" &&
+		currentUser?.role === "admin",
 	);
 	const tokenDanceRemaining = currentQuotaEntries[0]?.snapshot?.balances[0]?.remaining;
 	const tokenDanceBalanceKnown =
@@ -1487,8 +1487,7 @@ function NarratorPanelBody({
 			// instance (each addPanel gets a fresh panelInstanceId).
 			const existingPlugin = api.panels.find((panel) => {
 				const params = panel.params as
-					| { panelType?: string; pluginId?: string; contributionId?: string }
-					| undefined;
+					{ panelType?: string; pluginId?: string; contributionId?: string } | undefined;
 				return (
 					params?.panelType === "plugin" &&
 					params.pluginId === pick.pluginId &&

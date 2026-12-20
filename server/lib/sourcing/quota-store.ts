@@ -12,7 +12,7 @@
  */
 import { existsSync } from "node:fs";
 import { unlink } from "node:fs/promises";
-import { type QuotaSnapshot, quotaExhaustedUntil } from "@shared/quota-snapshot";
+import { quotaExhaustedUntil, type QuotaSnapshot } from "@shared/quota-snapshot";
 import { getNarraforkPath } from "../narrafork-home";
 import {
 	createPersistedCredentialCache,

@@ -38,8 +38,8 @@ import {
 	appendLiveCompactDelta,
 	EMPTY_LIVE_COMPACT_POSITION,
 	finishLiveCompactProgress,
-	type LiveCompactStreamPosition,
 	liveCompactProgress,
+	type LiveCompactStreamPosition,
 	resetLiveCompactProgress,
 	startLiveCompactProgress,
 } from "./compact-live-state";

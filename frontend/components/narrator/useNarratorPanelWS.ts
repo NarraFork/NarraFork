@@ -22,15 +22,15 @@ import { invalidateGitStatusPushQueries } from "../../hooks/useGit";
 import { type NarratorWarningInfo, useNarratorWS } from "../../hooks/useNarratorWS";
 import { useNarratorPermissionsCapability } from "../../hooks/usePlatform";
 import { invalidateQuotaSnapshotRead } from "../../hooks/useQuotaSnapshots";
-import { ApiError, api, type BufferMessageSummary } from "../../lib/api";
+import { api, ApiError, type BufferMessageSummary } from "../../lib/api";
 import { getAuthSnapshot, subscribeAuth } from "../../lib/api/client";
 import { createNarratorPanelReadScope, type NarratorPanelReadScope } from "../../lib/api/narrators";
 import { formatFullLocaleDateTime } from "../../lib/format";
 import {
 	createPanelReconcileRestartScheduler,
+	panelConnectionRead,
 	type PanelConnectionState,
 	type PanelReconcileRestartScheduler,
-	panelConnectionRead,
 	reconcilePanelStatePages,
 	shouldFallbackPanelState,
 } from "../../lib/narrator-panel-state";

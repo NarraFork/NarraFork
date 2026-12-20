@@ -1,8 +1,8 @@
 import type { RuntimePolicy } from "@server/services/agent-runtime/policy";
 import type {
 	AgentToolUse,
-	ApiRequestDiagnosticSource,
 	ApiRequestDiagnostics,
+	ApiRequestDiagnosticSource,
 	KnowledgeInjectionRecord,
 	ReasoningProviderMetadata,
 	ReferencePricingSnapshot,
@@ -68,8 +68,7 @@ export interface ReflectionLoopContext {
 }
 
 export type DangerTextDecision =
-	| { action: "confirm"; reflection: string }
-	| { action: "cancel"; reason: string };
+	{ action: "confirm"; reflection: string } | { action: "cancel"; reason: string };
 
 export interface ReflectionLoopConfig {
 	/** Tools available inside this bounded reflection loop. */
@@ -1390,9 +1389,7 @@ export interface AgentConfig {
 	 * Called once per turn, after tool results are settled.
 	 */
 	getAfterToolsInjections?: () =>
-		| Promise<string | AgentAfterToolsInput>
-		| string
-		| AgentAfterToolsInput;
+		Promise<string | AgentAfterToolsInput> | string | AgentAfterToolsInput;
 	/** Exact source history adopted at the provider-input boundary, never during preparation. */
 	onModelInputConsumed?: (
 		sourceHistory: unknown[],
@@ -1454,9 +1451,7 @@ export interface AgentConfig {
 	 * resolution; synchronous callers remain supported. Never aborts in-flight work.
 	 */
 	getRuntimeSettingsOverride?: () =>
-		| RuntimeSettingsOverride
-		| null
-		| Promise<RuntimeSettingsOverride | null>;
+		RuntimeSettingsOverride | null | Promise<RuntimeSettingsOverride | null>;
 	/**
 	 * Legacy model-only override hook. Prefer getRuntimeSettingsOverride for new callers.
 	 * Returns the new model string (e.g. "nug:claude-opus-4.6") or null to keep current.

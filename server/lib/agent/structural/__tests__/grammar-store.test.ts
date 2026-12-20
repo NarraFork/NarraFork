@@ -10,9 +10,9 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { dependencies } from "../../../../../package.json";
 import {
+	getGrammarEntry,
 	GRAMMAR_MANIFEST,
 	GRAMMAR_PACKAGE_VERSION,
-	getGrammarEntry,
 	isKnownGrammarLanguage,
 	languageIdForExtension,
 } from "../grammar-manifest";

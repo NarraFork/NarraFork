@@ -31,7 +31,7 @@
  * editors and the map's stage.
  */
 import type { OutlineMapLayout } from "@shared/outline-api";
-import { type FoldAction, type FoldTree, foldPageControl } from "@shared/outline-fold";
+import { type FoldAction, foldPageControl, type FoldTree } from "@shared/outline-fold";
 import { getTypographyRevision, onTypographyChange } from "@shared/pretext-layout/typography";
 import type { Command } from "prosemirror-state";
 import { ensureTypographyCssVars } from "../../lib/typography-css-vars";
@@ -41,7 +41,7 @@ import { caretIn } from "./editor/commands";
 import type { LiveClient, SelInfo } from "./editor/live-client";
 import { findBlockPos, type OutlineLens, type OutlineRefusal, OutlineView } from "./editor/view";
 import { MindMapView } from "./mindmap/mindmap";
-import { type PrewarmResult, prewarmBodies } from "./mindmap/prewarm";
+import { prewarmBodies, type PrewarmResult } from "./mindmap/prewarm";
 import {
 	FrameDeferral,
 	OUTLINE_MOTION_EASING,

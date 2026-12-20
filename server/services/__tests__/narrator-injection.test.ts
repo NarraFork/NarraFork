@@ -43,9 +43,8 @@ mock.module("../../websocket/narrator-ws", () => ({
 	broadcastToNarrator: () => {},
 }));
 
-const { deliverInjection, buildSystemInjectionBlock, setInjectionScheduler } = await import(
-	"../narrator-injection"
-);
+const { deliverInjection, buildSystemInjectionBlock, setInjectionScheduler } =
+	await import("../narrator-injection");
 
 // Scheduling stubs. Recorded rather than asserted inline so a test can prove an effect
 // did NOT happen, which is half the matrix.

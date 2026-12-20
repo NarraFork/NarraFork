@@ -72,9 +72,7 @@ const { AnthropicProvider } = await import("../../lib/agent/anthropic-provider")
  */
 async function buildAnthropicHistoryForTest(rows: readonly unknown[]) {
 	const provider = new (
-		AnthropicProvider as unknown as new (
-			config: Record<string, unknown>,
-		) => {
+		AnthropicProvider as unknown as new (config: Record<string, unknown>) => {
 			buildHistory: (
 				rows: readonly unknown[],
 				model: string,

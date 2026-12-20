@@ -24,8 +24,8 @@ import {
 	type DropZoneThresholds,
 	hitTestGroups,
 	intentToPosition,
-	type NativeDropEvent,
 	nativeContentPanelId,
+	type NativeDropEvent,
 	resolveNativeDrop,
 	toIndicator,
 } from "./drop-intent";

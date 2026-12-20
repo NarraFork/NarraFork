@@ -1,4 +1,4 @@
-import { readQuery, readQueryFirst } from "../db/worker-read";
+import { isOpaqueSessionToken } from "@shared/session-auth";
 /**
  * OAuth 2.0 provider endpoints (RFC 6749 + RFC 7636 PKCE + RFC 8414 metadata).
  *
@@ -7,14 +7,13 @@ import { readQuery, readQueryFirst } from "../db/worker-read";
  * /token, /revoke and the well-known document public (before the global auth
  * gate), while POST /authorize runs requireAuth itself.
  */
-
-import { isOpaqueSessionToken } from "@shared/session-auth";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import type { Context } from "hono";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { db } from "../db";
 import { oauthGrants, projects, users } from "../db/schema";
+import { readQuery, readQueryFirst } from "../db/worker-read";
 import { verifyToken } from "../lib/auth";
 import { getClientIp } from "../lib/client-ip";
 import { AppError, ValidationError } from "../lib/errors";

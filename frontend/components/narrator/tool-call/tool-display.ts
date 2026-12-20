@@ -331,8 +331,8 @@ import {
 import { readLeafText } from "@shared/pretext-layout/tool-io-projection";
 import {
 	hasSubagentToolInputSummary,
-	type SubagentToolInputSummary,
 	subagentSummaryToPartialInput,
+	type SubagentToolInputSummary,
 } from "@shared/subagent-tool-summary";
 import {
 	TEAM_TOOL_ITEM_ACTIONS,
@@ -518,8 +518,7 @@ export function getSummary(
 		(input as Record<string, unknown>)._streamingChars != null
 	) {
 		const fields = (input as Record<string, unknown>)._streamingFields as
-			| Record<string, string>
-			| undefined;
+			Record<string, string> | undefined;
 		const filePath = (input as Record<string, unknown>)._streamingFilePath as string | undefined;
 		const chars = Number((input as Record<string, unknown>)._streamingChars) || 0;
 		if (fields && (toolName === "Agent" || toolName === "Task")) {

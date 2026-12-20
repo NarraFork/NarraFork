@@ -15,8 +15,8 @@ import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
 	createFileReferenceId,
-	type FileReferenceQuery,
 	fileReferenceKeyAction,
+	type FileReferenceQuery,
 	recentFileReferences,
 	savedSelectionReference,
 } from "./file-reference-input";

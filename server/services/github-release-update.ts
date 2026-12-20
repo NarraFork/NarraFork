@@ -30,8 +30,8 @@ import {
 import { logger } from "../lib/logger";
 import {
 	createUpdateFetchContext,
-	type UpdateFetchContext,
 	updateFetch,
+	type UpdateFetchContext,
 } from "../lib/net/update-fetch";
 import { isValidGitHubRepository } from "../lib/settings/update-source";
 import { planGithubReleasePatches } from "./github-release-patch-planner";
@@ -1045,7 +1045,7 @@ export class GithubReleaseUpdater {
 							cancellation?.aborted
 								? "CANCELLED"
 								: deadline.aborted ||
-										(error instanceof Error && ["TimeoutError", "AbortError"].includes(error.name))
+									  (error instanceof Error && ["TimeoutError", "AbortError"].includes(error.name))
 									? "TIMEOUT"
 									: "NETWORK_ERROR",
 							"GitHub update check failed",

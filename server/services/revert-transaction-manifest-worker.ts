@@ -2,14 +2,14 @@ import { createHash } from "node:crypto";
 import { parentPort } from "node:worker_threads";
 import {
 	FILE_CHANGE_EVIDENCE_VERSION,
+	FILE_CHANGE_LIMITS as LIMIT,
 	type FileChangeBlobRef,
 	type FileChangeRevertAction,
+	fileChangeRevertActionMatches,
 	type FileChangeRevertSelector,
 	type FileChangeState,
-	fileChangeRevertActionMatches,
 	hasConfirmedNoFileChange,
 	hasSettledMeasuredFileEffect,
-	FILE_CHANGE_LIMITS as LIMIT,
 } from "@shared/file-change-protocol";
 import { fileChangeIdentityKey, fileChangePhysicalIdentityKey } from "./file-change-identity";
 import type { RevertJournalFile, RevertJournalOperation } from "./revert-mutation-journal";
@@ -18,8 +18,8 @@ import {
 	fingerprintRevertPlanFiles,
 	isRevertPlanFileNoOp,
 	type RevertPlanHeader,
-	type RevertPlanManifestProof,
 	revertPlanHeaderDigest,
+	type RevertPlanManifestProof,
 } from "./revert-plan-service";
 import { isSnapshotSelectionComplete } from "./revert-selection-completeness";
 import type { RevertSelectionResult } from "./revert-selection-service";

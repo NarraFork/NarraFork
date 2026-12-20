@@ -455,10 +455,7 @@ export interface BlockJobState {
 
 /** What a projection job needs that is missing. */
 export type BlockProjectionBlock =
-	| "unavailable"
-	| "compact_json_off"
-	| "compact_json_on"
-	| "backfill_incomplete";
+	"unavailable" | "compact_json_off" | "compact_json_on" | "backfill_incomplete";
 
 export interface BlockBackfillStatus {
 	available: boolean;

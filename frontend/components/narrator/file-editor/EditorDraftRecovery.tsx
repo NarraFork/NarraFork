@@ -8,8 +8,8 @@ import { editorDocumentRegistry } from "./editor-document-registry";
 import { queryDraftOperation } from "./editor-draft-checkpoint";
 import {
 	claimDraftForRecovery,
-	type RecoverableEditorDraft,
 	recoverableDraftFormat,
+	type RecoverableEditorDraft,
 	verifyDraftProvenance,
 } from "./editor-draft-provenance";
 import { editorDraftStore, editorDraftWriterId } from "./editor-draft-store";

@@ -243,9 +243,8 @@ describe("running Send navigation", () => {
 			],
 			resolved,
 		);
-		const { deriveToolMeta } = await import(
-			"../../../frontend/components/narrator/vlist/vlist-tool-meta"
-		);
+		const { deriveToolMeta } =
+			await import("../../../frontend/components/narrator/vlist/vlist-tool-meta");
 		expect(deriveToolMeta(tree[0].contentJson[0])?.sendTargetNarratorId).toBe(SUB_A);
 		// The title rides along as a cosmetic transport field; a null title adds nothing.
 		expect(tree[0].contentJson[0]._awaitAgentTitle).toBe("Worker");

@@ -20,9 +20,8 @@ const { db, sqlite } = getTestDb();
 const realDbModule = { ...(await import("../../../server/db")) };
 mock.module("../../../server/db", () => ({ ...realDbModule, db, sqlite }));
 
-const { finalizeOrCleanupPartialMessage, markInterruptedToolCallsForMessage } = await import(
-	"../../../server/services/narrator-session"
-);
+const { finalizeOrCleanupPartialMessage, markInterruptedToolCallsForMessage } =
+	await import("../../../server/services/narrator-session");
 
 const now = new Date("2026-01-01T00:00:00.000Z").toISOString();
 

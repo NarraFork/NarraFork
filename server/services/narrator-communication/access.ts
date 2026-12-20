@@ -16,8 +16,8 @@ import {
 import {
 	assertCommunicationReachableTx,
 	assertLiveCommunicationEndpointTx,
-	type CommunicationExecutor,
 	communicationDenied,
+	type CommunicationExecutor,
 } from "./store";
 
 export * from "./predicates";
@@ -190,9 +190,8 @@ export async function communicationCandidateSearchGuard(
 	if (activeDatabaseBackend === "postgres") {
 		if (!postgresRuntime || postgresRuntime.closed)
 			throw new AppError("Communication unavailable", 503, "COMMUNICATION_UNAVAILABLE");
-		const { communicationCandidateSearchGuardPg, withCommunicationPgTransaction } = await import(
-			"./postgres"
-		);
+		const { communicationCandidateSearchGuardPg, withCommunicationPgTransaction } =
+			await import("./postgres");
 		return withCommunicationPgTransaction(postgresRuntime.client.db, (tx) =>
 			communicationCandidateSearchGuardPg(tx, sourceNarratorId, principal.userId, options),
 		);

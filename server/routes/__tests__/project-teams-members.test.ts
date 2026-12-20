@@ -47,18 +47,15 @@ const { eventBus } = await import("../../lib/event-bus");
 const { narratorService } = await import("../../services/narrator-service");
 const { pendingPermissions } = await import("../../services/narrator-session-state");
 const { handleNarratorWS } = await import("../../websocket/narrator-ws");
-const { asyncQuestionAnswerSchema, permissionDecisionSchema } = await import(
-	"../../lib/validators"
-);
+const { asyncQuestionAnswerSchema, permissionDecisionSchema } =
+	await import("../../lib/validators");
 const { outlinePlanDecisionSchema } = await import("../../lib/validators/outline");
 const outlinePlanMode = await import("../../services/outline-plan-mode");
-const { createAsyncQuestion, setQuestionServiceSeam } = await import(
-	"../../services/narrator-question-service"
-);
+const { createAsyncQuestion, setQuestionServiceSeam } =
+	await import("../../services/narrator-question-service");
 const { resolvePermissionOrDangerReflection } = await import("../../services/narrator-permission");
-const { notificationFanoutTesting, setRecordNotifications } = await import(
-	"../../services/notification-fanout"
-);
+const { notificationFanoutTesting, setRecordNotifications } =
+	await import("../../services/notification-fanout");
 
 const OWNER = "members-owner";
 const MEMBER = "members-member"; // project write: a member through the project write audience

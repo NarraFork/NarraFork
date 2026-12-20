@@ -54,9 +54,8 @@ mock.module("../../db/worker-read", () => ({
 	...realReads,
 	readQuery: async () => (stored ? [structuredClone(stored)] : []),
 }));
-const { registerRunPrincipal, setRuntimeRegistration } = await import(
-	"../narrator-runtime-registration"
-);
+const { registerRunPrincipal, setRuntimeRegistration } =
+	await import("../narrator-runtime-registration");
 
 function registration(userId: string) {
 	return { version: 1 as const, run: { logicalRunId: "run", principal: { userId } } };

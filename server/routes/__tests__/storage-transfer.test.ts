@@ -129,21 +129,21 @@ describe("storage provider export authorization", () => {
 		expect(createExportTicket).not.toHaveBeenCalled();
 	});
 
-	test.each([
-		"/export",
-		"/export/ticket",
-	])("POST %s with providers and no passphrase does not consume step-up", async (path) => {
-		const response = await post(path, {
-			...(path === "/export" ? { selection: PROVIDERS_ONLY } : PROVIDERS_ONLY),
-			stepUpToken: "valid-step-up",
-		});
+	test.each(["/export", "/export/ticket"])(
+		"POST %s with providers and no passphrase does not consume step-up",
+		async (path) => {
+			const response = await post(path, {
+				...(path === "/export" ? { selection: PROVIDERS_ONLY } : PROVIDERS_ONLY),
+				stepUpToken: "valid-step-up",
+			});
 
-		expect(response.status).toBe(400);
-		expect((await response.json()).messageCode).toBe("EXPORT_PARAMS_INVALID");
-		expect(consumeStepUp).not.toHaveBeenCalled();
-		expect(exportData).not.toHaveBeenCalled();
-		expect(createExportTicket).not.toHaveBeenCalled();
-	});
+			expect(response.status).toBe(400);
+			expect((await response.json()).messageCode).toBe("EXPORT_PARAMS_INVALID");
+			expect(consumeStepUp).not.toHaveBeenCalled();
+			expect(exportData).not.toHaveBeenCalled();
+			expect(createExportTicket).not.toHaveBeenCalled();
+		},
+	);
 
 	test("provider export requires and consumes a grant for the storage purpose", async () => {
 		const denied = await post("/export/ticket", {
@@ -224,59 +224,58 @@ describe("export listener idle timeout", () => {
 		expect(exportData).not.toHaveBeenCalled();
 	});
 
-	test.each([
-		"get",
-		"post",
-		"ticket",
-	])("authorizes %s before disabling only the original request timeout", async (mode) => {
-		const { timeout, request } = await dispatcher();
-		const url = "http://localhost/api/storage/export";
-		const controller = new AbortController();
-		const options = { signal: controller.signal };
-		if (mode === "ticket") {
-			role = undefined;
-			redeemExportTicket.mockReturnValueOnce({
-				selection: PROVIDERS_ONLY,
-				passphrase: PASSPHRASE,
+	test.each(["get", "post", "ticket"])(
+		"authorizes %s before disabling only the original request timeout",
+		async (mode) => {
+			const { timeout, request } = await dispatcher();
+			const url = "http://localhost/api/storage/export";
+			const controller = new AbortController();
+			const options = { signal: controller.signal };
+			if (mode === "ticket") {
+				role = undefined;
+				redeemExportTicket.mockReturnValueOnce({
+					selection: PROVIDERS_ONLY,
+					passphrase: PASSPHRASE,
+				});
+			}
+			const req =
+				mode === "post"
+					? new Request(url, {
+							...options,
+							method: "POST",
+							body: JSON.stringify({
+								selection: PROVIDERS_ONLY,
+								passphrase: PASSPHRASE,
+								stepUpToken: "valid-step-up",
+							}),
+						})
+					: new Request(
+							mode === "ticket" ? `${url}/download?ticket=valid` : `${url}?providers=0`,
+							options,
+						);
+			const order: string[] = [];
+			timeout.mockImplementationOnce(() => {
+				if (mode === "post" && consumeStepUp.mock.calls.length === 1) order.push("step-up");
+				if (mode === "ticket" && redeemExportTicket.mock.calls.length === 1) order.push("redeemed");
+				order.push("timeout");
 			});
-		}
-		const req =
-			mode === "post"
-				? new Request(url, {
-						...options,
-						method: "POST",
-						body: JSON.stringify({
-							selection: PROVIDERS_ONLY,
-							passphrase: PASSPHRASE,
-							stepUpToken: "valid-step-up",
-						}),
-					})
-				: new Request(
-						mode === "ticket" ? `${url}/download?ticket=valid` : `${url}?providers=0`,
-						options,
-					);
-		const order: string[] = [];
-		timeout.mockImplementationOnce(() => {
-			if (mode === "post" && consumeStepUp.mock.calls.length === 1) order.push("step-up");
-			if (mode === "ticket" && redeemExportTicket.mock.calls.length === 1) order.push("redeemed");
-			order.push("timeout");
-		});
-		exportData.mockImplementationOnce(async () => {
-			order.push("queue");
-			throw new Error("stop before staging");
-		});
-		await request(req);
-		expect(order).toEqual([
-			...(mode === "get" ? [] : [mode === "post" ? "step-up" : "redeemed"]),
-			"timeout",
-			"queue",
-		]);
-		expect(timeout).toHaveBeenCalledTimes(1);
-		expect(timeout.mock.calls[0][0]).toBe(req);
-		expect(timeout.mock.calls[0][1]).toBe(0);
-		controller.abort();
-		expect(exportData.mock.calls[0][1]?.signal?.aborted).toBe(true);
-	});
+			exportData.mockImplementationOnce(async () => {
+				order.push("queue");
+				throw new Error("stop before staging");
+			});
+			await request(req);
+			expect(order).toEqual([
+				...(mode === "get" ? [] : [mode === "post" ? "step-up" : "redeemed"]),
+				"timeout",
+				"queue",
+			]);
+			expect(timeout).toHaveBeenCalledTimes(1);
+			expect(timeout.mock.calls[0][0]).toBe(req);
+			expect(timeout.mock.calls[0][1]).toBe(0);
+			controller.abort();
+			expect(exportData.mock.calls[0][1]?.signal?.aborted).toBe(true);
+		},
+	);
 });
 
 describe("export download lifecycle", () => {

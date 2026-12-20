@@ -39,8 +39,7 @@ import type { CustomApiProtocol, CustomApiProviderState, OpenAIProviderState } f
 import { defaultUserAgentModeForProtocol } from "./types";
 
 type ProvidersUpdater =
-	| CustomApiProviderState[]
-	| ((prev: CustomApiProviderState[]) => CustomApiProviderState[]);
+	CustomApiProviderState[] | ((prev: CustomApiProviderState[]) => CustomApiProviderState[]);
 
 type ProtocolOptionConfig = {
 	value: CustomApiProtocol;

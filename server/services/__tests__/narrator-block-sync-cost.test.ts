@@ -363,26 +363,25 @@ describe("index transaction timing", () => {
 		expect(indexed("damson")).toHaveLength(1);
 	});
 
-	test.each([
-		"beginOrAcquireMs",
-		"callbackMs",
-		"finishMs",
-	] as const)("slow %s is separated from the other phases", async (phase) => {
-		timing[phase] += 200;
-		await blockIndex.runBlockIndex(readIndex);
-		expect(warn).toHaveBeenCalledTimes(1);
-		expect(warn).toHaveBeenCalledWith("Slow block index write", {
-			elapsedMs: 210,
-			...timing,
-			chars: 6,
-			written: 1,
-			nextChars: 16 * 1024,
-			suppressed: 0,
-		});
-		expect(timing.beginOrAcquireMs + timing.callbackMs + timing.finishMs).toBe(210);
-		expect(owed()).toEqual([]);
-		expect(indexed("damson")).toHaveLength(1);
-	});
+	test.each(["beginOrAcquireMs", "callbackMs", "finishMs"] as const)(
+		"slow %s is separated from the other phases",
+		async (phase) => {
+			timing[phase] += 200;
+			await blockIndex.runBlockIndex(readIndex);
+			expect(warn).toHaveBeenCalledTimes(1);
+			expect(warn).toHaveBeenCalledWith("Slow block index write", {
+				elapsedMs: 210,
+				...timing,
+				chars: 6,
+				written: 1,
+				nextChars: 16 * 1024,
+				suppressed: 0,
+			});
+			expect(timing.beginOrAcquireMs + timing.callbackMs + timing.finishMs).toBe(210);
+			expect(owed()).toEqual([]);
+			expect(indexed("damson")).toHaveLength(1);
+		},
+	);
 
 	test("slow logs retain the one-minute limit and suppressed count", async () => {
 		timing.finishMs += 200;

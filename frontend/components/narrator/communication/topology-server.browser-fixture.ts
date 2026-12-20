@@ -4,10 +4,10 @@
  */
 import { basename } from "node:path";
 import {
+	canonicalCommunicationPair,
 	type CommunicationMutation,
 	type CommunicationScope,
 	type CommunicationTopology,
-	canonicalCommunicationPair,
 	diffCommunicationTopology,
 } from "@shared/narrator-communication";
 import type { ServerWebSocket } from "bun";

@@ -38,12 +38,10 @@ const communication = await import("../../services/narrator-communication/index"
 const { db } = await import("../../db");
 const schema = await import("../../db/schema");
 const { generateId } = await import("../../lib/id");
-const { canDriveTeamCoordinator, assertAgentMayMessageTeamCoordinator } = await import(
-	"../../services/teams/coordinator-drive-access"
-);
-const { enqueueBufferedMessage, getBufferedMessagesAsync } = await import(
-	"../../services/narrator-buffer"
-);
+const { canDriveTeamCoordinator, assertAgentMayMessageTeamCoordinator } =
+	await import("../../services/teams/coordinator-drive-access");
+const { enqueueBufferedMessage, getBufferedMessagesAsync } =
+	await import("../../services/narrator-buffer");
 const { handleNarratorWS } = await import("../../websocket/narrator-ws");
 
 afterAll(() => {

@@ -442,7 +442,7 @@ export interface StartWatchInput {
 }
 
 type TerminalLifecycleService = Pick<
-	typeof import("./terminal-service")["terminalService"],
+	(typeof import("./terminal-service"))["terminalService"],
 	"isAttached" | "getActiveBuffer"
 >;
 

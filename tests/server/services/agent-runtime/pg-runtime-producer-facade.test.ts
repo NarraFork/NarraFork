@@ -41,11 +41,11 @@ import { migrate } from "drizzle-orm/bun-sql/migrator";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 import { createPostgresClient } from "../../../../server/db/postgres-client";
 import {
+	agentMessageTasks as pgTasks,
 	narratorBufferedMessages as pgMailbox,
+	narratorMessageRefs as pgRefs,
 	narratorMessages as pgMessages,
 	narrators as pgNarrators,
-	narratorMessageRefs as pgRefs,
-	agentMessageTasks as pgTasks,
 	narratorToolCalls as pgToolCalls,
 } from "../../../../server/db/postgres-schema";
 import { TaskAlreadyResolved } from "../../../../server/services/agent-runtime/mailbox-shared";
@@ -148,23 +148,19 @@ mock.module("../../../../server/websocket/narrator-ws", () => ({
 	broadcastToNarrator: () => {},
 }));
 
-const { createPostgresRuntimeQueue, setPostgresRuntimeQueue } = await import(
-	"../../../../server/services/agent-runtime/postgres-runtime-queue"
-);
+const { createPostgresRuntimeQueue, setPostgresRuntimeQueue } =
+	await import("../../../../server/services/agent-runtime/postgres-runtime-queue");
 const inbox = await import("../../../../server/services/agent-runtime/inbox");
 const { createAgentMessageDelivery, consumeAgentMessageHistory, trackAgentMessageHistory } =
 	await import("../../../../server/services/agent-message-delivery");
-const { deliverTeamMessage, drainTeamInbox } = await import(
-	"../../../../server/services/subagent-team"
-);
-const { pushPendingInjection, drainPendingInjections, hasPendingInjections } = await import(
-	"../../../../server/services/parent-injection-queue"
-);
+const { deliverTeamMessage, drainTeamInbox } =
+	await import("../../../../server/services/subagent-team");
+const { pushPendingInjection, drainPendingInjections, hasPendingInjections } =
+	await import("../../../../server/services/parent-injection-queue");
 const buffer = await import("../../../../server/services/narrator-buffer");
 const ownership = await import("../../../../server/services/agent-runtime/ownership");
-const { markAgentMessageConsumed } = await import(
-	"../../../../server/services/agent-message-delivery"
-);
+const { markAgentMessageConsumed } =
+	await import("../../../../server/services/agent-message-delivery");
 
 afterAll(() => {
 	setPostgresRuntimeQueue(undefined);

@@ -6,7 +6,7 @@
  */
 
 import * as vscode from "vscode";
-import { type BackendEndpoint, type DiscoveryFailure, discoverBackend } from "./discovery";
+import { type BackendEndpoint, discoverBackend, type DiscoveryFailure } from "./discovery";
 import { describeHostEnvironment, UnreachableWebviewUrlError } from "./external-uri";
 import { NarraForkPanel } from "./panel";
 import { UnrepresentableFrameOriginError } from "./shell";

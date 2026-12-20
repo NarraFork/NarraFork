@@ -5,7 +5,7 @@ import {
 	useGitPushBranch,
 	useGitStatus,
 } from "@frontend/hooks/useGit";
-import { type GitTarget, gitCanWrite } from "@frontend/lib/api/git";
+import { gitCanWrite, type GitTarget } from "@frontend/lib/api/git";
 import { ActionIcon, Badge, Box, Group, Text, Tooltip, UnstyledButton } from "@mantine/core";
 import {
 	IconCheck,
@@ -18,8 +18,8 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useConfirmDialog } from "../common/confirm-dialog-context";
-import { GitBranchModal } from "./GitBranchModal";
 import { publishBranchName } from "./git-branch-list";
+import { GitBranchModal } from "./GitBranchModal";
 
 /** Detached HEADs are identified by the commit, so the short form is enough. */
 const SHORT_SHA_LENGTH = 7;

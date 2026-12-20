@@ -17,9 +17,8 @@ afterAll(() => {
 	mock.restore();
 });
 
-const { truncateToolIO, truncateJson, DEFAULT_TOOL_IO_BUDGET, EXACT_TOOL_IO_BUDGET } = await import(
-	"../narrator-messages"
-);
+const { truncateToolIO, truncateJson, DEFAULT_TOOL_IO_BUDGET, EXACT_TOOL_IO_BUDGET } =
+	await import("../narrator-messages");
 
 /**
  * Coverage for the tool-IO projection that runs on EVERY message-loading path.

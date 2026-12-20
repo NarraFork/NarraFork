@@ -30,9 +30,8 @@ const { narratorMessageQueries } = await import("../narrator-messages");
 const bodyReads = await import("../narrator-body-reads");
 const { toolContinuationService } = await import("../tool-continuation-service");
 const { loadRecentMessages } = await import("../../lib/prompts/prompt-optimize-context");
-const { getRuntimePublicationService, runtimePublication } = await import(
-	"../agent-runtime/publication"
-);
+const { getRuntimePublicationService, runtimePublication } =
+	await import("../agent-runtime/publication");
 runtimePublication.stop();
 const { extractSubagentToPrimary } = await import("../subagent-extract");
 const { narratorMessages } = await import("../../db/schema");

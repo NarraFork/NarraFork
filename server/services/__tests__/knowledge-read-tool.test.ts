@@ -407,34 +407,34 @@ describe("KnowledgeRead unclassified failures", () => {
 		});
 	});
 
-	test.each([
-		`secret-id:${"x".repeat(10_000)}`,
-		"invalid/id",
-	])("bounds diagnostics for invalid IDs and omits arbitrary error identity fields", async (invalidId) => {
-		const error = new AppError(DRIVER_LEAK, 500, `secret-code:${"x".repeat(10_000)}`);
-		error.name = `secret-name:${"x".repeat(10_000)}`;
-		await captureLogs(async (calls) => {
-			const res = await withStub(knowledgeService, "getEntry", { reject: error }, () =>
-				knowledgeReadTool.execute({ entryId: invalidId }, ctxFor(readerUserId, invalidId)),
-			);
-			expect(res.isError).toBe(true);
-			expect(res.output).toContain("KNOWLEDGE_READ_FAILED");
-			expect(res.output.length).toBeLessThan(512);
-			expect(res.output).not.toContain(invalidId);
-			const readLogs = calls.filter(([message]) => message === "KnowledgeRead failed");
-			expect(readLogs).toHaveLength(1);
-			expect(readLogs[0][1]).toEqual({
-				stage: "entry",
-				entryId: "[invalid-id]",
-				narratorId: "[invalid-id]",
-				errorType: "Error",
+	test.each([`secret-id:${"x".repeat(10_000)}`, "invalid/id"])(
+		"bounds diagnostics for invalid IDs and omits arbitrary error identity fields",
+		async (invalidId) => {
+			const error = new AppError(DRIVER_LEAK, 500, `secret-code:${"x".repeat(10_000)}`);
+			error.name = `secret-name:${"x".repeat(10_000)}`;
+			await captureLogs(async (calls) => {
+				const res = await withStub(knowledgeService, "getEntry", { reject: error }, () =>
+					knowledgeReadTool.execute({ entryId: invalidId }, ctxFor(readerUserId, invalidId)),
+				);
+				expect(res.isError).toBe(true);
+				expect(res.output).toContain("KNOWLEDGE_READ_FAILED");
+				expect(res.output.length).toBeLessThan(512);
+				expect(res.output).not.toContain(invalidId);
+				const readLogs = calls.filter(([message]) => message === "KnowledgeRead failed");
+				expect(readLogs).toHaveLength(1);
+				expect(readLogs[0][1]).toEqual({
+					stage: "entry",
+					entryId: "[invalid-id]",
+					narratorId: "[invalid-id]",
+					errorType: "Error",
+				});
+				const logged = JSON.stringify(readLogs);
+				expect(logged.length).toBeLessThan(512);
+				expect(logged).not.toContain("secret-");
+				expect(logged).not.toContain(DRIVER_LEAK);
 			});
-			const logged = JSON.stringify(readLogs);
-			expect(logged.length).toBeLessThan(512);
-			expect(logged).not.toContain("secret-");
-			expect(logged).not.toContain(DRIVER_LEAK);
-		});
-	});
+		},
+	);
 
 	test("a non-Error rejection is classified the same way", async () => {
 		await captureLogs(async () => {

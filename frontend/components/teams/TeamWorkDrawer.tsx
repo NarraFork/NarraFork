@@ -55,8 +55,6 @@ import {
 } from "@tabler/icons-react";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ActivityLine } from "./TeamActivity";
-import { MergeRequestButton } from "./TeamMergeRequest";
 import {
 	changeRequestText,
 	diffLineKind,
@@ -68,6 +66,8 @@ import {
 	showsStat,
 } from "./team-page-model";
 import { ATTENTION_BG, ATTENTION_TEXT, DiffCount, MONO, StatusDot, TABULAR } from "./team-page-ui";
+import { ActivityLine } from "./TeamActivity";
+import { MergeRequestButton } from "./TeamMergeRequest";
 
 const DIFF_COLOR = {
 	add: {

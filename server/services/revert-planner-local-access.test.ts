@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test as nativeTest, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test as nativeTest } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import {
@@ -697,7 +697,9 @@ async function originalManifest(digest: string | null) {
 		.where(eq(schema.fileChangeBlobs.digest, digest))
 		.get();
 	if (!blob) throw new Error("Missing original published manifest");
-	const raw = await (await runtime.verifyNamespace()).store.readBytes({
+	const raw = await (
+		await runtime.verifyNamespace()
+	).store.readBytes({
 		algorithm: "sha256",
 		digest,
 		sizeBytes: blob.sizeBytes,
@@ -808,76 +810,75 @@ function failCommit(plan: RevertPlanSummary, receipt = false) {
 }
 
 describe("action-bound HTTP preview and real local execution", () => {
-	test.each([
-		"Write",
-		"Edit",
-		"StructSed",
-	] as const)("missing historical blob: %s and later edits retain independent rollback", async (tool) => {
-		const { path, call: oldCall } = await fixture();
-		const oldPlan = await actionPrepared("revert_files", oldCall.messageId);
-		const oldNamespace = await runtime.verifyNamespace();
-		const missing = effects()[0].beforeBlobDigest;
-		if (!missing) throw new Error("Missing actual historical blob");
-		await unlink(
-			join(getNarraforkHome(), "file-change-blobs", "sha256", missing.slice(0, 2), missing),
-		);
-		// A missing historical blob affects its own target, while a fresh write still records evidence.
-		let current: { messageId: string };
-		if (tool === "Write") current = await write(path, "after-reset\n");
-		else if (tool === "Edit") current = await edit(path, "new", "after-reset");
-		else {
-			const input = {
-				file_path: path,
-				command: "replace",
-				address: "1",
-				content: "after-reset",
-				dry_run: false,
-			};
-			const call = await toolContext("StructSed", path, input);
-			const result = await structSedTool.execute(input, call.ctx);
-			expect(result.isError, String(result.output)).not.toBe(true);
-			expect(result.metadata?.fileChangeEvidence).toBeDefined();
-			db.update(schema.narratorToolCalls)
-				.set({ status: "success" })
-				.where(eq(schema.narratorToolCalls.id, call.toolCallId))
-				.run();
-			current = call;
-		}
-		const recovered = await runtime.verifyNamespace();
-		expect(recovered.sourceInstanceId).toBe(oldNamespace.sourceInstanceId);
-		expect(recovered.generation).toBe(oldNamespace.generation);
-		const partial = await prepared(
-			{ idempotencyKey: "old-evidence" },
-			{
-				coverageComplete: false,
-				diagnostics: [
-					{ code: "FILE_UNAVAILABLE", filePath: "file.txt", reason: "history_unavailable" },
-				],
-			},
-		);
-		expect(journalFiles(partial)[0].desiredStateJson).toEqual({
-			kind: "unknown",
-			reason: "history_unavailable",
-		});
-		expect(
-			db
-				.select()
-				.from(schema.revertOperations)
-				.where(eq(schema.revertOperations.id, oldPlan.id))
-				.get()?.status,
-		).toBe("prepared");
-		const plan = await actionPrepared("revert_files", current.messageId, {
-			idempotencyKey: "reset-current",
-		});
-		await committed(plan, "revert_files");
-		expect(await readFile(path, "utf8")).toBe("new\n");
-		const later = await edit(path, "new", "later");
-		const laterPlan = await actionPrepared("revert_files", later.messageId, {
-			idempotencyKey: "reset-later",
-		});
-		await committed(laterPlan, "revert_files");
-		expect(await readFile(path, "utf8")).toBe("new\n");
-	});
+	test.each(["Write", "Edit", "StructSed"] as const)(
+		"missing historical blob: %s and later edits retain independent rollback",
+		async (tool) => {
+			const { path, call: oldCall } = await fixture();
+			const oldPlan = await actionPrepared("revert_files", oldCall.messageId);
+			const oldNamespace = await runtime.verifyNamespace();
+			const missing = effects()[0].beforeBlobDigest;
+			if (!missing) throw new Error("Missing actual historical blob");
+			await unlink(
+				join(getNarraforkHome(), "file-change-blobs", "sha256", missing.slice(0, 2), missing),
+			);
+			// A missing historical blob affects its own target, while a fresh write still records evidence.
+			let current: { messageId: string };
+			if (tool === "Write") current = await write(path, "after-reset\n");
+			else if (tool === "Edit") current = await edit(path, "new", "after-reset");
+			else {
+				const input = {
+					file_path: path,
+					command: "replace",
+					address: "1",
+					content: "after-reset",
+					dry_run: false,
+				};
+				const call = await toolContext("StructSed", path, input);
+				const result = await structSedTool.execute(input, call.ctx);
+				expect(result.isError, String(result.output)).not.toBe(true);
+				expect(result.metadata?.fileChangeEvidence).toBeDefined();
+				db.update(schema.narratorToolCalls)
+					.set({ status: "success" })
+					.where(eq(schema.narratorToolCalls.id, call.toolCallId))
+					.run();
+				current = call;
+			}
+			const recovered = await runtime.verifyNamespace();
+			expect(recovered.sourceInstanceId).toBe(oldNamespace.sourceInstanceId);
+			expect(recovered.generation).toBe(oldNamespace.generation);
+			const partial = await prepared(
+				{ idempotencyKey: "old-evidence" },
+				{
+					coverageComplete: false,
+					diagnostics: [
+						{ code: "FILE_UNAVAILABLE", filePath: "file.txt", reason: "history_unavailable" },
+					],
+				},
+			);
+			expect(journalFiles(partial)[0].desiredStateJson).toEqual({
+				kind: "unknown",
+				reason: "history_unavailable",
+			});
+			expect(
+				db
+					.select()
+					.from(schema.revertOperations)
+					.where(eq(schema.revertOperations.id, oldPlan.id))
+					.get()?.status,
+			).toBe("prepared");
+			const plan = await actionPrepared("revert_files", current.messageId, {
+				idempotencyKey: "reset-current",
+			});
+			await committed(plan, "revert_files");
+			expect(await readFile(path, "utf8")).toBe("new\n");
+			const later = await edit(path, "new", "later");
+			const laterPlan = await actionPrepared("revert_files", later.messageId, {
+				idempotencyKey: "reset-later",
+			});
+			await committed(laterPlan, "revert_files");
+			expect(await readFile(path, "utf8")).toBe("new\n");
+		},
+	);
 
 	test("real Write/Edit action preview -> apply restores bytes without deleting file-only history", async () => {
 		const path = join(workspace, "exact.txt");
@@ -1484,52 +1485,51 @@ describe("action apply reauthorization and immutable admission", () => {
 		expect(history()).toBe(before);
 		expect(journalFiles(plan).every((file) => file.receiptJson === null)).toBe(true);
 	});
-	test.each([
-		"narrator",
-		"project",
-		"path",
-	] as const)("apply rechecks revoked %s write authority after preview", async (gate) => {
-		const { path } = await fixture();
-		const plan = await actionPrepared("revert_files");
-		if (gate === "narrator")
-			db.update(schema.narrators)
-				.set({ ownerUserId: otherId })
-				.where(eq(schema.narrators.id, narratorId))
-				.run();
-		else if (gate === "project")
-			db.update(schema.projects)
-				.set({ ownerUserId: otherId })
-				.where(eq(schema.projects.id, projectId))
-				.run();
-		else {
-			const changed = join(workspace, "revoked-cwd");
-			await mkdir(changed);
-			db.update(schema.narrators)
-				.set({ cwd: changed })
-				.where(eq(schema.narrators.id, narratorId))
-				.run();
-		}
-		const before = history();
-		const response = await apply(plan, "revert_files");
-		if (gate === "path") {
-			const result = await boundedJson(response, 409);
-			expect(result.files).toEqual([
-				{
-					filePath: "file.txt",
-					deviceId: "local",
-					status: "failed",
-					reason: "REVERT_PREVIEW_FILE_ACCESS_DENIED",
-				},
-			]);
-			expect(result.historyCommitted).toBe(false);
-			expect(journalFiles(plan)[0].status).toBe("failed");
-		} else {
-			expect([403, 404]).toContain(response.status);
-			expect(journalFiles(plan).every((file) => file.receiptJson === null)).toBe(true);
-		}
-		expect(await readFile(path, "utf8")).toBe("new\n");
-		expect(history()).toBe(before);
-	});
+	test.each(["narrator", "project", "path"] as const)(
+		"apply rechecks revoked %s write authority after preview",
+		async (gate) => {
+			const { path } = await fixture();
+			const plan = await actionPrepared("revert_files");
+			if (gate === "narrator")
+				db.update(schema.narrators)
+					.set({ ownerUserId: otherId })
+					.where(eq(schema.narrators.id, narratorId))
+					.run();
+			else if (gate === "project")
+				db.update(schema.projects)
+					.set({ ownerUserId: otherId })
+					.where(eq(schema.projects.id, projectId))
+					.run();
+			else {
+				const changed = join(workspace, "revoked-cwd");
+				await mkdir(changed);
+				db.update(schema.narrators)
+					.set({ cwd: changed })
+					.where(eq(schema.narrators.id, narratorId))
+					.run();
+			}
+			const before = history();
+			const response = await apply(plan, "revert_files");
+			if (gate === "path") {
+				const result = await boundedJson(response, 409);
+				expect(result.files).toEqual([
+					{
+						filePath: "file.txt",
+						deviceId: "local",
+						status: "failed",
+						reason: "REVERT_PREVIEW_FILE_ACCESS_DENIED",
+					},
+				]);
+				expect(result.historyCommitted).toBe(false);
+				expect(journalFiles(plan)[0].status).toBe("failed");
+			} else {
+				expect([403, 404]).toContain(response.status);
+				expect(journalFiles(plan).every((file) => file.receiptJson === null)).toBe(true);
+			}
+			expect(await readFile(path, "utf8")).toBe("new\n");
+			expect(history()).toBe(before);
+		},
+	);
 	test("another authorized owner cannot inherit the original human plan capability", async () => {
 		const { path } = await fixture();
 		const plan = await actionPrepared("revert_files");
@@ -1572,59 +1572,57 @@ describe("action apply reauthorization and immutable admission", () => {
 		expect(await readFile(path, "utf8")).toBe("new\n");
 		expect(history()).toBe(before);
 	});
-	test.each([
-		"delete_tool_block",
-		"rollback_to_block",
-	] as const)("file-only immutable action cannot be relabeled %s at confirmation", async (action) => {
-		const { path } = await fixture();
-		const plan = await actionPrepared("revert_files");
-		const before = history();
-		const rejected = await boundedJson(await apply(plan, action), 409);
-		expect(rejected.code).toMatch(/ACTION/);
-		expect(await readFile(path, "utf8")).toBe("new\n");
-		expect(history()).toBe(before);
-		expect(journalFiles(plan).every((file) => file.receiptJson === null)).toBe(true);
-		await committed(plan, "revert_files");
-		expect(history()).toBe(before);
-	});
-	test.each([
-		"file-only action",
-		"unbound generic",
-		"expired history",
-		"wrong hash",
-	] as const)("invalid %s confirmation cannot interrupt live work started after preview", async (invalid) => {
-		const { path, call } = await fixture();
-		const plan =
-			invalid === "unbound generic"
-				? await prepared()
-				: invalid === "expired history"
-					? await actionPrepared("delete_tool_block", call.messageId, { blockIndex: 1 })
-					: await actionPrepared("revert_files");
-		if (invalid === "expired history")
-			db.update(schema.revertOperations)
-				.set({ expiresAt: new Date(Date.now() - 1).toISOString() })
-				.where(eq(schema.revertOperations.id, plan.id))
-				.run();
-		const active = startLiveWorkAfterPreview();
-		const before = history();
-		expect(narratorState.isNarratorRuntimeBusy(narratorId)).toBe(true);
-		const rejected = await boundedJson(
-			await apply(
-				plan,
-				"delete_tool_block",
-				invalid === "wrong hash" ? { planHash: "0".repeat(64) } : {},
-			),
-			409,
-		);
-		expect(rejected.code).toMatch(invalid === "expired history" ? /EXPIRED/ : /ACTION/);
-		expect(active.abortController.signal.aborted).toBe(false);
-		expect(active.alive).toBe(true);
-		expect(narratorState.activeNarrators.get(narratorId)).toBe(active);
-		expect(narratorState.isNarratorRuntimeBusy(narratorId)).toBe(true);
-		expect(await readFile(path, "utf8")).toBe("new\n");
-		expect(history()).toBe(before);
-		expect(journalFiles(plan).every((file) => file.receiptJson === null)).toBe(true);
-	});
+	test.each(["delete_tool_block", "rollback_to_block"] as const)(
+		"file-only immutable action cannot be relabeled %s at confirmation",
+		async (action) => {
+			const { path } = await fixture();
+			const plan = await actionPrepared("revert_files");
+			const before = history();
+			const rejected = await boundedJson(await apply(plan, action), 409);
+			expect(rejected.code).toMatch(/ACTION/);
+			expect(await readFile(path, "utf8")).toBe("new\n");
+			expect(history()).toBe(before);
+			expect(journalFiles(plan).every((file) => file.receiptJson === null)).toBe(true);
+			await committed(plan, "revert_files");
+			expect(history()).toBe(before);
+		},
+	);
+	test.each(["file-only action", "unbound generic", "expired history", "wrong hash"] as const)(
+		"invalid %s confirmation cannot interrupt live work started after preview",
+		async (invalid) => {
+			const { path, call } = await fixture();
+			const plan =
+				invalid === "unbound generic"
+					? await prepared()
+					: invalid === "expired history"
+						? await actionPrepared("delete_tool_block", call.messageId, { blockIndex: 1 })
+						: await actionPrepared("revert_files");
+			if (invalid === "expired history")
+				db.update(schema.revertOperations)
+					.set({ expiresAt: new Date(Date.now() - 1).toISOString() })
+					.where(eq(schema.revertOperations.id, plan.id))
+					.run();
+			const active = startLiveWorkAfterPreview();
+			const before = history();
+			expect(narratorState.isNarratorRuntimeBusy(narratorId)).toBe(true);
+			const rejected = await boundedJson(
+				await apply(
+					plan,
+					"delete_tool_block",
+					invalid === "wrong hash" ? { planHash: "0".repeat(64) } : {},
+				),
+				409,
+			);
+			expect(rejected.code).toMatch(invalid === "expired history" ? /EXPIRED/ : /ACTION/);
+			expect(active.abortController.signal.aborted).toBe(false);
+			expect(active.alive).toBe(true);
+			expect(narratorState.activeNarrators.get(narratorId)).toBe(active);
+			expect(narratorState.isNarratorRuntimeBusy(narratorId)).toBe(true);
+			expect(await readFile(path, "utf8")).toBe("new\n");
+			expect(history()).toBe(before);
+			expect(journalFiles(plan).every((file) => file.receiptJson === null)).toBe(true);
+		},
+	);
 	test("action preview does not interrupt live narrator work before confirmation", async () => {
 		const { path } = await fixture();
 		const active = startLiveWorkAfterPreview();
@@ -1847,54 +1845,57 @@ describe("action unavailable evidence, actual failure outcomes and bounded reque
 	test.each([
 		["Write", "local"],
 		["Write", "unsupported-remote"],
-	] as const)("unjournaled %s on %s stays diagnostic without guessed local targets", async (name, device) => {
-		const { path } = await fixture();
-		const unknown = unjournaledTool(path, name, device);
-		const before = history();
-		const preparedActions: { action: RevertAction; plan: RevertPlanSummary }[] = [];
-		for (const action of ["revert_files", "delete_tool_block", "rollback_to_block"] as const) {
-			const plan = await actionPrepared(
-				action,
-				action === "revert_files" ? "__all__" : unknown.messageId,
-				{
-					idempotencyKey: `missing-journal-${action}`,
-					...(action === "revert_files"
-						? {}
-						: { blockIndex: action === "delete_tool_block" ? 1 : 0 }),
-				},
-				undefined,
-				{
-					coverageComplete: false,
-					diagnostics: [
-						{
-							code: "FILE_JOURNAL_MISSING",
-							reason: "history_unavailable",
-							toolCallId: unknown.toolCallId,
-						},
-					],
-				},
-			);
-			expect(plan.expectedFileCount).toBe(action === "revert_files" ? 1 : 0);
-			preparedActions.push({ action, plan });
-		}
-		expect(await readFile(path, "utf8")).toBe("new\n");
-		expect(history()).toBe(before);
-		for (const { action, plan } of preparedActions) {
-			const result = await boundedJson(await apply(plan, action), 409);
-			expect(result).toMatchObject({
-				status: "partial",
-				reason: "SELECTED_HISTORY_UNAVAILABLE",
-				historyCommitted: false,
-			});
-			expect(result.files).toEqual(
-				action === "revert_files"
-					? [{ filePath: "file.txt", deviceId: "local", status: "applied", reason: "verified" }]
-					: [],
-			);
+	] as const)(
+		"unjournaled %s on %s stays diagnostic without guessed local targets",
+		async (name, device) => {
+			const { path } = await fixture();
+			const unknown = unjournaledTool(path, name, device);
+			const before = history();
+			const preparedActions: { action: RevertAction; plan: RevertPlanSummary }[] = [];
+			for (const action of ["revert_files", "delete_tool_block", "rollback_to_block"] as const) {
+				const plan = await actionPrepared(
+					action,
+					action === "revert_files" ? "__all__" : unknown.messageId,
+					{
+						idempotencyKey: `missing-journal-${action}`,
+						...(action === "revert_files"
+							? {}
+							: { blockIndex: action === "delete_tool_block" ? 1 : 0 }),
+					},
+					undefined,
+					{
+						coverageComplete: false,
+						diagnostics: [
+							{
+								code: "FILE_JOURNAL_MISSING",
+								reason: "history_unavailable",
+								toolCallId: unknown.toolCallId,
+							},
+						],
+					},
+				);
+				expect(plan.expectedFileCount).toBe(action === "revert_files" ? 1 : 0);
+				preparedActions.push({ action, plan });
+			}
+			expect(await readFile(path, "utf8")).toBe("new\n");
 			expect(history()).toBe(before);
-		}
-		expect(await readFile(path, "utf8")).toBe("old\n");
-	});
+			for (const { action, plan } of preparedActions) {
+				const result = await boundedJson(await apply(plan, action), 409);
+				expect(result).toMatchObject({
+					status: "partial",
+					reason: "SELECTED_HISTORY_UNAVAILABLE",
+					historyCommitted: false,
+				});
+				expect(result.files).toEqual(
+					action === "revert_files"
+						? [{ filePath: "file.txt", deviceId: "local", status: "applied", reason: "verified" }]
+						: [],
+				);
+				expect(history()).toBe(before);
+			}
+			expect(await readFile(path, "utf8")).toBe("old\n");
+		},
+	);
 	test("an unmeasured Bash in a rollback range does not block other file effects", async () => {
 		const { path } = await fixture();
 		unjournaledTool(path, "Bash");

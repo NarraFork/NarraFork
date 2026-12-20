@@ -36,8 +36,8 @@ import { fragmentTextStyle, letterSpacingForFont } from "@shared/pretext-layout/
 import { IconFoldDown, IconFoldUp } from "@tabler/icons-react";
 import type React from "react";
 import { Fragment, useLayoutEffect, useMemo, useRef } from "react";
-import { OutlineStatusIcon } from "../../../outline/OutlineStatusIcon";
 import { FOLD_ICONS } from "../../../outline/outline-icons";
+import { OutlineStatusIcon } from "../../../outline/OutlineStatusIcon";
 import { AutoFollowScroll, useContentViewport } from "../../scroll/AutoFollowScroll";
 import type {
 	PlanTreeLayout,

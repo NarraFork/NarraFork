@@ -47,9 +47,8 @@ await ready;
 const realDbModule = { ...(await import("../../../../server/db")) };
 mock.module("../../../../server/db", () => ({ db, sqlite }));
 
-const { SqliteProjectReadAdapter } = await import(
-	"../../../../server/services/read/sqlite-project-read-adapter"
-);
+const { SqliteProjectReadAdapter } =
+	await import("../../../../server/services/read/sqlite-project-read-adapter");
 
 const adapter = new SqliteProjectReadAdapter();
 

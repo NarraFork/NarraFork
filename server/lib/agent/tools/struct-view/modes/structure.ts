@@ -14,8 +14,8 @@ import {
 	analyzeExtraction,
 	assembleUsages,
 	CROSS_FILE_PRECISION_NOTE,
-	type InterfaceSymbol,
 	importMayReferTo,
+	type InterfaceSymbol,
 	languageIdForExtension,
 	parseAddress,
 	parseSymbolSelector,
@@ -23,8 +23,8 @@ import {
 	referenceLines,
 	resolveAddress,
 	resolveProvider,
-	type StructDocument,
 	straddlingDeclarations,
+	type StructDocument,
 	type UsageConfidence,
 } from "../../../structural";
 import { StructuralWorkerError } from "../../../structural/worker-protocol";
@@ -42,8 +42,8 @@ import {
 	clampOutput,
 	header,
 	precisionOf,
-	type Resolved,
 	renderElementTree,
+	type Resolved,
 	unsupportedModeMessage,
 	withFooter,
 } from "../render";

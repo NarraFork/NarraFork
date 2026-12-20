@@ -37,8 +37,8 @@ import {
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { CopyButton } from "../../components/common/CopyButton";
 import { useConfirmDialog } from "../../components/common/confirm-dialog-context";
+import { CopyButton } from "../../components/common/CopyButton";
 import {
 	useDeletePasskey,
 	useIdentities,

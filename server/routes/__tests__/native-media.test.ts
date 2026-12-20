@@ -267,36 +267,39 @@ describe("native media upload request", () => {
 	test.each([
 		["webm", webmBytes([2])],
 		["mp4", AUDIO_MP4],
-	])("normalizes browser video/%s audio and its positional projection", async (extension, bytes) => {
-		const file = new File([new Uint8Array(bytes)], `voice.${extension}`, {
-			type: `video/${extension}`,
-		});
-		const document: ComposerDocument = {
-			version: 1,
-			paragraphs: [
-				{
-					children: [
-						{ type: "text", text: "listen " },
-						{ type: "attachment", id: "node", assetId: "asset" },
-					],
-				},
-			],
-			assets: [
-				{ id: "asset", kind: "video", name: file.name, size: file.size, mimeType: file.type },
-			],
-		};
-		const body = new FormData();
-		body.set("message", composerDocumentText(document).text);
-		body.set("composerDocument", JSON.stringify(document));
-		body.append("media", file);
-		const result = await parseMessageRequest(
-			{ req: { header: () => "multipart/form-data", formData: async () => body } },
-			`audio-${extension}`,
-		);
-		expect(result.composerDocument?.assets[0].kind).toBe("audio");
-		expect(result.media[0].mediaType).toBe(`audio/${extension}`);
-		expect(result.message).toBe(composerDocumentText(result.composerDocument!).text);
-	});
+	])(
+		"normalizes browser video/%s audio and its positional projection",
+		async (extension, bytes) => {
+			const file = new File([new Uint8Array(bytes)], `voice.${extension}`, {
+				type: `video/${extension}`,
+			});
+			const document: ComposerDocument = {
+				version: 1,
+				paragraphs: [
+					{
+						children: [
+							{ type: "text", text: "listen " },
+							{ type: "attachment", id: "node", assetId: "asset" },
+						],
+					},
+				],
+				assets: [
+					{ id: "asset", kind: "video", name: file.name, size: file.size, mimeType: file.type },
+				],
+			};
+			const body = new FormData();
+			body.set("message", composerDocumentText(document).text);
+			body.set("composerDocument", JSON.stringify(document));
+			body.append("media", file);
+			const result = await parseMessageRequest(
+				{ req: { header: () => "multipart/form-data", formData: async () => body } },
+				`audio-${extension}`,
+			);
+			expect(result.composerDocument?.assets[0].kind).toBe("audio");
+			expect(result.media[0].mediaType).toBe(`audio/${extension}`);
+			expect(result.message).toBe(composerDocumentText(result.composerDocument!).text);
+		},
+	);
 	test("invalid attachment rejects the entire batch before any writes", async () => {
 		const body = new FormData();
 		body.append("media", wavFile());

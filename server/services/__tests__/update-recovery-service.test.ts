@@ -732,7 +732,9 @@ describe("planned update recovery snapshot", () => {
 			expect(continueNarratorCalls).toBe(1);
 		} finally {
 			gate.resolve();
-			await (await mounting)?.completion;
+			await (
+				await mounting
+			)?.completion;
 		}
 	});
 
@@ -963,34 +965,34 @@ describe("planned update recovery snapshot", () => {
 		expect(startup.protection).toBe(startupProtection);
 	});
 
-	test.each([
-		true,
-		false,
-	])("publishes only owned targets before a bounded discovery read fails (owned=%s)", async (owned) => {
-		updateCoordinator.writePlannedUpdateRecoverySnapshot({
-			version: 2,
-			updateEpoch: "discovery-failure",
-			capturedAt: new Date().toISOString(),
-			handoffMarkerNonce: HANDOFF_NONCE,
-			narrators: [{ narratorId: "owner", locale: "en" }],
-		});
-		actAsReplacementProcess(owned ? HANDOFF_NONCE : "another-process");
-		const { toolContinuationService: service } = await import("../tool-continuation-service");
-		const read = spyOn(service, "listByEpoch").mockRejectedValue(
-			new Error("Continuation recovery payload budget exceeded"),
-		);
-		const targets: string[] = [];
-		try {
-			const startup = getPlannedUpdateStartupProtection({
-				onTargetsDiscovered: (ids) => targets.push(...ids),
+	test.each([true, false])(
+		"publishes only owned targets before a bounded discovery read fails (owned=%s)",
+		async (owned) => {
+			updateCoordinator.writePlannedUpdateRecoverySnapshot({
+				version: 2,
+				updateEpoch: "discovery-failure",
+				capturedAt: new Date().toISOString(),
+				handoffMarkerNonce: HANDOFF_NONCE,
+				narrators: [{ narratorId: "owner", locale: "en" }],
 			});
-			if (owned) await expect(startup).rejects.toThrow("payload budget exceeded");
-			else expect((await startup).snapshot).toBeNull();
-			expect(targets).toEqual(owned ? ["owner"] : []);
-		} finally {
-			read.mockRestore();
-		}
-	});
+			actAsReplacementProcess(owned ? HANDOFF_NONCE : "another-process");
+			const { toolContinuationService: service } = await import("../tool-continuation-service");
+			const read = spyOn(service, "listByEpoch").mockRejectedValue(
+				new Error("Continuation recovery payload budget exceeded"),
+			);
+			const targets: string[] = [];
+			try {
+				const startup = getPlannedUpdateStartupProtection({
+					onTargetsDiscovered: (ids) => targets.push(...ids),
+				});
+				if (owned) await expect(startup).rejects.toThrow("payload budget exceeded");
+				else expect((await startup).snapshot).toBeNull();
+				expect(targets).toEqual(owned ? ["owner"] : []);
+			} finally {
+				read.mockRestore();
+			}
+		},
+	);
 
 	test("reports a failed legacy resume without writing the target back to the manifest", async () => {
 		// A retry entry could only ever be claimed by a startup that does not own this manifest,
@@ -1553,42 +1555,42 @@ describe("planned update continuation scheduling", () => {
 		}
 	});
 
-	test.each([
-		true,
-		false,
-	])("background recovery resumes only a severed foreground owner (severed=%s)", async (severed) => {
-		loadMode = severed ? "working" : "idle";
-		const childFinished = Promise.withResolvers<string>();
-		resumedAgentCompletion = childFinished.promise;
-		const record = continuationRecord("background-only", "owner", {
-			kind: "background_agent",
-			payloadJson: { subagentId: "background-child", backgroundTaskId: "background-child" },
-		});
-		toolCallResults.set(record.toolCallId, {
-			id: record.toolCallId,
-			toolUseId: record.toolCallId,
-			messageId: "background-message",
-			status: "running",
-			outputJson: null,
-		});
-		continuationRows = [record];
-		recoveryQueue = [recoveryItem(record, "background-message", 0)];
-		const prepared = await prepareRecovery([{ narratorId: "owner", locale: "en" }]);
-		prepared.protection = {
-			...prepared.protection,
-			narratorIds: new Set(["owner", "background-child"]),
-		};
-		loadMode = "idle";
-		try {
-			const recovery = await restoreNarratorsAfterPlannedUpdate(prepared);
-			await recovery?.completion;
-			expect(resumedAgentCalls).toHaveLength(0);
-			expect(continueNarratorCalls).toBe(severed ? 1 : 0);
-			expect(continuationRows[0]?.payloadJson?.recoveryPhase).toBe("owner_continuation_started");
-		} finally {
-			childFinished.resolve("done");
-		}
-	});
+	test.each([true, false])(
+		"background recovery resumes only a severed foreground owner (severed=%s)",
+		async (severed) => {
+			loadMode = severed ? "working" : "idle";
+			const childFinished = Promise.withResolvers<string>();
+			resumedAgentCompletion = childFinished.promise;
+			const record = continuationRecord("background-only", "owner", {
+				kind: "background_agent",
+				payloadJson: { subagentId: "background-child", backgroundTaskId: "background-child" },
+			});
+			toolCallResults.set(record.toolCallId, {
+				id: record.toolCallId,
+				toolUseId: record.toolCallId,
+				messageId: "background-message",
+				status: "running",
+				outputJson: null,
+			});
+			continuationRows = [record];
+			recoveryQueue = [recoveryItem(record, "background-message", 0)];
+			const prepared = await prepareRecovery([{ narratorId: "owner", locale: "en" }]);
+			prepared.protection = {
+				...prepared.protection,
+				narratorIds: new Set(["owner", "background-child"]),
+			};
+			loadMode = "idle";
+			try {
+				const recovery = await restoreNarratorsAfterPlannedUpdate(prepared);
+				await recovery?.completion;
+				expect(resumedAgentCalls).toHaveLength(0);
+				expect(continueNarratorCalls).toBe(severed ? 1 : 0);
+				expect(continuationRows[0]?.payloadJson?.recoveryPhase).toBe("owner_continuation_started");
+			} finally {
+				childFinished.resolve("done");
+			}
+		},
+	);
 
 	async function prepareBackgroundOwner() {
 		sqlite
@@ -1728,217 +1730,228 @@ describe("planned update continuation scheduling", () => {
 		{ toolTail: true, gate: "status" },
 		{ toolTail: false, gate: "enqueue" },
 		{ toolTail: false, gate: "claim" },
-	])("real continuation keeps interrupt coverage through loop dispatch (%j)", async ({
-		toolTail,
-		gate,
-	}) => {
-		const { prepared, childFinished } = await prepareBackgroundOwner();
-		useRealLegacyContinuation = true;
-		const { narratorService } = await import("../narrator-service");
-		const { activeNarrators } = await import("../narrator-session-state");
-		const runtime = await import("../agent-runtime/orchestrator");
-		const statusEntered = Promise.withResolvers<void>();
-		const statusGate = Promise.withResolvers<void>();
-		const buffer = await import("../narrator-buffer");
-		if (gate === "claim")
-			await buffer.enqueueBufferedMessage(
-				"owner",
-				"queued real input",
-				undefined,
-				null,
-				"acl-user",
-			);
-		const inbox = await import("../agent-runtime/inbox");
-		const claim = inbox.claimInboxHead;
-		const claimSpy = spyOn(inbox, "claimInboxHead").mockImplementation(async (...args) => {
-			const row = await claim(...args);
-			if (gate === "claim") {
-				statusEntered.resolve();
-				await statusGate.promise;
-			}
-			return row;
-		});
-		const enqueue = buffer.enqueueBufferedMessage;
-		const enqueueSpy = spyOn(buffer, "enqueueBufferedMessage").mockImplementation(
-			async (...args) => {
-				const accepted = await enqueue(...args);
-				if (gate === "enqueue") {
+	])(
+		"real continuation keeps interrupt coverage through loop dispatch (%j)",
+		async ({ toolTail, gate }) => {
+			const { prepared, childFinished } = await prepareBackgroundOwner();
+			useRealLegacyContinuation = true;
+			const { narratorService } = await import("../narrator-service");
+			const { activeNarrators } = await import("../narrator-session-state");
+			const runtime = await import("../agent-runtime/orchestrator");
+			const statusEntered = Promise.withResolvers<void>();
+			const statusGate = Promise.withResolvers<void>();
+			const buffer = await import("../narrator-buffer");
+			if (gate === "claim")
+				await buffer.enqueueBufferedMessage(
+					"owner",
+					"queued real input",
+					undefined,
+					null,
+					"acl-user",
+				);
+			const inbox = await import("../agent-runtime/inbox");
+			const claim = inbox.claimInboxHead;
+			const claimSpy = spyOn(inbox, "claimInboxHead").mockImplementation(async (...args) => {
+				const row = await claim(...args);
+				if (gate === "claim") {
 					statusEntered.resolve();
 					await statusGate.promise;
 				}
-				return accepted;
-			},
-		);
-		const historySpy = spyOn(narratorService, "getModelHistorySinceLastCompact").mockResolvedValue(
-			toolTail
-				? ([
-						{
-							id: "tool-tail",
-							role: "assistant",
-							contentJson: [{ type: "tool_use", id: "tool-use", name: "Bash" }],
-						},
-					] as never)
-				: [],
-		);
-		const getById = narratorService.getById;
-		const getSpy = spyOn(narratorService, "getById").mockImplementation(async (id) => ({
-			...(await getById(id)),
-			title: "Existing",
-		}));
-		const statusSpy = spyOn(narratorService, "updateStatus").mockImplementation(
-			async (_id, status) => {
-				if (status === "working") {
-					statusEntered.resolve();
-					await statusGate.promise;
-				}
-			},
-		);
-		const runtimeSpy = spyOn(runtime, "runAgentLoopUnlocked").mockResolvedValue({ started: true });
-		const active = {
-			narratorId: "owner",
-			alive: true,
-			abortController: new AbortController(),
-			locale: "en",
-			events: new EventEmitter(),
-			cwd: process.cwd(),
-		} as import("../narrator-session-state").ActiveNarrator;
-		activeNarrators.set("owner", active);
-		let recovery: Awaited<ReturnType<typeof restoreNarratorsAfterPlannedUpdate>> = null;
-		try {
-			recovery = await restoreNarratorsAfterPlannedUpdate(prepared);
-			await statusEntered.promise;
-			expect(active._currentUserId).toBe("acl-user");
-			expect(realNarratorSessionModule.interruptNarrator("owner")).toBe(true);
-			statusGate.resolve();
-			await recovery?.completion;
-			expect(runtimeSpy).not.toHaveBeenCalled();
-			expect(await buffer.getBufferedMessagesAsync("owner")).toHaveLength(gate === "claim" ? 1 : 0);
-			expect(resumedAgentCalls).toEqual([]);
-		} finally {
-			statusGate.resolve();
-			await recovery?.completion;
-			activeNarrators.delete("owner");
-			historySpy.mockRestore();
-			getSpy.mockRestore();
-			statusSpy.mockRestore();
-			enqueueSpy.mockRestore();
-			claimSpy.mockRestore();
-			runtimeSpy.mockRestore();
-			childFinished.resolve("done");
-		}
-	});
-
-	test.each([
-		"plain",
-		"queued",
-		"queued-bash",
-		"queued-bash-interrupt",
-	])("real background owner continuation hands off with accepted user identity (%s)", async (input) => {
-		const { prepared, childFinished } = await prepareBackgroundOwner();
-		useRealLegacyContinuation = true;
-		const { narratorService } = await import("../narrator-service");
-		const { activeNarrators, hasNarratorRuntimeClaim } = await import("../narrator-session-state");
-		const runtime = await import("../agent-runtime/orchestrator");
-		const finishLoop = Promise.withResolvers<void>();
-		const loopEntered = Promise.withResolvers<void>();
-		const buffer = await import("../narrator-buffer");
-		if (input !== "plain") {
-			sqlite
-				.prepare("INSERT INTO users (id, username, password_hash, created_at) VALUES (?, ?, ?, ?)")
-				.run("queued-user", "queued-user", "unused", new Date().toISOString());
-			await buffer.enqueueBufferedMessage(
-				"owner",
-				"queued user turn",
-				undefined,
-				null,
-				"queued-user",
-				null,
-				undefined,
-				"back",
-				input.includes("bash") ? "test-command" : null,
+				return row;
+			});
+			const enqueue = buffer.enqueueBufferedMessage;
+			const enqueueSpy = spyOn(buffer, "enqueueBufferedMessage").mockImplementation(
+				async (...args) => {
+					const accepted = await enqueue(...args);
+					if (gate === "enqueue") {
+						statusEntered.resolve();
+						await statusGate.promise;
+					}
+					return accepted;
+				},
 			);
-		}
-		const narratorModule = await import("../narrator-service");
-		const bashSpy = spyOn(narratorModule, "handleBashCommand").mockImplementation(
-			async (_id, _command, _raw, userId, options) => {
-				expect(userId).toBe("queued-user");
-				expect(options?.signal?.aborted).toBe(false);
-				if (input === "queued-bash-interrupt") {
-					expect(realNarratorSessionModule.interruptNarrator("owner")).toBe(true);
-					expect(options?.signal?.aborted).toBe(true);
-				}
-				return { type: "bash", id: "test-bash", output: "done", isError: false };
-			},
-		);
-		const historySpy = spyOn(narratorService, "getModelHistorySinceLastCompact").mockResolvedValue(
-			[],
-		);
-		const getById = narratorService.getById;
-		const getSpy = spyOn(narratorService, "getById").mockImplementation(async (id) => ({
-			...(await getById(id)),
-			title: "Existing",
-		}));
-		const active = {
-			narratorId: "owner",
-			alive: true,
-			abortController: new AbortController(),
-			locale: "en",
-			events: new EventEmitter(),
-			cwd: process.cwd(),
-		} as import("../narrator-session-state").ActiveNarrator;
-		activeNarrators.set("owner", active);
-		const runtimeSpy = spyOn(runtime, "runAgentLoopUnlocked").mockImplementation(
-			async (current, owner, _text, _images, _run, prePromptBashCommand) => {
-				expect(owner.isCurrent()).toBe(true);
-				current._loopRunning = true;
-				loopEntered.resolve();
-				if (prePromptBashCommand)
-					await narratorModule.handleBashCommand(
-						"owner",
-						prePromptBashCommand,
-						"",
-						current._currentUserId ?? undefined,
-						{ signal: current.abortController.signal },
-					);
-				await finishLoop.promise;
-				current._loopRunning = false;
-				return { started: true };
-			},
-		);
-		try {
-			const recovery = await restoreNarratorsAfterPlannedUpdate(prepared);
-			await recovery?.completion;
-			await loopEntered.promise;
-			expect(runtimeSpy).toHaveBeenCalledTimes(1);
-			expect(active._currentUserId).toBe(input === "plain" ? "acl-user" : "queued-user");
-			expect(bashSpy).toHaveBeenCalledTimes(input.includes("bash") ? 1 : 0);
-			expect(hasNarratorRuntimeClaim("owner")).toBe(false);
-			expect(await buffer.getBufferedMessagesAsync("owner")).toHaveLength(0);
-			if (input !== "queued-bash-interrupt")
+			const historySpy = spyOn(
+				narratorService,
+				"getModelHistorySinceLastCompact",
+			).mockResolvedValue(
+				toolTail
+					? ([
+							{
+								id: "tool-tail",
+								role: "assistant",
+								contentJson: [{ type: "tool_use", id: "tool-use", name: "Bash" }],
+							},
+						] as never)
+					: [],
+			);
+			const getById = narratorService.getById;
+			const getSpy = spyOn(narratorService, "getById").mockImplementation(async (id) => ({
+				...(await getById(id)),
+				title: "Existing",
+			}));
+			const statusSpy = spyOn(narratorService, "updateStatus").mockImplementation(
+				async (_id, status) => {
+					if (status === "working") {
+						statusEntered.resolve();
+						await statusGate.promise;
+					}
+				},
+			);
+			const runtimeSpy = spyOn(runtime, "runAgentLoopUnlocked").mockResolvedValue({
+				started: true,
+			});
+			const active = {
+				narratorId: "owner",
+				alive: true,
+				abortController: new AbortController(),
+				locale: "en",
+				events: new EventEmitter(),
+				cwd: process.cwd(),
+			} as import("../narrator-session-state").ActiveNarrator;
+			activeNarrators.set("owner", active);
+			let recovery: Awaited<ReturnType<typeof restoreNarratorsAfterPlannedUpdate>> = null;
+			try {
+				recovery = await restoreNarratorsAfterPlannedUpdate(prepared);
+				await statusEntered.promise;
+				expect(active._currentUserId).toBe("acl-user");
 				expect(realNarratorSessionModule.interruptNarrator("owner")).toBe(true);
-			expect(active.abortController.signal.aborted).toBe(true);
-			expect(resumedAgentCalls).toEqual([]);
-			if (input !== "plain") {
-				const history =
-					await realNarratorServiceModule.narratorService.getModelHistorySinceLastCompact("owner");
-				expect(history.filter((row) => row.role === "user").map((row) => row.contentText)).toEqual([
-					"queued user turn",
-				]);
+				statusGate.resolve();
+				await recovery?.completion;
+				expect(runtimeSpy).not.toHaveBeenCalled();
+				expect(await buffer.getBufferedMessagesAsync("owner")).toHaveLength(
+					gate === "claim" ? 1 : 0,
+				);
+				expect(resumedAgentCalls).toEqual([]);
+			} finally {
+				statusGate.resolve();
+				await recovery?.completion;
+				activeNarrators.delete("owner");
+				historySpy.mockRestore();
+				getSpy.mockRestore();
+				statusSpy.mockRestore();
+				enqueueSpy.mockRestore();
+				claimSpy.mockRestore();
+				runtimeSpy.mockRestore();
+				childFinished.resolve("done");
 			}
-		} finally {
-			const { getRunControl } = await import("../agent-runtime/ownership");
-			const terminal = getRunControl("owner")?.terminal;
-			finishLoop.resolve();
-			await terminal;
-			expect(realNarratorSessionModule.isLoopRunning("owner")).toBe(false);
-			activeNarrators.delete("owner");
-			historySpy.mockRestore();
-			getSpy.mockRestore();
-			bashSpy.mockRestore();
-			runtimeSpy.mockRestore();
-			childFinished.resolve("done");
-		}
-	});
+		},
+	);
+
+	test.each(["plain", "queued", "queued-bash", "queued-bash-interrupt"])(
+		"real background owner continuation hands off with accepted user identity (%s)",
+		async (input) => {
+			const { prepared, childFinished } = await prepareBackgroundOwner();
+			useRealLegacyContinuation = true;
+			const { narratorService } = await import("../narrator-service");
+			const { activeNarrators, hasNarratorRuntimeClaim } =
+				await import("../narrator-session-state");
+			const runtime = await import("../agent-runtime/orchestrator");
+			const finishLoop = Promise.withResolvers<void>();
+			const loopEntered = Promise.withResolvers<void>();
+			const buffer = await import("../narrator-buffer");
+			if (input !== "plain") {
+				sqlite
+					.prepare(
+						"INSERT INTO users (id, username, password_hash, created_at) VALUES (?, ?, ?, ?)",
+					)
+					.run("queued-user", "queued-user", "unused", new Date().toISOString());
+				await buffer.enqueueBufferedMessage(
+					"owner",
+					"queued user turn",
+					undefined,
+					null,
+					"queued-user",
+					null,
+					undefined,
+					"back",
+					input.includes("bash") ? "test-command" : null,
+				);
+			}
+			const narratorModule = await import("../narrator-service");
+			const bashSpy = spyOn(narratorModule, "handleBashCommand").mockImplementation(
+				async (_id, _command, _raw, userId, options) => {
+					expect(userId).toBe("queued-user");
+					expect(options?.signal?.aborted).toBe(false);
+					if (input === "queued-bash-interrupt") {
+						expect(realNarratorSessionModule.interruptNarrator("owner")).toBe(true);
+						expect(options?.signal?.aborted).toBe(true);
+					}
+					return { type: "bash", id: "test-bash", output: "done", isError: false };
+				},
+			);
+			const historySpy = spyOn(
+				narratorService,
+				"getModelHistorySinceLastCompact",
+			).mockResolvedValue([]);
+			const getById = narratorService.getById;
+			const getSpy = spyOn(narratorService, "getById").mockImplementation(async (id) => ({
+				...(await getById(id)),
+				title: "Existing",
+			}));
+			const active = {
+				narratorId: "owner",
+				alive: true,
+				abortController: new AbortController(),
+				locale: "en",
+				events: new EventEmitter(),
+				cwd: process.cwd(),
+			} as import("../narrator-session-state").ActiveNarrator;
+			activeNarrators.set("owner", active);
+			const runtimeSpy = spyOn(runtime, "runAgentLoopUnlocked").mockImplementation(
+				async (current, owner, _text, _images, _run, prePromptBashCommand) => {
+					expect(owner.isCurrent()).toBe(true);
+					current._loopRunning = true;
+					loopEntered.resolve();
+					if (prePromptBashCommand)
+						await narratorModule.handleBashCommand(
+							"owner",
+							prePromptBashCommand,
+							"",
+							current._currentUserId ?? undefined,
+							{ signal: current.abortController.signal },
+						);
+					await finishLoop.promise;
+					current._loopRunning = false;
+					return { started: true };
+				},
+			);
+			try {
+				const recovery = await restoreNarratorsAfterPlannedUpdate(prepared);
+				await recovery?.completion;
+				await loopEntered.promise;
+				expect(runtimeSpy).toHaveBeenCalledTimes(1);
+				expect(active._currentUserId).toBe(input === "plain" ? "acl-user" : "queued-user");
+				expect(bashSpy).toHaveBeenCalledTimes(input.includes("bash") ? 1 : 0);
+				expect(hasNarratorRuntimeClaim("owner")).toBe(false);
+				expect(await buffer.getBufferedMessagesAsync("owner")).toHaveLength(0);
+				if (input !== "queued-bash-interrupt")
+					expect(realNarratorSessionModule.interruptNarrator("owner")).toBe(true);
+				expect(active.abortController.signal.aborted).toBe(true);
+				expect(resumedAgentCalls).toEqual([]);
+				if (input !== "plain") {
+					const history =
+						await realNarratorServiceModule.narratorService.getModelHistorySinceLastCompact(
+							"owner",
+						);
+					expect(
+						history.filter((row) => row.role === "user").map((row) => row.contentText),
+					).toEqual(["queued user turn"]);
+				}
+			} finally {
+				const { getRunControl } = await import("../agent-runtime/ownership");
+				const terminal = getRunControl("owner")?.terminal;
+				finishLoop.resolve();
+				await terminal;
+				expect(realNarratorSessionModule.isLoopRunning("owner")).toBe(false);
+				activeNarrators.delete("owner");
+				historySpy.mockRestore();
+				getSpy.mockRestore();
+				bashSpy.mockRestore();
+				runtimeSpy.mockRestore();
+				childFinished.resolve("done");
+			}
+		},
+	);
 
 	test("long queued Bash transfers to real runtime before a short recovery handoff", async () => {
 		const { prepared, childFinished } = await prepareBackgroundOwner();
@@ -2070,104 +2083,110 @@ describe("planned update continuation scheduling", () => {
 		}
 	});
 
-	test.each([
-		false,
-		true,
-	])("independent legacy cancellation settles late working write before next start (newRun=%s)", async (startNewRun) => {
-		loadMode = "working";
-		useRealLegacyContinuation = true;
-		const now = new Date().toISOString();
-		await db.insert(narrators).values({
-			id: "legacy",
-			type: "primary",
-			variant: "primary",
-			status: "working",
-			createdAt: now,
-			updatedAt: now,
-		});
-		const prepared = await prepareRecovery([{ narratorId: "legacy", locale: "en" }]);
-		const { narratorService } = await import("../narrator-service");
-		const { activeNarrators, hasNarratorRuntimeClaim } = await import("../narrator-session-state");
-		const runtime = await import("../agent-runtime/orchestrator");
-		const entered = Promise.withResolvers<void>();
-		const workingGate = Promise.withResolvers<void>();
-		const newRunStarted = Promise.withResolvers<void>();
-		const finishNewRun = Promise.withResolvers<void>();
-		const realStatus = realNarratorServiceModule.narratorService.updateStatus;
-		const getSpy = spyOn(narratorService, "getById").mockImplementation(
-			realNarratorServiceModule.narratorService.getById,
-		);
-		const historySpy = spyOn(narratorService, "getModelHistorySinceLastCompact").mockResolvedValue([
-			{
-				id: "legacy-tool-tail",
-				role: "assistant",
-				contentJson: [{ type: "tool_use", id: "legacy-tool", name: "Bash" }],
-			},
-		] as never);
-		const statusSpy = spyOn(narratorService, "updateStatus").mockImplementation(async (...args) => {
-			if (args[1] === "working") {
-				entered.resolve();
-				await workingGate.promise;
+	test.each([false, true])(
+		"independent legacy cancellation settles late working write before next start (newRun=%s)",
+		async (startNewRun) => {
+			loadMode = "working";
+			useRealLegacyContinuation = true;
+			const now = new Date().toISOString();
+			await db.insert(narrators).values({
+				id: "legacy",
+				type: "primary",
+				variant: "primary",
+				status: "working",
+				createdAt: now,
+				updatedAt: now,
+			});
+			const prepared = await prepareRecovery([{ narratorId: "legacy", locale: "en" }]);
+			const { narratorService } = await import("../narrator-service");
+			const { activeNarrators, hasNarratorRuntimeClaim } =
+				await import("../narrator-session-state");
+			const runtime = await import("../agent-runtime/orchestrator");
+			const entered = Promise.withResolvers<void>();
+			const workingGate = Promise.withResolvers<void>();
+			const newRunStarted = Promise.withResolvers<void>();
+			const finishNewRun = Promise.withResolvers<void>();
+			const realStatus = realNarratorServiceModule.narratorService.updateStatus;
+			const getSpy = spyOn(narratorService, "getById").mockImplementation(
+				realNarratorServiceModule.narratorService.getById,
+			);
+			const historySpy = spyOn(
+				narratorService,
+				"getModelHistorySinceLastCompact",
+			).mockResolvedValue([
+				{
+					id: "legacy-tool-tail",
+					role: "assistant",
+					contentJson: [{ type: "tool_use", id: "legacy-tool", name: "Bash" }],
+				},
+			] as never);
+			const statusSpy = spyOn(narratorService, "updateStatus").mockImplementation(
+				async (...args) => {
+					if (args[1] === "working") {
+						entered.resolve();
+						await workingGate.promise;
+					}
+					return realStatus(...args);
+				},
+			);
+			const active = {
+				narratorId: "legacy",
+				alive: true,
+				abortController: new AbortController(),
+				locale: "en",
+				events: new EventEmitter(),
+				cwd: process.cwd(),
+			} as import("../narrator-session-state").ActiveNarrator;
+			activeNarrators.set("legacy", active);
+			const launches: string[] = [];
+			const runtimeSpy = spyOn(runtime, "runAgentLoopUnlocked").mockImplementation(
+				async (current, _owner, text) => {
+					launches.push(text);
+					current._loopRunning = true;
+					await realStatus("legacy", "working");
+					newRunStarted.resolve();
+					await finishNewRun.promise;
+					current._loopRunning = false;
+					return { started: true };
+				},
+			);
+			let newRun: Promise<{ started: boolean }> | undefined;
+			try {
+				const recovery = await restoreNarratorsAfterPlannedUpdate(prepared);
+				await entered.promise;
+				expect(realNarratorSessionModule.interruptNarrator("legacy")).toBe(true);
+				if (startNewRun) {
+					const next = { ...active, abortController: new AbortController() };
+					activeNarrators.set("legacy", next);
+					// The legacy row has no owner: this turn runs anonymously.
+					newRun = realNarratorSessionModule.runAgentLoop(next, "new legacy user turn", undefined, {
+						principal: null,
+					});
+				}
+				workingGate.resolve();
+				await recovery?.completion;
+				// The launch callback precedes its awaited status write; observe both before reading it.
+				if (startNewRun) await newRunStarted.promise;
+				const row = await realNarratorServiceModule.narratorService.getById("legacy");
+				expect(row.status).toBe(startNewRun ? "working" : "idle");
+				if (!startNewRun) {
+					expect(JSON.parse(row.substatus)).toContain("interrupted");
+					expect(row.lastStopReason).toBe("user_interrupt");
+				}
+				expect(launches).toEqual(startNewRun ? ["new legacy user turn"] : []);
+				expect(hasNarratorRuntimeClaim("legacy")).toBe(false);
+			} finally {
+				workingGate.resolve();
+				finishNewRun.resolve();
+				await newRun;
+				activeNarrators.delete("legacy");
+				getSpy.mockRestore();
+				historySpy.mockRestore();
+				statusSpy.mockRestore();
+				runtimeSpy.mockRestore();
 			}
-			return realStatus(...args);
-		});
-		const active = {
-			narratorId: "legacy",
-			alive: true,
-			abortController: new AbortController(),
-			locale: "en",
-			events: new EventEmitter(),
-			cwd: process.cwd(),
-		} as import("../narrator-session-state").ActiveNarrator;
-		activeNarrators.set("legacy", active);
-		const launches: string[] = [];
-		const runtimeSpy = spyOn(runtime, "runAgentLoopUnlocked").mockImplementation(
-			async (current, _owner, text) => {
-				launches.push(text);
-				current._loopRunning = true;
-				await realStatus("legacy", "working");
-				newRunStarted.resolve();
-				await finishNewRun.promise;
-				current._loopRunning = false;
-				return { started: true };
-			},
-		);
-		let newRun: Promise<{ started: boolean }> | undefined;
-		try {
-			const recovery = await restoreNarratorsAfterPlannedUpdate(prepared);
-			await entered.promise;
-			expect(realNarratorSessionModule.interruptNarrator("legacy")).toBe(true);
-			if (startNewRun) {
-				const next = { ...active, abortController: new AbortController() };
-				activeNarrators.set("legacy", next);
-				// The legacy row has no owner: this turn runs anonymously.
-				newRun = realNarratorSessionModule.runAgentLoop(next, "new legacy user turn", undefined, {
-					principal: null,
-				});
-			}
-			workingGate.resolve();
-			await recovery?.completion;
-			// The launch callback precedes its awaited status write; observe both before reading it.
-			if (startNewRun) await newRunStarted.promise;
-			const row = await realNarratorServiceModule.narratorService.getById("legacy");
-			expect(row.status).toBe(startNewRun ? "working" : "idle");
-			if (!startNewRun) {
-				expect(JSON.parse(row.substatus)).toContain("interrupted");
-				expect(row.lastStopReason).toBe("user_interrupt");
-			}
-			expect(launches).toEqual(startNewRun ? ["new legacy user turn"] : []);
-			expect(hasNarratorRuntimeClaim("legacy")).toBe(false);
-		} finally {
-			workingGate.resolve();
-			finishNewRun.resolve();
-			await newRun;
-			activeNarrators.delete("legacy");
-			getSpy.mockRestore();
-			historySpy.mockRestore();
-			statusSpy.mockRestore();
-			runtimeSpy.mockRestore();
-		}
-	});
+		},
+	);
 
 	test("background owner handoff reservation never waits on its own nested advance", async () => {
 		const { prepared, childFinished } = await prepareBackgroundOwner();
@@ -2297,39 +2316,38 @@ describe("planned update continuation scheduling", () => {
 		}
 	});
 
-	test.each([
-		"foreground_agent",
-		"background_agent",
-		"await_agent",
-	] as const)("retired %s closes only its launch/observation slot", async (kind) => {
-		loadMode = "idle";
-		const record = continuationRecord("historical", "owner", {
-			kind,
-			payloadJson: { subagentId: "private-child", targetId: "private-child" },
-		});
-		continuationRows = [record];
-		recoveryQueue = [recoveryItem(record, "m", 0)];
-		toolCallResults.set(record.toolCallId, {
-			id: record.toolCallId,
-			toolUseId: "legacy-use",
-			messageId: "m",
-			status: "running",
-			outputJson: null,
-		});
-		resumedAgentCompletion = Promise.resolve("private model answer");
-		const startup = await prepareRecovery();
-		const handle = await restoreNarratorsAfterPlannedUpdate(startup);
-		await handle?.completion;
-		expect(resumedAgentCalls).toEqual([]);
-		expect(awaitAgentCalls).toEqual([]);
-		expect(db.select().from(backgroundTasks).all()).toEqual([]);
-		expect(updatedToolResults).toHaveLength(1);
-		const output = toolCallResults.get(record.toolCallId)?.outputJson;
-		expect(output).not.toContain("private model answer");
-		expect(output).toContain(
-			kind === "await_agent" ? "retired" : "<subagent_id>private-child</subagent_id>",
-		);
-	});
+	test.each(["foreground_agent", "background_agent", "await_agent"] as const)(
+		"retired %s closes only its launch/observation slot",
+		async (kind) => {
+			loadMode = "idle";
+			const record = continuationRecord("historical", "owner", {
+				kind,
+				payloadJson: { subagentId: "private-child", targetId: "private-child" },
+			});
+			continuationRows = [record];
+			recoveryQueue = [recoveryItem(record, "m", 0)];
+			toolCallResults.set(record.toolCallId, {
+				id: record.toolCallId,
+				toolUseId: "legacy-use",
+				messageId: "m",
+				status: "running",
+				outputJson: null,
+			});
+			resumedAgentCompletion = Promise.resolve("private model answer");
+			const startup = await prepareRecovery();
+			const handle = await restoreNarratorsAfterPlannedUpdate(startup);
+			await handle?.completion;
+			expect(resumedAgentCalls).toEqual([]);
+			expect(awaitAgentCalls).toEqual([]);
+			expect(db.select().from(backgroundTasks).all()).toEqual([]);
+			expect(updatedToolResults).toHaveLength(1);
+			const output = toolCallResults.get(record.toolCallId)?.outputJson;
+			expect(output).not.toContain("private model answer");
+			expect(output).toContain(
+				kind === "await_agent" ? "retired" : "<subagent_id>private-child</subagent_id>",
+			);
+		},
+	);
 
 	test("mounts pending permission recovery without waiting for the interactive promise", async () => {
 		loadMode = "idle";

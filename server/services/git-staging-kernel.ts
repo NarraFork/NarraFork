@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import {
+	GIT_STAGING_LIMITS as LIMITS,
 	GIT_STAGING_UNASSIGNED_LIST_ID,
 	type GitStagingAction,
 	type GitStagingActionResult,
@@ -10,7 +11,6 @@ import {
 	type GitStagingFilesPage,
 	type GitStagingStatsBuckets,
 	type GitStagingSummary,
-	GIT_STAGING_LIMITS as LIMITS,
 } from "../../shared/git-staging-lists";
 import type { GitStatusFilterChar } from "../../shared/git-status-page";
 import { commitChangelist, recoverChangelistCommit } from "./git-changelist-commit";

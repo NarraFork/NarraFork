@@ -995,64 +995,64 @@ describe("authenticated Git management", () => {
 		expect((await summary())?.branch).toBeNull();
 		expect(probes).toBe(2);
 	});
-	test.each([
-		null,
-		"/remote/device-default",
-	])("a remote device with default cwd %s probes its recorded directory", async (defaultCwd) => {
-		const deviceId = generateId();
-		await db.insert(remoteDevices).values({
-			id: deviceId,
-			name: "Remote",
-			slug: deviceId,
-			tokenHash: deviceId,
-			tokenPrefix: "fixture",
-			createdBy: owner,
-			scope: "global",
-			ownerScope: "private",
-			createdAt: now(),
-			updatedAt: now(),
-		});
-		await db
-			.update(narrators)
-			.set({
-				defaultDeviceId: deviceId,
-				workspaceDirectories: {
-					[deviceId]: { cwd: "/remote/session", pathFlavor: "posix" },
-				},
-			})
-			.where(eq(narrators.id, narratorId));
-		const probed: string[] = [];
-		const backend = {
-			...localBackend,
-			deviceId,
-			kind: "remote",
-			paths: localBackend.paths,
-			pathFlavor: localBackend.pathFlavor,
-			runtimeGeneration: 1,
-			defaultCwd,
-			supportsGitWorkspace: true,
-			async gitWorkspace(input: { cwd: string; operation: string }) {
-				probed.push(input.cwd);
-				return {
-					state: "ready",
-					rootPath: "/remote/session",
-					repositoryPath: "/remote/session/.git",
-					branch: "remote-main",
-				};
-			},
-			resolvePathIdentity: async (path: string) => ({
-				lexicalPath: path,
-				canonicalPath: path,
-				exists: true,
+	test.each([null, "/remote/device-default"])(
+		"a remote device with default cwd %s probes its recorded directory",
+		async (defaultCwd) => {
+			const deviceId = generateId();
+			await db.insert(remoteDevices).values({
+				id: deviceId,
+				name: "Remote",
+				slug: deviceId,
+				tokenHash: deviceId,
+				tokenPrefix: "fixture",
+				createdBy: owner,
+				scope: "global",
+				ownerScope: "private",
+				createdAt: now(),
+				updatedAt: now(),
+			});
+			await db
+				.update(narrators)
+				.set({
+					defaultDeviceId: deviceId,
+					workspaceDirectories: {
+						[deviceId]: { cwd: "/remote/session", pathFlavor: "posix" },
+					},
+				})
+				.where(eq(narrators.id, narratorId));
+			const probed: string[] = [];
+			const backend = {
+				...localBackend,
+				deviceId,
+				kind: "remote",
+				paths: localBackend.paths,
+				pathFlavor: localBackend.pathFlavor,
 				runtimeGeneration: 1,
-			}),
-		} as unknown as ExecutionBackend;
-		setExecutorBackendResolver(() => backend);
-		const ws = await workspace();
-		expect(ws.state).toBe("ready");
-		expect(ws.cwd).toBe("/remote/session");
-		expect(probed).toEqual(["/remote/session"]);
-	});
+				defaultCwd,
+				supportsGitWorkspace: true,
+				async gitWorkspace(input: { cwd: string; operation: string }) {
+					probed.push(input.cwd);
+					return {
+						state: "ready",
+						rootPath: "/remote/session",
+						repositoryPath: "/remote/session/.git",
+						branch: "remote-main",
+					};
+				},
+				resolvePathIdentity: async (path: string) => ({
+					lexicalPath: path,
+					canonicalPath: path,
+					exists: true,
+					runtimeGeneration: 1,
+				}),
+			} as unknown as ExecutionBackend;
+			setExecutorBackendResolver(() => backend);
+			const ws = await workspace();
+			expect(ws.state).toBe("ready");
+			expect(ws.cwd).toBe("/remote/session");
+			expect(probed).toEqual(["/remote/session"]);
+		},
+	);
 });
 
 describe("branch management routes", () => {
@@ -1794,18 +1794,21 @@ describe("Narrator first-paint Git summary", () => {
 	test.each([
 		new AppError("Temporary access scan failure", 503, "GIT_WORKSPACE_ACCESS_CHECK_UNAVAILABLE"),
 		new Error("Temporary discovery failure"),
-	])("temporary summary failure returns no seed and permits an authoritative retry: %s", async (error) => {
-		const compile = spyOn(executionPolicyEngine, "compile").mockRejectedValueOnce(error);
-		try {
-			expect(await summary()).toBeNull();
-			const recovered = await workspace();
-			expect(recovered.state).toBe("ready");
-			expect(recovered.capabilities.read).toBe(true);
-			expect((await summary())?.branch).toBe("main");
-		} finally {
-			compile.mockRestore();
-		}
-	});
+	])(
+		"temporary summary failure returns no seed and permits an authoritative retry: %s",
+		async (error) => {
+			const compile = spyOn(executionPolicyEngine, "compile").mockRejectedValueOnce(error);
+			try {
+				expect(await summary()).toBeNull();
+				const recovered = await workspace();
+				expect(recovered.state).toBe("ready");
+				expect(recovered.capabilities.read).toBe(true);
+				expect((await summary())?.branch).toBe("main");
+			} finally {
+				compile.mockRestore();
+			}
+		},
+	);
 
 	test("a genuinely unsupported worktree remains an explicit summary state", async () => {
 		const bare = join(root, "bare-summary");

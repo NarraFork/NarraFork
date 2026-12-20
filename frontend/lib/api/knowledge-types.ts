@@ -244,17 +244,16 @@ export interface KnowledgePersonalEntrySummary {
  * update endpoints. The editor needs the body; list views deliberately do not (see
  * {@link KnowledgePersonalEntrySummary}).
  */
-export interface KnowledgePersonalEntry
-	extends Omit<KnowledgePersonalEntrySummary, "contentLength"> {
+export interface KnowledgePersonalEntry extends Omit<
+	KnowledgePersonalEntrySummary,
+	"contentLength"
+> {
 	content: string;
 }
 
 /** Why a personal entry cannot be submitted right now (server `personalEntrySubmitBlockers`). */
 export type KnowledgePersonalSubmitBlocker =
-	| "archived"
-	| "missing_target"
-	| "missing_title"
-	| "open_request";
+	"archived" | "missing_target" | "missing_title" | "open_request";
 
 /**
  * What the owner may do with one personal version — each flag is the gate of the endpoint it
@@ -545,13 +544,7 @@ export interface KnowledgeGrant {
 
 // ─── Entry links (entry-scope knowledge graph) ───
 export type KnowledgeLinkType =
-	| "related"
-	| "expands"
-	| "supersedes"
-	| "depends_on"
-	| "parent"
-	| "mention"
-	| "custom";
+	"related" | "expands" | "supersedes" | "depends_on" | "parent" | "mention" | "custom";
 
 export type KnowledgeLinkDirection = "out" | "in" | "both";
 

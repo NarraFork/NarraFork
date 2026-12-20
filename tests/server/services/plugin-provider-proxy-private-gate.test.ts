@@ -151,34 +151,35 @@ describe("private proxy gate — full grant authorization", () => {
 		{ constraints: { maxRatePerSecond: 1 } },
 		{ constraints: { methods: [] } },
 	];
-	test.each(
-		restricted,
-	)("denies restricted grant %j despite capability summary", async (restriction) => {
-		const { stateStore, permissionStore } = await makeStores();
-		await stateStore.setState({
-			...createPluginStateRecord(PLUGIN_ID),
-			installationId: INSTALLATION_ID,
-		});
-		await permissionStore.replace(PLUGIN_ID, INSTALLATION_ID, [
-			{
-				capability: PRIVATE_PROXY_CAPABILITY,
-				scope: { type: "global" },
-				...restriction,
-			},
-		]);
-		expect(stateStore.getCachedState(PLUGIN_ID)?.grants.capabilities).toContain(
-			PRIVATE_PROXY_CAPABILITY,
-		);
-		expect(
-			runHintsLogic({
-				proxyUrl: "http://10.0.0.1:3128",
-				stateStore,
-				permissionStore,
-				pluginId: PLUGIN_ID,
-			}).suppressed,
-		).toBe(true);
-		await settlePendingRequests();
-	});
+	test.each(restricted)(
+		"denies restricted grant %j despite capability summary",
+		async (restriction) => {
+			const { stateStore, permissionStore } = await makeStores();
+			await stateStore.setState({
+				...createPluginStateRecord(PLUGIN_ID),
+				installationId: INSTALLATION_ID,
+			});
+			await permissionStore.replace(PLUGIN_ID, INSTALLATION_ID, [
+				{
+					capability: PRIVATE_PROXY_CAPABILITY,
+					scope: { type: "global" },
+					...restriction,
+				},
+			]);
+			expect(stateStore.getCachedState(PLUGIN_ID)?.grants.capabilities).toContain(
+				PRIVATE_PROXY_CAPABILITY,
+			);
+			expect(
+				runHintsLogic({
+					proxyUrl: "http://10.0.0.1:3128",
+					stateStore,
+					permissionStore,
+					pluginId: PLUGIN_ID,
+				}).suppressed,
+			).toBe(true);
+			await settlePendingRequests();
+		},
+	);
 
 	test("checks expiry on every read, installation identity, revocation and cold cache", async () => {
 		const { stateStore } = await makeStores();
@@ -293,34 +294,35 @@ describe("private proxy gate — private proxies allowed with network.egress.all
 		"socks5://10.0.0.50:1080",
 	];
 
-	test.each(
-		privateProxies,
-	)("allows private proxy %s when capability is granted", async (proxyUrl) => {
-		const { stateStore, permissionStore } = await makeStores();
+	test.each(privateProxies)(
+		"allows private proxy %s when capability is granted",
+		async (proxyUrl) => {
+			const { stateStore, permissionStore } = await makeStores();
 
-		await stateStore.setState({
-			...createPluginStateRecord(PLUGIN_ID),
-			installationId: INSTALLATION_ID,
-			grants: {
-				count: 1,
-				capabilities: [PRIVATE_PROXY_CAPABILITY],
-				revision: 2,
-			},
-		});
-		await stateStore.initialize();
-		await permissionStore.replace(PLUGIN_ID, INSTALLATION_ID, [
-			{ capability: PRIVATE_PROXY_CAPABILITY, scope: { type: "global" } },
-		]);
+			await stateStore.setState({
+				...createPluginStateRecord(PLUGIN_ID),
+				installationId: INSTALLATION_ID,
+				grants: {
+					count: 1,
+					capabilities: [PRIVATE_PROXY_CAPABILITY],
+					revision: 2,
+				},
+			});
+			await stateStore.initialize();
+			await permissionStore.replace(PLUGIN_ID, INSTALLATION_ID, [
+				{ capability: PRIVATE_PROXY_CAPABILITY, scope: { type: "global" } },
+			]);
 
-		const result = runHintsLogic({
-			proxyUrl,
-			stateStore,
-			permissionStore,
-			pluginId: PLUGIN_ID,
-		});
-		expect(result.suppressed).toBe(false);
-		expect(result.hints?.outbound?.proxyUrl).toBe(proxyUrl);
-	});
+			const result = runHintsLogic({
+				proxyUrl,
+				stateStore,
+				permissionStore,
+				pluginId: PLUGIN_ID,
+			});
+			expect(result.suppressed).toBe(false);
+			expect(result.hints?.outbound?.proxyUrl).toBe(proxyUrl);
+		},
+	);
 });
 
 // ---------------------------------------------------------------------------

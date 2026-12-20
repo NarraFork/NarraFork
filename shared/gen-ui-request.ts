@@ -29,8 +29,7 @@ export type GenUiRequestSubmission = {
 	revision: number;
 	assignmentVersion: number;
 } & (
-	| { status: "submitted"; fields: Record<string, unknown>; message: string }
-	| { status: "closed" }
+	{ status: "submitted"; fields: Record<string, unknown>; message: string } | { status: "closed" }
 );
 
 export interface GenUiRequestReceipt {

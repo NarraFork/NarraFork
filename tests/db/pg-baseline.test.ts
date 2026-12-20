@@ -38,11 +38,11 @@ import { readBounded, readPgMetadata } from "../../scripts/lib/postgres-migratio
 import {
 	buildDeparseScript,
 	buildExpected,
-	CATALOG_FACETS,
 	type Catalog,
-	COUNTS_SQL,
+	CATALOG_FACETS,
 	checkMigrationLedger,
 	compareBaseline,
+	COUNTS_SQL,
 	deparseRequests,
 	dumpFacet,
 	type Exec,

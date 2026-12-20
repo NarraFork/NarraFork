@@ -23,9 +23,8 @@ process.env.NARRAFORK_HOME = testHome;
 const { sqlite } = await import("../../db");
 const { SNAPSHOT_TABLES } = await import("../../db/snapshot-protocol");
 const { applyImport, clearData, exportData, previewImport } = await import("../data-portability");
-const { readSpecImportState, writeSpecImportState, resetSpecImportStateCache } = await import(
-	"../outline/spec-import/state"
-);
+const { readSpecImportState, writeSpecImportState, resetSpecImportStateCache } =
+	await import("../outline/spec-import/state");
 const { readTaskBackend, invalidateTaskBackend } = await import("../task-source/backend");
 const { settings } = await import("../../lib/settings");
 

@@ -123,50 +123,52 @@ async function unchangedHistory(id: string) {
 	};
 }
 
-test.each([
-	"explicit project",
-	"no project",
-] as const)("ensureNarrator initializes a former chapter session with no host directory and a committed remote workspace (%s)", async (shape) => {
-	const deviceId = generateId();
-	const remoteCwd = "/executor/legacy-workspace";
-	await db.insert(remoteDevices).values({
-		id: deviceId,
-		name: "Fixture executor",
-		slug: `fixture-${deviceId.toLowerCase()}`,
-		tokenHash: "fixture-only",
-		tokenPrefix: "fixture",
-		scope: "project",
-		projectId,
-		ownerScope: "shared",
-		createdBy: owner,
-		defaultCwd: remoteCwd,
-		platformOs: "linux",
-		platformArch: "x64",
-		createdAt: now,
-		updatedAt: now,
-	});
-	expect(
-		(await deviceConnection.getSessionDevices(projectId))?.some((device) => device.id === deviceId),
-	).toBe(true);
-	const committed = context(deviceId, remoteCwd);
-	const explicit = shape === "explicit project";
-	const id = await seedNarrator({
-		deviceId,
-		committed,
-		...(explicit ? { contextProjectId: projectId } : {}),
-	});
-	const checkHistory = await unchangedHistory(id);
-	const active = await ensureNarrator(id, "en");
-	expect(active.alive).toBe(true);
-	expect(active._defaultDeviceId).toBe(deviceId);
-	// The project is not backfilled: without an explicit one there is no host project path,
-	// and a remote session is not blocked for lack of a local directory.
-	expect(active._projectGitPath).toBe(explicit ? projectDir : null);
-	if (explicit) expect(active.cwd).toBe(projectDir);
-	expect(isLoopRunning(id)).toBe(false);
-	expect((await narratorService.getById(id)).workspaceContext).toEqual(committed);
-	await checkHistory();
-});
+test.each(["explicit project", "no project"] as const)(
+	"ensureNarrator initializes a former chapter session with no host directory and a committed remote workspace (%s)",
+	async (shape) => {
+		const deviceId = generateId();
+		const remoteCwd = "/executor/legacy-workspace";
+		await db.insert(remoteDevices).values({
+			id: deviceId,
+			name: "Fixture executor",
+			slug: `fixture-${deviceId.toLowerCase()}`,
+			tokenHash: "fixture-only",
+			tokenPrefix: "fixture",
+			scope: "project",
+			projectId,
+			ownerScope: "shared",
+			createdBy: owner,
+			defaultCwd: remoteCwd,
+			platformOs: "linux",
+			platformArch: "x64",
+			createdAt: now,
+			updatedAt: now,
+		});
+		expect(
+			(await deviceConnection.getSessionDevices(projectId))?.some(
+				(device) => device.id === deviceId,
+			),
+		).toBe(true);
+		const committed = context(deviceId, remoteCwd);
+		const explicit = shape === "explicit project";
+		const id = await seedNarrator({
+			deviceId,
+			committed,
+			...(explicit ? { contextProjectId: projectId } : {}),
+		});
+		const checkHistory = await unchangedHistory(id);
+		const active = await ensureNarrator(id, "en");
+		expect(active.alive).toBe(true);
+		expect(active._defaultDeviceId).toBe(deviceId);
+		// The project is not backfilled: without an explicit one there is no host project path,
+		// and a remote session is not blocked for lack of a local directory.
+		expect(active._projectGitPath).toBe(explicit ? projectDir : null);
+		if (explicit) expect(active.cwd).toBe(projectDir);
+		expect(isLoopRunning(id)).toBe(false);
+		expect((await narratorService.getById(id)).workspaceContext).toEqual(committed);
+		await checkHistory();
+	},
+);
 
 test("ensureNarrator accepts a valid committed local cwd for a former chapter session without its own directory", async () => {
 	const committed = context("local", getHome());

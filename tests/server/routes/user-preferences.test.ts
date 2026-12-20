@@ -1891,9 +1891,8 @@ describe("recent-tabs current read authorization", () => {
 		expect(patch.status).toBe(200);
 		expect(patch.body).not.toHaveProperty("recentTabs");
 
-		const { syncNarratorTitleToRecentTabs } = await import(
-			"../../../server/services/recent-tabs-service"
-		);
+		const { syncNarratorTitleToRecentTabs } =
+			await import("../../../server/services/recent-tabs-service");
 		await syncNarratorTitleToRecentTabs(team.id, "New private title");
 		expect(userBroadcasts.at(-1)?.event).toMatchObject({ revision: 2, operations: [] });
 		const removed = await requestJson(`/recent-tabs/team/${team.id}?cascade=1`, {

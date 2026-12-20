@@ -97,7 +97,12 @@ import {
 import { TabLimitNotice } from "./editor/TabLimitNotice";
 import { liveTransport } from "./editor/transport";
 import { UnsavedTextsNotice } from "./editor/UnsavedTextsNotice";
-import classes from "./Outline.module.css";
+import {
+	outlineBlockTarget,
+	type OutlineLinkRenderer,
+	OutlineNavProvider,
+	type OutlineTarget,
+} from "./outline-nav";
 import { OutlineBlockBody } from "./OutlineBlockBody";
 import { OutlineBlockTree, OutlineTaskIcon } from "./OutlineBlockTree";
 import { OutlineBreadcrumbs, OutlineLocateLink } from "./OutlineBreadcrumbs";
@@ -105,15 +110,10 @@ import { OutlineGate } from "./OutlineGate";
 import { OutlineQuestionsSection } from "./OutlineQuestions";
 import { OutlineSidePanel } from "./OutlineSidePanel";
 import { OutlineTimeline } from "./OutlineTimeline";
-import {
-	type OutlineLinkRenderer,
-	OutlineNavProvider,
-	type OutlineTarget,
-	outlineBlockTarget,
-} from "./outline-nav";
-import { type QuickSwitcherHandle, QuickSwitcherHost } from "./QuickSwitcher";
 import type { SwitcherHit } from "./quick-switcher-index";
+import { type QuickSwitcherHandle, QuickSwitcherHost } from "./QuickSwitcher";
 import { type OutlineViewKind, type OutlineViewState, OutlineViewStates } from "./view-state";
+import classes from "./Outline.module.css";
 
 export interface OutlineSurfaceProps {
 	spaceId: string;

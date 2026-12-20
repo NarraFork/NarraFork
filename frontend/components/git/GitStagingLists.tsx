@@ -26,17 +26,17 @@ import { useGitStagingFolderPrefs } from "../../hooks/useGitStagingFolderPrefs";
 import { type GitStagingController, useGitStagingLists } from "../../hooks/useGitStagingLists";
 import { useGitStatusFilter } from "../../hooks/useGitStatusFilter";
 import { useGitViewMode } from "../../hooks/useGitViewMode";
-import type { GitTarget } from "../../lib/api/git";
 import { describeApiError } from "../../lib/api-error";
-import classes from "./GitChangesTab.module.css";
+import type { GitTarget } from "../../lib/api/git";
+import { GIT_CHANGES_ROW_HEIGHT, type GitChangesListConfig } from "./git-changes-list-model";
+import { gitStagingListDisplayName } from "./git-staging-list-display";
+import { type GitStatusFilterChar, visibleFilterChars } from "./git-status-filter";
 import { GitLineStatsSummary } from "./GitLineStatsSummary";
 import { GitStagingDiffPreview } from "./GitStagingDiffPreview";
 import { GitStagingPageLoader, type GitStagingPageReport, GitStagingRow } from "./GitStagingRows";
 import { LineStats } from "./GitTreeRow";
-import { GIT_CHANGES_ROW_HEIGHT, type GitChangesListConfig } from "./git-changes-list-model";
-import { gitStagingListDisplayName } from "./git-staging-list-display";
-import { type GitStatusFilterChar, visibleFilterChars } from "./git-status-filter";
 import { useGitChangesList } from "./useGitChangesList";
+import classes from "./GitChangesTab.module.css";
 
 type Props = { staging: GitStagingController };
 type Dialog = {

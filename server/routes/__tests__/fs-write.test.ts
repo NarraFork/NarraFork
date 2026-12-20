@@ -38,9 +38,8 @@ const { fsRoutes } = await import("../fs");
 const { db } = await import("../../db");
 const { fileAttributions, narrators, users } = await import("../../db/schema");
 const { generateId } = await import("../../lib/id");
-const { claimCount, foreignDeclaredPaths, openClaim } = await import(
-	"../../services/worktree-write-claims"
-);
+const { claimCount, foreignDeclaredPaths, openClaim } =
+	await import("../../services/worktree-write-claims");
 const { worktreeTreeSnapshot } = await import("../../services/worktree-tree-snapshot");
 const { safeSpawn } = await import("../../lib/spawn");
 // The secret-path checker uses the same preload-isolated settings root.

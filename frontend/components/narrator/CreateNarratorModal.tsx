@@ -61,9 +61,9 @@ import { useProjectDirStatus } from "../../hooks/useProjectDirStatus";
 import { useWorkspaceDevices } from "../../hooks/useWorkspaceContext";
 import { api } from "../../lib/api";
 import { FOLLOW_DEFAULT_MODEL } from "../../lib/constants";
+import { deviceSelectData, LOCAL_DEVICE } from "../common/device-directory-options";
 import { DeviceDirectoryModal } from "../common/DeviceDirectoryPicker";
 import { DirectoryPicker } from "../common/DirectoryPicker";
-import { deviceSelectData, LOCAL_DEVICE } from "../common/device-directory-options";
 import { resolveCwdPrefill } from "./composer/create-narrator-cwd-prefill";
 import {
 	resolveStartInPlanModePrefill,

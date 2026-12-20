@@ -72,15 +72,14 @@ describe("fence wrapping", () => {
 });
 
 describe("explicit preamble removal", () => {
-	test.each([
-		"Optimized prompt:",
-		"优化后的提示词：",
-		"**优化后的提示词：**",
-	])("drops a known label: %s", (label) => {
-		expect(normalizeOptimizedPrompt(`${label}\n写一个登录页面。`, ORIGINAL)).toBe(
-			"写一个登录页面。",
-		);
-	});
+	test.each(["Optimized prompt:", "优化后的提示词：", "**优化后的提示词：**"])(
+		"drops a known label: %s",
+		(label) => {
+			expect(normalizeOptimizedPrompt(`${label}\n写一个登录页面。`, ORIGINAL)).toBe(
+				"写一个登录页面。",
+			);
+		},
+	);
 
 	test("keeps a new requirements heading even when the draft has no heading", () => {
 		const raw = "需求：\n做一个登录页面，含表单校验。";

@@ -16,8 +16,8 @@ import {
 	assertGitWorkspaceStatusPageScope,
 	getGitWorkspaceLineStats,
 	getGitWorkspaceStatusPage,
-	getGitWorkspaceStatusPageStats,
 	getGitWorkspaceStatusPagesCacheState,
+	getGitWorkspaceStatusPageStats,
 	invalidateGitWorkspace,
 	invalidateGitWorkspaceFacts,
 	observeGitWorkspaceStatusPages,
@@ -495,54 +495,54 @@ test("producer cancellation reaches its shared statistics source while cached GE
 	}
 });
 
-test.each([
-	false,
-	true,
-])("content-only watch changes preserve page chains (uncertain: %s)", async (uncertain) => {
-	const { target, calls, respond } = fixture(measured(3, 2));
-	let fingerprint = "baseline";
-	const initialized = deferred();
-	const updated = deferred();
-	let baselineVersion = 0;
-	const pool = new GitWorkspaceWatchPool(
-		async () => ({
-			fingerprints: { worktree: fingerprint },
-			uncertain: uncertain ? ["worktree"] : [],
-		}),
-		5,
-		watchReads(),
-		{ boundedIntervalMs: 5 },
-	);
-	const stop = pool.subscribe(
-		target,
-		() => {},
-		(snapshot) => {
-			if (snapshot.updating || !snapshot.statusPages?.statsVersion) return;
-			if (!baselineVersion) {
-				baselineVersion = snapshot.statusPages.statsVersion;
-				initialized.resolve();
-			} else if (snapshot.statusPages.statsVersion > baselineVersion) updated.resolve();
-		},
-	);
-	try {
-		await initialized.promise;
-		const first = await readyPage(target, "reader", { limit: 1 });
-		const query = statsQuery(first.snapshotId);
-		expect((await readyStats(target, query)).rows[0]?.added).toBe(2);
-		respond(measured(3, 9));
-		fingerprint = "content-changed";
-		await updated.promise;
-		expect((await readyStats(target, query)).rows[0]?.added).toBe(9);
-		const next = await readyPage(target, "reader", {
-			limit: 1,
-			cursor: first.nextCursor ?? undefined,
-		});
-		expect(next.snapshotId).toBe(first.snapshotId);
-		expect(calls.filter(({ request }) => request.operation === "lineStats")).toHaveLength(2);
-	} finally {
-		stop();
-	}
-});
+test.each([false, true])(
+	"content-only watch changes preserve page chains (uncertain: %s)",
+	async (uncertain) => {
+		const { target, calls, respond } = fixture(measured(3, 2));
+		let fingerprint = "baseline";
+		const initialized = deferred();
+		const updated = deferred();
+		let baselineVersion = 0;
+		const pool = new GitWorkspaceWatchPool(
+			async () => ({
+				fingerprints: { worktree: fingerprint },
+				uncertain: uncertain ? ["worktree"] : [],
+			}),
+			5,
+			watchReads(),
+			{ boundedIntervalMs: 5 },
+		);
+		const stop = pool.subscribe(
+			target,
+			() => {},
+			(snapshot) => {
+				if (snapshot.updating || !snapshot.statusPages?.statsVersion) return;
+				if (!baselineVersion) {
+					baselineVersion = snapshot.statusPages.statsVersion;
+					initialized.resolve();
+				} else if (snapshot.statusPages.statsVersion > baselineVersion) updated.resolve();
+			},
+		);
+		try {
+			await initialized.promise;
+			const first = await readyPage(target, "reader", { limit: 1 });
+			const query = statsQuery(first.snapshotId);
+			expect((await readyStats(target, query)).rows[0]?.added).toBe(2);
+			respond(measured(3, 9));
+			fingerprint = "content-changed";
+			await updated.promise;
+			expect((await readyStats(target, query)).rows[0]?.added).toBe(9);
+			const next = await readyPage(target, "reader", {
+				limit: 1,
+				cursor: first.nextCursor ?? undefined,
+			});
+			expect(next.snapshotId).toBe(first.snapshotId);
+			expect(calls.filter(({ request }) => request.operation === "lineStats")).toHaveLength(2);
+		} finally {
+			stop();
+		}
+	},
+);
 
 test("failed monitoring still publishes statistics through the existing facts refresh interval", async () => {
 	const { target, respond } = fixture(measured(3, 2));

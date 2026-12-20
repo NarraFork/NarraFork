@@ -53,21 +53,13 @@ import { editorDocumentApi } from "../../../lib/api/editor-documents";
 import { fileReferenceApi } from "../../../lib/api/file-references";
 import { saveBlobAsFile } from "../../../lib/file-download";
 import { getShikiLang } from "../../../lib/shiki-lang";
-import { useFileReferenceScope } from "../composer/FileReferenceScope";
 import { savedSelectionReference } from "../composer/file-reference-input";
+import { useFileReferenceScope } from "../composer/FileReferenceScope";
 import type { DiffLine } from "../diff/DiffView";
 import { LargeFileLocationActions } from "../file-panel/LargeFileGate";
 import { availableModes } from "../file-viewer/file-viewer-modes";
 import { useEditorPanelVisible, useRetainedEditorView } from "../narrator-panel-visibility";
 import { filePanelBaseName } from "../panels/panel-kind";
-import { EditorPagedView } from "./EditorPagedView";
-import {
-	EditorReceiptNotice,
-	EditorRecoveryBoundary,
-	editorRecoveryScopeIdentity,
-	readEditorProtocol,
-	useEditorRecoveryHost,
-} from "./EditorRecoveryBoundary";
 import { editorDiskStateRegistry } from "./editor-disk-state";
 import { type EditorDocumentLease, editorDocumentRegistry } from "./editor-document-registry";
 import {
@@ -98,9 +90,17 @@ import {
 	encodeEditorSnapshot,
 } from "./editor-worker-client";
 import type { EditorWorkingCopy, WorkingCopyOptions } from "./editor-working-copy";
+import { EditorPagedView } from "./EditorPagedView";
+import {
+	EditorReceiptNotice,
+	EditorRecoveryBoundary,
+	editorRecoveryScopeIdentity,
+	readEditorProtocol,
+	useEditorRecoveryHost,
+} from "./EditorRecoveryBoundary";
+import { monacoHostVisible } from "./monaco-scroll";
 import { type MonacoDocumentStatus, MonacoEditor, type MonacoEditorHandle } from "./MonacoEditor";
 import { MonacoSearchPanel } from "./MonacoSearchPanel";
-import { monacoHostVisible } from "./monaco-scroll";
 import { type EditorState, isDirty, reloaded } from "./save-state";
 import { createScrollFollower } from "./scroll-follower";
 

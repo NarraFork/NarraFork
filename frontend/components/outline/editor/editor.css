@@ -495,7 +495,8 @@
 }
 
 /* Done or cancelled: the body is struck through and muted, as in the read-only tree. */
-.nf-outline-editor .ob-block:is([data-task="x"], [data-task="-"])
+.nf-outline-editor
+	.ob-block:is([data-task="x"], [data-task="-"])
 	> .ob-content
 	> :not(.ob-children) {
 	color: var(--ob-muted);
@@ -540,8 +541,7 @@
 	background: var(--ob-code-bg);
 	padding: 4px 8px;
 	border-radius: 4px;
-	font:
-		var(--nf-type-code-block-size) / var(--nf-type-code-block-line)
+	font: var(--nf-type-code-block-size) / var(--nf-type-code-block-line)
 		var(--mantine-font-family-monospace);
 	overflow-x: auto;
 	white-space: pre;

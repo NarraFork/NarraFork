@@ -53,8 +53,8 @@ import {
 import type { TFunction } from "i18next";
 import {
 	type CSSProperties,
-	type MouseEvent,
 	memo,
+	type MouseEvent,
 	useEffect,
 	useMemo,
 	useRef,

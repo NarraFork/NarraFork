@@ -55,8 +55,8 @@ import { narratorProjectIdText } from "../read/acl-sql";
 import type { SearchStore } from "./port";
 import { globalQueryTerms } from "./query";
 import {
-	type BoundSql,
 	blockScopeSql,
+	type BoundSql,
 	filterSql,
 	messageScopeSql,
 	narratorScopeSql,

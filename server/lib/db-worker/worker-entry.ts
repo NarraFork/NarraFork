@@ -24,8 +24,8 @@ import {
 	loadScanContext,
 	measurementContextFromSnapshot,
 	measureTable,
-	type ScanTableRef,
 	scanDatabaseObjectStorage,
+	type ScanTableRef,
 	summarizeToolCallPayloads,
 } from "../../services/storage-scan-queries";
 import { RUNTIME_BUILD_ID } from "../runtime-target";

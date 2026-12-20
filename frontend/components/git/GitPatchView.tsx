@@ -6,9 +6,9 @@ import type { GitStagingUnit, GitStagingUnitDiffMapping } from "@shared/git-stag
 import { parseUnifiedDiff } from "@shared/pretext-layout/parse-unified-diff";
 import { type ReactNode, useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import classes from "./GitPatchView.module.css";
-import { GitSplitDiff } from "./GitSplitDiff";
 import { completeStagingDiffMappings } from "./git-staging-diff-mappings";
+import { GitSplitDiff } from "./GitSplitDiff";
+import classes from "./GitPatchView.module.css";
 
 export interface GitPatchUnitActions {
 	units: readonly GitStagingUnit[];

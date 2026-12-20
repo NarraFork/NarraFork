@@ -274,28 +274,26 @@ describe("flattenTopLevelUnion", () => {
 		});
 	});
 
-	test.each([
-		"#/anyOf/0/properties/a",
-		"#/properties/a/anyOf/0",
-		"#%2FanyOf%2F0",
-		"#",
-	])("refuses to relocate local reference %s", (reference) => {
-		const schema = {
-			$defs: { Alias: { $ref: reference } },
-			properties: { alias: { $ref: "#/$defs/Alias" } },
-			anyOf: [{ type: "object", properties: { a: { type: "string" } } }],
-		};
-		const warn = spyOn(logger, "warn").mockImplementation(() => {});
-		try {
-			expect(flattenTopLevelUnion(schema)).toBe(schema);
-			expect(warn).toHaveBeenCalledWith(
-				"Tool input_schema has a top-level union that could not be flattened",
-				expect.objectContaining({ reason: "local reference target may be relocated" }),
-			);
-		} finally {
-			warn.mockRestore();
-		}
-	});
+	test.each(["#/anyOf/0/properties/a", "#/properties/a/anyOf/0", "#%2FanyOf%2F0", "#"])(
+		"refuses to relocate local reference %s",
+		(reference) => {
+			const schema = {
+				$defs: { Alias: { $ref: reference } },
+				properties: { alias: { $ref: "#/$defs/Alias" } },
+				anyOf: [{ type: "object", properties: { a: { type: "string" } } }],
+			};
+			const warn = spyOn(logger, "warn").mockImplementation(() => {});
+			try {
+				expect(flattenTopLevelUnion(schema)).toBe(schema);
+				expect(warn).toHaveBeenCalledWith(
+					"Tool input_schema has a top-level union that could not be flattened",
+					expect.objectContaining({ reason: "local reference target may be relocated" }),
+				);
+			} finally {
+				warn.mockRestore();
+			}
+		},
+	);
 
 	test("unconstrained absent union properties do not lose legal values", () => {
 		const flattened = flattenTopLevelUnion({

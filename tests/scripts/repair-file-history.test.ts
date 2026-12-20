@@ -22,9 +22,9 @@ import {
 	FileHistoryRepairSafetyError,
 	parseFileHistoryRepairArguments,
 	prepareFileHistoryRepair,
+	readRepairProcessIdentity,
 	type RepairArguments,
 	type RepairSafetyContext,
-	readRepairProcessIdentity,
 } from "../../scripts/lib/file-history-repair";
 import {
 	FileHistoryRepairDataError,

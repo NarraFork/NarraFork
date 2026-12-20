@@ -32,8 +32,8 @@ import {
 } from "@tabler/icons-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ReminderFrequencySettings } from "./ReminderFrequencySettings";
 import type { VListElementKind } from "./registry";
+import { ReminderFrequencySettings } from "./ReminderFrequencySettings";
 import type { RenderExtra } from "./render-registry";
 import type { BubbleCreator } from "./vlist-user-bubble-header";
 

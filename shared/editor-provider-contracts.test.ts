@@ -12,6 +12,7 @@ import {
 	EDITOR_WATCH_REASONS,
 	type EditorApplyRequest,
 	type EditorApplyResult,
+	editorProviderCanRawSave,
 	type EditorProviderCapabilities,
 	type EditorQueryRequest,
 	type EditorQueryResult,
@@ -30,7 +31,6 @@ import {
 	type EditorWatchHandle,
 	type EditorWatchNotify,
 	type EditorWatchOpen,
-	editorProviderCanRawSave,
 } from "./editor-provider-contracts";
 import golden from "./editor-provider-contracts.golden.json";
 

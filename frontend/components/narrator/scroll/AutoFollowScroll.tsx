@@ -2,8 +2,8 @@ import { createSmoothFollower, type SmoothFollower } from "@frontend/lib/smooth-
 import { ActionIcon, Box, type BoxProps } from "@mantine/core";
 import { IconArrowDown, IconFocus2 } from "@tabler/icons-react";
 import {
-	type CSSProperties,
 	createContext,
+	type CSSProperties,
 	type KeyboardEventHandler,
 	type ReactNode,
 	type RefObject,

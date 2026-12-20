@@ -47,8 +47,8 @@ import {
 import type { RuntimeReadOptions } from "./read-options";
 import {
 	getRuntimeQueuePort,
-	type RuntimeMailboxRow,
 	requireRuntimeQueuePort,
+	type RuntimeMailboxRow,
 } from "./runtime-queue-port";
 import { runAtomicWrite } from "./runtime-write";
 
@@ -1634,9 +1634,8 @@ export function wakeInboxIfEligible(
 		if (isBufferConsumptionHeld(narratorId) && !(await peekInbox(narratorId, readOptions())))
 			return false;
 		if (getExecutionOwner(narratorId)) return false;
-		const { isNarratorRuntimeBusy, compactLocks, isNarratorRevertAdmissionBlocked } = await import(
-			"../narrator-session-state"
-		);
+		const { isNarratorRuntimeBusy, compactLocks, isNarratorRevertAdmissionBlocked } =
+			await import("../narrator-session-state");
 		if (!canProbe()) return false;
 		if (
 			isNarratorRuntimeBusy(narratorId) ||
@@ -1688,9 +1687,8 @@ export function wakeInboxIfEligible(
 			if (started) return true;
 		}
 		if (!(await hasWakeEligibleInboxWork(narratorId, readOptions())) || !canProbe()) return false;
-		const { startParentInboundContinuationIfPossible, resumeBufferedMessagesIfIdle } = await import(
-			"../narrator-session"
-		);
+		const { startParentInboundContinuationIfPossible, resumeBufferedMessagesIfIdle } =
+			await import("../narrator-session");
 		if (!canProbe()) return false;
 		const first = await peekInbox(narratorId, readOptions());
 		if (!canProbe()) return false;

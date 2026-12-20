@@ -42,9 +42,8 @@ for (const statement of [
 const realDbModule = { ...(await import("../../db")) };
 mock.module("../../db", () => ({ ...realDbModule, db, sqlite }));
 
-const { resolveContinuationTail, hasTrailingInjectionRow, resolveRetryTarget } = await import(
-	"../narrator-session"
-);
+const { resolveContinuationTail, hasTrailingInjectionRow, resolveRetryTarget } =
+	await import("../narrator-session");
 const { narratorMessageQueries } = await import("../narrator-messages");
 
 const NOW = "2026-08-20T09:00:00.000Z";

@@ -30,10 +30,7 @@ export const SERVICE_TEMPLATE_IDS = [
 export type ServiceTemplateId = (typeof SERVICE_TEMPLATE_IDS)[number];
 
 export type SourceProtocol =
-	| "anthropic-messages"
-	| "openai-responses"
-	| "completions-compatible"
-	| "gemini-compatible";
+	"anthropic-messages" | "openai-responses" | "completions-compatible" | "gemini-compatible";
 
 export type SourceRegion = "china" | "international";
 

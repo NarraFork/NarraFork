@@ -655,25 +655,28 @@ test.each([
 		(source: string) =>
 			source.replace("scope_kind text", "scope_kind text check (scope_kind is null)"),
 	],
-] as const)("CREATE target semantics reject %s in generation and receipt-less validation", (_label, alter) => {
-	const valid = finalizeResourceMigration(sql, before, after);
-	const damaged = alter(valid);
-	const db = new Database(":memory:");
-	try {
-		db.exec(
-			"CREATE TABLE users(id text primary key); CREATE TABLE resources(id text primary key, owner text);",
-		);
-		// All negative artifacts are syntactically executable SQLite DDL, not text-only probes.
-		db.exec(damaged);
-		expect(db.query("PRAGMA table_xinfo(resources)").all().length).toBe(4);
-		expect(() => finalizeResourceMigration(damaged, before, after)).toThrow("Target DDL differs");
-		expect(() => assertResourceMigrationValidated(damaged, before, after)).toThrow(
-			"Target DDL differs",
-		);
-	} finally {
-		db.close();
-	}
-});
+] as const)(
+	"CREATE target semantics reject %s in generation and receipt-less validation",
+	(_label, alter) => {
+		const valid = finalizeResourceMigration(sql, before, after);
+		const damaged = alter(valid);
+		const db = new Database(":memory:");
+		try {
+			db.exec(
+				"CREATE TABLE users(id text primary key); CREATE TABLE resources(id text primary key, owner text);",
+			);
+			// All negative artifacts are syntactically executable SQLite DDL, not text-only probes.
+			db.exec(damaged);
+			expect(db.query("PRAGMA table_xinfo(resources)").all().length).toBe(4);
+			expect(() => finalizeResourceMigration(damaged, before, after)).toThrow("Target DDL differs");
+			expect(() => assertResourceMigrationValidated(damaged, before, after)).toThrow(
+				"Target DDL differs",
+			);
+		} finally {
+			db.close();
+		}
+	},
+);
 test("snapshot PK, unique, CHECK and partial/composite indices are verified in real SQLite", () => {
 	const next = structuredClone(after);
 	next.tables.resources.uniqueConstraints = { unique: { columns: ["owner", "scope_kind"] } };
@@ -781,53 +784,52 @@ test("rebuild repairs a quoted constant term only with exact snapshot expression
 	).toThrow();
 });
 
-test.each([
-	"1",
-	"(1)",
-	"(( 1 ))",
-])("single constant index %s validates exactly and enforces partial uniqueness", (term) => {
-	const next = structuredClone(before);
-	next.tables.resources.indexes = {
-		singleton: { name: "singleton", columns: [term], isUnique: true, where: "owner is not null" },
-	};
-	const source = `CREATE UNIQUE INDEX singleton ON resources ((${term})) WHERE owner is not null;`;
-	const valid = finalizeResourceMigration(source, before, next);
-	expect(() => assertResourceMigrationValidated(valid, before, next)).not.toThrow();
-	expect(finalizeResourceMigration(valid, before, next)).toBe(valid);
-	// Existing expression indexes must also survive unrelated subsequent migrations.
-	expect(() => finalizeResourceMigration("", next, next)).not.toThrow();
-	const db = new Database(":memory:");
-	try {
-		db.exec("CREATE TABLE resources(id text primary key, owner text);");
-		db.exec(valid);
-		db.exec("INSERT INTO resources VALUES('a', NULL), ('b', NULL), ('c', 'owner');");
-		expect(() => db.exec("INSERT INTO resources VALUES('d', 'another');")).toThrow("UNIQUE");
-	} finally {
-		db.close();
-	}
-	for (const damaged of [
-		source.replace(`((${term}))`, "(owner)"),
-		source.replace("CREATE UNIQUE INDEX", "CREATE INDEX"),
-		source.replace("owner is not null", "owner is null"),
-		"",
-	])
-		expect(() => finalizeResourceMigration(damaged, before, next)).toThrow("Target DDL differs");
-	for (const expression of [
-		"2",
-		"1 + 0",
-		"true",
-		"'1'",
-		'"1"',
-		"abs(1)",
-		"lower(owner)",
-		"1, owner",
-		"1 DESC",
-	]) {
-		const damaged = source.replace(`((${term}))`, `(${expression})`);
-		expect(() => finalizeResourceMigration(damaged, before, next)).toThrow();
-		expect(() => assertResourceMigrationValidated(damaged, before, next)).toThrow();
-	}
-});
+test.each(["1", "(1)", "(( 1 ))"])(
+	"single constant index %s validates exactly and enforces partial uniqueness",
+	(term) => {
+		const next = structuredClone(before);
+		next.tables.resources.indexes = {
+			singleton: { name: "singleton", columns: [term], isUnique: true, where: "owner is not null" },
+		};
+		const source = `CREATE UNIQUE INDEX singleton ON resources ((${term})) WHERE owner is not null;`;
+		const valid = finalizeResourceMigration(source, before, next);
+		expect(() => assertResourceMigrationValidated(valid, before, next)).not.toThrow();
+		expect(finalizeResourceMigration(valid, before, next)).toBe(valid);
+		// Existing expression indexes must also survive unrelated subsequent migrations.
+		expect(() => finalizeResourceMigration("", next, next)).not.toThrow();
+		const db = new Database(":memory:");
+		try {
+			db.exec("CREATE TABLE resources(id text primary key, owner text);");
+			db.exec(valid);
+			db.exec("INSERT INTO resources VALUES('a', NULL), ('b', NULL), ('c', 'owner');");
+			expect(() => db.exec("INSERT INTO resources VALUES('d', 'another');")).toThrow("UNIQUE");
+		} finally {
+			db.close();
+		}
+		for (const damaged of [
+			source.replace(`((${term}))`, "(owner)"),
+			source.replace("CREATE UNIQUE INDEX", "CREATE INDEX"),
+			source.replace("owner is not null", "owner is null"),
+			"",
+		])
+			expect(() => finalizeResourceMigration(damaged, before, next)).toThrow("Target DDL differs");
+		for (const expression of [
+			"2",
+			"1 + 0",
+			"true",
+			"'1'",
+			'"1"',
+			"abs(1)",
+			"lower(owner)",
+			"1, owner",
+			"1 DESC",
+		]) {
+			const damaged = source.replace(`((${term}))`, `(${expression})`);
+			expect(() => finalizeResourceMigration(damaged, before, next)).toThrow();
+			expect(() => assertResourceMigrationValidated(damaged, before, next)).toThrow();
+		}
+	},
+);
 
 test("unknown snapshot index expressions and multi-term constant indexes fail closed", () => {
 	for (const columns of [["2"], ["1 + 0"], ["true"], ["lower(owner)"], ["1", "owner"]]) {
@@ -879,58 +881,60 @@ test("composite primary key order is semantic; unsupported expressions/constrain
 		),
 	).toThrow("Unsupported schema DDL");
 });
-test.each([
-	"virtual",
-	"stored",
-] as const)("generated %s columns verify expression/mode and recompute in real SQLite", (mode) => {
-	const next = structuredClone(after);
-	next.tables.resources.columns.new_owner.generated = { as: "lower(owner)", type: mode };
-	const generated = `GENERATED ALWAYS AS (lower(owner)) ${mode}`;
-	const source = sql.replace("new_owner text,", `new_owner text ${generated},`);
-	const valid = finalizeResourceMigration(source, before, next);
-	expect(() => assertResourceMigrationValidated(valid, before, next)).not.toThrow();
-	// SQLite permits the AS shorthand too: table_xinfo, not a GENERATED keyword,
-	// determines whether a column is derived.
-	expect(() =>
-		assertResourceMigrationValidated(valid.replace("GENERATED ALWAYS AS", "AS"), before, next),
-	).not.toThrow();
-	const sqlite = new Database(":memory:");
-	try {
-		sqlite.exec(
-			"CREATE TABLE users(id text primary key); INSERT INTO users VALUES ('mixed'),('changed'); CREATE TABLE resources(id text primary key, owner text); INSERT INTO resources VALUES ('fixture','Mixed');",
-		);
-		sqlite.exec(valid);
-		expect(sqlite.query("PRAGMA table_xinfo(resources)").all()).toContainEqual(
-			expect.objectContaining({ name: "new_owner", hidden: mode === "virtual" ? 2 : 3 }),
-		);
-		expect(sqlite.query("SELECT new_owner FROM resources").get()).toEqual({ new_owner: "mixed" });
-		sqlite.exec("UPDATE resources SET owner='Changed';");
-		expect(sqlite.prepare("SELECT new_owner FROM resources").get()).toEqual({
-			new_owner: "changed",
-		});
-	} finally {
-		sqlite.close();
-	}
-	for (const damaged of [
-		valid.replace(` ${generated}`, ""),
-		valid.replace("lower(owner)", "upper(owner)"),
-		valid.replace(` ${mode},`, ` ${mode === "virtual" ? "stored" : "virtual"},`),
-	]) {
+test.each(["virtual", "stored"] as const)(
+	"generated %s columns verify expression/mode and recompute in real SQLite",
+	(mode) => {
+		const next = structuredClone(after);
+		next.tables.resources.columns.new_owner.generated = { as: "lower(owner)", type: mode };
+		const generated = `GENERATED ALWAYS AS (lower(owner)) ${mode}`;
+		const source = sql.replace("new_owner text,", `new_owner text ${generated},`);
+		const valid = finalizeResourceMigration(source, before, next);
+		expect(() => assertResourceMigrationValidated(valid, before, next)).not.toThrow();
+		// SQLite permits the AS shorthand too: table_xinfo, not a GENERATED keyword,
+		// determines whether a column is derived.
+		expect(() =>
+			assertResourceMigrationValidated(valid.replace("GENERATED ALWAYS AS", "AS"), before, next),
+		).not.toThrow();
 		const sqlite = new Database(":memory:");
 		try {
 			sqlite.exec(
-				"CREATE TABLE users(id text primary key); CREATE TABLE resources(id text primary key, owner text);",
+				"CREATE TABLE users(id text primary key); INSERT INTO users VALUES ('mixed'),('changed'); CREATE TABLE resources(id text primary key, owner text); INSERT INTO resources VALUES ('fixture','Mixed');",
 			);
-			sqlite.exec(damaged);
-			expect(() => finalizeResourceMigration(damaged, before, next)).toThrow("Target DDL differs");
-			expect(() => assertResourceMigrationValidated(damaged, before, next)).toThrow(
-				"Target DDL differs",
+			sqlite.exec(valid);
+			expect(sqlite.query("PRAGMA table_xinfo(resources)").all()).toContainEqual(
+				expect.objectContaining({ name: "new_owner", hidden: mode === "virtual" ? 2 : 3 }),
 			);
+			expect(sqlite.query("SELECT new_owner FROM resources").get()).toEqual({ new_owner: "mixed" });
+			sqlite.exec("UPDATE resources SET owner='Changed';");
+			expect(sqlite.prepare("SELECT new_owner FROM resources").get()).toEqual({
+				new_owner: "changed",
+			});
 		} finally {
 			sqlite.close();
 		}
-	}
-});
+		for (const damaged of [
+			valid.replace(` ${generated}`, ""),
+			valid.replace("lower(owner)", "upper(owner)"),
+			valid.replace(` ${mode},`, ` ${mode === "virtual" ? "stored" : "virtual"},`),
+		]) {
+			const sqlite = new Database(":memory:");
+			try {
+				sqlite.exec(
+					"CREATE TABLE users(id text primary key); CREATE TABLE resources(id text primary key, owner text);",
+				);
+				sqlite.exec(damaged);
+				expect(() => finalizeResourceMigration(damaged, before, next)).toThrow(
+					"Target DDL differs",
+				);
+				expect(() => assertResourceMigrationValidated(damaged, before, next)).toThrow(
+					"Target DDL differs",
+				);
+			} finally {
+				sqlite.close();
+			}
+		}
+	},
+);
 test("rebuild never inserts an existing generated source column into a generated target", () => {
 	const previous = structuredClone(before),
 		next = structuredClone(after);

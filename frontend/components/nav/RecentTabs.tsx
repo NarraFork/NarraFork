@@ -51,8 +51,8 @@ import {
 	pruneRecentTabsRuntimeVersions,
 	type RecentTab,
 	type RecentTabRuntimeVersions,
-	type RecentTabsInfiniteData,
 	recentTabsFlatQueryKey,
+	type RecentTabsInfiniteData,
 	recentTabsSectionQueryKey,
 	reconcileRecentTabsRuntimePatches,
 	refreshRecentTabsAfterReconnect,
@@ -80,22 +80,6 @@ import type { CreateNarratorResult } from "../narrator/CreateNarratorModal";
 import { PANEL_WINDOW_FEATURES, recentTabWindowHref } from "../window/panel-window";
 import { getNarratorStatusIconColor } from "./narrator-status-icon-logic";
 import {
-	type RecentTabCardActions,
-	RecentTabDetailCard,
-	useRecentTabHoverEnabled,
-} from "./RecentTabDetailCard";
-import { RecentTabDropIndicator } from "./RecentTabDropIndicator";
-import { RecentTabFolderEditModal } from "./RecentTabFolderEditModal";
-import {
-	RecentTabFolderHeader,
-	type RecentTabFolderHeaderProps,
-	RecentTabFolderPinDivider,
-	recentTabFolderCardStyle,
-} from "./RecentTabFolderRows";
-import { RecentTabIcon as TabIcon } from "./RecentTabIcon";
-import { RecentTabPinDivider, TabContextMenu } from "./RecentTabMenu";
-import { RecentTabMoveToFolderModal } from "./RecentTabMoveToFolderModal";
-import {
 	createRecentTabDragModel,
 	type FolderViewOptions,
 	planRecentTabDrop,
@@ -119,6 +103,22 @@ import {
 	tabSessionDirectory,
 } from "./recent-tab-new-session";
 import { activeTabRemoved, isBackgroundWorkSilencedStatus, isTabActive } from "./recent-tabs-logic";
+import {
+	type RecentTabCardActions,
+	RecentTabDetailCard,
+	useRecentTabHoverEnabled,
+} from "./RecentTabDetailCard";
+import { RecentTabDropIndicator } from "./RecentTabDropIndicator";
+import { RecentTabFolderEditModal } from "./RecentTabFolderEditModal";
+import {
+	recentTabFolderCardStyle,
+	RecentTabFolderHeader,
+	type RecentTabFolderHeaderProps,
+	RecentTabFolderPinDivider,
+} from "./RecentTabFolderRows";
+import { RecentTabIcon as TabIcon } from "./RecentTabIcon";
+import { RecentTabPinDivider, TabContextMenu } from "./RecentTabMenu";
+import { RecentTabMoveToFolderModal } from "./RecentTabMoveToFolderModal";
 import { useRecentTabExternalDrop } from "./useRecentTabExternalDrop";
 import { useRecentTabsDrag } from "./useRecentTabsDrag";
 import { SwipeMenuHint, useRowSwipe } from "./useRowSwipe";

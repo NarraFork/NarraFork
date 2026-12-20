@@ -165,18 +165,19 @@ describe("recent tabs directory visibility preferences", () => {
 		expect(db.select().from(userPreferences).all()).toHaveLength(2);
 	});
 
-	it.each(
-		["true", 1, null, [], {}].map((value) => ({ value })),
-	)("拒绝非布尔值 %j 且保留原值", async ({ value }) => {
-		await patchPrefs({ recentTabsShowDirectory: true });
-		const response = await app.request("/user-preferences", {
-			method: "PATCH",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ recentTabsShowDirectory: value }),
-		});
-		expect(response.status).toBe(400);
-		expect((await getPrefs()).recentTabsShowDirectory).toBe(true);
-	});
+	it.each(["true", 1, null, [], {}].map((value) => ({ value })))(
+		"拒绝非布尔值 %j 且保留原值",
+		async ({ value }) => {
+			await patchPrefs({ recentTabsShowDirectory: true });
+			const response = await app.request("/user-preferences", {
+				method: "PATCH",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ recentTabsShowDirectory: value }),
+			});
+			expect(response.status).toBe(400);
+			expect((await getPrefs()).recentTabsShowDirectory).toBe(true);
+		},
+	);
 });
 
 describe("folder git identity endpoints", () => {

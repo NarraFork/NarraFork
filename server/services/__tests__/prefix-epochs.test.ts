@@ -37,9 +37,8 @@ import { workspaceContextService } from "../workspace-context-service";
 // replace the DB module: the history/snapshot workers must see the same database.
 const { narratorService } = await import("../narrator-service");
 const { drainNarratorPurge } = await import("../narrator-purge");
-const { loadContextUpdate, PrefixContextChangedError, reconcileEpoch } = await import(
-	"../narrator-epochs"
-);
+const { loadContextUpdate, PrefixContextChangedError, reconcileEpoch } =
+	await import("../narrator-epochs");
 const { narratorStore } = await import("../narrator-store");
 const { readContextUpdateDetail } = await import("../context-update-detail");
 const { narratorPersistence } = await import("../narrator-persistence");
@@ -413,8 +412,7 @@ describe("unified prefix epochs with real SQLite history", () => {
 			Array.isArray(message.contentJson) ? message.contentJson : [],
 		);
 		const load = blocks.find((block) => block.type === "tool_loaded") as
-			| { definitionSnapshotRef?: string }
-			| undefined;
+			{ definitionSnapshotRef?: string } | undefined;
 		expect(load?.definitionSnapshotRef).toBeString();
 		const snapshot = await getPrefixToolDefinitions(load?.definitionSnapshotRef ?? "");
 		expect(snapshot[0]).toMatchObject({

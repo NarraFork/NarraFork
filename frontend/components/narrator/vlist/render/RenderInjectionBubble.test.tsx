@@ -38,9 +38,8 @@ await testI18n.init({
 });
 
 const { RenderInjectionBubble } = await import("./RenderInjectionBubble");
-const { measureInjectionBubble, INJECTION_BUBBLE_PADDING } = await import(
-	"../measure/measure-injection-bubble"
-);
+const { measureInjectionBubble, INJECTION_BUBBLE_PADDING } =
+	await import("../measure/measure-injection-bubble");
 
 let currentRoot: Root | null = null;
 let currentContainer: HTMLElement | null = null;

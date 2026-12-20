@@ -4,9 +4,9 @@ import {
 	type LocalSource,
 	LocalSwitcherIndex,
 	mergeSwitcherHits,
+	serverHit,
 	SWITCHER_LIMIT,
 	type SwitcherHit,
-	serverHit,
 } from "./quick-switcher-index";
 
 /** Parse everything a search needs (a loaded machine must not leave blocks out). */

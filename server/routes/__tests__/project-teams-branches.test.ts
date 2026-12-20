@@ -24,9 +24,8 @@ const { projectTeamRoutes } = await import("../project-teams");
 const { db } = await import("../../db");
 const { aclGrants, projects, users } = await import("../../db/schema");
 const { generateId } = await import("../../lib/id");
-const { setTeamBaseBranchesSeamsForTests } = await import(
-	"../../services/teams/team-base-branches"
-);
+const { setTeamBaseBranchesSeamsForTests } =
+	await import("../../services/teams/team-base-branches");
 
 const OWNER = "branches-owner";
 const READER = "branches-reader";

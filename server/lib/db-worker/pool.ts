@@ -12,8 +12,8 @@ import {
 	finishReadFanoutSpan,
 	isReadFanoutScopeExcluded,
 	postReadFanoutTask,
-	type ReadFanoutSpan,
 	readFanoutNow,
+	type ReadFanoutSpan,
 	receiveReadFanoutTask,
 	recordReadFanoutSql,
 	recordReadFanoutTiming,
@@ -63,9 +63,9 @@ import {
 	isTaskKind,
 	logReadSqlDiagnostic,
 	type ReadPoolTaskDiagnostics,
-	type ReadTaskDiagnostics,
 	readPoolTaskLabels,
 	readPoolTaskSnapshot,
+	type ReadTaskDiagnostics,
 	warnReadBudgetExceeded,
 	warnReadPoolFailure,
 	warnReadPoolTaskTimeout,
@@ -1652,8 +1652,7 @@ export function getDbReadSchedulingPressure(): {
 			reason === null &&
 			Boolean(
 				queued > 0 ||
-					(shared &&
-						(normalHeld >= normalCapacity || shared.retiring > 0 || shared.quarantined > 0)),
+				(shared && (normalHeld >= normalCapacity || shared.retiring > 0 || shared.quarantined > 0)),
 			),
 	};
 }

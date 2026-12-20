@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "bun:test";
 import { parseHTML } from "linkedom";
-import { act, StrictMode, Suspense, startTransition, useEffect, useLayoutEffect } from "react";
+import { act, startTransition, StrictMode, Suspense, useEffect, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import {
@@ -217,63 +217,63 @@ if (process.env.NF_ADMISSION_CONTEXT_TEST_CHILD !== "1") {
 	});
 
 	describe("useDeferredInteractionMount real React lifecycle", () => {
-		it.each([
-			"history",
-			"hidden",
-		] as const)("revalidates an eager render before concurrent commit: %s", async (change) => {
-			const time = clock();
-			const store = createVListInteractionAdmission({ runtime: time.runtime });
-			let changed = false;
-			function RacingRow() {
-				const result = useDeferredInteractionMount();
-				// Simulate owner activity after the hook snapshot but before commit.
-				// The test mutates only its fake-clock store, not another React state.
-				if (result.ready && !changed) {
-					changed = true;
-					if (change === "history") store.markHistoryIntent();
-					else store.suspend();
-				}
-				return (
-					<span data-id="racing" data-ready={String(result.ready)}>
-						{result.ready && <WarmContent id="racing" />}
-					</span>
-				);
-			}
-			container = document.createElement("div");
-			document.body.append(container);
-			root = createRoot(container);
-			await act(async () => {
-				startTransition(() => {
-					root?.render(
-						<StrictMode>
-							<VListInteractionAdmissionContext.Provider value={store}>
-								<RacingRow />
-							</VListInteractionAdmissionContext.Provider>
-						</StrictMode>,
+		it.each(["history", "hidden"] as const)(
+			"revalidates an eager render before concurrent commit: %s",
+			async (change) => {
+				const time = clock();
+				const store = createVListInteractionAdmission({ runtime: time.runtime });
+				let changed = false;
+				function RacingRow() {
+					const result = useDeferredInteractionMount();
+					// Simulate owner activity after the hook snapshot but before commit.
+					// The test mutates only its fake-clock store, not another React state.
+					if (result.ready && !changed) {
+						changed = true;
+						if (change === "history") store.markHistoryIntent();
+						else store.suspend();
+					}
+					return (
+						<span data-id="racing" data-ready={String(result.ready)}>
+							{result.ready && <WarmContent id="racing" />}
+						</span>
 					);
+				}
+				container = document.createElement("div");
+				document.body.append(container);
+				root = createRoot(container);
+				await act(async () => {
+					startTransition(() => {
+						root?.render(
+							<StrictMode>
+								<VListInteractionAdmissionContext.Provider value={store}>
+									<RacingRow />
+								</VListInteractionAdmissionContext.Provider>
+							</StrictMode>,
+						);
+					});
 				});
-			});
-			expect(changed).toBe(true);
-			expect(ready("racing")).toBe(false);
-			expect(warmMounts.get("racing") ?? 0).toBe(0);
-			expect(store.getDebugSnapshot()).toMatchObject({ active: 1, pending: 1 });
-			await act(async () => {
-				if (change === "history") {
-					time.advance(120);
-					time.frame();
-				} else store.resume(true);
-			});
-			expect(ready("racing")).toBe(true);
-			const node = container.querySelector('[data-warm="racing"]');
-			const mounts = warmMounts.get("racing");
-			await act(async () => {
-				store.markHistoryIntent();
-				store.suspend();
-			});
-			expect(ready("racing")).toBe(true);
-			expect(container.querySelector('[data-warm="racing"]')).toBe(node);
-			expect(warmMounts.get("racing")).toBe(mounts);
-		});
+				expect(changed).toBe(true);
+				expect(ready("racing")).toBe(false);
+				expect(warmMounts.get("racing") ?? 0).toBe(0);
+				expect(store.getDebugSnapshot()).toMatchObject({ active: 1, pending: 1 });
+				await act(async () => {
+					if (change === "history") {
+						time.advance(120);
+						time.frame();
+					} else store.resume(true);
+				});
+				expect(ready("racing")).toBe(true);
+				const node = container.querySelector('[data-warm="racing"]');
+				const mounts = warmMounts.get("racing");
+				await act(async () => {
+					store.markHistoryIntent();
+					store.suspend();
+				});
+				expect(ready("racing")).toBe(true);
+				expect(container.querySelector('[data-warm="racing"]')).toBe(node);
+				expect(warmMounts.get("racing")).toBe(mounts);
+			},
+		);
 
 		it("cold mount waits for idle batches, prioritizes visible bounds, then remains sticky", async () => {
 			const { time, store } = setup();

@@ -52,16 +52,14 @@ test.each([
 	);
 });
 
-test.each([
-	"example.test:8443",
-	"*.example.test",
-	"169.254.0.0/16",
-	"<-loopback>",
-])("does not treat ambient NO_PROXY as raw Chromium syntax: %s", (pattern) => {
-	expect(() => managedManualProxyBypassList(`working.test, ${pattern}`, [])).toThrow(
-		"cannot apply NO_PROXY entry #2 per request",
-	);
-});
+test.each(["example.test:8443", "*.example.test", "169.254.0.0/16", "<-loopback>"])(
+	"does not treat ambient NO_PROXY as raw Chromium syntax: %s",
+	(pattern) => {
+		expect(() => managedManualProxyBypassList(`working.test, ${pattern}`, [])).toThrow(
+			"cannot apply NO_PROXY entry #2 per request",
+		);
+	},
+);
 
 test("errors identify the rule by position without leaking its text", () => {
 	const secret = "fixture-secret";

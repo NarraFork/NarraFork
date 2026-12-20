@@ -208,25 +208,26 @@ describe("M0 rollback route safety", () => {
 		).toBeTruthy();
 	});
 
-	test.each([
-		true,
-		false,
-	])("explicit workspace scope rejects historical evidence (legacy tree metadata=%s)", async (capture) => {
-		const f = await fixture(capture);
-		expect(
-			(await request(f.narratorId, "revert", { messageId: "__all__", scope: "workspace" })).status,
-		).toBe(409);
-		expect(readFileSync(f.file, "utf8")).toBe("USER SAVED AFTERWARDS\n");
-	});
+	test.each([true, false])(
+		"explicit workspace scope rejects historical evidence (legacy tree metadata=%s)",
+		async (capture) => {
+			const f = await fixture(capture);
+			expect(
+				(await request(f.narratorId, "revert", { messageId: "__all__", scope: "workspace" }))
+					.status,
+			).toBe(409);
+			expect(readFileSync(f.file, "utf8")).toBe("USER SAVED AFTERWARDS\n");
+		},
+	);
 
-	test.each([
-		"success",
-		"fail",
-	] as const)("unrevert without a durable journal cannot replay %s history", async (status) => {
-		const f = await fixture(false, status);
-		await assertUnavailable(await request(f.narratorId, "unrevert"));
-		expect(readFileSync(f.file, "utf8")).toBe("USER SAVED AFTERWARDS\n");
-	});
+	test.each(["success", "fail"] as const)(
+		"unrevert without a durable journal cannot replay %s history",
+		async (status) => {
+			const f = await fixture(false, status);
+			await assertUnavailable(await request(f.narratorId, "unrevert"));
+			expect(readFileSync(f.file, "utf8")).toBe("USER SAVED AFTERWARDS\n");
+		},
+	);
 
 	test("retired file-panel routes are unavailable and cannot overwrite a user's save", async () => {
 		const f = await fixture(false, "fail");
@@ -252,25 +253,24 @@ describe("M0 rollback route safety", () => {
 		expect(readFileSync(f.file, "utf8")).toBe("USER SAVED AFTERWARDS\n");
 	});
 
-	test.each([
-		"initializing",
-		"pending",
-		"running",
-	] as const)("an orphaned %s tool reports missing completion evidence without changing its status", async (status) => {
-		const f = await fixture(false, status);
-		const response = await app.request(
-			`/api/narrators/${f.narratorId}/blocks/${await blockIdAt(f.previewMessageId, 0)}/edit-preview`,
-		);
-		await assertUnavailable(response);
-		await assertUnavailable(await request(f.narratorId, "revert", { messageId: f.messageId }));
-		expect(
-			await db.query.narratorToolCalls.findFirst({
-				where: eq(narratorToolCalls.messageId, f.messageId),
-				columns: { status: true },
-			}),
-		).toEqual({ status });
-		expect(readFileSync(f.file, "utf8")).toBe("USER SAVED AFTERWARDS\n");
-	});
+	test.each(["initializing", "pending", "running"] as const)(
+		"an orphaned %s tool reports missing completion evidence without changing its status",
+		async (status) => {
+			const f = await fixture(false, status);
+			const response = await app.request(
+				`/api/narrators/${f.narratorId}/blocks/${await blockIdAt(f.previewMessageId, 0)}/edit-preview`,
+			);
+			await assertUnavailable(response);
+			await assertUnavailable(await request(f.narratorId, "revert", { messageId: f.messageId }));
+			expect(
+				await db.query.narratorToolCalls.findFirst({
+					where: eq(narratorToolCalls.messageId, f.messageId),
+					columns: { status: true },
+				}),
+			).toEqual({ status });
+			expect(readFileSync(f.file, "utf8")).toBe("USER SAVED AFTERWARDS\n");
+		},
+	);
 
 	test("an unrelated live loop sharing the workspace cannot hide the legacy blocker", async () => {
 		const f = await fixture(true);
@@ -430,65 +430,64 @@ describe("permission previews use the actual execution device", () => {
 		}
 	});
 
-	test.each([
-		"deny",
-		"ask",
-		"secret",
-	] as const)("%s cannot read or disclose local permission-preview bytes", async (scenario) => {
-		const f = await fixture(false, "pending");
-		const extra = mkdtempSync(join(tmpdir(), "nf-preview-outside-"));
-		dirs.push(extra);
-		const path =
-			scenario === "ask"
-				? join(extra, "private.txt")
-				: scenario === "secret"
-					? join(f.repo, ".ssh", "id_rsa")
-					: f.file;
-		if (scenario === "secret") mkdirSync(join(f.repo, ".ssh"));
-		writeFileSync(path, "DO NOT DISCLOSE THESE PRIVATE BYTES\n");
-		const previousWritable = settings.paths.extraWritableDirs;
-		settings.paths.extraWritableDirs = [...(previousWritable ?? []), extra];
-		await db
-			.update(narratorToolCalls)
-			.set({
-				executionDeviceId: "local",
-				executionCwd: f.repo,
-				executionPathFlavor: "posix",
-				resolvedFilePath: path,
-				canonicalFilePath: path,
-				runtimeGeneration: 0,
-				deviceSelectionSource: "explicit",
-				inputJson: { file_path: path, content: "AI\n" },
-			})
-			.where(eq(narratorToolCalls.messageId, f.messageId));
-		if (scenario === "deny")
-			await db.insert(narratorBlacklistDirs).values({
-				id: generateId(),
-				narratorId: f.narratorId,
-				path: f.repo,
-				denyLevel: "denyAll",
-				enabled: true,
-				targetKind: "host",
-				createdAt: new Date().toISOString(),
-			});
-		executionPolicyEngine.invalidate(f.narratorId);
-		const read = spyOn(localBackend, "readFileBytes");
-		try {
-			const response = await app.request(
-				`/api/narrators/${f.narratorId}/permission-file-preview?toolUseId=${f.toolUseId}`,
-			);
-			expect(response.status).toBe(409);
-			const body = await response.json();
-			expect(body).toMatchObject({ code: "PERMISSION_FILE_PREVIEW_UNAVAILABLE" });
-			expect(body.currentContent).toBeUndefined();
-			expect(body.previewContent).toBeUndefined();
-			expect(JSON.stringify(body)).not.toContain("PRIVATE BYTES");
-			expect(read).not.toHaveBeenCalled();
-		} finally {
-			read.mockRestore();
-			settings.paths.extraWritableDirs = previousWritable;
-		}
-	});
+	test.each(["deny", "ask", "secret"] as const)(
+		"%s cannot read or disclose local permission-preview bytes",
+		async (scenario) => {
+			const f = await fixture(false, "pending");
+			const extra = mkdtempSync(join(tmpdir(), "nf-preview-outside-"));
+			dirs.push(extra);
+			const path =
+				scenario === "ask"
+					? join(extra, "private.txt")
+					: scenario === "secret"
+						? join(f.repo, ".ssh", "id_rsa")
+						: f.file;
+			if (scenario === "secret") mkdirSync(join(f.repo, ".ssh"));
+			writeFileSync(path, "DO NOT DISCLOSE THESE PRIVATE BYTES\n");
+			const previousWritable = settings.paths.extraWritableDirs;
+			settings.paths.extraWritableDirs = [...(previousWritable ?? []), extra];
+			await db
+				.update(narratorToolCalls)
+				.set({
+					executionDeviceId: "local",
+					executionCwd: f.repo,
+					executionPathFlavor: "posix",
+					resolvedFilePath: path,
+					canonicalFilePath: path,
+					runtimeGeneration: 0,
+					deviceSelectionSource: "explicit",
+					inputJson: { file_path: path, content: "AI\n" },
+				})
+				.where(eq(narratorToolCalls.messageId, f.messageId));
+			if (scenario === "deny")
+				await db.insert(narratorBlacklistDirs).values({
+					id: generateId(),
+					narratorId: f.narratorId,
+					path: f.repo,
+					denyLevel: "denyAll",
+					enabled: true,
+					targetKind: "host",
+					createdAt: new Date().toISOString(),
+				});
+			executionPolicyEngine.invalidate(f.narratorId);
+			const read = spyOn(localBackend, "readFileBytes");
+			try {
+				const response = await app.request(
+					`/api/narrators/${f.narratorId}/permission-file-preview?toolUseId=${f.toolUseId}`,
+				);
+				expect(response.status).toBe(409);
+				const body = await response.json();
+				expect(body).toMatchObject({ code: "PERMISSION_FILE_PREVIEW_UNAVAILABLE" });
+				expect(body.currentContent).toBeUndefined();
+				expect(body.previewContent).toBeUndefined();
+				expect(JSON.stringify(body)).not.toContain("PRIVATE BYTES");
+				expect(read).not.toHaveBeenCalled();
+			} finally {
+				read.mockRestore();
+				settings.paths.extraWritableDirs = previousWritable;
+			}
+		},
+	);
 
 	test("Read permission revoked during IO cannot publish the bytes", async () => {
 		const f = await fixture(false, "pending");
@@ -731,52 +730,50 @@ describe("local message-only defaults", () => {
 		expect(readFileSync(f.file, "utf8")).toBe("USER SAVED AFTERWARDS\n");
 	});
 
-	test.each([
-		"apply",
-		"rollback",
-		"edit",
-		"skip with plan",
-	] as const)("remote default cannot %s an old local plan before interrupting", async (action) => {
-		const f = await fixture(false);
-		await db
-			.update(narrators)
-			.set({ defaultDeviceId: "remote-test" })
-			.where(eq(narrators.id, f.narratorId));
-		const controller = new AbortController();
-		activeNarrators.set(f.narratorId, {
-			narratorId: f.narratorId,
-			cwd: f.repo,
-			alive: true,
-			_loopRunning: true,
-			abortController: controller,
-		} as ActiveNarrator);
-		const plan = { planId: generateId(), planHash: "a".repeat(64), action: "rollback_to_block" };
-		const refsBefore = await db.query.narratorMessageRefs.findMany({
-			where: eq(narratorMessageRefs.narratorId, f.narratorId),
-		});
-		const response =
-			action === "apply"
-				? await request(f.narratorId, `revert-plans/${plan.planId}/apply`, {
-						planHash: plan.planHash,
-						action: plan.action,
-					})
-				: action === "edit"
-					? await request(f.narratorId, `edit-and-regenerate/${f.previewMessageId}`, {
-							content: "edited",
-							revertPlan: { ...plan, action: "edit_and_regenerate" },
-						})
-					: await request(f.narratorId, "blocks/rollback", {
-							blockIds: [await blockIdAt(f.previewMessageId, 0)],
-							revertPlan: plan,
-							...(action === "skip with plan" ? { skipRevert: true } : {}),
-						});
-		await assertUnavailable(response);
-		expect(controller.signal.aborted).toBe(false);
-		expect(
-			await db.query.narratorMessageRefs.findMany({
+	test.each(["apply", "rollback", "edit", "skip with plan"] as const)(
+		"remote default cannot %s an old local plan before interrupting",
+		async (action) => {
+			const f = await fixture(false);
+			await db
+				.update(narrators)
+				.set({ defaultDeviceId: "remote-test" })
+				.where(eq(narrators.id, f.narratorId));
+			const controller = new AbortController();
+			activeNarrators.set(f.narratorId, {
+				narratorId: f.narratorId,
+				cwd: f.repo,
+				alive: true,
+				_loopRunning: true,
+				abortController: controller,
+			} as ActiveNarrator);
+			const plan = { planId: generateId(), planHash: "a".repeat(64), action: "rollback_to_block" };
+			const refsBefore = await db.query.narratorMessageRefs.findMany({
 				where: eq(narratorMessageRefs.narratorId, f.narratorId),
-			}),
-		).toEqual(refsBefore);
-		expect(readFileSync(f.file, "utf8")).toBe("USER SAVED AFTERWARDS\n");
-	});
+			});
+			const response =
+				action === "apply"
+					? await request(f.narratorId, `revert-plans/${plan.planId}/apply`, {
+							planHash: plan.planHash,
+							action: plan.action,
+						})
+					: action === "edit"
+						? await request(f.narratorId, `edit-and-regenerate/${f.previewMessageId}`, {
+								content: "edited",
+								revertPlan: { ...plan, action: "edit_and_regenerate" },
+							})
+						: await request(f.narratorId, "blocks/rollback", {
+								blockIds: [await blockIdAt(f.previewMessageId, 0)],
+								revertPlan: plan,
+								...(action === "skip with plan" ? { skipRevert: true } : {}),
+							});
+			await assertUnavailable(response);
+			expect(controller.signal.aborted).toBe(false);
+			expect(
+				await db.query.narratorMessageRefs.findMany({
+					where: eq(narratorMessageRefs.narratorId, f.narratorId),
+				}),
+			).toEqual(refsBefore);
+			expect(readFileSync(f.file, "utf8")).toBe("USER SAVED AFTERWARDS\n");
+		},
+	);
 });

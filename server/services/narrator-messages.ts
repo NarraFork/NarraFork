@@ -24,8 +24,8 @@ import { isClearedToolOutput } from "@shared/storage-retention";
 import type { SubagentNestedSummary } from "@shared/subagent-nested";
 import type { SubagentToolInputSummary } from "@shared/subagent-tool-summary";
 import {
-	type AnyColumn,
 	and,
+	type AnyColumn,
 	asc,
 	desc,
 	eq,
@@ -107,9 +107,9 @@ import {
 	loadModelHistorySource,
 } from "./agent-runtime/model-history-source";
 import {
+	attachAwaitAgentNarratorIds,
 	AWAIT_AGENT_RESOLVED_FIELD,
 	type AwaitAgentResolution,
-	attachAwaitAgentNarratorIds,
 	resolveAwaitAgentIdsForToolCalls,
 } from "./await-agent-resolution";
 import { liveCompactProgress } from "./compact-live-state";
@@ -123,8 +123,8 @@ import {
 	withRetiredBlocks,
 } from "./narrator-block-sync";
 import {
-	MAX_BLOCK_DELETE_ELEMENTS,
 	materializeTargets,
+	MAX_BLOCK_DELETE_ELEMENTS,
 	resolveBlockTargets,
 	targetElements,
 } from "./narrator-block-targets";

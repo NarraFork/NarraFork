@@ -251,58 +251,61 @@ describe("asynchronous runtime settings at real provider request boundaries", ()
 		["provider", "failed"],
 		["timeout", "no-op"],
 		["timeout", "failed"],
-	] as const)("%s pending %s switch finishes once and retains the consumer API association", async (failure, switching) => {
-		let probes = 0;
-		chat = async function* (params) {
-			params.onRequestStart?.();
-			if (failure === "timeout") {
-				await new Promise<void>((resolve) => {
-					if (params.signal?.aborted) resolve();
-					else params.signal?.addEventListener("abort", () => resolve(), { once: true });
-				});
-				throw new Error("timeout fixture aborted");
-			}
-			yield {
-				invalidState: {
-					reason: "overloaded_error",
-					message: "upstream overloaded",
-					diagnostics: {
-						schema: "narrafork.error-diagnostics.v1",
-						recordingRequestId: "spoof-attempt",
-						apiRequestId: "spoof-row",
+	] as const)(
+		"%s pending %s switch finishes once and retains the consumer API association",
+		async (failure, switching) => {
+			let probes = 0;
+			chat = async function* (params) {
+				params.onRequestStart?.();
+				if (failure === "timeout") {
+					await new Promise<void>((resolve) => {
+						if (params.signal?.aborted) resolve();
+						else params.signal?.addEventListener("abort", () => resolve(), { once: true });
+					});
+					throw new Error("timeout fixture aborted");
+				}
+				yield {
+					invalidState: {
+						reason: "overloaded_error",
+						message: "upstream overloaded",
+						diagnostics: {
+							schema: "narrafork.error-diagnostics.v1",
+							recordingRequestId: "spoof-attempt",
+							apiRequestId: "spoof-row",
+						},
 					},
-				},
+				};
 			};
-		};
-		const { events, ids, pending } = await drainWithApiAssociations(
-			config({
-				maxTransientRetries: 0,
-				firstTokenTimeoutMs: failure === "timeout" ? 10 : 0,
-				getRuntimeSettingsOverride: () => {
-					if (requests.length === 0) return null;
-					probes++;
-					if (probes === 1) return { model: B };
-					// An unsupported provider throws inside applyPendingRuntimeSettings,
-					// whose failed switch returns null just like a withdrawn override.
-					return switching === "failed" ? { model: "missing-switch-fixture:model" } : null;
-				},
-			}),
-		);
-		expect(probes).toBe(2);
-		expect(requests).toHaveLength(1);
-		const starts = events.filter((event) => event.type === "api_request_start");
-		const ends = events.filter((event) => event.type === "api_request_end");
-		expect(starts).toHaveLength(1);
-		expect(ends).toHaveLength(1);
-		expect(ends[0].requestId).toBe(starts[0].requestId);
-		expect(pending.size).toBe(0);
-		const terminal = events.at(-1);
-		if (terminal?.type !== "retryable_error") throw new Error("missing retryable error");
-		expect(terminal.diagnostics).toBe(ends[0].diagnostics);
-		expect(terminal.diagnostics?.recordingRequestId).toBe(starts[0].requestId);
-		expect(terminal.diagnostics?.apiRequestId).toBe(ids.get(starts[0].requestId));
-		expect(terminal.diagnostics?.apiRequestId).not.toBe("spoof-row");
-	});
+			const { events, ids, pending } = await drainWithApiAssociations(
+				config({
+					maxTransientRetries: 0,
+					firstTokenTimeoutMs: failure === "timeout" ? 10 : 0,
+					getRuntimeSettingsOverride: () => {
+						if (requests.length === 0) return null;
+						probes++;
+						if (probes === 1) return { model: B };
+						// An unsupported provider throws inside applyPendingRuntimeSettings,
+						// whose failed switch returns null just like a withdrawn override.
+						return switching === "failed" ? { model: "missing-switch-fixture:model" } : null;
+					},
+				}),
+			);
+			expect(probes).toBe(2);
+			expect(requests).toHaveLength(1);
+			const starts = events.filter((event) => event.type === "api_request_start");
+			const ends = events.filter((event) => event.type === "api_request_end");
+			expect(starts).toHaveLength(1);
+			expect(ends).toHaveLength(1);
+			expect(ends[0].requestId).toBe(starts[0].requestId);
+			expect(pending.size).toBe(0);
+			const terminal = events.at(-1);
+			if (terminal?.type !== "retryable_error") throw new Error("missing retryable error");
+			expect(terminal.diagnostics).toBe(ends[0].diagnostics);
+			expect(terminal.diagnostics?.recordingRequestId).toBe(starts[0].requestId);
+			expect(terminal.diagnostics?.apiRequestId).toBe(ids.get(starts[0].requestId));
+			expect(terminal.diagnostics?.apiRequestId).not.toBe("spoof-row");
+		},
+	);
 
 	test("normal provider retries reset teardown and retain separate start/end associations", async () => {
 		chat = async function* (params) {

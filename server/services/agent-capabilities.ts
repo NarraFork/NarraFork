@@ -17,8 +17,8 @@ import { buildCustomTraitsResponse, getDisabledToolSet } from "../lib/narrator-c
 import { redactInternalTraits } from "../lib/narrator-utils";
 import {
 	parseRuntimePolicyTraits,
-	type RuntimePolicyTrait,
 	replaceRuntimePolicyAt,
+	type RuntimePolicyTrait,
 } from "../lib/runtime-policy-trait";
 import { controllerOf, policySourceIdOf } from "../lib/runtime-source";
 import { broadcastToNarrator } from "../websocket/narrator-ws";
@@ -169,9 +169,8 @@ export async function updateAgentCapabilities(
 		const next = withDelegationDepth(editDelegationPolicy(own.policy, patch), depth);
 		const traits = replaceRuntimePolicyAt(row.traits, own.index, next);
 		const { updateActiveLoadedTools } = await import("./narrator-session");
-		const { reprocessPendingAgentPermissions, recheckPendingRuleRequests } = await import(
-			"./narrator-permission"
-		);
+		const { reprocessPendingAgentPermissions, recheckPendingRuleRequests } =
+			await import("./narrator-permission");
 		const enabled = await withDbRetry(async () =>
 			db.transaction(
 				(tx) => {

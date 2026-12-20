@@ -49,8 +49,6 @@ import type { ModelAction } from "../../components/providers/ModelRow";
 import { ModelTestDialog } from "../../components/providers/ModelTestDialog";
 import { NUGProvidersSection } from "../../components/providers/NUGProvidersSection";
 import { PluginProviderSection } from "../../components/providers/PluginProviderSection";
-import { ProviderConfigView } from "../../components/providers/ProviderConfigView";
-import { ProviderOverviewView } from "../../components/providers/ProviderOverviewView";
 import {
 	ProviderAddContext,
 	ProviderImportContext,
@@ -60,19 +58,20 @@ import type { AddProviderDraft } from "../../components/providers/provider-add-d
 import { createProviderAndRefresh } from "../../components/providers/provider-create-flow";
 import { rebaseProviderState } from "../../components/providers/provider-settings-rebase";
 import { saveProviderSettings } from "../../components/providers/provider-settings-save";
+import { ProviderConfigView } from "../../components/providers/ProviderConfigView";
+import { ProviderOverviewView } from "../../components/providers/ProviderOverviewView";
 import {
 	createSnapshot,
 	initialProvidersState,
 	isPlatformProviderPrefix,
 	type ProviderKeyTarget,
-	type ProvidersState,
 	providersReducer,
+	type ProvidersState,
 	providersStateFromSettings,
 	rebasePersistedProviderKeySnapshot,
 	useIsDirty,
 	useProvidersDispatch,
 } from "../../components/providers/providers-reducer";
-import { TokenDanceSection } from "../../components/providers/TokenDanceSection";
 import {
 	claimTokenDanceDraft,
 	clearTokenDanceFlow,
@@ -80,9 +79,10 @@ import {
 	setTokenDanceDraftOwner,
 	startTokenDanceLogin,
 	TOKENDANCE_FLOW_MARKER,
-	TokenDanceFreshSettingsError,
 	tokenDanceDraftSnapshot,
+	TokenDanceFreshSettingsError,
 } from "../../components/providers/tokendance-flow";
+import { TokenDanceSection } from "../../components/providers/TokenDanceSection";
 import { useCurrentUser } from "../../hooks/useAuth";
 import { useOptionalInstanceSettings } from "../../hooks/useInstanceSettings";
 import { modelCatalogKeys } from "../../hooks/useModelCatalog";

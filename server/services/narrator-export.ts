@@ -755,9 +755,7 @@ async function loadToolCallMeta(messageIds: string[]) {
 				ELSE length(COALESCE(${narratorToolCalls.errorMessage}, '')) END`.as("error_bytes"),
 			inputBytes: sql<number>`CASE
 				WHEN ${narratorToolCalls.toolName} = ${GEN_UI_TOOL_NAME} OR ${CLEARED_EXPORT_TOOL_SQL} THEN 0
-				ELSE length(COALESCE(CAST(${narratorToolCalls.inputJson} AS TEXT), '')) END`.as(
-				"input_bytes",
-			),
+				ELSE length(COALESCE(CAST(${narratorToolCalls.inputJson} AS TEXT), '')) END`.as("input_bytes"),
 			outputBytes: sql<number>`CASE
 				WHEN ${narratorToolCalls.toolName} = ${GEN_UI_TOOL_NAME} THEN 0
 				ELSE length(COALESCE(CAST(${toolOutputJson} AS TEXT), '')) END`.as("output_bytes"),

@@ -774,8 +774,7 @@ export function useProvidersDispatch(dispatch: React.Dispatch<ProvidersAction>) 
 	const setCustomApiProviders = useCallback(
 		(
 			updater:
-				| CustomApiProviderState[]
-				| ((prev: CustomApiProviderState[]) => CustomApiProviderState[]),
+				CustomApiProviderState[] | ((prev: CustomApiProviderState[]) => CustomApiProviderState[]),
 		) => dispatch({ type: "SET_CUSTOM_API_PROVIDERS", providers: updater }),
 		[dispatch],
 	);
@@ -789,8 +788,7 @@ export function useProvidersDispatch(dispatch: React.Dispatch<ProvidersAction>) 
 	const setAnthropicProviders = useCallback(
 		(
 			updater:
-				| AnthropicProviderState[]
-				| ((prev: AnthropicProviderState[]) => AnthropicProviderState[]),
+				AnthropicProviderState[] | ((prev: AnthropicProviderState[]) => AnthropicProviderState[]),
 		) => dispatch({ type: "SET_ANTHROPIC_PROVIDERS", providers: updater }),
 		[dispatch],
 	);

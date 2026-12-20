@@ -396,39 +396,40 @@ describe("committed window hook behavior", () => {
 		expect(container.querySelector("[data-row=a]")).toBeNull();
 	});
 
-	test.each([
-		"permissionSlot",
-		"outlineAskSlot",
-		"editorSlot",
-	] as const)("updates a dynamic %s without losing its draft when the window moves", async (slot) => {
-		let setDraft: (value: string) => void = noop;
-		function Form({ label }: { label: string }) {
-			const [draft, updateDraft] = useState("");
-			setDraft = updateDraft;
-			return (
-				<div>
-					<span>{label}</span>
-					<input value={draft} readOnly />
-				</div>
+	test.each(["permissionSlot", "outlineAskSlot", "editorSlot"] as const)(
+		"updates a dynamic %s without losing its draft when the window moves",
+		async (slot) => {
+			let setDraft: (value: string) => void = noop;
+			function Form({ label }: { label: string }) {
+				const [draft, updateDraft] = useState("");
+				setDraft = updateDraft;
+				return (
+					<div>
+						<span>{label}</span>
+						<input value={draft} readOnly />
+					</div>
+				);
+			}
+			const props = row("pinned-form");
+			await act(async () =>
+				root.render(
+					<Host rows={projections([row("leaving"), { ...props, [slot]: <Form label="old" /> }])} />,
+				),
 			);
-		}
-		const props = row("pinned-form");
-		await act(async () =>
-			root.render(
-				<Host rows={projections([row("leaving"), { ...props, [slot]: <Form label="old" /> }])} />,
-			),
-		);
-		await act(async () => setDraft("saved input"));
-		const input = container.querySelector("input");
-		await act(async () =>
-			root.render(
-				<Host rows={projections([row("entering"), { ...props, [slot]: <Form label="new" /> }])} />,
-			),
-		);
-		expect(container.textContent).toContain("new");
-		expect(container.querySelector("input")).toBe(input);
-		expect(input?.value).toBe("saved input");
-	});
+			await act(async () => setDraft("saved input"));
+			const input = container.querySelector("input");
+			await act(async () =>
+				root.render(
+					<Host
+						rows={projections([row("entering"), { ...props, [slot]: <Form label="new" /> }])}
+					/>,
+				),
+			);
+			expect(container.textContent).toContain("new");
+			expect(container.querySelector("input")).toBe(input);
+			expect(input?.value).toBe("saved input");
+		},
+	);
 	test("a suspending child cannot publish speculative row elements", async () => {
 		const props = row("r");
 		const tree = (input: ExactRowProps) => (

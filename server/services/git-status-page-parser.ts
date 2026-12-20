@@ -74,7 +74,7 @@ export interface GitStatusPageScan {
 export function parseGitStatusPageRaw(result: GitStatusPageRawResult): GitStatusPageScan {
 	const parser = new GitStatusPageParser();
 	// Encode in bounded pieces so a malformed remote response cannot allocate another huge buffer.
-	for (let offset = 0; offset < result.stdout.length; ) {
+	for (let offset = 0; offset < result.stdout.length;) {
 		let end = Math.min(offset + 16_384, result.stdout.length);
 		const code = result.stdout.charCodeAt(end - 1);
 		if (end < result.stdout.length && code >= 0xd800 && code <= 0xdbff) end--;

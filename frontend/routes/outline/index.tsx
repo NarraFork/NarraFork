@@ -6,8 +6,8 @@
 import { Container } from "@mantine/core";
 import { createFileRoute } from "@tanstack/react-router";
 import { OutlineReportEntry } from "../../components/outline/digest/OutlineReportEntry";
-import { OutlineView } from "../../components/outline/OutlineView";
 import { OutlineNavProvider } from "../../components/outline/outline-nav";
+import { OutlineView } from "../../components/outline/OutlineView";
 import {
 	outlineRouterLink,
 	useOutlineRouterHrefNavigate,

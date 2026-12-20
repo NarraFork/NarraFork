@@ -3,8 +3,8 @@ import type { EventEmitter } from "node:events";
 import { normalizeApiRequestDiagnostics } from "@shared/agent-protocol/error-diagnostics";
 import {
 	encodeToolOutput,
-	type ToolOutputImageRef,
 	toolOutputImagePreview,
+	type ToolOutputImageRef,
 } from "@shared/agent-protocol/tool-output";
 import type { ContextUsageSnapshot } from "@shared/context-usage";
 import { ERROR_CATALOG } from "@shared/error-catalog";
@@ -2293,7 +2293,7 @@ export async function processEvent(
 						: block.error
 							? "failed"
 							: (block.status == null || block.status === "completed") &&
-									(savedPath || block.result?.trim())
+								  (savedPath || block.result?.trim())
 								? "completed"
 								: "incomplete";
 				if (status === "completed") partialSavedPath = undefined;

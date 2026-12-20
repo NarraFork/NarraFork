@@ -23,13 +23,13 @@ import { useTranslation } from "react-i18next";
 import { useOutlineSearchPages } from "../../../hooks/useOutline";
 import { reportLineDisplay } from "../../../lib/outline-report-line";
 import { plainClick } from "../fold-controls";
-import classes from "../Outline.module.css";
-import { useOutlineSpaceName } from "../OutlineSpaceName";
 import { FOCUS_ICON, FOLD_ICONS } from "../outline-icons";
-import { OutlineLink, outlineBlockTarget } from "../outline-nav";
+import { outlineBlockTarget, OutlineLink } from "../outline-nav";
+import { useOutlineSpaceName } from "../OutlineSpaceName";
 import { onTreeKeyDown, SPACE_ICON } from "./OutlineTree";
-import { buildSearchTree, markTerms, type SearchTreeNode, searchTerms } from "./search-tree";
+import { buildSearchTree, markTerms, searchTerms, type SearchTreeNode } from "./search-tree";
 import type { TreeLocateTarget } from "./tree-locate";
+import classes from "../Outline.module.css";
 
 const NARROW_PX = 480;
 const MAX_INDENT = 4;

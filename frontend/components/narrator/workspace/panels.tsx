@@ -25,8 +25,8 @@ import {
 	CommunicationDockPanel as CommunicationToolAdapter,
 	DetailsDockPanel as DetailsToolAdapter,
 	DrawioDockPanel as DrawioToolAdapter,
-	FileTreeDockPanel as FileTreeToolAdapter,
 	FileDockPanel as FileViewerAdapter,
+	FileTreeDockPanel as FileTreeToolAdapter,
 	GitDockPanel as GitToolAdapter,
 	KnowledgeDockPanel as KnowledgePanelAdapter,
 	SearchDockPanel as SearchToolAdapter,
@@ -39,8 +39,8 @@ import {
 	UserChatDockPanel as UserChatToolAdapter,
 } from "../dock/panels";
 import { useFilePanelSourceOpener } from "../file-panel/file-panel-navigation";
-import { NarratorPanel } from "../NarratorPanel";
 import { DockviewNarratorPanelVisibilityProvider } from "../narrator-panel-visibility";
+import { NarratorPanel } from "../NarratorPanel";
 import type {
 	FilePanelParams,
 	KnowledgePanelParams,
@@ -63,7 +63,6 @@ import {
 	type WorkspaceOutlinePanelParams,
 	type WorkspacePanelParams,
 } from "./panel-types";
-import { WorkspaceResourceFrame } from "./WorkspaceResourceFrame";
 import {
 	useWorkspaceDirectorActive,
 	useWorkspaceId,
@@ -72,6 +71,7 @@ import {
 	workspaceResourceOwner,
 } from "./workspace-dock";
 import { useOutlineMemberActions, usePersistOutlineMember } from "./workspace-outline";
+import { WorkspaceResourceFrame } from "./WorkspaceResourceFrame";
 
 export type {
 	NarratorPanelParams,

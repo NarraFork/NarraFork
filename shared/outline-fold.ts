@@ -489,7 +489,7 @@ export function applyFoldAction(
 			}
 			return changed;
 		case "reveal":
-			for (let at = tree.nodes.get(action.id)?.parent ?? null; at !== null; ) {
+			for (let at = tree.nodes.get(action.id)?.parent ?? null; at !== null;) {
 				const node = tree.nodes.get(at) as FoldNode;
 				if (node.parent !== null && setOpen(view, node, true)) changed = true;
 				at = node.parent;

@@ -27,10 +27,7 @@
  */
 
 export type ReflectionKind =
-	| "danger_reflection"
-	| "plan_reflection"
-	| "question_reflection"
-	| "task_reflection";
+	"danger_reflection" | "plan_reflection" | "question_reflection" | "task_reflection";
 
 /**
  * `failed` is distinct from `cancelled` on purpose: cancelled means the gate JUDGED the
@@ -39,12 +36,7 @@ export type ReflectionKind =
  * "rejected this operation" for a network fault misrepresents what happened.
  */
 export type ReflectionStatus =
-	| "running"
-	| "awaiting_user"
-	| "confirmed"
-	| "cancelled"
-	| "aborted"
-	| "failed";
+	"running" | "awaiting_user" | "confirmed" | "cancelled" | "aborted" | "failed";
 
 export interface ReflectionSuggestion {
 	kind: ReflectionKind;
@@ -96,9 +88,9 @@ export function getReflectionSuggestion(
 				: rawStatus === "deny"
 					? "cancelled"
 					: rawStatus === "confirmed" ||
-							rawStatus === "cancelled" ||
-							rawStatus === "aborted" ||
-							rawStatus === "failed"
+						  rawStatus === "cancelled" ||
+						  rawStatus === "aborted" ||
+						  rawStatus === "failed"
 						? (rawStatus as ReflectionStatus)
 						: "running";
 		return {

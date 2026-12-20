@@ -32,10 +32,9 @@ import {
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useNarratorPanelVisible } from "../narrator-panel-visibility";
-import styles from "./Topology.module.css";
 import {
-	type DropIntent,
 	disconnectAction,
+	type DropIntent,
 	layoutTopology,
 	nodeDropIntent,
 	peerPath,
@@ -43,6 +42,7 @@ import {
 	type TopologyAction,
 } from "./topology-model";
 import { type TopologyDrag, useTopologyGestures } from "./use-topology-gestures";
+import styles from "./Topology.module.css";
 
 type ConnectionStatus = "connecting" | "live" | "disconnected" | "denied" | "unavailable";
 type Selection = { kind: "node" | "peer"; id: string } | null;

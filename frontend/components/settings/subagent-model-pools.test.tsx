@@ -19,8 +19,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider, initReactI18next } from "react-i18next";
 import {
 	InstanceSettingsProvider,
-	type UseInstanceSettingsReturn,
 	useInstanceSettings,
+	type UseInstanceSettingsReturn,
 } from "../../hooks/useInstanceSettings";
 import {
 	useClearSubagentModelRestriction,

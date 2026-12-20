@@ -104,37 +104,34 @@ describe("single-consumer drop arbitration", () => {
 		});
 	});
 
-	test.each([
-		"sidebar",
-		"composer",
-		"topology",
-		"dock",
-		"page",
-	] as const)("%s wins independently of listener registration order, with typed final hit data", (winner) => {
-		const drops: string[] = [];
-		const tested: string[] = [];
-		for (const [id, priority] of Object.entries(PANEL_DROP_PRIORITY).reverse()) {
-			subscriptions.push(
-				registerPanelDropTarget({
-					id,
-					priority,
-					hitTest: (state) => {
-						expect(getPanelDrag()).toBeNull();
-						tested.push(id);
-						return priority <= PANEL_DROP_PRIORITY[winner] ? { x: state.x, id } : null;
-					},
-					onDrop: (state, hit) => drops.push(`${hit.id}:${state.id}:${hit.x}`),
-				}),
-			);
-		}
-		subscriptions.push(onPanelDragEnd(() => drops.push("cleanup")));
-		startDragManual("narrator", "Title", 10, 20);
-		moveDrag(80, 90);
-		endDrag();
-		endDrag();
-		expect(drops).toEqual([`${winner}:narrator:80`, "cleanup"]);
-		expect(tested.at(-1)).toBe(winner);
-	});
+	test.each(["sidebar", "composer", "topology", "dock", "page"] as const)(
+		"%s wins independently of listener registration order, with typed final hit data",
+		(winner) => {
+			const drops: string[] = [];
+			const tested: string[] = [];
+			for (const [id, priority] of Object.entries(PANEL_DROP_PRIORITY).reverse()) {
+				subscriptions.push(
+					registerPanelDropTarget({
+						id,
+						priority,
+						hitTest: (state) => {
+							expect(getPanelDrag()).toBeNull();
+							tested.push(id);
+							return priority <= PANEL_DROP_PRIORITY[winner] ? { x: state.x, id } : null;
+						},
+						onDrop: (state, hit) => drops.push(`${hit.id}:${state.id}:${hit.x}`),
+					}),
+				);
+			}
+			subscriptions.push(onPanelDragEnd(() => drops.push("cleanup")));
+			startDragManual("narrator", "Title", 10, 20);
+			moveDrag(80, 90);
+			endDrag();
+			endDrag();
+			expect(drops).toEqual([`${winner}:narrator:80`, "cleanup"]);
+			expect(tested.at(-1)).toBe(winner);
+		},
+	);
 
 	test.each([false, 0, ""])("a non-null falsy hit (%j) still consumes the drop", (hit) => {
 		const received: unknown[] = [];
@@ -174,43 +171,42 @@ describe("single-consumer drop arbitration", () => {
 		expect(drops).toEqual(["a"]);
 	});
 
-	test.each([
-		"refused",
-		"drop throws",
-		"hit-test throws",
-	])("%s never falls through and always cleans up", (mode) => {
-		const calls: string[] = [];
-		subscriptions.push(
-			registerPanelDropTarget({
-				id: "composer",
-				priority: PANEL_DROP_PRIORITY.composer,
-				hitTest: () => {
-					if (mode === "hit-test throws") throw new Error("hit-test failed");
-					return { allowed: false };
-				},
-				onDrop: (_state, hit) => {
-					expect(hit.allowed).toBe(false);
-					calls.push("refused");
-					if (mode === "drop throws") throw new Error("drop failed");
-				},
-			}),
-			registerPanelDropTarget({
-				id: "page",
-				priority: PANEL_DROP_PRIORITY.page,
-				hitTest: () => {
-					calls.push("fallback hit-test");
-					return true;
-				},
-				onDrop: () => calls.push("workspace created"),
-			}),
-			onPanelDragEnd(() => calls.push("cleanup")),
-		);
-		startDragManual("n", "N", 0, 0);
-		if (mode === "refused") endDrag();
-		else expect(endDrag).toThrow(mode === "drop throws" ? "drop failed" : "hit-test failed");
-		expect(calls).toEqual(mode === "hit-test throws" ? ["cleanup"] : ["refused", "cleanup"]);
-		expect(getPanelDrag()).toBeNull();
-	});
+	test.each(["refused", "drop throws", "hit-test throws"])(
+		"%s never falls through and always cleans up",
+		(mode) => {
+			const calls: string[] = [];
+			subscriptions.push(
+				registerPanelDropTarget({
+					id: "composer",
+					priority: PANEL_DROP_PRIORITY.composer,
+					hitTest: () => {
+						if (mode === "hit-test throws") throw new Error("hit-test failed");
+						return { allowed: false };
+					},
+					onDrop: (_state, hit) => {
+						expect(hit.allowed).toBe(false);
+						calls.push("refused");
+						if (mode === "drop throws") throw new Error("drop failed");
+					},
+				}),
+				registerPanelDropTarget({
+					id: "page",
+					priority: PANEL_DROP_PRIORITY.page,
+					hitTest: () => {
+						calls.push("fallback hit-test");
+						return true;
+					},
+					onDrop: () => calls.push("workspace created"),
+				}),
+				onPanelDragEnd(() => calls.push("cleanup")),
+			);
+			startDragManual("n", "N", 0, 0);
+			if (mode === "refused") endDrag();
+			else expect(endDrag).toThrow(mode === "drop throws" ? "drop failed" : "hit-test failed");
+			expect(calls).toEqual(mode === "hit-test throws" ? ["cleanup"] : ["refused", "cleanup"]);
+			expect(getPanelDrag()).toBeNull();
+		},
+	);
 
 	test("unsubscription and replacement cleanup do not remove the current target", () => {
 		const calls: string[] = [];
@@ -279,30 +275,35 @@ describe("manual drag completion", () => {
 		cancelDrag();
 	});
 
-	test.each([
-		undefined,
-		"narrator",
-		"tool",
-	] as const)("manual classification %j survives moves and reaches the release consumer", (subjectKind) => {
-		const received: PanelDragState[] = [];
-		const off = registerPanelDropTarget({
-			id: "typed-consumer",
-			priority: PANEL_DROP_PRIORITY.composer,
-			hitTest: (state) => state,
-			onDrop: (_state, hit) => received.push(hit),
-		});
-		try {
-			startDragManual("subject", "Subject", 10, 20, subjectKind);
-			expect(getPanelDrag()?.subjectKind).toBe(subjectKind);
-			moveDrag(30, 40);
-			endDrag();
-			expect(received).toEqual([
-				{ id: "subject", title: "Subject", x: 30, y: 40, ...(subjectKind ? { subjectKind } : {}) },
-			]);
-		} finally {
-			off();
-		}
-	});
+	test.each([undefined, "narrator", "tool"] as const)(
+		"manual classification %j survives moves and reaches the release consumer",
+		(subjectKind) => {
+			const received: PanelDragState[] = [];
+			const off = registerPanelDropTarget({
+				id: "typed-consumer",
+				priority: PANEL_DROP_PRIORITY.composer,
+				hitTest: (state) => state,
+				onDrop: (_state, hit) => received.push(hit),
+			});
+			try {
+				startDragManual("subject", "Subject", 10, 20, subjectKind);
+				expect(getPanelDrag()?.subjectKind).toBe(subjectKind);
+				moveDrag(30, 40);
+				endDrag();
+				expect(received).toEqual([
+					{
+						id: "subject",
+						title: "Subject",
+						x: 30,
+						y: 40,
+						...(subjectKind ? { subjectKind } : {}),
+					},
+				]);
+			} finally {
+				off();
+			}
+		},
+	);
 
 	test("cancellation sends null rather than committing the final state", () => {
 		startDragManual("narr_1", "T", 10, 20);

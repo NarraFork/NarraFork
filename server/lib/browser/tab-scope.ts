@@ -15,7 +15,7 @@ const openers = new WeakMap<Target, Target>();
 
 /** 必须在新 target 恢复运行前调用，此时 opener 链尚未因 window.close() 断开。 */
 export function rememberTargetLineage(target: Target): void {
-	for (let current: Target | undefined = target; current; ) {
+	for (let current: Target | undefined = target; current;) {
 		const opener: Target | undefined = openers.get(current) ?? current.opener();
 		if (opener) openers.set(current, opener);
 		current = opener;

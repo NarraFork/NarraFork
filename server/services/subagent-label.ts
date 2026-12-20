@@ -27,7 +27,7 @@
 
 import { agentReferenceHref } from "@shared/agent-reference";
 import { eq } from "drizzle-orm";
-import { type ReadQueryOptions, readQueryFirst } from "../db/worker-read";
+import { readQueryFirst, type ReadQueryOptions } from "../db/worker-read";
 import {
 	getPersistedSubagentAliases,
 	getTaskAlias,

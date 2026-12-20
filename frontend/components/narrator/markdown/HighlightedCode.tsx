@@ -3,7 +3,6 @@ import { Code } from "@mantine/core";
 import { type CSSProperties, memo, useEffect, useMemo, useRef, useState } from "react";
 import type { BundledLanguage } from "shiki";
 import { loadShiki } from "../../../lib/shiki-loader";
-import classes from "./HighlightedCode.module.css";
 import {
 	cacheKey,
 	FILE_HIGHLIGHT_OPTIONS,
@@ -13,6 +12,7 @@ import {
 	peekCachedHtml,
 	setCachedHtml,
 } from "./highlight-cache";
+import classes from "./HighlightedCode.module.css";
 
 // Re-export for backward compat — callers that imported from here still work.
 export { clearHighlightCache } from "./highlight-cache";

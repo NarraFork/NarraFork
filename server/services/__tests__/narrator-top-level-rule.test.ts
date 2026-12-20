@@ -226,9 +226,8 @@ for (const shape of shapes) {
 				ORIGIN,
 				"trailing system hint",
 			);
-			const { MODEL_HISTORY_REVISION_CONTRACT } = await import(
-				"../agent-runtime/model-history-revision-sql"
-			);
+			const { MODEL_HISTORY_REVISION_CONTRACT } =
+				await import("../agent-runtime/model-history-revision-sql");
 			sqlite
 				.query(
 					"INSERT INTO model_history_revision_contracts (id, installed_version) VALUES ('model-history', ?)",
@@ -351,9 +350,8 @@ for (const shape of shapes) {
 		test("model history clears only the destination placement, from the registration", async () => {
 			seed(shape);
 			// Real rows through the real loader: the revision contract signs them.
-			const { MODEL_HISTORY_REVISION_CONTRACT } = await import(
-				"../agent-runtime/model-history-revision-sql"
-			);
+			const { MODEL_HISTORY_REVISION_CONTRACT } =
+				await import("../agent-runtime/model-history-revision-sql");
 			sqlite
 				.query(
 					"INSERT INTO model_history_revision_contracts (id, installed_version) VALUES ('model-history', ?)",

@@ -288,69 +288,72 @@ describe("content publication precedes tools", () => {
 });
 
 describe("question reply ownership during real loop execution", () => {
-	test.each([
-		false,
-		true,
-	])("permission reply never becomes the assistant's arguments (deferred=%s)", async (deferred) => {
-		const originalTool = toolRegistry.get("AskUserQuestion");
-		const authored = {
-			questions: [{ header: "Direction", options: [{ header: "A" }, { header: "B" }] }],
-			async: false,
-		};
-		const reply = deferred
-			? { ...authored, async: true, deferredByUser: true }
-			: {
-					...authored,
-					answers: { Direction: "UNIQUE_HUMAN_PERMISSION_REPLY" },
-					annotations: { Direction: { notes: "human note" } },
-				};
-		let executionInput: unknown;
-		toolRegistry.register({
-			name: "AskUserQuestion",
-			description: "Question execution observer",
-			parameters: z.object({ questions: z.array(z.unknown()), async: z.boolean().optional() }),
-			execute: async (input) => {
-				executionInput = structuredClone(input);
-				return {
-					output: deferred
-						? "Question accepted asynchronously."
-						: "User answered: UNIQUE_HUMAN_PERMISSION_REPLY",
-				};
-			},
-		});
-		script = async function* () {
-			yield {
-				toolUses: [
-					{
-						toolUseId: "question-authored",
-						name: "AskUserQuestion",
-						input: structuredClone(authored),
-					},
-				],
+	test.each([false, true])(
+		"permission reply never becomes the assistant's arguments (deferred=%s)",
+		async (deferred) => {
+			const originalTool = toolRegistry.get("AskUserQuestion");
+			const authored = {
+				questions: [{ header: "Direction", options: [{ header: "A" }, { header: "B" }] }],
+				async: false,
 			};
-		};
-		try {
-			const events = await run(undefined, async () => ({ behavior: "allow", updatedInput: reply }));
-			expect(executionInput).toEqual(reply);
-			// The next request's step keeps the authored call; the reply is only its result.
-			expect(requests).toHaveLength(2);
-			const step = builtRows.at(-1)?.find((row) => row.role === "assistant");
-			const call = (step?.contentJson as Array<{ type: string; name?: string; input?: unknown }>)
-				.filter((block) => block.type === "tool_use")
-				.find((block) => block.name === "AskUserQuestion");
-			expect(call?.input).toEqual(authored);
-			const ledger = step?.toolCalls?.find((entry) => entry.toolUseId === "question-authored");
-			expect(ledger?.inputJson).toEqual(authored);
-			expect(JSON.stringify(ledger?.outputJson)).toContain(
-				deferred ? "Question accepted asynchronously." : "UNIQUE_HUMAN_PERMISSION_REPLY",
-			);
-			expect(events.find((event) => event.type === "tool_result")).toMatchObject({
-				updatedInput: reply,
+			const reply = deferred
+				? { ...authored, async: true, deferredByUser: true }
+				: {
+						...authored,
+						answers: { Direction: "UNIQUE_HUMAN_PERMISSION_REPLY" },
+						annotations: { Direction: { notes: "human note" } },
+					};
+			let executionInput: unknown;
+			toolRegistry.register({
+				name: "AskUserQuestion",
+				description: "Question execution observer",
+				parameters: z.object({ questions: z.array(z.unknown()), async: z.boolean().optional() }),
+				execute: async (input) => {
+					executionInput = structuredClone(input);
+					return {
+						output: deferred
+							? "Question accepted asynchronously."
+							: "User answered: UNIQUE_HUMAN_PERMISSION_REPLY",
+					};
+				},
 			});
-			expect(authored.async).toBe(false);
-		} finally {
-			if (originalTool) toolRegistry.register(originalTool);
-			else toolRegistry.unregister("AskUserQuestion");
-		}
-	});
+			script = async function* () {
+				yield {
+					toolUses: [
+						{
+							toolUseId: "question-authored",
+							name: "AskUserQuestion",
+							input: structuredClone(authored),
+						},
+					],
+				};
+			};
+			try {
+				const events = await run(undefined, async () => ({
+					behavior: "allow",
+					updatedInput: reply,
+				}));
+				expect(executionInput).toEqual(reply);
+				// The next request's step keeps the authored call; the reply is only its result.
+				expect(requests).toHaveLength(2);
+				const step = builtRows.at(-1)?.find((row) => row.role === "assistant");
+				const call = (step?.contentJson as Array<{ type: string; name?: string; input?: unknown }>)
+					.filter((block) => block.type === "tool_use")
+					.find((block) => block.name === "AskUserQuestion");
+				expect(call?.input).toEqual(authored);
+				const ledger = step?.toolCalls?.find((entry) => entry.toolUseId === "question-authored");
+				expect(ledger?.inputJson).toEqual(authored);
+				expect(JSON.stringify(ledger?.outputJson)).toContain(
+					deferred ? "Question accepted asynchronously." : "UNIQUE_HUMAN_PERMISSION_REPLY",
+				);
+				expect(events.find((event) => event.type === "tool_result")).toMatchObject({
+					updatedInput: reply,
+				});
+				expect(authored.async).toBe(false);
+			} finally {
+				if (originalTool) toolRegistry.register(originalTool);
+				else toolRegistry.unregister("AskUserQuestion");
+			}
+		},
+	);
 });

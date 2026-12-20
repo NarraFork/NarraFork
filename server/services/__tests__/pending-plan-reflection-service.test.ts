@@ -41,9 +41,8 @@ const {
 	reflectPendingExitPlanMode,
 	startAutomaticPlanReflectionForNarrator,
 } = await import("../narrator-permission");
-const { pendingPermissions, pendingPlanApproverSource, pendingPlanCompact } = await import(
-	"../narrator-session-state"
-);
+const { pendingPermissions, pendingPlanApproverSource, pendingPlanCompact } =
+	await import("../narrator-session-state");
 const {
 	cleanupExitPlanReflection,
 	confirmExitPlanReflection,
@@ -113,11 +112,12 @@ interface PendingFixture {
 function registerPending(): PendingFixture {
 	const resolved: PermissionResult[] = [];
 	const controller = new AbortController();
-	let runner: (input: Record<string, unknown>) => Promise<PendingPlanReflectionGateResult> =
-		async () => ({
-			decision: { action: "manual" },
-			input: PLAN_INPUT,
-		});
+	let runner: (
+		input: Record<string, unknown>,
+	) => Promise<PendingPlanReflectionGateResult> = async () => ({
+		decision: { action: "manual" },
+		input: PLAN_INPUT,
+	});
 	pendingPermissions.set(TOOL_CALL_ID, {
 		resolve: (result) => resolved.push(result),
 		cleanup: () => pendingPermissions.delete(TOOL_CALL_ID),

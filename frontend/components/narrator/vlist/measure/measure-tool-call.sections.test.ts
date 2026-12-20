@@ -110,9 +110,8 @@ describe("canonical body measurement", () => {
 	});
 
 	it("small diff probing includes both gutters and exact local padding", async () => {
-		const { createDiffDocument, diffDocumentLineNoWidth, readDiffRowContent } = await import(
-			"@shared/pretext-layout/diff-core"
-		);
+		const { createDiffDocument, diffDocumentLineNoWidth, readDiffRowContent } =
+			await import("@shared/pretext-layout/diff-core");
 		const m = await mod();
 		const document = createDiffDocument({
 			oldText: "one long line with spaces",

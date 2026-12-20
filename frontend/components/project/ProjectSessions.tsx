@@ -19,12 +19,12 @@ import {
 import { Link } from "@tanstack/react-router";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { toSession } from "../dashboard/dashboard-sessions";
 import {
 	MAX_ACTIVITY_SUBSCRIPTIONS,
 	SESSION_CARD_GRID_COLS,
 	SessionCard,
 } from "../dashboard/DashboardSessions";
-import { toSession } from "../dashboard/dashboard-sessions";
 import { useNarratorActivity } from "../dashboard/useNarratorActivity";
 import { MONO, StatusDot, TABULAR } from "../teams/team-page-ui";
 import { UserAvatar } from "../UserAvatar";

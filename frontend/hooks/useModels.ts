@@ -9,9 +9,9 @@ import {
 	FOLLOW_DEFAULT_MODEL,
 	FOLLOW_SUMMARY_MODEL,
 	groupModelsByProvider,
+	mergeModels,
 	type ModelAggregation,
 	type ModelOption,
-	mergeModels,
 	modelValue,
 } from "../lib/constants";
 import { followOptionLabel } from "../lib/follow-model-label";

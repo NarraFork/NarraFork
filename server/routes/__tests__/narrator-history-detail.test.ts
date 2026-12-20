@@ -153,14 +153,13 @@ test("absent flat text never causes an oversized JSON block to be decoded", asyn
 	expect((await page()).text).toBeNull();
 });
 
-test.each([
-	"reasoning",
-	"file_reference",
-	"tool_use",
-])("never interprets %s as a text block", async (type) => {
-	seed(null, [{ type, text: "SECRET" }]);
-	expect(await page()).toEqual({ text: null, nextOffset: null, tools: [], nextToolId: null });
-});
+test.each(["reasoning", "file_reference", "tool_use"])(
+	"never interprets %s as a text block",
+	async (type) => {
+		seed(null, [{ type, text: "SECRET" }]);
+		expect(await page()).toEqual({ text: null, nextOffset: null, tools: [], nextToolId: null });
+	},
+);
 
 test("the public share token cannot open either a private detail or an anonymous equivalent", async () => {
 	seed("SECRET");

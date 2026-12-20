@@ -16,8 +16,8 @@ import settingsZh from "../../../locales/zh-CN/settings.json";
 import { segmentMessages } from "../message/message-segments";
 import type { NarratorMsg } from "../narrator-panel-types";
 import { TraceRowInteraction } from "../trace/TraceRowInteraction";
-import { ToolCallInspector } from "./ToolCallInspector";
 import { openHostedToolCallInspector, useToolCallInspectorHost } from "./tool-call-inspector-host";
+import { ToolCallInspector } from "./ToolCallInspector";
 
 const { VListRowInteraction } = await import("../vlist/VListRowInteraction");
 const { adaptSegment, adaptActivityUnit } = await import("../vlist/segment-adapter");
@@ -178,54 +178,54 @@ async function render(props: Props | Props[]) {
 	await flush();
 }
 
-test.each([
-	"en",
-	"zh-CN",
-])("cleared native tool payloads render one short localized notice in %s", async (language) => {
-	const labels = language === "en" ? settingsEn : settingsZh;
-	i18n.addResourceBundle(language, "settings", labels, true, true);
-	await i18n.changeLanguage(language);
-	try {
-		for (const clearedBy of ["native-output", "dto"] as const) {
-			await render({
-				...base,
-				detail: {
-					toolName: "Write",
-					status: "completed",
-					// Replaying file history can retain necessary inputs internally. Even a
-					// large body must never mount the input viewer or its expansion controls.
-					inputJson: {
-						file_path: "/private/replay-ledger.txt",
-						content: "INTERNAL_REPLAY_INPUT_SECRET".repeat(4_000),
+test.each(["en", "zh-CN"])(
+	"cleared native tool payloads render one short localized notice in %s",
+	async (language) => {
+		const labels = language === "en" ? settingsEn : settingsZh;
+		i18n.addResourceBundle(language, "settings", labels, true, true);
+		await i18n.changeLanguage(language);
+		try {
+			for (const clearedBy of ["native-output", "dto"] as const) {
+				await render({
+					...base,
+					detail: {
+						toolName: "Write",
+						status: "completed",
+						// Replaying file history can retain necessary inputs internally. Even a
+						// large body must never mount the input viewer or its expansion controls.
+						inputJson: {
+							file_path: "/private/replay-ledger.txt",
+							content: "INTERNAL_REPLAY_INPUT_SECRET".repeat(4_000),
+						},
+						...(clearedBy === "native-output"
+							? { outputJson: clearedToolOutput("2026-01-01T00:00:00.000Z") }
+							: { payloadCleared: true, outputJson: "INTERNAL_REPLAY_OUTPUT_SECRET" }),
 					},
-					...(clearedBy === "native-output"
-						? { outputJson: clearedToolOutput("2026-01-01T00:00:00.000Z") }
-						: { payloadCleared: true, outputJson: "INTERNAL_REPLAY_OUTPUT_SECRET" }),
-				},
-			});
-			expect(document.body.textContent).toContain(labels.storageToolDetailsCleared);
-			for (const hidden of [
-				"INTERNAL_REPLAY_INPUT_SECRET",
-				"INTERNAL_REPLAY_OUTPUT_SECRET",
-				"/private/replay-ledger.txt",
-				"_payloadClearedAt",
-				"[Tool details cleared]",
-				"toolCallInspector.input",
-				"toolCallInspector.output",
-				"toolCallInspector.truncatedPreview",
-				"toolCallInspector.copyInput",
-				"toolCallInspector.copyOutput",
-			]) {
-				expect(document.body.textContent).not.toContain(hidden);
+				});
+				expect(document.body.textContent).toContain(labels.storageToolDetailsCleared);
+				for (const hidden of [
+					"INTERNAL_REPLAY_INPUT_SECRET",
+					"INTERNAL_REPLAY_OUTPUT_SECRET",
+					"/private/replay-ledger.txt",
+					"_payloadClearedAt",
+					"[Tool details cleared]",
+					"toolCallInspector.input",
+					"toolCallInspector.output",
+					"toolCallInspector.truncatedPreview",
+					"toolCallInspector.copyInput",
+					"toolCallInspector.copyOutput",
+				]) {
+					expect(document.body.textContent).not.toContain(hidden);
+				}
+				// Only the tool-use ID copy remains; neither payload has a copy action.
+				expect(document.querySelectorAll("button svg.tabler-icon-copy")).toHaveLength(1);
+				expect(calls).toHaveLength(0);
 			}
-			// Only the tool-use ID copy remains; neither payload has a copy action.
-			expect(document.querySelectorAll("button svg.tabler-icon-copy")).toHaveLength(1);
-			expect(calls).toHaveLength(0);
+		} finally {
+			await i18n.changeLanguage("en");
 		}
-	} finally {
-		await i18n.changeLanguage("en");
-	}
-});
+	},
+);
 
 test("a cleared list-row marker suppresses stale cached inputs and never requests full payloads", async () => {
 	i18n.addResourceBundle("en", "settings", settingsEn, true, true);
@@ -316,31 +316,34 @@ describe("ToolCallInspector file history advisory", () => {
 			["applied", "complete", false],
 			["applied", "disabled", false],
 			["applied", undefined, false],
-		] as const)(`${source} %s/%s warns only for confirmed disk writes with missing history`, async (diskOutcome, historyStatus, warned) => {
-			i18n.addResource(
-				"en",
-				"narrator",
-				"revertPlanHistoryUnavailable",
-				en.revertPlanHistoryUnavailable,
-			);
-			const metadata = {
-				...(diskOutcome === undefined ? {} : { diskOutcome }),
-				...(historyStatus === undefined ? {} : { historyStatus }),
-			};
-			await render({
-				...base,
-				detail: {
-					toolName: "Write",
-					status: "completed",
-					...(source === "persisted"
-						? { outputJson: { _text: "result", _metadata: metadata } }
-						: { outputJson: "result", _metadata: metadata }),
-				},
-			});
-			expect(document.body.textContent?.includes(en.revertPlanHistoryUnavailable)).toBe(warned);
-			expect(document.body.textContent).toContain("completed");
-			expect(calls).toHaveLength(0);
-		});
+		] as const)(
+			`${source} %s/%s warns only for confirmed disk writes with missing history`,
+			async (diskOutcome, historyStatus, warned) => {
+				i18n.addResource(
+					"en",
+					"narrator",
+					"revertPlanHistoryUnavailable",
+					en.revertPlanHistoryUnavailable,
+				);
+				const metadata = {
+					...(diskOutcome === undefined ? {} : { diskOutcome }),
+					...(historyStatus === undefined ? {} : { historyStatus }),
+				};
+				await render({
+					...base,
+					detail: {
+						toolName: "Write",
+						status: "completed",
+						...(source === "persisted"
+							? { outputJson: { _text: "result", _metadata: metadata } }
+							: { outputJson: "result", _metadata: metadata }),
+					},
+				});
+				expect(document.body.textContent?.includes(en.revertPlanHistoryUnavailable)).toBe(warned);
+				expect(document.body.textContent).toContain("completed");
+				expect(calls).toHaveLength(0);
+			},
+		);
 	}
 });
 
@@ -667,88 +670,88 @@ describe("row menu click → real Inspector fetch", () => {
 		assertOwnRequests();
 	});
 
-	test.each([
-		false,
-		true,
-	])("folded trace (drilled=%s) gets exact refs through the real measure cache", async (drilled) => {
-		const { installCanvasStub } = await import("../vlist/measure/test-canvas-stub");
-		installCanvasStub();
-		const spec = adaptActivityUnit(
-			toolItems().map((item, index) => ({ ...item, kind: "tool" as const, dedupeSuffix: index })),
-			"trace",
-			{
-				lod: 2,
-				isRowExpanded: () => drilled,
-			},
-		);
-		const measured = measureElementCached(
-			"activity-trace",
-			spec.data,
-			600,
-			2,
-			spec.opts,
-			spec.key,
-			"doc",
-		) as import("../vlist/measure/measure-tool-run").MeasuredCollapsibleTrace;
-		await renderRowNodes(
-			measured.rows.map((row, index) => {
-				expect(Boolean(row.cardMeasured)).toBe(drilled);
-				return (
-					<TraceRowInteraction
-						key={row.key}
-						identity={{
-							blockId: `tc-${row.identity?.toolUseId}`,
-							messageId: "wrong-selection-message",
-							blockIndex: 0,
-							tool: { toolName: "Bash", toolUseId: row.identity?.toolUseId },
-						}}
-						actions={{ messageId: "wrong-selection-message" }}
-						narratorId="n1"
-						toolDetailRef={row.identity?.toolDetailRef}
-					>
-						<div data-test-tool-row={index}>trace {index}</div>
-					</TraceRowInteraction>
-				);
-			}),
-		);
-		expect(calls).toHaveLength(0);
-		await inspectRow(0);
-		await inspectRow(1);
-		assertOwnRequests();
-	});
+	test.each([false, true])(
+		"folded trace (drilled=%s) gets exact refs through the real measure cache",
+		async (drilled) => {
+			const { installCanvasStub } = await import("../vlist/measure/test-canvas-stub");
+			installCanvasStub();
+			const spec = adaptActivityUnit(
+				toolItems().map((item, index) => ({ ...item, kind: "tool" as const, dedupeSuffix: index })),
+				"trace",
+				{
+					lod: 2,
+					isRowExpanded: () => drilled,
+				},
+			);
+			const measured = measureElementCached(
+				"activity-trace",
+				spec.data,
+				600,
+				2,
+				spec.opts,
+				spec.key,
+				"doc",
+			) as import("../vlist/measure/measure-tool-run").MeasuredCollapsibleTrace;
+			await renderRowNodes(
+				measured.rows.map((row, index) => {
+					expect(Boolean(row.cardMeasured)).toBe(drilled);
+					return (
+						<TraceRowInteraction
+							key={row.key}
+							identity={{
+								blockId: `tc-${row.identity?.toolUseId}`,
+								messageId: "wrong-selection-message",
+								blockIndex: 0,
+								tool: { toolName: "Bash", toolUseId: row.identity?.toolUseId },
+							}}
+							actions={{ messageId: "wrong-selection-message" }}
+							narratorId="n1"
+							toolDetailRef={row.identity?.toolDetailRef}
+						>
+							<div data-test-tool-row={index}>trace {index}</div>
+						</TraceRowInteraction>
+					);
+				}),
+			);
+			expect(calls).toHaveLength(0);
+			await inspectRow(0);
+			await inspectRow(1);
+			assertOwnRequests();
+		},
+	);
 
-	test.each([
-		"row",
-		"trace",
-	])("%s without persisted refs never guesses a message from selection", async (kind) => {
-		globalThis.fetch = (async (input: string | URL | Request) => {
-			calls.push(new URL(String(input), "https://test.invalid"));
-			return Response.json({ error: "ambiguous" }, { status: 409 });
-		}) as typeof fetch;
-		const props = { messageId: "wrong-selection-message", blockIndex: 0, blockId: "tc-repeated" };
-		await renderRowNodes(
-			kind === "row" ? (
-				<VListRowInteraction
-					{...props}
-					actions={{ messageId: props.messageId }}
-					narratorId="n1"
-					toolUseId="repeated"
-				>
-					<div data-test-tool-row="0">legacy row</div>
-				</VListRowInteraction>
-			) : (
-				<TraceRowInteraction
-					identity={{ ...props, tool: { toolName: "Bash", toolUseId: "repeated" } }}
-					actions={{ messageId: props.messageId }}
-					narratorId="n1"
-				>
-					<div data-test-tool-row="0">legacy trace</div>
-				</TraceRowInteraction>
-			),
-		);
-		await inspectRow(0);
-		expect(calls).toHaveLength(1);
-		expect(calls[0].search).toBe("");
-		expect(document.body.textContent).toContain("toolCallInspector.loadFailed");
-	});
+	test.each(["row", "trace"])(
+		"%s without persisted refs never guesses a message from selection",
+		async (kind) => {
+			globalThis.fetch = (async (input: string | URL | Request) => {
+				calls.push(new URL(String(input), "https://test.invalid"));
+				return Response.json({ error: "ambiguous" }, { status: 409 });
+			}) as typeof fetch;
+			const props = { messageId: "wrong-selection-message", blockIndex: 0, blockId: "tc-repeated" };
+			await renderRowNodes(
+				kind === "row" ? (
+					<VListRowInteraction
+						{...props}
+						actions={{ messageId: props.messageId }}
+						narratorId="n1"
+						toolUseId="repeated"
+					>
+						<div data-test-tool-row="0">legacy row</div>
+					</VListRowInteraction>
+				) : (
+					<TraceRowInteraction
+						identity={{ ...props, tool: { toolName: "Bash", toolUseId: "repeated" } }}
+						actions={{ messageId: props.messageId }}
+						narratorId="n1"
+					>
+						<div data-test-tool-row="0">legacy trace</div>
+					</TraceRowInteraction>
+				),
+			);
+			await inspectRow(0);
+			expect(calls).toHaveLength(1);
+			expect(calls[0].search).toBe("");
+			expect(document.body.textContent).toContain("toolCallInspector.loadFailed");
+		},
+	);
 });

@@ -3,9 +3,9 @@ import type { NarraForkSettings, SearchChannelConfig } from "../../settings/type
 import {
 	areExtraSearchChannelsReady,
 	clearExtraSearchChannelSources,
+	executeExtraSearchChannel,
 	type ExtraSearchChannel,
 	type ExtraSearchChannelSource,
-	executeExtraSearchChannel,
 	findExtraSearchChannel,
 	listExtraSearchChannels,
 	markExtraSearchChannelsReady,

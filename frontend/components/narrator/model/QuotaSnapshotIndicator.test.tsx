@@ -6,8 +6,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { I18nextProvider } from "react-i18next";
 import { selectQuotaEntries } from "../../../hooks/useQuotaSnapshots";
 import locale from "../../../locales/en/narrator.json";
-import { QuotaSnapshotIndicator } from "./QuotaSnapshotIndicator";
 import { quotaSnapshotText, quotaSnapshotView } from "./quota-snapshot-view";
+import { QuotaSnapshotIndicator } from "./QuotaSnapshotIndicator";
 
 const i18n = createInstance();
 await i18n.init({ lng: "en", resources: { en: { narrator: locale } }, defaultNS: "narrator" });
@@ -63,22 +63,25 @@ test("NUG status UI shows probe 10, then newer stream 9, then the newer paid pro
 	expect(stream.snapshot?.balances[0]?.remaining).toBe(9);
 });
 
-test.each([
-	100, 250,
-])("partial totals do not refresh a carried remaining observation from %i in the real indicator", (remainingObservedAt) => {
-	const partial = nugWallet(11, 300, "probe", {
-		balances: [{ unit: "", remaining: 11, total: 111, remainingObservedAt, totalObservedAt: 300 }],
-	});
-	const stream = nugWallet(0, 200, "quota_balance", {
-		balances: [
-			{ unit: "", remaining: 0, total: 100, remainingObservedAt: 200, totalObservedAt: 100 },
-		],
-	});
-	const html = render(selected([partial, stream]));
-	expect(html).toContain(remainingObservedAt === 100 ? "Balance: 0" : "Balance: 11");
-	expect(html).toContain("Total: 111");
-	expect(html).not.toContain("Total: 100");
-});
+test.each([100, 250])(
+	"partial totals do not refresh a carried remaining observation from %i in the real indicator",
+	(remainingObservedAt) => {
+		const partial = nugWallet(11, 300, "probe", {
+			balances: [
+				{ unit: "", remaining: 11, total: 111, remainingObservedAt, totalObservedAt: 300 },
+			],
+		});
+		const stream = nugWallet(0, 200, "quota_balance", {
+			balances: [
+				{ unit: "", remaining: 0, total: 100, remainingObservedAt: 200, totalObservedAt: 100 },
+			],
+		});
+		const html = render(selected([partial, stream]));
+		expect(html).toContain(remainingObservedAt === 100 ? "Balance: 0" : "Balance: 11");
+		expect(html).toContain("Total: 111");
+		expect(html).not.toContain("Total: 100");
+	},
+);
 
 test("metadata-only display can use a real stream, but explicit unknown and expiry remain authoritative", () => {
 	const partial = nugWallet(null, 300, "probe", {

@@ -2191,12 +2191,10 @@ function toolMessageContent(
 	if (!images.length) return text;
 	return [
 		...(text ? [{ type: "text" as const, text }] : []),
-		...images.map(
-			(image): OAIContentPart => ({
-				type: "image_url",
-				image_url: { url: toolImageDataUrl(image) },
-			}),
-		),
+		...images.map((image): OAIContentPart => ({
+			type: "image_url",
+			image_url: { url: toolImageDataUrl(image) },
+		})),
 	];
 }
 
@@ -4117,14 +4115,13 @@ function buildOAIUserMessage(
 			hasText ? content : hasImages ? "[user sent image(s)]" : "",
 			images ?? [],
 			"after",
-		).map(
-			(part): OAIContentPart =>
-				part.type === "text"
-					? { type: "text", text: part.text }
-					: {
-							type: "image_url",
-							image_url: { url: `data:image/${part.image.format};base64,${part.image.base64}` },
-						},
+		).map((part): OAIContentPart =>
+			part.type === "text"
+				? { type: "text", text: part.text }
+				: {
+						type: "image_url",
+						image_url: { url: `data:image/${part.image.format};base64,${part.image.base64}` },
+					},
 		);
 		parts.push(...(media ?? []).flatMap((item) => nativeMediaParts(item)));
 		return { role: "user", content: parts };
@@ -4212,8 +4209,8 @@ function serializeResponsesReasoning(
 					? [{ type: "reasoning_text", text: block.text }]
 					: undefined
 				: Array.isArray(native) &&
-						native.length > 0 &&
-						native.every((part) => part?.type === "reasoning_text" && typeof part.text === "string")
+					  native.length > 0 &&
+					  native.every((part) => part?.type === "reasoning_text" && typeof part.text === "string")
 					? native
 					: undefined;
 		if (content) {
@@ -4230,9 +4227,9 @@ function serializeResponsesReasoning(
 					? [{ type: "summary_text", text: block.text.trim() }]
 					: []
 				: Array.isArray(savedSummary) &&
-						savedSummary.every(
+					  savedSummary.every(
 							(part) => part?.type === "summary_text" && typeof part.text === "string",
-						)
+					  )
 					? savedSummary
 					: [];
 		return {

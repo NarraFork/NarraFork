@@ -68,7 +68,6 @@ import { AgentReferenceOpenerContext } from "../markdown/AgentReferenceLink";
 import { composerNodeId } from "./composer-document-adapter";
 import { readComposerImagePaste } from "./composer-image-paste";
 import { fileReferenceToken } from "./file-reference-input";
-import classes from "./InlineComposerEditor.module.css";
 import { imageCaption } from "./image-caption";
 import {
 	clipboardImageDataUrl,
@@ -78,6 +77,7 @@ import {
 } from "./image-clipboard";
 import { pastedTextFile } from "./paste-attachment";
 import { useComposerLayout } from "./use-composer-layout";
+import classes from "./InlineComposerEditor.module.css";
 
 export interface InlineComposerSelection {
 	start: number;

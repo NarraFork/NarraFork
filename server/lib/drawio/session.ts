@@ -33,10 +33,10 @@ import {
 	listSessionFiles,
 	narratorDrawioDir,
 	resetStoreForTests,
+	scheduleSessionWrite,
 	type StoredSession,
 	type StoredSessionFile,
 	type StoredVersion,
-	scheduleSessionWrite,
 	writeSessionFileNow,
 } from "./store";
 import { appendVersion, createVersion, findVersion, toVersionSummary } from "./version";

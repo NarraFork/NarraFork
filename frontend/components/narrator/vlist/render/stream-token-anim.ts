@@ -92,8 +92,8 @@
 import {
 	DEFAULT_STREAM_ANIM_DURATION_MS,
 	MAX_STREAM_ANIM_DURATION_MS,
-	STREAM_ANIM_DELAY_QUANTUM_MS,
 	setStreamAnimDurationMs,
+	STREAM_ANIM_DELAY_QUANTUM_MS,
 	streamAnimDelayQuantumMs,
 	streamAnimDurationMs,
 } from "@frontend/lib/stream-anim-duration";

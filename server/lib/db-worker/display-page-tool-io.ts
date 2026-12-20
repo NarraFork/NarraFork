@@ -6,8 +6,8 @@ import {
 } from "../../../shared/pretext-layout/tool-io-projection";
 import { SUBAGENT_SUMMARY_INPUT_KEYS } from "../../../shared/subagent-tool-summary";
 import {
-	ModelJsonBudgetError,
 	measureModelJsonShape,
+	ModelJsonBudgetError,
 } from "../../services/agent-runtime/model-history-json";
 import { TOOL_OUTPUT_SIDE_ALIAS } from "../tool-output-sql";
 import { PRESERVE_ALL, PRESERVE_INPUT } from "./display-page-projection";

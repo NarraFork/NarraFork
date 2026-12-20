@@ -1,7 +1,7 @@
 import {
+	GIT_STAGING_LIMITS as LIMITS,
 	type GitStagingUnit,
 	type GitStagingUnitDiffMapping,
-	GIT_STAGING_LIMITS as LIMITS,
 } from "../../shared/git-staging-lists";
 import type { TextOwnershipSnapshot } from "./git-changelist-ownership";
 

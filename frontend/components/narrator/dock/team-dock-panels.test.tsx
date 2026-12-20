@@ -67,9 +67,8 @@ afterAll(async () => {
 
 const { TeamActivityDockPanel, TeamAttentionDockPanel, TeamItemDockPanel, TeamWorkDockPanel } =
 	await import("./panels");
-const { TeamSessionContext, TeamSessionStateContext, createTeamHighlightStore } = await import(
-	"../../teams/team-session-context"
-);
+const { TeamSessionContext, TeamSessionStateContext, createTeamHighlightStore } =
+	await import("../../teams/team-session-context");
 
 function fakeApi() {
 	const api = {

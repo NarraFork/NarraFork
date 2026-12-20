@@ -7,8 +7,8 @@ import { gitWorkspaceTarget, useGitCommitDetail, useGitWorkspace } from "../../h
 import { useNarrator } from "../../hooks/useNarrator";
 import { useWorkspaceContext } from "../../hooks/useWorkspaceContext";
 import type { ApiError } from "../../lib/api";
-import { type GitTarget, gitBasePath, gitTargetKey } from "../../lib/api/git";
 import { describeApiError } from "../../lib/api-error";
+import { gitBasePath, type GitTarget, gitTargetKey } from "../../lib/api/git";
 import {
 	buildCommitPreviewHref,
 	type CommitPreviewPageMode,
@@ -180,7 +180,7 @@ function NarratorWorkspacePreview({
 							workspace.accessDenied || workspace.authorizationState === "denied"
 								? "access_denied"
 								: workspace.authorizationState === "paused" ||
-										workspace.authorizationState === "workspace_changed"
+									  workspace.authorizationState === "workspace_changed"
 									? "recovering"
 									: workspace.authorizationState === "refresh_required"
 										? "refresh_required"

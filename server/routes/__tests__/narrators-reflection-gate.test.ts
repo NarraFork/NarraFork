@@ -42,9 +42,8 @@ const { generateId } = await import("../../lib/id");
 
 // The reflection registries under test — imported AFTER the routes so we see the
 // same module instance the gate resolves through.
-const { createExitPlanReflectionDecision } = await import(
-	"../../lib/agent/tools/exit-plan-reflection"
-);
+const { createExitPlanReflectionDecision } =
+	await import("../../lib/agent/tools/exit-plan-reflection");
 const { createTaskReflectionDecision } = await import("../../lib/agent/tools/task-reflection");
 
 afterAll(async () => {
@@ -204,9 +203,8 @@ describe("the permissions gate resolves synthetic reflection ids", () => {
 	// it once its reflection thread observes the abort). Teardown therefore only
 	// clears the registry entry; awaiting the decision here would hang the suite.
 	test("an exit_plan_* id owned by a PENDING plan reflection authorizes its owner", async () => {
-		const { cleanupExitPlanReflection } = await import(
-			"../../lib/agent/tools/exit-plan-reflection"
-		);
+		const { cleanupExitPlanReflection } =
+			await import("../../lib/agent/tools/exit-plan-reflection");
 		createExitPlanReflectionDecision(PLAN_REQUEST_ID, {
 			narratorId,
 			broadcastTargetId: narratorId,
@@ -224,9 +222,8 @@ describe("the permissions gate resolves synthetic reflection ids", () => {
 	});
 
 	test("an exit_plan_* id is refused for a stranger (fail closed)", async () => {
-		const { cleanupExitPlanReflection } = await import(
-			"../../lib/agent/tools/exit-plan-reflection"
-		);
+		const { cleanupExitPlanReflection } =
+			await import("../../lib/agent/tools/exit-plan-reflection");
 		const requestId = `exit_plan_${Date.now()}_gatestranger`;
 		createExitPlanReflectionDecision(requestId, {
 			narratorId,

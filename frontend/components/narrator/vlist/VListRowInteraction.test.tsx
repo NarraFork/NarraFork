@@ -18,8 +18,8 @@ import { MOBILE_VIEWPORT_MEDIA_QUERY } from "@frontend/lib/responsive";
 import { MantineProvider } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import {
-	type MessageBodySource,
 	messageBody,
+	type MessageBodySource,
 	rowWithElements,
 } from "@shared/narrator-blocks/message-blocks";
 import { parseHTML } from "linkedom";
@@ -43,9 +43,8 @@ const realMessageSelectionModule = { ...(await import("../message/MessageSelecti
 // Same cycle boundary as the service projection suite; use the actual history projection.
 const realNarratorWsModule = { ...(await import("@server/websocket/narrator-ws")) };
 mock.module("@server/websocket/narrator-ws", () => ({ broadcastToNarrator: () => {} }));
-const { enrichToolUseBlocks, stripRedundantToolCallRows, stripProviderMetadata } = await import(
-	"@server/services/narrator-messages"
-);
+const { enrichToolUseBlocks, stripRedundantToolCallRows, stripProviderMetadata } =
+	await import("@server/services/narrator-messages");
 
 /** A client row as the server's history projection holds it: its body as `contentJson`. */
 function asServerRow<R extends { blocks?: unknown }>(row: R) {
@@ -380,16 +379,16 @@ describe("VListRowInteraction — idle mounting cost", () => {
 		expect(translateMock).not.toHaveBeenCalled();
 	});
 
-	test.each([
-		false,
-		true,
-	])("keeps the real deferred media query initialization (%s)", async (mobile) => {
-		ctxMenuOpened = false;
-		mobileMatches = mobile;
-		await renderRow({ copyText: "body" });
-		expect(mediaQueryValues).toEqual([false, mobile]);
-		expect(mediaQueryListeners.size).toBe(1);
-	});
+	test.each([false, true])(
+		"keeps the real deferred media query initialization (%s)",
+		async (mobile) => {
+			ctxMenuOpened = false;
+			mobileMatches = mobile;
+			await renderRow({ copyText: "body" });
+			expect(mediaQueryValues).toEqual([false, mobile]);
+			expect(mediaQueryListeners.size).toBe(1);
+		},
+	);
 
 	test("keeps subscribing to desktop/mobile breakpoint changes", async () => {
 		ctxMenuOpened = false;
@@ -408,40 +407,40 @@ describe("VListRowInteraction — idle mounting cost", () => {
 		expect(translateMock).not.toHaveBeenCalled();
 	});
 });
-test.each([
-	"Edit",
-	"StructSed",
-])("local %s opens the current scoped file, not its history", async (toolName) => {
-	const target = { deviceId: "local", path: "/original/a.ts" };
-	const resolve = spyOn(fileReferenceApi, "resolve").mockResolvedValue({ targets: [target] });
-	try {
-		const openFilePanel = mock((..._args: unknown[]) => {});
-		await renderRow({
-			narratorId: "row-reader",
-			toolUseId: "tool-1",
-			toolMeta: {
-				toolName,
-				filePath: target.path,
-				isFileTool: true,
-				fileTarget: target,
+test.each(["Edit", "StructSed"])(
+	"local %s opens the current scoped file, not its history",
+	async (toolName) => {
+		const target = { deviceId: "local", path: "/original/a.ts" };
+		const resolve = spyOn(fileReferenceApi, "resolve").mockResolvedValue({ targets: [target] });
+		try {
+			const openFilePanel = mock((..._args: unknown[]) => {});
+			await renderRow({
+				narratorId: "row-reader",
+				toolUseId: "tool-1",
+				toolMeta: {
+					toolName,
+					filePath: target.path,
+					isFileTool: true,
+					fileTarget: target,
+					fileNarratorId: "actual-child",
+				},
+				dock: { narratorId: "remote-host", openFilePanel } as unknown as NarratorDockContextValue,
+			});
+			expect(menuLabels()).not.toContain("editPreview.open");
+			await act(async () => clickMenuItem("contextMenu_openFilePanel"));
+			expect(resolve).toHaveBeenCalledWith("actual-child", [target], expect.any(AbortSignal));
+			expect(openFilePanel).toHaveBeenCalledTimes(1);
+			expect(openFilePanel).toHaveBeenCalledWith(target.path, undefined, {
+				deviceId: "local",
 				fileNarratorId: "actual-child",
-			},
-			dock: { narratorId: "remote-host", openFilePanel } as unknown as NarratorDockContextValue,
-		});
-		expect(menuLabels()).not.toContain("editPreview.open");
-		await act(async () => clickMenuItem("contextMenu_openFilePanel"));
-		expect(resolve).toHaveBeenCalledWith("actual-child", [target], expect.any(AbortSignal));
-		expect(openFilePanel).toHaveBeenCalledTimes(1);
-		expect(openFilePanel).toHaveBeenCalledWith(target.path, undefined, {
-			deviceId: "local",
-			fileNarratorId: "actual-child",
-			referenceOrigin: true,
-			selection: undefined,
-		});
-	} finally {
-		resolve.mockRestore();
-	}
-});
+				referenceOrigin: true,
+				selection: undefined,
+			});
+		} finally {
+			resolve.mockRestore();
+		}
+	},
+);
 
 test("an Edit without a captured execution target offers no history or host-path fallback", async () => {
 	const openFilePanel = mock((..._args: unknown[]) => {});
@@ -519,18 +518,21 @@ describe("VListRowInteraction — subagent card items", () => {
 					"<subagent_id>readable-alias</subagent_id>\n\n[Child](nf-agent://open?id=actual-child)",
 			},
 		},
-	])("opens the real child from a launch receipt before any child activity exists", async (output) => {
-		const row = rowWithElements({ id: "m1", seq: 1, role: "assistant" }, [
-			{ type: "tool_use", id: "launch", name: "Agent", status: "success", ...output },
-		]) as unknown as NarratorMsg;
-		const open = mock((_id: string) => {});
-		await renderRow({
-			toolMeta: buildToolMetaIndex([row]).get("launch"),
-			handlers: { onViewSubagentSession: open },
-		});
-		clickMenuItem("viewSubagentSession");
-		expect(open).toHaveBeenCalledWith("actual-child");
-	});
+	])(
+		"opens the real child from a launch receipt before any child activity exists",
+		async (output) => {
+			const row = rowWithElements({ id: "m1", seq: 1, role: "assistant" }, [
+				{ type: "tool_use", id: "launch", name: "Agent", status: "success", ...output },
+			]) as unknown as NarratorMsg;
+			const open = mock((_id: string) => {});
+			await renderRow({
+				toolMeta: buildToolMetaIndex([row]).get("launch"),
+				handlers: { onViewSubagentSession: open },
+			});
+			clickMenuItem("viewSubagentSession");
+			expect(open).toHaveBeenCalledWith("actual-child");
+		},
+	);
 	test("offers only open-session for a legacy foreground subagent", async () => {
 		await renderRow({
 			toolMeta: { toolName: "Agent", subagentNarratorId: "sub-1" },

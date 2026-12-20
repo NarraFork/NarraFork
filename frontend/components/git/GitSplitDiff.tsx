@@ -9,8 +9,8 @@ import { buildDiffHighlightPlan, type DiffLine } from "@shared/pretext-layout/di
 import type { ParsedDiffHunk } from "@shared/pretext-layout/parse-unified-diff";
 import { type UIEvent, useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
-import classes from "./GitSplitDiff.module.css";
 import { alignUnifiedDiffToSplit, type SplitDiffSide } from "./split-diff";
+import classes from "./GitSplitDiff.module.css";
 
 export function GitSplitDiff({
 	lines,

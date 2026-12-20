@@ -21,13 +21,13 @@ import {
 	isDefaultPlanTreeView,
 	isPlanTreeAllExpanded,
 	PLAN_TREE_CLAMP_LINES,
+	planTextClamps,
 	type PlanTree,
 	type PlanTreeAction,
 	type PlanTreeLine,
 	type PlanTreePreview,
 	type PlanTreeRow,
 	type PlanTreeView,
-	planTextClamps,
 	visiblePlanRows,
 } from "@shared/outline-plan-tree";
 import { IconFoldDown, IconFoldUp } from "@tabler/icons-react";
@@ -35,8 +35,8 @@ import type React from "react";
 import { Fragment, type RefObject, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ownKeys, plainClick, spokenLabel } from "../fold-controls";
-import { OutlineStatusIcon } from "../OutlineStatusIcon";
 import { FOLD_ICONS } from "../outline-icons";
+import { OutlineStatusIcon } from "../OutlineStatusIcon";
 
 const INDENT_PX = 16;
 const MAX_INDENT_DEPTH = 6;

@@ -58,8 +58,8 @@ import {
 } from "./render/RenderToolRun";
 import { RenderTurnUsage } from "./render/RenderTurnUsage";
 import { RenderWebSearch } from "./render/RenderWebSearch";
-import type { VListViewControls } from "./VListContentViewHost";
 import type { VListViewOwner } from "./vlist-content-view-target";
+import type { VListViewControls } from "./VListContentViewHost";
 
 /**
  * Per-kind extra props supplied by the integration layer. Kept as an open record

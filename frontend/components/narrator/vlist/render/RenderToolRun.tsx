@@ -72,8 +72,8 @@ import {
 	TRACE_ROW_ICON,
 	TRACE_ROW_PADDING_Y,
 	type TraceCountLineKind,
-	type TraceVariant,
 	traceMetrics,
+	type TraceVariant,
 } from "../measure/measure-tool-run";
 import type { MeasuredElement } from "../prepared-block";
 import { typographyMetrics } from "../pretext-fonts";

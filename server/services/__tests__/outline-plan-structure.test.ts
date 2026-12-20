@@ -37,11 +37,11 @@ import { settings } from "../../lib/settings";
 import { handlePermission, resolveExitPlanModeInput } from "../narrator-permission";
 import { narratorService } from "../narrator-service";
 import { pendingPermissions } from "../narrator-session-state";
+import { enterOutlinePlanMode, resolveOutlineExitPlanInput } from "../outline-plan-mode";
 import { findPlanningRoot, isPlanNoteBlock } from "../outline/plans";
 import { ensureSessionSpace } from "../outline/spaces";
 import { outlineStore } from "../outline/store";
 import { type OutlineOp, writeOutline } from "../outline/write";
-import { enterOutlinePlanMode, resolveOutlineExitPlanInput } from "../outline-plan-mode";
 
 const NOW = "2026-11-07T00:00:00.000Z";
 const { rootChars, backgroundChars, pointChars, detailChars, maxChildren } = OUTLINE_PLAN_STRUCTURE;
@@ -308,13 +308,11 @@ describe("a plan not in the format is refused", () => {
 		await agentWrite(id, owner, [
 			{ op: "insert", tempId: "p1", parent: { id: root.blockId }, content: "阶段 1" },
 			{ op: "insert", tempId: "p2", parent: { id: root.blockId }, content: "阶段 2" },
-			...ids.map(
-				(blockId, i): OutlineOp => ({
-					op: "move",
-					block: { id: blockId },
-					parent: { tempId: i < 9 ? "p1" : "p2" },
-				}),
-			),
+			...ids.map((blockId, i): OutlineOp => ({
+				op: "move",
+				block: { id: blockId },
+				parent: { tempId: i < 9 ? "p1" : "p2" },
+			})),
 		]);
 		const resolved = await resolveOutlineExitPlanInput(id, { mode: "outline" }, "zh-CN");
 		expect(resolved?.ok).toBe(true);
@@ -328,14 +326,11 @@ describe("a plan not in the format is refused", () => {
 		const { id, owner, root } = await planning();
 		await agentWrite(id, owner, [
 			backgroundOp(root.blockId),
-			...Array.from(
-				{ length: 11 },
-				(): OutlineOp => ({
-					op: "insert",
-					parent: { id: root.blockId },
-					content: "x".repeat(pointChars + 1),
-				}),
-			),
+			...Array.from({ length: 11 }, (): OutlineOp => ({
+				op: "insert",
+				parent: { id: root.blockId },
+				content: "x".repeat(pointChars + 1),
+			})),
 		]);
 		const refused = await resolveOutlineExitPlanInput(id, { mode: "outline" }, "en");
 		const message = refused && !refused.ok ? refused.message : "";
@@ -602,15 +597,12 @@ describe("what is not refused", () => {
 		const feedback = "请把阶段拆细。".repeat(80);
 		await agentWrite(id, owner, [
 			backgroundOp(root.blockId),
-			...Array.from(
-				{ length: maxChildren - 1 },
-				(_, i): OutlineOp => ({
-					op: "insert",
-					parent: { id: root.blockId },
-					content: `Step ${i}`,
-					task: { status: "todo" },
-				}),
-			),
+			...Array.from({ length: maxChildren - 1 }, (_, i): OutlineOp => ({
+				op: "insert",
+				parent: { id: root.blockId },
+				content: `Step ${i}`,
+				task: { status: "todo" },
+			})),
 			{
 				op: "insert",
 				parent: { id: root.blockId },

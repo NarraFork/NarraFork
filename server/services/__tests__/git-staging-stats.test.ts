@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import {
-	type GitStagingFile,
 	GIT_STAGING_LIMITS as LIMITS,
+	type GitStagingFile,
 } from "../../../shared/git-staging-lists";
 import {
 	parseGitStagingStats,

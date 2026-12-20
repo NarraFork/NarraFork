@@ -18,12 +18,7 @@ export const PROGRAMMATIC_LIMITS = Object.freeze({
 });
 
 export type JsonValue =
-	| null
-	| boolean
-	| number
-	| string
-	| JsonValue[]
-	| { [key: string]: JsonValue };
+	null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue };
 export type ErrorShape = { code: string; message: string; fatal: boolean };
 export class ProgrammaticError extends Error {
 	constructor(
@@ -96,8 +91,7 @@ export interface CallFrame {
 	args: JsonValue;
 }
 export type ResponseFrame = { type: "response"; version: 1; sequence: number } & (
-	| { ok: true; value: JsonValue }
-	| { ok: false; error: ErrorShape }
+	{ ok: true; value: JsonValue } | { ok: false; error: ErrorShape }
 );
 export interface SandboxResult {
 	type: "result";

@@ -341,16 +341,19 @@ test.each([
 	["queue full", new pool.DbReadTaskOverloadedError(), 503],
 	["timeout", new pool.DbReadTaskTimeoutError("timeout"), 503],
 	["crash", new pool.DbReadTaskExecutionError("worker exited"), 500],
-] as const)("%s is an error, never inline success or unauthorized", async (_name, error, status) => {
-	spyOn(pool, "runReadTask").mockRejectedValue(error);
-	const prepare = spyOn(sqlite, "prepare");
-	const query = spyOn(sqlite, "query");
-	const response = await app.request("/api/dashboard/summary");
-	expect(response.status).toBe(status);
-	expect(await response.json()).toHaveProperty("error");
-	expect(prepare).not.toHaveBeenCalled();
-	expect(query).not.toHaveBeenCalled();
-});
+] as const)(
+	"%s is an error, never inline success or unauthorized",
+	async (_name, error, status) => {
+		spyOn(pool, "runReadTask").mockRejectedValue(error);
+		const prepare = spyOn(sqlite, "prepare");
+		const query = spyOn(sqlite, "query");
+		const response = await app.request("/api/dashboard/summary");
+		expect(response.status).toBe(status);
+		expect(await response.json()).toHaveProperty("error");
+		expect(prepare).not.toHaveBeenCalled();
+		expect(query).not.toHaveBeenCalled();
+	},
+);
 
 test("disabled workers fail through the real pool without main connection execution", async () => {
 	process.env.NARRAFORK_DB_WORKER = "off";

@@ -21,9 +21,9 @@ import {
 	cleanupAllShares,
 	invalidateStorageCache,
 	removeUploadDirectoryWithoutMedia,
-	StorageScanAbortedError,
 	scanStorageCategory,
 	scanUploads,
+	StorageScanAbortedError,
 } from "../storage-service";
 
 let root: string;

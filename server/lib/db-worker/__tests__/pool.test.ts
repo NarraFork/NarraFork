@@ -375,72 +375,69 @@ describe("worker pool", () => {
 		}
 	});
 
-	test.each([
-		"exit",
-		"postMessage",
-		"abort",
-		"timeout",
-		"shutdown",
-	] as const)("releases the dispatched task timer and listener after %s", async (failure) => {
-		process.env.NARRAFORK_DB_WORKER_CONCURRENCY = "2";
-		setDbWorkerSpecifiersForTest([
-			writeWorkerFixture(home, "cleanup-worker.ts", REUSABLE_WORKER_BODY),
-		]);
-		expect(await runReadTask(dbPath, { kind: "storageScanContext" })).toBe(1);
-		const controller = new AbortController();
-		const add = spyOn(controller.signal, "addEventListener");
-		const remove = spyOn(controller.signal, "removeEventListener");
-		const timers = spyOn(globalThis, "setTimeout");
-		const clear = spyOn(globalThis, "clearTimeout");
-		const started = Promise.withResolvers<void>();
-		const post =
-			failure === "postMessage"
-				? spyOn(Worker.prototype, "postMessage").mockImplementationOnce(() => {
-						throw new Error("fixture dispatch failed");
-					})
-				: undefined;
-		try {
-			const task = runReadTask(
-				dbPath,
-				{ kind: "storageScanTables", tableNames: [failure] },
-				{
-					signal: controller.signal,
-					timeoutMs: failure === "timeout" ? 50 : 30_000,
-					onProgress: () => started.resolve(),
-				},
-			).catch((error: unknown) => error);
-			if (failure !== "exit" && failure !== "postMessage") {
-				await started.promise;
-				if (failure === "abort") controller.abort();
-				else if (failure === "shutdown") void shutdownDbWorkerPool().catch(() => {});
-				// Shared admission rechecks its absolute deadline; let its real timer expire.
+	test.each(["exit", "postMessage", "abort", "timeout", "shutdown"] as const)(
+		"releases the dispatched task timer and listener after %s",
+		async (failure) => {
+			process.env.NARRAFORK_DB_WORKER_CONCURRENCY = "2";
+			setDbWorkerSpecifiersForTest([
+				writeWorkerFixture(home, "cleanup-worker.ts", REUSABLE_WORKER_BODY),
+			]);
+			expect(await runReadTask(dbPath, { kind: "storageScanContext" })).toBe(1);
+			const controller = new AbortController();
+			const add = spyOn(controller.signal, "addEventListener");
+			const remove = spyOn(controller.signal, "removeEventListener");
+			const timers = spyOn(globalThis, "setTimeout");
+			const clear = spyOn(globalThis, "clearTimeout");
+			const started = Promise.withResolvers<void>();
+			const post =
+				failure === "postMessage"
+					? spyOn(Worker.prototype, "postMessage").mockImplementationOnce(() => {
+							throw new Error("fixture dispatch failed");
+						})
+					: undefined;
+			try {
+				const task = runReadTask(
+					dbPath,
+					{ kind: "storageScanTables", tableNames: [failure] },
+					{
+						signal: controller.signal,
+						timeoutMs: failure === "timeout" ? 50 : 30_000,
+						onProgress: () => started.resolve(),
+					},
+				).catch((error: unknown) => error);
+				if (failure !== "exit" && failure !== "postMessage") {
+					await started.promise;
+					if (failure === "abort") controller.abort();
+					else if (failure === "shutdown") void shutdownDbWorkerPool().catch(() => {});
+					// Shared admission rechecks its absolute deadline; let its real timer expire.
+				}
+				expect(await task).toMatchObject({
+					code:
+						failure === "abort"
+							? "DB_READ_ABORTED"
+							: failure === "timeout"
+								? "DB_READ_TASK_TIMEOUT"
+								: failure === "postMessage"
+									? "DB_READ_FAILED"
+									: failure === "shutdown"
+										? "DB_READ_UNAVAILABLE"
+										: "DB_READ_WORKER_EXITED",
+				});
+				expect(add).toHaveBeenCalledTimes(1);
+				expect(remove.mock.calls).toEqual([["abort", add.mock.calls[0]?.[1]]]);
+				expect(timers.mock.calls.length).toBeGreaterThanOrEqual(1);
+				for (const timer of timers.mock.results)
+					if (timer.type === "return") expect(clear).toHaveBeenCalledWith(timer.value);
+				expect(getDbWorkerPoolStats()).toMatchObject({ workers: 0, busy: 0 });
+			} finally {
+				post?.mockRestore();
+				clear.mockRestore();
+				timers.mockRestore();
+				remove.mockRestore();
+				add.mockRestore();
 			}
-			expect(await task).toMatchObject({
-				code:
-					failure === "abort"
-						? "DB_READ_ABORTED"
-						: failure === "timeout"
-							? "DB_READ_TASK_TIMEOUT"
-							: failure === "postMessage"
-								? "DB_READ_FAILED"
-								: failure === "shutdown"
-									? "DB_READ_UNAVAILABLE"
-									: "DB_READ_WORKER_EXITED",
-			});
-			expect(add).toHaveBeenCalledTimes(1);
-			expect(remove.mock.calls).toEqual([["abort", add.mock.calls[0]?.[1]]]);
-			expect(timers.mock.calls.length).toBeGreaterThanOrEqual(1);
-			for (const timer of timers.mock.results)
-				if (timer.type === "return") expect(clear).toHaveBeenCalledWith(timer.value);
-			expect(getDbWorkerPoolStats()).toMatchObject({ workers: 0, busy: 0 });
-		} finally {
-			post?.mockRestore();
-			clear.mockRestore();
-			timers.mockRestore();
-			remove.mockRestore();
-			add.mockRestore();
-		}
-	});
+		},
+	);
 
 	test("retains the PG cancellation permit through ACK and native exit before replacement", async () => {
 		process.env.NARRAFORK_DB_WORKER_CONCURRENCY = "2";
@@ -522,77 +519,77 @@ describe("worker pool", () => {
 		}
 	});
 
-	test.each([
-		"abort",
-		"timeout",
-	] as const)("retires a PG worker without cancellation ACK after %s and advances the queue", async (cancellation) => {
-		process.env.NARRAFORK_DB_WORKER_CONCURRENCY = "2";
-		setDbWorkerSpecifiersForTest([
-			writeWorkerFixture(home, "unacknowledged-worker.ts", REUSABLE_WORKER_BODY),
-		]);
-		expect(await runReadTask(dbPath, { kind: "storageScanContext" })).toBe(1);
-		const controller = new AbortController();
-		const started = Promise.withResolvers<void>();
-		const add = spyOn(controller.signal, "addEventListener");
-		const remove = spyOn(controller.signal, "removeEventListener");
-		const nativeClearTimeout = globalThis.clearTimeout;
-		const nativeSetTimeout = globalThis.setTimeout;
-		const ackArmed = Promise.withResolvers<Parameters<typeof clearTimeout>[0]>();
-		const timers = spyOn(globalThis, "setTimeout").mockImplementation(((
-			fn: TimerHandler,
-			ms?: number,
-			...args: unknown[]
-		) => {
-			const timer = nativeSetTimeout(fn, ms, ...args);
-			if (ms === 1000) ackArmed.resolve(timer);
-			return timer;
-		}) as typeof setTimeout);
-		const clear = spyOn(globalThis, "clearTimeout");
-		let ackTimer: Parameters<typeof clearTimeout>[0];
-		try {
-			const task = runReadTask(
-				"fixture-postgres-source",
-				{
-					kind: "displayPageMessagesPostgres",
-					messageIds: ["fixture-message"],
-					ioBudget: 32,
-					deadlineAt: Date.now() + 30_000,
-				},
-				{
-					signal: controller.signal,
-					timeoutMs: cancellation === "timeout" ? 50 : 30_000,
-					onProgress: () => started.resolve(),
-				},
-			).catch((error: unknown) => error);
-			await started.promise;
-			if (cancellation === "abort") controller.abort();
-			ackTimer = await ackArmed.promise;
-			expect(clear.mock.calls.filter(([timer]) => timer === ackTimer)).toHaveLength(0);
-			expect(remove).not.toHaveBeenCalled();
-			const queued = runReadTask(dbPath, { kind: "storageScanContext" });
-			await Promise.resolve();
-			expect(getDbWorkerPoolStats().queued).toBe(1);
-			// Fire the actual registered watchdog, without waiting for its production delay.
-			const onAckTimeout = timers.mock.calls.find(([, ms]) => ms === 1000)?.[0];
-			if (typeof onAckTimeout !== "function") throw new Error("ACK timer missing");
-			nativeClearTimeout(ackTimer);
-			onAckTimeout();
-			// A termination request alone does not free the shared native slot.
-			expect(getDbWorkerPoolStats().workers).toBe(1);
-			expect(await task).toMatchObject({
-				code: cancellation === "abort" ? "DB_READ_ABORTED" : "DB_READ_TASK_TIMEOUT",
-			});
-			expect(await queued).toBe(1);
-			expect(remove.mock.calls).toEqual([["abort", add.mock.calls[0]?.[1]]]);
-			expect(getDbWorkerPoolStats()).toMatchObject({ workers: 1, busy: 0, queued: 0 });
-		} finally {
-			// Leave a still-armed real watchdog intact so failed assertions cannot strand an owner.
-			clear.mockRestore();
-			timers.mockRestore();
-			remove.mockRestore();
-			add.mockRestore();
-		}
-	});
+	test.each(["abort", "timeout"] as const)(
+		"retires a PG worker without cancellation ACK after %s and advances the queue",
+		async (cancellation) => {
+			process.env.NARRAFORK_DB_WORKER_CONCURRENCY = "2";
+			setDbWorkerSpecifiersForTest([
+				writeWorkerFixture(home, "unacknowledged-worker.ts", REUSABLE_WORKER_BODY),
+			]);
+			expect(await runReadTask(dbPath, { kind: "storageScanContext" })).toBe(1);
+			const controller = new AbortController();
+			const started = Promise.withResolvers<void>();
+			const add = spyOn(controller.signal, "addEventListener");
+			const remove = spyOn(controller.signal, "removeEventListener");
+			const nativeClearTimeout = globalThis.clearTimeout;
+			const nativeSetTimeout = globalThis.setTimeout;
+			const ackArmed = Promise.withResolvers<Parameters<typeof clearTimeout>[0]>();
+			const timers = spyOn(globalThis, "setTimeout").mockImplementation(((
+				fn: TimerHandler,
+				ms?: number,
+				...args: unknown[]
+			) => {
+				const timer = nativeSetTimeout(fn, ms, ...args);
+				if (ms === 1000) ackArmed.resolve(timer);
+				return timer;
+			}) as typeof setTimeout);
+			const clear = spyOn(globalThis, "clearTimeout");
+			let ackTimer: Parameters<typeof clearTimeout>[0];
+			try {
+				const task = runReadTask(
+					"fixture-postgres-source",
+					{
+						kind: "displayPageMessagesPostgres",
+						messageIds: ["fixture-message"],
+						ioBudget: 32,
+						deadlineAt: Date.now() + 30_000,
+					},
+					{
+						signal: controller.signal,
+						timeoutMs: cancellation === "timeout" ? 50 : 30_000,
+						onProgress: () => started.resolve(),
+					},
+				).catch((error: unknown) => error);
+				await started.promise;
+				if (cancellation === "abort") controller.abort();
+				ackTimer = await ackArmed.promise;
+				expect(clear.mock.calls.filter(([timer]) => timer === ackTimer)).toHaveLength(0);
+				expect(remove).not.toHaveBeenCalled();
+				const queued = runReadTask(dbPath, { kind: "storageScanContext" });
+				await Promise.resolve();
+				expect(getDbWorkerPoolStats().queued).toBe(1);
+				// Fire the actual registered watchdog, without waiting for its production delay.
+				const onAckTimeout = timers.mock.calls.find(([, ms]) => ms === 1000)?.[0];
+				if (typeof onAckTimeout !== "function") throw new Error("ACK timer missing");
+				nativeClearTimeout(ackTimer);
+				onAckTimeout();
+				// A termination request alone does not free the shared native slot.
+				expect(getDbWorkerPoolStats().workers).toBe(1);
+				expect(await task).toMatchObject({
+					code: cancellation === "abort" ? "DB_READ_ABORTED" : "DB_READ_TASK_TIMEOUT",
+				});
+				expect(await queued).toBe(1);
+				expect(remove.mock.calls).toEqual([["abort", add.mock.calls[0]?.[1]]]);
+				expect(getDbWorkerPoolStats()).toMatchObject({ workers: 1, busy: 0, queued: 0 });
+			} finally {
+				// Leave a still-armed real watchdog intact so failed assertions cannot strand an owner.
+				clear.mockRestore();
+				timers.mockRestore();
+				remove.mockRestore();
+				add.mockRestore();
+			}
+		},
+	);
 
 	test("runs a scan-context task in a worker", async () => {
 		const context = await runReadTask<StorageScanContextResult>(dbPath, {

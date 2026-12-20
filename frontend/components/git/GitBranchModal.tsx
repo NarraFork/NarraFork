@@ -5,7 +5,7 @@ import {
 	useGitFetchRemote,
 	useGitStatus,
 } from "@frontend/hooks/useGit";
-import { type GitTarget, gitCanWrite } from "@frontend/lib/api/git";
+import { gitCanWrite, type GitTarget } from "@frontend/lib/api/git";
 import {
 	ActionIcon,
 	Badge,

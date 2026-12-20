@@ -254,9 +254,9 @@ function sameManifestGeneration(
 ): boolean {
 	return Boolean(
 		manifest &&
-			packageSummary &&
-			manifest.pluginId === packageSummary.pluginId &&
-			manifest.version === packageSummary.version,
+		packageSummary &&
+		manifest.pluginId === packageSummary.pluginId &&
+		manifest.version === packageSummary.version,
 	);
 }
 

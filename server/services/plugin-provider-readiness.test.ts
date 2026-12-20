@@ -2,8 +2,8 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { ProviderSourceRegistry } from "@server/lib/agent/provider-source-registry";
 import {
 	PluginProviderConfigService,
-	type ProviderSecretStore,
 	providerSecretKey,
+	type ProviderSecretStore,
 } from "./plugin-provider-config-service";
 import { listPluginProviderReadiness } from "./plugin-provider-readiness";
 import {

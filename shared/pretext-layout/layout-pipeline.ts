@@ -28,8 +28,8 @@ import {
 import {
 	findVisibleRange,
 	type LaidOutItem,
-	type ListLayout,
 	layoutItems,
+	type ListLayout,
 	spacerHeights,
 } from "./vlist-virtualization";
 

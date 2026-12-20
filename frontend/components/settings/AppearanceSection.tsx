@@ -23,8 +23,8 @@ import { typographyPreferencePatch } from "../../lib/typography-preferences";
 import { LanguageSwitcher } from "../LanguageSwitcher";
 import { BackgroundCard } from "../settings/BackgroundCard";
 import { ThemeColorCard } from "../settings/ThemeColorCard";
-import { ThemeSwitcher } from "../ThemeSwitcher";
 import { TERMINAL_THEMES } from "../terminal/terminal-theme";
+import { ThemeSwitcher } from "../ThemeSwitcher";
 import {
 	AppearanceCustomSyncSwitch,
 	AppearancePreferenceRow,

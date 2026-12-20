@@ -405,44 +405,44 @@ describe("ordinary session fork context and constraints", () => {
 			await captureWorkerRejectionThrower(narratorService.forkStandaloneFromTool(id, "fresh")),
 		).toThrow("Remote workspace is unresolved");
 	});
-	test.each([
-		"fresh",
-		"full",
-	] as const)("project %s tool fork retains constraints and model without creating resources", async (inheritMode) => {
-		const id = await parent({
-			contextProjectId: projectId,
-			cwd: worktreePath,
-			defaultDeviceId: "local",
-			traits: ["review", "disabledTools:dangerous-tool"],
-			model: "old-model",
-			aclRootNarratorId: "root",
-		});
-		await rules(id);
-		const beforeProjects = sqlite.query("SELECT COUNT(*) AS n FROM projects").get();
-		const child = await narratorService.forkStandaloneFromTool(
-			id,
-			inheritMode === "fresh" ? "fresh" : "fork",
-			{ inheritMode: inheritMode === "full" ? "full" : undefined, model: "new-model" },
-		);
-		await assertInherited(id, child.id, worktreePath, "local");
-		expect(child.aclRootNarratorId).toBe("root");
-		expect(child.traits).toContain("review");
-		expect(child.model).toBe("new-model");
-		expect(sqlite.query("SELECT COUNT(*) AS n FROM projects").get()).toEqual(beforeProjects);
-	});
-	test.each([
-		"fresh",
-		"full",
-	] as const)("%s standalone fork inherits effective project cwd and ACL without widening", async (inheritMode) => {
-		const id = await parent({
-			contextProjectId: projectId,
-			defaultDeviceId: "device-original",
-			cwd: "/remote-context",
-		});
-		await rules(id);
-		const child = await narratorService.forkNarrator(id, null, { inheritMode });
-		await assertInherited(id, child.id, "/remote-context");
-	});
+	test.each(["fresh", "full"] as const)(
+		"project %s tool fork retains constraints and model without creating resources",
+		async (inheritMode) => {
+			const id = await parent({
+				contextProjectId: projectId,
+				cwd: worktreePath,
+				defaultDeviceId: "local",
+				traits: ["review", "disabledTools:dangerous-tool"],
+				model: "old-model",
+				aclRootNarratorId: "root",
+			});
+			await rules(id);
+			const beforeProjects = sqlite.query("SELECT COUNT(*) AS n FROM projects").get();
+			const child = await narratorService.forkStandaloneFromTool(
+				id,
+				inheritMode === "fresh" ? "fresh" : "fork",
+				{ inheritMode: inheritMode === "full" ? "full" : undefined, model: "new-model" },
+			);
+			await assertInherited(id, child.id, worktreePath, "local");
+			expect(child.aclRootNarratorId).toBe("root");
+			expect(child.traits).toContain("review");
+			expect(child.model).toBe("new-model");
+			expect(sqlite.query("SELECT COUNT(*) AS n FROM projects").get()).toEqual(beforeProjects);
+		},
+	);
+	test.each(["fresh", "full"] as const)(
+		"%s standalone fork inherits effective project cwd and ACL without widening",
+		async (inheritMode) => {
+			const id = await parent({
+				contextProjectId: projectId,
+				defaultDeviceId: "device-original",
+				cwd: "/remote-context",
+			});
+			await rules(id);
+			const child = await narratorService.forkNarrator(id, null, { inheritMode });
+			await assertInherited(id, child.id, "/remote-context");
+		},
+	);
 	test("selected-message forks inherit the same access and execution profile", async () => {
 		const id = await parent({
 			contextProjectId: projectId,

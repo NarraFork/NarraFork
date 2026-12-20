@@ -35,8 +35,8 @@ import {
 	groupSelectableModels,
 	groupStatus,
 	isModelUnavailable,
-	modelSourceStatus,
 	modelSources,
+	modelSourceStatus,
 } from "../../lib/model-groups";
 import { createModelQueryMatcher, createModelSearchIndex } from "../../lib/model-search";
 import { ModelPriceModal } from "../narrator/model/ModelPriceModal";

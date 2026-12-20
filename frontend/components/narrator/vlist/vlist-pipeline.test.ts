@@ -145,76 +145,78 @@ describe("computeVListLayout", () => {
 		expect(expanded.items[0]!.measured.height).toBeGreaterThan(collapsed.items[0]!.measured.height);
 	});
 
-	it.each([
-		1, 2, 3, 4, 5,
-	] as const)("L%s keeps open reasoning steps and the next row still as a translation splits or merges headings", async (lod) => {
-		const { computeVListLayout } = await import("./vlist-pipeline");
-		const { hostsUnpredictableBlock } = await import("./vlist-unpredictable-blocks");
-		const source =
-			"**First**\n\nStart here.\n\n```mermaid\ngraph TD; A-->B;\n```\n\n**Second**\n\nEnd here.";
-		const longTranslation = `**甲**\n\n${"正文".repeat(1024)}\n\n**乙**\n\n**丙**`;
-		const layout = (text: string, translatedText?: string) => {
-			const messages = [
-				rowWithElements({ id: "step-owner", model: "gpt-5.6", role: "assistant", toolCalls: [] }, [
-					{ type: "reasoning", text, translatedText },
-				]),
-				rowWithElements({ id: "following", role: "user" }, [{ type: "text", text: "next" }]),
-			] as unknown as NarratorMsg[];
-			const units = groupRenderUnits(
-				segmentMessages(messages),
-				lod <= 2,
-			) as unknown as AdapterRenderUnit[];
-			return computeVListLayout(units, {
-				lod,
-				contentWidth: 320,
-				isExpanded: () => true,
-				isTextExpanded: () => true,
-				isRowExpanded: () => true,
-				expandedRows: () => [0, 1],
-			});
-		};
-		const before = layout(source);
-		expect(before.layout.items).toHaveLength(2);
-		const shape = (result: ReturnType<typeof layout>) =>
-			result.items.map(({ spec, measured }) => {
-				const trace = measured as import("./measure/measure-tool-run").MeasuredCollapsibleTrace;
-				return [
-					spec.kind,
-					spec.key,
-					measured.height,
-					trace.header?.count,
-					trace.rows?.map(({ key, unitId, title, expanded, blockHeight }) => ({
-						key,
-						unitId,
-						title,
-						expanded,
-						blockHeight,
-					})),
-				];
-			});
-		for (const translated of [longTranslation, "短译文"]) {
-			const after = layout(source, translated);
-			expect(shape(after)).toEqual(shape(before));
-			expect(after.layout.items[1]?.top).toBe(before.layout.items[1]?.top);
-			const trace = after.items[0]
-				?.measured as import("./measure/measure-tool-run").MeasuredCollapsibleTrace;
-			expect(trace.rows.map((row) => row.expanded)).toEqual([true, true]);
-			expect(trace.rows.every((row) => row.fixedReasoningFrame)).toBe(true);
-			expect(hostsUnpredictableBlock(after.items[0]?.spec.kind ?? "", trace)).toBe(false);
-			expect(trace.rows.map((row) => row.translatedRunText)).toEqual([undefined, translated]);
-		}
-		const plain = "Source without a title. ".repeat(8);
-		const plainBefore = layout(plain);
-		const plainAfter = layout(
-			plain,
-			`${longTranslation}\n\n\`\`\`mermaid\ngraph TD; A-->B;\n\`\`\``,
-		);
-		expect(shape(plainAfter)).toEqual(shape(plainBefore));
-		expect(plainAfter.layout.items[1]?.top).toBe(plainBefore.layout.items[1]?.top);
-		const item = plainAfter.items[0];
-		if (!item) throw new Error("missing reasoning row");
-		expect(hostsUnpredictableBlock(item.spec.kind, item.measured)).toBe(false);
-	});
+	it.each([1, 2, 3, 4, 5] as const)(
+		"L%s keeps open reasoning steps and the next row still as a translation splits or merges headings",
+		async (lod) => {
+			const { computeVListLayout } = await import("./vlist-pipeline");
+			const { hostsUnpredictableBlock } = await import("./vlist-unpredictable-blocks");
+			const source =
+				"**First**\n\nStart here.\n\n```mermaid\ngraph TD; A-->B;\n```\n\n**Second**\n\nEnd here.";
+			const longTranslation = `**甲**\n\n${"正文".repeat(1024)}\n\n**乙**\n\n**丙**`;
+			const layout = (text: string, translatedText?: string) => {
+				const messages = [
+					rowWithElements(
+						{ id: "step-owner", model: "gpt-5.6", role: "assistant", toolCalls: [] },
+						[{ type: "reasoning", text, translatedText }],
+					),
+					rowWithElements({ id: "following", role: "user" }, [{ type: "text", text: "next" }]),
+				] as unknown as NarratorMsg[];
+				const units = groupRenderUnits(
+					segmentMessages(messages),
+					lod <= 2,
+				) as unknown as AdapterRenderUnit[];
+				return computeVListLayout(units, {
+					lod,
+					contentWidth: 320,
+					isExpanded: () => true,
+					isTextExpanded: () => true,
+					isRowExpanded: () => true,
+					expandedRows: () => [0, 1],
+				});
+			};
+			const before = layout(source);
+			expect(before.layout.items).toHaveLength(2);
+			const shape = (result: ReturnType<typeof layout>) =>
+				result.items.map(({ spec, measured }) => {
+					const trace = measured as import("./measure/measure-tool-run").MeasuredCollapsibleTrace;
+					return [
+						spec.kind,
+						spec.key,
+						measured.height,
+						trace.header?.count,
+						trace.rows?.map(({ key, unitId, title, expanded, blockHeight }) => ({
+							key,
+							unitId,
+							title,
+							expanded,
+							blockHeight,
+						})),
+					];
+				});
+			for (const translated of [longTranslation, "短译文"]) {
+				const after = layout(source, translated);
+				expect(shape(after)).toEqual(shape(before));
+				expect(after.layout.items[1]?.top).toBe(before.layout.items[1]?.top);
+				const trace = after.items[0]
+					?.measured as import("./measure/measure-tool-run").MeasuredCollapsibleTrace;
+				expect(trace.rows.map((row) => row.expanded)).toEqual([true, true]);
+				expect(trace.rows.every((row) => row.fixedReasoningFrame)).toBe(true);
+				expect(hostsUnpredictableBlock(after.items[0]?.spec.kind ?? "", trace)).toBe(false);
+				expect(trace.rows.map((row) => row.translatedRunText)).toEqual([undefined, translated]);
+			}
+			const plain = "Source without a title. ".repeat(8);
+			const plainBefore = layout(plain);
+			const plainAfter = layout(
+				plain,
+				`${longTranslation}\n\n\`\`\`mermaid\ngraph TD; A-->B;\n\`\`\``,
+			);
+			expect(shape(plainAfter)).toEqual(shape(plainBefore));
+			expect(plainAfter.layout.items[1]?.top).toBe(plainBefore.layout.items[1]?.top);
+			const item = plainAfter.items[0];
+			if (!item) throw new Error("missing reasoning row");
+			expect(hostsUnpredictableBlock(item.spec.kind, item.measured)).toBe(false);
+		},
+	);
 
 	it("carries the reasoning show-original choice from resolver to measured body", async () => {
 		// End-to-end for the "show original does nothing" defect: the resolver runs in

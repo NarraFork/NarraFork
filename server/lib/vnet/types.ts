@@ -67,10 +67,7 @@ export interface VNetPongMessage {
 }
 
 export type VNetClientMessage =
-	| VNetHelloMessage
-	| VNetRelayPacketMessage
-	| VNetPunchRequestMessage
-	| VNetPongMessage;
+	VNetHelloMessage | VNetRelayPacketMessage | VNetPunchRequestMessage | VNetPongMessage;
 
 export interface VNetWelcomeMessage {
 	type: "welcome";

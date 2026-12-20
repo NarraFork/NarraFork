@@ -26,8 +26,8 @@ import { hooks, narrators, scheduledTasks } from "../db/schema";
 import { logger } from "../lib/logger";
 import { identifyModelValue } from "../lib/model-catalog";
 import {
-	type NarraForkSettings,
 	narraforkDir,
+	type NarraForkSettings,
 	parseModelId,
 	saveSettings,
 	settings,

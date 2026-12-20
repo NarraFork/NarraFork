@@ -132,18 +132,18 @@ describe("an aside reads its host's prompt cache", () => {
 		});
 	});
 
-	test.each([
-		"responses",
-		"completions",
-	] as const)("%s relays route by the borrowed key", async (apiMode) => {
-		const aside = await capture(apiMode, {
-			conversationId: "aside-conversation",
-			promptCacheKey: "host-conversation",
-			history: hostHistory,
-			content: "What does fusing mean here?",
-		});
-		expect(aside.body.prompt_cache_key).toBe("host-conversation");
-	});
+	test.each(["responses", "completions"] as const)(
+		"%s relays route by the borrowed key",
+		async (apiMode) => {
+			const aside = await capture(apiMode, {
+				conversationId: "aside-conversation",
+				promptCacheKey: "host-conversation",
+				history: hostHistory,
+				content: "What does fusing mean here?",
+			});
+			expect(aside.body.prompt_cache_key).toBe("host-conversation");
+		},
+	);
 
 	test("without a borrowed key the conversation is its own cache key", async () => {
 		const host = await capture("codex", {

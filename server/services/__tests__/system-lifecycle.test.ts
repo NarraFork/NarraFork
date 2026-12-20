@@ -189,17 +189,17 @@ describe("system shutdown lifecycle", () => {
 		expect(shutdown).not.toHaveBeenCalled();
 	});
 
-	test.each([
-		{ failCheckpoint: true },
-		{ failShutdown: true },
-	])("failure unfreezes work: %j", async (options) => {
-		const { lifecycle } = harness(options);
-		lifecycle.shutdown();
-		await lifecycle.settled();
-		expect(lifecycle.status().phase).toBe("failed");
-		expect(lifecycle.status().error).toBeString();
-		expect(getUpdateCoordinationStatus().scheduled).toBe(false);
-	});
+	test.each([{ failCheckpoint: true }, { failShutdown: true }])(
+		"failure unfreezes work: %j",
+		async (options) => {
+			const { lifecycle } = harness(options);
+			lifecycle.shutdown();
+			await lifecycle.settled();
+			expect(lifecycle.status().phase).toBe("failed");
+			expect(lifecycle.status().error).toBeString();
+			expect(getUpdateCoordinationStatus().scheduled).toBe(false);
+		},
+	);
 
 	test("rejects unavailable runtimes and automatic update conflicts", () => {
 		expect(harness({ available: false }).lifecycle.prepare().success).toBe(false);

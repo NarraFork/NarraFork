@@ -228,8 +228,7 @@ export async function withDbRetry<T>(
 export function checkIntegrity(sqlite: Database): { ok: boolean; details: string } {
 	try {
 		const result = sqlite.prepare("PRAGMA integrity_check").get() as
-			| { integrity_check: string }
-			| undefined;
+			{ integrity_check: string } | undefined;
 		const status = result?.integrity_check ?? "unknown";
 		const ok = status === "ok";
 		if (!ok) {
@@ -253,8 +252,7 @@ export function checkIntegrity(sqlite: Database): { ok: boolean; details: string
 export function quickCheck(sqlite: Database): { ok: boolean; details: string } {
 	try {
 		const result = sqlite.prepare("PRAGMA quick_check").get() as
-			| { quick_check: string }
-			| undefined;
+			{ quick_check: string } | undefined;
 		const status = result?.quick_check ?? "unknown";
 		const ok = status === "ok";
 		if (!ok) {
@@ -388,8 +386,7 @@ export function recoverWithCli(dbPath: string): boolean {
 		const testDb = new Database(recoveredPath, { readonly: true });
 		try {
 			const result = testDb.prepare("PRAGMA integrity_check").get() as
-				| { integrity_check: string }
-				| undefined;
+				{ integrity_check: string } | undefined;
 			if (result?.integrity_check !== "ok") {
 				logger.error("Recovered DB failed integrity check", {
 					details: result?.integrity_check,

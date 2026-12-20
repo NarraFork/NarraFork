@@ -193,7 +193,8 @@ html[data-nf-wco] .dv-tabs-and-actions-container[data-nf-titlebar-row] {
  * bare div, so without an entry here the drag region swallows its clicks and
  * pressing it moves the window instead of opening the tab list.
  */
-html[data-nf-wco] [data-nf-titlebar-row]
+html[data-nf-wco]
+	[data-nf-titlebar-row]
 	:is(
 		button,
 		a,

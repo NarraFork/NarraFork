@@ -6,8 +6,8 @@ import { createRoot, type Root } from "react-dom/client";
 import type { ContentViewportSnapshot } from "./AutoFollowScroll";
 import {
 	type ContentScrollbarAxis,
-	ContentScrollbars,
 	contentScrollbarGeometry,
+	ContentScrollbars,
 } from "./ContentScrollbars";
 
 const initial: ContentViewportSnapshot = {

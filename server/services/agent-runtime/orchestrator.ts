@@ -4,7 +4,7 @@ import { providerWaitKind, quotaExhaustedCode } from "@shared/agent-protocol/quo
 import { isAutoModelValue } from "@shared/auto-model";
 import { bufferedRowMode, resolveBufferQueueMode } from "@shared/buffer-queue-mode";
 import { serializeCatalogErrorMessage } from "@shared/error-catalog";
-import { type FileReferenceSnapshot, fileReferenceMessageForDisplay } from "@shared/file-reference";
+import { fileReferenceMessageForDisplay, type FileReferenceSnapshot } from "@shared/file-reference";
 import { resolveMcpLoadingMode } from "@shared/mcp-loading-mode";
 import {
 	type MediaContentBlock,
@@ -152,14 +152,14 @@ import {
 } from "../narrator-conversation-identity";
 import { currentCompactMessageId } from "../narrator-epochs";
 import {
-	CriticalEventPersistenceError,
 	clearStreamingSnapshot,
+	CriticalEventPersistenceError,
 	type EventHandlerContext,
 	type EventHooks,
 	persistDetachedToolResult,
 	processEvent,
 } from "../narrator-event-handler";
-import { type ExecuteLoopResult, executeAgentLoop } from "../narrator-executor";
+import { executeAgentLoop, type ExecuteLoopResult } from "../narrator-executor";
 import { resolveNarratorFastMode } from "../narrator-fast-mode";
 import { deliverInjection } from "../narrator-injection";
 import { isFirstUserTurn } from "../narrator-message-count";
@@ -290,8 +290,8 @@ import {
 } from "./plan-approval-restart";
 import {
 	isRuntimeToolAllowed,
-	type RuntimePolicy,
 	runtimeInteractionHint,
+	type RuntimePolicy,
 	runtimeWatchTargets,
 } from "./policy";
 import { preparePrefixRequest, type RequestModelIdentity } from "./prepare-prefix-request";
@@ -560,8 +560,7 @@ export async function runAgentLoopUnlocked(
 	const knowledgeInjectedIds = knowledgeCycleState.ids;
 
 	let pendingWorkingDirectoryRecovery:
-		| { output: string; missingCwd: string; suggestedCwd: string }
-		| undefined;
+		{ output: string; missingCwd: string; suggestedCwd: string } | undefined;
 	/** Wall-clock start of this response turn, for the Stop hook `duration_ms` field. */
 	const loopStartedAt = Date.now();
 	/**
@@ -1426,7 +1425,9 @@ export async function runAgentLoopUnlocked(
 					!active._disabledTools.has("ToolSearch") &&
 					(!currentOAuth || currentOAuth.allowedTools.has("ToolSearch"));
 				const toolCatalogHint = toolSearchAvailable
-					? await (await import("../tool-loading-service"))
+					? await (
+							await import("../tool-loading-service")
+						)
 							.buildToolCatalogHint({
 								narratorId,
 								userId: actingUserId,
@@ -1762,8 +1763,7 @@ export async function runAgentLoopUnlocked(
 			});
 
 			let missingWorkingDirectoryRecovery:
-				| { output: string; missingCwd: string; suggestedCwd: string }
-				| undefined;
+				{ output: string; missingCwd: string; suggestedCwd: string } | undefined;
 
 			const hooks: EventHooks = {
 				onTitleCheck: async (_savedId) => {
@@ -3339,7 +3339,9 @@ export async function runAgentLoopUnlocked(
 				const outlinePlan = active._outlinePlanApproved;
 				active._outlinePlanApproved = undefined;
 				const continuePrompt = outlinePlan
-					? await (await import("../outline-plan-mode")).startApprovedOutlinePlan({
+					? await (
+							await import("../outline-plan-mode")
+						).startApprovedOutlinePlan({
 							narratorId,
 							approved: outlinePlan,
 							locale,

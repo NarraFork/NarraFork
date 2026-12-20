@@ -2,8 +2,8 @@ import { isValidGitHubRepository } from "../github-repository";
 import { isValidReleaseVersion } from "../release-version";
 import {
 	parseRemoteFrontendCapability,
-	type RemoteFrontendCapability,
 	remoteContractObject,
+	type RemoteFrontendCapability,
 } from "./application";
 
 export const REMOTE_FRONTEND_MANIFEST_MAX_BYTES = 1024 * 1024;

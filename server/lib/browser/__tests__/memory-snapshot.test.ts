@@ -15,7 +15,6 @@ import {
 	type SnapshotConnection,
 	type SnapshotRequest,
 } from "../memory-snapshot-worker";
-
 import { installMemoryWorker } from "./memory-worker.fixture";
 
 afterEach(() => mock.restore());

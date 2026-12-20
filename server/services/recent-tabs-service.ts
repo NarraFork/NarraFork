@@ -29,13 +29,13 @@ import {
 	type RecentTabFolderColor,
 	type RecentTabFolderIcon,
 	type RecentTabRuntimePatch,
-	type RecentTabStateResult,
 	type RecentTabsDelta,
 	type RecentTabsMutationResult,
 	type RecentTabsOperation,
 	type RecentTabsPageResult,
 	type RecentTabsRuntimeResult,
 	type RecentTabsSection,
+	type RecentTabStateResult,
 	type RecentTabType,
 } from "@shared/recent-tabs";
 import { and, asc, desc, eq, gt, inArray, isNull, ne, notInArray, or, sql } from "drizzle-orm";

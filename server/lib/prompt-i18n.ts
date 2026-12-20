@@ -93,10 +93,7 @@ export {
 	selectActionableDependencies,
 } from "./prompts/setup-assistant";
 export type { BuiltinSubagentType, SubagentType } from "./prompts/subagents";
-export {
-	getSubagentCommunicationHint,
-	getSubagentPrompt,
-} from "./prompts/subagents";
+export { getSubagentCommunicationHint, getSubagentPrompt } from "./prompts/subagents";
 export {
 	getBlockedTaskActionInstruction,
 	getDynamicSpecSystemReminder,

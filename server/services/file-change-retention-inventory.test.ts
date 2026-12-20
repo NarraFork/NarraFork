@@ -5,12 +5,12 @@ import { FILE_CHANGE_LIMITS } from "@shared/file-change-protocol";
 import { is } from "drizzle-orm";
 import { getTableConfig, SQLiteTable } from "drizzle-orm/sqlite-core";
 import {
+	FILE_CHANGE_RETENTION_INVENTORY_LIMITS as LIMITS,
 	FileChangeRetentionInventory,
 	type FileChangeRetentionInventoryCursor,
 	type FileChangeRetentionInventoryOptions,
 	type FileChangeRetentionInventoryPage,
 	type FileChangeRetentionInventoryRoot,
-	FILE_CHANGE_RETENTION_INVENTORY_LIMITS as LIMITS,
 } from "./file-change-retention-inventory";
 
 // All current blob FK roots and typed state columns are present. Deliberately no
@@ -127,9 +127,11 @@ beforeEach(() => {
 	sqlite.exec("PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 0;");
 	sqlite.exec(DDL);
 	sqlite
-		.query(`INSERT INTO file_change_storage_budgets
+		.query(
+			`INSERT INTO file_change_storage_budgets
 	 (id,namespace_key,status,quota_bytes,generation,reconciled_at,updated_at)
-	 VALUES ('file-change-blobs',?,'ready',?,1,?,?)`)
+	 VALUES ('file-change-blobs',?,'ready',?,1,?,?)`,
+		)
 		.run(NAMESPACE, FILE_CHANGE_LIMITS.blobSoftQuotaBytes, NOW, NOW);
 	queries = [];
 	afterRead = undefined;
@@ -192,9 +194,11 @@ function blob(
 ) {
 	const hash = digest(n);
 	sqlite
-		.query(`INSERT INTO file_change_blobs
+		.query(
+			`INSERT INTO file_change_blobs
 	 (id,digest,size_bytes,storage_key,status,lease_until,gc_generation,created_at,updated_at)
-	 VALUES (?,?,3,?,?,?,?,?,?)`)
+	 VALUES (?,?,3,?,?,?,?,?,?)`,
+		)
 		.run(
 			options.id ?? `blob-${n}`,
 			hash,
@@ -320,8 +324,10 @@ describe("read-only blob retention inventory", () => {
 		].entries()) {
 			const id = `operation-${i}`;
 			sqlite
-				.query(`INSERT INTO file_change_operations (id,source_kind,source_id,narrator_id,execution_outcome,settlement)
-			 VALUES (?,?,?,NULL,?,?)`)
+				.query(
+					`INSERT INTO file_change_operations (id,source_kind,source_id,narrator_id,execution_outcome,settlement)
+			 VALUES (?,?,?,NULL,?,?)`,
+				)
 				.run(
 					id,
 					scenario === "reverted" ? "revert" : "tool",
@@ -539,8 +545,10 @@ describe("read-only blob retention inventory", () => {
 			}),
 		).rejects.toMatchObject({ code: "namespace_mismatch" });
 		sqlite
-			.query(`INSERT INTO file_change_storage_budgets(id,namespace_key,status,quota_bytes,generation,reconciled_at,updated_at)
-		 VALUES ('extra','another-source','ready',0,1,?,?)`)
+			.query(
+				`INSERT INTO file_change_storage_budgets(id,namespace_key,status,quota_bytes,generation,reconciled_at,updated_at)
+		 VALUES ('extra','another-source','ready',0,1,?,?)`,
+			)
 			.run(NOW, NOW);
 		await expect(readPage()).rejects.toMatchObject({ code: "namespace_mismatch" });
 		await expect(

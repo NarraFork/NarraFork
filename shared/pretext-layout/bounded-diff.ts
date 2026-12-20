@@ -102,7 +102,7 @@ function collect(a: string[], b: string[], path: Uint8Array): Change[] {
 /** A terminator belongs to its line. Check the budget even on a million blank lines. */
 function tokenizeLines(text: string, deadline: number): string[] | null {
 	const tokens: string[] = [];
-	for (let start = 0; start < text.length; ) {
+	for (let start = 0; start < text.length;) {
 		if ((tokens.length & 4095) === 0 && performance.now() >= deadline) return null;
 		const newline = text.indexOf("\n", start);
 		const end = newline < 0 ? text.length : newline + 1;

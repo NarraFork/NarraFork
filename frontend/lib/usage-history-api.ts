@@ -14,7 +14,6 @@ import type {
 	UsageStackedTimeSeriesResponse,
 	UserUsageTotalsResponse,
 } from "@frontend/types/usage-history";
-
 import { ApiError, authorizedFetch, readFetchError } from "./api/client";
 
 async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {

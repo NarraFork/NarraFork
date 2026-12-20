@@ -44,9 +44,8 @@ const {
 const { generateId } = await import("../../lib/id");
 const { narratorService } = await import("../../services/narrator-service");
 const work = await import("../../services/teams/work-items");
-const { capReviewSummaries, resetWorkStatCacheForTests } = await import(
-	"../../services/teams/team-work-view"
-);
+const { capReviewSummaries, resetWorkStatCacheForTests } =
+	await import("../../services/teams/team-work-view");
 const board = await import("../../services/teams/team-board");
 const {
 	TEAM_EVENT_DETAIL_PREVIEW_CHARS,

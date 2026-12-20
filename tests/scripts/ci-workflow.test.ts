@@ -556,24 +556,24 @@ describe("generic CI workflow", () => {
 		);
 	});
 
-	test.each([
-		"update-first",
-		"install-first",
-	] as const)("switches signed Ubuntu mirrors after %s failure without dropping dependencies", (mode) => {
-		const { result, script, sources, actual, trace } = aptMirrorScenario(mode);
-		expect(result.stderr).toBe("");
-		expect(result.status).toBe(0);
-		expect(actual).toBe(
-			sources.replace(/^URIs:.*$/gm, "URIs: https://azure.archive.ubuntu.com/ubuntu/"),
-		);
-		expect(trace).toEqual([
-			"update https://archive.ubuntu.com/ubuntu/",
-			...(mode === "install-first" ? ["install https://archive.ubuntu.com/ubuntu/"] : []),
-			"update https://azure.archive.ubuntu.com/ubuntu/",
-			"install https://azure.archive.ubuntu.com/ubuntu/",
-		]);
-		expect(script).not.toMatch(/allow-unauthenticated|trusted=yes|Check-Valid-Until=false/);
-	});
+	test.each(["update-first", "install-first"] as const)(
+		"switches signed Ubuntu mirrors after %s failure without dropping dependencies",
+		(mode) => {
+			const { result, script, sources, actual, trace } = aptMirrorScenario(mode);
+			expect(result.stderr).toBe("");
+			expect(result.status).toBe(0);
+			expect(actual).toBe(
+				sources.replace(/^URIs:.*$/gm, "URIs: https://azure.archive.ubuntu.com/ubuntu/"),
+			);
+			expect(trace).toEqual([
+				"update https://archive.ubuntu.com/ubuntu/",
+				...(mode === "install-first" ? ["install https://archive.ubuntu.com/ubuntu/"] : []),
+				"update https://azure.archive.ubuntu.com/ubuntu/",
+				"install https://azure.archive.ubuntu.com/ubuntu/",
+			]);
+			expect(script).not.toMatch(/allow-unauthenticated|trusted=yes|Check-Valid-Until=false/);
+		},
+	);
 
 	test("touches neither apt nor its mirrors when the runner image has every tool", () => {
 		const { result, sources, actual, trace } = aptMirrorScenario("none-missing");

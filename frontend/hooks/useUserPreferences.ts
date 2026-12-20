@@ -1,7 +1,7 @@
 import {
 	APPEARANCE_KEYS,
-	type AppearancePreferenceKey,
 	appearanceDefinition,
+	type AppearancePreferenceKey,
 } from "@shared/appearance-preferences";
 import {
 	type MutateOptions,

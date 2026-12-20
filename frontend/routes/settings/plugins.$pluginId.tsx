@@ -39,7 +39,6 @@ import { PluginDiagnosticsPanel } from "../../components/plugins-admin/PluginDia
 import { PluginProviderConfigPanel } from "../../components/plugins-admin/PluginProviderConfigPanel";
 import { PluginSettingsSurfacePanel } from "../../components/plugins-admin/PluginSettingsSurfacePanel";
 import { PluginStatusBadge } from "../../components/plugins-admin/PluginStatusBadge";
-
 import {
 	pluginKeys,
 	useActivatePlugin,

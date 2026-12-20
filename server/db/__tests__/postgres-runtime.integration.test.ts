@@ -29,8 +29,8 @@ import { withPostgres } from "../../../tests/db/pg-test-harness";
 import {
 	DATABASE_BACKEND_ENV,
 	DATABASE_URL_ENV,
-	type ResolvedPostgresConfig,
 	resolveDatabaseBackendConfig,
+	type ResolvedPostgresConfig,
 	startPostgresRuntime,
 } from "../postgres-runtime";
 

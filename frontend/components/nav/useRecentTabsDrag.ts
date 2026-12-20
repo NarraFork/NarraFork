@@ -31,9 +31,9 @@ import {
 	type FolderViewOptions,
 	planRecentTabDrop,
 	projectRecentTabDragOrder,
+	recentTabDragMeasuredRow,
 	type RecentTabDragModel,
 	type RecentTabDragPlan,
-	recentTabDragMeasuredRow,
 	recentTabDragSource,
 } from "./recent-tab-drag-model";
 import {

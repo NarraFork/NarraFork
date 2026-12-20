@@ -25,10 +25,7 @@ import {
 import { TargetPathInput } from "./TargetPathInput";
 
 export type PermissionRuleKind =
-	| "directoryWhitelist"
-	| "directoryBlacklist"
-	| "commandWhitelist"
-	| "commandBlacklist";
+	"directoryWhitelist" | "directoryBlacklist" | "commandWhitelist" | "commandBlacklist";
 
 export interface PermissionRuleValue {
 	id?: string;

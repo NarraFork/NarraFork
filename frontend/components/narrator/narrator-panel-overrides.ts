@@ -17,7 +17,7 @@
  */
 
 import { DEFAULT_CONTEXT_THRESHOLDS } from "@shared/context-thresholds";
-import { type MessageWithBody, messageBody } from "@shared/narrator-blocks/message-blocks";
+import { messageBody, type MessageWithBody } from "@shared/narrator-blocks/message-blocks";
 import { isNugPaymentContext } from "@shared/nug-payment";
 import type { AsyncQuestion } from "../../types/narrator";
 import type { ContentBlock } from "./narrator-panel-types";

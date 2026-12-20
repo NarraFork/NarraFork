@@ -85,8 +85,8 @@ import {
 } from "../narrator-panel-visibility";
 import { usePanelHeaderControls } from "../panels/panel-header-controls";
 import {
-	type FilePanelParams,
 	filePanelBaseName,
+	type FilePanelParams,
 	filePanelResourceId,
 	type KnowledgePanelParams,
 	type NarratorBoundPanelParams,

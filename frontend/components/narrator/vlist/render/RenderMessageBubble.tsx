@@ -212,8 +212,7 @@ function CommandBubble({
 	openAttachmentLabel?: string;
 }) {
 	const bodyBlock = measured.blocks.find((block) => block.kind === "code") as
-		| PreparedCodeBlock
-		| undefined;
+		PreparedCodeBlock | undefined;
 	const lines = useMemo(() => {
 		if (!bodyBlock || !measured.expanded) return [];
 		return layoutWithLines(bodyBlock.prepared, measured.contentWidth, bodyBlock.lineHeight).lines;

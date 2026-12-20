@@ -6,9 +6,9 @@ import type { PublicationRun } from "./publication-outbox";
 import {
 	AGENT_RESULT_JSON_MAX_BYTES,
 	AGENT_RESULT_OUTPUT_CHARS,
+	agentSourceResultRef,
 	type AgentTerminalResult,
 	type AgentTerminalResultReadOptions,
-	agentSourceResultRef,
 	decodeAgentTerminalSnapshot,
 	decodeRunAssistantProjection,
 	parseRunSourceBoundary,

@@ -49,19 +49,23 @@ export function readSqliteModelHistorySignature(
 ): ModelHistorySignature {
 	try {
 		const row = sqlite
-			.query<{ revision: number; catalogIdentity: number }, [string]>(`
+			.query<{ revision: number; catalogIdentity: number }, [string]>(
+				`
 			SELECT ${modelHistoryRevisionSql("n")} AS revision,
 			 (SELECT schema_version FROM pragma_schema_version) AS "catalogIdentity"
-			 FROM narrators n WHERE n.id = ? LIMIT 1`)
+			 FROM narrators n WHERE n.id = ? LIMIT 1`,
+			)
 			.get(narratorId);
 		if (!row) return { revision: "-1", trusted: false };
 		let contract = sqliteContracts.get(sqlite);
 		if (!contract || contract.catalogIdentity !== row.catalogIdentity) {
 			const qualification = sqlite
-				.query<{ contract: string | null; triggers: number }, []>(`
+				.query<{ contract: string | null; triggers: number }, []>(
+					`
 				SELECT
 				 (SELECT installed_version FROM model_history_revision_contracts WHERE id = 'model-history') AS contract,
-				 (SELECT count(*) FROM sqlite_schema WHERE type = 'trigger' AND (${sqliteTriggerPredicate})) AS triggers`)
+				 (SELECT count(*) FROM sqlite_schema WHERE type = 'trigger' AND (${sqliteTriggerPredicate})) AS triggers`,
+				)
 				.get();
 			contract = {
 				catalogIdentity: row.catalogIdentity,

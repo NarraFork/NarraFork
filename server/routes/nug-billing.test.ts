@@ -297,35 +297,33 @@ test("binding ownership, provider/order scope and missing pre-upgrade contexts f
 	expect(calls).toHaveLength(1);
 });
 
-test.each([
-	"create",
-	"poll",
-	"repay",
-	"quota",
-])("%s verifies identity again after a controlled late gateway answer", async (stage) => {
-	const bound = stage === "create" ? undefined : await created();
-	const entered = deferred<void>();
-	const answer = deferred<Response>();
-	gateway = () => {
-		entered.resolve();
-		return answer.promise;
-	};
-	const task = bound
-		? stage === "quota"
-			? paymentQuota(bound)
-			: query(bound, stage === "repay")
-		: create();
-	await entered.promise;
-	store.update(first.id, { apiKey: "replaced-during-gateway-call" });
-	answer.resolve(order());
-	const response = await task;
-	expect(response.status).toBe(409);
-	const text = await response.text();
-	expect(text).not.toContain("pay_url");
-	expect(text).not.toContain(A);
-	expect(text).not.toContain('binding":');
-	expect(calls.every((call) => call.authorization === `Bearer ${A}`)).toBe(true);
-});
+test.each(["create", "poll", "repay", "quota"])(
+	"%s verifies identity again after a controlled late gateway answer",
+	async (stage) => {
+		const bound = stage === "create" ? undefined : await created();
+		const entered = deferred<void>();
+		const answer = deferred<Response>();
+		gateway = () => {
+			entered.resolve();
+			return answer.promise;
+		};
+		const task = bound
+			? stage === "quota"
+				? paymentQuota(bound)
+				: query(bound, stage === "repay")
+			: create();
+		await entered.promise;
+		store.update(first.id, { apiKey: "replaced-during-gateway-call" });
+		answer.resolve(order());
+		const response = await task;
+		expect(response.status).toBe(409);
+		const text = await response.text();
+		expect(text).not.toContain("pay_url");
+		expect(text).not.toContain(A);
+		expect(text).not.toContain('binding":');
+		expect(calls.every((call) => call.authorization === `Bearer ${A}`)).toBe(true);
+	},
+);
 
 test("opaque bindings expire and per-user capacity is reserved before a create RPC", async () => {
 	const entered = deferred<void>();
@@ -353,54 +351,54 @@ test("opaque bindings expire and per-user capacity is reserved before a create R
 	expect(calls).toHaveLength(51);
 });
 
-test.each([
-	false,
-	true,
-])("post-payment balance uses A and cannot overwrite B's provider view (reordered: %s)", async (reordered) => {
-	setNugCachedQuota(ID, {
-		balance: 0,
-		totalGranted: 0,
-		detailedQuotaBalance: null,
-		fetchedAt: Date.now(),
-	});
-	const bound = await created();
-	if (reordered) store.reorder(nugKeyOwner(ID), [second.id, first.id]);
-	setNugCachedQuota(ID, {
-		balance: 77,
-		totalGranted: 88,
-		detailedQuotaBalance: null,
-		fetchedAt: Date.now(),
-	});
-	if (reordered) {
-		store.update(second.id, { disabled: true });
-		expect(autoSourceFacts(ID).available).toBe(false);
-		store.update(second.id, { disabled: false });
-	}
-	gateway = (call) =>
-		call.url.endsWith("/v1/quota")
-			? Response.json({ balance: 11, totalGranted: 22 })
-			: order(bound.id, "paid");
-	expect((await (await query(bound)).json()).order.status).toBe("paid");
-	const response = await paymentQuota(bound);
-	expect(response.status).toBe(200);
-	expect(await response.json()).toMatchObject({
-		balance: 11,
-		totalGranted: 22,
-		paymentCredentialIsPrimary: !reordered,
-	});
-	expect(getNugCachedQuota(ID)?.balance).toBe(reordered ? 77 : 11);
-	expect(getNugQuotaSnapshot(ID, first.id)?.snapshot?.balances[0]?.remaining).toBe(11);
-	if (reordered) {
-		expect(getNugQuotaSnapshot(ID, second.id)?.snapshot?.balances[0]?.remaining).toBe(77);
-		store.update(second.id, { disabled: true });
-		expect(autoSourceFacts(ID).available).toBe(true);
-	}
-	expect(calls.map((call) => call.authorization)).toEqual(Array(3).fill(`Bearer ${A}`));
-	expect((await paymentQuota(bound, "another-local-user")).status).toBe(404);
-	store.update(first.id, { apiKey: "replaced-after-payment" });
-	expect((await paymentQuota(bound)).status).toBe(409);
-	expect(calls).toHaveLength(3);
-});
+test.each([false, true])(
+	"post-payment balance uses A and cannot overwrite B's provider view (reordered: %s)",
+	async (reordered) => {
+		setNugCachedQuota(ID, {
+			balance: 0,
+			totalGranted: 0,
+			detailedQuotaBalance: null,
+			fetchedAt: Date.now(),
+		});
+		const bound = await created();
+		if (reordered) store.reorder(nugKeyOwner(ID), [second.id, first.id]);
+		setNugCachedQuota(ID, {
+			balance: 77,
+			totalGranted: 88,
+			detailedQuotaBalance: null,
+			fetchedAt: Date.now(),
+		});
+		if (reordered) {
+			store.update(second.id, { disabled: true });
+			expect(autoSourceFacts(ID).available).toBe(false);
+			store.update(second.id, { disabled: false });
+		}
+		gateway = (call) =>
+			call.url.endsWith("/v1/quota")
+				? Response.json({ balance: 11, totalGranted: 22 })
+				: order(bound.id, "paid");
+		expect((await (await query(bound)).json()).order.status).toBe("paid");
+		const response = await paymentQuota(bound);
+		expect(response.status).toBe(200);
+		expect(await response.json()).toMatchObject({
+			balance: 11,
+			totalGranted: 22,
+			paymentCredentialIsPrimary: !reordered,
+		});
+		expect(getNugCachedQuota(ID)?.balance).toBe(reordered ? 77 : 11);
+		expect(getNugQuotaSnapshot(ID, first.id)?.snapshot?.balances[0]?.remaining).toBe(11);
+		if (reordered) {
+			expect(getNugQuotaSnapshot(ID, second.id)?.snapshot?.balances[0]?.remaining).toBe(77);
+			store.update(second.id, { disabled: true });
+			expect(autoSourceFacts(ID).available).toBe(true);
+		}
+		expect(calls.map((call) => call.authorization)).toEqual(Array(3).fill(`Bearer ${A}`));
+		expect((await paymentQuota(bound, "another-local-user")).status).toBe(404);
+		store.update(first.id, { apiKey: "replaced-after-payment" });
+		expect((await paymentQuota(bound)).status).toBe(409);
+		expect(calls).toHaveLength(3);
+	},
+);
 
 test("payment quota stores raw missing numbers as unknown before legacy response normalization", async () => {
 	const bound = await created();

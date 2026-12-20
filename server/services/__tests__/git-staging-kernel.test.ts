@@ -18,10 +18,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import {
+	GIT_STAGING_LIMITS as LIMITS,
 	GIT_STAGING_UNASSIGNED_LIST_ID,
 	GIT_STAGING_UNASSIGNED_LIST_NAME,
 	type GitStagingAction,
-	GIT_STAGING_LIMITS as LIMITS,
 } from "../../../shared/git-staging-lists";
 import { parseUnifiedDiff } from "../../../shared/pretext-layout/parse-unified-diff";
 import { WorkerHandle } from "../../lib/worker-runtime/lifecycle";
@@ -1764,69 +1764,70 @@ test("recovery cancels an expired reservation interrupted before Git invocation"
 	}
 });
 
-test.each([
-	"unpublished",
-	"published",
-	"foreign",
-])("pre-invocation recovery respects durable native lock ownership (%s)", async (phase) => {
-	await file("a", "selected\n");
-	await act({ action: "init" });
-	const repo = await resolveGitStagingRepository(root);
-	const lockPath = `${repo.index}.lock`;
-	const retainedLock = join(root, "retained-native.lock");
-	let saved: { id: string; evidence_json: string } | undefined;
-	const original = processes.stagingGit;
-	const mock = spyOn(processes, "stagingGit").mockImplementation(async (cwd, args, options) => {
-		if (!saved && args[0] === "rev-parse" && (await lstat(lockPath).catch(() => null))) {
-			const read = await db();
-			try {
-				saved = read
-					.query("SELECT id,evidence_json FROM commit_operations WHERE status='prepared'")
-					.get() as typeof saved;
-			} finally {
-				read.close();
+test.each(["unpublished", "published", "foreign"])(
+	"pre-invocation recovery respects durable native lock ownership (%s)",
+	async (phase) => {
+		await file("a", "selected\n");
+		await act({ action: "init" });
+		const repo = await resolveGitStagingRepository(root);
+		const lockPath = `${repo.index}.lock`;
+		const retainedLock = join(root, "retained-native.lock");
+		let saved: { id: string; evidence_json: string } | undefined;
+		const original = processes.stagingGit;
+		const mock = spyOn(processes, "stagingGit").mockImplementation(async (cwd, args, options) => {
+			if (!saved && args[0] === "rev-parse" && (await lstat(lockPath).catch(() => null))) {
+				const read = await db();
+				try {
+					saved = read
+						.query("SELECT id,evidence_json FROM commit_operations WHERE status='prepared'")
+						.get() as typeof saved;
+				} finally {
+					read.close();
+				}
+				await link(lockPath, retainedLock);
+				throw new Error("interrupted after native lock publication");
 			}
-			await link(lockPath, retainedLock);
-			throw new Error("interrupted after native lock publication");
-		}
-		return original(cwd, args, options);
-	});
-	restores.push(() => mock.mockRestore());
-	await expect(commit(await active())).rejects.toThrow("interrupted after native lock publication");
-	mock.mockRestore();
-	if (!saved) throw new Error("Missing durable preparation evidence");
-	if (phase === "published") await link(retainedLock, lockPath);
-	else if (phase === "foreign") await writeFile(lockPath, "foreign writer");
-	await rm(retainedLock);
-	const store = await ChangelistStore.open(repo);
-	if (!store) throw new Error("Missing fixture store");
-	try {
-		const evidence = JSON.parse(saved.evidence_json);
-		evidence.leaseUntil = 0;
-		await store.transaction(() => {
-			store.db
-				.query("UPDATE commit_operations SET status='prepared',evidence_json=? WHERE id=?")
-				.run(JSON.stringify(evidence), saved?.id as string);
-			store.db.query("UPDATE workspace_state SET state='recovering'").run();
+			return original(cwd, args, options);
 		});
-		if (phase === "foreign") {
-			await expect(act({ action: "recover", operationId: saved.id })).rejects.toMatchObject({
-				code: "GIT_STAGING_LOCKED",
+		restores.push(() => mock.mockRestore());
+		await expect(commit(await active())).rejects.toThrow(
+			"interrupted after native lock publication",
+		);
+		mock.mockRestore();
+		if (!saved) throw new Error("Missing durable preparation evidence");
+		if (phase === "published") await link(retainedLock, lockPath);
+		else if (phase === "foreign") await writeFile(lockPath, "foreign writer");
+		await rm(retainedLock);
+		const store = await ChangelistStore.open(repo);
+		if (!store) throw new Error("Missing fixture store");
+		try {
+			const evidence = JSON.parse(saved.evidence_json);
+			evidence.leaseUntil = 0;
+			await store.transaction(() => {
+				store.db
+					.query("UPDATE commit_operations SET status='prepared',evidence_json=? WHERE id=?")
+					.run(JSON.stringify(evidence), saved?.id as string);
+				store.db.query("UPDATE workspace_state SET state='recovering'").run();
 			});
-			expect(await readFile(lockPath, "utf8")).toBe("foreign writer");
-		} else {
-			expect((await act({ action: "recover", operationId: saved.id })).outcome).toBe("applied");
-			await expect(lstat(lockPath)).rejects.toMatchObject({ code: "ENOENT" });
-			expect(store.pending()).toBeNull();
-			await git("add", "--", "a");
-			await git("reset", "--quiet", "--", "a");
-			expect((await act({ action: "sync" })).outcome).toBe("applied");
-			expect((await commit(await active())).outcome).toBe("applied");
+			if (phase === "foreign") {
+				await expect(act({ action: "recover", operationId: saved.id })).rejects.toMatchObject({
+					code: "GIT_STAGING_LOCKED",
+				});
+				expect(await readFile(lockPath, "utf8")).toBe("foreign writer");
+			} else {
+				expect((await act({ action: "recover", operationId: saved.id })).outcome).toBe("applied");
+				await expect(lstat(lockPath)).rejects.toMatchObject({ code: "ENOENT" });
+				expect(store.pending()).toBeNull();
+				await git("add", "--", "a");
+				await git("reset", "--quiet", "--", "a");
+				expect((await act({ action: "sync" })).outcome).toBe("applied");
+				expect((await commit(await active())).outcome).toBe("applied");
+			}
+		} finally {
+			store.close();
 		}
-	} finally {
-		store.close();
-	}
-});
+	},
+);
 
 test("a recovered preparation cannot publish its native lock after losing the fence", async () => {
 	await file("a", "selected\n");

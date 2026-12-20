@@ -26,8 +26,8 @@ import {
 	getPostgresRuntimeQueue,
 	LegacySourceChangedError,
 	probeRuntimeQueueSchema,
-	RuntimeQueueSchemaPendingError,
 	requirePostgresRuntimeQueue,
+	RuntimeQueueSchemaPendingError,
 	setPostgresRuntimeQueue,
 } from "./postgres-runtime-queue";
 

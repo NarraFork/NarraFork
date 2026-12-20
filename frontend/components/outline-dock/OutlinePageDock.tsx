@@ -66,8 +66,8 @@ import { outlineRouterLink } from "../../lib/outline-router";
 import { DockviewSurface } from "../dockview";
 import { bindDockWcoControls } from "../dockview/dock-wco";
 import { NarratorDockContext } from "../narrator/dock/NarratorDockContext";
-import { OutlineDockPanel } from "../narrator/dock/OutlineDockPanel";
 import { findOutlinePanel, navigateOutlinePanel } from "../narrator/dock/outline-dock";
+import { OutlineDockPanel } from "../narrator/dock/OutlineDockPanel";
 import { DockviewNarratorPanelVisibilityProvider } from "../narrator/narrator-panel-visibility";
 import type { OutlinePanelParams } from "../narrator/panels/panel-kind";
 import {
@@ -75,9 +75,9 @@ import {
 	usePanelGeometryReady,
 	usePanelHeaderDrag,
 } from "../narrator/panels/shared";
-import { OutlineSurface, type OutlineSurfaceLoaded } from "../outline/OutlineSurface";
 import { OutlineHostProvider } from "../outline/outline-host";
 import type { OutlineLinkProps, OutlineTarget } from "../outline/outline-nav";
+import { OutlineSurface, type OutlineSurfaceLoaded } from "../outline/OutlineSurface";
 import {
 	applyOutlinePageDock,
 	OUTLINE_PAGE_CLOSE_PROTECTED,
@@ -87,8 +87,8 @@ import {
 } from "./outline-page-layout";
 import {
 	DiscussPageButton,
-	OutlinePageSessionsMenu,
 	outlinePageReference,
+	OutlinePageSessionsMenu,
 } from "./outline-page-sessions";
 
 const NarratorPanel = lazy(() =>

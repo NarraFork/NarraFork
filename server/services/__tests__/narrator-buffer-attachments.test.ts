@@ -1,4 +1,4 @@
-import * as pool from "../../lib/db-worker/pool";
+import { afterAll, afterEach, beforeAll, describe, expect, mock, spyOn, test } from "bun:test";
 /**
  * Attachments of a queued (buffered) message: what clients can see, and what an
  * in-place edit does to the files on disk.
@@ -26,8 +26,6 @@ import * as pool from "../../lib/db-worker/pool";
  * (`bun test server/services/__tests__/narrator-buffer-attachments.test.ts`) to
  * see the authoritative green result.
  */
-
-import { afterAll, afterEach, beforeAll, describe, expect, mock, spyOn, test } from "bun:test";
 import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -35,6 +33,7 @@ import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { getTestDb } from "../../../tests/setup";
 import { narratorBufferedMessages, narrators } from "../../db/schema";
+import * as pool from "../../lib/db-worker/pool";
 import type { PostgresRuntimeQueue } from "../agent-runtime/postgres-runtime-queue";
 import { bindRuntimeQueue } from "../agent-runtime/runtime-queue-port";
 import { captureWorkerRejectionThrower, getNarratorWorkerTestDb } from "./narrator-worker-fixture";
@@ -78,14 +77,12 @@ const {
 	updateBufferedMessage,
 } = await import("../narrator-buffer");
 const { activeNarrators } = await import("../narrator-session-state");
-const { getImagePath, saveUploadedImage, setUploadsDirForTests } = await import(
-	"../../lib/uploads"
-);
+const { getImagePath, saveUploadedImage, setUploadsDirForTests } =
+	await import("../../lib/uploads");
 // Staging resolves its root from NARRAFORK_HOME (set to HOME above), so staged
 // uploads in these tests land in the same isolated temp tree.
-const { findStagedAttachment, stageAttachment, stagedAttachmentAsFile } = await import(
-	"../../lib/attachment-staging"
-);
+const { findStagedAttachment, stageAttachment, stagedAttachmentAsFile } =
+	await import("../../lib/attachment-staging");
 
 test("composer layout survives cold durable queue projection, summary stays small, and legacy edits clear it", async () => {
 	const document = {
@@ -965,62 +962,65 @@ describe("persistent staging ownership", () => {
 		(["queued", "claimed", "failed", "materialized", "cancelled"] as const).flatMap((state) =>
 			(["row", "staging"] as const).map((identity) => [state, identity] as const),
 		),
-	)("cleanup of %s by %s id uses only owner primary keys and respects leases", async (state, identity) => {
-		const pushed = await enqueueBufferedMessage(
-			NARRATOR_ID,
-			"cleanup",
-			undefined,
-			null,
-			null,
-			null,
-			[textFile("cleanup.md", "leased payload")],
-		);
-		const [message] = await getBufferedMessages(NARRATOR_ID);
-		const stagingId = message._stagingId as string;
-		const directory = join(HOME, "buffered-files", stagingId);
-		db.update(narratorBufferedMessages)
-			.set({ state })
-			.where(eq(narratorBufferedMessages.id, pushed.id))
-			.run();
-		const { queries, probe } = observeCleanupReads();
-		try {
-			await cleanupBufferedTextFiles(identity === "row" ? pushed.id : stagingId);
-			expectOwnershipQueries(queries, identity === "row" ? 1 : 2);
-			expect(existsSync(directory)).toBe(["queued", "claimed", "failed"].includes(state));
-		} finally {
-			probe.mockRestore();
-		}
-	});
+	)(
+		"cleanup of %s by %s id uses only owner primary keys and respects leases",
+		async (state, identity) => {
+			const pushed = await enqueueBufferedMessage(
+				NARRATOR_ID,
+				"cleanup",
+				undefined,
+				null,
+				null,
+				null,
+				[textFile("cleanup.md", "leased payload")],
+			);
+			const [message] = await getBufferedMessages(NARRATOR_ID);
+			const stagingId = message._stagingId as string;
+			const directory = join(HOME, "buffered-files", stagingId);
+			db.update(narratorBufferedMessages)
+				.set({ state })
+				.where(eq(narratorBufferedMessages.id, pushed.id))
+				.run();
+			const { queries, probe } = observeCleanupReads();
+			try {
+				await cleanupBufferedTextFiles(identity === "row" ? pushed.id : stagingId);
+				expectOwnershipQueries(queries, identity === "row" ? 1 : 2);
+				expect(existsSync(directory)).toBe(["queued", "claimed", "failed"].includes(state));
+			} finally {
+				probe.mockRestore();
+			}
+		},
+	);
 
-	test.each([
-		"missing",
-		"null",
-	])("cleanup retains unknown %s-marker staging, but a terminal row id still cleans it", async (marker) => {
-		const pushed = await enqueueBufferedMessage(
-			NARRATOR_ID,
-			"legacy",
-			undefined,
-			null,
-			null,
-			null,
-			[textFile("legacy.md", "retained until owner is known")],
-		);
-		const [message] = await getBufferedMessages(NARRATOR_ID);
-		const stagingId = message._stagingId as string;
-		const directory = join(HOME, "buffered-files", stagingId);
-		const markerPath = join(directory, ".mailbox-owner.json");
-		if (marker === "missing") rmSync(markerPath);
-		else writeFileSync(markerPath, JSON.stringify({ rowId: null }));
-		db.update(narratorBufferedMessages)
-			.set({ state: "materialized" })
-			.where(eq(narratorBufferedMessages.id, pushed.id))
-			.run();
+	test.each(["missing", "null"])(
+		"cleanup retains unknown %s-marker staging, but a terminal row id still cleans it",
+		async (marker) => {
+			const pushed = await enqueueBufferedMessage(
+				NARRATOR_ID,
+				"legacy",
+				undefined,
+				null,
+				null,
+				null,
+				[textFile("legacy.md", "retained until owner is known")],
+			);
+			const [message] = await getBufferedMessages(NARRATOR_ID);
+			const stagingId = message._stagingId as string;
+			const directory = join(HOME, "buffered-files", stagingId);
+			const markerPath = join(directory, ".mailbox-owner.json");
+			if (marker === "missing") rmSync(markerPath);
+			else writeFileSync(markerPath, JSON.stringify({ rowId: null }));
+			db.update(narratorBufferedMessages)
+				.set({ state: "materialized" })
+				.where(eq(narratorBufferedMessages.id, pushed.id))
+				.run();
 
-		await cleanupBufferedTextFiles(stagingId);
-		expect(existsSync(directory)).toBe(true);
-		await cleanupBufferedTextFiles(pushed.id);
-		expect(existsSync(directory)).toBe(false);
-	});
+			await cleanupBufferedTextFiles(stagingId);
+			expect(existsSync(directory)).toBe(true);
+			await cleanupBufferedTextFiles(pushed.id);
+			expect(existsSync(directory)).toBe(false);
+		},
+	);
 
 	test("legacy row-id staging without a marker still cleans after consumption", async () => {
 		const pushed = await enqueueBufferedMessage(NARRATOR_ID, "legacy without attachments");
@@ -1035,20 +1035,17 @@ describe("persistent staging ownership", () => {
 		expect(existsSync(directory)).toBe(false);
 	});
 
-	test.each([
-		"not-json",
-		"null",
-		"{}",
-		'{"rowId":false}',
-		'{"rowId":""}',
-	])("cleanup retains staging with an invalid owner marker: %s", async (marker) => {
-		const stagingId = "invalid-owner-staging";
-		const directory = join(HOME, "buffered-files", stagingId);
-		mkdirSync(directory, { recursive: true });
-		writeFileSync(join(directory, ".mailbox-owner.json"), marker);
-		await cleanupBufferedTextFiles(stagingId);
-		expect(existsSync(directory)).toBe(true);
-	});
+	test.each(["not-json", "null", "{}", '{"rowId":false}', '{"rowId":""}'])(
+		"cleanup retains staging with an invalid owner marker: %s",
+		async (marker) => {
+			const stagingId = "invalid-owner-staging";
+			const directory = join(HOME, "buffered-files", stagingId);
+			mkdirSync(directory, { recursive: true });
+			writeFileSync(join(directory, ".mailbox-owner.json"), marker);
+			await cleanupBufferedTextFiles(stagingId);
+			expect(existsSync(directory)).toBe(true);
+		},
+	);
 
 	test("cleanup removes marked staging after its owner row has been removed", async () => {
 		const stagingId = "removed-owner-staging";

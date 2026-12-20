@@ -23,13 +23,13 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { describeApiError } from "../../lib/api-error";
 import {
 	type CredentialImportPreviewItem,
 	type CredentialImportResult,
 	credentialTransferApi,
 	type TransferableCredential,
 } from "../../lib/api/credential-transfer";
-import { describeApiError } from "../../lib/api-error";
 import { saveBlobAsFile } from "../../lib/file-download";
 import { StepUpFields, useStepUpFields } from "./StepUpFields";
 

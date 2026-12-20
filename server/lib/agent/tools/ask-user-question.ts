@@ -249,9 +249,8 @@ export const askUserQuestionTool: ToolDefinition = {
 		const input = args as Record<string, unknown>;
 		try {
 			assertRuntimeCanAskQuestion(runtimePolicyForContext(ctx));
-			const { assertNarratorCanAskQuestion } = await import(
-				"@server/services/narrator-question-service"
-			);
+			const { assertNarratorCanAskQuestion } =
+				await import("@server/services/narrator-question-service");
 			await assertNarratorCanAskQuestion(ctx.narratorId);
 		} catch (error) {
 			return {

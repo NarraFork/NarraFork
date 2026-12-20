@@ -27,11 +27,6 @@ import Markdown, { type Components, defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Pluggable, PluggableList } from "unified";
 import { hasUnclosedFence, splitStableAndTail } from "../streaming/streaming-markdown-split";
-import { MarkdownCodeBlock } from "./MarkdownCodeBlock";
-import classes from "./MarkdownContent.module.css";
-import { MarkdownImage } from "./MarkdownImage";
-import { MarkdownLink } from "./MarkdownLink";
-import { MermaidDiagram } from "./MermaidDiagram";
 import {
 	hasMarkdownMath,
 	hasUnclosedMath,
@@ -39,7 +34,12 @@ import {
 	isSafeForFlowtokenTail,
 	normalizeMathDelimiters,
 } from "./markdown-detection";
+import { MarkdownCodeBlock } from "./MarkdownCodeBlock";
+import { MarkdownImage } from "./MarkdownImage";
+import { MarkdownLink } from "./MarkdownLink";
+import { MermaidDiagram } from "./MermaidDiagram";
 import { remarkLocalFileLinks } from "./remark-local-file-links";
+import classes from "./MarkdownContent.module.css";
 
 export { MD_PATTERN } from "./markdown-detection";
 

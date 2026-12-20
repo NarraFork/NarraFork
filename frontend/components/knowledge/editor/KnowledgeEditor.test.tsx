@@ -6,7 +6,7 @@
  * the editor's contract with them is "which one is mounted, with which text" and "is the
  * blocker armed", which is exactly what these stubs record.
  */
-import { afterAll, beforeEach, mock as bunMock, describe, expect, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, mock as bunMock, test } from "bun:test";
 import { MantineProvider } from "@mantine/core";
 import i18next from "i18next";
 import { parseHTML } from "linkedom";
@@ -59,9 +59,8 @@ afterAll(() => {
 	bunMock.restore();
 });
 
-const { KnowledgeEditor, isKnowledgeEditorSaveShortcut, knowledgeEditorViews } = await import(
-	"./KnowledgeEditor"
-);
+const { KnowledgeEditor, isKnowledgeEditorSaveShortcut, knowledgeEditorViews } =
+	await import("./KnowledgeEditor");
 const { SubmissionStatusBadge, SUBMISSION_STATUS_COLOR } = await import("../SubmissionStatusBadge");
 
 class TestResizeObserver {

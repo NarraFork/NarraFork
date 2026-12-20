@@ -18,14 +18,12 @@ const { executeTool } = await import("../../lib/agent/tool-executor");
 const { handlePermission } = await import("../narrator-permission");
 await import("../narrator-service");
 const { narratorPersistence: persistence } = await import("../narrator-persistence");
-const { createFileChangeExecutionSegmentsService } = await import(
-	"../file-change-execution-segments"
-);
+const { createFileChangeExecutionSegmentsService } =
+	await import("../file-change-execution-segments");
 const segments = createFileChangeExecutionSegmentsService(db);
 const { toolRegistry } = await import("../../lib/agent/tool-registry");
-const { scheduleUpdate, beginQuiescingTools, resetUpdateCoordinationForTests } = await import(
-	"../update-coordinator"
-);
+const { scheduleUpdate, beginQuiescingTools, resetUpdateCoordinationForTests } =
+	await import("../update-coordinator");
 const originals = [toolRegistry.get("Eval"), toolRegistry.get("Read")];
 let readCount = 0;
 let action: (ctx: ToolContext) => Promise<{ output: string; isError?: boolean }>;

@@ -33,7 +33,6 @@ import {
 	TextInput,
 	Tooltip,
 } from "@mantine/core";
-
 import { useMediaQuery } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
 import type { CredentialNetwork } from "@shared/credential-network";
@@ -84,10 +83,10 @@ import { relativeTime } from "../../lib/relative-time";
 import { useConfirmDialog } from "../common/confirm-dialog-context";
 import { ProxyOverrideField } from "../common/ProxyOverrideField";
 import { ClientFingerprintFields } from "./ClientFingerprintFields";
+import { reconcileCodexBrowserAuthState } from "./codex-browser-auth-state";
 import { CodexQuotaOverview } from "./CodexQuotaOverview";
 import { CodexUsageDisplay } from "./CodexUsageDisplay";
 import { CredentialNetworkEditor } from "./CredentialNetworkEditor";
-import { reconcileCodexBrowserAuthState } from "./codex-browser-auth-state";
 import { ModelList } from "./ModelList";
 import type { ModelAction } from "./ModelRow";
 import type { CustomModelEntry } from "./providers-reducer";

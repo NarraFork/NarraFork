@@ -1,4 +1,4 @@
-import { readDbAll } from "../db/worker-read";
+import { db } from "@server/db";
 /**
  * chat-service.ts — Chat rooms and their messages, disjoint from narrator context.
  *
@@ -28,8 +28,6 @@ import { readDbAll } from "../db/worker-read";
  *   - unread counts are probed with a hard `LIMIT`, so one huge room cannot turn
  *     a badge refresh into a scan.
  */
-
-import { db } from "@server/db";
 import {
 	chatAttachments,
 	chatMessages,
@@ -39,7 +37,7 @@ import {
 	narrators,
 	users,
 } from "@server/db/schema";
-import { type ReadQueryOptions, readQuery, readQueryFirst } from "@server/db/worker-read";
+import { readQuery, readQueryFirst, type ReadQueryOptions } from "@server/db/worker-read";
 import { AsyncMutex } from "@server/lib/async-mutex";
 import { buildAttachedFilesHint } from "@server/lib/attached-files";
 import {
@@ -76,6 +74,7 @@ import { type ChatRoomKind, isConversationRoomKind } from "@shared/chat-room-kin
 import type { PublicDiscussionMessage, PublicDiscussionPage } from "@shared/public-narrator-share";
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
+import { readDbAll } from "../db/worker-read";
 import { PUBLIC_SHARE_LIMITS } from "./public-narrator-share-limits";
 
 // ─────────────────────────────────────────────────────────────────────────────

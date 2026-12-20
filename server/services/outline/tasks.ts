@@ -45,8 +45,8 @@ import {
 	OUTLINE_LIMITS,
 	OUTLINE_TASK_IDLE_LEASE_MS,
 	OUTLINE_TASK_LEASE,
-	type OutlineTaskJson,
 	outlineLeaseEnd,
+	type OutlineTaskJson,
 } from "./model";
 import { findTasksWaitingForConfirmation } from "./pending";
 import {

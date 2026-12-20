@@ -624,34 +624,34 @@ describe("async question receipt runtime adoption", () => {
 		expect(restored?.assignmentVersion).toBe(1);
 		expect(isQuestionAnswerDeliveryReady(narratorId, answer.record.answerMessageId)).toBe(false);
 	});
-	test.each([
-		"answered",
-		"dismissed",
-	] as const)("retries a saved %s GenUI receipt once and invalidates its submission on rewind", async (status) => {
-		const definition = await seedGenUiDecision(status);
-		expect(await retryDeferredQuestionAnswerDeliveries(narratorId)).toBe(1);
-		expect(await retryDeferredQuestionAnswerDeliveries(narratorId)).toBe(0);
-		const first = await drainInjectionsIntoHistory(active(), "en");
-		expect(first.text).toContain(`Stored form ${status}`);
-		expect(first.parts).toEqual([{ text: first.text, messageId: "answer" }]);
-		expect((await drainInjectionsIntoHistory(active(), "en")).parts).toEqual([]);
-		const { narratorMessageQueries } = await import("../narrator-messages");
-		await narratorMessageQueries.deleteMessage(narratorId, "answer", { skipRevert: true });
-		expect(db.select().from(narratorQuestions).get()).toMatchObject({
-			status: "open",
-			questionsJson: definition,
-			assignedUserId: "reviewer",
-			assignmentVersion: 4,
-			submissionId: null,
-			answerMessageId: null,
-			answersJson: null,
-			decidedAt: null,
-			decidedBy: null,
-		});
-		expect(db.select().from(narratorQuestionEvents).all()).toEqual([]);
-		expect(isQuestionAnswerDeliveryReady(narratorId, "answer")).toBe(false);
-		expect(await retryDeferredQuestionAnswerDeliveries(narratorId)).toBe(0);
-	});
+	test.each(["answered", "dismissed"] as const)(
+		"retries a saved %s GenUI receipt once and invalidates its submission on rewind",
+		async (status) => {
+			const definition = await seedGenUiDecision(status);
+			expect(await retryDeferredQuestionAnswerDeliveries(narratorId)).toBe(1);
+			expect(await retryDeferredQuestionAnswerDeliveries(narratorId)).toBe(0);
+			const first = await drainInjectionsIntoHistory(active(), "en");
+			expect(first.text).toContain(`Stored form ${status}`);
+			expect(first.parts).toEqual([{ text: first.text, messageId: "answer" }]);
+			expect((await drainInjectionsIntoHistory(active(), "en")).parts).toEqual([]);
+			const { narratorMessageQueries } = await import("../narrator-messages");
+			await narratorMessageQueries.deleteMessage(narratorId, "answer", { skipRevert: true });
+			expect(db.select().from(narratorQuestions).get()).toMatchObject({
+				status: "open",
+				questionsJson: definition,
+				assignedUserId: "reviewer",
+				assignmentVersion: 4,
+				submissionId: null,
+				answerMessageId: null,
+				answersJson: null,
+				decidedAt: null,
+				decidedBy: null,
+			});
+			expect(db.select().from(narratorQuestionEvents).all()).toEqual([]);
+			expect(isQuestionAnswerDeliveryReady(narratorId, "answer")).toBe(false);
+			expect(await retryDeferredQuestionAnswerDeliveries(narratorId)).toBe(0);
+		},
+	);
 	test("removing both the GenUI request and its reply withdraws rather than reopens it", async () => {
 		await seedGenUiDecision("answered");
 		const { reconcileQuestionHistoryInTransaction } = await import("../narrator-question-history");
@@ -809,9 +809,8 @@ describe("async question receipt runtime adoption", () => {
 		} as ActiveNarrator;
 		activeNarrators.set(narratorId, running);
 		backgroundOccupancyStore.setRuntimeLive(narratorId, true);
-		const { answerAsyncQuestion, retryQuestionAnswerDelivery } = await import(
-			"../narrator-question-service"
-		);
+		const { answerAsyncQuestion, retryQuestionAnswerDelivery } =
+			await import("../narrator-question-service");
 		const answer = await answerAsyncQuestion(question.id, {
 			answers: { choice: "UNIQUE_MODEL_ANSWER" },
 		});

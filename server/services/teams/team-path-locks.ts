@@ -64,11 +64,7 @@ const LOCK_ROWS_READ = 64;
 const BACKSTOP_RELEASES = 20;
 
 export type PathLockReleaseReason =
-	| "released"
-	| "forced"
-	| "holder_archived"
-	| "work_finished"
-	| "team_archived";
+	"released" | "forced" | "holder_archived" | "work_finished" | "team_archived";
 
 export interface PathLockRow {
 	projectId: string;

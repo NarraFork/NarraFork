@@ -25,14 +25,14 @@ import {
 import { useTranslation } from "react-i18next";
 import { useOutlineSearch } from "../../hooks/useOutline";
 import { type EditSurface, recentFocus } from "./edit-surface";
-import classes from "./Outline.module.css";
 import {
 	type LocalSource,
 	LocalSwitcherIndex,
 	mergeSwitcherHits,
-	type SwitcherHit,
 	serverHit,
+	type SwitcherHit,
 } from "./quick-switcher-index";
+import classes from "./Outline.module.css";
 
 /** Wait this long after the last keystroke before asking the server. */
 const SERVER_DEBOUNCE_MS = 120;

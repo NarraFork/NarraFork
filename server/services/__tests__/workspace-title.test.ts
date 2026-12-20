@@ -40,9 +40,8 @@ const {
 	settleOutlineTitleInvalidations,
 	hasPendingOutlineTitleInvalidations,
 } = await import("../workspace-title-outline");
-const { addWorkspacePanel, removeWorkspacePanel, updateWorkspacePanelConfig } = await import(
-	"../workspace-panel-service"
-);
+const { addWorkspacePanel, removeWorkspacePanel, updateWorkspacePanelConfig } =
+	await import("../workspace-panel-service");
 const { eventBus } = await import("../../lib/event-bus");
 const { workspaceRoutes } = await import("../../routes/workspaces");
 const { buildAppErrorResponse } = await import("../../lib/app-error-response");

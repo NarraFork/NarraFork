@@ -119,8 +119,8 @@ import { api } from "../../lib/api";
 import { filterUnsupportedMcpImportTransports } from "../../lib/mcp-import";
 import {
 	MCP_SECRET_KEEP_PLACEHOLDER,
-	type McpJsonParseErrorKey,
 	mcpDraftToJsonText,
+	type McpJsonParseErrorKey,
 	parseMcpDraftJson,
 } from "../../lib/mcp-json-draft";
 import {

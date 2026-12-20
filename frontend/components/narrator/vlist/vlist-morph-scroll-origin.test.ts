@@ -3,8 +3,8 @@ import { shellModule } from "./guard-source";
 import { sliceBracketedRegion } from "./source-slice";
 import {
 	buildDrillSnapshots,
-	type DrillTraceSource,
 	diffDrillSnapshots,
+	type DrillTraceSource,
 } from "./vlist-drill-morph";
 import { buildLodSnapshots, diffLodSnapshots } from "./vlist-lod-morph";
 import {

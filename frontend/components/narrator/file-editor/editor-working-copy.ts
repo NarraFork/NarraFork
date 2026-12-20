@@ -10,9 +10,9 @@ import { editorDocumentApi } from "../../../lib/api/editor-documents";
 import { EditorDraftCheckpoint } from "./editor-draft-checkpoint";
 import type { EditorDraftMetadata, EditorDraftScope } from "./editor-draft-store";
 import {
+	editorEolTag,
 	type EditorFormat,
 	EditorFormatHistory,
-	editorEolTag,
 	restoreEditorFormat,
 	serializeEditorFormat,
 } from "./editor-format";

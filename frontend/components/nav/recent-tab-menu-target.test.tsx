@@ -20,16 +20,16 @@ import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import type { RecentTab } from "../../hooks/recent-tabs-utils";
 import {
-	type RecentTabsInfiniteData,
 	recentTabsFlatQueryKey,
+	type RecentTabsInfiniteData,
 	recentTabsSectionQueryKey,
 } from "../../hooks/useRecentTabs";
 import { api } from "../../lib/api";
 import { clearToken, confirmAuthUser, setToken } from "../../lib/api/client";
 import { getRecentTabsScope } from "../../lib/recent-tabs-owner";
 import commonEn from "../../locales/en/common.json";
-import { RecentTabDetails } from "./RecentTabDetailCard";
 import { recentTabMenuKey, useRecentTabMenuTarget } from "./recent-tab-menu-target";
+import { RecentTabDetails } from "./RecentTabDetailCard";
 
 type RuntimeResult = Awaited<ReturnType<typeof api.getRecentTabsRuntime>>;
 

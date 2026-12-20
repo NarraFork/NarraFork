@@ -70,17 +70,14 @@ mock.module("../narrator-service", () => ({
 	},
 }));
 
-const { DISABLED_TOOLS_TRAIT_PREFIX, upsertEncodedTrait } = await import(
-	"../../lib/narrator-custom-traits"
-);
+const { DISABLED_TOOLS_TRAIT_PREFIX, upsertEncodedTrait } =
+	await import("../../lib/narrator-custom-traits");
 const { resetTraitLayerCaches } = await import("../trait-layer-service");
 const { resolvePermission } = await import("../narrator-permission");
-const { activeNarrators, pendingFeedback, pendingPermissions } = await import(
-	"../narrator-session-state"
-);
-const { getExecutionOwner, setRunControl, tryClaimExecution } = await import(
-	"../agent-runtime/ownership"
-);
+const { activeNarrators, pendingFeedback, pendingPermissions } =
+	await import("../narrator-session-state");
+const { getExecutionOwner, setRunControl, tryClaimExecution } =
+	await import("../agent-runtime/ownership");
 type ActiveNarrator = import("../narrator-session-state").ActiveNarrator;
 type Subject = "delegated" | "ordinary" | "legacy";
 /** Permission feedback is addressed to the active session, never the originating tool. */

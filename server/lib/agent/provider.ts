@@ -1,8 +1,8 @@
 import type { ChatParams as ProtocolChatParams } from "@shared/agent-protocol/chat-params";
 import type {
 	AgentToolUse,
-	ApiRequestDiagnosticSource,
 	ApiRequestDiagnostics,
+	ApiRequestDiagnosticSource,
 	BuiltHistory,
 	DbMessage,
 	DbToolCall,

@@ -620,13 +620,7 @@ export function useInstanceSettings(): UseInstanceSettingsReturn {
 					// Sending undefined instead would be omitted by JSON.stringify and
 					// the previous value would survive the patch merge.
 					defaultReasoningEffort: state.agentDefaultReasoningEffort as
-						| "none"
-						| "low"
-						| "medium"
-						| "high"
-						| "xhigh"
-						| "max"
-						| "",
+						"none" | "low" | "medium" | "high" | "xhigh" | "max" | "",
 					// Blank patterns are dropped so an empty row left in the editor
 					// cannot become a rule that matches every model.
 					reasoningEffortBlocklist: state.reasoningEffortBlocklist.filter((r) => r.pattern.trim()),

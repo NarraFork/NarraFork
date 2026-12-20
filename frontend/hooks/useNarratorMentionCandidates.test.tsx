@@ -285,66 +285,64 @@ test("manual ranked eligibility must not be reused for a default @ selection", a
 	expect(insertReference).not.toHaveBeenCalled();
 });
 
-test.each([
-	"ranked",
-	"exact",
-] as const)("a late manual %s result is aborted when the same source and query switch to @", async (kind) => {
-	seed(recent("target"));
-	const pending = Promise.withResolvers<CommunicationCandidates>();
-	search.mockImplementation(async (_source, _query, options) =>
-		options?.purpose === "manual-connect" && (kind === "exact") === !!options.targetId
-			? pending.promise
-			: { items: [], hasMore: false },
-	);
-	await render("", "source", "manual-connect");
-	const activate = mock();
-	if (kind === "exact") {
-		await act(async () => result.verifyCandidate("target", activate));
-		expect(search.mock.calls[1][2]).toEqual({
-			targetId: "target",
-			purpose: "manual-connect",
-			signal: expect.any(AbortSignal),
-		});
-	}
-	const signal = search.mock.calls.at(-1)?.[2]?.signal;
-	await render();
-	expect(signal?.aborted).toBe(true);
-	await act(async () => pending.resolve(eligible("target")));
-	expect(result.candidates[0]?.canConnect).toBeUndefined();
-	expect(result.verification).toBeUndefined();
-	expect(activate).not.toHaveBeenCalled();
-});
+test.each(["ranked", "exact"] as const)(
+	"a late manual %s result is aborted when the same source and query switch to @",
+	async (kind) => {
+		seed(recent("target"));
+		const pending = Promise.withResolvers<CommunicationCandidates>();
+		search.mockImplementation(async (_source, _query, options) =>
+			options?.purpose === "manual-connect" && (kind === "exact") === !!options.targetId
+				? pending.promise
+				: { items: [], hasMore: false },
+		);
+		await render("", "source", "manual-connect");
+		const activate = mock();
+		if (kind === "exact") {
+			await act(async () => result.verifyCandidate("target", activate));
+			expect(search.mock.calls[1][2]).toEqual({
+				targetId: "target",
+				purpose: "manual-connect",
+				signal: expect.any(AbortSignal),
+			});
+		}
+		const signal = search.mock.calls.at(-1)?.[2]?.signal;
+		await render();
+		expect(signal?.aborted).toBe(true);
+		await act(async () => pending.resolve(eligible("target")));
+		expect(result.candidates[0]?.canConnect).toBeUndefined();
+		expect(result.verification).toBeUndefined();
+		expect(activate).not.toHaveBeenCalled();
+	},
+);
 
-test.each([
-	"account round trip",
-	"access revoked",
-	"changed source",
-	"changed query",
-] as const)("a late exact result cannot activate across %s", async (boundary) => {
-	seed(recent("target"));
-	const pending = Promise.withResolvers<CommunicationCandidates>();
-	search.mockImplementation(async (_source, _query, options) =>
-		options?.targetId ? pending.promise : { items: [], hasMore: false },
-	);
-	await render();
-	const activate = mock();
-	await act(async () => result.verifyCandidate("target", activate));
-	expect(result.verification).toEqual({ targetId: "target", status: "checking" });
-	const signal = search.mock.calls[1][2]?.signal;
-	if (boundary === "account round trip") {
-		await act(async () => {
-			signIn("credential-b", "user-b");
-			signIn("credential-a", "user-a");
-			seed(recent("target"));
-		});
-	} else if (boundary === "access revoked") {
-		await act(async () => onAccess({ type: "narrator_access_changed", narratorId: "target" }));
-		await act(async () => seed(recent("target"))); // Still readable, not known writable.
-	} else if (boundary === "changed source") await render("", "another-source");
-	else await render("tar");
-	expect(signal?.aborted).toBe(true);
-	await act(async () => pending.resolve(eligible("target")));
-	expect(activate).not.toHaveBeenCalled();
-	expect(result.verification).toBeUndefined();
-	expect(result.candidates.find(({ id }) => id === "target")?.canConnect).toBeUndefined();
-});
+test.each(["account round trip", "access revoked", "changed source", "changed query"] as const)(
+	"a late exact result cannot activate across %s",
+	async (boundary) => {
+		seed(recent("target"));
+		const pending = Promise.withResolvers<CommunicationCandidates>();
+		search.mockImplementation(async (_source, _query, options) =>
+			options?.targetId ? pending.promise : { items: [], hasMore: false },
+		);
+		await render();
+		const activate = mock();
+		await act(async () => result.verifyCandidate("target", activate));
+		expect(result.verification).toEqual({ targetId: "target", status: "checking" });
+		const signal = search.mock.calls[1][2]?.signal;
+		if (boundary === "account round trip") {
+			await act(async () => {
+				signIn("credential-b", "user-b");
+				signIn("credential-a", "user-a");
+				seed(recent("target"));
+			});
+		} else if (boundary === "access revoked") {
+			await act(async () => onAccess({ type: "narrator_access_changed", narratorId: "target" }));
+			await act(async () => seed(recent("target"))); // Still readable, not known writable.
+		} else if (boundary === "changed source") await render("", "another-source");
+		else await render("tar");
+		expect(signal?.aborted).toBe(true);
+		await act(async () => pending.resolve(eligible("target")));
+		expect(activate).not.toHaveBeenCalled();
+		expect(result.verification).toBeUndefined();
+		expect(result.candidates.find(({ id }) => id === "target")?.canConnect).toBeUndefined();
+	},
+);

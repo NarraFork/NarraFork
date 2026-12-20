@@ -60,9 +60,7 @@ const DERIVATION_MAX_ATTEMPTS = 8;
  * `repository` (a git repository no project covers yet) only comes back without `create`.
  */
 export type DirectoryProject =
-	| { kind: "project"; projectId: string }
-	| { kind: "repository"; root: string }
-	| { kind: "none" };
+	{ kind: "project"; projectId: string } | { kind: "repository"; root: string } | { kind: "none" };
 
 /** Facts needed to validate only the relevant project topology after asynchronous IO. */
 interface DirectoryResolution {

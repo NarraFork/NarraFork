@@ -216,62 +216,61 @@ test("remote body publishes at most two unchanged 16KiB peer frames within one 3
 	expect(liveHostCopyBound).toBeLessThan(256 * 1024);
 });
 
-test.each([
-	1, 16383, 16384, 16385, 32768, 65536,
-])("remote body respects client credit %i without prefetch or a larger RPC", async (credit) => {
-	const f = await remoteBodyFixture();
-	const result = await f.streams.chunk("remote-doc", f.opened.readId, 0, credit);
-	expect(result.bytes?.length).toBe(Math.min(credit, 32 * 1024));
-	expect(f.requests.length).toBe(credit > 16384 ? 2 : 1);
-	expect(f.requests.reduce((n, r) => n + r.maxBytes, 0)).toBe(Math.min(credit, 32 * 1024));
-});
+test.each([1, 16383, 16384, 16385, 32768, 65536])(
+	"remote body respects client credit %i without prefetch or a larger RPC",
+	async (credit) => {
+		const f = await remoteBodyFixture();
+		const result = await f.streams.chunk("remote-doc", f.opened.readId, 0, credit);
+		expect(result.bytes?.length).toBe(Math.min(credit, 32 * 1024));
+		expect(f.requests.length).toBe(credit > 16384 ? 2 : 1);
+		expect(f.requests.reduce((n, r) => n + r.maxBytes, 0)).toBe(Math.min(credit, 32 * 1024));
+	},
+);
 
-test.each([
-	0, 1, 16384, 16385, 32768, 32769,
-])("remote body validates and publishes the exact EOF tail at %i bytes", async (size) => {
-	const f = await remoteBodyFixture(size);
-	let offset = 0;
-	const digest = new Bun.CryptoHasher("sha256");
-	for (;;) {
-		const result = await f.streams.chunk("remote-doc", f.opened.readId, offset, 65536);
-		digest.update(result.bytes ?? new Uint8Array());
-		offset += result.bytes?.length ?? 0;
-		if (result.eof) break;
-	}
-	expect(offset).toBe(size);
-	expect(digest.digest("hex")).toBe(f.metadata.baseHash);
-	expect(f.requests.length).toBe(Math.max(1, Math.ceil(size / 16384)));
-	await f.streams.close("remote-doc", f.opened.readId);
-	expect(f.closes).toEqual([false]);
-	expect(f.streams.diagnostics.windowBytes).toBe(0);
-});
+test.each([0, 1, 16384, 16385, 32768, 32769])(
+	"remote body validates and publishes the exact EOF tail at %i bytes",
+	async (size) => {
+		const f = await remoteBodyFixture(size);
+		let offset = 0;
+		const digest = new Bun.CryptoHasher("sha256");
+		for (;;) {
+			const result = await f.streams.chunk("remote-doc", f.opened.readId, offset, 65536);
+			digest.update(result.bytes ?? new Uint8Array());
+			offset += result.bytes?.length ?? 0;
+			if (result.eof) break;
+		}
+		expect(offset).toBe(size);
+		expect(digest.digest("hex")).toBe(f.metadata.baseHash);
+		expect(f.requests.length).toBe(Math.max(1, Math.ceil(size / 16384)));
+		await f.streams.close("remote-doc", f.opened.readId);
+		expect(f.closes).toEqual([false]);
+		expect(f.streams.diagnostics.windowBytes).toBe(0);
+	},
+);
 
-test.each([
-	"throw",
-	"cancel",
-	"generation",
-	"offset",
-	"oversized",
-] as const)("second remote frame %s never publishes its first frame or leaves a reusable stream", async (failure) => {
-	const f = await remoteBodyFixture();
-	f.behavior.onChunk = async (index) => {
-		if (index !== 2) return;
-		if (failure === "throw") throw new Error("second-frame-failed");
-		if (failure === "cancel") f.controller.abort();
-	};
-	if (failure === "generation") f.behavior.changedAt = 2;
-	if (failure === "offset") f.behavior.offsetAt = 2;
-	if (failure === "oversized") f.behavior.oversizedAt = 2;
-	await expectRejected(f.streams.chunk("remote-doc", f.opened.readId, 0, 65536));
-	expect(f.requests.length).toBe(2);
-	expect(f.closes).toEqual([true]);
-	expect(f.streams.diagnostics.windowBytes).toBe(0);
-	expect(f.streams.diagnostics.active).toBe(0);
-	await expectRejected(
-		f.streams.chunk("remote-doc", f.opened.readId, 0, 65536),
-		"EDITOR_STREAM_CLOSED",
-	);
-});
+test.each(["throw", "cancel", "generation", "offset", "oversized"] as const)(
+	"second remote frame %s never publishes its first frame or leaves a reusable stream",
+	async (failure) => {
+		const f = await remoteBodyFixture();
+		f.behavior.onChunk = async (index) => {
+			if (index !== 2) return;
+			if (failure === "throw") throw new Error("second-frame-failed");
+			if (failure === "cancel") f.controller.abort();
+		};
+		if (failure === "generation") f.behavior.changedAt = 2;
+		if (failure === "offset") f.behavior.offsetAt = 2;
+		if (failure === "oversized") f.behavior.oversizedAt = 2;
+		await expectRejected(f.streams.chunk("remote-doc", f.opened.readId, 0, 65536));
+		expect(f.requests.length).toBe(2);
+		expect(f.closes).toEqual([true]);
+		expect(f.streams.diagnostics.windowBytes).toBe(0);
+		expect(f.streams.diagnostics.active).toBe(0);
+		await expectRejected(
+			f.streams.chunk("remote-doc", f.opened.readId, 0, 65536),
+			"EDITOR_STREAM_CLOSED",
+		);
+	},
+);
 
 test("one body publication holds busy across both frames and rejects a concurrent consumer", async () => {
 	const f = await remoteBodyFixture();

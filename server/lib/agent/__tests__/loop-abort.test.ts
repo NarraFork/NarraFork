@@ -104,8 +104,7 @@ beforeEach(() => {
 let serialToolsCompleted: ReturnType<typeof createGate> | undefined;
 let parallelToolsStarted = createGate();
 let writeExecutionGate:
-	| { started: ReturnType<typeof createGate>; release: ReturnType<typeof createGate> }
-	| undefined;
+	{ started: ReturnType<typeof createGate>; release: ReturnType<typeof createGate> } | undefined;
 
 function releasePendingToolIfAny(): void {
 	const release = releasePendingTool;

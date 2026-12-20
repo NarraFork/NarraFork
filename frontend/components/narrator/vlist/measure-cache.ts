@@ -71,8 +71,7 @@ export function retainedBodySourceChars(value: unknown): number {
 	if (model?.kind === "capped") {
 		chars += typeof model.text === "string" ? model.text.length : 0;
 		const doc = model.diffDocument as
-			| { oldSource?: { text?: string }; newSource?: { text?: string } }
-			| undefined;
+			{ oldSource?: { text?: string }; newSource?: { text?: string } } | undefined;
 		chars += doc?.oldSource?.text?.length ?? 0;
 		chars += doc?.newSource?.text?.length ?? 0;
 	}
@@ -794,8 +793,7 @@ function subagentRevision(d: Record<string, unknown>, textSignature: TextSignatu
 	// presence, and its title, link and the late badge are painted from the cached payload. The
 	// conclusion patch can bring all three alone (the note arrives with the result).
 	const delegation = d.delegation as
-		| { title?: unknown; address?: unknown; late?: unknown }
-		| undefined;
+		{ title?: unknown; address?: unknown; late?: unknown } | undefined;
 	if (delegation && typeof delegation === "object") {
 		rev += `|gtk:${typeof delegation.title === "string" ? textSignature(delegation.title) : ""}`;
 		rev += `|gta:${typeof delegation.address === "string" ? delegation.address : ""}`;
@@ -1063,9 +1061,7 @@ function leafTextRevision(d: Record<string, unknown>, textSignature: TextSignatu
 				// A live bar row is height-fixed but PAINTED from the cached payload: a
 				// progress patch on a committed card moves only these figures.
 				const progress = row.progress as
-					| { ratio?: unknown; percent?: unknown; figures?: unknown }
-					| null
-					| undefined;
+					{ ratio?: unknown; percent?: unknown; figures?: unknown } | null | undefined;
 				const bar = progress
 					? `:p${String(progress.ratio)}/${String(progress.percent)}/${
 							Array.isArray(progress.figures)

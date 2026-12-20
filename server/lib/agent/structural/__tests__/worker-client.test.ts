@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { readFile } from "node:fs/promises";
 import type { Worker } from "node:worker_threads";
-import { type ConnectedWorker, connectCompiledWorker } from "../../../compiled-worker";
+import { connectCompiledWorker, type ConnectedWorker } from "../../../compiled-worker";
 import { WorkerCleanupError, WorkerHandle } from "../../../worker-runtime/lifecycle";
 import {
 	__resetStructuralWorkersForTest,

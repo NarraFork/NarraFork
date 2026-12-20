@@ -8,7 +8,6 @@
  */
 
 import { type Stats, unwatchFile, watchFile } from "node:fs";
-
 import { coalesceEvents } from "./event-coalescer";
 import { DEFAULT_EXCLUDES, isIgnoredEventPath } from "./parcel-ignore";
 import {

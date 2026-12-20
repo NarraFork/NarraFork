@@ -50,13 +50,13 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { usePluginContributions } from "../../hooks/usePluginContributions";
 import { usePluginOverlayVisibility } from "../../hooks/usePluginOverlayVisibility";
-import { buildPluginDockPanelParams } from "./PluginContributionPicker";
-import { type PluginDockPanelHostApi, PluginDockPanelView } from "./PluginDockPanel";
-import classes from "./PluginOverlayHost.module.css";
-import { PluginUiSurfaceProvider } from "./PluginUiSurfaceContext";
 import { type PluginOverlayBounds, pluginOverlayBoundsStore } from "./plugin-overlay-bounds";
 import { useOptionalPluginUiRuntime } from "./plugin-ui-runtime-context";
+import { buildPluginDockPanelParams } from "./PluginContributionPicker";
+import { type PluginDockPanelHostApi, PluginDockPanelView } from "./PluginDockPanel";
+import { PluginUiSurfaceProvider } from "./PluginUiSurfaceContext";
 import type { PluginContributionRecord } from "./types";
+import classes from "./PluginOverlayHost.module.css";
 
 /**
  * Layer height.

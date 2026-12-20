@@ -31,26 +31,25 @@ describe("file history device policy", () => {
 			expect.objectContaining({ statusCode: 409, code: "FILE_HISTORY_DISABLED" }),
 		);
 	});
-	test.each([
-		null,
-		"",
-		"local",
-	])("persisted device %s defaults to messages only", async (deviceId) => {
-		const id = narrator(deviceId);
-		expect(await isNarratorFileHistoryEnabled(id)).toBe(false);
-		expect(await resolveNarratorMessageOnlyRevert(id, undefined)).toBe(true);
-		expect(await resolveNarratorMessageOnlyRevert(id, true)).toBe(true);
-		for (const [skipRevert, explicitRestore] of [
-			[false, false],
-			[undefined, true],
-			[true, true],
-		] as const) {
-			const error = await resolveNarratorMessageOnlyRevert(id, skipRevert, explicitRestore).catch(
-				(error: unknown) => error,
-			);
-			expect(error).toMatchObject({ statusCode: 409, code: "FILE_HISTORY_DISABLED" });
-		}
-	});
+	test.each([null, "", "local"])(
+		"persisted device %s defaults to messages only",
+		async (deviceId) => {
+			const id = narrator(deviceId);
+			expect(await isNarratorFileHistoryEnabled(id)).toBe(false);
+			expect(await resolveNarratorMessageOnlyRevert(id, undefined)).toBe(true);
+			expect(await resolveNarratorMessageOnlyRevert(id, true)).toBe(true);
+			for (const [skipRevert, explicitRestore] of [
+				[false, false],
+				[undefined, true],
+				[true, true],
+			] as const) {
+				const error = await resolveNarratorMessageOnlyRevert(id, skipRevert, explicitRestore).catch(
+					(error: unknown) => error,
+				);
+				expect(error).toMatchObject({ statusCode: 409, code: "FILE_HISTORY_DISABLED" });
+			}
+		},
+	);
 	test("explicitly remote devices retain file recovery defaults and message-only opt-in", async () => {
 		const id = narrator("remote-device");
 		expect(isFileHistoryEnabledForDevice("remote-device")).toBe(true);

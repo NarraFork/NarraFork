@@ -94,16 +94,16 @@ import { touchNarratorActivitySync } from "./narrator-activity-touch";
 import {
 	CLEARED_TOOL_OUTPUT_SQL,
 	contentByAttempt,
-	deferStepText,
 	defersStepText,
+	deferStepText,
 	flushQueuedSince,
 	isEnvelopeQueued,
 	newEnvelopeColumns,
 	patchEnvelopeState,
 	patchReasoningState,
-	type SyncMode,
 	sealEnvelopeNow,
 	syncEnvelopeNow,
+	type SyncMode,
 	syncQueueMark,
 } from "./narrator-block-sync";
 import { bodyColumns, envelopeStoredBytesSql, fillBodies, fillBody } from "./narrator-body-reads";
@@ -116,10 +116,15 @@ import {
 } from "./narrator-body-writes";
 import { writeNarratorContextBlobsSync } from "./narrator-context-blobs";
 import { enrichToolUseBlocks, truncateToolIO } from "./narrator-messages";
+import {
+	assertNoLazyChildrenForHistoryRewriteTx,
+	ensureRefsCoverMessage,
+	prepareLazyChildrenForHistoryRewrite,
+} from "./narrator-refs-backfill";
 import type { RefMessage, RefMessageInput } from "./narrator-refs/port";
 import {
-	type PgNarratorRefsTx,
 	persistPgMessageWithRef,
+	type PgNarratorRefsTx,
 	resolvePgMessageNarratorLocks,
 } from "./narrator-refs/postgres-store";
 import { dbTransactionWithSeqFloor } from "./narrator-refs/seq-floor-tx";
@@ -131,14 +136,9 @@ import {
 } from "./narrator-refs/seq-store";
 import { assertSqliteNarratorOperation, getNarratorMessageRefsPort } from "./narrator-refs/store";
 import {
-	assertNoLazyChildrenForHistoryRewriteTx,
-	ensureRefsCoverMessage,
-	prepareLazyChildrenForHistoryRewrite,
-} from "./narrator-refs-backfill";
-import {
-	bumpMessageVersionSync,
 	bumpMessageVersionsSync,
 	bumpMessageVersionsWhereSync,
+	bumpMessageVersionSync,
 	plus,
 	writeRuntimeCountersSync,
 } from "./narrator-runtime-counters";
@@ -3361,12 +3361,11 @@ const sqliteNarratorPersistence = {
 						const rowsCurrent = !isEnvelopeQueued(messageId);
 						if (block.type === "tool_use") {
 							const adopted = sqlite
-								.query<
-									{ cleared: number },
-									[string, string]
-								>(`SELECT (${CLEARED_TOOL_OUTPUT_SQL}) AS cleared
+								.query<{ cleared: number }, [string, string]>(
+									`SELECT (${CLEARED_TOOL_OUTPUT_SQL}) AS cleared
 								FROM narrator_tool_calls WHERE message_id = ? AND tool_use_id = ?
-								ORDER BY execution_attempt DESC, created_at DESC, id DESC LIMIT 1`)
+								ORDER BY execution_attempt DESC, created_at DESC, id DESC LIMIT 1`,
+								)
 								.get(messageId, block.id);
 							if (adopted?.cleared) return undefined;
 						}
@@ -4918,8 +4917,7 @@ const sqliteNarratorPersistence = {
 			.set({
 				...flat,
 				executionTargetsJson: compactStoredExecutionTargets(executionTargets, flat) as
-					| ToolExecutionPlan
-					| ToolExecutionTarget[],
+					ToolExecutionPlan | ToolExecutionTarget[],
 			})
 			.where(eq(narratorToolCalls.id, existing.id));
 	},

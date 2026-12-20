@@ -1,14 +1,14 @@
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { db } from "../db";
 import { narrators, oauthClients, remoteDevices } from "../db/schema";
-import { type ReadQueryOptions, readQuery, readQueryFirst } from "../db/worker-read";
+import { readQuery, readQueryFirst, type ReadQueryOptions } from "../db/worker-read";
 import { AppError, NotFoundError } from "../lib/errors";
 import {
 	intersectOAuthClientPolicies,
 	type OAuthClientPolicy,
+	oauthClientPolicySchema,
 	type OAuthExternalPermissionMode,
 	type OAuthNarratorProvisionSnapshot,
-	oauthClientPolicySchema,
 	oauthNarratorProvisionSnapshotSchema,
 } from "../lib/oauth-client-policy";
 import { integrationAuthorityService } from "./integration-authority-service";

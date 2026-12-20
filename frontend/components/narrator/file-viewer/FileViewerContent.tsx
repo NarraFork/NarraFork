@@ -43,16 +43,16 @@ import { IconCheck, IconCopy, IconDownload, IconRefresh } from "@tabler/icons-re
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useFileSystemCapability } from "../../../hooks/usePlatform";
-import { ApiError, api, authorizedFetch, readFetchError } from "../../../lib/api";
+import { api, ApiError, authorizedFetch, readFetchError } from "../../../lib/api";
 import { fileReferenceApi } from "../../../lib/api/file-references";
 import { saveBlobAsFile } from "../../../lib/file-download";
 import { formatLocaleNumber } from "../../../lib/intl-format";
 import { getShikiLang } from "../../../lib/shiki-lang";
-import { ImageViewer } from "../../common/ImageViewer";
 import { useImageViewer } from "../../common/image-viewer-context";
+import { ImageViewer } from "../../common/ImageViewer";
 import { TruncatedText } from "../../common/TruncatedText";
-import { FileReferenceScopeProvider, useFileReferenceScope } from "../composer/FileReferenceScope";
 import { savedSelectionReference } from "../composer/file-reference-input";
+import { FileReferenceScopeProvider, useFileReferenceScope } from "../composer/FileReferenceScope";
 import { ContentViewer } from "../content/ContentViewer";
 import { MonacoEditor } from "../file-editor/MonacoEditor";
 import {
@@ -71,13 +71,13 @@ import {
 	isDocumentPath,
 	isLegacyDocumentPath,
 } from "./file-viewer-modes";
-import { StructuredNodeTree } from "./StructuredNodeTree";
 import {
 	detectStructuredFormat,
 	isStructuredParseError,
 	parseStructured,
 	type StructuredNode,
 } from "./structured-parse";
+import { StructuredNodeTree } from "./StructuredNodeTree";
 
 export { availableModes, type FileViewerMode, isMarkdownPath } from "./file-viewer-modes";
 
@@ -391,9 +391,7 @@ export function FileViewerContent({
 	// cut mid-token, so any parser would either fail or (worse) succeed on a
 	// partial document and present it as complete.
 	const parsed = useMemo(():
-		| { nodes: StructuredNode[]; truncated: boolean }
-		| { error: string }
-		| null => {
+		{ nodes: StructuredNode[]; truncated: boolean } | { error: string } | null => {
 		if (!structuredFormat || load.text == null || load.truncated) return null;
 		return parseStructured(load.text, structuredFormat);
 	}, [structuredFormat, load.text, load.truncated]);

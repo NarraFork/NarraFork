@@ -16,7 +16,7 @@ import {
 	useState,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { type PreviewTarget, previewIdentity } from "./preview-target";
+import { previewIdentity, type PreviewTarget } from "./preview-target";
 
 const PreviewSurface = lazy(() =>
 	import("./PreviewSurface").then((module) => ({ default: module.PreviewSurface })),

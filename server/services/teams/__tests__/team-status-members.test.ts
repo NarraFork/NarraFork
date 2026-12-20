@@ -17,9 +17,8 @@ process.env.NARRAFORK_ALLOW_MULTIPLE = "1";
 
 const { db } = await import("../../../db");
 const { and, eq, inArray } = await import("drizzle-orm");
-const { aclGrants, narratorMessages, narrators, projects, users } = await import(
-	"../../../db/schema"
-);
+const { aclGrants, narratorMessages, narrators, projects, users } =
+	await import("../../../db/schema");
 const { generateId } = await import("../../../lib/id");
 const { createTeam } = await import("../team-service");
 const {

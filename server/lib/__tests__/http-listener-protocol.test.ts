@@ -95,10 +95,7 @@ test("the TLS listener supports HTTP/2 SSE cancellation alongside HTTP/1.1 and W
 		}
 		// The DOM WebSocket overload does not include Bun's CA option.
 		const Socket = WebSocket as typeof WebSocket &
-			(new (
-				url: string,
-				options: Bun.WebSocketOptions,
-			) => WebSocket);
+			(new (url: string, options: Bun.WebSocketOptions) => WebSocket);
 		const ws = new Socket(`wss://${base.host}/ws`, { tls });
 		socket = ws;
 		const ready = new Promise<string>((resolve, reject) => {

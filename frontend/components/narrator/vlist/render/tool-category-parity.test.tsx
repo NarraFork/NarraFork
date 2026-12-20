@@ -20,11 +20,11 @@ import { parseHTML } from "linkedom";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
-	type ToolCategory as ClassifierCategory,
 	getCategory,
 	getCategoryColor,
+	type ToolCategory as ClassifierCategory,
 } from "../../tool-call/tool-display";
-import type { ToolCategory as MeasureCategory, ToolCallData } from "../measure/measure-tool-call";
+import type { ToolCallData, ToolCategory as MeasureCategory } from "../measure/measure-tool-call";
 import { installCanvasStub } from "../measure/test-canvas-stub";
 import { categoryIcon } from "./category-icons";
 import { CATEGORY_COLOR, categoryColor, RenderToolCall } from "./RenderToolCall";
