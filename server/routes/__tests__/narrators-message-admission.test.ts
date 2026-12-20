@@ -434,7 +434,7 @@ describe("primary HTTP message admission", () => {
 		const body = new FormData();
 		body.set("message", "");
 		body.set("composerDocument", JSON.stringify(document));
-		body.append("textFiles", zip);
+		body.append("textFiles", new File([zip], zip.name, { type: "application/zip" }));
 		expect((await f.post(body)).status).toBe(202);
 		const admission = f.accept.mock.calls[0]?.[2] as {
 			composerDocument: ComposerDocument;
