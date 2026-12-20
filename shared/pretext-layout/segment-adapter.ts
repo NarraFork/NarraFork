@@ -912,8 +912,8 @@ export type AdapterRenderUnit =
 
 /** One element to measure/render: which registry kind + its measure input. */
 export interface ElementSpec {
-	/** A previously joined card still needs an outer frame if its neighbour is gone. */
-	publishedInRun?: boolean;
+	/** Paint only: adjacency can change without changing measured inRun/isLast. */
+	cardRun?: "joined" | "last";
 	kind: VListElementKind;
 	/** Stable key for React / virtualization. */
 	key: string;
@@ -6615,38 +6615,42 @@ function setCardRunContext(spec: ElementSpec, inRun: boolean, isLast: boolean): 
 	}
 }
 
-/**
- * Append in display order, stitching only adjacent action cards. This replaces
- * the old per-tool-segment boundary with a visual boundary, without a second
- * full-list scan. An append changes only the previous tail and the new card.
- */
+/** Visual adjacency crosses publication batches. Only a fresh card may
+ * change its measured border width or reserve another pixel for a divider. */
+interface CardRunCursor {
+	tail?: ElementSpec;
+	locked: boolean;
+}
+
 function appendCardSpecs(
 	out: ElementSpec[],
 	specs: ElementSpec[],
-	previousCard: ElementSpec | undefined,
+	run: CardRunCursor,
 	publishedFrames?: ReadonlyMap<string, PublishedCardFrame>,
-): ElementSpec | undefined {
+) {
 	for (const spec of specs) {
 		if (isConnectableCardSpec(spec)) {
-			// A newly inserted team divider or a trimmed neighbour must not
-			// change either the inner wrapping width or the divider reservation.
 			const frame = publishedFrames?.get(spec.key);
 			if (frame) {
 				setCardRunContext(spec, frame !== "standalone", frame !== "joined");
-				if (frame !== "standalone") spec.publishedInRun = true;
-				previousCard = undefined;
-				out.push(spec);
-				continue;
+				// A previously frameless card still needs an external outline
+				// when a window trim or team event leaves it on its own.
+				if (frame !== "standalone") spec.cardRun = "last";
+			} else {
+				setCardRunContext(spec, !!run.tail, true);
 			}
-			setCardRunContext(spec, previousCard !== undefined, true);
-			if (previousCard) setCardRunContext(previousCard, true, false);
-			previousCard = spec;
+			if (run.tail) {
+				if (!run.locked) setCardRunContext(run.tail, true, false);
+				run.tail.cardRun = "joined";
+				spec.cardRun = "last";
+			}
+			run.tail = spec;
+			run.locked = !!frame;
 		} else {
-			previousCard = undefined;
+			run.tail = undefined;
 		}
 		out.push(spec);
 	}
-	return previousCard;
 }
 
 function isAssistantCardSegment(seg: AdapterSegment): boolean {
@@ -6657,31 +6661,25 @@ export function adaptRenderUnits(
 	ctx: AdapterContext,
 ): ElementSpec[] {
 	const out: ElementSpec[] = [];
-	let previousCard: ElementSpec | undefined;
+	const run: CardRunCursor = { locked: false };
 	let previousBatch: number | undefined;
 	for (const unit of units) {
-		// Only cards first laid out together share a frame. A later page or
-		// streaming suffix cannot remove a published card's border or add a divider.
+		// Preserve geometry at the batch fence, not a visual gap.
 		const batch = unit.kind === "segment" ? unit.seg.layoutBatch : undefined;
-		if (batch !== previousBatch) previousCard = undefined;
+		if (batch !== previousBatch) run.locked = true;
 		previousBatch = batch;
 		const unitFirstIndex = out.length;
 		if (unit.kind === "activity") {
 			out.push(adaptActivityUnit(unit.items, unit.key, ctx, unit.roundFold, unit.visibleSuffix));
-			previousCard = undefined;
+			run.tail = undefined;
 		} else if (unit.kind === "element") {
 			out.push(unit.spec);
-			previousCard = undefined;
+			run.tail = undefined;
 		} else if (isAssistantCardSegment(unit.seg)) {
-			previousCard = appendCardSpecs(
-				out,
-				adaptSegment(unit.seg, ctx),
-				previousCard,
-				unit.publishedFrames,
-			);
+			appendCardSpecs(out, adaptSegment(unit.seg, ctx), run, unit.publishedFrames);
 		} else {
 			out.push(...adaptSegment(unit.seg, ctx));
-			previousCard = undefined;
+			run.tail = undefined;
 		}
 		markUnitStart(out, unitFirstIndex);
 	}
@@ -6693,14 +6691,14 @@ export function adaptSegments(
 	ctx: AdapterContext,
 ): ElementSpec[] {
 	const out: ElementSpec[] = [];
-	let previousCard: ElementSpec | undefined;
+	const run: CardRunCursor = { locked: false };
 	for (const seg of segments) {
 		const unitFirstIndex = out.length;
 		if (isAssistantCardSegment(seg)) {
-			previousCard = appendCardSpecs(out, adaptSegment(seg, ctx), previousCard);
+			appendCardSpecs(out, adaptSegment(seg, ctx), run);
 		} else {
 			out.push(...adaptSegment(seg, ctx));
-			previousCard = undefined;
+			run.tail = undefined;
 		}
 		markUnitStart(out, unitFirstIndex);
 	}

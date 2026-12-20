@@ -50,6 +50,7 @@ export type ResolveImageSrc = (tag: string, data: Record<string, unknown>) => st
 
 interface RenderMediaProps {
 	measured: MeasuredElement;
+	sharedFrame?: boolean;
 	/** Optional callback returning a usable image URL for a block's data. */
 	resolveImageSrc?: ResolveImageSrc;
 	/** Localized "generating" flag for the header loader (image_generation). */
@@ -83,6 +84,7 @@ function mediaRefFromData(data: Record<string, unknown>): VListImageRef {
  */
 export function RenderMedia({
 	measured,
+	sharedFrame,
 	resolveImageSrc,
 	generating,
 	narratorId,
@@ -95,6 +97,7 @@ export function RenderMedia({
 		return (
 			<RenderImageGeneration
 				measured={measured}
+				sharedFrame={sharedFrame}
 				resolveImageSrc={resolveImageSrc}
 				generating={generating}
 				narratorId={narratorId}
@@ -242,11 +245,13 @@ function TextFileView({ block, frame }: { block: PreparedFixedBlock; frame: Bloc
 // ── image_generation ─────────────────────────────────────────────────────────
 function RenderImageGeneration({
 	measured,
+	sharedFrame,
 	resolveImageSrc,
 	generating: legacyGenerating,
 	narratorId,
 }: {
 	measured: MeasuredElement;
+	sharedFrame?: boolean;
 	resolveImageSrc?: ResolveImageSrc;
 	generating?: boolean;
 	narratorId?: string;
@@ -274,8 +279,12 @@ function RenderImageGeneration({
 				style={{
 					position: "relative",
 					padding: IMGGEN_PAPER_PADDING,
-					border: inRun ? 0 : "1px solid var(--mantine-color-default-border)",
-					borderRadius: inRun ? 0 : "var(--mantine-radius-sm)",
+					border: inRun
+						? 0
+						: sharedFrame
+							? "1px solid transparent"
+							: "1px solid var(--mantine-color-default-border)",
+					borderRadius: inRun || sharedFrame ? 0 : "var(--mantine-radius-sm)",
 					boxSizing: "border-box",
 				}}
 			>
@@ -329,7 +338,12 @@ function RenderImageGeneration({
 					) : null}
 				</div>
 			</div>
-			{inRun && !isLast ? <Divider color="var(--mantine-color-default-border)" size={1} /> : null}
+			{inRun && !isLast ? (
+				<Divider
+					color={sharedFrame ? "transparent" : "var(--mantine-color-default-border)"}
+					size={1}
+				/>
+			) : null}
 		</div>
 	);
 }

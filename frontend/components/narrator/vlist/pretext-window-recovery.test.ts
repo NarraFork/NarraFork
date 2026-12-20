@@ -16,6 +16,7 @@ import {
 } from "./pretext-document-loader";
 import { PretextLayoutCoordinator } from "./pretext-layout-coordinator";
 import { resolveTextExpansionPreference } from "./segment-adapter";
+import { computeToolRunFrames } from "./vlist-exact-layout";
 import {
 	createVListInteractionState,
 	isVListTextExpanded,
@@ -790,6 +791,133 @@ describe("verified history window", () => {
 			}
 		});
 	}
+	for (const lod of [3, 4, 5] as const) {
+		for (const mode of ["append", "checkpoint"] as const) {
+			test(`L${lod}: ${mode} joins new actions without resizing committed cards`, async () => {
+				const co = new PretextLayoutCoordinator();
+				const calls = ["Read", "Read", "Read", "Grep", "Grep"].map((name, i) => ({
+					...messageBody(tool(`call-${i}`, i))[0],
+					name,
+					inputJson: name === "Read" ? { file_path: `file-${i}.ts` } : { pattern: `query-${i}` },
+				}));
+				const row = (i: number) => rowWithElements(text(`m${i}`, i), [calls[i]]) as TreeMessage;
+				const { source } = fixture(
+					[row(0)],
+					calls.map((_, i) => row(i)),
+				);
+				await co.load(`join-${mode}-${lod}`, { ...mobile, lod }, source);
+				const geometry = () => {
+					const { items, index } = co.getSnapshot();
+					if (!items || !index) throw new Error("missing card geometry");
+					return items.map(({ spec, measured }, i) => [
+						spec.key,
+						index.itemStart(i),
+						index.itemEnd(i),
+						measured.height,
+						measured.contentWidth,
+						spec.opts?.inRun,
+						spec.opts?.isLast,
+					]);
+				};
+				const joined = (count: number) => {
+					const { items, index } = co.getSnapshot();
+					if (!items || !index) throw new Error("missing card geometry");
+					expect(items).toHaveLength(count);
+					expect(computeToolRunFrames(items)).toEqual([
+						{ key: "run:tool-call-0", start: 0, end: count - 1 },
+					]);
+					expect(items.map(({ spec }) => spec.cardRun)).toEqual([
+						...Array(count - 1).fill("joined"),
+						"last",
+					]);
+					for (let i = 1; i < count; i++) expect(index.itemStart(i)).toBe(index.itemEnd(i - 1));
+				};
+				try {
+					expect(computeToolRunFrames(co.getSnapshot().items ?? [])).toEqual([]);
+					for (let i = 1; i < calls.length; i++) {
+						const old = geometry();
+						if (mode === "append") {
+							expect(co.setStreamingMessage({ ...row(i), id: "__streaming__" }, view)).toBe(true);
+							joined(i + 1);
+							expect(geometry().slice(0, i)).toEqual(old);
+							co.setStreamingMessage(null, view);
+							expect(geometry()).toEqual(old);
+							expect(co.getSnapshot().items?.at(-1)?.spec.cardRun).toBe(
+								i === 1 ? undefined : "last",
+							);
+							expect(co.appendMessage(row(i), view)).toBe(true);
+						} else {
+							const next = rowWithElements(text("m0", 0), calls.slice(0, i + 1)) as TreeMessage;
+							expect(co.upsertMessage({ ...next, bodyRevision: i + 1 }, view)).toBe(true);
+						}
+						joined(i + 1);
+						expect(geometry().slice(0, i)).toEqual(old);
+					}
+					const complete = geometry();
+					co.rebuild({ ...mobile, lod });
+					joined(5);
+					expect(geometry()).toEqual(complete);
+					co.appendMessage(text("answer", 5), view);
+					co.appendMessage(
+						rowWithElements(text("next", 6), [
+							{ ...calls[0], id: "next", tcId: "next" },
+						]) as TreeMessage,
+						view,
+					);
+					expect(computeToolRunFrames(co.getSnapshot().items ?? [])).toEqual([
+						{ key: "run:tool-call-0", start: 0, end: 4 },
+					]);
+					expect(geometry().slice(0, 5)).toEqual(complete);
+				} finally {
+					co.cancel();
+				}
+			});
+		}
+	}
+	test("published action groups join across a gap repair and split at a real message", async () => {
+		const search = rowWithElements(text("search", 0), [
+			{ type: "web_search", query: "layout", status: "completed" },
+		]) as TreeMessage;
+		const gen = rowWithElements(text("gen", 1), [
+			{ type: "image_generation", status: "completed", width: 320, height: 160 },
+		]) as TreeMessage;
+		const agent = rowWithElements(text("agent", 3), [
+			{ ...messageBody(tool("agent", 3))[0], name: "Agent", inputJson: { description: "inspect" } },
+		]) as TreeMessage;
+		const next = tool("next", 4);
+		const middle = text("answer", 2);
+		const { source } = fixture(
+			[search, gen, middle, agent, next],
+			[search, gen, text("breaker", 2), agent, next],
+		);
+		const co = new PretextLayoutCoordinator();
+		const snap = () => {
+			const { items, index } = co.getSnapshot();
+			if (!items || !index) throw new Error("missing mixed cards");
+			return {
+				frames: computeToolRunFrames(items).map(({ start, end }) => [start, end]),
+				gaps: items.slice(1).map((_, i) => index.itemStart(i + 1) - index.itemEnd(i)),
+				cards: items
+					.filter((it) => it.spec.kind !== "markdown")
+					.map((it) => [it.spec.key, it.measured.height, it.measured.contentWidth]),
+			};
+		};
+		try {
+			await co.load("join-mixed", { ...mobile, lod: 3 }, source);
+			const before = snap();
+			expect(before.frames).toEqual([
+				[0, 1],
+				[3, 4],
+			]);
+			co.removeMessages(["answer"], view);
+			expect(snap()).toEqual({ frames: [[0, 3]], gaps: [0, 0, 0], cards: before.cards });
+			expect(await co.historyRecovery("ready", view)).toBe(true);
+			expect(ids(co)).toEqual(["search", "gen", "breaker", "agent", "next"]);
+			expect(snap()).toEqual(before);
+		} finally {
+			co.cancel();
+		}
+	});
 	for (const lod of [3, 4, 5] as const)
 		test(`L${lod}: warm bordered cards retain the same frame and divider heights as a cold open`, async () => {
 			const n = `restore-card-${lod}`;
@@ -815,6 +943,12 @@ describe("verified history window", () => {
 				expect(shape(co)).toEqual(expected);
 				await co.historyRecovery("ready", view);
 				expect(ids(co)).toEqual(["A", "B", "C"]);
+				const { items, index } = co.getSnapshot();
+				expect(computeToolRunFrames(items ?? [])).toEqual([
+					{ key: "run:tool-A", start: 0, end: 2 },
+				]);
+				expect(index?.itemStart(1)).toBe(index?.itemEnd(0));
+				expect(index?.itemStart(2)).toBe(index?.itemEnd(1));
 				for (const [key, height] of expected ?? [])
 					expect(shape(co)?.find((row) => row[0] === key)?.[1]).toBe(height);
 			} finally {
