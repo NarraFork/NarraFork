@@ -3,6 +3,9 @@ id: platform.http-ws
 title: HTTP 路由与 WebSocket
 summary: Hono 路由注册、鉴权中间件、请求分发、WebSocket 订阅模型。
 anchors:
+  - server/main.ts#startServer
+  - server/lib/http-listener-protocol.ts
+  - server/lib/__tests__/http-listener-protocol.test.ts
   - server/websocket/
   - server/http-dispatcher.ts
   - server/middleware/
@@ -22,6 +25,9 @@ anchors:
   - server/websocket/__tests__/session-revalidation.test.ts
   - server/websocket/__tests__/session-socket-revalidation.test.ts
 keywords:
+  - NARRAFORK_EXPERIMENTAL_HTTP2
+  - HTTP/2
+  - ALPN
   - requireAuth
   - requireAdmin
   - requireSessionAuth
@@ -53,6 +59,8 @@ verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
 `Bun.serve` 的 `fetch` 由 `http-dispatcher.ts` 创建：`/ws*` 路径在 Hono 之外完成鉴权和升级，其余请求交给 `app.ts` 的 Hono 应用。
 
 ## 关键规则
+- 公共监听器默认只用 HTTP/1.1。启动进程前设置 `NARRAFORK_EXPERIMENTAL_HTTP2=1` 且已启用 TLS、配置证书和私钥时，`server/main.ts:startServer` 在首次绑定和重绑时为同一端口启用 Bun 实验性 HTTP/2。客户端经 TLS ALPN 协商 `h2`，仍可使用 HTTP/1.1。两种协议都经过原分发器，WebSocket 升级仍依赖 HTTP/1.1。
+- 明文监听不启用 h2c；启动状态页、管理器专用控制监听器和出站 `fetch` 均不跟随这个开关。移除开关并重新启动即恢复默认。
 - 分发入口 `server/http-dispatcher.ts` 的闭包在 `lifecycle.run(...)` 中执行每个请求（`http-request-lifecycle.ts` 负责关闭时的请求计数与排空）；`/ws` 路径上的已知读库故障被转成 503 + `Retry-After`，不让 Bun 抛未处理拒绝。
 - 数据导出：`beginStorageExport` 只在管理员鉴权并读完请求体或成功兑票后，才对原始请求关闭 Bun 空闲计时。排队、打包和下载各有自己的时限（[数据导入导出](../data/portability.md)）。
 - 普通请求体上限：`limitOrdinaryRequestBody` 对非 GET/HEAD/OPTIONS 请求，声明长度超过 `MAX_ORDINARY_BODY_BYTES`（128 MiB，`shared/storage-transfer.ts`）直接 413，未声明则流式计数；存储导入上传和流式附件上传例外（`http-dispatcher.ts`）。
@@ -86,6 +94,7 @@ verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
 - `server/websocket/narrator-ws.ts`：叙述者订阅与广播。
 
 ## 改它时
+- 改公共监听协议先跑 `server/lib/__tests__/http-listener-protocol.test.ts`：它验证 TLS 开关、HTTP/2 的 SSE 取消、HTTP/1.1 和 WebSocket 同端口兼容。
 - 新增路由组：新文件 `new Hono()`，在 `app.ts` 里用 `app.route("/api/xxx", …)` 挂载；挂在 `app.use("/api/*", requireSessionAuth)` 之前的就是公开/特殊鉴权路由，只有确有需要才放前面（顺序即规则）。`auth-oauth-boundary.test.ts`、`session-gate.integration.test.ts` 钉着 OAuth 令牌不能走普通会话路由。
 - 新增 WS 通道：`ws-handler.ts` 的 `WSData` 联合、`resolveWSData`、`wsHandlers` 的 open/message/close 分派，以及 `validators/websocket.ts` 的消息校验；会话变化要接入 `session-revalidation.ts`（`session-revalidation.test.ts`、`session-socket-revalidation.test.ts`）。
 - 改叙述者补拉或发送路径：`narrator-ws.test.ts`、`catch-up-buffer.test.ts` 覆盖重叠订阅、缓冲溢出、两批总字节数、积压及丢帧。恢复的客户端分流见[数据获取与实时同步](../frontend/data-flow.md)。

@@ -63,6 +63,7 @@ import { inspectApplicationDataDirectory } from "./lib/data-directory-security";
 import { resolveAdvertisedAppUrl } from "./lib/dev-app-url";
 import { startEventLoopMonitor } from "./lib/event-loop-monitor";
 import { hotOnce, hotSafe } from "./lib/hot-safe";
+import { publicListenerTransport } from "./lib/http-listener-protocol";
 import { rebindHttpListener } from "./lib/http-listener-rebind";
 import { logger } from "./lib/logger";
 import {
@@ -794,15 +795,7 @@ function startServer(
 	tlsCfg: typeof settings.server.tls,
 	allowHostFallback = false,
 ) {
-	const tls =
-		tlsCfg?.enabled && tlsCfg.certFile && tlsCfg.keyFile
-			? {
-					cert: Bun.file(tlsCfg.certFile),
-					key: Bun.file(tlsCfg.keyFile),
-					...(tlsCfg.passphrase && { passphrase: tlsCfg.passphrase }),
-					...(tlsCfg.caFile && { ca: Bun.file(tlsCfg.caFile) }),
-				}
-			: undefined;
+	const { tls, http2 } = publicListenerTransport(tlsCfg, process.env.NARRAFORK_EXPERIMENTAL_HTTP2);
 
 	const group = startManagerListenerGroup({
 		bindPublic: () => {
@@ -816,6 +809,7 @@ function startServer(
 					// 流式附件上传（≤ 1 GiB）在暂存层按实际字节自行限流。
 					maxRequestBodySize: MAX_IMPORT_BYTES,
 					tls,
+					http2,
 					fetch: fetchRequest,
 					websocket: wsHandlers,
 				}),
