@@ -71,6 +71,29 @@ describe("bounded runtime projections", () => {
 		).toBeNull();
 	});
 
+	test("an observed Auto source carries the default's own provenance, independent of tiers", () => {
+		const selection = "auto:claude-sonnet-4-5";
+		const concreteValue = "runtime-nug:anthropic:claude-sonnet-4-5";
+		setModelOverride("connection", concreteValue, {
+			canDisableReasoning: true,
+			defaultReasoningLevel: "none",
+		});
+		const dto = buildRuntimeModelSummary({
+			selection,
+			observation: {
+				requestedModel: selection,
+				concreteValue,
+				provider: "runtime-nug",
+				model: "claude-sonnet-4-5",
+				resolvedAt: 1,
+			},
+		});
+		expect(dto.provenance?.reasoningDefault).toBe("local-connection");
+		expect(dto.provenance?.reasoning).not.toBe("local-connection");
+		expect(dto.reasoning.defaultLevel).toBe("none");
+		expect(buildRuntimeModelSummary({ selection }).reasoning).toEqual({});
+	});
+
 	test("Auto offers Codex speeds before routing, including through follow references", () => {
 		const old = settings.agent.defaultModel;
 		const selection = "auto:gpt-6.2-sol";

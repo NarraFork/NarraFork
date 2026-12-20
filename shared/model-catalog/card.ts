@@ -361,14 +361,24 @@ export function validateRawMetadata(value: unknown): RawMetadata {
 		raw.max_output_tokens > raw.context_window
 	)
 		throw new Error("Output exceeds explicitly declared total context");
-	if (
-		typeof raw.default_reasoning_effort === "string" &&
-		Array.isArray(raw.reasoning_effort_levels) &&
-		!raw.reasoning_effort_levels.includes(raw.default_reasoning_effort)
-	)
+	if (!allowsReasoningDefault(raw))
 		throw new Error("Default reasoning effort is not an allowed level");
 	return structuredClone(raw);
 }
+
+/** Turning reasoning off is separate from choosing an intensity. Older cards list it as a tier. */
+export function allowsReasoningDefault(raw: RawMetadata): boolean {
+	const level = raw.default_reasoning_effort;
+	if (typeof level !== "string") return true;
+	if (level === "none") {
+		const canDisable = raw.can_disable_reasoning ?? raw.supports_none_reasoning_effort;
+		if (typeof canDisable === "boolean") return canDisable;
+		// An undeclared switch follows the generic menu, unless no tiers are available.
+		return !Array.isArray(raw.reasoning_effort_levels) || raw.reasoning_effort_levels.length > 0;
+	}
+	return !Array.isArray(raw.reasoning_effort_levels) || raw.reasoning_effort_levels.includes(level);
+}
+
 export function patchRawMetadata(
 	metadata: RawMetadata,
 	patch: { set?: Record<string, JSONValue>; reset?: string[] },

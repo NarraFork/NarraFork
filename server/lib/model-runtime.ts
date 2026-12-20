@@ -225,6 +225,7 @@ export function buildRuntimeModelSummary(input: {
 			};
 			summary.provenance = {
 				reasoning: profile.card.provenance.reasoning_effort_levels?.layer,
+				reasoningDefault: profile.card.provenance.default_reasoning_effort?.layer,
 				contextWindow: profile.contextWindowSource?.layer,
 			};
 		}

@@ -88,20 +88,16 @@ import { CodexQuotaOverview } from "./CodexQuotaOverview";
 import { CodexUsageDisplay } from "./CodexUsageDisplay";
 import { CredentialNetworkEditor } from "./CredentialNetworkEditor";
 import { reconcileCodexBrowserAuthState } from "./codex-browser-auth-state";
-import type { CustomModelEntry } from "./InlineCustomModels";
-import { InlineCustomModels } from "./InlineCustomModels";
 import { ModelList } from "./ModelList";
-import type { CustomApiProtocol } from "./types";
+import type { ModelAction } from "./ModelRow";
+import type { CustomModelEntry } from "./providers-reducer";
 
 interface CodexSectionProps {
 	hiddenModels: Set<string>;
 	onToggleHidden: (modelVal: string) => void;
 	customModels: CustomModelEntry[];
 	onCustomModelsChange: (models: CustomModelEntry[]) => void;
-	/** 逐模型协议覆盖的草稿（由设置页统一提交）。 */
-	modelProtocols: Record<string, CustomApiProtocol>;
-	onModelProtocolChange: (modelVal: string, protocol: CustomApiProtocol | null) => void;
-	onTestModel?: (model: string) => void;
+	onModelAction?: ModelAction;
 }
 
 interface CodexImportCredential {
@@ -405,9 +401,7 @@ export const CodexSection = React.memo(function CodexSection({
 	onToggleHidden,
 	customModels,
 	onCustomModelsChange,
-	modelProtocols,
-	onModelProtocolChange,
-	onTestModel,
+	onModelAction,
 }: CodexSectionProps) {
 	const { t } = useTranslation("settings");
 	const confirm = useConfirmDialog();
@@ -1889,27 +1883,19 @@ export const CodexSection = React.memo(function CodexSection({
 						<Text size="sm" fw={500}>
 							{t("codexModels")}
 						</Text>
-						<Text size="xs" c="dimmed">
-							{t("codexModelsDesc")}
-						</Text>
-						{codexModelIds.length > 0 && (
-							<ModelList
-								models={codexModelIds.map((id) => ({ value: `codex:${id}`, label: id }))}
-								hiddenModels={hiddenModels}
-								onToggleHidden={onToggleHidden}
-								modelProtocols={modelProtocols}
-								onModelProtocolChange={onModelProtocolChange}
-								onTestModel={onTestModel}
-								showContextWindow
-							/>
-						)}
-						<InlineCustomModels
+						<ModelList
 							prefix="codex"
+							models={codexModelIds.map((id) => ({
+								value: `codex:${id}`,
+								label: id,
+								provider: "codex",
+								bareModel: id,
+							}))}
 							customModels={customModels}
 							onCustomModelsChange={onCustomModelsChange}
 							hiddenModels={hiddenModels}
 							onToggleHidden={onToggleHidden}
-							onTestModel={onTestModel}
+							onModelAction={onModelAction}
 						/>
 					</Stack>
 				</Tabs.Panel>

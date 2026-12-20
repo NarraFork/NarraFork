@@ -1,0 +1,41 @@
+.search {
+	flex: 1 1 165px;
+}
+.catalog {
+	container-type: inline-size;
+	min-width: 0;
+}
+
+.row {
+	cursor: pointer;
+}
+
+.grid td {
+	overflow-wrap: anywhere;
+	font-size: var(--mantine-font-size-sm);
+}
+
+.grid th {
+	white-space: nowrap;
+}
+
+.narrow {
+	display: none;
+}
+
+@container (max-width: 34rem) {
+	.cap,
+	.wide {
+		display: none;
+	}
+	.narrow {
+		display: block;
+	}
+	.grid td,
+	.grid th {
+		padding-inline: 5px;
+	}
+	.filters .search {
+		flex-basis: 100%;
+	}
+}

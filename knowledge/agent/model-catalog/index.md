@@ -18,7 +18,7 @@ keywords:
   - modelProtocols
   - catalog.json
 status: draft
-verified_at: d154cdfbc846d697f536b157d71b9e7faccdf145
+verified_at: cdbcd23a7edfbf90c3b767cfe202fbfcecfac000
 ---
 # 模型目录与来源
 
@@ -31,8 +31,8 @@ verified_at: d154cdfbc846d697f536b157d71b9e7faccdf145
 ## 怎么配合
 1. 来源组（`sourcing/source-groups.ts`）回答「有哪些连接」，各连接的发现元数据由各提供商路由缓存（见 [模型提供商](../providers/index.md)）。
 2. 模型卡解析（`shared/model-catalog/resolve.ts`）把目录值、发现值和本地覆盖按层合并，`server/lib/model-catalog/index.ts` 的 `queryForModel` 把完整模型值映射成查询。
-3. 适配器按模型卡限制输出上限、输入预算和输入模态（`provider-model-metadata.ts`）。
-4. `auto:` 模型在来源组上做路由排序，排序规则见下级节点。
+3. `auto:` 是可选的逻辑模型，不是连接。设置页与会话菜单把它列出的具体来源收在同一行；可保留自动路由，也可固定某个 `provider:model`。模型详情按具体来源查参数、测试与编辑。
+4. 路由确定具体来源后，`resolveDefaultReasoningEffort` 只把本地覆盖当作高于全局设置的强度默认值。适配器按模型卡约束实际档位、输出上限、输入预算和输入模态（`provider-model-metadata.ts`）。
 
 ## 该读哪个下级
 - 窗口、价格、推理档位、覆盖、目录更新失败：[模型目录](catalog.md)。

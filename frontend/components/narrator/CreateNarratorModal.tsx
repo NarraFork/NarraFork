@@ -100,6 +100,8 @@ export interface CreateNarratorModalProps {
 	opened: boolean;
 	onClose: () => void;
 	onCreated?: (narrator: CreateNarratorResult) => void;
+	/** Preselect a model when opening from model details, without changing the global default. */
+	initialModel?: string;
 	/** Pre-fill the working directory (e.g. "new narrator in this directory" entry points). */
 	initialCwd?: string;
 	/**
@@ -216,6 +218,7 @@ export function CreateNarratorModalBody({
 	opened,
 	onClose,
 	onCreated,
+	initialModel,
 	initialCwd,
 	initialDeviceId,
 	contextProjectId,
@@ -291,7 +294,10 @@ export function CreateNarratorModalBody({
 		}
 	}
 	const executionDeviceError = deviceError();
-	const [selectedModel, setSelectedModel] = useState("");
+	const [selectedModel, setSelectedModel] = useState(initialModel ?? "");
+	useEffect(() => {
+		if (opened) setSelectedModel(initialModel ?? "");
+	}, [opened, initialModel]);
 	// The switch starts as a placeholder for "follow agent.defaultStartInPlanMode".
 	// `startInPlanModeTouched` records an immediate user flip so a late-arriving
 	// settings default cannot rewrite it; `planModePrefilledForOpenRef` stops the

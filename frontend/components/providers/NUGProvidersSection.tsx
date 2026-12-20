@@ -23,10 +23,7 @@ import type { ToolResultImagesMode } from "@shared/tool-result-images";
 import {
 	IconChevronDown,
 	IconChevronRight,
-	IconEye,
-	IconEyeOff,
 	IconLogin,
-	IconPlayerPlay,
 	IconRefresh,
 	IconTrash,
 	IconUser,
@@ -48,12 +45,12 @@ import type { ProxyOverride } from "../../lib/proxy";
 import { extractPrimaryDomainLabel } from "../../lib/url";
 import { ProxyOverrideField } from "../common/ProxyOverrideField";
 import { QuotaSnapshotIndicator } from "../narrator/model/QuotaSnapshotIndicator";
-import { ContextWindowField } from "./ContextWindowField";
 import type { ChannelHealth } from "./channel-health";
 import { channelHealthKey, normalizeChannelHealth } from "./channel-health";
-import type { CustomModelEntry } from "./InlineCustomModels";
-import { InlineCustomModels } from "./InlineCustomModels";
+import { ModelList } from "./ModelList";
+import type { ModelAction } from "./ModelRow";
 import { ProviderKeysPanel } from "./ProviderKeysPanel";
+import type { CustomModelEntry } from "./providers-reducer";
 
 /* ── Types ─────────────────────────────────────────────── */
 
@@ -125,7 +122,7 @@ interface NUGProvidersSectionProps {
 	onCustomModelsChange: (models: CustomModelEntry[]) => void;
 	getPrefixError?: (prefix: string, providerId: string) => string | undefined;
 	getUniquePrefix?: (base: string, providerId: string) => string;
-	onTestModel?: (model: string) => void;
+	onModelAction?: ModelAction;
 }
 
 /** Sanitize a prefix value: any text except an ASCII colon is allowed. */
@@ -781,7 +778,7 @@ export const NUGProvidersSection = React.memo(function NUGProvidersSection({
 	onCustomModelsChange,
 	getPrefixError,
 	getUniquePrefix,
-	onTestModel,
+	onModelAction,
 }: NUGProvidersSectionProps) {
 	const { t } = useTranslation("settings");
 	const qc = useQueryClient();
@@ -937,10 +934,16 @@ export const NUGProvidersSection = React.memo(function NUGProvidersSection({
 			setRefreshingProvider(providerId);
 			try {
 				await api.nugRefreshProviderModels(providerId);
-				qc.invalidateQueries({ queryKey: ["admin", "settings"] });
-				qc.invalidateQueries({ queryKey: ["settings"] });
+				await Promise.all([
+					qc.invalidateQueries(
+						{ queryKey: ["admin", "settings"], exact: true },
+						{ throwOnError: true },
+					),
+					qc.invalidateQueries({ queryKey: ["settings"], exact: true }, { throwOnError: true }),
+				]);
 				// Gateway metadata feeds the windows provider rows show.
-				qc.invalidateQueries({ queryKey: modelCatalogKeys.all });
+				void qc.invalidateQueries({ queryKey: modelCatalogKeys.all });
+				notifications.show({ color: "green", message: t("addProviderModelsRefreshed") });
 			} catch (err) {
 				notifications.show({
 					color: "red",
@@ -1230,8 +1233,12 @@ export const NUGProvidersSection = React.memo(function NUGProvidersSection({
 								<NUGUsagePanel providerId={p.id} />
 							)}
 
-							{/* Models */}
-							<Group gap="xs">
+							<Divider />
+							<Group gap="xs" data-provider-models>
+								<Text size="sm" fw={500}>
+									{t("modelsSection")}
+								</Text>
+
 								<Button
 									size="xs"
 									variant="light"
@@ -1251,58 +1258,17 @@ export const NUGProvidersSection = React.memo(function NUGProvidersSection({
 									</Text>
 								)}
 							</Group>
-							{pModels.length > 0 && (
-								<Stack gap="xs">
-									{pModels.map((m) => {
-										const isHidden = hiddenModels.has(m.value);
-										return (
-											<Group
-												key={m.value}
-												gap="xs"
-												wrap="wrap"
-												style={isHidden ? { opacity: 0.5 } : undefined}
-											>
-												<TextInput
-													size="xs"
-													value={m.value}
-													disabled
-													style={{ flex: 1, minWidth: 120 }}
-												/>
-												<TextInput
-													size="xs"
-													value={m.label}
-													disabled
-													style={{ flex: 1, minWidth: 120 }}
-												/>
-												<ContextWindowField modelValue={m.value} />
-												<Tooltip label={t("modelTestBtn")}>
-													<ActionIcon
-														variant="subtle"
-														color="teal"
-														onClick={() => onTestModel?.(m.value)}
-													>
-														<IconPlayerPlay size={16} />
-													</ActionIcon>
-												</Tooltip>
-												<ActionIcon
-													variant="subtle"
-													color={isHidden ? "gray" : "blue"}
-													onClick={() => onToggleHidden(m.value)}
-												>
-													{isHidden ? <IconEyeOff size={16} /> : <IconEye size={16} />}
-												</ActionIcon>
-											</Group>
-										);
-									})}
-								</Stack>
-							)}
-							<InlineCustomModels
+							<Text size="xs" c="dimmed">
+								{t("providerFlowNugIdHint")}
+							</Text>
+							<ModelList
 								prefix={p.prefix || "nug"}
+								models={pModels}
 								customModels={customModels}
 								onCustomModelsChange={onCustomModelsChange}
 								hiddenModels={hiddenModels}
 								onToggleHidden={onToggleHidden}
-								onTestModel={onTestModel}
+								onModelAction={onModelAction}
 							/>
 						</Stack>
 					</React.Fragment>
