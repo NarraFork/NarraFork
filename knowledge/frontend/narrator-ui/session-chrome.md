@@ -62,7 +62,7 @@ keywords:
   - 导入会话
   - 访问权限
 status: draft
-verified_at: 469a73619ec52591c2e6cf2bbff413f2b7524948
+verified_at: 1f5ef6a8b3d73b7dfb23d3e6561ce3e0231bc841
 ---
 # 会话外框
 
@@ -84,6 +84,9 @@ verified_at: 469a73619ec52591c2e6cf2bbff413f2b7524948
 - 头部工具栏容量（`header/narrator-header-toolbar-capacity.ts`）：预算来自头部整行宽度而非工具栏自身宽度（避免级联收缩）；条目宽度是常量 22px、间距 10px；标题至少保留 140px；折叠的条目要多出 12px 才恢复（迟滞）；溢出的进入 `NarratorToolbarOverflowMenu`。该菜单在可拖动列表下面还有固定项（兼容性、大纲、保存的录制、「升级为团队」，最后是归档）；「升级为团队」只在 `onUpgradeToTeam` 传入时出现，对话框由 `NarratorPanel` 在菜单外渲染（见[团队面板与审批](../../collaboration/teams/page.md)）。条目注册表 `narrator-toolbar-items.tsx` 用 `hosts` 声明哪些宿主能呈现，手机走抽屉。
 - 创建 worktree 是步骤机（`header/worktree-flow.ts`：idle→prepare→create→reconcile→switch→done），失败结果未知时保留冻结的原请求供对账，不改写 requestId；失败带服务端错误码时记在 `errorCode`（`error` 换成不带码的值时自动清掉），`NarratorWorktreeControls` 优先显示 `errors:<code>` 的译文（如 `GIT_TOO_OLD_FOR_PARTIAL_CLONE`），没有译文才显示服务端原句；删除对话框的 `translated` 先查 `worktree.removeBlocker_<code>`，再回落到 `errors` 命名空间；移除流程 `worktree-removal-flow.ts` 的确认项必须是用户真正勾选的，不从计划推断。
 - 工作树列表只在面板真实可见、菜单打开、权限允许且搜索防抖完成时读；稳定 key 包含 principal、opaque credential identity、narrator/device/repository/workspace 与搜索排序，不用随机 generation。30 秒 stale/60 秒 GC；关闭、换条件或卸载先取消再只保留首页，保留原 `dataUpdatedAt/isInvalidated`，新鲜重开不读、过期只读首页，不复活旧 cursor 链；另一个可见 observer 仍拥有列表时不裁它。关闭不恢复过期游标；创建未知结果/成功对账只标 stale，删除后先裁页再失效。创建能力来自 GitBar 已有权威 workspace probe，不能为未打开列表预读（`header/worktree-query-cache.ts`、`NarratorWorktreeControls.tsx`）。
+- `WorktreeRemovalDialog` 每次打开按会话、工作区和目标路径隔离状态；只有 `ready` 且带 `digest`、无需恢复并勾完确认的计划能提交。普通刷新仅在摘要及修订都相同时保留勾选；提交绑定 `planDigest`，强删附相同的 `confirmedLoss.digest`，忽略文件或隐藏索引单独勾选 `ignored` 后才传 `acknowledgeIgnored`。只撤记录（`rows`）不询问文件损失。
+- 删除失败后清空勾选和旧计划；无副作用且 409 附同目标的新计划时直接采用，否则保持忙碌并重取计划。失败原因和已执行的迁移、关闭等影响与预期影响分开；重取失败仍可单独重试检查，不能重放删除。
+- `recovery` 为 `pending` 或 `unknown` 时，弹窗提供核验而非删除。已恢复或无变更时再读计划；已完成退役时结束，不再请求删除。Git 清单已无该路径时，本机有删除能力的会话可在列表里按原路径单独核验。核验与创建回执对账走不同端点。
 - 额度/余额指示器按提供商分别实现（`model/`：Codex、OpenCode、Sub2Api 订阅、NUG、Kimi、DeepSeek、CommandCode、TokenDance、自定义 API 用量）；`use-narrator-quota.ts` 读取持久化的 `payment_required` 信息，`resumeAction` 只有 `continue` 否则为 `retry`。
 - 子代理模型池编辑（`SubagentModelPoolEditor.tsx`）：只有用户的选择编辑会移除某类型的声明，未触碰的显式空数组保留（`subagent-model-pool-state.ts:selectPoolModels`）。
 - 后台任务列表（`background/useBackgroundTaskList.ts`）：游标分页 + `background_task_list_delta` WS 帧，`refetchInterval: false`，不轮询；仅监听列表增量与进度，不再为宽泛的 `subagent_status_changed` 建 5 秒 fallback。`continued/child_running` 等叙述者派生展示变化由服务端占用索引的列表语义通知覆盖。增量缺口/失效/epoch 变化、显式刷新与重连都先丢弃后续页再重读首页，防止拼接失效游标；按类型（agent/bash/watch）和文本筛选，运行中在上、已结束在分隔线下。
@@ -114,7 +117,7 @@ verified_at: 469a73619ec52591c2e6cf2bbff413f2b7524948
 - 新增面板种类：`PanelKind`、`PANEL_COMPONENT`/默认标题、dock 与工作区两处注册（`dock/panels.tsx`、`workspace/panels.tsx`）、工具栏注册表；布局信封版本变化要处理旧布局。
 - 新增头部工具栏条目必须按 `ActionIcon size="sm"`（22px）渲染：容量计算用常量宽度而非测量，注释称有守卫测试保证该前提，但在 `narrator-header-toolbar-capacity.test.ts` 里未找到（未核实）。
 - 改工作树显示缓存：`header/worktree-query-cache.test.ts`、`NarratorWorktreeControls.pagination.test.tsx`、`NarratorGitBar.test.tsx` 钉住关闭零读、首页复用/过期、身份切换、取消先于裁页、updatedAt/invalidation 保留与创建 capability 的权威来源。
-- 改 `worktree-flow` 的步骤或失败语义要同步 `WorktreeRemovalDialog` 与服务端错误码翻译。
+- 改工作树删除时，`worktree-removal-flow.test.ts` 检查提交摘要、忙碌态、失败后重读和清空勾选；`WorktreeRemovalDialog.test.tsx` 检查旧响应隔离、风险提示、核验入口与重试；`NarratorWorktreeControls.test.tsx` 覆盖 Git 不再列出路径时的独立核验。错误码同步两种语言的 `narrator:worktree`。
 
 ## 相关
 - [会话界面总览](index.md)

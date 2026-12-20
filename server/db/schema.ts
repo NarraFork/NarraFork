@@ -219,6 +219,36 @@ export const narratorWorktreeResources = sqliteTable(
 	],
 );
 
+/** Local recovery journal, never an authorization. No cascading FK: the original owner and
+ * team links may disappear during retirement, but recovery evidence must survive a conflict. */
+export const narratorWorktreeRetirements = sqliteTable(
+	"narrator_worktree_retirements",
+	{
+		operationId: text("operation_id").primaryKey(),
+		deviceId: text("device_id").notNull(),
+		worktreePath: text("worktree_path").notNull(),
+		repositoryKey: text("repository_key").notNull(),
+		scopeProjectId: text("scope_project_id"),
+		phase: text("phase", { enum: ["prepared", "dispatching", "git_removed"] }).notNull(),
+		evidence: text("evidence").notNull(),
+		recoveryJson: text("recovery_json").notNull(),
+		createdAt: text("created_at").notNull(),
+	},
+	(table) => [
+		uniqueIndex("uq_worktree_retirement_path").on(table.deviceId, table.worktreePath),
+		index("idx_worktree_retirement_project").on(table.scopeProjectId),
+		index("idx_worktree_retirement_repository").on(table.deviceId, table.repositoryKey),
+		check(
+			"ck_worktree_retirement_phase",
+			sql`${table.phase} in ('prepared', 'dispatching', 'git_removed')`,
+		),
+		check(
+			"ck_worktree_retirement_bytes",
+			sql`length(cast(${table.recoveryJson} as blob)) + length(cast(${table.evidence} as blob)) <= 262144`,
+		),
+	],
+);
+
 // === projects ===
 export const projects = sqliteTable(
 	"projects",

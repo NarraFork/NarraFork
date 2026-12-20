@@ -45,6 +45,13 @@ mock.module("../narrator-communication/access", () => ({
 	},
 }));
 const { localBackend } = await import("../../lib/agent/execution/local-backend");
+mock.module("../worktree-removal-decision", () => ({
+	prepareWorktreeRemovalDecision: async () => ({
+		path: outside,
+		digest: "a".repeat(64),
+		autoEligible: true,
+	}),
+}));
 const { analyzeShellCommand } = await import("../../lib/agent/bash-analyze");
 const {
 	handlePermission,
@@ -772,14 +779,19 @@ describe("through the permission pipeline", () => {
 
 	test.each(["Write", "RemoveWorktree"])("rechecks %s after approval", async (toolName) => {
 		const removing = toolName === "RemoveWorktree";
+		const writer = removing ? "lead" : "w2";
 		if (removing) {
+			sqlite.run(
+				"INSERT INTO users (id, username, password_hash, role, created_at) VALUES ('u','u','fixture','admin',?)",
+				[NOW],
+			);
 			registerWorktree(outside);
 			// The deletion touches all exclusive paths, so keep just the lock we move.
 			sqlite.run("UPDATE projects SET chapter_settings = ? WHERE id = 'p'", [
 				JSON.stringify({ teams: { exclusivePaths: ["drizzle/**"] } }),
 			]);
 		}
-		await assign("lead", "drizzle/**", "w2");
+		await assign("lead", "drizzle/**", writer);
 		const file = removing ? outside : join(repo, "drizzle/1.sql");
 		const input = removing ? { path: file } : { file_path: file, content: "--" };
 		const messageId = generateId();
@@ -798,15 +810,15 @@ describe("through the permission pipeline", () => {
 		};
 		await db.insert(narratorMessages).values({
 			id: messageId,
-			narratorId: "w2",
+			narratorId: writer,
 			role: "assistant",
 			contentJson: [{ type: "tool_use", id: toolUseId, name: toolName, input }],
 			createdAt: NOW,
 		});
-		await appendMessageRef("w2", messageId);
+		await appendMessageRef(writer, messageId);
 		await db.insert(narratorToolCalls).values({
 			id: callId,
-			narratorId: "w2",
+			narratorId: writer,
 			messageId,
 			toolUseId,
 			toolName,
@@ -826,30 +838,53 @@ describe("through the permission pipeline", () => {
 			deviceSelectionSource: "session_default",
 			createdAt: NOW,
 		});
-		const check = () =>
-			recheckFinalToolExecutionPermission({
-				narratorId: "w2",
+		const binding = { toolCallId: callId, attempt: 1 };
+		const approval = async () => {
+			if (!removing) return;
+			const result = await handlePermission(
+				writer,
+				new AbortController().signal,
 				toolName,
 				input,
 				toolUseId,
-				binding: { toolCallId: callId, attempt: 1 },
+				repo,
+				"en",
+				undefined,
+				{
+					toolCallBinding: binding,
+					worktreeActorId: "u",
+					executionBackend: localBackend,
+					executionTarget,
+				},
+			);
+			if (result.behavior !== "allow") throw new Error(JSON.stringify(result));
+			return result;
+		};
+		const check = (approvedPermission: Awaited<ReturnType<typeof approval>>) =>
+			recheckFinalToolExecutionPermission({
+				narratorId: writer,
+				actingUserId: removing ? "u" : undefined,
+				approvedPermission,
+				toolName,
+				input,
+				toolUseId,
+				binding,
 				executionBackend: localBackend,
 				executionTarget,
 				cwd: repo,
 			});
-		// Still the holder: the body may run.
-		expect(await check()).toBeDefined();
-		// The coordinator moved the lock meanwhile.
+		// The coordinator moved the lock between approval and final admission.
+		const approved = await approval();
 		await assign("lead", "drizzle/**", "w1");
-		const refused = await check().then(
+		const refused = await check(approved).then(
 			() => "",
 			(error: unknown) => String(error),
 		);
 		expect(refused).toContain("Final tool permission denied");
 		expect(refused).toContain('Send({ id: "w1"');
 		// Allowed at the recheck, then moved before the body starts: the fence stops it.
-		await assign("lead", "drizzle/**", "w2");
-		const fence = await check();
+		await assign("lead", "drizzle/**", writer);
+		const fence = await check(await approval());
 		fence.assertStillCurrent();
 		await assign("lead", "drizzle/**", "w1");
 		expect(() => fence.assertStillCurrent()).toThrow("exclusive path lock changed");

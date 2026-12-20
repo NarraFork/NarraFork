@@ -28,7 +28,7 @@ keywords:
   - executionTargetsJson
   - SwitchDevice
 status: draft
-verified_at: dd5a080c525f206c997088b77d1cbe71d95fea0b
+verified_at: 1f5ef6a8b3d73b7dfb23d3e6561ce3e0231bc841
 ---
 # 执行后端
 
@@ -41,6 +41,7 @@ verified_at: dd5a080c525f206c997088b77d1cbe71d95fea0b
 - 工具通过 `tool-backend.ts:getToolBackend(ctx, device)` 拿后端。执行器注入的 `ctx.resolveBackend` 优先；否则若上下文有冻结的执行目标，则调用不得改成别的设备，试图改写直接报错。
 - 执行器还从宿主 `AgentConfig` 把 `turnId` / `rootTurnId` 复制到 `ToolContext`，不读取模型工具入参；`Agent` 将它们作为 `parentTurnId` / `rootTurnId` 交给 `runSubagent`，用于持久化委派血缘，见[子代理](subagents.md)。
 - 执行目标冻结：权限审批前，`tool-executor.ts` 解析并持久化 `ToolExecutionTarget`（设备、后端类型、cwd、路径风格、词法/规范路径、运行时代次等）；重放时若这些字段与已批准的不一致，会给出漂移说明（`describeExecutionTargetDrift`），`selectionSource` 仅用于审计，不算安全属性。
+- `Team cleanup` 不通过设备参数路由。权限服务用工作项的实际登记路径构建本机 `ExecutionTargetContext`，与 `RemoveWorktree` 一样按本机作用域的规则校验；两者只从最终票据获得 `worktreeRemovalAuthorization`，见[审批流程](../security/tool-permissions/flow.md)。
 - 所有文件/命令工具的 schema 经 `withDeviceParam` 增加可选 `device` 字段；可选设备列表与会话默认放在提示词上下文里，不写进 schema（`device-schema.ts`）。
 - 路径语义：`TargetPathSemantics` 按目标的路径风格（`posix` / `windows` / `spec`）做纯词法操作（resolve、dirname、relative、contains、identityKey 等），与 NarraFork 宿主 OS 无关；Windows 风格比较不区分大小写。规范文件系统身份另由后端的 `resolvePathIdentity` 解析；本机实现（含 Bun 在 POSIX 上处理反斜杠文件名的逐段解析）在 `local-path-identity.ts`，不依赖后端与设置模块，git 当前基线 Worker 直接用它。工具应用 `backend.paths` 或 `path-resolve.ts` 的包装，不自行写宿主路径逻辑。
 - 远程后端的默认工作目录：`toolBaseCwd` 取设备默认目录；`bindSessionWorkspaceCwd` 只在上下文属于同一设备且路径对该设备是绝对路径时，才把会话自己的目录绑到后端上，避免 Windows 上下文的路径变成 POSIX 设备的基准目录。

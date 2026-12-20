@@ -22,7 +22,7 @@ keywords:
   - 改它时
   - warnings.knowledge
 status: draft
-verified_at: c6c6098fd868110146b5b4877a0495955d830cfc
+verified_at: 1f5ef6a8b3d73b7dfb23d3e6561ce3e0231bc841
 ---
 # 仓库知识树
 

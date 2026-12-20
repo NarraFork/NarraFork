@@ -1258,6 +1258,27 @@ describe("human attention decisions", () => {
 		expect(button(commonEn.allow, row(remove.id))).toBeDefined();
 	});
 
+	test("team cleanup approval preserves the server-resolved target and impact across lines", async () => {
+		const cleanup = item("team-cleanup", { toolName: "Team" });
+		addPermission(cleanup, { action: "cleanup", itemId: "item-1" });
+		const permission = details.get(cleanup.id)?.permission;
+		if (!permission) throw new Error("Missing cleanup request");
+		const reason = `Remove /repo/.worktrees/${"x".repeat(100)} release  #1\nRelocate 2 conversations.`;
+		permission.decisionReason = reason;
+		await openDrawer();
+		await click("Review decision", row(cleanup.id));
+		const reasons = [...row(cleanup.id).querySelectorAll<HTMLElement>("fieldset [style]")];
+		expect(
+			reasons.some(
+				(node) =>
+					node.textContent === reason &&
+					node.style.whiteSpace === "pre-wrap" &&
+					node.style.overflowWrap === "anywhere",
+			),
+		).toBe(true);
+		expect(button(commonEn.allow, row(cleanup.id))).toBeDefined();
+	});
+
 	test("each item stays independently busy and denial preserves feedback and frozen remote target", async () => {
 		const one = item("one");
 		const two = item("two");

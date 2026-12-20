@@ -7,7 +7,7 @@ anchors:
   - server/db/schema.ts
   - server/index.ts
 status: draft
-verified_at: c6c6098fd868110146b5b4877a0495955d830cfc
+verified_at: 1f5ef6a8b3d73b7dfb23d3e6561ce3e0231bc841
 ---
 # NarraFork 仓库知识
 
@@ -22,7 +22,7 @@ NarraFork 是一个自托管的 AI 编程协作工作台：用 Bun 运行一个�
 - **项目（project）**：表 `projects`，通常对应一个 git 仓库根。叙述者按工作目录自动归入项目：`server/services/project-index.ts` 维护 `narrator_project_links`（`role` 为 `primary | additional`，`source` 为 `cwd | explicit`），目录落在 git 仓库内而没有已有项目时自动建一个 `visibility: "public"` 的项目。“叙述者属于哪个项目”只经 `server/services/narrator-project.ts` 回答，只看主项目。
 - **团队（team）**：表 `project_teams`，以一个“协调者”叙述者为主键（`narratorId`），绑定项目与 `baseBranch`，下挂 `team_work_items`（状态 `queued | in_progress | in_review | ready | merged | cancelled`）、事件和独占路径写时锁 `team_path_locks`；服务在 `server/services/teams/`。注意它不是用户分组，而是“项目内由协调者带子代理推进的工作团队”。
 - **工作区（workspace）**：表 `workspaces`（按用户），成员在 `workspace_panels`，面板类型 `narrator | terminal | webview | outline`；`layout` 只存 dockview 排布。前端在 `frontend/components/narrator/workspace/`。
-- **worktree**：叙述者专属的 git worktree，表 `narrator_worktree_resources`（设备、仓库键、`worktreePath`、状态 `preparing | ready | unknown`、归属范围），服务在 `server/services/narrator-worktree-service.ts`。
+- **worktree**：为会话或团队工作项登记的 Git 工作树，表 `narrator_worktree_resources`（设备、仓库键、`worktreePath`、状态 `preparing | ready | unknown`、归属范围）。撤登记与确认移除之间，`narrator_worktree_retirements` 保护路径并保留恢复资料，不代表已获删除授权。见 [会话 worktree](git/worktrees.md)。
 - **技能（skill）/ 例程（routine）**：技能是目录里的 `SKILL.md`，来源 `global | project | workspace`（`server/services/skill-service.ts`；全局在 `$NARRAFORK_HOME/skills/`，项目在 `<项目>/.narrafork/skills/`）。例程是内置可开关条目，类型 `command | skill | tool`（`server/lib/builtin-routines.ts`），启用状态写入用户偏好或项目 `chapterSettings`（`server/services/routine-service.ts`）。
 - **知识库（knowledge base）**：表 `knowledge_collections` → `knowledge_entries`（每条有 `knowledge_revisions` 历史），访问由分级（`knowledge_levels`，带 rank）、标签（`knowledge_tags`/类型）和授权（`knowledge_grants`）控制，另有提交审核（`knowledge_submissions`）、条目链接、知识包；服务 `server/services/knowledge-*.ts`。
 - **大纲（outline）**：表 `outline_spaces`（`kind` 为 `project | personal | session`），内含 `outline_blocks`（块树，带版本与提交 `outline_commits`）、任务认领 `outline_task_claims`、待确认项与提问；读写权限随空间类型决定（`server/services/outline/access.ts`）。可由设置关闭（`outline.enabled`）。

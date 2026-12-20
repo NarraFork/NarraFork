@@ -132,19 +132,67 @@ beforeEach(async () => {
 				.run();
 			return { path };
 		},
-		planRemoval: async ({ path }) =>
-			({
-				status: "ready",
-				expectedRevision: 1,
-				worktree: { path, head: null, dirtyFileCount: 0, unreachableCommits: 0 },
-				blockers: [],
-				confirmations: [],
-			}) as never,
-		removeWorktree: async ({ path }) => {
+		planRemoval: async ({ path }) => ({
+			status: "ready",
+			digest: "b".repeat(64),
+			expectedRevision: 1,
+			worktree: {
+				path,
+				head: await git(["rev-parse", "HEAD"], path),
+				branch: await git(["symbolic-ref", "HEAD"], path),
+				detached: false,
+				locked: false,
+				prunable: false,
+				mode: "remove",
+				pruneSiblings: 0,
+				present: true,
+				registered: true,
+				registrationId:
+					db
+						.select()
+						.from(narratorWorktreeResources)
+						.where(eq(narratorWorktreeResources.worktreePath, path))
+						.get()?.id ?? null,
+				state: "ready",
+				dirty: false,
+				dirtyFileCount: 0,
+				dirtyExact: true,
+				unreachableCommits: 0,
+				ownedByRequester: true,
+				ignoredCount: 0,
+				hiddenCount: 0,
+			},
+			dependents: [],
+			inventory: {
+				backgroundTasks: 0,
+				browserSessions: 0,
+				terminals: 0,
+				containers: 0,
+				volumeSnapshots: 0,
+				treeSnapshots: 0,
+			},
+			blockers: [],
+			confirmations: [],
+			relocateTo: null,
+		}),
+		removeWorktree: async ({ path, authority }) => {
+			authority.assertCurrent(false);
 			await git(["worktree", "remove", "--", path]);
-			db.delete(narratorWorktreeResources)
-				.where(eq(narratorWorktreeResources.worktreePath, path))
-				.run();
+			db.transaction((tx) => {
+				tx.delete(narratorWorktreeResources)
+					.where(eq(narratorWorktreeResources.worktreePath, path))
+					.run();
+				authority.assertCurrent(true);
+				if (authority.kind === "settle" && authority.itemId) {
+					const item = tx
+						.select()
+						.from(teamWorkItems)
+						.where(eq(teamWorkItems.id, authority.itemId))
+						.get();
+					if (!item) throw new Error("Missing isolated item");
+					items.finishIsolatedWorkItemRetirement(tx, item, path);
+				}
+			});
 			return {
 				outcome: "removed",
 				worktree: null,
@@ -486,6 +534,55 @@ describe("an Agent start whose worker attach is refused", () => {
 });
 
 describe("Team tool", () => {
+	test("cleanup trusts only the execution ticket, not a model-supplied path or loss", async () => {
+		const { teamTool } = await import("../team");
+		const item = await items.createWorkItem({
+			coordinatorId: LEAD,
+			title: "Cleanup authority",
+			actor: { kind: "agent", id: LEAD },
+			principal: { userId: "p3a-user", isAdmin: false },
+			signal: new AbortController().signal,
+		});
+		items.cancelWorkItem({
+			coordinatorId: LEAD,
+			itemId: item.id,
+			actor: { kind: "agent", id: LEAD },
+		});
+		const path = items.worktreePathOf(item) ?? "";
+		const digest = "b".repeat(64);
+		const args = { action: "cleanup", item: item.id, path: source };
+		const ticket = { mode: "auto" as const, path, digest };
+		const denied = await teamTool.execute({ ...args, worktreeRemovalAuthorization: ticket }, ctx());
+		expect(JSON.parse(denied.output).error.code).toBe("WORKTREE_REMOVAL_PERMISSION_REQUIRED");
+		const context = {
+			...ctx(),
+			worktreeRemovalAuthorization: ticket,
+			assertFinalExecutionPermission: () => {},
+		};
+		const loss = { head: item.headSha, dirtyFileCount: 1, unreachableCommits: 0 };
+		const legacy = await teamTool.execute({ ...args, force: true, confirmedLoss: loss }, context);
+		expect(JSON.parse(legacy.output).error.code).toBe("INVALID_ARGUMENT");
+		const forced = await teamTool.execute(
+			{ ...args, force: true, confirmedLoss: { ...loss, digest } },
+			context,
+		);
+		expect(JSON.parse(forced.output).error.code).toBe("WORKTREE_REMOVAL_PERMISSION_REQUIRED");
+		const mismatched = await teamTool.execute(args, {
+			...context,
+			worktreeRemovalAuthorization: { ...ticket, path: source },
+		});
+		expect(JSON.parse(mismatched.output).error.code).toBe("TEAM_WORK_ITEM_CHANGED");
+		expect(existsSync(path)).toBe(true);
+		const approved = await teamTool.execute(args, context);
+		expect(JSON.parse(approved.output)).toMatchObject({
+			outcome: "removed",
+			authorization: "auto",
+			path,
+			branchKept: true,
+		});
+		expect(existsSync(source)).toBe(true);
+		expect(existsSync(path)).toBe(false);
+	});
 	test("coordinators only; a blocker review points back to the worker with Send", async () => {
 		const { teamTool } = await import("../team");
 		const refused = await teamTool.execute({ action: "work.list" }, ctx("p3a-other"));

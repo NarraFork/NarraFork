@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { lstat, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { WorktreeDependent } from "@shared/narrator-worktrees";
@@ -10,6 +10,7 @@ import { createAgentWorktreeTools } from "../../lib/agent/tools/worktree";
 import type { ToolContext } from "../../lib/agent/types";
 import { getNarraforkPath } from "../../lib/narrafork-home";
 import { safeSpawn } from "../../lib/spawn";
+import { worktreeProposalHash } from "../narrator-worktree-journal";
 import {
 	NarratorWorktreeService,
 	WORKTREE_MAX_OUTPUT_BYTES,
@@ -29,7 +30,11 @@ let ports: WorktreeServicePorts<string>;
 let service: NarratorWorktreeService<string>;
 let calls: string[];
 let dependents: WorktreeDependent[];
-let registration: { id: string; state: "preparing" | "ready" | "unknown" } | null;
+let registration: {
+	id: string;
+	createRequestId?: string;
+	state: "preparing" | "ready" | "unknown";
+} | null;
 let containers: number;
 let failGit: boolean;
 let snapshot: WorktreeRegistrationSnapshot | null;
@@ -57,7 +62,7 @@ const guardPorts: LifecycleGuardPorts = {
 };
 
 beforeEach(async () => {
-	temporary = await mkdtemp(join(tmpdir(), "narrafork-worktree-removal-"));
+	temporary = await mkdtemp(join(await realpath(tmpdir()), "narrafork-worktree-removal-"));
 	source = join(temporary, "repo");
 	worktreePath = join(source, ".worktrees", "feature");
 	await mkdir(source);
@@ -83,7 +88,7 @@ beforeEach(async () => {
 	};
 	calls = [];
 	dependents = [];
-	registration = { id: "registration", state: "ready" };
+	registration = { id: "registration", createRequestId: "request", state: "ready" };
 	containers = 0;
 	failGit = false;
 	snapshot = null;
@@ -140,10 +145,16 @@ beforeEach(async () => {
 			};
 			return snapshot;
 		},
-		restoreRegistration: async () => {
-			// The port owns the restored state (`unknown`); the service only asks for it.
+		assertRetirementReady: () => {},
+		prepareUnregistered: async () => {},
+		markDispatching: async () => {},
+		markGitRemoved: async () => {},
+		finishRetirement: async () => {},
+		restoreRetirement: async () => {
 			calls.push("restoreRegistration");
 		},
+		pendingRetirement: async () => null,
+		markVerifiedReady: async () => {},
 		releasePathRows: async () => {
 			calls.push("releasePathRows");
 			return 2;
@@ -195,6 +206,15 @@ afterEach(async () => {
 const run = <T>(action: () => Promise<T>): Promise<T> =>
 	withLifecycleGuardPorts(guardPorts, action);
 
+const removalPlan = () =>
+	run(() =>
+		service.planRemoval(
+			"actor",
+			"narrator",
+			{ workspaceKey: "workspace", path: worktreePath },
+			signal(),
+		),
+	);
 describe("RemoveWorktree agent tool", () => {
 	async function invoke(
 		preview = false,
@@ -206,6 +226,7 @@ describe("RemoveWorktree agent tool", () => {
 			(item) => item.name === "RemoveWorktree",
 		);
 		if (!tool) throw new Error("Missing RemoveWorktree");
+		const digest = preview ? undefined : (await removalPlan()).digest;
 		const ctx: ToolContext = {
 			narratorId: "narrator",
 			userId: "actor",
@@ -213,6 +234,9 @@ describe("RemoveWorktree agent tool", () => {
 			locale: "en",
 			signal: signal(),
 			requestPermission: async () => ({ behavior: "deny" }),
+			worktreeRemovalAuthorization: digest
+				? { mode: "user", path: worktreePath, digest }
+				: undefined,
 			assertFinalExecutionPermission: fence,
 			workspaceContext: {
 				revision: 4,
@@ -236,7 +260,13 @@ describe("RemoveWorktree agent tool", () => {
 		});
 		expect(calls).toEqual(["inspect"]);
 		expect(await invoke()).toMatchObject({ outcome: "removed", worktree: { path: worktreePath } });
-		expect(calls.slice(0, 4)).toEqual(["inspect", "inspect", "approved", "releaseAttachments"]);
+		expect(calls.slice(0, 5)).toEqual([
+			"inspect",
+			"inspect",
+			"inspect",
+			"approved",
+			"releaseAttachments",
+		]);
 		expect(await lstat(worktreePath).catch(() => null)).toBeNull();
 		expect(await git(["rev-parse", "feature"])).toBe(head);
 	});
@@ -246,7 +276,7 @@ describe("RemoveWorktree agent tool", () => {
 		expect((await invoke(true)).canRemove).toBe(false);
 		expect((await invoke()).error.code).toBe("WORKTREE_REMOVAL_ACKNOWLEDGEMENT_REQUIRED");
 		registration = { id: "registration", state: "unknown" };
-		expect((await invoke()).error.code).toBe("WORKTREE_REMOVAL_REVIEW_REQUIRED");
+		expect((await invoke()).error.code).toBe("WORKTREE_REMOVAL_RECOVERY_REQUIRED");
 		registration.state = "ready";
 		await writeFile(join(worktreePath, "new.txt"), "new");
 		expect((await invoke()).error.code).toBe("WORKTREE_REMOVAL_FORCE_REQUIRED");
@@ -264,7 +294,7 @@ describe("RemoveWorktree agent tool", () => {
 		};
 		expect((await invoke(true)).canRemove).toBe(false);
 		expect((await invoke()).error.code).toBe("TEAM_WORK_ITEM_NOT_FINISHED");
-		expect(calls).toEqual(["inspect", "inspect", "inspect"]);
+		expect(calls).toEqual(Array(4).fill("inspect"));
 	});
 
 	test("initialized submodules block clean removal before dependents or registration change", async () => {
@@ -289,7 +319,7 @@ describe("RemoveWorktree agent tool", () => {
 			blockers: [{ code: "WORKTREE_REMOVAL_SUBMODULES" }],
 		});
 		expect((await invoke()).error.code).toBe("WORKTREE_REMOVAL_SUBMODULES");
-		expect(calls).toEqual(["inspect", "inspect"]);
+		expect(calls).toEqual(Array(3).fill("inspect"));
 		expect(await git(["rev-parse", "--is-inside-work-tree"], worktreePath)).toBe("true");
 		// A dirty checkout still has a separate, explicitly confirmed UI path. The tool
 		// never supplies force or loss evidence on the user's behalf.
@@ -314,7 +344,13 @@ describe("RemoveWorktree agent tool", () => {
 							path: worktreePath,
 							expectedRevision: plan.expectedRevision,
 							force: true,
-							confirmedLoss: { head: plan.worktree.head, dirtyFileCount: 1, unreachableCommits: 0 },
+							planDigest: plan.digest,
+							confirmedLoss: {
+								digest: plan.digest,
+								head: plan.worktree.head,
+								dirtyFileCount: 1,
+								unreachableCommits: 0,
+							},
 						},
 						signal(),
 					),
@@ -331,8 +367,8 @@ describe("RemoveWorktree agent tool", () => {
 		);
 		const original = ports.runGit;
 		if (!original) throw new Error("Missing Git fixture");
-		const regular = Buffer.from(`100644 ${"a".repeat(40)} 0\tregular-file\0`.repeat(1000));
-		const link = Buffer.from(`160000 ${"b".repeat(40)} 0\tsub\0`);
+		const regular = Buffer.from(`H 100644 ${"a".repeat(40)} 0\tregular-file\0`.repeat(1000));
+		const link = Buffer.from(`H 160000 ${"b".repeat(40)} 0\tsub\0`);
 		let incomplete = false;
 		ports.runGit = async (...args) => {
 			if (args[1][0] !== "ls-files") return original(...args);
@@ -367,7 +403,7 @@ describe("RemoveWorktree agent tool", () => {
 			return plan;
 		};
 		expect((await invoke()).error.code).toBe("WORKTREE_REMOVAL_BUSY");
-		expect(calls).toEqual(["inspect", "inspect", "inspect"]);
+		expect(calls).toEqual(Array(6).fill("inspect"));
 	});
 });
 describe("worktree removal plan", () => {
@@ -492,12 +528,14 @@ describe("worktree removal", () => {
 			{ id: "sub", title: "Sub", status: "archived", kind: "subagent", running: false },
 			{ id: "old", title: "Old", status: "archived", kind: "primary", running: false },
 		];
+		const { digest } = await removalPlan();
 		const result = await run(() =>
 			service.remove(
 				"actor",
 				"narrator",
 				{
 					expectedRevision: 4,
+					planDigest: digest,
 					workspaceKey: "workspace",
 					path: worktreePath,
 				},
@@ -515,6 +553,7 @@ describe("worktree removal", () => {
 		// The checkout is gone, and the requesting session left it through a real switch.
 		expect(await lstat(worktreePath).catch(() => null)).toBeNull();
 		expect(calls).toEqual([
+			"inspect",
 			"inspect",
 			"stopRuntime:narrator",
 			"relocate:switch:narrator",
@@ -558,6 +597,7 @@ describe("worktree removal", () => {
 			),
 		).rejects.toMatchObject({ code: "WORKTREE_REMOVAL_FORCE_REQUIRED" });
 		const head = await git(["rev-parse", "HEAD"], worktreePath);
+		const { digest } = await removalPlan();
 		const result = await run(() =>
 			service.remove(
 				"actor",
@@ -567,7 +607,8 @@ describe("worktree removal", () => {
 					workspaceKey: "workspace",
 					path: worktreePath,
 					force: true,
-					confirmedLoss: { head, dirtyFileCount: 1, unreachableCommits: 0 },
+					planDigest: digest,
+					confirmedLoss: { digest, head, dirtyFileCount: 1, unreachableCommits: 0 },
 				},
 				signal(),
 			),
@@ -588,6 +629,7 @@ describe("worktree removal", () => {
 				),
 			),
 		).rejects.toMatchObject({ code: "WORKTREE_REMOVAL_ACKNOWLEDGEMENT_REQUIRED" });
+		const { digest } = await removalPlan();
 		const result = await run(() =>
 			service.remove(
 				"actor",
@@ -597,6 +639,7 @@ describe("worktree removal", () => {
 					workspaceKey: "workspace",
 					path: worktreePath,
 					acknowledgeUnregistered: true,
+					planDigest: digest,
 				},
 				signal(),
 			),
@@ -606,11 +649,12 @@ describe("worktree removal", () => {
 
 	test("a deleted checkout only loses its Git entry, removed by path", async () => {
 		await rm(worktreePath, { recursive: true, force: true });
+		const { digest } = await removalPlan();
 		const result = await run(() =>
 			service.remove(
 				"actor",
 				"narrator",
-				{ expectedRevision: 4, workspaceKey: "workspace", path: worktreePath },
+				{ planDigest: digest, expectedRevision: 4, workspaceKey: "workspace", path: worktreePath },
 				signal(),
 			),
 		);
@@ -620,14 +664,20 @@ describe("worktree removal", () => {
 		expect(await git(["worktree", "list", "--porcelain"])).not.toContain(worktreePath);
 	});
 
-	test("a failed Git removal restores the owner row as unknown", async () => {
+	test("a failed Git removal restores the owner row when the original checkout is intact", async () => {
 		failGit = true;
+		const { digest } = await removalPlan();
 		await expect(
 			run(() =>
 				service.remove(
 					"actor",
 					"narrator",
-					{ expectedRevision: 4, workspaceKey: "workspace", path: worktreePath },
+					{
+						planDigest: digest,
+						expectedRevision: 4,
+						workspaceKey: "workspace",
+						path: worktreePath,
+					},
 					signal(),
 				),
 			),
@@ -654,8 +704,7 @@ describe("worktree removal", () => {
 		expect(calls).not.toContain("releasePathRows");
 	});
 
-	test("the protection reservation still refuses a path claimed after the relocation", async () => {
-		// A claim that reappears between relocation and the destructive step must win.
+	test("a known protection conflict blocks before any retirement side effects", async () => {
 		const protectedPorts: LifecycleGuardPorts = {
 			...guardPorts,
 			readClaims: async () => ({
@@ -672,9 +721,8 @@ describe("worktree removal", () => {
 					signal(),
 				),
 			),
-		).rejects.toMatchObject({ code: "RESOURCE_PROTECTED" });
-		expect(calls).toContain("releaseRegistration");
-		expect(calls).toContain("restoreRegistration");
+		).rejects.toMatchObject({ code: "WORKTREE_REMOVAL_PROTECTED" });
+		expect(calls).toEqual(["inspect"]);
 		expect(calls).not.toContain("releasePathRows");
 		expect(await lstat(worktreePath).then((node) => node.isDirectory())).toBe(true);
 	});
@@ -746,6 +794,7 @@ describe("worktree removal", () => {
 				workspaceKey: "workspace",
 				path: worktreePath,
 				acknowledgeUnregistered: true,
+				planDigest: plan.digest,
 			},
 			signal(),
 		);
@@ -767,7 +816,12 @@ describe("worktree removal", () => {
 			const result = await service.remove(
 				"actor",
 				"narrator",
-				{ expectedRevision: 4, workspaceKey: "workspace", path: worktreePath },
+				{
+					planDigest: (await removalPlan()).digest,
+					expectedRevision: 4,
+					workspaceKey: "workspace",
+					path: worktreePath,
+				},
 				signal(),
 			);
 			expect(result.effects.relocated).toBe(0);
@@ -789,18 +843,64 @@ describe("worktree removal hardening", () => {
 		...extra,
 	});
 
+	test("self relocation still checks the Git list against the common repository after removal", async () => {
+		target.workspace.rootPath = worktreePath;
+		target.workspace.cwd = worktreePath;
+		dependents = [{ id: "narrator", kind: "self", running: false, title: null, status: "idle" }];
+		const { digest } = await removalPlan();
+		const result = await run(() =>
+			service.remove("actor", "narrator", removeRequest({ planDigest: digest }), signal()),
+		);
+		expect(result.outcome).toBe("removed");
+		expect(result.effects.relocated).toBe(1);
+		expect(result.relocatedTo).toBe(source);
+	});
+
+	test("an already-clean checkout is not authority to remove its replacement", async () => {
+		const { digest } = await removalPlan();
+		const missing = await run(() =>
+			service.remove("actor", "narrator", removeRequest(), signal()),
+		).catch((error: unknown) => error);
+		expect(missing).toMatchObject({ code: "WORKTREE_REMOVAL_CHANGED" });
+		registration = { id: "registration", state: "ready", createRequestId: "replacement" };
+		const stale = await run(() =>
+			service.remove("actor", "narrator", removeRequest({ planDigest: digest }), signal()),
+		).catch((error: unknown) => error);
+		expect(stale).toMatchObject({ code: "WORKTREE_REMOVAL_CHANGED" });
+		expect(calls.every((step) => step === "inspect")).toBe(true);
+	});
+
+	test("a new claim at the final reservation rolls back before Git", async () => {
+		const { digest } = await removalPlan();
+		const guard: LifecycleGuardPorts = {
+			...guardPorts,
+			readClaims: async () => ({
+				complete: true,
+				claims: calls.includes("releaseRegistration")
+					? [{ kind: "narrator", id: "late", deviceId: "local", path: worktreePath }]
+					: [],
+			}),
+		};
+		const failure = await withLifecycleGuardPorts(guard, () =>
+			service.remove("actor", "narrator", removeRequest({ planDigest: digest }), signal()),
+		).catch((error: unknown) => error);
+		expect(failure).toMatchObject({ code: "RESOURCE_PROTECTED" });
+		expect(calls).toContain("restoreRegistration");
+		expect(calls.some((step) => step.startsWith("git:"))).toBe(false);
+	});
 	test("a request cancelled after Git was dispatched still finishes; the row is not restored", async () => {
 		const controller = new AbortController();
 		const runGit = ports.runGit;
 		if (!runGit) throw new Error("fixture must wire runGit");
-		ports.runGit = async (workspace, args, abort, writing, scope) => {
-			const result = await runGit(workspace, args, abort, writing, scope);
+		ports.runGit = async (workspace, args, abort, writing, scope, ...rest) => {
+			const result = await runGit(workspace, args, abort, writing, scope, ...rest);
 			// The client disconnects while Git deletes the checkout.
 			if (writing && args[0] === "worktree") controller.abort();
 			return result;
 		};
+		const { digest } = await removalPlan();
 		const result = await run(() =>
-			service.remove("actor", "narrator", removeRequest(), controller.signal),
+			service.remove("actor", "narrator", removeRequest({ planDigest: digest }), controller.signal),
 		);
 		expect(result.outcome).toBe("removed");
 		expect(calls).not.toContain("restoreRegistration");
@@ -820,6 +920,7 @@ describe("worktree removal hardening", () => {
 		);
 		expect(plan.worktree).toMatchObject({ dirtyFileCount: 1, dirtyExact: true });
 		const confirmedLoss = {
+			digest: plan.digest,
 			head: plan.worktree.head,
 			dirtyFileCount: 1,
 			unreachableCommits: 0,
@@ -852,11 +953,16 @@ describe("worktree removal hardening", () => {
 		).rejects.toMatchObject({ code: "WORKTREE_REMOVAL_CHANGED" });
 		expect(calls).not.toContain("releaseRegistration");
 		expect(await lstat(join(worktreePath, "late.txt")).then(() => true)).toBe(true);
+		const { digest } = await removalPlan();
 		const result = await run(() =>
 			service.remove(
 				"actor",
 				"narrator",
-				removeRequest({ force: true, confirmedLoss: { ...confirmedLoss, dirtyFileCount: 2 } }),
+				removeRequest({
+					force: true,
+					planDigest: digest,
+					confirmedLoss: { ...confirmedLoss, digest, dirtyFileCount: 2 },
+				}),
 				signal(),
 			),
 		);
@@ -867,10 +973,10 @@ describe("worktree removal hardening", () => {
 		await writeFile(join(worktreePath, "unsaved.txt"), "x\n");
 		const runGit = ports.runGit;
 		if (!runGit) throw new Error("fixture must wire runGit");
-		ports.runGit = async (workspace, args, abort, writing, scope) =>
+		ports.runGit = async (workspace, args, abort, writing, scope, ...rest) =>
 			args[0] === "status"
 				? { stdout: "", stderr: "", exitCode: 143 }
-				: runGit(workspace, args, abort, writing, scope);
+				: runGit(workspace, args, abort, writing, scope, ...rest);
 		const plan = await run(() =>
 			service.planRemoval(
 				"actor",
@@ -921,7 +1027,8 @@ describe("worktree removal hardening", () => {
 				"narrator",
 				removeRequest({
 					force: true,
-					confirmedLoss: { head, dirtyFileCount: 0, unreachableCommits: 1 },
+					planDigest: plan.digest,
+					confirmedLoss: { digest: plan.digest, head, dirtyFileCount: 0, unreachableCommits: 1 },
 				}),
 				signal(),
 			),
@@ -995,7 +1102,9 @@ describe("worktree removal hardening", () => {
 			),
 		);
 		expect(plan.worktree).toMatchObject({ mode: "prune", pruneSiblings: 0 });
-		const result = await run(() => service.remove("actor", "narrator", removeRequest(), signal()));
+		const result = await run(() =>
+			service.remove("actor", "narrator", removeRequest({ planDigest: plan.digest }), signal()),
+		);
 		expect(result.effects.prunedRegistrations).toBe(1);
 		expect(calls).not.toContain("git:worktree prune");
 		const listing = await git(["worktree", "list", "--porcelain"]);
@@ -1064,8 +1173,13 @@ describe("worktree removal hardening", () => {
 			}),
 			probeGitRoot: async (path) => ({ root: path, common: join(source, ".git") }),
 		};
-		const result = await withLifecycleGuardPorts(sameRepository, () =>
-			service.remove("actor", "narrator", removeRequest(), signal()),
+		const result = await withLifecycleGuardPorts(sameRepository, async () =>
+			service.remove(
+				"actor",
+				"narrator",
+				removeRequest({ planDigest: (await removalPlan()).digest }),
+				signal(),
+			),
 		);
 		expect(result.outcome).toBe("removed");
 	});
@@ -1092,16 +1206,21 @@ describe("worktree removal hardening", () => {
 			withLifecycleGuardPorts(receipt("someone-else"), () =>
 				service.remove("actor", "narrator", removeRequest(), signal()),
 			),
-		).rejects.toMatchObject({ code: "RESOURCE_PROTECTED" });
-		expect(calls).toContain("restoreRegistration");
+		).rejects.toMatchObject({ code: "WORKTREE_REMOVAL_PROTECTED" });
+		expect(calls).not.toContain("restoreRegistration");
 		// An unreadable receipt proves nothing and keeps protecting.
 		await expect(
 			withLifecycleGuardPorts({ ...receipt("request"), receiptRequest: async () => null }, () =>
 				service.remove("actor", "narrator", removeRequest(), signal()),
 			),
-		).rejects.toMatchObject({ code: "RESOURCE_PROTECTED" });
-		const result = await withLifecycleGuardPorts(receipt("request"), () =>
-			service.remove("actor", "narrator", removeRequest(), signal()),
+		).rejects.toMatchObject({ code: "WORKTREE_REMOVAL_PROTECTED" });
+		const result = await withLifecycleGuardPorts(receipt("request"), async () =>
+			service.remove(
+				"actor",
+				"narrator",
+				removeRequest({ planDigest: (await removalPlan()).digest }),
+				signal(),
+			),
 		);
 		expect(result.outcome).toBe("removed");
 	});
@@ -1143,14 +1262,19 @@ describe("worktree removal hardening", () => {
 				() => undefined,
 				(error: unknown) => error,
 			);
-			expect(failure).toMatchObject({ code: "RESOURCE_PROTECTED" });
+			expect(failure).toMatchObject({ code: "WORKTREE_REMOVAL_PROTECTED" });
 			await writeFile(file, receipt("request"));
 			sqlite.exec("DELETE FROM resource_protection_paths WHERE source = 'receipt'");
 			sqlite.exec(
 				"DELETE FROM resource_protection_sources WHERE source = 'receipt' AND source_id != ''",
 			);
 			await importReceipts();
-			const result = await service.remove("actor", "narrator", removeRequest(), signal());
+			const result = await service.remove(
+				"actor",
+				"narrator",
+				removeRequest({ planDigest: (await removalPlan()).digest }),
+				signal(),
+			);
 			expect(result.outcome).toBe("removed");
 		} finally {
 			await rm(file, { force: true });
@@ -1159,5 +1283,346 @@ describe("worktree removal hardening", () => {
 				"DELETE FROM resource_protection_sources WHERE source = 'receipt' AND source_id != ''",
 			);
 		}
+	});
+});
+
+// These exercises deliberately use the production retirement ports and protection index,
+// not the fake inventory used in the individual command/permission tests above.
+test("production preflight binds a clean session-owned checkout; an ignored file requires review", async () => {
+	const { db } = await import("../../db");
+	const { generateId } = await import("../../lib/id");
+	const { narrators, users, narratorWhitelistDirs } = await import("../../db/schema");
+	const { narratorWorktreeService: runtime } = await import("../narrator-worktree-runtime");
+	const { prepareWorktreeRemovalDecision } = await import("../worktree-removal-decision");
+	const { workspaceContextService } = await import("../workspace-context-service");
+	const userId = generateId();
+	const narratorId = generateId();
+	const actor = { userId, isAdmin: false };
+	const now = new Date().toISOString();
+	await db
+		.insert(users)
+		.values({ id: userId, username: userId, passwordHash: "fixture", createdAt: now });
+	await db.insert(narrators).values({
+		id: narratorId,
+		cwd: source,
+		ownerUserId: userId,
+		visibility: "private",
+		writeAudience: "owner",
+		title: "local fixture",
+		createdAt: now,
+		updatedAt: now,
+	});
+	const workspace = await workspaceContextService.get(narratorId);
+	if (!workspace.git?.workspaceKey) throw Error("no git workspace");
+	const path = join(source, ".worktrees", "production");
+	const request = {
+		workspaceKey: workspace.git.workspaceKey,
+		expectedRevision: workspace.revision,
+	};
+	const created = await runtime.create(
+		actor,
+		narratorId,
+		{
+			...request,
+			destinationPath: path,
+			branch: { kind: "new", name: "isolated" },
+			requestId: generateId(),
+		},
+		signal(),
+	);
+	expect(created).toMatchObject({ outcome: "created" });
+	for (let n = 0; n < 3; n++) await maintainProtectionIndex(performance.now() + 5000);
+	const check = () =>
+		prepareWorktreeRemovalDecision({
+			narratorId,
+			userId,
+			toolName: "RemoveWorktree",
+			input: { path },
+			locale: "zh-CN",
+		});
+	// A full grant for only the linked checkout should not require root-wide Git permissions.
+	await db.insert(narratorWhitelistDirs).values({
+		id: generateId(),
+		narratorId,
+		path,
+		targetKind: "host",
+		accessLevel: "full",
+		createdAt: now,
+	});
+	(await import("../execution-policy/engine")).executionPolicyEngine.invalidate(narratorId);
+	const decision = await check();
+	expect(decision).toMatchObject({
+		path,
+		managedRoot: join(source, ".worktrees"),
+		autoEligible: true,
+	});
+	await writeFile(join(source, ".git", "info", "exclude"), ".env\n");
+	await writeFile(join(path, ".env"), "sample");
+	const rejected = await check().catch((error: unknown) => error);
+	expect(rejected).toMatchObject({ code: "WORKTREE_REMOVAL_IGNORED_CONFIRMATION_REQUIRED" });
+	await rm(join(path, ".env"));
+	await git(["switch", "-c", "replacement"], path);
+	expect((await check()).autoEligible).toBe(false);
+	await git(["switch", "isolated"], path);
+	const result = await runtime.remove(
+		actor,
+		narratorId,
+		{ ...request, path, planDigest: decision.digest },
+		signal(),
+		undefined,
+		{ kind: "standalone", mode: "auto", digest: decision.digest, path, assertCurrent: () => {} },
+	);
+	expect(result.outcome).toBe("removed");
+	expect(await git(["rev-parse", "isolated"])).toBe(await git(["rev-parse", "main"]));
+}, 15000);
+describe("registered checkout retirement with real SQLite claims", () => {
+	const id = "retiring-checkout";
+	const now = new Date().toISOString();
+	const request = () => ({
+		workspaceKey: "workspace",
+		path: worktreePath,
+		expectedRevision: revision,
+	});
+	const preview = () =>
+		service.planRemoval(
+			"actor",
+			"narrator",
+			{ workspaceKey: "workspace", path: worktreePath },
+			signal(),
+		);
+	const ownerState = () =>
+		sqlite.query("SELECT state FROM narrator_worktree_resources WHERE id=?").get(id);
+	const pending = () =>
+		sqlite
+			.query("SELECT phase FROM narrator_worktree_retirements WHERE worktree_path=?")
+			.get(worktreePath);
+	beforeEach(async () => {
+		const { db } = await import("../../db");
+		const { narrators, narratorWorktreeResources } = await import("../../db/schema");
+		const { createWorktreeRetirementPorts } = await import("../narrator-worktree-retirement");
+		await db.insert(narrators).values({
+			id: "narrator",
+			title: "Owner",
+			workspaceRevision: revision,
+			cwd: source,
+			createdAt: now,
+			updatedAt: now,
+		});
+		await db.insert(narratorWorktreeResources).values({
+			id,
+			ownerNarratorId: "narrator",
+			scopeKind: "standalone",
+			deviceId: "local",
+			repositoryKey: "repository",
+			worktreePath,
+			createRequestId: "initial",
+			state: "ready",
+		});
+		for (let n = 0; n < 3; n++) await maintainProtectionIndex(performance.now() + 5000);
+		ports.retirement = createWorktreeRetirementPorts();
+		service = new NarratorWorktreeService(ports);
+	});
+	afterEach(() => {
+		sqlite.run("DELETE FROM narrator_worktree_retirements WHERE worktree_path=?", [worktreePath]);
+		sqlite.run("DELETE FROM port_allocations WHERE worktree_resource_id=?", [id]);
+		sqlite.run("DELETE FROM narrator_worktree_resources WHERE id=?", [id]);
+		sqlite.run("DELETE FROM narrators WHERE id IN ('narrator','other')");
+	});
+	for (const scenario of ["idle", "archived", "missing"]) {
+		test(`ancestor session does not claim child linked checkout: ${scenario}`, async () => {
+			if (scenario === "missing") await rm(worktreePath, { recursive: true });
+			sqlite.run(
+				"INSERT INTO narrators(id,title,cwd,status,created_at,updated_at) VALUES ('other','Parent',?,?,?,?)",
+				[temporary, scenario === "archived" ? "archived" : "idle", now, now],
+			);
+			await maintainProtectionIndex(performance.now() + 5000);
+			const plan = await preview();
+			expect(plan.blockers).toEqual([]);
+			expect(plan.dependents).toHaveLength(0);
+			const assertCurrent = (retired?: boolean) => {
+				expect(!!ownerState()).toBe(!retired);
+			};
+			const result = await service.remove("actor", "narrator", request(), signal(), undefined, {
+				kind: "standalone",
+				mode: "user",
+				path: worktreePath,
+				digest: plan.digest ?? "",
+				assertCurrent,
+			});
+			expect(result.outcome).toBe("removed");
+			expect(ownerState()).toBeNull();
+			expect(pending()).toBeNull();
+			expect(calls.filter((step) => step.startsWith("git:"))).toHaveLength(1);
+			expect(plan.worktree.head).toBe(await git(["rev-parse", "feature"]));
+		});
+	}
+	test("permission revoked at dispatch restores registration and port, then a new attempt works", async () => {
+		sqlite.run(
+			"INSERT INTO port_allocations(port,worktree_resource_id,allocated_at) VALUES (32782,?,?)",
+			[id, now],
+		);
+		const plan = await preview();
+		const refusal = await service
+			.remove("actor", "narrator", request(), signal(), undefined, {
+				kind: "standalone",
+				mode: "user",
+				path: worktreePath,
+				digest: plan.digest ?? "",
+				assertCurrent(retired) {
+					if (retired) throw new Error("permission withdrawn");
+				},
+			})
+			.catch((error: unknown) => error);
+		expect(refusal).toMatchObject({ message: "permission withdrawn" });
+		expect(ownerState()).toEqual({ state: "ready" });
+		expect(
+			sqlite.query("SELECT port FROM port_allocations WHERE worktree_resource_id=?").get(id),
+		).toEqual({ port: 32782 });
+		expect(pending()).toBeNull();
+		expect(calls).toEqual([]);
+		expect(
+			(
+				await service.remove(
+					"actor",
+					"narrator",
+					{ ...request(), planDigest: (await preview()).digest },
+					signal(),
+				)
+			).outcome,
+		).toBe("removed");
+	});
+	test("incomplete listing never becomes rows mode", async () => {
+		const original = ports.runGit;
+		if (!original) throw Error("fixture");
+		ports.runGit = (...args) =>
+			args[1][1] === "list"
+				? Promise.resolve({
+						stdout: `worktree ${source}\0\0`,
+						stderr: "",
+						exitCode: 0,
+						stdoutTruncated: true,
+					})
+				: original(...args);
+		await expect(preview()).rejects.toMatchObject({ code: "WORKTREE_LIST_TRUNCATED" });
+		await expect(service.remove("actor", "narrator", request(), signal())).rejects.toMatchObject({
+			code: "WORKTREE_LIST_TRUNCATED",
+		});
+		expect(ownerState()).toEqual({ state: "ready" });
+		expect(calls).toEqual([]);
+	});
+	test("same count with different ignored paths invalidates a confirmation", async () => {
+		await writeFile(join(source, ".git", "info", "exclude"), "*.local\n");
+		await writeFile(join(worktreePath, "a.local"), "keep");
+		const plan = await preview();
+		expect(plan.confirmations).toEqual(["ignored"]);
+		await rm(join(worktreePath, "a.local"));
+		await writeFile(join(worktreePath, "b.local"), "other");
+		const failure = await service
+			.remove(
+				"actor",
+				"narrator",
+				{ ...request(), acknowledgeIgnored: true, planDigest: plan.digest },
+				signal(),
+			)
+			.catch((error: unknown) => error);
+		expect(failure).toMatchObject({ code: "WORKTREE_REMOVAL_CHANGED" });
+		expect(ownerState()).toEqual({ state: "ready" });
+		expect(calls).toEqual([]);
+	});
+	test("an unknown checkout needs its own creation evidence and permits committed history to advance", async () => {
+		const original = await git(["rev-parse", "HEAD"], worktreePath);
+		const proposal = {
+			requestId: "initial",
+			workspaceKey: "workspace",
+			expectedRevision: 0,
+			branch: { kind: "new" as const, name: "feature" },
+			destinationPath: worktreePath,
+		};
+		sqlite.run("UPDATE narrator_worktree_resources SET state='unknown' WHERE id=?", [id]);
+		const blocked = await preview();
+		expect(blocked.recovery).toBe("unknown");
+		const missing = await service
+			.reconcileRemoval("actor", "narrator", request(), signal())
+			.catch((error: unknown) => error);
+		expect(missing).toMatchObject({ code: "WORKTREE_REMOVAL_RECOVERY_CONFLICT" });
+		ports.journal.read = async () => ({
+			actorKey: "actor",
+			deviceId: "local",
+			repositoryKey: "repository",
+			request: proposal,
+			proposalHash: worktreeProposalHash(proposal),
+			expectedHead: original,
+			destination: worktreePath,
+			commandSucceeded: true,
+			dispatchState: "started",
+			result: {
+				outcome: "created",
+				worktree: {
+					path: worktreePath,
+					branch: "refs/heads/feature",
+					head: original,
+					detached: false,
+					prunable: false,
+					locked: false,
+				},
+				residuals: { destinationExists: true, branchExists: true },
+			},
+		});
+		await git(
+			["-c", "user.name=F", "-c", "user.email=f@e.test", "commit", "--allow-empty", "-qm", "next"],
+			worktreePath,
+		);
+		const foreign = await service
+			.reconcileRemoval("other", "narrator", request(), signal())
+			.catch((error: unknown) => error);
+		expect(foreign).toMatchObject({ code: "WORKTREE_REMOVAL_RECOVERY_CONFLICT" });
+		expect(ownerState()).toEqual({ state: "unknown" });
+		expect(await service.reconcileRemoval("actor", "narrator", request(), signal())).toEqual({
+			outcome: "restored",
+		});
+		expect(ownerState()).toEqual({ state: "ready" });
+		expect((await preview()).status).toBe("ready");
+		expect(calls).toEqual([]);
+	});
+
+	test("disposable artifact grants are exact and rechecked even after approval", async () => {
+		await writeFile(join(source, ".git", "info", "exclude"), "*.disposable\n");
+		await writeFile(join(worktreePath, "compiled.disposable"), "generated");
+		ports.trustedArtifacts = (key) =>
+			key === "repository" ? new Set(["compiled.disposable"]) : undefined;
+		const plan = await preview();
+		expect(plan.confirmations).toEqual([]);
+		ports.trustedArtifacts = () => undefined;
+		const failure = await service
+			.remove("actor", "narrator", { ...request(), planDigest: plan.digest }, signal())
+			.catch((error: unknown) => error);
+		expect(failure).toMatchObject({ code: "WORKTREE_REMOVAL_IGNORED_CONFIRMATION_REQUIRED" });
+		expect(ownerState()).toEqual({ state: "ready" });
+		expect(calls).toEqual([]);
+	});
+	test("a post-Git failure is finalized on restart without replaying removal", async () => {
+		const real = ports.retirement;
+		if (!real) throw Error("fixture");
+		service = new NarratorWorktreeService({
+			...ports,
+			retirement: {
+				...real,
+				finishRetirement: async () => {
+					throw Error("interrupted");
+				},
+			},
+		});
+		const failure = await service
+			.remove("actor", "narrator", { ...request(), planDigest: (await preview()).digest }, signal())
+			.catch((error: unknown) => error);
+		expect(failure).toMatchObject({ code: "WORKTREE_REMOVAL_RECOVERY_REQUIRED" });
+		expect(pending()).toEqual({ phase: "git_removed" });
+		service = new NarratorWorktreeService(ports);
+		expect((await preview()).recovery).toBe("pending");
+		expect(await service.reconcileRemoval("actor", "narrator", request(), signal())).toEqual({
+			outcome: "finalized",
+		});
+		expect(pending()).toBeNull();
+		expect(calls).toHaveLength(1);
 	});
 });

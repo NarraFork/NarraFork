@@ -523,8 +523,8 @@ describe("real schema parity", () => {
 		expect(validateCoverage(source, target)).toEqual([]);
 	});
 
-	test("covers 157 tables and 2016 columns", () => {
-		expect(target.tables.length).toBe(157);
+	test("covers 158 tables and 2025 columns", () => {
+		expect(target.tables.length).toBe(158);
 		// 1714 SQLite-derived columns include disk_outcome and the two editor recovery columns,
 		// plus the three PG-only insert_seq identity columns.
 		// The numeric context stats replace the 5-column page cache with pins (3) and stats (4).
@@ -598,7 +598,11 @@ describe("real schema parity", () => {
 		// Contract v7 drops narrators.model_history_revision (1): the runtime row carries it alone.
 		// Moving results adds narrator_tool_outputs (2) and drops narrator_tool_calls.output_json (1).
 		// GenUI adds assignee, assignment version and submission ID to narrator_questions (3).
-		expect(target.tables.reduce((count, table) => count + table.columns.length, 0)).toBe(2016);
+		// The local worktree retirement journal adds nine columns; no export/import projection.
+		expect(target.tables.reduce((count, table) => count + table.columns.length, 0)).toBe(2025);
+		expect(
+			target.tables.find((table) => table.name === "narrator_worktree_retirements")?.checks,
+		).toContain("ck_worktree_retirement_bytes");
 		expect(
 			target.tables
 				.find((table) => table.name === "user_recent_tabs")

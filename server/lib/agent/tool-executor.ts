@@ -1169,6 +1169,18 @@ async function executeToolUntraced(
 				options.preGrantedPermission ??
 				(await config.permissionHandler(tu.name, tu.input, tu.toolUseId, {
 					toolCallBinding,
+					// Only the runtime, never a model argument, identifies an interactive host run.
+					worktreeActorId:
+						!config.bot &&
+						!config.parentNarratorId &&
+						!config.scheduledTaskId &&
+						!config.reflectionLoop &&
+						config.allowLocalExecution !== false &&
+						(tu.name === "Team" ||
+							(tu.name === "RemoveWorktree" &&
+								config.workspaceContext?.capabilities.switchDirectory))
+							? (config.userId ?? undefined)
+							: undefined,
 					suppressAttention: options.suppressAttention,
 					executionBackend: frozenExecution?.backend,
 					executionTarget: frozenExecution?.target,
@@ -1735,6 +1747,9 @@ async function executeToolUntraced(
 					: undefined;
 				if (authorizeFinalStart && typeof finalTicket?.assertStillCurrent !== "function")
 					throw new Error("Final authorization did not return a synchronous policy fence");
+				if (finalTicket?.worktreeRemovalAuthorization) {
+					ctx.worktreeRemovalAuthorization = finalTicket.worktreeRemovalAuthorization;
+				}
 				ctx.assertFinalExecutionPermission = () => {
 					config.signal.throwIfAborted();
 					config.assertWorkspaceCurrent?.();

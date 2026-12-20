@@ -12,6 +12,7 @@ export const DB_SNAPSHOT_KINDS_ENV = "NARRAFORK_SNAPSHOT_KINDS";
 /**
  * 导入会读的表（外加 settings 里的 providers）。快照只带它们。
  * 新表不会自动进来：要跨机迁移就必须加进这里，并在 `applyImport` 里 `copyTable`。
+ * 工作树登记及 narrator_worktree_retirements 只保护本机检出，不能带到另一台机器或重放。
  */
 export const SNAPSHOT_TABLES = {
 	requests: ["api_requests"],

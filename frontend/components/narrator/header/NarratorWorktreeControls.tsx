@@ -32,7 +32,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "reac
 import { useTranslation } from "react-i18next";
 import { DirectoryPicker } from "../../common/DirectoryPicker";
 import { useEditorPanelVisible } from "../narrator-panel-visibility";
-import { WorktreeRemovalDialog } from "./WorktreeRemovalDialog";
+import { WorktreeRegistrationCheck, WorktreeRemovalDialog } from "./WorktreeRemovalDialog";
 import { type WorktreeDraft, WorktreeFlow, type WorktreeFlowState } from "./worktree-flow";
 import { type WorktreeSort, worktreeDirectoryLabel, worktreeLabel } from "./worktree-list-view";
 import {
@@ -313,7 +313,9 @@ function ScopedWorktreeControls({
 	};
 	const [menuOpened, setMenuOpened] = useState(false);
 	// Removal is a second modal on top of the list: the row stays where the user found it.
-	const [removalPath, setRemovalPath] = useState<string | null>(null);
+	const [removalTarget, setRemovalTarget] = useState<{ path: string; workspaceKey: string } | null>(
+		null,
+	);
 	// The list modal stays open behind the confirmation, so the outcome belongs there.
 	const [removalNotice, setRemovalNotice] = useState<string>();
 	const [search, setSearch] = useState("");
@@ -496,6 +498,12 @@ function ScopedWorktreeControls({
 		!storageError;
 	// Deleting needs the server-advertised capability, not just a clickable list.
 	const canRemove = canList && firstPage?.capabilities.delete === true;
+	const refreshAfterRemoval = () => {
+		retainWorktreeFirstPage(queryClient, listKey);
+		void queryClient.invalidateQueries({ queryKey: ["narratorWorktrees"] });
+		// A failed attempt may already have relocated the requesting conversation.
+		void queryClient.invalidateQueries({ queryKey: workspaceContextKey(narratorId) });
+	};
 	const createDisabledReason = storageError
 		? t(storageError)
 		: pendingLimit
@@ -733,7 +741,14 @@ function ScopedWorktreeControls({
 													// A prunable checkout is exactly what removal is for: its
 													// directory is gone and only the registration is left.
 													disabled={entry.locked || state.busy}
-													onClick={() => setRemovalPath(entry.path)}
+													onClick={() => {
+														// A successful self-relocation may change the live context mid-request.
+														if (context?.git)
+															setRemovalTarget({
+																path: entry.path,
+																workspaceKey: context.git.workspaceKey,
+															});
+													}}
 												>
 													<IconTrash size={15} />
 												</ActionIcon>
@@ -777,6 +792,15 @@ function ScopedWorktreeControls({
 						)}
 						{switchError && <Alert color="red">{switchError}</Alert>}
 						{removalNotice && <Alert color="green">{removalNotice}</Alert>}
+						{canRemove && context?.git && (
+							<WorktreeRegistrationCheck
+								key={JSON.stringify([credential, context.contextKey])}
+								narratorId={narratorId}
+								workspaceKey={context.git.workspaceKey}
+								expectedRevision={context.revision}
+								onChanged={refreshAfterRemoval}
+							/>
+						)}
 					</Stack>
 				</Modal>
 			</Group>
@@ -922,23 +946,24 @@ function ScopedWorktreeControls({
 				</form>
 			</Modal>
 			<WorktreeRemovalDialog
-				opened={removalPath !== null}
+				key={credential}
+				opened={removalTarget !== null}
 				narratorId={narratorId}
-				worktreePath={removalPath}
-				workspaceKey={context?.git?.workspaceKey ?? ""}
-				onClose={() => setRemovalPath(null)}
-				onRemoved={(result) => {
-					setRemovalPath(null);
-					retainWorktreeFirstPage(queryClient, listKey);
-					void queryClient.invalidateQueries({ queryKey: ["narratorWorktrees"] });
-					// The requesting session may itself have been moved out of the checkout.
-					void queryClient.invalidateQueries({ queryKey: workspaceContextKey(narratorId) });
+				worktreePath={removalTarget?.path ?? null}
+				workspaceKey={removalTarget?.workspaceKey ?? ""}
+				onClose={() => setRemovalTarget(null)}
+				onChanged={refreshAfterRemoval}
+				onRemoved={(result, plan) => {
+					setRemovalTarget(null);
+					refreshAfterRemoval();
 					setRemovalNotice(
-						result.outcome === "removed"
-							? result.relocatedTo
-								? t("worktree.removeSuccessRelocated", { path: result.relocatedTo })
-								: t("worktree.removeSuccess")
-							: t("worktree.removeAlreadyAbsent"),
+						plan.worktree.mode === "rows"
+							? t("worktree.removeRowsSuccess")
+							: result.outcome === "already_absent" || plan.worktree.mode === "prune"
+								? t("worktree.removeAlreadyAbsent")
+								: result.relocatedTo
+									? t("worktree.removeSuccessRelocated", { path: result.relocatedTo })
+									: t("worktree.removeSuccess"),
 					);
 				}}
 			/>

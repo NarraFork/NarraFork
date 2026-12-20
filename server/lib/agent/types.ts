@@ -111,9 +111,18 @@ export interface ToolFinalStartAuthorizationContext extends ToolExecutionLifecyc
 	approvedPermission: AllowPermissionResult;
 }
 
+export interface WorktreeRemovalAuthorization {
+	readonly mode: "auto" | "user";
+	readonly digest: string;
+	readonly path: string;
+	/** Verify the original item version before the Team port takes ownership of that fence. */
+	readonly assertTeamTarget?: () => void;
+}
+
 /** Async policy preparation followed by a synchronous fence at the actual call boundary. */
 export interface ToolFinalStartAuthorizationTicket {
 	assertStillCurrent: () => void;
+	readonly worktreeRemovalAuthorization?: WorktreeRemovalAuthorization;
 }
 
 export interface ToolContext {
@@ -124,6 +133,8 @@ export interface ToolContext {
 	recheckAuthorization?: () => Promise<void>;
 	/** Trusted synchronous policy fence; invoke after awaits, immediately before a deferred side effect. */
 	assertFinalExecutionPermission?: () => void;
+	/** Granted only at the final start gate; not an input or a serialized approval. */
+	worktreeRemovalAuthorization?: WorktreeRemovalAuthorization;
 	narratorId: string;
 	cwd: string;
 	signal: AbortSignal;
@@ -319,6 +330,8 @@ export type ToolExecutionRouting =
 	  };
 
 export interface PermissionHandlerOptions {
+	/** Authenticated interactive principal of a worktree tool, supplied only by the executor. */
+	worktreeActorId?: string;
 	/** Per-call preparation cancellation; prefer this over the whole-run signal. */
 	signal?: AbortSignal;
 	/** Exact execution row; never resolve a different row by provider toolUseId. */

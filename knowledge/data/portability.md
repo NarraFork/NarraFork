@@ -34,7 +34,7 @@ keywords:
   - MAX_IMPORT_BYTES
   - 4 GB
 status: draft
-verified_at: e0946a3fb08fe2ff4ae4cf117f842bf7f22d55ac
+verified_at: 1f5ef6a8b3d73b7dfb23d3e6561ce3e0231bc841
 ---
 # 数据导入导出
 
@@ -43,6 +43,7 @@ verified_at: e0946a3fb08fe2ff4ae4cf117f842bf7f22d55ac
 ## 关键规则
 - 选择粒度是 `requests / sessions / providers` 三类（`TransferSelection`，`data-portability.ts:ALL_DATA_KINDS`）。ZIP 含 `snapshot.db`、`providers.json`、`manifest.json`；只选 providers 时不建快照。
 - 导出的表固定写在 `server/db/snapshot-protocol.ts:SNAPSHOT_TABLES`：requests=`api_requests`；sessions=`narrators`、`narrator_context_blobs`、`narrator_messages`、`narrator_message_refs`、`narrator_tool_calls`、`narrator_blocks`、`narrator_text_snapshots`、`recent_tab_archive_marks`、`folder_git_identity_bindings`、`narrator_communication_nodes`、`narrator_communication_peers`、`agent_message_tasks`。新表不会自动进入，必须手工加。`narrator_tool_outputs` 故意不进快照：账本没有结果列，快照生成器给快照的 `narrator_tool_calls` 加回 `output_json` 列并填上旁表结果（`snapshot-builder-worker.ts:fillArchiveToolOutputs`，只选别的类别时也加空列），归档格式不变，旧版也能导入；`clearData` 先删旁表再删账本。导入时 `copyTable` 按列交集拷账本（结果列不在其中），再由 `copyImportedToolOutputs` 把本次新增调用（rowid 高于导入前）的归档结果写进旁表；本机已有的调用保留自己的结果。
+- `narrator_worktree_retirements` 与 `narrator_worktree_resources` 只保护本机检出，不在 `SNAPSHOT_TABLES`、`applyImport` 的合并列表或 `clearData` 的清空列表里。清会话会删除工作项，但不能因此释放未决退役对路径的保护；旧关联已经丢失时，恢复必须报告冲突，不能凭原 ID 认领新资源。
 - 快照在子进程里构建（`snapshot-build.ts`，默认超时 5 分钟），不占主线程；子进程只读源库、只写目标库。
 - 已删除的会话（墓碑）不导出：子进程拷完后在快照里删掉它们及其消息、ref、工具行、块、请求与通讯/任务记录，并清空保留行里指向它们的引用（`snapshot-builder-worker.ts:dropDeletedSessions`）。仍被保留会话读的墓碑（拥有被引用的消息、被继承 ref、或是保留会话的父）以墓碑原样保留，导入端照常后台清理并把消息移交给读者。导入覆盖已有会话时从不写 `deleted_at`；导入后调度清理（`scheduleNarratorPurge`）。
 - 前缀快照不在主库：SQLite 下存在主库旁的 `narrafork-prefix-snapshots.db`（`db/prefix-snapshot-store.ts`）。导出子进程把它的行并进归档的 `narrator_text_snapshots`（与主库里尚未迁走的旧行按主键去重），归档格式不变。子进程先读主库、后读独立文件，所以含会话的导出全程持有 `holdPrefixSnapshotCollection()`：其间 GC 不跑任何一步，免得中途清空的会话的快照被回收、归档里的消息缺内容。导入在会话事务之前，由快照 worker 把归档里的快照并进独立文件，并全部刷新发布宽限期；会话事务里不再写这张表。会话的处理（新增、覆盖、跳过，含导入者无写权限时的跳过）由只读的 `planIncomingSessions` 判定：导入先跑一遍，只有至少一个会话会被写入时才并入快照；全被跳过就不碰独立文件。事务里用同一函数重新判定，若快照没并入却有会话变成可写，就把它当跳过，保证已提交的引用不会指向缺失内容。部分跳过时仍并入归档里的全部快照，没被引用的行过宽限期后由 GC 清掉。

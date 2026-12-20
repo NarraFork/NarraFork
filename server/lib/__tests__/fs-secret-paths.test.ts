@@ -26,6 +26,7 @@ import {
 	isSecretHomeRelativePath,
 	isSecretPlatformPath,
 	isSecretUserPath,
+	overlapsProtectedSecretTree,
 } from "../fs-secret-paths";
 
 const HOME = "/home/tester/.narrafork";
@@ -270,6 +271,22 @@ describe("symlinks whose real target is a credential file", () => {
 });
 
 describe("third-party credential stores in the user's home", () => {
+	test("recursive removal guards stores themselves, their ancestors and symlinked locations", () => {
+		const root = mkdtempSync(join(tmpdir(), "nf-removal-secrets-"));
+		try {
+			const home = join(root, "home");
+			const tree = join(root, "worktree");
+			const nested = join(tree, "private");
+			mkdirSync(home);
+			mkdirSync(nested, { recursive: true });
+			symlinkSync(nested, join(home, ".ssh"), "dir");
+			for (const path of [home, join(home, ".ssh"), tree, nested, join(nested, "keys")])
+				expect(overlapsProtectedSecretTree(path, home)).toBe(true);
+			expect(overlapsProtectedSecretTree(join(root, "worktree-other"), home)).toBe(false);
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
 	test.each([
 		".ssh/id_rsa",
 		".aws/credentials",

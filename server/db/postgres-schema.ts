@@ -167,6 +167,34 @@ export const narratorWorktreeResources = pgTable(
 	],
 );
 
+export const narratorWorktreeRetirements = pgTable(
+	"narrator_worktree_retirements",
+	{
+		operationId: text("operation_id").primaryKey().notNull(),
+		deviceId: text("device_id").notNull(),
+		worktreePath: text("worktree_path").notNull(),
+		repositoryKey: text("repository_key").notNull(),
+		scopeProjectId: text("scope_project_id"),
+		phase: text("phase").notNull(),
+		evidence: text("evidence").notNull(),
+		recoveryJson: text("recovery_json").notNull(),
+		createdAt: text("created_at").notNull(),
+	},
+	(table) => [
+		uniqueIndex("uq_worktree_retirement_path").on(table.deviceId, table.worktreePath),
+		index("idx_worktree_retirement_project").on(table.scopeProjectId),
+		index("idx_worktree_retirement_repository").on(table.deviceId, table.repositoryKey),
+		check(
+			"ck_worktree_retirement_phase",
+			sql.raw("\"phase\" in ('prepared', 'dispatching', 'git_removed')"),
+		),
+		check(
+			"ck_worktree_retirement_bytes",
+			sql.raw('octet_length("recovery_json") + octet_length("evidence") <= 262144'),
+		),
+	],
+);
+
 export const projects = pgTable(
 	"projects",
 	{
@@ -4809,8 +4837,8 @@ export const teamWorkEvents = pgTable(
 );
 // biome-ignore format: coverage is parsed as strict JSON by parity tooling.
 export const POSTGRES_SCHEMA_COVERAGE = {
-  "tableCount": 157,
-  "columnCount": 2016,
+  "tableCount": 158,
+  "columnCount": 2025,
   "tables": [
     {
       "exportName": "permissionRuleRequests",
@@ -5504,6 +5532,135 @@ export const POSTGRES_SCHEMA_COVERAGE = {
         {
           "name": "ck_worktree_resource_config_bytes",
           "expression": "\"container_config\" is null or octet_length(\"container_config\") <= 16384"
+        }
+      ],
+      "foreignKeys": [],
+      "uniqueConstraints": [],
+      "primaryKeys": []
+    },
+    {
+      "exportName": "narratorWorktreeRetirements",
+      "name": "narrator_worktree_retirements",
+      "columns": [
+        {
+          "property": "operationId",
+          "name": "operation_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": true,
+          "unique": false
+        },
+        {
+          "property": "deviceId",
+          "name": "device_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "worktreePath",
+          "name": "worktree_path",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "repositoryKey",
+          "name": "repository_key",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "scopeProjectId",
+          "name": "scope_project_id",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": false,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "phase",
+          "name": "phase",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "evidence",
+          "name": "evidence",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "recoveryJson",
+          "name": "recovery_json",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        },
+        {
+          "property": "createdAt",
+          "name": "created_at",
+          "kind": "text",
+          "pgType": "text",
+          "notNull": true,
+          "primary": false,
+          "unique": false
+        }
+      ],
+      "indexes": [
+        {
+          "name": "uq_worktree_retirement_path",
+          "columns": [
+            "deviceId",
+            "worktreePath"
+          ],
+          "unique": true
+        },
+        {
+          "name": "idx_worktree_retirement_project",
+          "columns": [
+            "scopeProjectId"
+          ],
+          "unique": false
+        },
+        {
+          "name": "idx_worktree_retirement_repository",
+          "columns": [
+            "deviceId",
+            "repositoryKey"
+          ],
+          "unique": false
+        }
+      ],
+      "checks": [
+        "ck_worktree_retirement_phase",
+        "ck_worktree_retirement_bytes"
+      ],
+      "checkDefinitions": [
+        {
+          "name": "ck_worktree_retirement_phase",
+          "expression": "\"phase\" in ('prepared', 'dispatching', 'git_removed')"
+        },
+        {
+          "name": "ck_worktree_retirement_bytes",
+          "expression": "octet_length(\"recovery_json\") + octet_length(\"evidence\") <= 262144"
         }
       ],
       "foreignKeys": [],
