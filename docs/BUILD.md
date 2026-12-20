@@ -75,16 +75,24 @@ bun run start --runtime="<构建输出的可执行文件绝对路径>"
 1. **构建前端** — Vite 构建到 `dist/frontend/`
 2. **下载 `@parcel/watcher` 原生二进制** — 8 个平台的 `.node`，绕过 node_modules
 3. **生成嵌入清单/数据** — embedded-frontend、embedded-migrations、embedded-postgres-migrations、build-info、embedded-changelog、embedded-licenses
-4. **编译可执行文件** — `bun build --compile` 为每个目标平台生成独立二进制
+4. **编译可执行文件** — `bun build --compile --splitting --trim` 为每个目标平台生成独立二进制
 5. **生成校验和与更新元数据** — SHA256SUMS / checksums，以及更新服务器用的 `latest.yml`
+
+### 单文件内的按需加载与裁剪
+
+本机 `build:runtime` 和跨平台构建（含下文的诊断版）共用 [scripts/lib/compiled-build.ts](../scripts/lib/compiled-build.ts) 的配置。`--splitting` 把按需导入和 Worker 共用的代码拆成内嵌模块，仍只需分发一个可执行文件。`--trim` 是 Bun 1.5.0 的实验选项；这里**不启用 AOT**，裁掉 Bun 命令行工具，保留动态代码、磁盘插件加载、`bun:ffi` 和运行时 `Bun.build`。不要用 `BUN_BE_BUN=1` 把产物当 Bun CLI 使用。
+
+本机构建固定用 `process.execPath`，交叉编译由 `--target` 选择目标运行时，首次构建可能需要下载它。编译失败直接报错，不自动关闭选项重试。升级 Bun 时，除真实平台烟测外，运行 `bun test --isolate ./tests/scripts/build-runtime.test.ts ./tests/scripts/build-profile.test.ts`，检查移走源码后懒加载和新建 Worker、外部插件与诊断堆栈。
 
 ## 高级用法
 
 ### 跳过前端构建
 
-如果前端已经构建过，可以跳过这一步：
+如果前端已经包含 `dist/frontend/drawio/index.html`，可以跳过前端构建。全新工作区需先准备锁定的 draw.io 资源，单跑 `bun run build` 不会下载它：
 
 ```bash
+bun run prepare:drawio
+bun run build
 bun run build:cross --skip-frontend
 ```
 
@@ -234,7 +242,7 @@ chmod +x dist/narrafork-*
 
 ### 构建失败
 
-1. 确保 Bun 版本 ≥ 1.2：`bun --version`
+1. 用 `bun --version` 确认版本与根目录 `package.json` 的 `packageManager` 一致。
 2. 清理并重试：
    ```bash
    rm -rf dist/ server/generated/
