@@ -65,8 +65,8 @@ import {
 import { isReadablePrincipal } from "./read/project-read-adapter";
 import {
 	depthOf,
-	type PendingRow,
 	pendingApprovalsOf,
+	type PendingRow,
 	readReadyItems,
 	scanPendingCalls,
 	workerActivity,

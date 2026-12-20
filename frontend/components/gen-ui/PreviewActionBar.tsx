@@ -10,8 +10,7 @@ export function httpUrl(value: string): string | null {
 	}
 }
 export type PreviewAction =
-	| { kind: "prompt" | "link"; text: string }
-	| { kind: "form"; text: string; submit: () => void };
+	{ kind: "prompt" | "link"; text: string } | { kind: "form"; text: string; submit: () => void };
 
 /** Host controls are siblings of the scrollable iframe, never part of its zoom. */
 export function PreviewActionBar({

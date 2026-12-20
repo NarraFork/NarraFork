@@ -91,9 +91,8 @@ if (process.env[CHILD_ENV] !== "1") {
 	);
 	const network = spyOn(globalThis, "fetch").mockImplementation(forbiddenFetch);
 	const { settings } = await import("../../lib/settings");
-	const { narrators, narratorMessages, narratorMessageRefs, narratorToolCalls } = await import(
-		"../../db/schema"
-	);
+	const { narrators, narratorMessages, narratorMessageRefs, narratorToolCalls } =
+		await import("../../db/schema");
 	const { narratorService } = await import("../narrator-service");
 	const realCreateSubagent = narratorService.createSubagent;
 	const creationInputs: Parameters<typeof realCreateSubagent>[0][] = [];
@@ -106,9 +105,8 @@ if (process.env[CHILD_ENV] !== "1") {
 	const { getExecutionOwner } = await import("../agent-runtime/ownership");
 	const { hasNarratorAdmissionWork } = await import("../narrator-session-state");
 	const { getRunControl } = await import("../agent-runtime/ownership");
-	const { upsertEncodedTrait, SUBAGENT_MODEL_RESTRICTION_TRAIT_PREFIX } = await import(
-		"../../lib/narrator-custom-traits"
-	);
+	const { upsertEncodedTrait, SUBAGENT_MODEL_RESTRICTION_TRAIT_PREFIX } =
+		await import("../../lib/narrator-custom-traits");
 	const encodeSubagentModelsTrait = (pools: Record<string, unknown[]>) =>
 		upsertEncodedTrait([], SUBAGENT_MODEL_RESTRICTION_TRAIT_PREFIX, { version: 1, pools })[0];
 	const { clearAliasRegistry } = await import("../subagent-alias");

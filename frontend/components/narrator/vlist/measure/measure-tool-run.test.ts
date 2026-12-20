@@ -1052,9 +1052,8 @@ describe("trace row drill-down — subagent card", () => {
 		// the card is the description, since the badge row above it carries chips rather
 		// than that text. Pure arithmetic over the subagent card's own chrome.
 		const { measureActivityTrace } = await liveToolRun();
-		const { badgeRowHeight, CARD_BORDER, CARD_PADDING, DESC_LEFT, DESC_MARGIN_TOP } = await import(
-			"./measure-subagent"
-		);
+		const { badgeRowHeight, CARD_BORDER, CARD_PADDING, DESC_LEFT, DESC_MARGIN_TOP } =
+			await import("./measure-subagent");
 		const { typographyMetrics } = await import("../pretext-fonts");
 		const XS_LINE_HEIGHT = typographyMetrics().line.xs;
 		const r = measureActivityTrace(subRow(), 600, { expandedIndices: [0] }, {}, 2);

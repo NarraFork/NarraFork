@@ -19,7 +19,7 @@ import { MAX_TRAVERSAL_DEPTH } from "../../structural/outline";
 import { treeSitterProvider } from "../../structural/tree-sitter-provider";
 import type { ToolContext } from "../../types";
 import { structSedTool } from "../struct-sed";
-import type { DiffHunk } from "../struct-sed/apply";
+import type { DiffHunk } from "../struct-sed/diff";
 import { structViewTool } from "../struct-view";
 
 const TS_SOURCE = `export class PaymentService {

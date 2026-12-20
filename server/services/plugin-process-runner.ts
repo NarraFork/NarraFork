@@ -1,4 +1,4 @@
-import { type SafeSpawnResult, safeSpawn } from "../lib/spawn";
+import { safeSpawn, type SafeSpawnResult } from "../lib/spawn";
 
 export interface PluginProcessRunnerOptions {
 	cwd?: string;

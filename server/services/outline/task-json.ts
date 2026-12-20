@@ -183,12 +183,7 @@ export function hasHumanAssignee(task: OutlineTaskJson | null): boolean {
 
 /** Why a task cannot be handed to an agent to start now (`outlineTaskStartBlocker`). */
 export type OutlineTaskStartBlocker =
-	| "finished"
-	| "planning"
-	| "prerequisites"
-	| "people"
-	| "confirmation"
-	| "assigned_to_person";
+	"finished" | "planning" | "prerequisites" | "people" | "confirmation" | "assigned_to_person";
 
 /**
  * Why an agent cannot be set to work on a task now, or null when it can: the conditions a

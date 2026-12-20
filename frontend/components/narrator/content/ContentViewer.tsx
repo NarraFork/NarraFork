@@ -21,8 +21,8 @@ import {
 } from "@tabler/icons-react";
 import { useRouter } from "@tanstack/react-router";
 import {
-	type CSSProperties,
 	createContext,
+	type CSSProperties,
 	forwardRef,
 	memo,
 	type ReactNode,
@@ -358,7 +358,7 @@ export const ContentViewer = memo(
 					screen.orientation?.unlock?.();
 				} else {
 					await el.requestFullscreen();
-					// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+					// dynamic JSON structure
 					await (screen.orientation as any)?.lock?.("landscape").catch(() => {});
 				}
 			} catch {

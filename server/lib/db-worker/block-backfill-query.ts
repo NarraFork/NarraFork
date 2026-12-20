@@ -23,9 +23,9 @@ import {
 	adoptedLedger,
 	blockAssets,
 	blockIndexText,
-	type PlanLedgerRow,
 	parseStored,
 	planEnvelopeBlocks,
+	type PlanLedgerRow,
 } from "@shared/narrator-blocks/plan";
 import { assembleContent, inAssembledOrder } from "@shared/narrator-blocks/storage";
 import type { EnvelopeRole } from "@shared/narrator-blocks/types";

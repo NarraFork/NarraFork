@@ -366,13 +366,12 @@ describe("table block placement", () => {
 
 describe("table height through the real measure path", () => {
 	it("grows when the available width forces cells to wrap", async () => {
-		const { parseMarkdownToPreparedBlocks, accumulateFrame, pretextLineMetrics } = await import(
-			"./parse-markdown"
-		).then(async (parse) => ({
-			...parse,
-			...(await import("./prepared-block")),
-			...(await import("./pretext-metrics")),
-		}));
+		const { parseMarkdownToPreparedBlocks, accumulateFrame, pretextLineMetrics } =
+			await import("./parse-markdown").then(async (parse) => ({
+				...parse,
+				...(await import("./prepared-block")),
+				...(await import("./pretext-metrics")),
+			}));
 		const blocks = parseMarkdownToPreparedBlocks(
 			"| Description |\n|---|\n| a fairly long sentence that has to wrap when narrow |",
 		);

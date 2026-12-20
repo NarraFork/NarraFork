@@ -291,7 +291,7 @@ function LiveOutlineEditor(props: OutlineEditorProps & { shared: SharedLiveSessi
 
 	// The report lines are drawn from `reportLine`: when it changes (the language, the authors
 	// arriving) the frames already drawn follow.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: the function's identity is the change
+	// the function's identity is the change
 	useEffect(() => {
 		surfaceRef.current?.refreshChrome();
 	}, [reportLine]);
@@ -453,7 +453,7 @@ function LiveOutlineEditor(props: OutlineEditorProps & { shared: SharedLiveSessi
 	}, [lens]);
 	const marks = props.marks;
 	const marksKnown = props.marksKnown === true;
-	// biome-ignore lint/correctness/useExhaustiveDependencies: a new surface takes the marks too
+	// a new surface takes the marks too
 	useEffect(() => {
 		surfaceRef.current?.setMarks(marks ?? new Map(), marksKnown);
 	}, [marks, marksKnown, client, pageId]);

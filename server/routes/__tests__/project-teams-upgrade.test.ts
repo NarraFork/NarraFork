@@ -43,9 +43,8 @@ const { appendRuntimePolicyTrait } = await import("../../lib/runtime-policy-trai
 const { safeSpawn } = await import("../../lib/spawn");
 const { narratorService } = await import("../../services/narrator-service");
 const { teamIdOfNarrator } = await import("../../services/teams/team-membership");
-const { isTeamSessionCached, forgetTeamSessions } = await import(
-	"../../services/teams/team-session-memo"
-);
+const { isTeamSessionCached, forgetTeamSessions } =
+	await import("../../services/teams/team-session-memo");
 const {
 	teamConversionNoteId,
 	teamConversionTestHooks,
@@ -62,9 +61,8 @@ const {
 	resolveRetryTarget,
 	rewindHistoryForRetry,
 } = await import("../../services/narrator-session");
-const { TEAM_STATUS_SOURCE, writeTeamStatusAtPass } = await import(
-	"../../services/teams/team-status"
-);
+const { TEAM_STATUS_SOURCE, writeTeamStatusAtPass } =
+	await import("../../services/teams/team-status");
 
 const OWNER = "upgrade-owner";
 const MEMBER = "upgrade-member";

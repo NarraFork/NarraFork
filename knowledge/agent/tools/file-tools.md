@@ -20,6 +20,7 @@ anchors:
   - server/lib/agent/tools/encoding-core.ts
   - server/lib/agent/tools/encoding.ts
   - server/lib/agent/tools/file-diff-stats.ts
+  - server/lib/agent/tools/file-diff-stats-worker.ts
   - server/lib/ripgrep.ts
   - server/lib/vfs-grep.ts
   - server/routes/grammars.ts
@@ -42,7 +43,7 @@ keywords:
   - 结构化编辑
   - line-endings
 status: draft
-verified_at: ef7119b4990dba91499109618835515ccd59f467
+verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
 ---
 # 文件工具
 
@@ -57,7 +58,7 @@ verified_at: ef7119b4990dba91499109618835515ccd59f467
 - Glob：最多 500 条结果，按修改时间排序，`dot` 默认 false；对平台密钥目录拒绝枚举（`isSecretPlatformPath`）；不枚举 `spec://`。
 - Grep：基于 ripgrep，输出模式 `content` / `files_with_matches`（默认）/ `count`，`head_limit` + `offset` 分页，原始输出上限 10MB 后截断并提示收窄范围；`path` 为 `spec://` 时搜索规格虚拟文件。
 - StructView（`struct-view/`）：只读结构视图，模式有 outline、extract、print、enclosing、api、imports、tree、refs、calls、report、landmarks、interface、usages、find、stash；只有 `find` 是仓库级（`REPO_MODES`），其他需要 `file_path`。文件上限 4MB、输出上限 60000 字符（`constants.ts`）。
-- StructSed（`struct-sed/`）：按符号（`Class.method`、`name#2`）或行/正则地址做 replace / substitute / delete / insert / append / copy / move；可经 stash 跨文件搬运代码而不经过对话，`delete` 可用 `from_stash` 作范围；文件上限 2,000,000 字节，预览最多 80 行（`commands.ts`）。
+- StructSed（`struct-sed/`）：按符号（`Class.method`、`name#2`）或行/正则地址做 replace / substitute / delete / insert / append / copy / move；可经 stash 跨文件搬运代码而不经过对话，`delete` 可用 `from_stash` 作范围；文件上限 2,000,000 字节，预览最多 80 行（`commands.ts`）。`diff.ts` 在[共用差异 Worker](../../platform/workers.md)里先裁相同首尾，再用 `Bun.diff.hunks` 算零上下文差异；超过 4,000 次编辑时合并成一个粗略区间展示。每次调用在写入前一次计算卡片与行数；审批直接复用预览产物。Worker 故障时预览显式失败，实际写入可省略卡片和统计，绝不在主线程重算。
 - 结构解析内核 `structural/`：先注册 tree-sitter 提供者，再注册启发式提供者作为兜底，`resolveProvider` 按注册顺序选择（`structural/index.ts`）；tree-sitter 语法包按需下载（`grammar-store.ts`，缓存目录取自 `getNarraforkHome()` 而非设置模块，结构分析 Worker 因此不加载设置单例）。
 
 ## 从哪读起
@@ -66,7 +67,7 @@ verified_at: ef7119b4990dba91499109618835515ccd59f467
 - `server/lib/agent/tools/struct-sed/tool.ts`、`struct-view/tool.ts`
 - 测试：`tools/__tests__/struct-sed*.test.ts`、`struct-view-*.test.ts`、`line-endings.test.ts`、`encoding.test.ts`、`read-media.test.ts`；`structural/__tests__/`
 - 编码：默认按 UTF-8 读；`settings.agent.legacyEncoding` 打开时检测编码（GBK、Shift_JIS 等，置信度阈值 70）并按原编码写回（`tools/encoding.ts`，不依赖设置的字符集原语在 `encoding-core.ts`，编辑器文档工作线程只用后者）。
-- 行数统计：Write/Edit 结果附带的 `+N -N` 由服务端算（`tools/file-diff-stats.ts`），因为客户端只拿到被截断的前缀；算不出时返回 null 且两个键都省略，`{added:0, removed:0}` 只表示确实没改任何行；整文件统计有 64000 字符上限。
+- 行数统计：Write/Edit（本机、远程、Spec）和 `POST /api/fs/write` 经 `tools/file-diff-stats-worker.ts` 向共用差异池提交 `file-stats`，由 `tools/file-diff-stats.ts` 计算。整文件重写前后归一化换行后合计最多 64,000 字符；新建和替换最多 240,000 字符，替换只传匹配段、替换段和次数。沿用原操作取消信号，最长 1 秒。超限、取消或故障时省略两个统计值，不重新计算，也不影响已成功的写入；`{added:0, removed:0}` 只表示确实没改任何行。
 - `server/lib/vfs-grep.ts`：对内存文件列表的极简 grep，供 `spec://` 虚拟路径用（JS 正则、三种输出模式、路径前缀与简单 glob、分页；不支持上下文行、文件类型过滤和编码检测，这些只在 ripgrep 路径）。
 - 语法包管理：StructView 从不在工具调用中下载 tree-sitter 语法，设置页 `StructuralGrammarsSection.tsx` 是唯一安装入口，对应 `/api/grammars`（`routes/grammars.ts`：列出、`POST /:lang/download`、`DELETE /:lang`）。「全部更新」只逐个重下已安装且大小不匹配的非内置语法。`grammar-store.ts` 对 `tree-sitter-wasm` 的下载逐个核对大小与 SHA-256，经 Worker 试解析后原子替换，成功后路由使解析器缓存失效。
 - `server/services/file-read-snapshots.ts` 只是对 `lib/db-worker/file-read-snapshots` 里编辑器/回退读取快照类型的再导出。

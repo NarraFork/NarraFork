@@ -71,8 +71,8 @@ import {
 	type OutlineTeamActor,
 	type OutlineTeamEvent,
 	type OutlineTeamLine,
-	type OutlineTeamTask,
 	outlineTeamLineText,
+	type OutlineTeamTask,
 } from "@server/lib/prompts/outline-team";
 import { foldHandle } from "@shared/narrator-handle";
 import { blockTitle } from "@shared/outline";

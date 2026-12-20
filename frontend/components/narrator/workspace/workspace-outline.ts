@@ -9,7 +9,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { workspaceQueryKey } from "../../../hooks/useWorkspace";
 import { api as apiClient } from "../../../lib/api";
 import type { OutlineOpener, OutlineOpenOptions } from "../../../lib/outline-opener";
-import { type OutlinePanelState, outlinePanelIdentity } from "../../../lib/outline-panel";
+import { outlinePanelIdentity, type OutlinePanelState } from "../../../lib/outline-panel";
 import { findOutlinePanel, navigateOutlinePanel } from "../dock/outline-dock";
 import type { WorkspaceOutlineMemberParams } from "./panel-types";
 

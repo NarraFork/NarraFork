@@ -38,9 +38,9 @@ import { ValidationError } from "@server/lib/errors";
 import { logger } from "@server/lib/logger";
 import { getNarraforkPath } from "@server/lib/narrafork-home";
 import {
-	type ProviderSecretRef,
 	pluginProviderSecrets,
 	providerSecretKey,
+	type ProviderSecretRef,
 	savePluginProviderSecrets,
 } from "@server/lib/plugin-credentials";
 import { declaredProviderSecretFields } from "./plugin-provider-config-service";

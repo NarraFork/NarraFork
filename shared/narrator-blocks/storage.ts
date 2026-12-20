@@ -303,7 +303,7 @@ export function matchBlocks(
 					a[head + i] === b[head + j]
 						? lcs[(i + 1) * width + j + 1] + 1
 						: Math.max(lcs[(i + 1) * width + j], lcs[i * width + j + 1]);
-		for (let i = 0, j = 0; i < rows && j < cols; ) {
+		for (let i = 0, j = 0; i < rows && j < cols;) {
 			if (a[head + i] === b[head + j]) anchors.push([head + i++, head + j++]);
 			else if (lcs[(i + 1) * width + j] >= lcs[i * width + j + 1]) i++;
 			else j++;

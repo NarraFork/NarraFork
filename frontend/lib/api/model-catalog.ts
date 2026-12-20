@@ -8,7 +8,7 @@ import type {
 	ModelOverrideRequest,
 } from "@shared/model-catalog/schema/api";
 import { MODEL_RUNTIME_MAX_BYTES, type RuntimeModelSummary } from "@shared/model-runtime";
-import { type RequestOptions, request } from "./client";
+import { request, type RequestOptions } from "./client";
 
 export interface ModelCatalogOption {
 	value: string;

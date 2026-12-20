@@ -10,8 +10,8 @@ import {
 	useGitWorkspace,
 	useGitWorkspaceSubscription,
 } from "../../hooks/useGit";
-import { gitTargetKey } from "../../lib/api/git";
 import { describeApiError } from "../../lib/api-error";
+import { gitTargetKey } from "../../lib/api/git";
 import { ConfirmDialogProvider } from "../common/ConfirmDialogProvider";
 import { GitBranchBar } from "./GitBranchBar";
 import { GitChangesTab } from "./GitChangesTab";

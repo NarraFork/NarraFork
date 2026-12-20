@@ -36,12 +36,7 @@ const CRON_SEARCH_MINUTES = 366 * 24 * 60 * 2;
 
 export type PluginScheduleKind = "cron" | "interval" | "once";
 export type PluginScheduleStatus =
-	| "active"
-	| "running"
-	| "completed"
-	| "cancelled"
-	| "disabled"
-	| "revoked";
+	"active" | "running" | "completed" | "cancelled" | "disabled" | "revoked";
 
 export type PluginScheduleSpec =
 	| { kind: "interval"; intervalMs: number }
@@ -92,12 +87,7 @@ export interface PluginScheduleDescriptor extends PersistedPluginScheduleDefinit
 }
 
 export type PluginScheduleRunOutcome =
-	| "succeeded"
-	| "failed"
-	| "timeout"
-	| "cancelled"
-	| "denied"
-	| "skipped_overlap";
+	"succeeded" | "failed" | "timeout" | "cancelled" | "denied" | "skipped_overlap";
 
 export interface PluginScheduleRunRecord {
 	runId: string;

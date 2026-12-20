@@ -26,10 +26,10 @@ import {
 } from "../lib/runtime-source";
 import {
 	parseRuntimeRegistration,
-	RUNTIME_REGISTRATION_MAX_BYTES,
-	type RuntimeRegistration,
 	readRuntimeRegistrationColumn,
 	registerRun,
+	RUNTIME_REGISTRATION_MAX_BYTES,
+	type RuntimeRegistration,
 } from "../lib/validators/runtime-registration";
 
 // === Registration ===
@@ -91,8 +91,7 @@ async function updateRuntimeRegistrationCas(
 	update: (
 		source: RegistrationObservation,
 	) =>
-		| { runtimeRegistrationJson: RuntimeRegistration | SQL | null; updatedAt?: string }
-		| undefined,
+		{ runtimeRegistrationJson: RuntimeRegistration | SQL | null; updatedAt?: string } | undefined,
 ): Promise<void> {
 	let updated: { id: string }[];
 	if (activeDatabaseBackend === "postgres") {

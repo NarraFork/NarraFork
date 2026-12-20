@@ -17,8 +17,8 @@ import { describe, expect, it } from "bun:test";
 import {
 	buildDeparseScript,
 	buildExpected,
-	CATALOG_FACETS,
 	type Catalog,
+	CATALOG_FACETS,
 	checkMigrationLedger,
 	compareBaseline,
 	deparseKey,
@@ -26,8 +26,8 @@ import {
 	dumpFacet,
 	type Expected,
 	FACET_WIDTHS,
-	type FacetName,
 	facetMetaSql,
+	type FacetName,
 	migrationScript,
 	normDefault,
 	parseCatalog,
@@ -447,13 +447,16 @@ describe("primary key constraints", () => {
 		["reordered", ["id", "kind"]],
 		["wrong", ["kind", "parent_id"]],
 		["shortened", ["kind"]],
-	])("detects %s PK columns even with unchanged column membership and counts", (_label, columns) => {
-		expect(
-			compareComposite((state) => {
-				state.catalog.primaryKeys[1].columns = columns;
-			}),
-		).toContainEqual(expect.stringContaining("primary key child.child_scope_pk: expected"));
-	});
+	])(
+		"detects %s PK columns even with unchanged column membership and counts",
+		(_label, columns) => {
+			expect(
+				compareComposite((state) => {
+					state.catalog.primaryKeys[1].columns = columns;
+				}),
+			).toContainEqual(expect.stringContaining("primary key child.child_scope_pk: expected"));
+		},
+	);
 
 	it("checks resolved PK column count independently", () => {
 		expect(

@@ -15,9 +15,8 @@ process.env.NARRAFORK_HOME = testHome;
 process.env.NARRAFORK_ALLOW_MULTIPLE = "1";
 
 const { db } = await import("../../db");
-const { narratorProjectLinks, narrators, projects, projectTeams, users } = await import(
-	"../../db/schema"
-);
+const { narratorProjectLinks, narrators, projects, projectTeams, users } =
+	await import("../../db/schema");
 const { eq } = await import("drizzle-orm");
 const { generateId } = await import("../../lib/id");
 const { getRuntimePatches, upsertRecentTab } = await import("../recent-tabs-service");

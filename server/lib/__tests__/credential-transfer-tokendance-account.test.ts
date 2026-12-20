@@ -15,8 +15,8 @@ import { getCredentialStore } from "../credential-store";
 import { applyCredentialImport } from "../credential-transfer";
 import { sealBundle } from "../credential-transfer/bundle";
 import {
-	type CredentialTransferData,
 	collectProviderTransferItems,
+	type CredentialTransferData,
 	exportCredentialItems,
 	importCredentialItems,
 	restoreProviderTransferItems,
@@ -314,87 +314,85 @@ test("an explicit wire replace can switch login even when the imported secret is
 	expect(getTokenDanceConnection().generation).toBeGreaterThan(before);
 });
 
-test.each([
-	"replace",
-	"add",
-] as const)("a migrated unmarked login requires an explicit %s choice after loading blank settings", async (mode) => {
-	saveSettings({
-		...settings,
-		tokendance: { apiKey: "old-unmarked-account-A", generation: 20, disabled: false },
-	});
-	const old = store.listGroup("tokendance")[0];
-	if (!old) throw new Error("legacy slot missing");
-	const manual = store.addGroupCredential("tokendance", "tokendance", {
-		apiKey: "independent-manual-key",
-		label: "Manual",
-	});
-	const manualBefore = structuredClone(manual);
-	const disk = readSecretJSON(getNarraforkPath("settings.json")) as {
-		tokendance: { apiKey: string };
-	};
-	expect(disk.tokendance.apiKey).toBe("");
-	reloadSettings();
-	expect(store.listGroup("tokendance").some(isTokenDanceLoginKey)).toBe(false);
-	expect(getTokenDanceConnection().unboundKeys?.map((key) => key.id)).toContain(old.id);
-	const callback = new URL("https://ui.example/settings/providers/tokendance/callback");
-	expect(() => startTokenDanceOAuth("admin", callback)).toThrow("Choose an old login key");
-	const auth = mockPortal();
-	const choice = mode === "replace" ? { mode, credentialId: old.id } : { mode };
-	const flow = startTokenDanceOAuth("admin", callback, undefined, choice);
-	expect(store.get(old.id)?.apiKey).toBe("old-unmarked-account-A");
-	await completeTokenDanceOAuth("admin", flow.flowId, "one-time-code");
-	expect(store.get(manual.id)).toEqual(manualBefore);
-	expect(loginKeys()).toHaveLength(1);
-	if (mode === "replace") {
-		expect(store.get(old.id)?.apiKey).toBe("oauth-returned-account-B");
-		expect(selectProviderKey("builtin:tokendance", "upgraded-session")?.apiKey).toBe(
-			"oauth-returned-account-B",
-		);
-		expect(
-			usableProviderKeys("builtin:tokendance").some(
-				(key) => key.apiKey === "old-unmarked-account-A",
-			),
-		).toBe(false);
-	} else {
+test.each(["replace", "add"] as const)(
+	"a migrated unmarked login requires an explicit %s choice after loading blank settings",
+	async (mode) => {
+		saveSettings({
+			...settings,
+			tokendance: { apiKey: "old-unmarked-account-A", generation: 20, disabled: false },
+		});
+		const old = store.listGroup("tokendance")[0];
+		if (!old) throw new Error("legacy slot missing");
+		const manual = store.addGroupCredential("tokendance", "tokendance", {
+			apiKey: "independent-manual-key",
+			label: "Manual",
+		});
+		const manualBefore = structuredClone(manual);
+		const disk = readSecretJSON(getNarraforkPath("settings.json")) as {
+			tokendance: { apiKey: string };
+		};
+		expect(disk.tokendance.apiKey).toBe("");
+		reloadSettings();
+		expect(store.listGroup("tokendance").some(isTokenDanceLoginKey)).toBe(false);
+		expect(getTokenDanceConnection().unboundKeys?.map((key) => key.id)).toContain(old.id);
+		const callback = new URL("https://ui.example/settings/providers/tokendance/callback");
+		expect(() => startTokenDanceOAuth("admin", callback)).toThrow("Choose an old login key");
+		const auth = mockPortal();
+		const choice = mode === "replace" ? { mode, credentialId: old.id } : { mode };
+		const flow = startTokenDanceOAuth("admin", callback, undefined, choice);
 		expect(store.get(old.id)?.apiKey).toBe("old-unmarked-account-A");
-		expect(store.firstGroupKey("tokendance")).toBe("old-unmarked-account-A");
-		expect(store.get(old.id)?.priority).toBe(0);
-	}
-	await checkout(mode === "replace" ? "r" : "k");
-	expect(auth).toEqual(["Bearer oauth-returned-account-B"]);
-});
+		await completeTokenDanceOAuth("admin", flow.flowId, "one-time-code");
+		expect(store.get(manual.id)).toEqual(manualBefore);
+		expect(loginKeys()).toHaveLength(1);
+		if (mode === "replace") {
+			expect(store.get(old.id)?.apiKey).toBe("oauth-returned-account-B");
+			expect(selectProviderKey("builtin:tokendance", "upgraded-session")?.apiKey).toBe(
+				"oauth-returned-account-B",
+			);
+			expect(
+				usableProviderKeys("builtin:tokendance").some(
+					(key) => key.apiKey === "old-unmarked-account-A",
+				),
+			).toBe(false);
+		} else {
+			expect(store.get(old.id)?.apiKey).toBe("old-unmarked-account-A");
+			expect(store.firstGroupKey("tokendance")).toBe("old-unmarked-account-A");
+			expect(store.get(old.id)?.priority).toBe(0);
+		}
+		await checkout(mode === "replace" ? "r" : "k");
+		expect(auth).toEqual(["Bearer oauth-returned-account-B"]);
+	},
+);
 
-test.each([
-	"upstream-failure",
-	"edited",
-	"removed",
-	"reassigned",
-])("an explicit old-slot selection is never written when %s", async (failure) => {
-	saveSettings({
-		...settings,
-		tokendance: { apiKey: "old-unmarked-account-A", generation: 40, disabled: false },
-	});
-	const old = store.listGroup("tokendance")[0];
-	if (!old) throw new Error("legacy slot missing");
-	const flow = startTokenDanceOAuth(
-		"admin",
-		new URL("https://ui.example/settings/providers/tokendance/callback"),
-		undefined,
-		{ mode: "replace", credentialId: old.id },
-	);
-	mockPortal();
-	if (failure === "edited") store.update(old.id, { apiKey: "edited-manual-key" });
-	if (failure === "removed" || failure === "reassigned") store.remove(old.id);
-	if (failure === "reassigned")
-		store.add("unrelated-provider", { id: old.id, apiKey: "keep-unrelated-key" });
-	if (failure === "upstream-failure")
-		fetchSpy?.mockResolvedValue(Response.json({ error: "refused" }, { status: 502 }));
-	const path = getCredentialStore().path;
-	const before = readFileSync(path);
-	await expect(completeTokenDanceOAuth("admin", flow.flowId, "one-time-code")).rejects.toThrow(
-		"TokenDance",
-	);
-	expect(readFileSync(path)).toEqual(before);
-	expect(store.listGroup("tokendance").some(isTokenDanceLoginKey)).toBe(false);
-	if (failure === "reassigned") store.remove(old.id);
-});
+test.each(["upstream-failure", "edited", "removed", "reassigned"])(
+	"an explicit old-slot selection is never written when %s",
+	async (failure) => {
+		saveSettings({
+			...settings,
+			tokendance: { apiKey: "old-unmarked-account-A", generation: 40, disabled: false },
+		});
+		const old = store.listGroup("tokendance")[0];
+		if (!old) throw new Error("legacy slot missing");
+		const flow = startTokenDanceOAuth(
+			"admin",
+			new URL("https://ui.example/settings/providers/tokendance/callback"),
+			undefined,
+			{ mode: "replace", credentialId: old.id },
+		);
+		mockPortal();
+		if (failure === "edited") store.update(old.id, { apiKey: "edited-manual-key" });
+		if (failure === "removed" || failure === "reassigned") store.remove(old.id);
+		if (failure === "reassigned")
+			store.add("unrelated-provider", { id: old.id, apiKey: "keep-unrelated-key" });
+		if (failure === "upstream-failure")
+			fetchSpy?.mockResolvedValue(Response.json({ error: "refused" }, { status: 502 }));
+		const path = getCredentialStore().path;
+		const before = readFileSync(path);
+		await expect(completeTokenDanceOAuth("admin", flow.flowId, "one-time-code")).rejects.toThrow(
+			"TokenDance",
+		);
+		expect(readFileSync(path)).toEqual(before);
+		expect(store.listGroup("tokendance").some(isTokenDanceLoginKey)).toBe(false);
+		if (failure === "reassigned") store.remove(old.id);
+	},
+);

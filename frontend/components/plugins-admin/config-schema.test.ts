@@ -3,8 +3,8 @@ import { isSecretSchemaNode } from "@server/services/plugin-provider-config-serv
 import { PluginProviderRegistry } from "@server/services/plugin-provider-registry";
 import {
 	buildConfigFormModel,
-	type ConfigField,
 	checkFieldValue,
+	type ConfigField,
 	formatListValue,
 	type JsonValue,
 	parseListValue,

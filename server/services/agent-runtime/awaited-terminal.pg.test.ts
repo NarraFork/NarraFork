@@ -4,12 +4,12 @@ import { migrate } from "drizzle-orm/bun-sql/migrator";
 import { withPostgres } from "../../../tests/db/pg-test-harness";
 import { createPostgresClient } from "../../db/postgres-client";
 import {
-	runtimeAwaitedTerminalConsumptions as consumptions,
 	narratorBufferedMessages as mailboxRows,
+	narratorMessageRefs as refs,
 	narratorMessages as messages,
 	narrators,
+	runtimeAwaitedTerminalConsumptions as consumptions,
 	runtimePublicationOutbox as outboxRows,
-	narratorMessageRefs as refs,
 } from "../../db/postgres-schema";
 import { createPostgresRuntimeQueue } from "./postgres-runtime-queue";
 import type { PublicationRun } from "./publication-outbox";

@@ -266,7 +266,7 @@ const MAX_SETTLE_PASSES = 2;
 export function useWcoTitlebarRows(enabled: boolean): (el: HTMLElement | null) => void {
 	const [root, setRoot] = useState<HTMLElement | null>(null);
 	// `enabled` re-runs this after a page toggles the root attribute (the workspace's chrome).
-	// biome-ignore lint/correctness/useExhaustiveDependencies: see above
+	// see above
 	useEffect(() => {
 		if (!root?.hasAttribute(WCO_TITLEBAR_ROOT_ATTRIBUTE) || typeof document === "undefined") return;
 		titlebarPages.add(root);

@@ -1,9 +1,9 @@
 import {
+	GIT_STAGING_LIMITS as LIMITS,
 	type GitStagingFile,
 	type GitStagingFilesPage,
 	type GitStagingStatsBuckets,
 	type GitStagingStatsStatus,
-	GIT_STAGING_LIMITS as LIMITS,
 } from "../../shared/git-staging-lists";
 import { GitStagingKernelError } from "./git-staging-process";
 

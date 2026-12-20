@@ -10,7 +10,7 @@ export const Route = createFileRoute("/windows/workspaces/$workspaceId")({
 function WorkspaceWindowRoute() {
 	const { workspaceId } = Route.useParams();
 	const { data: workspace } = useWorkspace(workspaceId);
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON
+	// dynamic JSON
 	const title = ((workspace as any)?.title as string | undefined)?.trim();
 	useStandaloneWindowTitle(title || "Workspace");
 	return <WorkspacePage key={workspaceId} workspaceId={workspaceId} chrome="window" />;

@@ -16,17 +16,22 @@
  *      saying nothing
  */
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { MAX_DIFF_INPUT_CHARS } from "@shared/pretext-layout/diff-core";
 import { eq } from "drizzle-orm";
 import { db } from "../../../../db";
 import { narrators } from "../../../../db/schema";
+import * as diffWorker from "../../../diff-worker/client";
 import type { ToolContext } from "../../types";
 import { editTool } from "../edit";
-import { countOccurrences, MAX_WHOLE_FILE_STATS_CHARS } from "../file-diff-stats";
+import * as core from "../file-diff-stats";
+import { requestFileLineStats } from "../file-diff-stats-worker";
 import { writeTool } from "../write";
+
+const { countOccurrences, MAX_WHOLE_FILE_STATS_CHARS } = core;
 
 const TEST_RUN_ID = `${Date.now().toString(36)}-stats`;
 const TEST_NARRATOR_ID = `diff-stats-test-${TEST_RUN_ID}`;
@@ -55,11 +60,8 @@ function stats(result: { metadata?: Record<string, unknown> }): {
 
 /** Assert both keys are absent — the "unknown" encoding, distinct from 0/0. */
 function expectNoStats(result: { metadata?: Record<string, unknown> }) {
-	expect(result.metadata?.linesAdded).toBeUndefined();
-	expect(result.metadata?.linesRemoved).toBeUndefined();
-	// Explicitly NOT zero: a reader (or a later migration) must be able to tell
-	// "we did not measure this" from "this changed nothing".
-	expect(result.metadata?.linesAdded).not.toBe(0);
+	expect(result.metadata ?? {}).not.toHaveProperty("linesAdded");
+	expect(result.metadata ?? {}).not.toHaveProperty("linesRemoved");
 }
 
 beforeAll(async () => {
@@ -129,8 +131,8 @@ describe("Write — line statistics", () => {
 	});
 
 	/**
-	 * A whole-file diff runs on the thread carrying the agent loop, so it is bounded
-	 * by `MAX_WHOLE_FILE_STATS_CHARS`. Past that the figure is DROPPED, not zeroed —
+	 * A rewrite beyond `MAX_WHOLE_FILE_STATS_CHARS` never reaches the diff worker.
+	 * The figure is DROPPED, not zeroed —
 	 * and the write itself must still succeed, because a missing header decoration is
 	 * no reason to fail the operation the user asked for.
 	 */
@@ -260,6 +262,76 @@ describe("Edit — line statistics", () => {
 		);
 		expect(result.isError).toBeTrue();
 		expectNoStats(result);
+	});
+});
+
+describe("file statistics worker boundary", () => {
+	test("does not submit cancelled requests or oversized rewrites, edits and creations", async () => {
+		const dispatch = spyOn(diffWorker, "runDiffTask");
+		try {
+			const signal = makeCtx().signal;
+			const big = "x".repeat(MAX_DIFF_INPUT_CHARS);
+			expect(await requestFileLineStats("a", "b", AbortSignal.abort())).toBeNull();
+			expect(
+				await requestFileLineStats("a", "x".repeat(MAX_WHOLE_FILE_STATS_CHARS), signal),
+			).toBeNull();
+			expect(await requestFileLineStats("a", big, signal, 1)).toBeNull();
+			expect(await requestFileLineStats(null, `${big}x`, signal)).toBeNull();
+			expect(dispatch).not.toHaveBeenCalled();
+		} finally {
+			dispatch.mockRestore();
+		}
+	});
+
+	test("a rewrite near the size ceiling still fits after normalizing CRLF", async () => {
+		const previous = "line\r\n".repeat(6_000);
+		const next = "line\n".repeat(6_000);
+		expect(previous.length + next.length).toBeGreaterThan(MAX_WHOLE_FILE_STATS_CHARS);
+		expect(await requestFileLineStats(previous, next, makeCtx().signal)).toEqual({
+			added: 0,
+			removed: 0,
+		});
+	});
+
+	test("a disabled worker keeps Write and Edit results without inline recomputation", async () => {
+		const disabled = process.env.NARRAFORK_DISABLE_DIFF_WORKER;
+		const dispatch = spyOn(diffWorker, "runDiffTask");
+		const whole = spyOn(core, "wholeFileLineStats");
+		const replacement = spyOn(core, "replacementLineStats");
+		try {
+			process.env.NARRAFORK_DISABLE_DIFF_WORKER = "1";
+			const ctx = makeCtx();
+			const target = join(TEST_DIR, "no-worker.txt");
+			for (const file_path of [target, "spec://worker-test.txt"]) {
+				const written = await writeTool.execute({ file_path, content: "one\none\n" }, ctx);
+				expect(written.isError).toBeFalsy();
+				expectNoStats(written);
+				const edited = await editTool.execute(
+					{ file_path, old_string: "one", new_string: "two", replace_all: true },
+					ctx,
+				);
+				expect(edited.isError).toBeFalsy();
+				expect(edited.metadata?.startLine).toBe(1);
+				expectNoStats(edited);
+			}
+			expect(await Bun.file(target).text()).toBe("two\ntwo\n");
+			expect(dispatch).toHaveBeenCalledTimes(4);
+			for (const [, options] of dispatch.mock.calls) expect(options?.signal).toBe(ctx.signal);
+			expect(dispatch.mock.calls[1]?.[0]).toEqual({
+				kind: "file-stats",
+				previous: "one",
+				next: "two",
+				occurrences: 2,
+			});
+			expect(whole).not.toHaveBeenCalled();
+			expect(replacement).not.toHaveBeenCalled();
+		} finally {
+			if (disabled === undefined) delete process.env.NARRAFORK_DISABLE_DIFF_WORKER;
+			else process.env.NARRAFORK_DISABLE_DIFF_WORKER = disabled;
+			replacement.mockRestore();
+			whole.mockRestore();
+			dispatch.mockRestore();
+		}
 	});
 });
 

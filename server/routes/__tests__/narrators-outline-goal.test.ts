@@ -21,9 +21,8 @@ const { narratorRoutes } = await import("../narrators");
 const { db } = await import("../../db");
 const { narrators, users } = await import("../../db/schema");
 const { settings } = await import("../../lib/settings");
-const { enqueueBufferedMessage, getBufferedMessagesAsync } = await import(
-	"../../services/narrator-buffer"
-);
+const { enqueueBufferedMessage, getBufferedMessagesAsync } =
+	await import("../../services/narrator-buffer");
 
 const OWNER = "outline-goal-owner";
 const OUTLINE = "outline-goal-outline";

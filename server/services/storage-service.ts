@@ -1084,7 +1084,7 @@ export async function cleanupOrphanedChatAttachments(): Promise<{
 
 	// (2) + (3) Reconcile the directories on disk against the rooms and rows.
 	const liveRoomIds = new Set<string>();
-	for (let after = ""; ; ) {
+	for (let after = ""; ;) {
 		const page = await readQuery(
 			db
 				.select({ id: chatRooms.id })

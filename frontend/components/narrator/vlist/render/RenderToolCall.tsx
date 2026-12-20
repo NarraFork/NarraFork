@@ -1,4 +1,7 @@
-import { useSharedComputedColorScheme } from "@frontend/hooks/useSharedComputedColorScheme";
+import {
+	materializeRichInlineLineRange,
+	walkRichInlineLineRanges,
+} from "@chenglou/pretext/rich-inline";
 /**
  * RenderToolCall.tsx — Render copy for the ToolCallCard (batch-2 P10).
  *
@@ -26,13 +29,9 @@ import { useSharedComputedColorScheme } from "@frontend/hooks/useSharedComputedC
  *
  * Follows the RenderMarkdown / RenderReasoning / RenderPermission template.
  */
-
-import {
-	materializeRichInlineLineRange,
-	walkRichInlineLineRanges,
-} from "@chenglou/pretext/rich-inline";
 import { GenUICard } from "@frontend/components/gen-ui/GenUICard";
 import { DiffContent } from "@frontend/components/narrator/diff/DiffContent";
+import { useSharedComputedColorScheme } from "@frontend/hooks/useSharedComputedColorScheme";
 import { resolveServerUrl } from "@frontend/lib/base-path";
 import { REMOTE_BUILD } from "@frontend/lib/build-target";
 import { formatDurationText, formatFullLocaleDateTime } from "@frontend/lib/format";
@@ -106,9 +105,9 @@ import {
 	QUOTE_TOOL_SUMMARY_ATTR,
 	quoteSectionPart,
 } from "../../composer/quote-source-attrs";
+import { queueDocumentFind } from "../../content/document-find-intent";
 import { DocumentCodeBody } from "../../content/DocumentCodeBody";
 import { DocumentSourceStatus } from "../../content/DocumentSourceStatus";
-import { queueDocumentFind } from "../../content/document-find-intent";
 import { TokenFlowText } from "../../content/TokenLines";
 import { TOOL_HEADER_SELECT_ATTR } from "../../message/MessageSelectionCtx";
 import { AutoFollowScroll } from "../../scroll/AutoFollowScroll";
@@ -122,8 +121,8 @@ import {
 	detailBodyFont,
 	detailBodyFontSize,
 	detailContentLineHeight,
-	ENTRY_SNIPPET_MAX_LINES,
 	earliestToolStartMs,
+	ENTRY_SNIPPET_MAX_LINES,
 	GROUP_BODY_BORDER_LEFT,
 	GROUP_BODY_MARGIN_TOP,
 	GROUP_BODY_PADDING_LEFT,
@@ -131,11 +130,11 @@ import {
 	HEADER_CELL_GAP,
 	headerRowHeight,
 	isRunningStatus,
-	META_BADGE_ROW,
 	type MeasuredToolBody,
 	type MeasuredToolCall,
 	type MeasuredToolCallGroup,
 	type MeasuredToolDetail,
+	META_BADGE_ROW,
 	SPEC_TASK_ICON,
 	SPEC_TASK_INDENT,
 	SPEC_TASK_LOCK,
@@ -150,9 +149,9 @@ import {
 } from "../measure/measure-tool-call";
 import type { BlockFrame, PreparedInlineBlock } from "../prepared-block";
 import { typographyMetrics } from "../pretext-fonts";
-import { VListContentViewHost, type VListViewControls } from "../VListContentViewHost";
 import { findViewTarget, type VListViewTarget } from "../vlist-content-view-target";
 import { useDeferredInteractionMount } from "../vlist-interaction-admission-context";
+import { VListContentViewHost, type VListViewControls } from "../VListContentViewHost";
 import { CategoryChip } from "./category-chip";
 import { categoryIcon } from "./category-icons";
 import { DiffStatsText, type DiffStatsValue } from "./diff-stats-text";
@@ -462,7 +461,7 @@ function InlineLines({
 			{leadingSlot}
 			{lines.map((line, lineIndex) => (
 				<div
-					// biome-ignore lint/suspicious/noArrayIndexKey: lines are a stable ordered list
+					// lines are a stable ordered list
 					key={lineIndex}
 					style={{
 						position: "absolute",
@@ -477,7 +476,7 @@ function InlineLines({
 					<LineFragments>
 						{line.fragments.map((frag, fi) => (
 							<Fragment
-								// biome-ignore lint/suspicious/noArrayIndexKey: fragments are a stable ordered list
+								// fragments are a stable ordered list
 								key={fi}
 							>
 								<FragmentGap gapBefore={frag.gapBefore} />
@@ -570,8 +569,8 @@ function ToolHeaderRow({
 	const statusMark = resolveToolRowStatusMark(status, { reflectionStatus, queuedBehindUpstream });
 	const running = isRunningStatus(status);
 	return (
-		// biome-ignore lint/a11y/noStaticElementInteractions: role/tabIndex/keyboard handler are set together whenever the row is togglable
-		// biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-expanded is only emitted alongside role="button"
+		// role/tabIndex/keyboard handler are set together whenever the row is togglable
+		// aria-expanded is only emitted alongside role="button"
 		<div
 			data-nf-card-header
 			className={ROW_FLEX_CLASS}
@@ -1755,7 +1754,7 @@ function DetailBlocks({
 						taskStatus === "done" || dimmed ? "var(--mantine-color-dimmed)" : toneColor;
 					return (
 						<InlineLines
-							// biome-ignore lint/suspicious/noArrayIndexKey: blocks are a stable ordered list
+							// blocks are a stable ordered list
 							key={index}
 							block={block}
 							frame={bf}
@@ -1774,7 +1773,7 @@ function DetailBlocks({
 				if (block.kind === "fixed" && block.tag === "detail-spec-empty") {
 					return (
 						<div
-							// biome-ignore lint/suspicious/noArrayIndexKey: blocks are a stable ordered list
+							// blocks are a stable ordered list
 							key={index}
 							style={{
 								position: "absolute",
@@ -1816,7 +1815,7 @@ function DetailBlocks({
 						: null;
 				return (
 					<div
-						// biome-ignore lint/suspicious/noArrayIndexKey: blocks are a stable ordered list
+						// blocks are a stable ordered list
 						key={index}
 						style={{
 							position: "absolute",
@@ -1845,7 +1844,7 @@ function DetailBlocks({
 							>
 								{badges.map((b, i) => (
 									<Badge
-										// biome-ignore lint/suspicious/noArrayIndexKey: badges are a stable ordered list
+										// badges are a stable ordered list
 										key={i}
 										size="xs"
 										variant="light"
@@ -1982,7 +1981,7 @@ function AskDetailBlocks({
 					) : null;
 				return (
 					<InlineLines
-						// biome-ignore lint/suspicious/noArrayIndexKey: blocks are a stable ordered list
+						// blocks are a stable ordered list
 						key={index}
 						block={block}
 						frame={bf}
@@ -2934,7 +2933,7 @@ export function RenderToolCallGroup({
 					<div style={{ position: "relative", width: contentWidth - bodyLeft }}>
 						{children.map((child, index) => (
 							<div
-								// biome-ignore lint/suspicious/noArrayIndexKey: children are a stable ordered list
+								// children are a stable ordered list
 								key={index}
 								style={{ marginBottom: 0 }}
 							>

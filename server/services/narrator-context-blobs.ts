@@ -30,7 +30,7 @@
 import type { Database } from "bun:sqlite";
 import type { ContextCharCache } from "@shared/context-composition";
 import type { ContextUsageSnapshot } from "@shared/context-usage";
-import { type AnyColumn, and, eq, inArray, isNotNull, or, type SQL, sql } from "drizzle-orm";
+import { and, type AnyColumn, eq, inArray, isNotNull, or, type SQL, sql } from "drizzle-orm";
 import type { BaseSQLiteDatabase } from "drizzle-orm/sqlite-core";
 import { narratorContextBlobs, narrators } from "../db/schema";
 import type { ContextQuery } from "./context-composition-history";
@@ -249,7 +249,7 @@ export function narratorRecordFromRow<R extends Record<LegacyNarratorBlobKey, un
 // ── Reads ──────────────────────────────────────────────────────────────────
 
 type SqliteExecutor = Pick<
-	// biome-ignore lint/suspicious/noExplicitAny: any Drizzle SQLite schema
+	// any Drizzle SQLite schema
 	BaseSQLiteDatabase<"sync", any, any>,
 	"select" | "update" | "insert" | "run"
 >;

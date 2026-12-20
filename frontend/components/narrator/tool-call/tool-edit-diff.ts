@@ -1,4 +1,5 @@
 import type { FileSelection } from "@shared/file-reference";
+import { computeLineDiff } from "@shared/pretext-layout/bounded-diff";
 import {
 	clampDiffLineContent,
 	type DiffLine,
@@ -6,7 +7,6 @@ import {
 } from "@shared/pretext-layout/diff-core";
 import type { ParsedDiffHunk } from "@shared/pretext-layout/parse-unified-diff";
 import type { ToolEditPreview } from "@shared/tool-edit-preview";
-import { diffLines } from "diff";
 
 const CONTEXT = 3;
 const MAX_ROWS = 5_000;
@@ -25,10 +25,14 @@ export interface ToolEditDiff {
 export function buildToolEditDiff(oldText: string, newText: string): ToolEditDiff {
 	const result: ToolEditDiff = { lines: [], hunks: [], truncated: false, unavailable: false };
 	if (oldText.length + newText.length > MAX_SOURCE_CHARS) return { ...result, unavailable: true };
-	const changes = diffLines(normalizeDiffLineEndings(oldText), normalizeDiffLineEndings(newText), {
-		timeout: 75,
-		maxEditLength: 10_000,
-	});
+	const changes = computeLineDiff(
+		normalizeDiffLineEndings(oldText),
+		normalizeDiffLineEndings(newText),
+		{
+			timeout: 75,
+			maxEditLength: 10_000,
+		},
+	);
 	if (!changes) return { ...result, unavailable: true };
 	let oldLine = 1;
 	let newLine = 1;

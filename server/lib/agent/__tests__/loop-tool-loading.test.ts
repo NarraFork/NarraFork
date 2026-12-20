@@ -541,44 +541,44 @@ describe("loop tool loading", () => {
 		expect(requests).toHaveLength(1);
 	});
 
-	test.each([
-		"epoch storage",
-		"registry change",
-	] as const)("%s failure stops before sending old history or replaying a completed tool", async (failure) => {
-		reset([callTool(CORE), callTool(CORE)]);
-		const loading = { ...state([BASE], [], [BASE]), registryRevision: toolRegistry.revision };
-		const error =
-			failure === "epoch storage"
-				? new ToolEpochError(new Error("storage unavailable"))
-				: new Error("rebuild failed");
-		try {
-			await expect(
-				drain(
-					makeConfig({
-						toolLoading: loading,
-						toolCandidates: toolRegistry.all(),
-						rebuildRequestHistory: async () => {
-							if (failure === "registry change") {
-								toolRegistry.register({
-									name: EXTRA,
-									description: "registered between requests",
-									parameters: z.object({}),
-									execute: async () => ({ output: "extra" }),
-								});
-							}
-							throw error;
-						},
-					}),
-				),
-			).rejects.toBe(error);
-			expect(requests).toHaveLength(1);
-			expect(executions).toEqual([CORE]);
-			expect(toolOutputs).toEqual([`${CORE} ran`]);
-			expect(script).toHaveLength(1);
-		} finally {
-			toolRegistry.unregister(EXTRA);
-		}
-	});
+	test.each(["epoch storage", "registry change"] as const)(
+		"%s failure stops before sending old history or replaying a completed tool",
+		async (failure) => {
+			reset([callTool(CORE), callTool(CORE)]);
+			const loading = { ...state([BASE], [], [BASE]), registryRevision: toolRegistry.revision };
+			const error =
+				failure === "epoch storage"
+					? new ToolEpochError(new Error("storage unavailable"))
+					: new Error("rebuild failed");
+			try {
+				await expect(
+					drain(
+						makeConfig({
+							toolLoading: loading,
+							toolCandidates: toolRegistry.all(),
+							rebuildRequestHistory: async () => {
+								if (failure === "registry change") {
+									toolRegistry.register({
+										name: EXTRA,
+										description: "registered between requests",
+										parameters: z.object({}),
+										execute: async () => ({ output: "extra" }),
+									});
+								}
+								throw error;
+							},
+						}),
+					),
+				).rejects.toBe(error);
+				expect(requests).toHaveLength(1);
+				expect(executions).toEqual([CORE]);
+				expect(toolOutputs).toEqual([`${CORE} ran`]);
+				expect(script).toHaveLength(1);
+			} finally {
+				toolRegistry.unregister(EXTRA);
+			}
+		},
+	);
 
 	test("a native tool receives its full 128 KiB text argument", async () => {
 		const text = "ordinary native text\n".repeat(6554).slice(0, 128 * 1024);

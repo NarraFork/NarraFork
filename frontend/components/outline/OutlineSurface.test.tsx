@@ -235,27 +235,27 @@ describe("OutlineSurface", () => {
 		expect(reads.at(-1)).toEqual(["space", "a", { asOf: 2, view: "all" }]);
 	});
 
-	test.each([
-		false,
-		true,
-	])("questions are answerable beside the live editor (compact=%s)", (compact) => {
-		shown = questionView();
-		questions = questionGroup();
-		const html = render(
-			<OutlineSurface spaceId="space" blockId="a" onNavigate={() => {}} compact={compact} />,
-		);
-		const doc = parseHTML(html).document;
-		expect(html).toContain('data-editor="page"');
-		const section = doc.querySelector('[data-testid="outline-questions-section"]');
-		expect(section).not.toBeNull();
-		// The editor and the form share the main content, not the side panel or its drawer.
-		expect(section?.parentElement).toBe(doc.querySelector("[data-editor]")?.parentElement);
-		expect(doc.querySelectorAll('[data-testid="outline-questions-section"]')).toHaveLength(1);
-		expect(section?.querySelectorAll('input[type="radio"]')).toHaveLength(2);
-		expect(section?.querySelector("textarea")).not.toBeNull();
-		// The focused question already has its title in the editor / breadcrumb.
-		expect(section?.textContent).not.toContain("Which format should we export?");
-	});
+	test.each([false, true])(
+		"questions are answerable beside the live editor (compact=%s)",
+		(compact) => {
+			shown = questionView();
+			questions = questionGroup();
+			const html = render(
+				<OutlineSurface spaceId="space" blockId="a" onNavigate={() => {}} compact={compact} />,
+			);
+			const doc = parseHTML(html).document;
+			expect(html).toContain('data-editor="page"');
+			const section = doc.querySelector('[data-testid="outline-questions-section"]');
+			expect(section).not.toBeNull();
+			// The editor and the form share the main content, not the side panel or its drawer.
+			expect(section?.parentElement).toBe(doc.querySelector("[data-editor]")?.parentElement);
+			expect(doc.querySelectorAll('[data-testid="outline-questions-section"]')).toHaveLength(1);
+			expect(section?.querySelectorAll('input[type="radio"]')).toHaveLength(2);
+			expect(section?.querySelector("textarea")).not.toBeNull();
+			// The focused question already has its title in the editor / breadcrumb.
+			expect(section?.textContent).not.toContain("Which format should we export?");
+		},
+	);
 
 	test("a parent task exposes its questions even when its one-block editor read omits children", () => {
 		shown = pageView({
@@ -292,18 +292,18 @@ describe("OutlineSurface", () => {
 		expect(section?.querySelector("textarea")).not.toBeNull();
 	});
 
-	test.each([
-		false,
-		true,
-	])("history never fetches or renders the current answer form (current=%s)", (current) => {
-		shown = { ...questionView(), current };
-		questions = questionGroup();
-		const html = render(
-			<OutlineSurface spaceId="space" blockId="a" asOf={2} onNavigate={() => {}} />,
-		);
-		expect(html).not.toContain('data-testid="outline-questions-section"');
-		expect(questionReads).toEqual([]);
-	});
+	test.each([false, true])(
+		"history never fetches or renders the current answer form (current=%s)",
+		(current) => {
+			shown = { ...questionView(), current };
+			questions = questionGroup();
+			const html = render(
+				<OutlineSurface spaceId="space" blockId="a" asOf={2} onNavigate={() => {}} />,
+			);
+			expect(html).not.toContain('data-testid="outline-questions-section"');
+			expect(questionReads).toEqual([]);
+		},
+	);
 
 	test("a retained read for the previous focus never offers its answer form", () => {
 		shown = questionView();

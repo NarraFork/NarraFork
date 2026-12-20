@@ -233,7 +233,7 @@ function ChangeRowLine({ row, width }: { row: ToolChangeRow; width: number }) {
 				{Glyph ? <Glyph size={GLYPH_SIZE} /> : null}
 			</span>
 			{row.parts.map((part, i) => (
-				// biome-ignore lint/suspicious/noArrayIndexKey: a row's parts are a stable ordered list
+				// a row's parts are a stable ordered list
 				<ChangePart key={i} part={part} />
 			))}
 		</div>
@@ -270,7 +270,7 @@ export function ToolChangeRows({
 				const data = block.data ?? {};
 				if (block.tag === "detail-change-row" && data.row) {
 					return (
-						// biome-ignore lint/suspicious/noArrayIndexKey: rows are a stable ordered list
+						// rows are a stable ordered list
 						<div key={index} style={box}>
 							<ChangeRowLine row={data.row as ToolChangeRow} width={availableWidth} />
 						</div>
@@ -280,7 +280,7 @@ export function ToolChangeRows({
 					const toggle = data.toggle as { open: boolean; label: string };
 					const Chevron = toggle.open ? IconChevronDown : IconChevronRight;
 					return (
-						// biome-ignore lint/suspicious/noArrayIndexKey: rows are a stable ordered list
+						// rows are a stable ordered list
 						<div key={index} style={{ ...box, display: "flex", alignItems: "center" }}>
 							<button
 								type="button"

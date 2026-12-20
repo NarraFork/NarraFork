@@ -346,9 +346,8 @@ describe("pending repair marker", () => {
 	});
 
 	test("reads a legacy marker (no state/attempts) as a fresh pending finding", async () => {
-		const { readPendingDatabaseRepair, shouldAttemptAutomaticRepair } = await import(
-			"../integrity-state"
-		);
+		const { readPendingDatabaseRepair, shouldAttemptAutomaticRepair } =
+			await import("../integrity-state");
 		writeFileSync(
 			join(home, MARKER_FILE),
 			JSON.stringify({
@@ -369,9 +368,8 @@ describe("pending repair marker", () => {
 	});
 
 	test("treats an unreadable marker as unknown: still flagged, but never auto-repaired", async () => {
-		const { readPendingDatabaseRepair, shouldAttemptAutomaticRepair } = await import(
-			"../integrity-state"
-		);
+		const { readPendingDatabaseRepair, shouldAttemptAutomaticRepair } =
+			await import("../integrity-state");
 		writeFileSync(join(home, MARKER_FILE), "{ truncated");
 		const marker = readPendingDatabaseRepair();
 		expect(marker).not.toBeNull();
@@ -498,9 +496,8 @@ describe("manual integrity checks", () => {
 	});
 
 	test("unknown repair marker prompts a full check, not backup restoration", async () => {
-		const { startDatabaseIntegrityCheck: start, getDatabaseIntegrityState: state } = await import(
-			"../integrity-check"
-		);
+		const { startDatabaseIntegrityCheck: start, getDatabaseIntegrityState: state } =
+			await import("../integrity-check");
 		writeFileSync(join(home, MARKER_FILE), "{");
 		expect(state()).toMatchObject({ status: "idle", repair: "verify" });
 		start("quick", { probe: async () => report() });
@@ -573,12 +570,10 @@ describe("manual integrity checks", () => {
 	});
 
 	test("a quick pass does not clear a previous full-check failure", async () => {
-		const { startDatabaseIntegrityCheck: start, getDatabaseIntegrityState: state } = await import(
-			"../integrity-check"
-		);
-		const { writePendingDatabaseRepair, readPendingDatabaseRepair } = await import(
-			"../integrity-state"
-		);
+		const { startDatabaseIntegrityCheck: start, getDatabaseIntegrityState: state } =
+			await import("../integrity-check");
+		const { writePendingDatabaseRepair, readPendingDatabaseRepair } =
+			await import("../integrity-state");
 		writePendingDatabaseRepair({
 			mode: "quick",
 			details: "bad page",
@@ -621,9 +616,8 @@ describe("manual probe bookkeeping", () => {
 	});
 
 	async function runWithVerdict(verdict: IntegrityProbeReport): Promise<void> {
-		const { startDatabaseIntegrityCheck, getDatabaseIntegrityState } = await import(
-			"../integrity-check"
-		);
+		const { startDatabaseIntegrityCheck, getDatabaseIntegrityState } =
+			await import("../integrity-check");
 		expect(startDatabaseIntegrityCheck(verdict.mode, { probe: async () => verdict }).status).toBe(
 			"running",
 		);
@@ -661,9 +655,8 @@ describe("manual probe bookkeeping", () => {
 	});
 
 	test("a passing verdict clears a marker left behind by abandoned automatic repair", async () => {
-		const { readPendingDatabaseRepair, writePendingDatabaseRepair } = await import(
-			"../integrity-state"
-		);
+		const { readPendingDatabaseRepair, writePendingDatabaseRepair } =
+			await import("../integrity-state");
 		writePendingDatabaseRepair({
 			mode: "quick",
 			details: "malformed database disk image",
@@ -724,9 +717,8 @@ describe("cancelBackgroundIntegrityCheck", () => {
 	});
 
 	test("shutdown closes manual admission even before the first scan", async () => {
-		const { cancelBackgroundIntegrityCheck, startDatabaseIntegrityCheck } = await import(
-			"../integrity-check"
-		);
+		const { cancelBackgroundIntegrityCheck, startDatabaseIntegrityCheck } =
+			await import("../integrity-check");
 		await cancelBackgroundIntegrityCheck();
 		expect(startDatabaseIntegrityCheck("quick").status).toBe("unavailable");
 	});
@@ -822,9 +814,8 @@ describe("cancelBackgroundIntegrityCheck", () => {
 		}
 	});
 	test("external cancellation terminates its own probe and releases its listener", async () => {
-		const { runIntegrityProbe, getIntegrityCheckShutdownSnapshot } = await import(
-			"../integrity-check"
-		);
+		const { runIntegrityProbe, getIntegrityCheckShutdownSnapshot } =
+			await import("../integrity-check");
 		const fake = fakeProbe();
 		const controller = new AbortController();
 		const remove = spyOn(controller.signal, "removeEventListener");
@@ -862,9 +853,8 @@ describe("cancelBackgroundIntegrityCheck", () => {
 	});
 
 	test("cancel waits for actual process exit and does not admit a replacement on a kill request", async () => {
-		const { cancelBackgroundIntegrityCheck, runIntegrityProbe } = await import(
-			"../integrity-check"
-		);
+		const { cancelBackgroundIntegrityCheck, runIntegrityProbe } =
+			await import("../integrity-check");
 		const db = new Database(join(home, "narrafork.db"));
 		db.run("CREATE TABLE t (a integer primary key)");
 		db.close();

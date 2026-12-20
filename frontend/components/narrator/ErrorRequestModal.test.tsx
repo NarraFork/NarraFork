@@ -6,7 +6,7 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
-import { ApiError, api } from "../../lib/api";
+import { api, ApiError } from "../../lib/api";
 import en from "../../locales/en/narrator.json";
 import zh from "../../locales/zh-CN/narrator.json";
 import { ErrorRequestModal, type ErrorRequestTarget } from "./ErrorRequestModal";
@@ -328,51 +328,51 @@ describe("ErrorRequestModal", () => {
 		expect(document.body.textContent).not.toContain("late-close-preview");
 	});
 
-	test.each([
-		false,
-		true,
-	])("closing aborts pending detail and reopening rejects stale data (unmount=%s)", async (unmount) => {
-		const old = Promise.withResolvers<RequestRecordingDetail>();
-		const latest = Promise.withResolvers<RequestRecordingDetail>();
-		fetchDetail.mockReturnValueOnce(old.promise).mockReturnValueOnce(latest.promise);
-		await render();
-		const oldSignal = fetchDetail.mock.calls[0]?.[2];
-		await render(null, { mounted: !unmount });
-		expect(oldSignal?.aborted).toBe(true);
-		await render();
-		await act(async () => latest.resolve({ ...detail, responsePreview: "latest-preview" }));
-		await flush();
-		await act(async () => old.resolve({ ...detail, responsePreview: "old-preview" }));
-		await flush();
-		expect(document.body.textContent).toContain("latest-preview");
-		expect(document.body.textContent).not.toContain("old-preview");
-	});
+	test.each([false, true])(
+		"closing aborts pending detail and reopening rejects stale data (unmount=%s)",
+		async (unmount) => {
+			const old = Promise.withResolvers<RequestRecordingDetail>();
+			const latest = Promise.withResolvers<RequestRecordingDetail>();
+			fetchDetail.mockReturnValueOnce(old.promise).mockReturnValueOnce(latest.promise);
+			await render();
+			const oldSignal = fetchDetail.mock.calls[0]?.[2];
+			await render(null, { mounted: !unmount });
+			expect(oldSignal?.aborted).toBe(true);
+			await render();
+			await act(async () => latest.resolve({ ...detail, responsePreview: "latest-preview" }));
+			await flush();
+			await act(async () => old.resolve({ ...detail, responsePreview: "old-preview" }));
+			await flush();
+			expect(document.body.textContent).toContain("latest-preview");
+			expect(document.body.textContent).not.toContain("old-preview");
+		},
+	);
 
-	test.each([
-		"resolve",
-		"reject",
-	])("switching requests aborts old detail and ignores stale %s", async (settle) => {
-		const old = Promise.withResolvers<RequestRecordingDetail>();
-		fetchDetail.mockReturnValueOnce(old.promise).mockResolvedValueOnce({
-			...detail,
-			requestId: "recording-request-two",
-			responsePreview: "second-preview",
-		});
-		await render();
-		const oldSignal = fetchDetail.mock.calls[0]?.[2];
-		await render({ requestId: "recording-request-two", errorText: "Second error" });
-		expect(oldSignal?.aborted).toBe(true);
-		expect(fetchDetail.mock.calls[1]?.[1]).toBe("recording-request-two");
-		await act(async () => {
-			if (settle === "resolve") old.resolve({ ...detail, responsePreview: "old-preview" });
-			else old.reject(new Error("Old detail failed"));
-		});
-		await flush();
-		expect(document.body.textContent).toContain("second-preview");
-		expect(document.body.textContent).not.toContain("old-preview");
-		expect(document.body.textContent).not.toContain("Old detail failed");
-		expect(document.body.textContent).not.toContain("Diagnostic failure");
-	});
+	test.each(["resolve", "reject"])(
+		"switching requests aborts old detail and ignores stale %s",
+		async (settle) => {
+			const old = Promise.withResolvers<RequestRecordingDetail>();
+			fetchDetail.mockReturnValueOnce(old.promise).mockResolvedValueOnce({
+				...detail,
+				requestId: "recording-request-two",
+				responsePreview: "second-preview",
+			});
+			await render();
+			const oldSignal = fetchDetail.mock.calls[0]?.[2];
+			await render({ requestId: "recording-request-two", errorText: "Second error" });
+			expect(oldSignal?.aborted).toBe(true);
+			expect(fetchDetail.mock.calls[1]?.[1]).toBe("recording-request-two");
+			await act(async () => {
+				if (settle === "resolve") old.resolve({ ...detail, responsePreview: "old-preview" });
+				else old.reject(new Error("Old detail failed"));
+			});
+			await flush();
+			expect(document.body.textContent).toContain("second-preview");
+			expect(document.body.textContent).not.toContain("old-preview");
+			expect(document.body.textContent).not.toContain("Old detail failed");
+			expect(document.body.textContent).not.toContain("Diagnostic failure");
+		},
+	);
 
 	test("switching narrators refetches even with the same request ID", async () => {
 		const old = Promise.withResolvers<RequestRecordingDetail>();

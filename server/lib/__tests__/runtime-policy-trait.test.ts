@@ -13,8 +13,8 @@ import { runDeliverToOf } from "../runtime-source";
 import { resolveLayeredTraits } from "../trait-resolution";
 import {
 	parseRuntimeRegistration,
-	RUNTIME_REGISTRATION_MAX_BYTES,
 	registerRun,
+	RUNTIME_REGISTRATION_MAX_BYTES,
 } from "../validators/runtime-registration";
 
 const viaTraits = (template: string) =>

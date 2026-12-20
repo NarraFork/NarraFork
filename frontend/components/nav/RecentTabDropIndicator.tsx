@@ -13,10 +13,10 @@
 
 import { Z } from "@frontend/lib/z-index";
 import {
-	type RecentTabDropRow,
-	type RecentTabDropTarget,
 	recentTabDropHighlight,
 	recentTabDropIndicatorRow,
+	type RecentTabDropRow,
+	type RecentTabDropTarget,
 } from "./recent-tab-drop-target";
 
 export interface RecentTabDropIndicatorProps {

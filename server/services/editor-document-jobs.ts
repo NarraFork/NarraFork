@@ -77,8 +77,7 @@ class EditorJobWorker {
 	async run(request: EditorWorkerRequest, context: WorkerTaskContext): Promise<EditorWorkerResult> {
 		const worker = this.handle.resource;
 		let settle:
-			| { resolve(reply: EditorWorkerReply): void; reject(error: unknown): void }
-			| undefined;
+			{ resolve(reply: EditorWorkerReply): void; reject(error: unknown): void } | undefined;
 		// Only a reply settles a job; other frames cannot be mistaken for one.
 		const receive = (message: EditorWorkerReply) => {
 			if (message && typeof message === "object" && ("result" in message || "error" in message))

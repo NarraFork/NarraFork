@@ -126,8 +126,8 @@ const deniedTools = {
 
 const capabilityMode = z
 	.union([z.boolean(), z.enum(["inherit"])])
-	.transform(
-		(value): AgentCapabilityMode => (value === "inherit" ? value : value ? "allow" : "deny"),
+	.transform((value): AgentCapabilityMode =>
+		value === "inherit" ? value : value ? "allow" : "deny",
 	)
 	.optional();
 const capabilitiesSchema = z.strictObject({
@@ -540,9 +540,8 @@ async function launchSession(
 				};
 			try {
 				const items = await import("@server/services/teams/work-items");
-				const { narratorWorktreePrincipalForTool } = await import(
-					"@server/services/narrator-worktree-runtime"
-				);
+				const { narratorWorktreePrincipalForTool } =
+					await import("@server/services/narrator-worktree-runtime");
 				const { TEAM_ISOLATED_WORK_KIND } = await import("@shared/project-teams");
 				const item = await items.createWorkItem({
 					coordinatorId: ctx.narratorId,
@@ -578,9 +577,8 @@ async function launchSession(
 				};
 			}
 		} else if (teamId) {
-			const { workItemAtWorktree, worktreePathOf } = await import(
-				"@server/services/teams/work-items"
-			);
+			const { workItemAtWorktree, worktreePathOf } =
+				await import("@server/services/teams/work-items");
 			// However the workdir is spelled (a symlink, another case on Windows or macOS).
 			const item = await workItemAtWorktree(teamId, localWorkdir);
 			if (item && !item.workerNarratorId) {

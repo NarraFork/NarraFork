@@ -435,71 +435,67 @@ test("Host profile rejects absent parents, read-only and over-budget bytes; ordi
 	await expect(io.read(target)).rejects.toThrow("budget");
 });
 
-test.each([
-	"short-write",
-	"sync",
-	"close",
-	"after-read",
-	"root",
-	"revoke",
-] as const)("Host post-mutation %s failure is unknown, never a second write", async (fault) => {
-	await writeFile(target, "original");
-	let writes = 0,
-		syncs = 0,
-		closes = 0,
-		guards = 0,
-		mutated = false;
-	const calls: LocalFileSyscalls = {
-		lstat,
-		mkdir,
-		async open(path, flags, mode) {
-			const file = await open(path, flags, mode);
-			const writable = !!(flags & (constants.O_RDWR | constants.O_WRONLY));
-			if (!writable) {
-				if (fault === "after-read" && mutated) {
-					await file.close();
-					throw new Error("after-read");
+test.each(["short-write", "sync", "close", "after-read", "root", "revoke"] as const)(
+	"Host post-mutation %s failure is unknown, never a second write",
+	async (fault) => {
+		await writeFile(target, "original");
+		let writes = 0,
+			syncs = 0,
+			closes = 0,
+			guards = 0,
+			mutated = false;
+		const calls: LocalFileSyscalls = {
+			lstat,
+			mkdir,
+			async open(path, flags, mode) {
+				const file = await open(path, flags, mode);
+				const writable = !!(flags & (constants.O_RDWR | constants.O_WRONLY));
+				if (!writable) {
+					if (fault === "after-read" && mutated) {
+						await file.close();
+						throw new Error("after-read");
+					}
+					return file;
 				}
-				return file;
-			}
-			const wrapped: LocalFileHandle = {
-				stat: (options) => file.stat(options),
-				read: (...args) => file.read(...args),
-				truncate: async (length) => {
-					mutated = true;
-					await file.truncate(length);
-				},
-				write: async (...args) => {
-					writes++;
-					return fault === "short-write" ? { bytesWritten: 0 } : file.write(...args);
-				},
-				sync: async () => {
-					syncs++;
-					if (fault === "sync") throw new Error("sync");
-					await file.sync();
-				},
-				close: async () => {
-					closes++;
-					await file.close();
-					if (fault === "close") throw new Error("close");
-				},
-			};
-			return wrapped;
-		},
-	};
-	const io = createFileChangeLocalIo(calls, profile),
-		request = await input();
-	request.assertTarget = async () => {
-		guards++;
-		if (mutated && (fault === "root" || fault === "revoke")) throw new Error(fault);
-	};
-	expect(await io.apply(request)).toMatchObject({ kind: "target_mutation_unknown" });
-	expect(writes).toBe(1);
-	expect(closes).toBe(1);
-	expect(guards).toBeGreaterThanOrEqual(2);
-	if (fault !== "short-write") expect(syncs).toBe(1);
-	else expect((await readFile(target)).length).toBe(0);
-});
+				const wrapped: LocalFileHandle = {
+					stat: (options) => file.stat(options),
+					read: (...args) => file.read(...args),
+					truncate: async (length) => {
+						mutated = true;
+						await file.truncate(length);
+					},
+					write: async (...args) => {
+						writes++;
+						return fault === "short-write" ? { bytesWritten: 0 } : file.write(...args);
+					},
+					sync: async () => {
+						syncs++;
+						if (fault === "sync") throw new Error("sync");
+						await file.sync();
+					},
+					close: async () => {
+						closes++;
+						await file.close();
+						if (fault === "close") throw new Error("close");
+					},
+				};
+				return wrapped;
+			},
+		};
+		const io = createFileChangeLocalIo(calls, profile),
+			request = await input();
+		request.assertTarget = async () => {
+			guards++;
+			if (mutated && (fault === "root" || fault === "revoke")) throw new Error(fault);
+		};
+		expect(await io.apply(request)).toMatchObject({ kind: "target_mutation_unknown" });
+		expect(writes).toBe(1);
+		expect(closes).toBe(1);
+		expect(guards).toBeGreaterThanOrEqual(2);
+		if (fault !== "short-write") expect(syncs).toBe(1);
+		else expect((await readFile(target)).length).toBe(0);
+	},
+);
 
 test("Host positive short writes complete; cancellation after mutation retains verified applied IO", async () => {
 	await writeFile(target, "original");

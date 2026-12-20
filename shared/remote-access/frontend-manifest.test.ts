@@ -11,8 +11,8 @@ import {
 	computeRemoteFrontendBuildId,
 	isRemoteFrontendAssetPath,
 	parseRemoteFrontendManifest,
-	type RemoteFrontendManifest,
 	remoteFrontendArtifactNames,
+	type RemoteFrontendManifest,
 } from "./frontend-manifest";
 
 const digest = "a".repeat(64);

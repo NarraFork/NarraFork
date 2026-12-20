@@ -42,8 +42,8 @@ import { decideSpecLossFinding, specLossPage } from "../spec-import/loss-finding
 import {
 	resetSpecLossScanState,
 	runSpecLossPass,
-	SPEC_LOSS_LIMITS,
 	scanSpecSessionLossById,
+	SPEC_LOSS_LIMITS,
 } from "../spec-import/loss-scan";
 import { readSpecLossScan } from "../spec-import/loss-store";
 import { readSpecImportSession } from "../spec-import/read-port";

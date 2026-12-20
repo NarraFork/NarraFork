@@ -26,19 +26,20 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as fileHistoryPolicy from "@shared/file-change-protocol";
+import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 import iconv from "iconv-lite";
+import * as diffWorker from "../../lib/diff-worker/client";
 import { AppError } from "../../lib/errors";
 
 // tests/preload owns HOME and the single application DB/blob namespace. Changing
 // NARRAFORK_HOME here split the evidence directory from an already imported DB.
 const { fsRoutes } = await import("../fs");
 const { db } = await import("../../db");
-const { narrators, users } = await import("../../db/schema");
+const { fileAttributions, narrators, users } = await import("../../db/schema");
 const { generateId } = await import("../../lib/id");
-const { claimCount, foreignDeclaredPaths, openClaim } = await import(
-	"../../services/worktree-write-claims"
-);
+const { claimCount, foreignDeclaredPaths, openClaim } =
+	await import("../../services/worktree-write-claims");
 const { worktreeTreeSnapshot } = await import("../../services/worktree-tree-snapshot");
 const { safeSpawn } = await import("../../lib/spawn");
 // The secret-path checker uses the same preload-isolated settings root.
@@ -589,6 +590,25 @@ describe("write claims and attribution", () => {
 		// A person is not a session: claiming the narrator would present this as agent work.
 		expect(row?.narratorId).toBeNull();
 		expect(row?.userId).toBe(USER_ID);
+	});
+
+	test("a failed diff worker neither blocks the save nor records a false zero", async () => {
+		const target = join(workspace, "src", "unmeasured.ts");
+		const dispatch = spyOn(diffWorker, "runDiffTask").mockRejectedValue(new Error("worker failed"));
+		try {
+			const { status } = await save({ path: target, content: "saved\n", narratorId });
+			expect(status).toBe(200);
+			expect(readFileSync(target, "utf-8")).toBe("saved\n");
+			expect(dispatch).toHaveBeenCalledTimes(1);
+			expect(dispatch.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
+			const row = await db.query.fileAttributions.findFirst({
+				where: eq(fileAttributions.filePath, "src/unmeasured.ts"),
+			});
+			expect(row?.linesAdded).toBeNull();
+			expect(row?.linesRemoved).toBeNull();
+		} finally {
+			dispatch.mockRestore();
+		}
 	});
 
 	test("measures line stats for the save", async () => {

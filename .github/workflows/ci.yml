@@ -51,13 +51,13 @@ jobs:
           ref: ${{ inputs.checkout-ref || github.sha }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: 1.4.5
+          bun-version: 1.5.0
       - name: Install dependencies
         run: bun install --frozen-lockfile
       - name: Check SQLite migration assets
         run: bun scripts/check-sqlite-migration-assets.ts
       - name: Check formatting and lint
-        run: bunx @biomejs/biome check .
+        run: bun run check
       - name: Check design tokens
         run: bun run check:tokens
       - name: Check translations
@@ -84,7 +84,7 @@ jobs:
           ref: ${{ inputs.checkout-ref || github.sha }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: 1.4.5
+          bun-version: 1.5.0
       - name: Install dependencies
         run: bun install --frozen-lockfile
       # Historical release targets may require pinned assets in the shared Vite artifact.
@@ -117,7 +117,7 @@ jobs:
       - name: Install VS Code extension type dependencies
         run: bun install --cwd vscode-extension --frozen-lockfile
       - name: Check TypeScript
-        run: bunx tsgo --noEmit
+        run: bun check --no-script
       # Historical target checkouts without a declaration must never execute a newer script.
       - name: Build declared remote frontend
         if: ${{ hashFiles('shared/remote-access/frontend-capability.json') != '' }}
@@ -176,7 +176,7 @@ jobs:
           ref: ${{ inputs.checkout-ref || github.sha }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: 1.4.5
+          bun-version: 1.5.0
       - name: Install dependencies
         run: bun install --frozen-lockfile
       - name: Download frontend build

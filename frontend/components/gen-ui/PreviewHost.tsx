@@ -16,7 +16,7 @@ import {
 	useState,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { type PreviewTarget, previewIdentity } from "./preview-target";
+import { previewIdentity, type PreviewTarget } from "./preview-target";
 
 const PreviewSurface = lazy(() =>
 	import("./PreviewSurface").then((module) => ({ default: module.PreviewSurface })),
@@ -131,7 +131,7 @@ export function PreviewHost({
 					{children}
 				</div>
 				{target && !overlay && (
-					// biome-ignore lint/a11y/useSemanticElements: this is a focusable, movable splitter, not a thematic break
+					// this is a focusable, movable splitter, not a thematic break
 					<div
 						role="separator"
 						aria-orientation="vertical"

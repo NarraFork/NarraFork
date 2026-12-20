@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, lte, notLike, type SQLWrapper, sql } from "drizzle-orm";
+import { and, desc, eq, gte, lte, notLike, sql, type SQLWrapper } from "drizzle-orm";
 import type { BunSQLDatabase } from "drizzle-orm/bun-sql";
 import { activeDatabaseBackend, db, postgresRuntime } from "../../db";
 import {
@@ -6,7 +6,7 @@ import {
 	narrators as pgNarrators,
 } from "../../db/postgres-schema";
 import { narratorMessageRefs, narrators } from "../../db/schema";
-import { type ReadQueryOptions, readQuery } from "../../db/worker-read";
+import { readQuery, type ReadQueryOptions } from "../../db/worker-read";
 import { DbReadError } from "../../lib/db-worker/errors";
 import { logger } from "../../lib/logger";
 import {
@@ -17,8 +17,7 @@ import {
 import { type NarratorPrincipal, narratorReadableWhere } from "../narrator-acl";
 
 export type RecallConversationCursor =
-	| { createdAt: string; narratorId: string }
-	| { activityAt: string; narratorId: string };
+	{ createdAt: string; narratorId: string } | { activityAt: string; narratorId: string };
 
 export interface RecallConversationListInput {
 	title?: string;

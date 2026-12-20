@@ -28,7 +28,7 @@ async function capture(
 		apiKey: "sk-test-key",
 		officialApi: official,
 		baseUrl,
-		// biome-ignore lint/suspicious/noExplicitAny: test config subset
+		// test config subset
 	} as any);
 
 	let captured: Captured | undefined;
@@ -64,7 +64,7 @@ async function capture(
 			status: 200,
 			headers: { "content-type": "text/event-stream" },
 		});
-		// biome-ignore lint/suspicious/noExplicitAny: fetch stub
+		// fetch stub
 	}) as any;
 
 	try {

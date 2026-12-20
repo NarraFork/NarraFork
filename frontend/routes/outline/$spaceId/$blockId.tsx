@@ -17,8 +17,8 @@
  */
 import { Box } from "@mantine/core";
 import { createFileRoute } from "@tanstack/react-router";
-import { OutlinePageDock } from "../../../components/outline-dock/OutlinePageDock";
 import { outlinePageFrame } from "../../../components/outline-dock/outline-page-layout";
+import { OutlinePageDock } from "../../../components/outline-dock/OutlinePageDock";
 import { useMobileViewport } from "../../../hooks/useMobileViewport";
 import { useOutlineEnabled } from "../../../hooks/useOutlineEnabled";
 import { useOutlineRouterNavigate } from "../../../lib/outline-router";

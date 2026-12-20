@@ -22,7 +22,7 @@ export function WorkspaceResourceFrame({
 	props,
 	children,
 }: {
-	// biome-ignore lint/suspicious/noExplicitAny: resource frames only use panel api, never heterogeneous params.
+	// resource frames only use panel api, never heterogeneous params.
 	props: IDockviewPanelProps<any>;
 	children: ReactNode;
 }) {

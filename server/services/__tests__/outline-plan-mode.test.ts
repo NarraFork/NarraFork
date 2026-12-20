@@ -23,12 +23,6 @@ import { settings } from "../../lib/settings";
 import { resolvePermission } from "../narrator-permission";
 import { narratorService } from "../narrator-service";
 import { pendingPermissions } from "../narrator-session-state";
-import { addPersonTask } from "../outline/person-tasks";
-import { readPlanDiff } from "../outline/plan-diff";
-import { decideOutlinePlan, findPlanningRoot, undoOutlinePlanDecision } from "../outline/plans";
-import { ensureSessionSpace } from "../outline/spaces";
-import { outlineStore } from "../outline/store";
-import { type OutlineOp, writeOutline } from "../outline/write";
 import {
 	cancelOutlinePlanMode,
 	DECIDED_ELSEWHERE_WAIT,
@@ -40,6 +34,12 @@ import {
 	settleApprovedOutlinePlan,
 	startApprovedOutlinePlan,
 } from "../outline-plan-mode";
+import { addPersonTask } from "../outline/person-tasks";
+import { readPlanDiff } from "../outline/plan-diff";
+import { decideOutlinePlan, findPlanningRoot, undoOutlinePlanDecision } from "../outline/plans";
+import { ensureSessionSpace } from "../outline/spaces";
+import { outlineStore } from "../outline/store";
+import { type OutlineOp, writeOutline } from "../outline/write";
 import { taskSourceForNarrator } from "../task-source";
 import { captureWorkerRejection } from "./narrator-worker-fixture";
 

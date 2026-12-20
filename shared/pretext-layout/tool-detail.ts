@@ -22,13 +22,13 @@ import { outlineAddressPath } from "../outline-links";
 import { isOutlinePlanInput } from "../outline-plan-submission";
 import {
 	DEFAULT_PLAN_TREE_VIEW,
+	parsePlanTree,
 	type PlanTree,
 	type PlanTreeView,
-	parsePlanTree,
 } from "../outline-plan-tree";
 import { readOutlineAskDisplay, readOutlineEditDisplay } from "../outline-tool-display";
 import { hasUsablePlanBody } from "../plan-reference";
-import { classifySharePreview, type SharePreviewRef, sharePreviewHeight } from "../share-preview";
+import { classifySharePreview, sharePreviewHeight, type SharePreviewRef } from "../share-preview";
 import { readBackgroundTaskId, stripAwaitAgentEnvelope } from "../subagent-result-text";
 import {
 	deriveToolProgress,
@@ -45,7 +45,6 @@ import {
 	resolveCommunicationTargets,
 } from "./communication-state";
 import {
-	countDiffLineStats,
 	createDiffDocument,
 	type DiffDocument,
 	type DiffLineStats,
@@ -150,8 +149,7 @@ export interface ToolMediaRef {
 export type ToolBodySource = `input.${string}` | `output.${string}`;
 export type ToolBodyFormat = "text" | "code" | "markdown" | "diff" | "media";
 export type ToolBodyFollowTarget =
-	| { kind: "end" }
-	| { kind: "diff-row"; focus: DiffSourcePoint | null };
+	{ kind: "end" } | { kind: "diff-row"; focus: DiffSourcePoint | null };
 
 /** Runtime boundary for the renderer marker; arbitrary tool-input objects are not references. */
 export function isTextDocumentRef(
@@ -828,59 +826,15 @@ function asObject(val: unknown): Record<string, unknown> | null {
 const DIFF_STATS_TOOLS = new Set(["Write", "Edit", "StructSed"]);
 
 /**
- * Added / removed line counts for a Write or Edit, or undefined when unknown.
- *
- * Two sources, in this order:
- *
- *  1. `metadata.linesAdded` / `linesRemoved`, written by the TOOL at execution
- *     time. Authoritative: only the server holds both complete sides.
- *  2. A local diff of `old_string` vs `new_string` — **Edit only**, and only when
- *     neither side was truncated.
- *
- * ⚠️ A WRITE WITHOUT METADATA RESOLVES TO UNDEFINED, and must. Its input carries
- * only `content`; the file's previous state is never sent. A local computation
- * could therefore only ever conclude "every line is new", which would render a
- * rewrite that changed 3 lines as `+240 -0`. The client also cannot tell whether
- * that Write created the file or replaced one, so there is no safe reading of the
- * absence either. Every Write persisted before this feature existed falls here, so
- * this is the common path, not an edge case.
- *
- * Truncated Edit payloads resolve to undefined for the same reason: an 8KB prefix
- * of a longer string yields a smaller count with nothing marking it as partial.
- * Showing no figure is recoverable; showing a wrong one is not.
+ * Only the execution result can establish the counts. Even complete Edit inputs
+ * lack the text actually matched and the number of replacements. An old record
+ * or an unavailable worker leaves the header blank; never re-run the diff here.
  */
 export function resolveFileDiffStats(
 	toolName: string,
-	inputJson: unknown,
 	metadata: Record<string, unknown> | null | undefined,
 ): DiffLineStats | undefined {
-	if (!DIFF_STATS_TOOLS.has(toolName)) return undefined;
-	const fromMetadata = readLineStatsMetadata(metadata);
-	// `!== undefined`, not a truthy test. A measured `{added: 0, removed: 0}` is a real
-	// answer — the file was rewritten with identical content — and this whole module
-	// rests on absent meaning "unknown" rather than "no change". The truthy form
-	// happens to work because objects are truthy, which makes it correct by accident
-	// in the one place the distinction matters most.
-	if (fromMetadata !== undefined) return fromMetadata;
-	// Local fallback: Edit only (see the warning above).
-	if (toolName !== "Edit") return undefined;
-	const input = asObject(inputJson);
-	if (!input) return undefined;
-	// The overwrite mode (`old_string: ""`) is a whole-file replacement, so it has
-	// the same missing-baseline problem a Write does.
-	if (!("old_string" in input) || !("new_string" in input)) return undefined;
-	if (hasTruncatedLeaf(input.old_string) || hasTruncatedLeaf(input.new_string)) return undefined;
-	const oldStr = readLeafText(input.old_string);
-	const newStr = readLeafText(input.new_string);
-	if (oldStr === undefined || newStr === undefined || oldStr === "") return undefined;
-	return countDiffLineStats(oldStr, newStr) ?? undefined;
-}
-
-/** Read the tool-written `linesAdded` / `linesRemoved` pair, when both are present. */
-function readLineStatsMetadata(
-	metadata: Record<string, unknown> | null | undefined,
-): DiffLineStats | undefined {
-	if (!metadata) return undefined;
+	if (!DIFF_STATS_TOOLS.has(toolName) || !metadata) return undefined;
 	const added = metadata.linesAdded;
 	const removed = metadata.linesRemoved;
 	// BOTH must be present and finite. A half-written pair would silently read the
@@ -1837,8 +1791,8 @@ function classifyFile(
 				...(textDocument
 					? { textDocument, revision: textDocument.revision, textTruncated: false }
 					: toolName === "Write" &&
-							fields.textDocumentSource &&
-							typeof fields.textDocumentSource === "object"
+						  fields.textDocumentSource &&
+						  typeof fields.textDocumentSource === "object"
 						? {
 								textDocumentSource:
 									fields.textDocumentSource as import("./text-document").TextDocumentSource,
@@ -3356,8 +3310,8 @@ function classifyShare(
 							metadata.previewReason === "tooLarge"
 								? "tooLarge"
 								: metadata.previewReason === "compressed" ||
-										metadata.compressed === true ||
-										metadata.isDirectory === true
+									  metadata.compressed === true ||
+									  metadata.isDirectory === true
 									? "compressed"
 									: capability.kind === "unsupported"
 										? "unsupported"

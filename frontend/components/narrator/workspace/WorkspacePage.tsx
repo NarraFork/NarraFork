@@ -46,10 +46,10 @@ import {
 import { APP_SHELL_FULL_BLEED_HEIGHT } from "../../../lib/safe-area";
 import { useWcoTitlebarRows } from "../../../lib/wco-titlebar";
 import type { WebviewLeafConfig } from "../split-tree";
-import { DirectorLayout } from "./DirectorLayout";
-import { type DirectorControl, DockviewWorkspace } from "./DockviewWorkspace";
 import { DEFAULT_DIRECTOR_PRIMARY_RATIO, type DirectorLeaf } from "./director-constants";
+import { DirectorLayout } from "./DirectorLayout";
 import type { WorkspaceDirectorState } from "./dockview-layout";
+import { type DirectorControl, DockviewWorkspace } from "./DockviewWorkspace";
 import type { WorkspacePanelParams } from "./panel-types";
 import { WorkspaceTitleGenerator } from "./WorkspaceTitleGenerator";
 

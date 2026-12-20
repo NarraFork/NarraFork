@@ -112,31 +112,30 @@ afterAll(() => {
 });
 
 describe("ordinary HTTP conversation forks", () => {
-	test.each([
-		"fresh",
-		"full",
-		"compressed",
-	] as const)("project %s HTTP fork keeps model/restrictions/project with no new project", async (inheritMode) => {
-		await source();
-		const before = counts();
-		const response = await post(appFor(), "/narrators/source/fork", {
-			forkMessageId: "message",
-			inheritMode,
-			title: "ordinary child",
-		});
-		expect(response.status).toBe(201);
-		const result = await response.json();
-		const child = await narratorService.getById(result.id);
-		expect(child).toMatchObject({
-			contextProjectId: "project",
-			model: "parent-model",
-			permissionMode: "readOnly",
-			defaultDeviceId: "local",
-			cwd: "/fixture-host/worktree",
-			title: "ordinary child",
-		});
-		expect(counts()).toEqual(before);
-	});
+	test.each(["fresh", "full", "compressed"] as const)(
+		"project %s HTTP fork keeps model/restrictions/project with no new project",
+		async (inheritMode) => {
+			await source();
+			const before = counts();
+			const response = await post(appFor(), "/narrators/source/fork", {
+				forkMessageId: "message",
+				inheritMode,
+				title: "ordinary child",
+			});
+			expect(response.status).toBe(201);
+			const result = await response.json();
+			const child = await narratorService.getById(result.id);
+			expect(child).toMatchObject({
+				contextProjectId: "project",
+				model: "parent-model",
+				permissionMode: "readOnly",
+				defaultDeviceId: "local",
+				cwd: "/fixture-host/worktree",
+				title: "ordinary child",
+			});
+			expect(counts()).toEqual(before);
+		},
+	);
 	test("a public reader with only project/narrator read cannot fork", async () => {
 		await source(true, { visibility: "public" });
 		await db.insert(aclGrants).values({
@@ -178,23 +177,23 @@ describe("ordinary HTTP conversation forks", () => {
 		).toBe(400);
 		expect(await db.select().from(narrators)).toHaveLength(2);
 	});
-	test.each([
-		false,
-		true,
-	])("ask-in-passing inProject=%s promote returns narrator route identity without widening", async (inProject) => {
-		await source(inProject, { traits: ["standalone", "ask-in-passing"], isAskInPassing: true });
-		const before = counts();
-		const response = await post(appFor(), "/narrators/source/promote");
-		expect(response.status).toBe(200);
-		const result = await response.json();
-		expect(typeof result.narratorId).toBe("string");
-		expect(result).not.toHaveProperty("chapter");
-		const child = await narratorService.getById(result.narratorId);
-		expect(child.contextProjectId).toBe(inProject ? "project" : null);
-		expect(child.permissionMode).toBe("readOnly");
-		expect(child.isAskInPassing).toBe(false);
-		expect(counts()).toEqual(before);
-	});
+	test.each([false, true])(
+		"ask-in-passing inProject=%s promote returns narrator route identity without widening",
+		async (inProject) => {
+			await source(inProject, { traits: ["standalone", "ask-in-passing"], isAskInPassing: true });
+			const before = counts();
+			const response = await post(appFor(), "/narrators/source/promote");
+			expect(response.status).toBe(200);
+			const result = await response.json();
+			expect(typeof result.narratorId).toBe("string");
+			expect(result).not.toHaveProperty("chapter");
+			const child = await narratorService.getById(result.narratorId);
+			expect(child.contextProjectId).toBe(inProject ? "project" : null);
+			expect(child.permissionMode).toBe("readOnly");
+			expect(child.isAskInPassing).toBe(false);
+			expect(counts()).toEqual(before);
+		},
+	);
 });
 
 describe("ask-in-passing answers in the block protocol", () => {

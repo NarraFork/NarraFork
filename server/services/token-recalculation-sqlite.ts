@@ -2,14 +2,14 @@ import type { Database } from "bun:sqlite";
 import {
 	TOKEN_RECALCULATION_BATCH_SIZE,
 	TOKEN_RECALCULATION_UPDATE_SQL,
+	tokenCountersChanged,
 	type TokenRecalculationBatchResult,
 	type TokenRecalculationCursor,
 	type TokenRecalculationRow,
+	tokenRecalculationScanSql,
 	type TokenRecalculationScope,
 	type TokenRecalculationStore,
 	type TokenRecalculationUpdate,
-	tokenCountersChanged,
-	tokenRecalculationScanSql,
 	tokenRecalculationUpdateParams,
 } from "./token-recalculation";
 

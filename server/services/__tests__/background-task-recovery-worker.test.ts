@@ -253,31 +253,29 @@ test("restart scan is isolated, bounded, empty-safe and preserves the read budge
 	expect(requests[0]?.sql).toContain("limit");
 });
 
-test.each([
-	"status",
-	"run",
-	"owner",
-	"binding",
-])("restart rejects changed task %s without a terminal intent", async (field) => {
-	seed();
-	const fired = interleave(
-		(sql) => sql.includes('from "background_tasks"'),
-		() => {
-			if (field === "status")
-				db.update(backgroundTasks).set({ status: "completed", output: "winner" }).run();
-			if (field === "run") db.update(backgroundTasks).set({ logicalRunId: "new-run" }).run();
-			if (field === "owner") {
-				db.insert(narrators).values({ id: "other", createdAt: now, updatedAt: now }).run();
-				db.update(backgroundTasks).set({ parentNarratorId: "other" }).run();
-			}
-			if (field === "binding") db.update(backgroundTasks).set({ executionAttempt: 2 }).run();
-		},
-	);
-	expectConflict(await captureWorkerRejection(service.recoverStaleTasksAfterRestart()));
-	fired();
-	expect(stored()?.output).toBe(field === "status" ? "winner" : null);
-	expect(sqlite.query("SELECT id FROM runtime_publication_outbox").all()).toEqual([]);
-});
+test.each(["status", "run", "owner", "binding"])(
+	"restart rejects changed task %s without a terminal intent",
+	async (field) => {
+		seed();
+		const fired = interleave(
+			(sql) => sql.includes('from "background_tasks"'),
+			() => {
+				if (field === "status")
+					db.update(backgroundTasks).set({ status: "completed", output: "winner" }).run();
+				if (field === "run") db.update(backgroundTasks).set({ logicalRunId: "new-run" }).run();
+				if (field === "owner") {
+					db.insert(narrators).values({ id: "other", createdAt: now, updatedAt: now }).run();
+					db.update(backgroundTasks).set({ parentNarratorId: "other" }).run();
+				}
+				if (field === "binding") db.update(backgroundTasks).set({ executionAttempt: 2 }).run();
+			},
+		);
+		expectConflict(await captureWorkerRejection(service.recoverStaleTasksAfterRestart()));
+		fired();
+		expect(stored()?.output).toBe(field === "status" ? "winner" : null);
+		expect(sqlite.query("SELECT id FROM runtime_publication_outbox").all()).toEqual([]);
+	},
+);
 
 test("restart allows output/updatedAt renewal that does not change recovery eligibility", async () => {
 	await service.createBashTask({ id: "task", parentNarratorId: "parent", command: "build" });
@@ -382,29 +380,28 @@ test("notification drain is empty-safe, returns the preview and marks only the o
 	expect(stored()?.notified).toBe(true);
 	expect(await service.drainCompletedNotifications("parent")).toEqual([]);
 });
-test.each([
-	"status",
-	"output",
-	"notified",
-])("notification drain conflicts after %s changes", async (field) => {
-	seed({ status: "completed", output: "old result" });
-	interleave(
-		(sql) => sql.includes('from "background_tasks"'),
-		() => {
-			db.update(backgroundTasks)
-				.set(
-					field === "status"
-						? { status: "running" }
-						: field === "output"
-							? { output: "new result" }
-							: { notified: true },
-				)
-				.run();
-		},
-	);
-	expectConflict(await captureWorkerRejection(service.drainCompletedNotifications("parent")));
-	expect(stored()?.notified).toBe(field === "notified");
-});
+test.each(["status", "output", "notified"])(
+	"notification drain conflicts after %s changes",
+	async (field) => {
+		seed({ status: "completed", output: "old result" });
+		interleave(
+			(sql) => sql.includes('from "background_tasks"'),
+			() => {
+				db.update(backgroundTasks)
+					.set(
+						field === "status"
+							? { status: "running" }
+							: field === "output"
+								? { output: "new result" }
+								: { notified: true },
+					)
+					.run();
+			},
+		);
+		expectConflict(await captureWorkerRejection(service.drainCompletedNotifications("parent")));
+		expect(stored()?.notified).toBe(field === "notified");
+	},
+);
 
 test("trait projection detects an interleaved edit without overwriting it", async () => {
 	const original = reads.readQueryFirst;
@@ -463,30 +460,29 @@ test("trait projection preserves existing traits, tolerates timestamp renewal an
 	).toEqual(["kept", "background"]);
 });
 
-test.each([
-	"status",
-	"owner",
-	"narrator",
-])("cleanup conflicts after observed %s changes and retains the row", async (field) => {
-	seed({ status: "completed", completedAt: now });
-	interleave(
-		(sql) => sql.includes('from "background_tasks"'),
-		() => {
-			if (field === "status") db.update(backgroundTasks).set({ status: "running" }).run();
-			if (field === "owner") {
-				db.insert(narrators).values({ id: "other", createdAt: now, updatedAt: now }).run();
-				db.update(backgroundTasks).set({ parentNarratorId: "other" }).run();
-			}
-			if (field === "narrator") {
-				db.insert(narrators)
-					.values({ id: "task", status: "working", createdAt: now, updatedAt: now })
-					.run();
-			}
-		},
-	);
-	expectConflict(await captureWorkerRejection(service.cleanupCompleted(-1)));
-	expect(stored()).toBeDefined();
-});
+test.each(["status", "owner", "narrator"])(
+	"cleanup conflicts after observed %s changes and retains the row",
+	async (field) => {
+		seed({ status: "completed", completedAt: now });
+		interleave(
+			(sql) => sql.includes('from "background_tasks"'),
+			() => {
+				if (field === "status") db.update(backgroundTasks).set({ status: "running" }).run();
+				if (field === "owner") {
+					db.insert(narrators).values({ id: "other", createdAt: now, updatedAt: now }).run();
+					db.update(backgroundTasks).set({ parentNarratorId: "other" }).run();
+				}
+				if (field === "narrator") {
+					db.insert(narrators)
+						.values({ id: "task", status: "working", createdAt: now, updatedAt: now })
+						.run();
+				}
+			},
+		);
+		expectConflict(await captureWorkerRejection(service.cleanupCompleted(-1)));
+		expect(stored()).toBeDefined();
+	},
+);
 test("cleanup is bounded, empty-safe and does not perform serial Worker retention probes", async () => {
 	expect(await service.cleanupCompleted(-1)).toBe(0);
 	for (let i = 0; i < 101; i++) seed({ id: `task-${i}`, status: "completed", completedAt: now });
@@ -513,19 +509,17 @@ const operations = [
 	["traits", (options: reads.ReadQueryOptions) => service.markNarratorRunning("parent", options)],
 ] as const;
 for (const [name, run] of operations) {
-	test.each([
-		"unavailable",
-		"crashed",
-		"timed out",
-		"disabled",
-	])(`${name} propagates Worker %s without local fallback`, async (failure) => {
-		seed({ status: name === "restart" ? "running" : "completed", completedAt: now });
-		spyOn(pool, "runReadTask").mockRejectedValue(new Error(failure));
-		const select = spyOn(db, "select");
-		expect(await captureWorkerRejection(run({}))).toMatchObject({ message: failure });
-		expect(select.mock.calls.length).toBe(name === "cleanup" ? 2 : 1);
-		expect(stored()?.notified).toBe(false);
-	});
+	test.each(["unavailable", "crashed", "timed out", "disabled"])(
+		`${name} propagates Worker %s without local fallback`,
+		async (failure) => {
+			seed({ status: name === "restart" ? "running" : "completed", completedAt: now });
+			spyOn(pool, "runReadTask").mockRejectedValue(new Error(failure));
+			const select = spyOn(db, "select");
+			expect(await captureWorkerRejection(run({}))).toMatchObject({ message: failure });
+			expect(select.mock.calls.length).toBe(name === "cleanup" ? 2 : 1);
+			expect(stored()?.notified).toBe(false);
+		},
+	);
 	test(`${name} propagates cancellation and an expired deadline`, async () => {
 		const controller = new AbortController();
 		controller.abort();

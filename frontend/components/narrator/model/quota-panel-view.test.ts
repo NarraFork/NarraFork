@@ -4,8 +4,8 @@ import {
 	formatQuotaBadgeText,
 	formatQuotaCountdown,
 	pickLimitingWindow,
-	type QuotaPanelView,
 	quotaLevelForRemaining,
+	type QuotaPanelView,
 	quotaWindowFromAmounts,
 } from "./quota-panel-view";
 
@@ -37,9 +37,12 @@ describe("quota panel view", () => {
 		[0.001, "0.001"],
 		[1e-8, "0.00000001"],
 		[-0.004, "-0.004"],
-	] as const)("formats %s compactly without turning a nonzero allowance into zero", (value, expected) => {
-		expect(formatQuotaAmount(value)).toBe(expected);
-	});
+	] as const)(
+		"formats %s compactly without turning a nonzero allowance into zero",
+		(value, expected) => {
+			expect(formatQuotaAmount(value)).toBe(expected);
+		},
+	);
 	test("levels follow the 25% / 10% remaining thresholds", () => {
 		expect(quotaLevelForRemaining(null)).toBe("unknown");
 		expect(quotaLevelForRemaining(26)).toBe("ok");

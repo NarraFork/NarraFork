@@ -63,9 +63,8 @@ mock.module("../agent-runtime/run", () => ({
 	},
 }));
 const { sendSubagentMessageDetailed } = await import("../agent-communication");
-const { drainInjectionsIntoHistory, drainAndPersistPendingInjections } = await import(
-	"../narrator-session"
-);
+const { drainInjectionsIntoHistory, drainAndPersistPendingInjections } =
+	await import("../narrator-session");
 const { activeNarrators } = await import("../narrator-session-state");
 const { buildRuntimeHistory } = await import("../agent-runtime/history");
 const {
@@ -75,12 +74,10 @@ const {
 	reorderBufferedMessages,
 	updateBufferedMessage,
 } = await import("../narrator-buffer");
-const { clearTeamInbox, deliverTeamMessage, drainTeamInbox, projectTeamMessage } = await import(
-	"../subagent-team"
-);
-const { listInboxRows, inboxDelivery, inboxAgentText, runtimeInbox, claimInboxHead } = await import(
-	"../agent-runtime/inbox"
-);
+const { clearTeamInbox, deliverTeamMessage, drainTeamInbox, projectTeamMessage } =
+	await import("../subagent-team");
+const { listInboxRows, inboxDelivery, inboxAgentText, runtimeInbox, claimInboxHead } =
+	await import("../agent-runtime/inbox");
 const { tryClaimExecution, getExecutionOwner } = await import("../agent-runtime/ownership");
 afterEach(async () => {
 	for (const id of ["parent", "child", "sibling"]) getExecutionOwner(id)?.release();
@@ -400,55 +397,53 @@ describe("last model input mailbox provenance", () => {
 });
 
 describe("Send exact delivery receipts", () => {
-	test.each([
-		undefined,
-		false,
-		true,
-	])("factory preserves optional display intent %s without defaulting other producers", (showToUser) => {
-		const delivery = createAgentMessageDelivery(
-			"child",
-			{ id: "parent", title: "Parent", label: "Parent", isParent: true },
-			"send-call",
-			"same words",
-			undefined,
-			showToUser,
-		);
-		const body = agentMessageDeliveryBody(delivery);
-		expect(body.kind).toBe("messages");
-		if (body.kind !== "messages") throw new Error("Expected messages body");
-		expect(body.items[0].showToUser).toBe(showToUser);
-		if (showToUser === undefined) {
-			expect(delivery).not.toHaveProperty("showToUser");
-			expect(body.items[0]).not.toHaveProperty("showToUser");
-		}
-	});
+	test.each([undefined, false, true])(
+		"factory preserves optional display intent %s without defaulting other producers",
+		(showToUser) => {
+			const delivery = createAgentMessageDelivery(
+				"child",
+				{ id: "parent", title: "Parent", label: "Parent", isParent: true },
+				"send-call",
+				"same words",
+				undefined,
+				showToUser,
+			);
+			const body = agentMessageDeliveryBody(delivery);
+			expect(body.kind).toBe("messages");
+			if (body.kind !== "messages") throw new Error("Expected messages body");
+			expect(body.items[0].showToUser).toBe(showToUser);
+			if (showToUser === undefined) {
+				expect(delivery).not.toHaveProperty("showToUser");
+				expect(body.items[0]).not.toHaveProperty("showToUser");
+			}
+		},
+	);
 
-	test.each([
-		undefined,
-		false,
-		true,
-	])("display intent %s survives durable inbox, adoption and body replay", async (showToUser) => {
-		const sent = await send("parent", "child", { showToUser });
-		const id = sent.targets[0].deliveryMessageId as string;
-		const [queued] = await agentQueued();
-		expect(queued.delivery.showToUser).toBe(showToUser ?? false);
-		expect(queued.delivery.text).toBe("same words");
-		const prepared = await consume();
-		const saved = row(id);
-		const [block] = messageContent(id);
-		expect(block.body.items[0]).toMatchObject({
-			showToUser: showToUser ?? false,
-			text: "same words",
-		});
-		expect(saved?.content_text).toBeString();
-		expect(saved?.content_text).not.toContain("showToUser");
-		expect(saved?.content_text).not.toContain("show_to_user");
-		expect(consumedAt(id)).toBeNull();
-		await consumeAgentMessageHistory(prepared?.history ?? []);
-		await new Promise((resolve) => setTimeout(resolve, 0));
-		expect(consumedAt(id)).toBeNumber();
-		expect(sent.targets[0]).not.toHaveProperty("showToUser");
-	});
+	test.each([undefined, false, true])(
+		"display intent %s survives durable inbox, adoption and body replay",
+		async (showToUser) => {
+			const sent = await send("parent", "child", { showToUser });
+			const id = sent.targets[0].deliveryMessageId as string;
+			const [queued] = await agentQueued();
+			expect(queued.delivery.showToUser).toBe(showToUser ?? false);
+			expect(queued.delivery.text).toBe("same words");
+			const prepared = await consume();
+			const saved = row(id);
+			const [block] = messageContent(id);
+			expect(block.body.items[0]).toMatchObject({
+				showToUser: showToUser ?? false,
+				text: "same words",
+			});
+			expect(saved?.content_text).toBeString();
+			expect(saved?.content_text).not.toContain("showToUser");
+			expect(saved?.content_text).not.toContain("show_to_user");
+			expect(consumedAt(id)).toBeNull();
+			await consumeAgentMessageHistory(prepared?.history ?? []);
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			expect(consumedAt(id)).toBeNumber();
+			expect(sent.targets[0]).not.toHaveProperty("showToUser");
+		},
+	);
 
 	test("legacy inbox metadata without display intent still adopts and acknowledges normally", async () => {
 		const sent = await send();
@@ -681,43 +676,43 @@ describe("Send exact delivery receipts", () => {
 		expect(ids.every((id) => consumedAt(id) !== null)).toBe(true);
 	});
 
-	test.each([
-		"parent",
-		"sibling",
-	])("consumption invalidates sender %s and its parent exactly once for reconnect", async (sender) => {
-		const sent = await send(sender, "child");
-		const id = sent.targets[0].deliveryMessageId as string;
-		await consume();
-		const versions = () =>
-			Object.fromEntries(
-				(
-					sqlite
-						.prepare(`SELECT id,${messageVersionSql("narrators")} AS version FROM narrators`)
-						.all() as Array<{
-						id: string;
-						version: number;
-					}>
-				).map((row) => [row.id, row.version]),
-			);
-		const before = versions();
-		const delivery = {
-			recipientNarratorId: "child",
-			recipientMessageId: id,
-			senderNarratorId: sender,
-			fromToolUseId: "send-call",
-		};
-		await markAgentMessageConsumed(delivery);
-		const after = versions();
-		expect(after.parent).toBe(before.parent + 1);
-		expect(after.sibling).toBe(before.sibling + (sender === "sibling" ? 1 : 0));
-		expect(after.child).toBe(before.child);
-		// Even when the live frame is lost, durable version comparison forces reload.
-		broadcasts.length = 0;
-		await markAgentMessageConsumed(delivery);
-		expect(versions()).toEqual(after);
-		expect(consumedAt(id)).toBeNumber();
-		expect(broadcasts).toHaveLength(0);
-	});
+	test.each(["parent", "sibling"])(
+		"consumption invalidates sender %s and its parent exactly once for reconnect",
+		async (sender) => {
+			const sent = await send(sender, "child");
+			const id = sent.targets[0].deliveryMessageId as string;
+			await consume();
+			const versions = () =>
+				Object.fromEntries(
+					(
+						sqlite
+							.prepare(`SELECT id,${messageVersionSql("narrators")} AS version FROM narrators`)
+							.all() as Array<{
+							id: string;
+							version: number;
+						}>
+					).map((row) => [row.id, row.version]),
+				);
+			const before = versions();
+			const delivery = {
+				recipientNarratorId: "child",
+				recipientMessageId: id,
+				senderNarratorId: sender,
+				fromToolUseId: "send-call",
+			};
+			await markAgentMessageConsumed(delivery);
+			const after = versions();
+			expect(after.parent).toBe(before.parent + 1);
+			expect(after.sibling).toBe(before.sibling + (sender === "sibling" ? 1 : 0));
+			expect(after.child).toBe(before.child);
+			// Even when the live frame is lost, durable version comparison forces reload.
+			broadcasts.length = 0;
+			await markAgentMessageConsumed(delivery);
+			expect(versions()).toEqual(after);
+			expect(consumedAt(id)).toBeNumber();
+			expect(broadcasts).toHaveLength(0);
+		},
+	);
 
 	test("failed sender invalidation rolls back its receipt and can be repaired without redelivery", async () => {
 		const sent = await send("sibling", "child");
@@ -1058,138 +1053,135 @@ describe("Send exact delivery receipts", () => {
 		}
 	});
 
-	test.each([
-		"none",
-		"parent lookup",
-		"parent update",
-		"creator lookup",
-		"creator rejection",
-	])("edited human input after cancelled Send commits once despite post-commit failure: %s", async (failure) => {
-		sqlite
-			.prepare(
-				"INSERT INTO users (id, username, password_hash, created_at) VALUES ('editor', 'Editor', 'unused', ?)",
-			)
-			.run(now);
-		sqlite
-			.prepare(
-				"INSERT INTO narrator_messages (id, narrator_id, role, content_json, created_at) VALUES ('parent-message', 'parent', 'assistant', '[]', ?)",
-			)
-			.run(now);
-		sqlite
-			.prepare(
-				"INSERT INTO narrator_tool_calls (id, narrator_id, message_id, tool_use_id, tool_name, created_at) VALUES ('origin-call', 'parent', 'parent-message', 'origin', 'Agent', ?)",
-			)
-			.run(now);
-		const result = await send("parent", "child", { userId: "editor" });
-		runtimeInbox.cancel(
-			(await agentQueued())[0].delivery.deliveryId as string,
-			"explicit test cancellation",
-		);
-		await enqueueBufferedMessage("child", "draft", undefined, null, "editor");
-		const queued = (await getBufferedMessages("child"))[0];
-		expect(await updateBufferedMessage("child", queued.id, "human correction")).toBe(true);
-		// A human draft stays in the user lane: it is never an agent delivery.
-		expect((await agentQueued()).map((row) => row.text)).not.toContain("human correction");
-		const childRows = () =>
+	test.each(["none", "parent lookup", "parent update", "creator lookup", "creator rejection"])(
+		"edited human input after cancelled Send commits once despite post-commit failure: %s",
+		async (failure) => {
 			sqlite
 				.prepare(
-					"SELECT id, origin, content_text, created_by FROM narrator_messages WHERE narrator_id = 'child'",
+					"INSERT INTO users (id, username, password_hash, created_at) VALUES ('editor', 'Editor', 'unused', ?)",
 				)
-				.all();
-		// Explicit turn/pass input must wait for restart, never inject into this pass.
-		expect(await inPass({ narratorId: "child", currentUserId: "editor" })).toBeNull();
-		expect(await getBufferedMessages("child")).toHaveLength(1);
-		const restores: Array<() => void> = [];
-		let rowsAtCreatorFailure = 0;
-		if (failure === "parent lookup") {
-			const original = pool.runReadTask;
-			let failed = false;
-			const lookup = spyOn(pool, "runReadTask").mockImplementation(((...args) => {
-				const params = args[1];
-				if (
-					!failed &&
-					"sql" in params &&
-					params.sql.includes('from "narrator_tool_calls"') &&
-					childRows().length === 1
-				) {
-					failed = true;
-					throw new Error("parent lookup unavailable");
-				}
-				return original(...args);
-			}) as typeof pool.runReadTask);
-			restores.push(() => lookup.mockRestore());
-		} else if (failure === "parent update") {
-			// The child's message/ref transaction commits before this separate update fails.
-			sqlite.run(`CREATE TEMP TRIGGER fail_parent_version BEFORE INSERT ON narrator_runtime
+				.run(now);
+			sqlite
+				.prepare(
+					"INSERT INTO narrator_messages (id, narrator_id, role, content_json, created_at) VALUES ('parent-message', 'parent', 'assistant', '[]', ?)",
+				)
+				.run(now);
+			sqlite
+				.prepare(
+					"INSERT INTO narrator_tool_calls (id, narrator_id, message_id, tool_use_id, tool_name, created_at) VALUES ('origin-call', 'parent', 'parent-message', 'origin', 'Agent', ?)",
+				)
+				.run(now);
+			const result = await send("parent", "child", { userId: "editor" });
+			runtimeInbox.cancel(
+				(await agentQueued())[0].delivery.deliveryId as string,
+				"explicit test cancellation",
+			);
+			await enqueueBufferedMessage("child", "draft", undefined, null, "editor");
+			const queued = (await getBufferedMessages("child"))[0];
+			expect(await updateBufferedMessage("child", queued.id, "human correction")).toBe(true);
+			// A human draft stays in the user lane: it is never an agent delivery.
+			expect((await agentQueued()).map((row) => row.text)).not.toContain("human correction");
+			const childRows = () =>
+				sqlite
+					.prepare(
+						"SELECT id, origin, content_text, created_by FROM narrator_messages WHERE narrator_id = 'child'",
+					)
+					.all();
+			// Explicit turn/pass input must wait for restart, never inject into this pass.
+			expect(await inPass({ narratorId: "child", currentUserId: "editor" })).toBeNull();
+			expect(await getBufferedMessages("child")).toHaveLength(1);
+			const restores: Array<() => void> = [];
+			let rowsAtCreatorFailure = 0;
+			if (failure === "parent lookup") {
+				const original = pool.runReadTask;
+				let failed = false;
+				const lookup = spyOn(pool, "runReadTask").mockImplementation(((...args) => {
+					const params = args[1];
+					if (
+						!failed &&
+						"sql" in params &&
+						params.sql.includes('from "narrator_tool_calls"') &&
+						childRows().length === 1
+					) {
+						failed = true;
+						throw new Error("parent lookup unavailable");
+					}
+					return original(...args);
+				}) as typeof pool.runReadTask);
+				restores.push(() => lookup.mockRestore());
+			} else if (failure === "parent update") {
+				// The child's message/ref transaction commits before this separate update fails.
+				sqlite.run(`CREATE TEMP TRIGGER fail_parent_version BEFORE INSERT ON narrator_runtime
 					WHEN NEW.narrator_id = 'parent' AND NEW.message_version IS NOT NULL
 					BEGIN SELECT RAISE(ABORT, 'parent version unavailable'); END`);
-			restores.push(() => sqlite.run("DROP TRIGGER fail_parent_version"));
-		} else if (failure.startsWith("creator")) {
-			const original = pool.runReadTask;
-			let failed = false;
-			const lookup = spyOn(pool, "runReadTask").mockImplementation(((...args) => {
-				const params = args[1];
-				if (
-					!failed &&
-					"sql" in params &&
-					params.sql.includes('from "users"') &&
-					childRows().length === 1
-				) {
-					failed = true;
-					rowsAtCreatorFailure = childRows().length;
-					if (failure === "creator rejection")
-						return Promise.reject(new Error("creator unavailable"));
-					throw new Error("creator unavailable");
-				}
-				return original(...args);
-			}) as typeof pool.runReadTask);
-			restores.push(() => lookup.mockRestore());
-		}
-		try {
-			const consumed = await restart();
-			expect(consumed?.currentInput).toBe("human correction");
-			expect(consumed?.prompt).toBe(
-				'<sender kind="human" id="editor" name="Editor" />\nhuman correction',
-			);
-			expect(await getBufferedMessages("child")).toHaveLength(0);
-			expect(await restart()).toBeNull();
-			expect(await consume()).toBeNull();
-			expect(row(result.targets[0].deliveryMessageId)).toBeNull();
-			expect(childRows()).toEqual([
-				{
-					id: expect.any(String),
-					origin: "user",
-					content_text: "human correction",
-					created_by: "editor",
-				},
-			]);
-			expect(sqlite.prepare("SELECT id FROM narrator_message_refs").all()).toHaveLength(1);
-			expect(
-				sqlite
-					.prepare(
-						`SELECT ${messageVersionSql("narrators")} AS message_version FROM narrators WHERE id = 'child'`,
-					)
-					.get(),
-			).toEqual({ message_version: 1 });
-			expect(
-				sqlite
-					.prepare(
-						`SELECT ${messageVersionSql("narrators")} AS message_version FROM narrators WHERE id = 'parent'`,
-					)
-					.get(),
-			).toEqual({ message_version: 0 });
-			const received = broadcasts.filter(({ event }) => event.type === "user_message");
-			expect(received.map(({ target }) => target)).toEqual(["child"]);
-			for (const { event } of received) {
-				expect(event.message).toMatchObject({
-					creator: failure.startsWith("creator") ? null : { id: "editor", username: "Editor" },
-				});
+				restores.push(() => sqlite.run("DROP TRIGGER fail_parent_version"));
+			} else if (failure.startsWith("creator")) {
+				const original = pool.runReadTask;
+				let failed = false;
+				const lookup = spyOn(pool, "runReadTask").mockImplementation(((...args) => {
+					const params = args[1];
+					if (
+						!failed &&
+						"sql" in params &&
+						params.sql.includes('from "users"') &&
+						childRows().length === 1
+					) {
+						failed = true;
+						rowsAtCreatorFailure = childRows().length;
+						if (failure === "creator rejection")
+							return Promise.reject(new Error("creator unavailable"));
+						throw new Error("creator unavailable");
+					}
+					return original(...args);
+				}) as typeof pool.runReadTask);
+				restores.push(() => lookup.mockRestore());
 			}
-			if (failure === "creator lookup") expect(rowsAtCreatorFailure).toBe(1);
-		} finally {
-			for (const restore of restores) restore();
-		}
-	});
+			try {
+				const consumed = await restart();
+				expect(consumed?.currentInput).toBe("human correction");
+				expect(consumed?.prompt).toBe(
+					'<sender kind="human" id="editor" name="Editor" />\nhuman correction',
+				);
+				expect(await getBufferedMessages("child")).toHaveLength(0);
+				expect(await restart()).toBeNull();
+				expect(await consume()).toBeNull();
+				expect(row(result.targets[0].deliveryMessageId)).toBeNull();
+				expect(childRows()).toEqual([
+					{
+						id: expect.any(String),
+						origin: "user",
+						content_text: "human correction",
+						created_by: "editor",
+					},
+				]);
+				expect(sqlite.prepare("SELECT id FROM narrator_message_refs").all()).toHaveLength(1);
+				expect(
+					sqlite
+						.prepare(
+							`SELECT ${messageVersionSql("narrators")} AS message_version FROM narrators WHERE id = 'child'`,
+						)
+						.get(),
+				).toEqual({ message_version: 1 });
+				expect(
+					sqlite
+						.prepare(
+							`SELECT ${messageVersionSql("narrators")} AS message_version FROM narrators WHERE id = 'parent'`,
+						)
+						.get(),
+				).toEqual({ message_version: 0 });
+				const received = broadcasts.filter(({ event }) => event.type === "user_message");
+				expect(received.map(({ target }) => target)).toEqual(["child"]);
+				for (const { event } of received) {
+					expect(event.message).toMatchObject({
+						creator: failure.startsWith("creator") ? null : { id: "editor", username: "Editor" },
+					});
+				}
+				if (failure === "creator lookup") expect(rowsAtCreatorFailure).toBe(1);
+			} finally {
+				for (const restore of restores) restore();
+			}
+		},
+	);
 
 	test("edited human input rolls back message/ref/version and requeues on a real transaction failure", async () => {
 		const result = await send();

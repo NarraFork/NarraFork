@@ -22,11 +22,7 @@ export * from "./executor";
 export * from "./fs";
 export * from "./git";
 export * from "./pty";
-export {
-	executorProtocolRegistry,
-	type ProtocolMethod,
-	type ProtocolModule,
-} from "./registry";
+export { executorProtocolRegistry, type ProtocolMethod, type ProtocolModule } from "./registry";
 export * from "./search";
 export * from "./session";
 export * from "./transfer";

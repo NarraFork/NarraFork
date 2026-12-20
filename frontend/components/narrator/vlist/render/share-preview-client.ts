@@ -7,13 +7,7 @@ import {
 import { apiUrl } from "../../../../lib/base-path";
 
 export type SharePreviewError =
-	| "unavailable"
-	| "unsupported"
-	| "tooLarge"
-	| "busy"
-	| "timeout"
-	| "loadError"
-	| "codec";
+	"unavailable" | "unsupported" | "tooLarge" | "busy" | "timeout" | "loadError" | "codec";
 export function shareErrorForStatus(status: number): SharePreviewError {
 	if (status === 404 || status === 410) return "unavailable";
 	if (status === 400 || status === 422) return "unsupported";

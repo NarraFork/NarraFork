@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	FanoutCounter,
-	type FanoutRound,
 	fanoutCoverageComplete,
 	fanoutHttpCategory,
+	type FanoutRound,
 	fanoutWsType,
 	historyRequestCounts,
 	phaseSuccess,

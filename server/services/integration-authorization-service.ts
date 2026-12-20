@@ -10,10 +10,10 @@ import {
 import { AppError } from "../lib/errors";
 import {
 	type AuthorizationConstraints,
+	authorizationConstraintsSchema,
 	type AuthorizationDecision,
 	AuthorizationDecisionCache,
 	type AuthorizationGrant,
-	authorizationConstraintsSchema,
 	bindExecutionContext,
 	evaluateAuthorization,
 	type RuntimeRef,
@@ -21,8 +21,8 @@ import {
 import { integrationAuditService } from "./integration-audit-service";
 import { setIntegrationAuthorityInvalidationListener } from "./integration-authority-invalidation";
 import {
-	type IntegrationAuthoritySnapshot,
 	integrationAuthorityService,
+	type IntegrationAuthoritySnapshot,
 } from "./integration-authority-service";
 
 export const INTEGRATION_AUTHORIZATION_DEADLINE_MS = 5_000;

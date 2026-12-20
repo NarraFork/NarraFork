@@ -20,9 +20,8 @@ const { SNAPSHOT_TABLES } = await import("../../db/snapshot-protocol");
 const { saveSettings, settings } = await import("../../lib/settings");
 const { getProviderKeyStore } = await import("../../lib/provider-keys");
 const { resolveNarratorFastMode } = await import("../narrator-fast-mode");
-const { getModelOverride, replaceModelOverridesForTests, setModelCatalogAutoUpdate } = await import(
-	"../../lib/model-catalog"
-);
+const { getModelOverride, replaceModelOverridesForTests, setModelCatalogAutoUpdate } =
+	await import("../../lib/model-catalog");
 const {
 	applyImport,
 	clearData,

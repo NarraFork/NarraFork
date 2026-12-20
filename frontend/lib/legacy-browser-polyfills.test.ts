@@ -78,7 +78,7 @@ describe("Array.prototype.at shim", () => {
 			expect(items.at(1.9)).toBe(20);
 			expect(items.at(-1.9)).toBe(30);
 			expect(items.at(Number.NaN)).toBe(10);
-			// biome-ignore lint/suspicious/noExplicitAny: exercising coercion of a non-number
+			// exercising coercion of a non-number
 			expect(items.at(undefined as any)).toBe(10);
 
 			// ±Infinity is INFINITE, not NaN, and so resolves out of range in both
@@ -92,14 +92,14 @@ describe("Array.prototype.at shim", () => {
 			// ToIntegerOrInfinity runs ToNumber first, so a numeric STRING or a boolean
 			// is a valid index. Same regression as above: `Number.isFinite("1")` is
 			// false, so `.at("1")` used to return `items[0]` instead of `items[1]`.
-			// biome-ignore lint/suspicious/noExplicitAny: exercising ToNumber coercion
+			// exercising ToNumber coercion
 			expect(items.at("1" as any)).toBe(20);
-			// biome-ignore lint/suspicious/noExplicitAny: exercising ToNumber coercion
+			// exercising ToNumber coercion
 			expect(items.at("-1" as any)).toBe(30);
-			// biome-ignore lint/suspicious/noExplicitAny: exercising ToNumber coercion
+			// exercising ToNumber coercion
 			expect(items.at(true as any)).toBe(20);
 			// A non-numeric string coerces to NaN → 0, not to "out of range".
-			// biome-ignore lint/suspicious/noExplicitAny: exercising ToNumber coercion
+			// exercising ToNumber coercion
 			expect(items.at("abc" as any)).toBe(10);
 			// -0 indexes as 0 rather than counting from the end.
 			expect(items.at(-0)).toBe(10);
@@ -149,7 +149,7 @@ describe("String.prototype.at shim", () => {
 			// Same coercion rules as the array form (see that test for the regression).
 			expect("abc".at(Number.NEGATIVE_INFINITY)).toBeUndefined();
 			expect("abc".at(Number.POSITIVE_INFINITY)).toBeUndefined();
-			// biome-ignore lint/suspicious/noExplicitAny: exercising ToNumber coercion
+			// exercising ToNumber coercion
 			expect("abc".at("1" as any)).toBe("b");
 		});
 	});
@@ -158,9 +158,9 @@ describe("String.prototype.at shim", () => {
 		withoutNative([[String.prototype, "at"]], () => {
 			// RequireObjectCoercible. `String(this)` alone would stringify null to
 			// "null" and hand back "n" — another silently wrong character.
-			// biome-ignore lint/suspicious/noExplicitAny: asserting the TypeError path
+			// asserting the TypeError path
 			expect(() => (String.prototype.at as any).call(null, 0)).toThrow(TypeError);
-			// biome-ignore lint/suspicious/noExplicitAny: asserting the TypeError path
+			// asserting the TypeError path
 			expect(() => (String.prototype.at as any).call(undefined, 0)).toThrow(TypeError);
 		});
 	});
@@ -215,7 +215,7 @@ describe("Array.prototype.findLast / findLastIndex shims", () => {
 
 	it("reject a non-callable predicate", () => {
 		withoutNative([[Array.prototype, "findLastIndex"]], () => {
-			// biome-ignore lint/suspicious/noExplicitAny: asserting the TypeError path
+			// asserting the TypeError path
 			expect(() => [1].findLastIndex("nope" as any)).toThrow(TypeError);
 		});
 	});
@@ -267,7 +267,7 @@ describe("Object.hasOwn shim", () => {
 			const hostile = { hasOwnProperty: null, real: 1 } as unknown as object;
 			expect(Object.hasOwn(hostile, "real")).toBe(true);
 
-			// biome-ignore lint/suspicious/noExplicitAny: asserting the TypeError path
+			// asserting the TypeError path
 			expect(() => Object.hasOwn(null as any, "a")).toThrow(TypeError);
 		});
 	});
@@ -363,11 +363,11 @@ describe("AbortSignal.timeout shim", () => {
 
 	it("rejects non-finite and negative delays like Web IDL EnforceRange", () => {
 		withoutNative([[AbortSignal, "timeout"]], () => {
-			// biome-ignore lint/suspicious/noExplicitAny: exercising Web IDL coercion
+			// exercising Web IDL coercion
 			expect(() => AbortSignal.timeout(Number.NaN as any)).toThrow(TypeError);
-			// biome-ignore lint/suspicious/noExplicitAny: exercising Web IDL coercion
+			// exercising Web IDL coercion
 			expect(() => AbortSignal.timeout(-1 as any)).toThrow(TypeError);
-			// biome-ignore lint/suspicious/noExplicitAny: exercising Web IDL coercion
+			// exercising Web IDL coercion
 			expect(() => AbortSignal.timeout(Number.POSITIVE_INFINITY as any)).toThrow(TypeError);
 			expect(() => AbortSignal.timeout(0)).not.toThrow();
 		});

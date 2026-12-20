@@ -77,7 +77,7 @@ export function MentionPopover({
 	// The unified reader already filters local rows and bounds the merged page.
 	const selected = candidates.find((c) => c.id === selectedId) ?? candidates[0];
 	const optionId = useCallback((id: string) => `${listId}-${encodeURIComponent(id)}`, [listId]);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: A new typed token resets selection; result enrichment must not.
+	// A new typed token resets selection; result enrichment must not.
 	useEffect(() => {
 		setSelectedId(null);
 	}, [query]);

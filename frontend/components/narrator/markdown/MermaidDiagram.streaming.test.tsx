@@ -53,9 +53,8 @@ mock.module("mermaid", () => ({
 	},
 }));
 
-const { MermaidDiagram, mermaidStreamingTimings, resetMermaidRenderCache } = await import(
-	"./MermaidDiagram"
-);
+const { MermaidDiagram, mermaidStreamingTimings, resetMermaidRenderCache } =
+	await import("./MermaidDiagram");
 
 const timings = { ...mermaidStreamingTimings };
 let root: Root | undefined;

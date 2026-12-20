@@ -352,6 +352,33 @@ describe("KnowledgeReview tool", () => {
 		expect(res.output).not.toContain(entryId);
 	});
 
+	test("get_submission distinguishes an unavailable preview from a cancellation", async () => {
+		const entryId = await makeEntry({ title: "Review preview", reviewTags: [reviewTagId] });
+		const submissionId = await makeSubmission(entryId, plainUserId);
+		const args = { action: "get_submission", submissionId };
+		const previous = process.env.NARRAFORK_DISABLE_DIFF_WORKER;
+		try {
+			process.env.NARRAFORK_DISABLE_DIFF_WORKER = "1";
+			const read = await knowledgeReviewTool.execute(args, ctxFor(reviewerUserId));
+			expect(read.isError).toBeUndefined();
+			expect(JSON.parse(read.output)).toMatchObject({
+				proposedContent: "# proposed\n\nnew body from reviewer test",
+				diff: null,
+				diffUnavailable: "DIFF_WORKER_UNAVAILABLE",
+			});
+			const reason = new Error("cancelled");
+			await expect(
+				knowledgeReviewTool.execute(args, {
+					...ctxFor(reviewerUserId),
+					signal: AbortSignal.abort(reason),
+				}),
+			).rejects.toBe(reason);
+		} finally {
+			if (previous === undefined) delete process.env.NARRAFORK_DISABLE_DIFF_WORKER;
+			else process.env.NARRAFORK_DISABLE_DIFF_WORKER = previous;
+		}
+	});
+
 	test("reviewer (with review grant) can approve and merge a submission", async () => {
 		const entryId = await makeEntry({ title: "Reviewable B", reviewTags: [reviewTagId] });
 		const submissionId = await makeSubmission(entryId, plainUserId);

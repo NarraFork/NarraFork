@@ -410,6 +410,8 @@
 	"requestDriftDesc_other": "自本提案创建以来，主线已前进 {{count}} 个版本。批准时会进行三方合并，可能产生冲突。",
 	"requestDriftTooltip": "该提案基于条目的旧版本",
 	"requestBody": "提议内容",
+	"requestDiffLimit": "改动过大，无法对比。以下显示完整原文。",
+	"requestDiffUnavailable": "暂时无法对比。你可以先查看完整原文，或稍后重试。",
 	"requestBodyView_main": "对比当前版本",
 	"requestBodyView_base": "对比基线",
 	"requestBodyView_preview": "预览",

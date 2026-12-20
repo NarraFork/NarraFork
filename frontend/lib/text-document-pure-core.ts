@@ -15,7 +15,7 @@ export class PagedTextDocument {
 	length = 0;
 	append(offset: number, text: string) {
 		if (offset !== this.length) throw new Error("Worker source gap or duplicate append");
-		for (let from = 0; from < text.length; ) {
+		for (let from = 0; from < text.length;) {
 			const index = Math.floor(this.length / TEXT_DOCUMENT_PAGE_CHARS);
 			const count = Math.min(
 				TEXT_DOCUMENT_PAGE_CHARS - (this.length % TEXT_DOCUMENT_PAGE_CHARS),
@@ -41,7 +41,7 @@ export class PagedTextDocument {
 	slice(start: number, end: number): string {
 		if (start < 0) start = 0;
 		const parts: string[] = [];
-		for (let at = start; at < end; ) {
+		for (let at = start; at < end;) {
 			const index = Math.floor(at / TEXT_DOCUMENT_PAGE_CHARS);
 			const stop = Math.min(end, (index + 1) * TEXT_DOCUMENT_PAGE_CHARS);
 			parts.push(

@@ -237,7 +237,7 @@ function pfetch(
 ): Promise<Response> {
 	const proxy = resolveProxyForUrl(input, config.proxy);
 	if (proxy) {
-		// biome-ignore lint/suspicious/noExplicitAny: Bun-specific `proxy` extension on RequestInit
+		// Bun-specific `proxy` extension on RequestInit
 		return fetch(input, { ...init, proxy } as any);
 	}
 	return fetch(input, init);

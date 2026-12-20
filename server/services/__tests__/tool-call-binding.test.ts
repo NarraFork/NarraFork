@@ -77,9 +77,8 @@ const { agentLoop } = await import("../../lib/agent/loop");
 const { narratorPersistence } = await import("../narrator-persistence");
 const { processEvent } = await import("../narrator-event-handler");
 const { executeAgentLoop } = await import("../narrator-executor");
-const { handlePermission, resolvePermission, reprocessAllPendingPermissions } = await import(
-	"../narrator-permission"
-);
+const { handlePermission, resolvePermission, reprocessAllPendingPermissions } =
+	await import("../narrator-permission");
 const { pendingPermissions } = await import("../narrator-session-state");
 const { latestToolCallAttempts, narratorMessageQueries } = await import("../narrator-messages");
 const originalWrite = toolRegistry.get("Write");

@@ -14,8 +14,8 @@ import { logger } from "./logger";
 import type { outboundFetch } from "./net/outbound-fetch";
 import { isOpencodeCustomApiProvider } from "./opencode-usage-cache";
 import {
-	BalanceProbeRequestError,
 	balanceErrorCode,
+	BalanceProbeRequestError,
 	balanceRootCandidates,
 } from "./provider-balance-adapters";
 import {

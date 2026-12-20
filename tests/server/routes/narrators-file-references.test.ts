@@ -40,8 +40,8 @@ import {
 import { type ComposerDocument, composerDocumentText } from "@shared/composer-document";
 import {
 	type FileReference,
-	type FileReferenceSnapshot,
 	fileReferenceMessageForDisplay,
+	type FileReferenceSnapshot,
 	MAX_FILE_REFERENCE_TEXT_BYTES,
 } from "@shared/file-reference";
 import { MAX_MEDIA_ATTACHMENTS } from "@shared/media-attachments";
@@ -438,40 +438,45 @@ describe("file reference HTTP sends", () => {
 		[true, false],
 		[false, true],
 		[true, true],
-	])("composer projection precedes reference capture (multipart=%s, mismatch=%s)", async (form, mismatch) => {
-		const f = fixture();
-		const composerDocument: ComposerDocument = {
-			version: 1,
-			assets: [],
-			paragraphs: [
-				{
-					children: [
-						{ type: "text", text: "Inspect " },
-						{ type: "fileReference", id: "inline-ref", reference },
-					],
-				},
-			],
-		};
-		const projection = composerDocumentText(composerDocument);
-		const message = projection.text + (mismatch ? " altered" : "");
-		const body = { message, fileReferences: projection.fileReferences, composerDocument };
-		const multipartBody = new FormData();
-		multipartBody.set("message", message);
-		multipartBody.set("fileReferences", JSON.stringify(projection.fileReferences));
-		multipartBody.set("composerDocument", JSON.stringify(composerDocument));
-		const response = await f.request("messages", form ? multipartBody : body);
-		expect(response.status).toBe(mismatch ? 400 : 201);
-		if (mismatch) {
-			expect(f.captures).toHaveLength(0);
-			expect(f.send).not.toHaveBeenCalled();
-		} else {
-			expect(f.captures).toHaveLength(1);
-			expect(f.send.mock.calls[0][2]).toMatchObject({
-				composerDocument,
-				fileReferences: projection.fileReferences.map((ref) => snapshot(ref, "freshly read bytes")),
-			});
-		}
-	});
+	])(
+		"composer projection precedes reference capture (multipart=%s, mismatch=%s)",
+		async (form, mismatch) => {
+			const f = fixture();
+			const composerDocument: ComposerDocument = {
+				version: 1,
+				assets: [],
+				paragraphs: [
+					{
+						children: [
+							{ type: "text", text: "Inspect " },
+							{ type: "fileReference", id: "inline-ref", reference },
+						],
+					},
+				],
+			};
+			const projection = composerDocumentText(composerDocument);
+			const message = projection.text + (mismatch ? " altered" : "");
+			const body = { message, fileReferences: projection.fileReferences, composerDocument };
+			const multipartBody = new FormData();
+			multipartBody.set("message", message);
+			multipartBody.set("fileReferences", JSON.stringify(projection.fileReferences));
+			multipartBody.set("composerDocument", JSON.stringify(composerDocument));
+			const response = await f.request("messages", form ? multipartBody : body);
+			expect(response.status).toBe(mismatch ? 400 : 201);
+			if (mismatch) {
+				expect(f.captures).toHaveLength(0);
+				expect(f.send).not.toHaveBeenCalled();
+			} else {
+				expect(f.captures).toHaveLength(1);
+				expect(f.send.mock.calls[0][2]).toMatchObject({
+					composerDocument,
+					fileReferences: projection.fileReferences.map((ref) =>
+						snapshot(ref, "freshly read bytes"),
+					),
+				});
+			}
+		},
+	);
 	test("multipart references alone count as content without images or text files", async () => {
 		const f = fixture();
 		const form = new FormData();
@@ -482,44 +487,44 @@ describe("file reference HTTP sends", () => {
 			snapshot(reference, "freshly read bytes"),
 		]);
 	});
-	test.each([
-		false,
-		true,
-	])("JSON and multipart carry one frozen capture (multipart=%s)", async (form) => {
-		const f = fixture();
-		const response = await f.request(
-			"messages",
-			form ? multipart() : { fileReferences: [reference] },
-		);
-		expect(response.status).toBe(201);
-		expect(f.captures).toHaveLength(1);
-		expect(f.captures[0]).toMatchObject({
-			narratorId: "session",
-			userId: "actual-sender",
-			refs: [reference],
-		});
-		expect(f.captures[0].signal).toBeInstanceOf(AbortSignal);
-		expect(f.send.mock.calls[0][2].fileReferences).toEqual([
-			snapshot(reference, "freshly read bytes"),
-		]);
-		expect(f.deletedImages).toEqual([]);
-	});
-	test.each([
-		false,
-		true,
-	])("primary busy/compacting queues freeze before returning (compact=%s)", async (compact) => {
-		const f = fixture({ busy: !compact, compact });
-		expect((await f.request("messages", { message: "", fileReferences: [reference] })).status).toBe(
-			202,
-		);
-		expect(f.push.mock.calls[0][2].fileReferences).toEqual([
-			snapshot(reference, "freshly read bytes"),
-		]);
-		f.state.sourceText = "changed after acceptance";
-		expect(f.queue[0].fileReferences[0].snapshotText).toBe("freshly read bytes");
-		expect(f.captures).toHaveLength(1);
-		expect(JSON.stringify(f.events)).not.toContain("snapshotText");
-	});
+	test.each([false, true])(
+		"JSON and multipart carry one frozen capture (multipart=%s)",
+		async (form) => {
+			const f = fixture();
+			const response = await f.request(
+				"messages",
+				form ? multipart() : { fileReferences: [reference] },
+			);
+			expect(response.status).toBe(201);
+			expect(f.captures).toHaveLength(1);
+			expect(f.captures[0]).toMatchObject({
+				narratorId: "session",
+				userId: "actual-sender",
+				refs: [reference],
+			});
+			expect(f.captures[0].signal).toBeInstanceOf(AbortSignal);
+			expect(f.send.mock.calls[0][2].fileReferences).toEqual([
+				snapshot(reference, "freshly read bytes"),
+			]);
+			expect(f.deletedImages).toEqual([]);
+		},
+	);
+	test.each([false, true])(
+		"primary busy/compacting queues freeze before returning (compact=%s)",
+		async (compact) => {
+			const f = fixture({ busy: !compact, compact });
+			expect(
+				(await f.request("messages", { message: "", fileReferences: [reference] })).status,
+			).toBe(202);
+			expect(f.push.mock.calls[0][2].fileReferences).toEqual([
+				snapshot(reference, "freshly read bytes"),
+			]);
+			f.state.sourceText = "changed after acceptance";
+			expect(f.queue[0].fileReferences[0].snapshotText).toBe("freshly read bytes");
+			expect(f.captures).toHaveLength(1);
+			expect(JSON.stringify(f.events)).not.toContain("snapshotText");
+		},
+	);
 	test.each([false, true])("subagent followup/queue carries snapshots (busy=%s)", async (busy) => {
 		const f = fixture({ busy, subagent: true });
 		expect((await f.request("messages", { message: "", fileReferences: [reference] })).status).toBe(
@@ -534,42 +539,42 @@ describe("file reference HTTP sends", () => {
 		}
 		expect(f.captures).toHaveLength(1);
 	});
-	test.each([
-		"/new other",
-		"/goal work",
-		"/bash pwd",
-		"/tool Read",
-	])("rejects refs on control command %s and cleans uploads", async (message) => {
-		const f = fixture();
-		expect((await f.request("messages", multipart(message))).status).toBe(400);
-		expect(f.captures).toHaveLength(0);
-		expect(f.send).not.toHaveBeenCalled();
-		expect(f.deletedImages).toEqual(["upload-1"]);
-	});
-	test.each([
-		"/custom task",
-		"/skill sample",
-	])("model-expanding commands can carry refs: %s", async (message) => {
-		const f = fixture();
-		expect((await f.request("messages", { message, fileReferences: [reference] })).status).toBe(
-			201,
-		);
-		expect(f.send.mock.calls[0][2].fileReferences).toEqual([
-			snapshot(reference, "freshly read bytes"),
-		]);
-	});
-	test.each([
-		false,
-		true,
-	])("capture rejection/abort removes parsed uploads (abort=%s)", async (abort) => {
-		const f = fixture();
-		const controller = new AbortController();
-		if (abort) controller.abort();
-		else f.state.captureError = new ValidationError("Read denied");
-		expect((await f.request("messages", multipart(), "POST", controller.signal)).status).toBe(400);
-		expect(f.deletedImages).toEqual(["upload-1"]);
-		expect(f.send).not.toHaveBeenCalled();
-	});
+	test.each(["/new other", "/goal work", "/bash pwd", "/tool Read"])(
+		"rejects refs on control command %s and cleans uploads",
+		async (message) => {
+			const f = fixture();
+			expect((await f.request("messages", multipart(message))).status).toBe(400);
+			expect(f.captures).toHaveLength(0);
+			expect(f.send).not.toHaveBeenCalled();
+			expect(f.deletedImages).toEqual(["upload-1"]);
+		},
+	);
+	test.each(["/custom task", "/skill sample"])(
+		"model-expanding commands can carry refs: %s",
+		async (message) => {
+			const f = fixture();
+			expect((await f.request("messages", { message, fileReferences: [reference] })).status).toBe(
+				201,
+			);
+			expect(f.send.mock.calls[0][2].fileReferences).toEqual([
+				snapshot(reference, "freshly read bytes"),
+			]);
+		},
+	);
+	test.each([false, true])(
+		"capture rejection/abort removes parsed uploads (abort=%s)",
+		async (abort) => {
+			const f = fixture();
+			const controller = new AbortController();
+			if (abort) controller.abort();
+			else f.state.captureError = new ValidationError("Read denied");
+			expect((await f.request("messages", multipart(), "POST", controller.signal)).status).toBe(
+				400,
+			);
+			expect(f.deletedImages).toEqual(["upload-1"]);
+			expect(f.send).not.toHaveBeenCalled();
+		},
+	);
 	test("full queue cleans uploaded images after capturing once", async () => {
 		const f = fixture({ busy: true });
 		f.state.queueFull = true;
@@ -577,23 +582,23 @@ describe("file reference HTTP sends", () => {
 		expect(f.deletedImages).toEqual(["upload-1"]);
 		expect(f.captures).toHaveLength(1);
 	});
-	test.each([
-		false,
-		true,
-	])("rejects forged snapshots before writing images (multipart=%s)", async (form) => {
-		const f = fixture();
-		const refs = [{ ...reference, snapshotText: "forged" }];
-		expect(
-			(
-				await f.request(
-					"messages",
-					form ? multipart("", refs) : { message: "hi", fileReferences: refs },
-				)
-			).status,
-		).toBe(400);
-		expect(f.deletedImages).toEqual([]);
-		expect(f.captures).toHaveLength(0);
-	});
+	test.each([false, true])(
+		"rejects forged snapshots before writing images (multipart=%s)",
+		async (form) => {
+			const f = fixture();
+			const refs = [{ ...reference, snapshotText: "forged" }];
+			expect(
+				(
+					await f.request(
+						"messages",
+						form ? multipart("", refs) : { message: "hi", fileReferences: refs },
+					)
+				).status,
+			).toBe(400);
+			expect(f.deletedImages).toEqual([]);
+			expect(f.captures).toHaveLength(0);
+		},
+	);
 });
 
 describe("HTTP file reference display boundaries", () => {
@@ -629,35 +634,35 @@ describe("HTTP file reference display boundaries", () => {
 		}
 	}
 
-	test.each([
-		false,
-		true,
-	])("edit acknowledgement cannot expose internal user message snapshots (subagent=%s)", async (subagent) => {
-		const f = fixture({ subagent });
-		const response = await f.request("edit-and-regenerate/message", {
-			skipRevert: true,
-			content: "edited text",
-			fileReferences: [reference],
-		});
-		expect(response.status).toBe(200);
-		const body = await response.json();
-		expect(body).toEqual({ ok: true, warnings: f.editResult.warnings });
-		expect(JSON.stringify(body)).not.toContain("snapshotText");
-		expect(f.state.existing).toEqual([snapshot()]);
-		expect(f.editResult.contentJson).toEqual([snapshot()]);
-		expect(f.edit.mock.calls[0][5]).toMatchObject({ fileReferences: [snapshot()] });
-	});
+	test.each([false, true])(
+		"edit acknowledgement cannot expose internal user message snapshots (subagent=%s)",
+		async (subagent) => {
+			const f = fixture({ subagent });
+			const response = await f.request("edit-and-regenerate/message", {
+				skipRevert: true,
+				content: "edited text",
+				fileReferences: [reference],
+			});
+			expect(response.status).toBe(200);
+			const body = await response.json();
+			expect(body).toEqual({ ok: true, warnings: f.editResult.warnings });
+			expect(JSON.stringify(body)).not.toContain("snapshotText");
+			expect(f.state.existing).toEqual([snapshot()]);
+			expect(f.editResult.contentJson).toEqual([snapshot()]);
+			expect(f.edit.mock.calls[0][5]).toMatchObject({ fileReferences: [snapshot()] });
+		},
+	);
 
-	test.each([
-		"edit-message",
-		"restore-message",
-	])("%s acknowledges only public status", async (endpoint) => {
-		const f = fixture();
-		const response = await f.request(`${endpoint}/message`, { content: "changed" });
-		expect(response.status).toBe(200);
-		expect(await response.json()).toEqual({ ok: true });
-		expect(f.editResult.userMessage.contentJson).toEqual([snapshot()]);
-	});
+	test.each(["edit-message", "restore-message"])(
+		"%s acknowledges only public status",
+		async (endpoint) => {
+			const f = fixture();
+			const response = await f.request(`${endpoint}/message`, { content: "changed" });
+			expect(response.status).toBe(200);
+			expect(await response.json()).toEqual({ ok: true });
+			expect(f.editResult.userMessage.contentJson).toEqual([snapshot()]);
+		},
+	);
 });
 
 describe("staged attachment edit ordering", () => {
@@ -667,39 +672,42 @@ describe("staged attachment edit ordering", () => {
 			[1, "large body", "x", "large.log", "small.log"],
 			[0, "AAAA", "BBBB", "same.log", "same.log"],
 			[1, "AAAA", "BBBB", "same.log", "same.log"],
-		] as const)(`keeps original new-file index %s in ${queued ? "queue" : "history"} edits`, async (index, stagedBody, inlineBody, stagedName, inlineName) => {
-			const root = mkdtempSync(join(tmpdir(), "nf-route-stage-"));
-			setStagedAttachmentsDirForTests(root);
-			try {
-				const staged = await stageAttachment(new Blob([stagedBody]).stream(), {
-					narratorId: "session",
-					filename: stagedName,
-				});
-				const f = fixture();
-				if (queued) f.queue.push({ id: "queued", text: "before", fileReferences: [] });
-				const form = new FormData();
-				form.set(queued ? "text" : "content", "after");
-				form.set("skipRevert", "true");
-				form.set("fileReferences", "[]");
-				form.append("textFiles", new File([inlineBody], inlineName));
-				form.set("stagedAttachments", JSON.stringify([{ uploadId: staged.uploadId, index }]));
-				const response = await f.request(
-					queued ? "buffer/queued" : "edit-and-regenerate/message",
-					form,
-					queued ? "PATCH" : "POST",
-				);
-				expect(response.status).toBe(200);
-				const files = queued
-					? f.persistAdditional.mock.calls[0][1]
-					: (f.edit.mock.calls[0][5] as { newTextFiles: File[] }).newTextFiles;
-				expect(await Promise.all(files.map((file) => file.text()))).toEqual(
-					index === 0 ? [stagedBody, inlineBody] : [inlineBody, stagedBody],
-				);
-			} finally {
-				setStagedAttachmentsDirForTests(null);
-				rmSync(root, { recursive: true, force: true });
-			}
-		});
+		] as const)(
+			`keeps original new-file index %s in ${queued ? "queue" : "history"} edits`,
+			async (index, stagedBody, inlineBody, stagedName, inlineName) => {
+				const root = mkdtempSync(join(tmpdir(), "nf-route-stage-"));
+				setStagedAttachmentsDirForTests(root);
+				try {
+					const staged = await stageAttachment(new Blob([stagedBody]).stream(), {
+						narratorId: "session",
+						filename: stagedName,
+					});
+					const f = fixture();
+					if (queued) f.queue.push({ id: "queued", text: "before", fileReferences: [] });
+					const form = new FormData();
+					form.set(queued ? "text" : "content", "after");
+					form.set("skipRevert", "true");
+					form.set("fileReferences", "[]");
+					form.append("textFiles", new File([inlineBody], inlineName));
+					form.set("stagedAttachments", JSON.stringify([{ uploadId: staged.uploadId, index }]));
+					const response = await f.request(
+						queued ? "buffer/queued" : "edit-and-regenerate/message",
+						form,
+						queued ? "PATCH" : "POST",
+					);
+					expect(response.status).toBe(200);
+					const files = queued
+						? f.persistAdditional.mock.calls[0][1]
+						: (f.edit.mock.calls[0][5] as { newTextFiles: File[] }).newTextFiles;
+					expect(await Promise.all(files.map((file) => file.text()))).toEqual(
+						index === 0 ? [stagedBody, inlineBody] : [inlineBody, stagedBody],
+					);
+				} finally {
+					setStagedAttachmentsDirForTests(null);
+					rmSync(root, { recursive: true, force: true });
+				}
+			},
+		);
 	}
 });
 
@@ -717,24 +725,24 @@ describe("file reference edits", () => {
 		expect(f.edit).not.toHaveBeenCalled();
 	});
 
-	test.each([
-		false,
-		true,
-	])("message edit reuses only this message's saved bytes (subagent=%s)", async (subagent) => {
-		const f = fixture({ subagent });
-		f.state.captureError = new ValidationError("source was deleted");
-		expect(
-			(
-				await f.request("edit-and-regenerate/message", {
-					skipRevert: true,
-					content: "",
-					fileReferences: [reference],
-				})
-			).status,
-		).toBe(200);
-		expect(f.captures).toHaveLength(0);
-		expect(f.edit.mock.calls[0][5]).toMatchObject({ fileReferences: [snapshot()] });
-	});
+	test.each([false, true])(
+		"message edit reuses only this message's saved bytes (subagent=%s)",
+		async (subagent) => {
+			const f = fixture({ subagent });
+			f.state.captureError = new ValidationError("source was deleted");
+			expect(
+				(
+					await f.request("edit-and-regenerate/message", {
+						skipRevert: true,
+						content: "",
+						fileReferences: [reference],
+					})
+				).status,
+			).toBe(200);
+			expect(f.captures).toHaveLength(0);
+			expect(f.edit.mock.calls[0][5]).toMatchObject({ fileReferences: [snapshot()] });
+		},
+	);
 	test("message omission preserves, [] deletes, and changed target is recaptured", async () => {
 		const f = fixture();
 		await f.request("edit-and-regenerate/message", { skipRevert: true, content: "text only" });
@@ -790,39 +798,40 @@ describe("file reference edits", () => {
 		expect((await f.request("edit-and-regenerate/message", form)).status).toBe(400);
 		expect(f.rewrite).not.toHaveBeenCalled();
 	});
-	test.each([
-		false,
-		true,
-	])("queue edit uses actual snapshots and permits reference-only text (subagent=%s)", async (subagent) => {
-		const f = fixture({ subagent });
-		const queue = f.queue;
-		queue.push({ id: "queued", text: "old", fileReferences: [snapshot()] });
-		f.state.captureError = new ValidationError("offline");
-		expect(
-			(await f.request("buffer/queued", { text: "", fileReferences: [reference] }, "PATCH")).status,
-		).toBe(200);
-		expect(queue[0].fileReferences).toEqual([snapshot()]);
-		expect(f.captures).toHaveLength(0);
-		expect((await f.request("buffer/queued", { text: "new wording" }, "PATCH")).status).toBe(200);
-		expect(queue[0].fileReferences).toEqual([snapshot()]);
-		const form = new FormData();
-		form.set("text", "now plain");
-		form.set("fileReferences", "[]");
-		expect((await f.request("buffer/queued", form, "PATCH")).status).toBe(200);
-		expect(queue[0].fileReferences).toEqual([]);
-	});
-	test.each([
-		"/new next",
-		"/goal work",
-	])("queue editing cannot bypass control-command reference rejection: %s", async (text) => {
-		const f = fixture();
-		f.queue.push({ id: "queued", text, fileReferences: [] });
-		expect(
-			(await f.request("buffer/queued", { fileReferences: [reference] }, "PATCH")).status,
-		).toBe(400);
-		expect(f.captures).toHaveLength(0);
-		expect(f.queue[0].fileReferences).toEqual([]);
-	});
+	test.each([false, true])(
+		"queue edit uses actual snapshots and permits reference-only text (subagent=%s)",
+		async (subagent) => {
+			const f = fixture({ subagent });
+			const queue = f.queue;
+			queue.push({ id: "queued", text: "old", fileReferences: [snapshot()] });
+			f.state.captureError = new ValidationError("offline");
+			expect(
+				(await f.request("buffer/queued", { text: "", fileReferences: [reference] }, "PATCH"))
+					.status,
+			).toBe(200);
+			expect(queue[0].fileReferences).toEqual([snapshot()]);
+			expect(f.captures).toHaveLength(0);
+			expect((await f.request("buffer/queued", { text: "new wording" }, "PATCH")).status).toBe(200);
+			expect(queue[0].fileReferences).toEqual([snapshot()]);
+			const form = new FormData();
+			form.set("text", "now plain");
+			form.set("fileReferences", "[]");
+			expect((await f.request("buffer/queued", form, "PATCH")).status).toBe(200);
+			expect(queue[0].fileReferences).toEqual([]);
+		},
+	);
+	test.each(["/new next", "/goal work"])(
+		"queue editing cannot bypass control-command reference rejection: %s",
+		async (text) => {
+			const f = fixture();
+			f.queue.push({ id: "queued", text, fileReferences: [] });
+			expect(
+				(await f.request("buffer/queued", { fileReferences: [reference] }, "PATCH")).status,
+			).toBe(400);
+			expect(f.captures).toHaveLength(0);
+			expect(f.queue[0].fileReferences).toEqual([]);
+		},
+	);
 
 	test("removing the final queued reference cannot create an empty message", async () => {
 		const f = fixture();

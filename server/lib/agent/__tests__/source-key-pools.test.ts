@@ -202,9 +202,8 @@ mock.module("../../commandcode-manager", () => ({
 	},
 }));
 const { buildCommandCodeProvider } = await import("../commandcode-provider");
-const { PooledProvider, resetProviderKeyRuntimeForTests, keyCooldown } = await import(
-	"../pooled-provider"
-);
+const { PooledProvider, resetProviderKeyRuntimeForTests, keyCooldown } =
+	await import("../pooled-provider");
 const { resolveProviderAndModel } = await import("../provider");
 const { autoSourceFacts } = await import("../auto-route-signals");
 const network = spyOn(globalThis, "fetch").mockRejectedValue(
@@ -415,24 +414,24 @@ for (const family of families) {
 			});
 		});
 
-		test.each([
-			"meta",
-			"history-meta",
-		])("%s failure returns metadata with the second real key", async (method) => {
-			const first = store().add(family.owner, { apiKey: "rejected-key" });
-			const second = store().add(family.owner, { apiKey: "backup-key" });
-			failingKeys.add(first.apiKey);
-			const { adapter, model } = resolveProviderAndModel(family.model);
-			const result =
-				method === "meta"
-					? await adapter.generateWithMeta("test", model)
-					: await adapter.generateWithHistoryWithMeta?.("system", "test", model);
-			expect(result).toMatchObject({ text: "backup-key", credentialId: second.id });
-			expect(requests).toEqual([
-				{ apiKey: "rejected-key", operation: method },
-				{ apiKey: "backup-key", operation: method },
-			]);
-		});
+		test.each(["meta", "history-meta"])(
+			"%s failure returns metadata with the second real key",
+			async (method) => {
+				const first = store().add(family.owner, { apiKey: "rejected-key" });
+				const second = store().add(family.owner, { apiKey: "backup-key" });
+				failingKeys.add(first.apiKey);
+				const { adapter, model } = resolveProviderAndModel(family.model);
+				const result =
+					method === "meta"
+						? await adapter.generateWithMeta("test", model)
+						: await adapter.generateWithHistoryWithMeta?.("system", "test", model);
+				expect(result).toMatchObject({ text: "backup-key", credentialId: second.id });
+				expect(requests).toEqual([
+					{ apiKey: "rejected-key", operation: method },
+					{ apiKey: "backup-key", operation: method },
+				]);
+			},
+		);
 
 		test("disabled keys, reorder and network edits do not cross-contaminate adapter identities", async () => {
 			const first = store().add(family.owner, {
@@ -573,54 +572,55 @@ describe("real NUG preparation and relay ownership through pools", () => {
 });
 
 describe("real NUG pooled image generation", () => {
-	test.each([
-		1, 2,
-	])("%i network key(s) prepares the chat route and bills the selected image key", async (count) => {
-		const first = store().add(nugKeyOwner(NUG_ID), {
-			apiKey: "first-image-key",
-			network: keyNetwork("first"),
-		});
-		const second =
-			count === 2
-				? store().add(nugKeyOwner(NUG_ID), {
-						apiKey: "second-image-key",
-						network: keyNetwork("second"),
-					})
-				: undefined;
-		const { adapter, model } = resolveProviderAndModel("poolnug:upstream:m");
-		expect(adapter).toBeInstanceOf(PooledProvider);
-		// Resolve on the first key, then select another one: its preparation must use
-		// chatModel, never the unknown bare image model absent from the NUG catalog.
-		if (second) store().reorder(nugKeyOwner(NUG_ID), [second.id, first.id]);
-		const selected = second ?? first;
-		const identity = second ? "second" : "first";
-		const imageParams: ImageGenerationRequest = {
-			prompt: "test image",
-			model: "future-image-model",
-			chatModel: model,
-			conversationId: "image-session",
-			signal: new AbortController().signal,
-		};
-		const result = await adapter.generateImage?.(imageParams);
-		expect(result?.credentialId).toBe(selected.id);
-		expect(await result?.response.json()).toEqual({
-			apiKey: selected.apiKey,
-			model: "upstream:future-image-model",
-		});
-		expect(requests).toEqual([{ apiKey: selected.apiKey, operation: "image" }]);
-		expect(imageRequests).toHaveLength(1);
-		expect(imageRequests[0]).toMatchObject({
-			config: {
+	test.each([1, 2])(
+		"%i network key(s) prepares the chat route and bills the selected image key",
+		async (count) => {
+			const first = store().add(nugKeyOwner(NUG_ID), {
+				apiKey: "first-image-key",
+				network: keyNetwork("first"),
+			});
+			const second =
+				count === 2
+					? store().add(nugKeyOwner(NUG_ID), {
+							apiKey: "second-image-key",
+							network: keyNetwork("second"),
+						})
+					: undefined;
+			const { adapter, model } = resolveProviderAndModel("poolnug:upstream:m");
+			expect(adapter).toBeInstanceOf(PooledProvider);
+			// Resolve on the first key, then select another one: its preparation must use
+			// chatModel, never the unknown bare image model absent from the NUG catalog.
+			if (second) store().reorder(nugKeyOwner(NUG_ID), [second.id, first.id]);
+			const selected = second ?? first;
+			const identity = second ? "second" : "first";
+			const imageParams: ImageGenerationRequest = {
+				prompt: "test image",
+				model: "future-image-model",
+				chatModel: model,
+				conversationId: "image-session",
+				signal: new AbortController().signal,
+			};
+			const result = await adapter.generateImage?.(imageParams);
+			expect(result?.credentialId).toBe(selected.id);
+			expect(await result?.response.json()).toEqual({
 				apiKey: selected.apiKey,
-				proxy: { mode: "custom", url: `http://${identity}.proxy.invalid:8080` },
-				userAgentMode: "custom",
-				customUserAgent: `${identity}-agent`,
-				extraHeaders: { "X-Identity": identity, "X-Connection": "retained" },
-			},
-			params: { ...imageParams, model: "upstream:future-image-model" },
-		});
-		expect(imageParams.model).toBe("future-image-model");
-	});
+				model: "upstream:future-image-model",
+			});
+			expect(requests).toEqual([{ apiKey: selected.apiKey, operation: "image" }]);
+			expect(imageRequests).toHaveLength(1);
+			expect(imageRequests[0]).toMatchObject({
+				config: {
+					apiKey: selected.apiKey,
+					proxy: { mode: "custom", url: `http://${identity}.proxy.invalid:8080` },
+					userAgentMode: "custom",
+					customUserAgent: `${identity}-agent`,
+					extraHeaders: { "X-Identity": identity, "X-Connection": "retained" },
+				},
+				params: { ...imageParams, model: "upstream:future-image-model" },
+			});
+			expect(imageParams.model).toBe("future-image-model");
+		},
+	);
 
 	test("image rejection is not retried or charged against another key", async () => {
 		const first = store().add(nugKeyOwner(NUG_ID), {
@@ -660,112 +660,111 @@ describe("real NUG pooled image generation", () => {
 
 for (const variant of ["plain NUG", "pooled NUG", "pooled custom"] as const) {
 	describe(`${variant} stream quota request identity TOCTOU`, () => {
-		test.each([
-			"key",
-			"baseUrl",
-			"globalProxy",
-		])("%s edit at request-start delivery cannot relabel an old stream balance", async (edit) => {
-			const custom = variant === "pooled custom";
-			const pooled = variant !== "plain NUG";
-			const owner = custom ? CUSTOM_ID : nugKeyOwner(NUG_ID);
-			const group = custom ? CUSTOM_ID : NUG_ID;
-			const prefix = custom ? "poolcustom" : "poolnug";
-			const model = custom ? `${prefix}:m` : `${prefix}:upstream:m`;
-			if (custom) {
-				saveSettings({
-					...settings,
-					customApiProviders: [
-						{
-							...providerNetwork,
-							id: CUSTOM_ID,
-							name: "Custom quota TOCTOU",
-							prefix,
-							apiKey: "",
-							baseUrl: "https://custom-before.invalid/v1",
-							defaultModel: "m",
-							protocol: "completions-compatible",
+		test.each(["key", "baseUrl", "globalProxy"])(
+			"%s edit at request-start delivery cannot relabel an old stream balance",
+			async (edit) => {
+				const custom = variant === "pooled custom";
+				const pooled = variant !== "plain NUG";
+				const owner = custom ? CUSTOM_ID : nugKeyOwner(NUG_ID);
+				const group = custom ? CUSTOM_ID : NUG_ID;
+				const prefix = custom ? "poolcustom" : "poolnug";
+				const model = custom ? `${prefix}:m` : `${prefix}:upstream:m`;
+				if (custom) {
+					saveSettings({
+						...settings,
+						customApiProviders: [
+							{
+								...providerNetwork,
+								id: CUSTOM_ID,
+								name: "Custom quota TOCTOU",
+								prefix,
+								apiKey: "",
+								baseUrl: "https://custom-before.invalid/v1",
+								defaultModel: "m",
+								protocol: "completions-compatible",
+							},
+						],
+					});
+				}
+				if (edit === "globalProxy") {
+					settings.proxy = { mode: "direct", noProxyRules: [] };
+					const connection = custom ? settings.customApiProviders?.[0] : settings.nugProviders?.[0];
+					if (!connection) throw new Error("missing global proxy TOCTOU connection");
+					connection.proxy = { mode: "default" };
+				}
+				const first = store().add(owner, { apiKey: "request-selected-old-key" });
+				if (pooled)
+					store().add(owner, { apiKey: "unused-backup-key", network: keyNetwork("second") });
+				const { adapter } = resolveProviderAndModel(model);
+				expect(adapter instanceof PooledProvider).toBe(pooled);
+				const credentialId = pooled ? first.id : group;
+				const before = streamQuotaIdentityForPrefix(prefix, credentialId);
+				expect(before).toBeString();
+				let started = 0;
+				let delivered: Parameters<typeof streamQuotaIdentityForRequest>[1];
+				const events = await drain(
+					adapter.chat({
+						...chatParams(model, `quota-race-${variant}-${edit}`),
+						onRequestStart: (info) => {
+							started++;
+							delivered = info;
+							expect(info?.credentialId).toBe(credentialId);
+							expect(typeof info?.validateCredential).toBe("function");
+							expect(streamQuotaIdentityForRequest(prefix, info)).toBe(before);
+							// The fake transport already owns its old config. Mutate synchronously
+							// at delivery, before the loop asks what identity its balance belongs to.
+							if (edit === "key") {
+								store().update(first.id, { apiKey: "edited-live-key" });
+							} else if (edit === "globalProxy") {
+								saveSettings({
+									...settings,
+									proxy: {
+										mode: "custom",
+										url: "http://global.proxy.invalid:8080",
+										noProxyRules: [],
+									},
+								});
+								expect(settings.proxy?.mode).toBe("custom");
+							} else if (custom) {
+								saveSettings({
+									...settings,
+									customApiProviders: settings.customApiProviders?.map((config) =>
+										config.id === group
+											? { ...config, baseUrl: "https://custom-after.invalid/v1" }
+											: config,
+									),
+								});
+							} else {
+								saveSettings({
+									...settings,
+									nugProviders: settings.nugProviders?.map((config) =>
+										config.id === group
+											? { ...config, baseUrl: "https://nug-after.invalid" }
+											: config,
+									),
+								});
+							}
+							const live = streamQuotaIdentityForPrefix(prefix, credentialId);
+							expect(live).toBeString();
+							// The opaque identity tracks the effective transport as well as its credential.
+							expect(live).not.toBe(before);
+							expect(info?.validateCredential?.()).toBe(false);
+							expect(streamQuotaIdentityForRequest(prefix, info)).toBeUndefined();
 						},
-					],
-				});
-			}
-			if (edit === "globalProxy") {
-				settings.proxy = { mode: "direct", noProxyRules: [] };
-				const connection = custom ? settings.customApiProviders?.[0] : settings.nugProviders?.[0];
-				if (!connection) throw new Error("missing global proxy TOCTOU connection");
-				connection.proxy = { mode: "default" };
-			}
-			const first = store().add(owner, { apiKey: "request-selected-old-key" });
-			if (pooled)
-				store().add(owner, { apiKey: "unused-backup-key", network: keyNetwork("second") });
-			const { adapter } = resolveProviderAndModel(model);
-			expect(adapter instanceof PooledProvider).toBe(pooled);
-			const credentialId = pooled ? first.id : group;
-			const before = streamQuotaIdentityForPrefix(prefix, credentialId);
-			expect(before).toBeString();
-			let started = 0;
-			let delivered: Parameters<typeof streamQuotaIdentityForRequest>[1];
-			const events = await drain(
-				adapter.chat({
-					...chatParams(model, `quota-race-${variant}-${edit}`),
-					onRequestStart: (info) => {
-						started++;
-						delivered = info;
-						expect(info?.credentialId).toBe(credentialId);
-						expect(typeof info?.validateCredential).toBe("function");
-						expect(streamQuotaIdentityForRequest(prefix, info)).toBe(before);
-						// The fake transport already owns its old config. Mutate synchronously
-						// at delivery, before the loop asks what identity its balance belongs to.
-						if (edit === "key") {
-							store().update(first.id, { apiKey: "edited-live-key" });
-						} else if (edit === "globalProxy") {
-							saveSettings({
-								...settings,
-								proxy: {
-									mode: "custom",
-									url: "http://global.proxy.invalid:8080",
-									noProxyRules: [],
-								},
-							});
-							expect(settings.proxy?.mode).toBe("custom");
-						} else if (custom) {
-							saveSettings({
-								...settings,
-								customApiProviders: settings.customApiProviders?.map((config) =>
-									config.id === group
-										? { ...config, baseUrl: "https://custom-after.invalid/v1" }
-										: config,
-								),
-							});
-						} else {
-							saveSettings({
-								...settings,
-								nugProviders: settings.nugProviders?.map((config) =>
-									config.id === group
-										? { ...config, baseUrl: "https://nug-after.invalid" }
-										: config,
-								),
-							});
-						}
-						const live = streamQuotaIdentityForPrefix(prefix, credentialId);
-						expect(live).toBeString();
-						// The opaque identity tracks the effective transport as well as its credential.
-						expect(live).not.toBe(before);
-						expect(info?.validateCredential?.()).toBe(false);
-						expect(streamQuotaIdentityForRequest(prefix, info)).toBeUndefined();
-					},
-				}),
-			);
-			expect(started).toBe(1);
-			expect(events).toEqual([{ text: "request-selected-old-key", credentialId }]);
-			expect(requests).toEqual([{ apiKey: "request-selected-old-key", operation: "chat" }]);
-			expect(streamQuotaIdentityForRequest(prefix, delivered)).toBeUndefined();
-			// Even a delayed writer holding the original capture must not relabel its balance.
-			if (custom) updateCustomApiQuotaByPrefix(prefix, "999", "stale balance", before);
-			else updateNugQuotaByPrefix(prefix, 999, "stale balance", undefined, before);
-			for (const key of store().list(owner))
-				expect(quotaStore.peek(key.id, STREAM_QUOTA_SOURCE)).toBeUndefined();
-			expect(quotaStore.peek(group, STREAM_QUOTA_SOURCE)).toBeUndefined();
-		});
+					}),
+				);
+				expect(started).toBe(1);
+				expect(events).toEqual([{ text: "request-selected-old-key", credentialId }]);
+				expect(requests).toEqual([{ apiKey: "request-selected-old-key", operation: "chat" }]);
+				expect(streamQuotaIdentityForRequest(prefix, delivered)).toBeUndefined();
+				// Even a delayed writer holding the original capture must not relabel its balance.
+				if (custom) updateCustomApiQuotaByPrefix(prefix, "999", "stale balance", before);
+				else updateNugQuotaByPrefix(prefix, 999, "stale balance", undefined, before);
+				for (const key of store().list(owner))
+					expect(quotaStore.peek(key.id, STREAM_QUOTA_SOURCE)).toBeUndefined();
+				expect(quotaStore.peek(group, STREAM_QUOTA_SOURCE)).toBeUndefined();
+			},
+		);
 	});
 }
 

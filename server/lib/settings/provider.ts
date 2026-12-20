@@ -1355,12 +1355,7 @@ export function getBuiltinModelContextWindows(
  * builtin values would skip the floor and silently drop those models to 200k.
  */
 export type ModelContextWindowSource =
-	| "user"
-	| "card"
-	| "provider"
-	| "catalog"
-	| "builtin"
-	| "fallback";
+	"user" | "card" | "provider" | "catalog" | "builtin" | "fallback";
 
 export interface ModelContextWindowResolution {
 	contextWindow: number;

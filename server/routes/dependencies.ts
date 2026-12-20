@@ -24,7 +24,7 @@ dependencyRoutes.post("/:name/install", requireSessionAuth, requireAdmin, async 
 		// what lets the client offer the interactive terminal instead of showing
 		// this as an internal error.
 		const status = result.code === "SUDO_PASSWORD_REQUIRED" ? 422 : 500;
-		// biome-ignore lint/suspicious/noExplicitAny: dynamic status code
+		// dynamic status code
 		return c.json(result, status as any);
 	}
 	return c.json(result);

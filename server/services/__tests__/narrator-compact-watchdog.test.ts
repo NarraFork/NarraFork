@@ -34,9 +34,8 @@ mock.module("../../websocket/narrator-ws", () => ({
 	},
 }));
 
-const { createCompactWatchdog, createCompactProgressReporter } = await import(
-	"../narrator-compact"
-);
+const { createCompactWatchdog, createCompactProgressReporter } =
+	await import("../narrator-compact");
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -145,63 +144,72 @@ describe("compact watchdog", () => {
 		expect(fired).toBe(1);
 	});
 
-	test.concurrent("stream deltas beat the watchdog before the broadcast throttle would", async () => {
-		// Liveness must not be tied to the throttled WS broadcast: a compact that
-		// streams slower than the throttle window is still making progress.
-		let beats = 0;
-		const reporter = createCompactProgressReporter({
-			narratorId: "n-watchdog",
-			messageId: "compact-1",
-			mode: "blocking",
-			onActivity: () => beats++,
-		});
+	test.concurrent(
+		"stream deltas beat the watchdog before the broadcast throttle would",
+		async () => {
+			// Liveness must not be tied to the throttled WS broadcast: a compact that
+			// streams slower than the throttle window is still making progress.
+			let beats = 0;
+			const reporter = createCompactProgressReporter({
+				narratorId: "n-watchdog",
+				messageId: "compact-1",
+				mode: "blocking",
+				onActivity: () => beats++,
+			});
 
-		reporter.onReasoningDelta("thinking");
-		reporter.onTextDelta("summary");
-		reporter.onTextDelta("");
-		reporter.finish();
+			reporter.onReasoningDelta("thinking");
+			reporter.onTextDelta("summary");
+			reporter.onTextDelta("");
+			reporter.finish();
 
-		expect(beats).toBe(2);
-	});
+			expect(beats).toBe(2);
+		},
+	);
 
-	test.concurrent("reports a run that never settles after the abort, since the lock stays held", async () => {
-		// The provider ignored the AbortSignal, so the compact promise never settles
-		// and `stop()` is never reached. Nothing can free the lock here, but the
-		// narrator must not lose compaction silently.
-		const stuck: Array<{ narratorId: string; reason: string }> = [];
-		const watchdog = createCompactWatchdog({
-			narratorId: "n-watchdog",
-			onTimeout: () => {},
-			stallMs: 100,
-			maxTotalMs: NEVER,
-			abortGraceMs: 150,
-			onAbortNotSettled: ({ narratorId, reason }) => stuck.push({ narratorId, reason }),
-		});
+	test.concurrent(
+		"reports a run that never settles after the abort, since the lock stays held",
+		async () => {
+			// The provider ignored the AbortSignal, so the compact promise never settles
+			// and `stop()` is never reached. Nothing can free the lock here, but the
+			// narrator must not lose compaction silently.
+			const stuck: Array<{ narratorId: string; reason: string }> = [];
+			const watchdog = createCompactWatchdog({
+				narratorId: "n-watchdog",
+				onTimeout: () => {},
+				stallMs: 100,
+				maxTotalMs: NEVER,
+				abortGraceMs: 150,
+				onAbortNotSettled: ({ narratorId, reason }) => stuck.push({ narratorId, reason }),
+			});
 
-		await sleep(500);
-		watchdog.stop();
+			await sleep(500);
+			watchdog.stop();
 
-		expect(stuck).toHaveLength(1);
-		expect(stuck[0].narratorId).toBe("n-watchdog");
-		expect(stuck[0].reason).toContain("no progress");
-	});
+			expect(stuck).toHaveLength(1);
+			expect(stuck[0].narratorId).toBe("n-watchdog");
+			expect(stuck[0].reason).toContain("no progress");
+		},
+	);
 
-	test.concurrent("a run that settles promptly after the abort is not reported as stuck", async () => {
-		const stuck: string[] = [];
-		const watchdog = createCompactWatchdog({
-			narratorId: "n-watchdog",
-			// The real caller aborts here; the run then rejects and the caller calls
-			// stop(). Model that as an immediate stop().
-			onTimeout: () => watchdog.stop(),
-			stallMs: 100,
-			maxTotalMs: NEVER,
-			abortGraceMs: 150,
-			onAbortNotSettled: ({ reason }) => stuck.push(reason),
-		});
+	test.concurrent(
+		"a run that settles promptly after the abort is not reported as stuck",
+		async () => {
+			const stuck: string[] = [];
+			const watchdog = createCompactWatchdog({
+				narratorId: "n-watchdog",
+				// The real caller aborts here; the run then rejects and the caller calls
+				// stop(). Model that as an immediate stop().
+				onTimeout: () => watchdog.stop(),
+				stallMs: 100,
+				maxTotalMs: NEVER,
+				abortGraceMs: 150,
+				onAbortNotSettled: ({ reason }) => stuck.push(reason),
+			});
 
-		await sleep(500);
+			await sleep(500);
 
-		expect(watchdog.firedReason()).toContain("no progress");
-		expect(stuck).toHaveLength(0);
-	});
+			expect(watchdog.firedReason()).toContain("no progress");
+			expect(stuck).toHaveLength(0);
+		},
+	);
 });

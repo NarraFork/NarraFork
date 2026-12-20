@@ -88,12 +88,7 @@ export function isTerminalToolRowStatus(status: string | null | undefined): bool
  * every successful row is the same visual noise as the check it replaced.
  */
 export type ToolRowStatusMark =
-	| "running"
-	| "queued"
-	| "reflecting"
-	| "awaiting"
-	| "failed"
-	| "cancelled";
+	"running" | "queued" | "reflecting" | "awaiting" | "failed" | "cancelled";
 
 /**
  * Facts about a row that its STATUS ALONE cannot express.

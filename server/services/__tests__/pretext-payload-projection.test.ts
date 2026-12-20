@@ -16,14 +16,13 @@ afterAll(() => {
 	mock.restore();
 });
 
-const { stripRedundantToolCallRows, stripProviderMetadata, enrichToolUseBlocks } = await import(
-	"../narrator-messages"
-);
+const { stripRedundantToolCallRows, stripProviderMetadata, enrichToolUseBlocks } =
+	await import("../narrator-messages");
 
 const {
 	getReasoningEncryptionState,
 	hasEncryptedReasoningMetadata,
-	// biome-ignore lint/suspicious/noExplicitAny: shared module has no server-side types
+	// shared module has no server-side types
 } = (await import("@shared/pretext-layout/reasoning-segments")) as any;
 
 /**

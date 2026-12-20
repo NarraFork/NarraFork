@@ -23,7 +23,7 @@ import { useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { type IntegrationSummary, integrationsApi } from "../../lib/api/integrations";
+import { integrationsApi, type IntegrationSummary } from "../../lib/api/integrations";
 
 export const Route = createFileRoute("/settings/integrations")({
 	component: SettingsIntegrationsPage,

@@ -38,9 +38,8 @@ const { importInterchangeSession } = await import("../session-interchange/import
 const { narratorService } = await import("../narrator-service");
 const { materializeLegacyDelegations } = await import("../legacy-delegation-materializer");
 const { narratorToInterchange } = await import("../session-interchange/export");
-const { NARRATOR_EXPORT_DEFAULTS, streamNarratorExport, resolveTranscriptScope } = await import(
-	"../narrator-export"
-);
+const { NARRATOR_EXPORT_DEFAULTS, streamNarratorExport, resolveTranscriptScope } =
+	await import("../narrator-export");
 const { estimateNarratorBuildHistoryTokens } = await import("../narrator-history-token-estimate");
 
 const MODEL = "portablehistory:model";

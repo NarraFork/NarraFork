@@ -10,9 +10,9 @@ import {
 } from "@shared/credential-network";
 import {
 	isPoolCooldownActive,
+	poolFailureState,
 	type PoolFault,
 	type PoolSelectionMode,
-	poolFailureState,
 	selectPoolEntry,
 } from "./agent/credential-pool";
 import { SessionAffinity } from "./agent/session-affinity";

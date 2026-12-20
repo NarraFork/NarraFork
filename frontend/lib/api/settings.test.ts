@@ -52,18 +52,18 @@ test("UI preferences use their dedicated bounded endpoint and preserve cancellat
 	for (const { input } of requests) expect(input?.signal?.aborted).toBe(true);
 });
 
-test.each([
-	false,
-	true,
-])("UI response budget rejects oversized success and error bodies (%s)", async (error) => {
-	globalThis.fetch = (async () =>
-		Response.json(
-			{ payload: "x".repeat(64 * 1024) },
-			{ status: error ? 500 : 200 },
-		)) as unknown as typeof fetch;
-	await expect(settingsApi.getUIPreferences()).rejects.toThrow();
-	await expect(settingsApi.updateUIPreferences({ fastModeDefault: true })).rejects.toThrow();
-});
+test.each([false, true])(
+	"UI response budget rejects oversized success and error bodies (%s)",
+	async (error) => {
+		globalThis.fetch = (async () =>
+			Response.json(
+				{ payload: "x".repeat(64 * 1024) },
+				{ status: error ? 500 : 200 },
+			)) as unknown as typeof fetch;
+		await expect(settingsApi.getUIPreferences()).rejects.toThrow();
+		await expect(settingsApi.updateUIPreferences({ fastModeDefault: true })).rejects.toThrow();
+	},
+);
 
 test("UI preference deadline applies even without a caller signal", async () => {
 	const timeout = AbortSignal.timeout;

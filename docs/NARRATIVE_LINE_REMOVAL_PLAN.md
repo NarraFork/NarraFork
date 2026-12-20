@@ -191,7 +191,7 @@
 
 ## 验证
 
-- 每个提交：`bunx tsgo --noEmit`、`bunx @biomejs/biome check .`，以及与改动相关的 `bun test --isolate <路径>`；全量交给 CI。
+- 每个提交：`bun run typecheck`、`bun run check`，以及与改动相关的 `bun test --isolate <路径>`；全量交给 CI。
 - 升级验证：在一份带章节数据的数据库副本上（不碰 `~/.narrafork/narrafork.db`）跑迁移和启动后的重建任务，核对：自己存了 cwd 的旧会话回到项目页；没存 cwd 的旧会话能打开并提示选目录；没有残留 `chapter_id` 引用；重复 `gitPath` 只给一个项目填了 `root_key`；磁盘上的 worktree 目录和章节分支仍在。PG 同样验证一遍。
 
 ## 风险

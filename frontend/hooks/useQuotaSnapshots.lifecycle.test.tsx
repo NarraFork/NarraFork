@@ -355,135 +355,136 @@ test("a normal GET updating another source does not discard the pending manual r
 	);
 });
 
-test.each([
-	"generation",
-	"credentials",
-	"component",
-])("%s changes cancel delayed manual refreshes", async (change) => {
-	const requests = deferredRefresh();
-	await mount(false);
-	const pending = mutation.mutateAsync({ groupId: "CommandCode" }).catch((error: unknown) => error);
-	await waitFor(() => requests.length > 0);
-	if (change === "generation") {
-		read.mockResolvedValue({ entries: [cli("B")] });
+test.each(["generation", "credentials", "component"])(
+	"%s changes cancel delayed manual refreshes",
+	async (change) => {
+		const requests = deferredRefresh();
+		await mount(false);
+		const pending = mutation
+			.mutateAsync({ groupId: "CommandCode" })
+			.catch((error: unknown) => error);
+		await waitFor(() => requests.length > 0);
+		if (change === "generation") {
+			read.mockResolvedValue({ entries: [cli("B")] });
+			await act(async () => {
+				await qc.fetchQuery({ ...quotaSnapshotsOptions(true, qc), staleTime: 0 });
+			});
+		} else if (change === "credentials") {
+			await act(async () => {
+				await invalidateQuotaSnapshots(qc);
+			});
+		} else await mount(false, 1, "B");
+		expect(requests[0]?.signal?.aborted).toBe(true);
 		await act(async () => {
-			await qc.fetchQuery({ ...quotaSnapshotsOptions(true, qc), staleTime: 0 });
+			requests[0]?.complete({ entries: [cli("A", known)] });
+			await pending;
 		});
-	} else if (change === "credentials") {
-		await act(async () => {
-			await invalidateQuotaSnapshots(qc);
-		});
-	} else await mount(false, 1, "B");
-	expect(requests[0]?.signal?.aborted).toBe(true);
-	await act(async () => {
-		requests[0]?.complete({ entries: [cli("A", known)] });
-		await pending;
-	});
-	expect(displayed()?.snapshot ?? null).toBeNull();
-});
+		expect(displayed()?.snapshot ?? null).toBeNull();
+	},
+);
 
-test.each([
-	"replacement",
-	"A→B→A",
-])("a pending manual refresh cannot overwrite the %s session's Root projection", async (change) => {
-	setToken("quota-session-old");
-	const entry: QuotaSnapshotEntry = {
-		...cli(),
-		groupId: "plain",
-		credentialId: "shared-key",
-		refreshOnRead: false,
-		generation: undefined,
-		snapshot: known,
-	};
-	qc.setQueryData(quotaSnapshotsReadKey(), { entries: [entry] });
-	const requests = deferredRefresh();
-	await mount(false);
-	const pending = mutation.mutateAsync({ groupId: "plain" }).catch((error: unknown) => error);
-	await waitFor(() => requests.length > 0);
-	const freshRoot: QuotaSnapshotsResponse = {
-		entries: [
-			{
+test.each(["replacement", "A→B→A"])(
+	"a pending manual refresh cannot overwrite the %s session's Root projection",
+	async (change) => {
+		setToken("quota-session-old");
+		const entry: QuotaSnapshotEntry = {
+			...cli(),
+			groupId: "plain",
+			credentialId: "shared-key",
+			refreshOnRead: false,
+			generation: undefined,
+			snapshot: known,
+		};
+		qc.setQueryData(quotaSnapshotsReadKey(), { entries: [entry] });
+		const requests = deferredRefresh();
+		await mount(false);
+		const pending = mutation.mutateAsync({ groupId: "plain" }).catch((error: unknown) => error);
+		await waitFor(() => requests.length > 0);
+		const freshRoot: QuotaSnapshotsResponse = {
+			entries: [
+				{
+					...entry,
+					snapshot: { ...known, balances: [{ unit: "credits", remaining: 9 }] },
+				},
+			],
+		};
+		await act(async () => {
+			setToken("quota-session-new");
+			if (change === "A→B→A") setToken("quota-session-old");
+			qc.setQueryData(quotaSnapshotsReadKey(), freshRoot);
+		});
+		await waitFor(() => visible?.entries[0]?.snapshot?.balances[0]?.remaining === 9);
+		// No edit invalidation or cancellation masks the session barrier being exercised.
+		expect(requests[0]?.signal?.aborted).toBe(false);
+		await act(async () => {
+			requests[0]?.complete({ entries: [entry] });
+			await pending;
+		});
+		expect(qc.getQueryData(quotaSnapshotsReadKey())).toEqual(freshRoot);
+		expect(visible).toEqual(freshRoot);
+	},
+);
+
+test.each(["A→B", "A→B→A"])(
+	"completed administrator Root snapshots cannot be reused after %s while the new HTTP read is pending",
+	async (change) => {
+		setToken("quota-admin-A");
+		const oldKey = quotaSnapshotsReadKey();
+		const administrator: QuotaSnapshotsResponse = {
+			entries: [
+				{
+					...cli(),
+					groupId: "admin-only",
+					templateId: "custom-api",
+					credentialId: "admin-key",
+					refreshOnRead: false,
+					generation: undefined,
+					snapshot: known,
+				},
+			],
+		};
+		const ordinary: QuotaSnapshotsResponse = {
+			entries: administrator.entries.map((entry) => ({
 				...entry,
-				snapshot: { ...known, balances: [{ unit: "credits", remaining: 9 }] },
-			},
-		],
-	};
-	await act(async () => {
-		setToken("quota-session-new");
-		if (change === "A→B→A") setToken("quota-session-old");
-		qc.setQueryData(quotaSnapshotsReadKey(), freshRoot);
-	});
-	await waitFor(() => visible?.entries[0]?.snapshot?.balances[0]?.remaining === 9);
-	// No edit invalidation or cancellation masks the session barrier being exercised.
-	expect(requests[0]?.signal?.aborted).toBe(false);
-	await act(async () => {
-		requests[0]?.complete({ entries: [entry] });
-		await pending;
-	});
-	expect(qc.getQueryData(quotaSnapshotsReadKey())).toEqual(freshRoot);
-	expect(visible).toEqual(freshRoot);
-});
-
-test.each([
-	"A→B",
-	"A→B→A",
-])("completed administrator Root snapshots cannot be reused after %s while the new HTTP read is pending", async (change) => {
-	setToken("quota-admin-A");
-	const oldKey = quotaSnapshotsReadKey();
-	const administrator: QuotaSnapshotsResponse = {
-		entries: [
-			{
-				...cli(),
-				groupId: "admin-only",
-				templateId: "custom-api",
-				credentialId: "admin-key",
-				refreshOnRead: false,
-				generation: undefined,
-				snapshot: known,
-			},
-		],
-	};
-	const ordinary: QuotaSnapshotsResponse = {
-		entries: administrator.entries.map((entry) => ({
-			...entry,
-			groupId: "current-user",
-			credentialId: "current-key",
-		})),
-	};
-	const nextHttp = Promise.withResolvers<Response>();
-	let requests = 0;
-	const http = spyOn(globalThis, "fetch").mockImplementation((async (url: unknown) => {
-		expect(String(url)).toEndWith("/api/quota-snapshots");
-		return ++requests === 1 ? Response.json(administrator) : nextHttp.promise;
-	}) as typeof fetch);
-	read.mockImplementation(quotaSnapshotsApi.quotaSnapshots);
-	try {
-		// Complete a real public HTTP read before mounting; its 30s freshness remains intact.
-		await qc.fetchQuery(quotaSnapshotsOptions(true, qc));
-		await mount(true);
-		await waitFor(() => visible?.entries[0]?.groupId === "admin-only");
-		expect(requests).toBe(1);
-		expect(qc.getQueryState(oldKey)?.status).toBe("success");
-		await act(async () => {
-			setToken("quota-user-B");
-			if (change === "A→B→A") setToken("quota-admin-A");
-		});
-		await waitFor(() => requests === 2);
-		const currentKey = quotaSnapshotsReadKey();
-		expect(currentKey).not.toEqual(oldKey);
-		expect(visible).toBeUndefined();
-		expect(qc.getQueryData(currentKey)).toBeUndefined();
-		// Retaining the old successful query proves this is isolation, not cache clearing.
-		expect(qc.getQueryData(oldKey)).toEqual(administrator);
-		await act(async () => nextHttp.resolve(Response.json(ordinary)));
-		await waitFor(() => visible?.entries[0]?.groupId === "current-user");
-		expect(qc.getQueryData(currentKey)).toEqual(ordinary);
-		expect(qc.getQueryData(oldKey)).toEqual(administrator);
-		expect(refresh).not.toHaveBeenCalled();
-	} finally {
-		http.mockRestore();
-	}
-});
+				groupId: "current-user",
+				credentialId: "current-key",
+			})),
+		};
+		const nextHttp = Promise.withResolvers<Response>();
+		let requests = 0;
+		const http = spyOn(globalThis, "fetch").mockImplementation((async (url: unknown) => {
+			expect(String(url)).toEndWith("/api/quota-snapshots");
+			return ++requests === 1 ? Response.json(administrator) : nextHttp.promise;
+		}) as typeof fetch);
+		read.mockImplementation(quotaSnapshotsApi.quotaSnapshots);
+		try {
+			// Complete a real public HTTP read before mounting; its 30s freshness remains intact.
+			await qc.fetchQuery(quotaSnapshotsOptions(true, qc));
+			await mount(true);
+			await waitFor(() => visible?.entries[0]?.groupId === "admin-only");
+			expect(requests).toBe(1);
+			expect(qc.getQueryState(oldKey)?.status).toBe("success");
+			await act(async () => {
+				setToken("quota-user-B");
+				if (change === "A→B→A") setToken("quota-admin-A");
+			});
+			await waitFor(() => requests === 2);
+			const currentKey = quotaSnapshotsReadKey();
+			expect(currentKey).not.toEqual(oldKey);
+			expect(visible).toBeUndefined();
+			expect(qc.getQueryData(currentKey)).toBeUndefined();
+			// Retaining the old successful query proves this is isolation, not cache clearing.
+			expect(qc.getQueryData(oldKey)).toEqual(administrator);
+			await act(async () => nextHttp.resolve(Response.json(ordinary)));
+			await waitFor(() => visible?.entries[0]?.groupId === "current-user");
+			expect(qc.getQueryData(currentKey)).toEqual(ordinary);
+			expect(qc.getQueryData(oldKey)).toEqual(administrator);
+			expect(refresh).not.toHaveBeenCalled();
+		} finally {
+			http.mockRestore();
+		}
+	},
+);
 
 test("a late Root GET cannot write through an A→B→A session barrier without cancellation", async () => {
 	setToken("quota-root-old");

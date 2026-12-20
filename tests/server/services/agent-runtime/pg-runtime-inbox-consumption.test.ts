@@ -178,9 +178,8 @@ async function journal(
 	process.env.NF_DATABASE_URL = url;
 
 	const inbox = await import("../../../../server/services/agent-runtime/inbox");
-	const { tryClaimExecution, getExecutionOwner } = await import(
-		"../../../../server/services/agent-runtime/ownership"
-	);
+	const { tryClaimExecution, getExecutionOwner } =
+		await import("../../../../server/services/agent-runtime/ownership");
 
 	const mailboxState = async (id: string) => {
 		const [row] = await client.db
@@ -327,9 +326,8 @@ async function journal(
 		executionIdentityVersion: 1,
 		createdAt: now,
 	});
-	const { createAgentMessageDelivery } = await import(
-		"../../../../server/services/agent-message-delivery"
-	);
+	const { createAgentMessageDelivery } =
+		await import("../../../../server/services/agent-message-delivery");
 	const deliveryText = "same words";
 	const delivery = createAgentMessageDelivery(
 		"pgc-main",

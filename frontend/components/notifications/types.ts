@@ -13,8 +13,7 @@ export { NOTIFICATION_CENTER_CHANGED_WS_TYPE } from "@shared/notification-center
 export type NotificationCenterFilter = "all" | "messages" | "subagents" | "permissions";
 export type NotificationCenterTab = "attention" | "activity";
 export type NotificationNavigateTarget =
-	| { type: "chat_room"; roomId: string }
-	| { type: "narrator"; narratorId: string };
+	{ type: "chat_room"; roomId: string } | { type: "narrator"; narratorId: string };
 
 export const notificationQueryKeys = {
 	root: ["notifications"] as const,

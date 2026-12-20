@@ -1,9 +1,9 @@
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
-import { ApiError, api } from "../lib/api";
+import { api, ApiError } from "../lib/api";
 import {
-	type SystemLifecycleStatus,
 	systemLifecycleNoticeQueryKey,
+	type SystemLifecycleStatus,
 	systemLifecycleStatusQueryKey,
 } from "../lib/api/system-lifecycle";
 import { narratorWSManager } from "../lib/narrator-ws-manager";

@@ -9,9 +9,9 @@ import {
 	FOLLOW_DEFAULT_MODEL,
 	FOLLOW_SUMMARY_MODEL,
 	groupModelsByProvider,
+	mergeModels,
 	type ModelAggregation,
 	type ModelOption,
-	mergeModels,
 	modelValue,
 } from "../lib/constants";
 import { followOptionLabel } from "../lib/follow-model-label";
@@ -68,7 +68,7 @@ export function getConfiguredFallbackModels(
 	settingsData: Record<string, unknown> | undefined,
 ): ConfiguredFallbackModel[] {
 	if (!settingsData) return [];
-	// biome-ignore lint/suspicious/noExplicitAny: settings response is a dynamic API entity
+	// settings response is a dynamic API entity
 	const settings = settingsData as any;
 	const results: ConfiguredFallbackModel[] = [];
 	const seen = new Set<string>();
@@ -344,7 +344,7 @@ export function useAllModels(enabled = true) {
 			const name = serverProviders[0]?.name ?? "OpenAI";
 			providerLabels[prefix] = name;
 			const models: ModelOption[] = [];
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+			// dynamic JSON structure
 			for (const m of settingsData.openaiModels as any[]) {
 				const opt: ModelOption = {
 					value: modelValue(prefix, m.id),

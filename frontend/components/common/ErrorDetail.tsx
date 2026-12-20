@@ -3,8 +3,8 @@ import { IconCheck, IconCopy } from "@tabler/icons-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
-	type DescribedApiError,
 	describeApiError,
+	type DescribedApiError,
 	hasDistinctRawMessage,
 } from "../../lib/api-error";
 import { CopyButton } from "./CopyButton";

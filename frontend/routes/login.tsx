@@ -30,7 +30,7 @@ import {
 	useSsoExchange,
 	useSsoProviders,
 } from "../hooks/useAuth";
-import { type ApiError, api, getToken } from "../lib/api";
+import { api, type ApiError, getToken } from "../lib/api";
 import {
 	isMfaChallenge,
 	isPasskeySupported,
@@ -181,7 +181,7 @@ function LoginPage() {
 
 	// Handle the SSO callback redirect: ?sso_code=… (exchange for a session) or
 	// ?sso_error=… (show a message). Runs once on mount.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: mount-only handler
+	// mount-only handler
 	useEffect(() => {
 		// Already authenticated (e.g. opened /login with a stale ?sso_code in a
 		// tab that's still logged in): skip exchange. The <Navigate> below handles

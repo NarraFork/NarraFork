@@ -1,7 +1,7 @@
 import {
 	DEFAULT_LOCALE,
-	LOCALE_DEFINITIONS,
 	type Locale,
+	LOCALE_DEFINITIONS,
 	type LocalizedValue,
 	normalizeLocale,
 	pickLocalizedValue,

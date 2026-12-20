@@ -24,8 +24,8 @@ import {
 	type DropZoneThresholds,
 	hitTestGroups,
 	intentToPosition,
-	type NativeDropEvent,
 	nativeContentPanelId,
+	type NativeDropEvent,
 	resolveNativeDrop,
 	toIndicator,
 } from "./drop-intent";
@@ -357,7 +357,7 @@ export function useDockviewDnd(options: UseDockviewDndOptions): UseDockviewDndRe
 			},
 			onDrop: (final, { api, target }) => {
 				if (isLocalPanelDrag(final, surfaceId)) {
-					// biome-ignore lint/style/noNonNullAssertion: isLocalPanelDrag requires panelId
+					// isLocalPanelDrag requires panelId
 					dropExistingPanel(api, final.panelId!, target);
 				} else {
 					onDropSubject?.(final, target);

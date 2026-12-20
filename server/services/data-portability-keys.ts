@@ -3,7 +3,7 @@ import { type BundleContents, openBundle, sealBundle } from "../lib/credential-t
 import type { CredentialTransferData } from "../lib/credential-transfer/kinds";
 import type { ExportedKey, ExportedKeys } from "../lib/sourcing/legacy-transfer";
 
-export const SEALED_KEYS_ENTRY = "provider-keys.sealed.json";
+export { SEALED_KEYS_ENTRY } from "./data-export-zip-protocol";
 export type { ExportedKey, ExportedKeys };
 
 type ProviderSection = Record<string, unknown>;

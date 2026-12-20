@@ -58,9 +58,8 @@ mock.module("../lib/i18n", () => ({
 	getUserLanguage: async () => "en",
 }));
 const { executionPolicyEngine } = await import("./execution-policy/engine");
-const { localBackend, setExecutorBackendResolver } = await import(
-	"../lib/agent/execution/registry"
-);
+const { localBackend, setExecutorBackendResolver } =
+	await import("../lib/agent/execution/registry");
 const { windowsPathSemantics } = await import("../lib/agent/execution/path-semantics");
 const {
 	activeNarrators,
@@ -496,36 +495,36 @@ describe("local authoritative workspace context", () => {
 		).rejects.toMatchObject({ statusCode: 409 });
 		expect(row.workspaceRevision).toBe(0);
 	});
-	test.each([
-		null,
-		"",
-	])("unselected legacy cwd (%s) is recovery metadata, never executable", async (cwd) => {
-		row.cwd = cwd;
-		const before = { ...row };
-		await expect(workspaceContextService.get("narrator")).rejects.toMatchObject({
-			code: "WORKSPACE_DIRECTORY_REQUIRED",
-		});
-		const metadata = await workspaceContextService.getForDirectorySwitch("narrator");
-		expect(metadata.cwd).toBe("");
-		expect(metadata.revision).toBe(0);
-		expect(metadata.git).toBeUndefined();
-		expect(metadata.capabilities.switchDirectory).toBe(true);
-		expect(await workspaceContextService.getForDirectorySwitch("narrator")).toEqual(metadata);
-		expect(row).toEqual(before);
-		await expect(workspaceContextService.get("narrator")).rejects.toMatchObject({
-			code: "WORKSPACE_DIRECTORY_REQUIRED",
-		});
+	test.each([null, ""])(
+		"unselected legacy cwd (%s) is recovery metadata, never executable",
+		async (cwd) => {
+			row.cwd = cwd;
+			const before = { ...row };
+			await expect(workspaceContextService.get("narrator")).rejects.toMatchObject({
+				code: "WORKSPACE_DIRECTORY_REQUIRED",
+			});
+			const metadata = await workspaceContextService.getForDirectorySwitch("narrator");
+			expect(metadata.cwd).toBe("");
+			expect(metadata.revision).toBe(0);
+			expect(metadata.git).toBeUndefined();
+			expect(metadata.capabilities.switchDirectory).toBe(true);
+			expect(await workspaceContextService.getForDirectorySwitch("narrator")).toEqual(metadata);
+			expect(row).toEqual(before);
+			await expect(workspaceContextService.get("narrator")).rejects.toMatchObject({
+				code: "WORKSPACE_DIRECTORY_REQUIRED",
+			});
 
-		const result = await change();
-		expect(result.previous).toEqual(metadata);
-		expect(result.current.contextKey).not.toBe(metadata.contextKey);
-		expect(result.current.revision).toBe(1);
-		expect(await workspaceContextService.get("narrator")).toEqual(result.current);
-		expect(row.cwd).toBe(join(root, "new"));
-		expect(row.workspaceContext).toEqual(result.current);
-		expect(events).toHaveLength(1);
-		expect(displayMessages).toHaveLength(1);
-	});
+			const result = await change();
+			expect(result.previous).toEqual(metadata);
+			expect(result.current.contextKey).not.toBe(metadata.contextKey);
+			expect(result.current.revision).toBe(1);
+			expect(await workspaceContextService.get("narrator")).toEqual(result.current);
+			expect(row.cwd).toBe(join(root, "new"));
+			expect(row.workspaceContext).toEqual(result.current);
+			expect(events).toHaveLength(1);
+			expect(displayMessages).toHaveLength(1);
+		},
+	);
 	test.each(["PATCH", "POST"])("HTTP %s repairs an unselected legacy cwd", async (method) => {
 		row.cwd = null;
 		const router = app();
@@ -657,36 +656,36 @@ describe("local authoritative workspace context", () => {
 		expect((await workspaceContextService.get("narrator")).cwd).toBe(join(root, "new"));
 		expect(events).toEqual([]);
 	});
-	test.each([
-		false,
-		true,
-	])("HTTP ignores an obsolete mismatched worktree key (Git target: %s)", async (gitTarget) => {
-		const cwd = join(root, "new");
-		if (gitTarget) {
-			const process = Bun.spawn(["git", "init", "--quiet", cwd], {
-				stdout: "ignore",
-				stderr: "ignore",
+	test.each([false, true])(
+		"HTTP ignores an obsolete mismatched worktree key (Git target: %s)",
+		async (gitTarget) => {
+			const cwd = join(root, "new");
+			if (gitTarget) {
+				const process = Bun.spawn(["git", "init", "--quiet", cwd], {
+					stdout: "ignore",
+					stderr: "ignore",
+				});
+				expect(await process.exited).toBe(0);
+			}
+			const response = await app().request("/api/narrators/narrator/workspace-context/switch", {
+				method: "POST",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({
+					expectedRevision: 0,
+					requestId: "obsolete-key",
+					target: { deviceId: "local", cwd },
+					expectedWorktreeKey: "wrong-current-worktree-key",
+				}),
 			});
-			expect(await process.exited).toBe(0);
-		}
-		const response = await app().request("/api/narrators/narrator/workspace-context/switch", {
-			method: "POST",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify({
-				expectedRevision: 0,
-				requestId: "obsolete-key",
-				target: { deviceId: "local", cwd },
-				expectedWorktreeKey: "wrong-current-worktree-key",
-			}),
-		});
-		expect(response.status).toBe(200);
-		const result = await response.json();
-		expect(result.changed).toBe(true);
-		expect(result.current.cwd).toBe(cwd);
-		expect(result.current.revision).toBe(1);
-		expect(Boolean(result.current.git)).toBe(gitTarget);
-		expect(row.cwd).toBe(cwd);
-	});
+			expect(response.status).toBe(200);
+			const result = await response.json();
+			expect(result.changed).toBe(true);
+			expect(result.current.cwd).toBe(cwd);
+			expect(result.current.revision).toBe(1);
+			expect(Boolean(result.current.git)).toBe(gitTarget);
+			expect(row.cwd).toBe(cwd);
+		},
+	);
 	test("HTTP read, switch and legacy PATCH all use the actual service", async () => {
 		const router = app();
 		const get = await router.request("/api/narrators/narrator/workspace-context");

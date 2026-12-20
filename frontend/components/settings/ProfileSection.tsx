@@ -15,7 +15,7 @@ export interface ProfileSectionProps {
 		| undefined;
 	handleAvatarFileSelected: (file: File | null) => void;
 	handleDeleteAvatar: () => void;
-	// biome-ignore lint/suspicious/noExplicitAny: mutation hook type
+	// mutation hook type
 	deleteAvatar: UseMutationResult<any, any, any, any>;
 }
 

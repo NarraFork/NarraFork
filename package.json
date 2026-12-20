@@ -4,7 +4,7 @@
 	"version": "0.9.20",
 	"private": true,
 	"license": "MPL-2.0",
-	"packageManager": "bun@1.4.5",
+	"packageManager": "bun@1.5.0",
 	"dependencies": {
 		"@babel/parser": "7.29.0",
 		"@chenglou/pretext": "^0.0.8",
@@ -46,7 +46,6 @@
 		"chardet": "^2.2.0",
 		"croner": "^10.0.1",
 		"dayjs": "^1.11.23",
-		"diff": "^8.0.4",
 		"discord.js": "^14.28.1",
 		"dockview-react": "^8.11.1",
 		"drizzle-orm": "^0.45.4",
@@ -98,10 +97,9 @@
 		"zod": "^4.6.7"
 	},
 	"devDependencies": {
-		"@biomejs/biome": "^2.4.12",
 		"@tanstack/router-plugin": "1.168.18",
 		"@types/archiver": "^7.0.0",
-		"@types/bun": "^1.4.5",
+		"@types/bun": "^1.5.0",
 		"@types/dagre": "^0.7.54",
 		"@types/katex": "^0.16.8",
 		"@types/qrcode": "^1.5.6",
@@ -109,7 +107,6 @@
 		"@types/react-dom": "^19.3.0",
 		"@types/sanitize-html": "^2.16.2",
 		"@types/ws": "^8.18.2",
-		"@typescript/native-preview": "^7.0.0-dev.20260421.1",
 		"@vitejs/plugin-react": "^6.3.1",
 		"better-sqlite3": "^12.9.0",
 		"drizzle-kit": "^0.31.10",
@@ -140,7 +137,7 @@
 		"build:macos-x64": "bun scripts/build-cross-platform.ts --platform=darwin-x64",
 		"build:windows": "bun scripts/build-cross-platform.ts --platform=windows",
 		"plugins:validate-release": "bun scripts/validate-plugin-release.ts",
-		"check": "bunx @biomejs/biome check .",
+		"check": "bun lint --quiet . && bun fmt --check .",
 		"db:generate": "bun scripts/generate-sqlite-migrations.ts",
 		"executor:protocol": "bun scripts/generate-executor-protocol.ts",
 		"db:generate:pg": "bun scripts/postgres-migrations.ts generate",
@@ -153,7 +150,7 @@
 		"dev:cold": "bun server/dev-all.ts --cold",
 		"dev:ts": "bun server/dev-all.ts",
 		"dev:frontend": "bunx vite --config frontend/vite.config.ts",
-		"format": "bunx @biomejs/biome check --write .",
+		"format": "bun fmt .",
 		"i18n:check": "bun server/scripts/check-i18n.ts",
 		"build:runtime": "bun scripts/build-runtime.ts",
 		"start": "bun server/dev-all.ts --production",
@@ -163,7 +160,7 @@
 		"smoke:dock": "bun scripts/smoke-narrator-dock.ts",
 		"smoke:dock:visual": "bun scripts/visualize-dock-drag.ts",
 		"benchmark:narrator-history": "bun server/scripts/benchmark-narrator-history.ts",
-		"typecheck": "tsgo --noEmit",
+		"typecheck": "bun check --no-script",
 		"test:watch": "bun test --isolate --watch",
 		"build:builtin-plugins": "bun scripts/generate-builtin-plugins.ts"
 	},
@@ -172,6 +169,7 @@
 		"tree-sitter-bash"
 	],
 	"overrides": {
+		"diff": "file:./frontend/build/router-log-diff",
 		"katex": "0.18.2",
 		"prosemirror-view": "1.42.3",
 		"undici": "6.29.1"

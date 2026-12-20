@@ -1,18 +1,18 @@
 import { COMMUNICATION_PREVIEW_MAX_CHARS, limitCommunicationPreview } from "../communication-tool";
 import { knowledgeExcerpt } from "../knowledge-excerpt";
-import { blockAtIndex, type MessageWithBody, messageBody } from "../narrator-blocks/message-blocks";
+import { blockAtIndex, messageBody, type MessageWithBody } from "../narrator-blocks/message-blocks";
 import { contextBlockViews, injectionBlockViews } from "../native-injection";
 import { type ContextUpdateBlockLike, contextUpdateKeys } from "../prefix-context";
 import {
 	readSideCarBody,
 	type SideCarBody,
-	type SideCarKnowledgeHit,
 	sideCarBodyToPlainText,
+	type SideCarKnowledgeHit,
 } from "../sidecar-body";
 import {
-	type WatchNoticeOutcome,
 	watchNoticeFromTask,
 	watchNoticeIdentity,
+	type WatchNoticeOutcome,
 } from "../watch-command";
 import type { InjectionTarget } from "./injection-target";
 import { hasContextUpdateTaskNotice } from "./task-notice";

@@ -24,9 +24,8 @@ process.env.NARRAFORK_ALLOW_MULTIPLE = "1";
 
 const { db, sqlite } = await import("../../../db");
 const { eq, sql } = await import("drizzle-orm");
-const { narratorWorktreeResources, teamWorkEvents, teamWorkItems } = await import(
-	"../../../db/schema"
-);
+const { narratorWorktreeResources, teamWorkEvents, teamWorkItems } =
+	await import("../../../db/schema");
 const { AppError } = await import("../../../lib/errors");
 const { setGitHardeningProbeForTests } = await import("../../../lib/git-exec-hardening");
 const { generateId } = await import("../../../lib/id");

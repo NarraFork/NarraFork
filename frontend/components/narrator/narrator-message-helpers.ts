@@ -4,9 +4,9 @@ import {
 	createSourceText,
 	nextSourceEpoch,
 	reconcileSourceText,
+	safeSourceSliceStart,
 	type SourceTextRange,
 	type SourceTextSnapshot,
-	safeSourceSliceStart,
 } from "@shared/pretext-layout/source-text";
 import { copyStreamingEditInput } from "@shared/streaming-edit-origin";
 import type { ToolProgressPayload } from "@shared/tool-progress";

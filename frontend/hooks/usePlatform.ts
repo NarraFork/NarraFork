@@ -43,21 +43,10 @@ export interface RuntimeEnvironmentInfo {
 }
 
 export type GatewayPlatform =
-	| "telegram"
-	| "discord"
-	| "slack"
-	| "feishu"
-	| "webhook"
-	| "weixin"
-	| "qqbot";
+	"telegram" | "discord" | "slack" | "feishu" | "webhook" | "weixin" | "qqbot";
 
 export type ProviderCapabilityKey =
-	| "openai"
-	| "anthropic"
-	| "nug"
-	| "codex"
-	| "CommandCode"
-	| "gemini";
+	"openai" | "anthropic" | "nug" | "codex" | "CommandCode" | "gemini";
 
 interface FeatureCapability {
 	supported?: boolean;
@@ -324,8 +313,7 @@ export function useNarratorBrowserSessionsCapability(): typeof NARRATOR_BROWSER_
  * so this is `undefined` and `NarratorDetailsPanel` keeps its default behaviour.
  */
 export function useNarratorContainerBrowserToolAutoEnableCapability():
-	| ContainerBrowserToolAutoEnableCapability
-	| undefined {
+	ContainerBrowserToolAutoEnableCapability | undefined {
 	return undefined;
 }
 

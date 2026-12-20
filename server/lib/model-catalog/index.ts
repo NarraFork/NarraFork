@@ -41,10 +41,10 @@ import { resolveNugModelMeta } from "../nug-model-cache";
 import type { NarraForkSettings } from "../settings/types";
 import { sanitizeCatalogErrorText } from "./error-text";
 import {
-	type LegacyModelCard,
 	legacyCardMetadata,
 	legacyLocalToRaw,
 	legacyMetadataToRaw,
+	type LegacyModelCard,
 	WINDOW_BINDING_PREFIX,
 } from "./legacy-v1";
 import {
@@ -122,8 +122,7 @@ active = loadCatalog(catalogPath) ?? bundled;
 pending = loadCatalog(pendingPath);
 try {
 	const status = readJSON(statusPath) as
-		| { lastCheckedAt?: string; lastError?: string; etag?: string }
-		| undefined;
+		{ lastCheckedAt?: string; lastError?: string; etag?: string } | undefined;
 	lastCheckedAt = status?.lastCheckedAt;
 	lastError ??= status?.lastError;
 	etag = status?.etag;
@@ -180,8 +179,7 @@ function parseOverrideMap(value: unknown, label: string): Map<string, ModelOverr
 function loadOverrides(): OverrideState {
 	try {
 		const stored = readJSON(overridesPath) as
-			| { revision?: number; models?: unknown; connections?: unknown }
-			| undefined;
+			{ revision?: number; models?: unknown; connections?: unknown } | undefined;
 		return {
 			revision: Number.isSafeInteger(stored?.revision) ? (stored!.revision as number) : 0,
 			models: parseOverrideMap(stored?.models, "model"),

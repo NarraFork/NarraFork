@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ApiError, apiBase, request } from "../../lib/api/client";
+import { apiBase, ApiError, request } from "../../lib/api/client";
 import type { PluginUiSessionContext } from "./PluginUiSurfaceContext";
 import type { JsonValue, PluginDockPanelParams, UiRpcRequest } from "./protocol";
 import { isJsonValue, uiRpcErrorCodeSchema, uiRpcErrorSchema } from "./protocol";

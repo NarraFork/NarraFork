@@ -27,19 +27,19 @@ type MutationOptions<TInput> = {
 	retry: boolean;
 };
 function projectImport(projectId: string) {
-	// biome-ignore lint/correctness/useHookAtTopLevel: React Query exposes the hook's actual callbacks in this test.
+	// eslint-disable-next-line react-hooks/rules-of-hooks -- React Query exposes the hook's actual callbacks in this test.
 	return useImportProjectSkill(projectId) as unknown as MutationOptions<ImportInput>;
 }
 function globalImport() {
-	// biome-ignore lint/correctness/useHookAtTopLevel: React Query exposes the hook's actual callbacks in this test.
+	// eslint-disable-next-line react-hooks/rules-of-hooks -- React Query exposes the hook's actual callbacks in this test.
 	return useImportGlobalSkill() as unknown as MutationOptions<ImportInput>;
 }
 function projectUpdate(projectId: string) {
-	// biome-ignore lint/correctness/useHookAtTopLevel: React Query exposes the hook's actual callbacks in this test.
+	// eslint-disable-next-line react-hooks/rules-of-hooks -- React Query exposes the hook's actual callbacks in this test.
 	return useUpdateProjectSkillFromUrl(projectId) as unknown as MutationOptions<UpdateInput>;
 }
 function globalUpdate() {
-	// biome-ignore lint/correctness/useHookAtTopLevel: React Query exposes the hook's actual callbacks in this test.
+	// eslint-disable-next-line react-hooks/rules-of-hooks -- React Query exposes the hook's actual callbacks in this test.
 	return useUpdateGlobalSkillFromUrl() as unknown as MutationOptions<UpdateInput>;
 }
 const skill: Skill = {

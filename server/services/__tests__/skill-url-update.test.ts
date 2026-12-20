@@ -211,24 +211,24 @@ describe("skill update from a link", () => {
 		expect(calls).toHaveLength(0);
 	});
 
-	test.each([
-		"edit",
-		"delete",
-	] as const)("concurrent %s cannot be overwritten by an older link download", async (action) => {
-		fixture({ "SKILL.md": markdown() });
-		await importProjectSkill(root, url);
-		const gate = latch();
-		fixture({ "SKILL.md": markdown("stale") }, gate.gate);
-		const outcome = updateProjectSkillFromUrl(root, name, url).catch((error) => error);
-		await gate.started;
-		if (action === "edit") await updateProjectSkill(root, name, name, "edited", "new local body");
-		else await deleteProjectSkill(root, name);
-		gate.release();
-		expect(await outcome).toBeInstanceOf(Error);
-		const skill = (await loadProjectSkills(root)).find((s) => s.name === name);
-		if (action === "edit") expect(skill?.content).toBe("new local body");
-		else expect(skill).toBeUndefined();
-	});
+	test.each(["edit", "delete"] as const)(
+		"concurrent %s cannot be overwritten by an older link download",
+		async (action) => {
+			fixture({ "SKILL.md": markdown() });
+			await importProjectSkill(root, url);
+			const gate = latch();
+			fixture({ "SKILL.md": markdown("stale") }, gate.gate);
+			const outcome = updateProjectSkillFromUrl(root, name, url).catch((error) => error);
+			await gate.started;
+			if (action === "edit") await updateProjectSkill(root, name, name, "edited", "new local body");
+			else await deleteProjectSkill(root, name);
+			gate.release();
+			expect(await outcome).toBeInstanceOf(Error);
+			const skill = (await loadProjectSkills(root)).find((s) => s.name === name);
+			if (action === "edit") expect(skill?.content).toBe("new local body");
+			else expect(skill).toBeUndefined();
+		},
+	);
 
 	test("changing enabled state during download prevents stale publishing", async () => {
 		fixture({ "SKILL.md": markdown() });

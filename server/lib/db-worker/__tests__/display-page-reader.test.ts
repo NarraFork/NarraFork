@@ -48,9 +48,7 @@ const NUMERIC_MESSAGE_FIELDS = new Set(
 const NUMERIC_TOOL_FIELDS = new Set(
 	`modelRevision inputChars outputChars runtimeGeneration durationMs executionIdentityVersion
 	executionAttempt inputTokens outputTokens cacheCreationTokens cacheReadTokens cacheCreation5mTokens
-	cacheCreation1hTokens inputCost outputCost cacheCreationCost cacheReadCost totalCost`.split(
-		/\s+/,
-	),
+	cacheCreation1hTokens inputCost outputCost cacheCreationCost cacheReadCost totalCost`.split(/\s+/),
 );
 
 /** The ledger's columns: a call's result (`outputJson`) is its narrator_tool_outputs row. */
@@ -512,146 +510,146 @@ test("display settlement keeps real early and late failure codes instead of cloc
 	}
 });
 
-test.each([
-	false,
-	true,
-])("display failure diagnostics never expose driver data or change the 503 when sink throws=%s", async (throws) => {
-	const secret = "PRIVATE_DRIVER_SENTINEL /private/display.db";
-	const original = Object.assign(new Error(secret), {
-		code: "PRIVATE_CODE /private/query",
-		name: secret,
-	});
-	original.stack = `Error: ${secret}\n    at /private/worker-entry.ts:7:4`;
-	const warn = spyOn(logger, "warn").mockImplementation(() => {
-		if (throws) throw new Error("PRIVATE_LOG_FAILURE");
-	});
-	try {
-		const port: NarratorDisplayPagePort = {
-			execution: "off-main",
-			async readMessages() {
-				throw original;
-			},
-		};
-		const actual = await failureOf(
-			readNarratorDisplayMessages({ backend: "postgres", port }, ["message-1"], { ioBudget: 32 }),
-		);
-		expect(actual).toMatchObject({ statusCode: 503, code: "DISPLAY_PAGE_READER_UNAVAILABLE" });
-		expect(warn).toHaveBeenCalledTimes(1);
-		expect(warn.mock.calls[0]?.[0]).toBe("History display read failed");
-		expect(warn.mock.calls[0]?.[1]).toMatchObject({ kind: "display-page", outcome: "error" });
-		const logged = JSON.stringify(warn.mock.calls);
-		for (const value of [
-			"PRIVATE_DRIVER_SENTINEL",
-			"PRIVATE_CODE",
-			"PRIVATE_LOG_FAILURE",
-			"/private/",
-			"worker-entry.ts",
-		])
-			expect(logged).not.toContain(value);
-		for (const value of Object.values(warn.mock.calls[0]?.[1] ?? {}))
-			expect(
-				value === undefined ||
-					typeof value === "string" ||
-					typeof value === "number" ||
-					typeof value === "boolean",
-			).toBe(true);
-	} finally {
-		warn.mockRestore();
-	}
-});
+test.each([false, true])(
+	"display failure diagnostics never expose driver data or change the 503 when sink throws=%s",
+	async (throws) => {
+		const secret = "PRIVATE_DRIVER_SENTINEL /private/display.db";
+		const original = Object.assign(new Error(secret), {
+			code: "PRIVATE_CODE /private/query",
+			name: secret,
+		});
+		original.stack = `Error: ${secret}\n    at /private/worker-entry.ts:7:4`;
+		const warn = spyOn(logger, "warn").mockImplementation(() => {
+			if (throws) throw new Error("PRIVATE_LOG_FAILURE");
+		});
+		try {
+			const port: NarratorDisplayPagePort = {
+				execution: "off-main",
+				async readMessages() {
+					throw original;
+				},
+			};
+			const actual = await failureOf(
+				readNarratorDisplayMessages({ backend: "postgres", port }, ["message-1"], { ioBudget: 32 }),
+			);
+			expect(actual).toMatchObject({ statusCode: 503, code: "DISPLAY_PAGE_READER_UNAVAILABLE" });
+			expect(warn).toHaveBeenCalledTimes(1);
+			expect(warn.mock.calls[0]?.[0]).toBe("History display read failed");
+			expect(warn.mock.calls[0]?.[1]).toMatchObject({ kind: "display-page", outcome: "error" });
+			const logged = JSON.stringify(warn.mock.calls);
+			for (const value of [
+				"PRIVATE_DRIVER_SENTINEL",
+				"PRIVATE_CODE",
+				"PRIVATE_LOG_FAILURE",
+				"/private/",
+				"worker-entry.ts",
+			])
+				expect(logged).not.toContain(value);
+			for (const value of Object.values(warn.mock.calls[0]?.[1] ?? {}))
+				expect(
+					value === undefined ||
+						typeof value === "string" ||
+						typeof value === "number" ||
+						typeof value === "boolean",
+				).toBe(true);
+		} finally {
+			warn.mockRestore();
+		}
+	},
+);
 describe("bounded display tool IO", () => {
 	const history = (ids = ["message-1"], ioBudget = 8192) =>
 		runDisplayPageQuery(writer, { ...request(ids), ioBudget, boundedHistory: true });
 
-	test.each([
-		"insert",
-		"replace",
-	])("%s caps both IO fields in SQL; preview is independent of page and attempt order", async (layout) => {
-		message(writer);
-		message(writer, "neighbor");
-		const bulk = String.fromCodePoint(0x20000).repeat(80_000);
-		const command = `run "file"\n\\path ${bulk}`;
-		const output = JSON.stringify({
-			_text: `ok\t"done"\\`,
-			_metadata: { private: `SECRET${bulk}` },
-		});
-		tool(writer, "discarded", { executionAttempt: 1 });
-		writer.run(
-			"UPDATE narrator_tool_outputs SET output_json='discarded invalid JSON' WHERE tool_call_id='discarded'",
-		);
-		tool(writer, "chosen", {
-			inputJson: { description: "describe", command },
-			outputJson: layout === "replace" ? "stale previous result" : null,
-			executionAttempt: 2,
-			executionDeviceId: "remote",
-			executionCwd: "/workspace",
-			deviceSelectionSource: "explicit",
-		});
-		if (layout === "insert")
-			writer.run("INSERT INTO narrator_tool_outputs VALUES ('chosen', ?)", [output]);
-		else
-			writer.run("UPDATE narrator_tool_outputs SET output_json=? WHERE tool_call_id='chosen'", [
-				output,
-			]);
-		for (const column of ["input_json", "output_json"] as const) {
-			const { selection, storedBytes } = boundedToolColumnSql("tc", column, "sqlite");
-			const raw = writer
-				.query<{ inputJson?: string; outputJson?: string; bytes: number }, []>(
-					`SELECT ${selection}, ${storedBytes} AS bytes FROM narrator_tool_calls tc WHERE id='chosen'`,
-				)
-				.get();
-			expect(raw).toBeTruthy();
-			const picked = Buffer.byteLength(raw?.inputJson ?? raw?.outputJson ?? "");
-			expect(picked).toBeGreaterThan(8192);
-			expect(picked).toBeLessThanOrEqual(raw?.bytes ?? 0);
-			expect(raw?.bytes).toBeLessThan(40 * 1024);
-		}
-		const maxRawBytes = 80 * 1024;
-		expect(() => runDisplayPageQuery(writer, { ...request(), maxRawBytes })).toThrow("raw UTF-8");
-		const [target] = await readNarratorDisplayMessages(
-			{ backend: "sqlite", dbPath },
-			["message-1"],
-			{
-				ioBudget: 64,
-				maxRawBytes,
-				boundedHistory: true,
-			},
-		);
-		expect(target.toolCalls).toHaveLength(1);
-		const tc = target.toolCalls[0];
-		expect(tc).toMatchObject({
-			id: "chosen",
-			executionAttempt: 2,
-			executionTarget: { deviceId: "remote" },
-			inputJson: {
-				description: "describe",
-				// A 64-code-unit cut would split the last surrogate pair.
-				command: { _truncated: true, preview: command.slice(0, 63) },
-			},
-			outputJson: {
+	test.each(["insert", "replace"])(
+		"%s caps both IO fields in SQL; preview is independent of page and attempt order",
+		async (layout) => {
+			message(writer);
+			message(writer, "neighbor");
+			const bulk = String.fromCodePoint(0x20000).repeat(80_000);
+			const command = `run "file"\n\\path ${bulk}`;
+			const output = JSON.stringify({
 				_text: `ok\t"done"\\`,
-				_omitted: { _truncated: true, preview: "", fullLength: Buffer.byteLength(output) },
-			},
-		});
-		expect(JSON.stringify(tc)).not.toContain("SECRET");
-		expect(JSON.stringify(tc)).not.toContain("stale previous");
-		expect(Object.hasOwn(tc, "_inputJsonBytes")).toBe(false);
-		for (const ids of [
-			["neighbor", target.id],
-			[target.id, "neighbor"],
-		]) {
-			const page = history(ids, 64);
-			expect(page.messages[ids.indexOf(target.id)].toolCalls).toEqual(target.toolCalls);
-			expect(page.rawBytes).toBeLessThan(maxRawBytes);
-			expect(() =>
-				runDisplayPageQuery(writer, {
-					...request(ids),
-					maxRawBytes: page.rawBytes - 1,
+				_metadata: { private: `SECRET${bulk}` },
+			});
+			tool(writer, "discarded", { executionAttempt: 1 });
+			writer.run(
+				"UPDATE narrator_tool_outputs SET output_json='discarded invalid JSON' WHERE tool_call_id='discarded'",
+			);
+			tool(writer, "chosen", {
+				inputJson: { description: "describe", command },
+				outputJson: layout === "replace" ? "stale previous result" : null,
+				executionAttempt: 2,
+				executionDeviceId: "remote",
+				executionCwd: "/workspace",
+				deviceSelectionSource: "explicit",
+			});
+			if (layout === "insert")
+				writer.run("INSERT INTO narrator_tool_outputs VALUES ('chosen', ?)", [output]);
+			else
+				writer.run("UPDATE narrator_tool_outputs SET output_json=? WHERE tool_call_id='chosen'", [
+					output,
+				]);
+			for (const column of ["input_json", "output_json"] as const) {
+				const { selection, storedBytes } = boundedToolColumnSql("tc", column, "sqlite");
+				const raw = writer
+					.query<{ inputJson?: string; outputJson?: string; bytes: number }, []>(
+						`SELECT ${selection}, ${storedBytes} AS bytes FROM narrator_tool_calls tc WHERE id='chosen'`,
+					)
+					.get();
+				expect(raw).toBeTruthy();
+				const picked = Buffer.byteLength(raw?.inputJson ?? raw?.outputJson ?? "");
+				expect(picked).toBeGreaterThan(8192);
+				expect(picked).toBeLessThanOrEqual(raw?.bytes ?? 0);
+				expect(raw?.bytes).toBeLessThan(40 * 1024);
+			}
+			const maxRawBytes = 80 * 1024;
+			expect(() => runDisplayPageQuery(writer, { ...request(), maxRawBytes })).toThrow("raw UTF-8");
+			const [target] = await readNarratorDisplayMessages(
+				{ backend: "sqlite", dbPath },
+				["message-1"],
+				{
+					ioBudget: 64,
+					maxRawBytes,
 					boundedHistory: true,
-				}),
-			).toThrow("raw UTF-8");
-		}
-	});
+				},
+			);
+			expect(target.toolCalls).toHaveLength(1);
+			const tc = target.toolCalls[0];
+			expect(tc).toMatchObject({
+				id: "chosen",
+				executionAttempt: 2,
+				executionTarget: { deviceId: "remote" },
+				inputJson: {
+					description: "describe",
+					// A 64-code-unit cut would split the last surrogate pair.
+					command: { _truncated: true, preview: command.slice(0, 63) },
+				},
+				outputJson: {
+					_text: `ok\t"done"\\`,
+					_omitted: { _truncated: true, preview: "", fullLength: Buffer.byteLength(output) },
+				},
+			});
+			expect(JSON.stringify(tc)).not.toContain("SECRET");
+			expect(JSON.stringify(tc)).not.toContain("stale previous");
+			expect(Object.hasOwn(tc, "_inputJsonBytes")).toBe(false);
+			for (const ids of [
+				["neighbor", target.id],
+				[target.id, "neighbor"],
+			]) {
+				const page = history(ids, 64);
+				expect(page.messages[ids.indexOf(target.id)].toolCalls).toEqual(target.toolCalls);
+				expect(page.rawBytes).toBeLessThan(maxRawBytes);
+				expect(() =>
+					runDisplayPageQuery(writer, {
+						...request(ids),
+						maxRawBytes: page.rawBytes - 1,
+						boundedHistory: true,
+					}),
+				).toThrow("raw UTF-8");
+			}
+		},
+	);
 
 	test("ordinary strings retain text but nested metadata and invalid shapes cannot become result text", () => {
 		message(writer);
@@ -731,45 +729,44 @@ describe("bounded display tool IO", () => {
 		expect(write.inputJson).toMatchObject({ file_path: "/a", content: { _truncated: true } });
 	});
 
-	test.each([
-		"flag",
-		"marker",
-		"flag-and-marker",
-		"block",
-	])("%s tombstone hides both provider copies and retained replay input", (source) => {
-		const input = { content: "RETAINED_PRIVATE" };
-		const block = {
-			type: "tool_use",
-			id: "call-1",
-			name: "Write",
-			input,
-			inputJson: input,
-			_metadata: input,
-		};
-		message(writer, "message-1", {
-			contentJson: [{ ...block, payloadCleared: source === "block" }],
-			originalContentJson: [block],
-		});
-		const marker = clearedToolOutput("2026-06-01T00:00:00.000Z");
-		tool(writer, "retained", {
-			toolName: "Write",
-			inputJson: input,
-			outputCleared: source === "flag" || source === "flag-and-marker",
-			outputJson: source === "marker" || source === "flag-and-marker" ? marker : "RETAINED_PRIVATE",
-		});
-		if (source !== "block")
-			writer.run("UPDATE narrator_tool_calls SET input_json='invalid replay JSON'");
-		const [row] = history(["message-1"], 4).messages;
-		expect(JSON.stringify(row)).not.toContain("RETAINED_PRIVATE");
-		expect(row.toolCalls[0].inputJson).toBeNull();
-		expect(row.toolCalls[0].outputJson).toEqual(
-			source === "marker" || source === "flag-and-marker" ? marker : clearedToolOutput(""),
-		);
-		expect(row.contentJson).toEqual([
-			{ type: "tool_use", id: "call-1", name: "Write", input: {}, payloadCleared: true },
-		]);
-		expect(row.originalContentJson).toEqual(row.contentJson);
-	});
+	test.each(["flag", "marker", "flag-and-marker", "block"])(
+		"%s tombstone hides both provider copies and retained replay input",
+		(source) => {
+			const input = { content: "RETAINED_PRIVATE" };
+			const block = {
+				type: "tool_use",
+				id: "call-1",
+				name: "Write",
+				input,
+				inputJson: input,
+				_metadata: input,
+			};
+			message(writer, "message-1", {
+				contentJson: [{ ...block, payloadCleared: source === "block" }],
+				originalContentJson: [block],
+			});
+			const marker = clearedToolOutput("2026-06-01T00:00:00.000Z");
+			tool(writer, "retained", {
+				toolName: "Write",
+				inputJson: input,
+				outputCleared: source === "flag" || source === "flag-and-marker",
+				outputJson:
+					source === "marker" || source === "flag-and-marker" ? marker : "RETAINED_PRIVATE",
+			});
+			if (source !== "block")
+				writer.run("UPDATE narrator_tool_calls SET input_json='invalid replay JSON'");
+			const [row] = history(["message-1"], 4).messages;
+			expect(JSON.stringify(row)).not.toContain("RETAINED_PRIVATE");
+			expect(row.toolCalls[0].inputJson).toBeNull();
+			expect(row.toolCalls[0].outputJson).toEqual(
+				source === "marker" || source === "flag-and-marker" ? marker : clearedToolOutput(""),
+			);
+			expect(row.contentJson).toEqual([
+				{ type: "tool_use", id: "call-1", name: "Write", input: {}, payloadCleared: true },
+			]);
+			expect(row.originalContentJson).toEqual(row.contentJson);
+		},
+	);
 });
 
 describe("real readonly display page worker", () => {

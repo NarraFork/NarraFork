@@ -37,13 +37,11 @@ process.env.NARRAFORK_ALLOW_MULTIPLE = "1";
 // import time and must not touch the developer's real instance.
 const { narratorRoutes } = await import("../narrators");
 const { db } = await import("../../db");
-const { narrators, users, narratorMessages, narratorMessageRefs, narratorToolCalls } = await import(
-	"../../db/schema"
-);
+const { narrators, users, narratorMessages, narratorMessageRefs, narratorToolCalls } =
+	await import("../../db/schema");
 const { generateId } = await import("../../lib/id");
-const { activeNarrators, pendingPermissions } = await import(
-	"../../services/narrator-session-state"
-);
+const { activeNarrators, pendingPermissions } =
+	await import("../../services/narrator-session-state");
 type ActiveNarrator = import("../../services/narrator-session-state").ActiveNarrator;
 
 afterAll(() => {
@@ -240,14 +238,17 @@ describe("the narrator itself running", () => {
 	test.each([
 		["/messages/m?skipRevert=0", undefined],
 		["/blocks", { blockIds: ["m:0"], skipRevert: false }],
-	] as const)("an unplanned file-restoring deletion (%s) is refused before interrupting", async (path, body) => {
-		const session = registerBusyLoop(narratorId, WORKTREE);
-		const response = await del(`/${narratorId}${path}`, body);
-		expect(response.status).toBe(409);
-		expect(((await response.json()) as { code?: string }).code).toBe("FILE_HISTORY_DISABLED");
-		expect(session.abortController.signal.aborted).toBe(false);
-		expect(session._loopRunning).toBe(true);
-	});
+	] as const)(
+		"an unplanned file-restoring deletion (%s) is refused before interrupting",
+		async (path, body) => {
+			const session = registerBusyLoop(narratorId, WORKTREE);
+			const response = await del(`/${narratorId}${path}`, body);
+			expect(response.status).toBe(409);
+			expect(((await response.json()) as { code?: string }).code).toBe("FILE_HISTORY_DISABLED");
+			expect(session.abortController.signal.aborted).toBe(false);
+			expect(session._loopRunning).toBe(true);
+		},
+	);
 
 	test("a loop parked on a pending permission is released, not waited on forever", async () => {
 		const session = registerBusyLoop(narratorId, WORKTREE);

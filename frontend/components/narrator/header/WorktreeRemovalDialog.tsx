@@ -1,4 +1,4 @@
-import { ApiError, api } from "@frontend/lib/api";
+import { api, ApiError } from "@frontend/lib/api";
 import {
 	Alert,
 	Badge,

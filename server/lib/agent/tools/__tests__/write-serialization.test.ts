@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import * as diffWorker from "../../../diff-worker/client";
 import type { ExecutionBackend } from "../../execution/backend";
 import { posixPathSemantics } from "../../execution/path-semantics";
 import type { ToolContext } from "../../types";
@@ -101,6 +102,47 @@ test("general remote Write retains payloads above conditional-write's 2 MB cap",
 	);
 	expect(result.isError).not.toBe(true);
 	expect(f.files.get("/remote/new/deep/large.txt")?.byteLength).toBe(content.length);
+	expect(result.metadata).not.toHaveProperty("linesAdded");
+	expect(result.metadata).not.toHaveProperty("linesRemoved");
+});
+
+test("a late cancellation skips the diff but preserves an applied remote Write", async () => {
+	const f = fixture();
+	const controller = new AbortController();
+	const pending = writeTool.execute(
+		{ file_path: "/remote/a.txt", content: "new" },
+		{ ...f.context(), signal: controller.signal },
+	);
+	await f.entered.promise;
+	controller.abort();
+	f.release.resolve();
+	const result = await pending;
+	expect(new TextDecoder().decode(f.files.get("/remote/a.txt"))).toBe("new");
+	expect(result.isError).not.toBe(true);
+	expect(result.metadata?.diskOutcome).toBe("applied");
+	expect(result.metadata).not.toHaveProperty("linesAdded");
+	expect(result.metadata).not.toHaveProperty("linesRemoved");
+});
+
+test("a failed diff after remote dispatch keeps the applied Edit receipt", async () => {
+	const f = fixture();
+	const ctx = f.context();
+	const dispatch = spyOn(diffWorker, "runDiffTask").mockRejectedValue(new Error("worker timeout"));
+	try {
+		f.release.resolve();
+		const result = await editTool.execute(
+			{ file_path: "/remote/a.txt", old_string: "old", new_string: "new" },
+			ctx,
+		);
+		expect(new TextDecoder().decode(f.files.get("/remote/a.txt"))).toBe("new");
+		expect(result.isError).not.toBe(true);
+		expect(result.metadata?.diskOutcome).toBe("applied");
+		expect(result.metadata).not.toHaveProperty("linesAdded");
+		expect(result.metadata).not.toHaveProperty("linesRemoved");
+		expect(dispatch.mock.calls[0]?.[1]?.signal).toBe(ctx.signal);
+	} finally {
+		dispatch.mockRestore();
+	}
 });
 
 test("remote wait cancellation leaves the active writer intact", async () => {

@@ -5,12 +5,12 @@ import { usePluginUiSurface } from "../../plugins/PluginUiSurfaceContext";
 import { PathRulesPopover } from "../interaction/PathRulesPopover";
 import { NarratorLodMenu } from "../lod/NarratorLodMenu";
 import { ExecutionDeviceMenu } from "../model/ExecutionDeviceMenu";
-import type { NarratorStatusToolbarAction } from "./NarratorStatusToolbar";
 import {
 	type NarratorToolbarBadgeCounts,
 	resolveNarratorToolbarBadge,
 } from "./narrator-toolbar-badges";
 import type { NarratorToolbarItemDef } from "./narrator-toolbar-items";
+import type { NarratorStatusToolbarAction } from "./NarratorStatusToolbar";
 import type { UseHeaderToolbarOptions, UseHeaderToolbarResult } from "./use-header-toolbar";
 
 export type ToolbarInlineControls = Pick<

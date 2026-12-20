@@ -364,37 +364,37 @@ test("refuses an existing lock without touching package or invoking a child", as
 	expect(existsSync(join(options.root, "invocation.json"))).toBe(false);
 });
 
-test.each([
-	"SIGINT",
-	"SIGTERM",
-] as const)("forwards %s only to its build child and restores package", async (signal) => {
-	const options = fixture("signal");
-	const launcher = join(options.root, "launcher.ts");
-	writeFileSync(
-		launcher,
-		`import { buildAlpha } from ${JSON.stringify(join(ROOT, "scripts/build-alpha.ts"))};
+test.each(["SIGINT", "SIGTERM"] as const)(
+	"forwards %s only to its build child and restores package",
+	async (signal) => {
+		const options = fixture("signal");
+		const launcher = join(options.root, "launcher.ts");
+		writeFileSync(
+			launcher,
+			`import { buildAlpha } from ${JSON.stringify(join(ROOT, "scripts/build-alpha.ts"))};
 try { await buildAlpha(${JSON.stringify({ root: options.root, version: options.version, archiveDir: options.archiveDir })}); }
 catch { process.exitCode = 1; }
 `,
-	);
-	const child = Bun.spawn([process.execPath, launcher], {
-		cwd: options.root,
-		env: options.env,
-		stdin: "ignore",
-		stdout: "ignore",
-		stderr: "ignore",
-	});
-	try {
-		const deadline = Date.now() + 3000;
-		while (!existsSync(join(options.root, "ready")) && Date.now() < deadline) await Bun.sleep(10);
-		expect(existsSync(join(options.root, "ready"))).toBe(true);
-		child.kill(signal);
-		expect(await child.exited).not.toBe(0);
-		expect(readFileSync(join(options.root, "signal"), "utf8")).toBe(signal);
-		expectRestored(options);
-		expect(existsSync(options.archiveDir)).toBe(false);
-	} finally {
-		if (child.exitCode === null) child.kill("SIGTERM");
-		await child.exited;
-	}
-});
+		);
+		const child = Bun.spawn([process.execPath, launcher], {
+			cwd: options.root,
+			env: options.env,
+			stdin: "ignore",
+			stdout: "ignore",
+			stderr: "ignore",
+		});
+		try {
+			const deadline = Date.now() + 3000;
+			while (!existsSync(join(options.root, "ready")) && Date.now() < deadline) await Bun.sleep(10);
+			expect(existsSync(join(options.root, "ready"))).toBe(true);
+			child.kill(signal);
+			expect(await child.exited).not.toBe(0);
+			expect(readFileSync(join(options.root, "signal"), "utf8")).toBe(signal);
+			expectRestored(options);
+			expect(existsSync(options.archiveDir)).toBe(false);
+		} finally {
+			if (child.exitCode === null) child.kill("SIGTERM");
+			await child.exited;
+		}
+	},
+);

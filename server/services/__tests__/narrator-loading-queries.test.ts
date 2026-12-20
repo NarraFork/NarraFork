@@ -118,9 +118,8 @@ describe("request-local narrator loading", () => {
 	});
 
 	test("ModelTrace detail returns an authorized source for mobile Return, not a hidden or deleted parent", async () => {
-		const { returnFromModelTrace } = await import(
-			"../../../frontend/components/narrator/interaction/model-trace-return"
-		);
+		const { returnFromModelTrace } =
+			await import("../../../frontend/components/narrator/interaction/model-trace-return");
 		narrator("source");
 		narrator("trace", "viewer", null, "source");
 		sqlite
@@ -312,66 +311,64 @@ describe("request-local narrator loading", () => {
 		expect(queries.some((query) => query.includes("exact_refs"))).toBe(false);
 	});
 
-	test.each([
-		"create",
-		"run",
-		"timeout",
-		"disabled",
-	] as const)("detail reads fail closed when the SQLite Worker cannot %s", async (failure) => {
-		narrator("failure-parent");
-		narrator("failure-child", "viewer", null, "failure-parent", "subagent:general");
-		const directory = mkdtempSync(join(tmpdir(), "nf-detail-worker-"));
-		const previous = process.env.NARRAFORK_DB_WORKER;
-		await workerPool.resetDbWorkerPoolForTest();
-		const queries = queryTrace();
-		try {
-			if (failure === "disabled") process.env.NARRAFORK_DB_WORKER = "off";
-			else {
-				const path = join(directory, "worker.ts");
-				if (failure !== "create")
-					writeFileSync(
-						path,
-						`import { parentPort } from "node:worker_threads";
+	test.each(["create", "run", "timeout", "disabled"] as const)(
+		"detail reads fail closed when the SQLite Worker cannot %s",
+		async (failure) => {
+			narrator("failure-parent");
+			narrator("failure-child", "viewer", null, "failure-parent", "subagent:general");
+			const directory = mkdtempSync(join(tmpdir(), "nf-detail-worker-"));
+			const previous = process.env.NARRAFORK_DB_WORKER;
+			await workerPool.resetDbWorkerPoolForTest();
+			const queries = queryTrace();
+			try {
+				if (failure === "disabled") process.env.NARRAFORK_DB_WORKER = "off";
+				else {
+					const path = join(directory, "worker.ts");
+					if (failure !== "create")
+						writeFileSync(
+							path,
+							`import { parentPort } from "node:worker_threads";
 							parentPort.on("message", ({ type, requestId }) => {
 								if (type !== "task") return;
 								${failure === "run" ? 'parentPort.postMessage({type:"error", requestId, code:"DB_READ_FAILED", message:"fixture read failure"});' : ""}
 							});
 							parentPort.postMessage({type:"ready"});`,
-					);
-				workerPool.setDbWorkerSpecifiersForTest([pathToFileURL(path).href]);
+						);
+					workerPool.setDbWorkerSpecifiersForTest([pathToFileURL(path).href]);
+				}
+				const code =
+					failure === "timeout"
+						? "DB_READ_TASK_TIMEOUT"
+						: failure === "run"
+							? "DB_READ_FAILED"
+							: "DB_READ_UNAVAILABLE";
+				const options = { deadlineAt: Date.now() + (failure === "timeout" ? 500 : 3000) };
+				const result = await Promise.allSettled([
+					countNarratorMessageRefs("failure-child", undefined, options),
+					getNarratorNavigationSummary(
+						{
+							id: "failure-child",
+							parentNarratorId: "failure-parent",
+							variant: "subagent:general",
+							contextProjectId: null,
+						},
+						{ userId: "viewer", isAdmin: false },
+						options,
+					),
+				]);
+				expect(result).toEqual([
+					{ status: "rejected", reason: expect.objectContaining({ code }) },
+					{ status: "rejected", reason: expect.objectContaining({ code }) },
+				]);
+				expect(queries).toHaveLength(0);
+			} finally {
+				if (previous === undefined) delete process.env.NARRAFORK_DB_WORKER;
+				else process.env.NARRAFORK_DB_WORKER = previous;
+				await workerPool.resetDbWorkerPoolForTest();
+				rmSync(directory, { recursive: true, force: true });
 			}
-			const code =
-				failure === "timeout"
-					? "DB_READ_TASK_TIMEOUT"
-					: failure === "run"
-						? "DB_READ_FAILED"
-						: "DB_READ_UNAVAILABLE";
-			const options = { deadlineAt: Date.now() + (failure === "timeout" ? 500 : 3000) };
-			const result = await Promise.allSettled([
-				countNarratorMessageRefs("failure-child", undefined, options),
-				getNarratorNavigationSummary(
-					{
-						id: "failure-child",
-						parentNarratorId: "failure-parent",
-						variant: "subagent:general",
-						contextProjectId: null,
-					},
-					{ userId: "viewer", isAdmin: false },
-					options,
-				),
-			]);
-			expect(result).toEqual([
-				{ status: "rejected", reason: expect.objectContaining({ code }) },
-				{ status: "rejected", reason: expect.objectContaining({ code }) },
-			]);
-			expect(queries).toHaveLength(0);
-		} finally {
-			if (previous === undefined) delete process.env.NARRAFORK_DB_WORKER;
-			else process.env.NARRAFORK_DB_WORKER = previous;
-			await workerPool.resetDbWorkerPoolForTest();
-			rmSync(directory, { recursive: true, force: true });
-		}
-	});
+		},
+	);
 
 	test("navigation uses only readable parent and project summaries", async () => {
 		sqlite

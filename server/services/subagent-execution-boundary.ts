@@ -1,7 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import { db } from "../db";
 import { fileChangeExecutionSegments, narrators, narratorToolCalls } from "../db/schema";
-import { type ReadQueryOptions, readQueryFirst } from "../db/worker-read";
+import { readQueryFirst, type ReadQueryOptions } from "../db/worker-read";
 import type { ToolCallBinding } from "../lib/agent/types";
 import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
@@ -131,8 +131,7 @@ export async function establishSubagentExecutionSegment(input: {
 		executionIdentityVersion: narratorToolCalls.executionIdentityVersion,
 	};
 	let observedBinding:
-		| { executionSegmentId: string | null; executionIdentityVersion: number }
-		| undefined;
+		{ executionSegmentId: string | null; executionIdentityVersion: number } | undefined;
 	// Only a verified live binding may establish ownership. Recovery reuses the durable run.
 	if (input.binding) {
 		const { narratorPersistence } = await import("./narrator-persistence");

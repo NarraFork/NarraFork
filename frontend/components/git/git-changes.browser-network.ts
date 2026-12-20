@@ -10,26 +10,20 @@ import {
 	GIT_STATUS_PAGE_MAX_BYTES,
 	GIT_STATUS_PAGE_MAX_LIMIT,
 	type GitStatusFilterChar,
+	gitStatusMatchesSection,
 	type GitStatusPageCacheState,
 	type GitStatusPageCounts,
 	type GitStatusPageFile,
 	type GitStatusPageResult,
 	type GitStatusPageStatsResponse,
 	type GitStatusPageStatsRow,
-	gitStatusMatchesSection,
 	normalizeGitStatusFilter,
 } from "../../../shared/git-status-page";
 import type { GitStagingObservationState } from "../../../shared/git-workspace-events";
 import { parseUnifiedDiff } from "../../../shared/pretext-layout/parse-unified-diff";
 
 export type GitBrowserBlockScenario =
-	| "mapped"
-	| "geometry"
-	| "source-active"
-	| "large"
-	| "truncated"
-	| "missing"
-	| "structural";
+	"mapped" | "geometry" | "source-active" | "large" | "truncated" | "missing" | "structural";
 
 export const GIT_BROWSER_STAGING_PATHS = [
 	"remote-executor/internal/handlers/git_line_stats.go",
@@ -374,7 +368,7 @@ export function createGitBrowserNetwork(
 		const unitMappings: NonNullable<GitStagingDiff["unitMappings"]> = [];
 		const byStart = new Map(units.map((unit) => [unit.baseStart, unit]));
 		let projected = blockBase.length;
-		for (let index = 0; index < blockBase.length; ) {
+		for (let index = 0; index < blockBase.length;) {
 			const unit = byStart.get(index);
 			const edit = unit ? blockEdits.get(unit.id) : undefined;
 			if (!unit || !edit) {

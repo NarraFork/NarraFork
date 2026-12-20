@@ -20,10 +20,10 @@ export interface PendingPermission {
 	subagentNarratorId?: string | null;
 	/** Narrator whose permission endpoint owns this request. */
 	ownerNarratorId?: string | null;
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	inputJson: any;
 	decisionReason?: string;
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	suggestions?: any[];
 	/** Frozen execution target captured before permission handling. */
 	executionDeviceId?: string | null;

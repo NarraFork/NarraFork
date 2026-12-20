@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { eventBus } from "../lib/event-bus";
-import { type GitStatusSummary, gitService } from "./git-service";
+import { gitService, type GitStatusSummary } from "./git-service";
 import {
 	clearStatusCache,
 	dropStatus,

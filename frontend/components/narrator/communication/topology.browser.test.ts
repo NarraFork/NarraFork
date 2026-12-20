@@ -7,16 +7,16 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { existsSync, mkdirSync } from "node:fs";
 import { basename, resolve } from "node:path";
 import {
+	canonicalCommunicationPair,
 	type CommunicationMutation,
 	type CommunicationScope,
 	type CommunicationTopology,
-	canonicalCommunicationPair,
 	diffCommunicationTopology,
 } from "@shared/narrator-communication";
 import type { ServerWebSocket } from "bun";
 import puppeteer, { type Browser, type Page } from "puppeteer-core";
-import type * as Fixture from "./topology.browser-fixture";
 import { topologyFixture } from "./topology-fixture-data";
+import type * as Fixture from "./topology.browser-fixture";
 
 type Data = {
 	subscriptions: Map<
@@ -335,173 +335,175 @@ async function screenshot(page: Page, name: string) {
 	await frame.screenshot({ path: resolve(shots, `${name}.png`) });
 }
 
-test.each([
-	360, 1024,
-])("%ipx cards reuse RecentTabs session/subagent icons and apply live status deltas", async (width) => {
-	const { page, errors, close } = await open(width);
-	try {
-		const root = '[data-topology-node="root"] [data-topology-select]';
-		const helper = '[data-topology-node="helper"] [data-topology-select]';
-		expect(
-			await page.$$eval("[data-topology-group]", (groups) =>
-				groups.map((group) => group.querySelector("span")?.textContent),
-			),
-		).toEqual(["Release crew", "Design studio"]);
-		const rows = await page.$$eval("[data-topology-node]", (cards) =>
-			cards.map((card) => {
-				const row = card.querySelector<HTMLElement>("[data-topology-select]");
-				const icon = row?.firstElementChild?.getBoundingClientRect();
-				const title = row?.lastElementChild?.getBoundingClientRect();
-				if (!row || !icon || !title) throw new Error("Missing single-line card");
-				const label = row.getAttribute("aria-label");
-				if (!label) throw new Error("Missing accessible narrator name");
-				return {
-					text: row.textContent,
-					title: label,
-					height: card.getBoundingClientRect().height,
-					singleLine:
-						getComputedStyle(row).display === "flex" &&
-						icon.right <= title.left &&
-						Math.abs(icon.top + icon.height / 2 - title.top - title.height / 2) < 1,
-				};
-			}),
-		);
-		for (const row of rows) {
-			expect(row.text).toBe(row.title);
-			expect(row.height).toBe(48);
-			expect(row.singleLine).toBe(true);
-		}
-		await call(page, (fixture) => fixture.language("zh-CN"));
-		await screenshot(page, `compact-zh-${width}`);
-		expect(await page.$(`${root} .tabler-icon-message-circle`)).not.toBeNull();
-		expect(await page.$(`${helper} .tabler-icon-robot`)).not.toBeNull();
-		const before = await page.$eval('[data-testid="topology-scene"]', (element) =>
-			[...element.querySelectorAll<HTMLElement>("[data-topology-node]")].map((node) => [
-				node.dataset.topologyNode,
-				node.style.left,
-				node.style.top,
-				node.style.height,
-			]),
-		);
-		topology.nodes[0].status = "waiting";
-		topology.nodes[2].status = "working";
-		topology.nodes[2].substatus = ["reasoning"];
-		publish();
-		await page.waitForSelector(`${root} [data-tab-shape="alert"]`);
-		await page.waitForSelector(`${helper} .tabler-icon-brain`);
-		expect(await page.$(`${root} .tabler-icon-message-circle-filled`)).not.toBeNull();
-		expect(await page.$(`${helper} [data-tab-shape]`)).toBeNull();
-		const bounds = await page.$eval(`${helper} .tabler-icon-brain`, (element) => {
-			const marker = element.getBoundingClientRect();
-			const card = element.closest("[data-topology-select]")?.getBoundingClientRect();
-			if (!card) throw new Error("Missing icon host");
-			return (
-				marker.top >= card.top &&
-				marker.left >= card.left &&
-				marker.right <= card.right &&
-				marker.bottom <= card.bottom
+test.each([360, 1024])(
+	"%ipx cards reuse RecentTabs session/subagent icons and apply live status deltas",
+	async (width) => {
+		const { page, errors, close } = await open(width);
+		try {
+			const root = '[data-topology-node="root"] [data-topology-select]';
+			const helper = '[data-topology-node="helper"] [data-topology-select]';
+			expect(
+				await page.$$eval("[data-topology-group]", (groups) =>
+					groups.map((group) => group.querySelector("span")?.textContent),
+				),
+			).toEqual(["Release crew", "Design studio"]);
+			const rows = await page.$$eval("[data-topology-node]", (cards) =>
+				cards.map((card) => {
+					const row = card.querySelector<HTMLElement>("[data-topology-select]");
+					const icon = row?.firstElementChild?.getBoundingClientRect();
+					const title = row?.lastElementChild?.getBoundingClientRect();
+					if (!row || !icon || !title) throw new Error("Missing single-line card");
+					const label = row.getAttribute("aria-label");
+					if (!label) throw new Error("Missing accessible narrator name");
+					return {
+						text: row.textContent,
+						title: label,
+						height: card.getBoundingClientRect().height,
+						singleLine:
+							getComputedStyle(row).display === "flex" &&
+							icon.right <= title.left &&
+							Math.abs(icon.top + icon.height / 2 - title.top - title.height / 2) < 1,
+					};
+				}),
 			);
-		});
-		expect(bounds).toBe(true);
-		topology.nodes[0].status = "idle";
-		topology.nodes[0].substatus = ["unread"];
-		topology.nodes[2].status = "idle";
-		topology.nodes[2].substatus = [];
-		publish();
-		await page.waitForSelector(`${root} [data-tab-shape="check"]`);
-		await page.waitForFunction(
-			(selector) => !document.querySelector(`${selector} .tabler-icon-brain`),
-			{},
-			helper,
-		);
-		const after = await page.$eval('[data-testid="topology-scene"]', (element) =>
-			[...element.querySelectorAll<HTMLElement>("[data-topology-node]")].map((node) => [
-				node.dataset.topologyNode,
-				node.style.left,
-				node.style.top,
-				node.style.height,
-			]),
-		);
-		expect(after).toEqual(before);
-		expect(mutations).toHaveLength(0);
-		expect(errors).toEqual([]);
-	} finally {
-		await close();
-	}
-}, 20_000);
-
-test.each([
-	"details",
-	"drag",
-	"undo",
-])("only the Hi endpoint is writable: %s disconnect uses that endpoint", async (mode) => {
-	const { page, errors, close } = await open();
-	try {
-		if (mode === "undo") {
-			await call(page, (fixture) => fixture.sidebarDrop("worker", "external"));
-			await waitMutation(page, 1);
-			await page.waitForFunction(
-				() => document.querySelectorAll('svg path[role="button"]').length === 2,
-			);
-		}
-		const peer =
-			mode === "undo" ? topology.peers.find((p) => p.id !== "initial-peer") : topology.peers[0];
-		if (!peer) throw new Error("Missing precise relation");
-		expect(peer.endpointHi).toBe("worker");
-		for (const node of topology.nodes) {
-			node.canManage = node.id === "worker";
-			node.canConnect = node.id === "worker";
-		}
-		publish();
-		await page.waitForFunction(
-			() =>
-				document
-					.querySelector('[data-topology-node="reviewer"]')
-					?.getAttribute("data-draggable") === "false",
-		);
-		if (mode === "undo") {
-			await page.$$eval("button", (buttons) => {
-				const undo = buttons.find((button) => button.textContent?.trim() === "Undo");
-				if (!undo) throw new Error("Missing undo action");
-				undo.click();
-			});
-		} else {
-			const edge = await point(page, 'svg path[role="button"]');
-			await page.mouse.click(edge.x, edge.y);
-			await page.waitForSelector('[data-testid="topology-details"]');
-			if (mode === "details") {
-				await page.$$eval('[data-testid="topology-details"] button', (buttons) => {
-					const disconnect = buttons.find((button) =>
-						button.textContent?.includes("Disconnect link"),
-					);
-					if (!disconnect) throw new Error("Missing disconnect action");
-					(disconnect as HTMLButtonElement).click();
-				});
-				await page.waitForSelector('[role="dialog"]');
-				await page.click('[role="dialog"] button:last-child');
-			} else {
-				await page.click('[data-testid="topology-details"] button[aria-label="Close"]');
-				const handle = await point(page, '[data-topology-handle="peer"]');
-				await page.mouse.move(handle.x, handle.y);
-				await page.mouse.down();
-				await page.mouse.move(handle.x - 8, handle.y + 4);
-				await page.waitForSelector('[data-topology-drop="disconnect"]');
-				const target = await point(page, '[data-topology-drop="disconnect"]');
-				await page.mouse.move(target.x, target.y, { steps: 8 });
-				await page.mouse.up();
+			for (const row of rows) {
+				expect(row.text).toBe(row.title);
+				expect(row.height).toBe(48);
+				expect(row.singleLine).toBe(true);
 			}
+			await call(page, (fixture) => fixture.language("zh-CN"));
+			await screenshot(page, `compact-zh-${width}`);
+			expect(await page.$(`${root} .tabler-icon-message-circle`)).not.toBeNull();
+			expect(await page.$(`${helper} .tabler-icon-robot`)).not.toBeNull();
+			const before = await page.$eval('[data-testid="topology-scene"]', (element) =>
+				[...element.querySelectorAll<HTMLElement>("[data-topology-node]")].map((node) => [
+					node.dataset.topologyNode,
+					node.style.left,
+					node.style.top,
+					node.style.height,
+				]),
+			);
+			topology.nodes[0].status = "waiting";
+			topology.nodes[2].status = "working";
+			topology.nodes[2].substatus = ["reasoning"];
+			publish();
+			await page.waitForSelector(`${root} [data-tab-shape="alert"]`);
+			await page.waitForSelector(`${helper} .tabler-icon-brain`);
+			expect(await page.$(`${root} .tabler-icon-message-circle-filled`)).not.toBeNull();
+			expect(await page.$(`${helper} [data-tab-shape]`)).toBeNull();
+			const bounds = await page.$eval(`${helper} .tabler-icon-brain`, (element) => {
+				const marker = element.getBoundingClientRect();
+				const card = element.closest("[data-topology-select]")?.getBoundingClientRect();
+				if (!card) throw new Error("Missing icon host");
+				return (
+					marker.top >= card.top &&
+					marker.left >= card.left &&
+					marker.right <= card.right &&
+					marker.bottom <= card.bottom
+				);
+			});
+			expect(bounds).toBe(true);
+			topology.nodes[0].status = "idle";
+			topology.nodes[0].substatus = ["unread"];
+			topology.nodes[2].status = "idle";
+			topology.nodes[2].substatus = [];
+			publish();
+			await page.waitForSelector(`${root} [data-tab-shape="check"]`);
+			await page.waitForFunction(
+				(selector) => !document.querySelector(`${selector} .tabler-icon-brain`),
+				{},
+				helper,
+			);
+			const after = await page.$eval('[data-testid="topology-scene"]', (element) =>
+				[...element.querySelectorAll<HTMLElement>("[data-topology-node]")].map((node) => [
+					node.dataset.topologyNode,
+					node.style.left,
+					node.style.top,
+					node.style.height,
+				]),
+			);
+			expect(after).toEqual(before);
+			expect(mutations).toHaveLength(0);
+			expect(errors).toEqual([]);
+		} finally {
+			await close();
 		}
-		await waitMutation(page, mode === "undo" ? 2 : 1);
-		expect(mutations.at(-1)).toEqual({
-			sourceId: "worker",
-			mutation: { kind: "disconnect", peerId: peer.id },
-		});
-		expect(topology.peers.some((p) => p.id === peer.id)).toBe(false);
-		expect(errors).toEqual([]);
-	} finally {
-		await close();
-	}
-}, 30_000);
+	},
+	20_000,
+);
+
+test.each(["details", "drag", "undo"])(
+	"only the Hi endpoint is writable: %s disconnect uses that endpoint",
+	async (mode) => {
+		const { page, errors, close } = await open();
+		try {
+			if (mode === "undo") {
+				await call(page, (fixture) => fixture.sidebarDrop("worker", "external"));
+				await waitMutation(page, 1);
+				await page.waitForFunction(
+					() => document.querySelectorAll('svg path[role="button"]').length === 2,
+				);
+			}
+			const peer =
+				mode === "undo" ? topology.peers.find((p) => p.id !== "initial-peer") : topology.peers[0];
+			if (!peer) throw new Error("Missing precise relation");
+			expect(peer.endpointHi).toBe("worker");
+			for (const node of topology.nodes) {
+				node.canManage = node.id === "worker";
+				node.canConnect = node.id === "worker";
+			}
+			publish();
+			await page.waitForFunction(
+				() =>
+					document
+						.querySelector('[data-topology-node="reviewer"]')
+						?.getAttribute("data-draggable") === "false",
+			);
+			if (mode === "undo") {
+				await page.$$eval("button", (buttons) => {
+					const undo = buttons.find((button) => button.textContent?.trim() === "Undo");
+					if (!undo) throw new Error("Missing undo action");
+					undo.click();
+				});
+			} else {
+				const edge = await point(page, 'svg path[role="button"]');
+				await page.mouse.click(edge.x, edge.y);
+				await page.waitForSelector('[data-testid="topology-details"]');
+				if (mode === "details") {
+					await page.$$eval('[data-testid="topology-details"] button', (buttons) => {
+						const disconnect = buttons.find((button) =>
+							button.textContent?.includes("Disconnect link"),
+						);
+						if (!disconnect) throw new Error("Missing disconnect action");
+						(disconnect as HTMLButtonElement).click();
+					});
+					await page.waitForSelector('[role="dialog"]');
+					await page.click('[role="dialog"] button:last-child');
+				} else {
+					await page.click('[data-testid="topology-details"] button[aria-label="Close"]');
+					const handle = await point(page, '[data-topology-handle="peer"]');
+					await page.mouse.move(handle.x, handle.y);
+					await page.mouse.down();
+					await page.mouse.move(handle.x - 8, handle.y + 4);
+					await page.waitForSelector('[data-topology-drop="disconnect"]');
+					const target = await point(page, '[data-topology-drop="disconnect"]');
+					await page.mouse.move(target.x, target.y, { steps: 8 });
+					await page.mouse.up();
+				}
+			}
+			await waitMutation(page, mode === "undo" ? 2 : 1);
+			expect(mutations.at(-1)).toEqual({
+				sourceId: "worker",
+				mutation: { kind: "disconnect", peerId: peer.id },
+			});
+			expect(topology.peers.some((p) => p.id === peer.id)).toBe(false);
+			expect(errors).toEqual([]);
+		} finally {
+			await close();
+		}
+	},
+	30_000,
+);
 
 test.each([
 	"source-archived",
@@ -510,92 +512,98 @@ test.each([
 	"late-archive",
 	"active-pruned",
 	"active-source-pruned",
-])("disconnect Undo respects both endpoints: %s", async (scenario) => {
-	const { page, errors, close } = await open();
-	try {
-		const peer = topology.peers[0];
-		const sourceId = scenario === "active-source-pruned" ? peer.endpointLo : peer.endpointHi;
-		const targetId = sourceId === peer.endpointLo ? peer.endpointHi : peer.endpointLo;
-		const source = topology.nodes.find((node) => node.id === sourceId);
-		const target = topology.nodes.find((node) => node.id === targetId);
-		if (!source || !target) throw new Error("Missing disconnect endpoints");
-		if (scenario === "active-source-pruned") {
-			topology.nodes.sort((a, b) => Number(b.id === sourceId) - Number(a.id === sourceId));
-			// Ordering is snapshot data; an empty delta deliberately does not reorder nodes.
-			await call(page, (fixture) => fixture.setPanelVisible(false));
-			await page.waitForFunction(
-				() => document.querySelectorAll("[data-topology-node]").length === 0,
-			);
-			await call(page, (fixture) => fixture.setPanelVisible(true));
-			await page.waitForSelector('[data-topology-node="reviewer"]');
-		}
-		if (scenario === "source-archived") {
-			source.status = "archived";
-			source.canConnect = false;
-		} else if (scenario === "target-archived") {
-			// Even a stale affirmative capability cannot override a known archived status.
-			target.status = "archived";
-		} else if (scenario === "target-readonly") target.canConnect = false;
-		publish();
-		const edge = await point(page, 'svg path[role="button"]');
-		await page.mouse.click(edge.x, edge.y);
-		await page.waitForSelector('[data-testid="topology-details"]');
-		await page.$$eval('[data-testid="topology-details"] button', (buttons) => {
-			const disconnect = buttons.find((button) => button.textContent?.includes("Disconnect link"));
-			if (!disconnect) throw new Error("Missing disconnect action");
-			(disconnect as HTMLButtonElement).click();
-		});
-		await page.waitForSelector('[role="dialog"]');
-		await page.click('[role="dialog"] button:last-child');
-		await waitMutation(page, 1);
-		expect(mutations[0]).toEqual({
-			sourceId: source.id,
-			mutation: { kind: "disconnect", peerId: peer.id },
-		});
-		if (scenario === "late-archive") {
-			target.status = "archived";
-			target.canConnect = false;
-			publish();
-		} else if (scenario.startsWith("active-")) {
-			// A disconnected neighboring group leaves the projection, not the backing store.
-			const pruned = scenario === "active-source-pruned" ? source : target;
-			const persisted = topology.nodes;
-			topology.nodes = persisted.filter((node) => node.groupId !== pruned.groupId);
-			publish();
-			topology.nodes = persisted;
-			await page.waitForFunction(
-				(id) => !document.querySelector(`[data-topology-node="${id}"]`),
-				{},
-				pruned.id,
-			);
-		}
-		const disabled = !scenario.startsWith("active-");
-		await page.waitForFunction(
-			(expected) => {
-				const undo = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
-					(button) => button.textContent?.trim() === "Undo",
+])(
+	"disconnect Undo respects both endpoints: %s",
+	async (scenario) => {
+		const { page, errors, close } = await open();
+		try {
+			const peer = topology.peers[0];
+			const sourceId = scenario === "active-source-pruned" ? peer.endpointLo : peer.endpointHi;
+			const targetId = sourceId === peer.endpointLo ? peer.endpointHi : peer.endpointLo;
+			const source = topology.nodes.find((node) => node.id === sourceId);
+			const target = topology.nodes.find((node) => node.id === targetId);
+			if (!source || !target) throw new Error("Missing disconnect endpoints");
+			if (scenario === "active-source-pruned") {
+				topology.nodes.sort((a, b) => Number(b.id === sourceId) - Number(a.id === sourceId));
+				// Ordering is snapshot data; an empty delta deliberately does not reorder nodes.
+				await call(page, (fixture) => fixture.setPanelVisible(false));
+				await page.waitForFunction(
+					() => document.querySelectorAll("[data-topology-node]").length === 0,
 				);
-				return !!undo && undo.disabled === expected;
-			},
-			{},
-			disabled,
-		);
-		await page.$$eval("button", (buttons) => {
-			buttons.find((button) => button.textContent?.trim() === "Undo")?.click();
-		});
-		if (disabled) expect(mutations).toHaveLength(1);
-		else {
-			await waitMutation(page, 2);
-			expect(mutations.at(-1)).toEqual({
-				sourceId: source.id,
-				mutation: { kind: "connect", targetNarratorId: target.id },
+				await call(page, (fixture) => fixture.setPanelVisible(true));
+				await page.waitForSelector('[data-topology-node="reviewer"]');
+			}
+			if (scenario === "source-archived") {
+				source.status = "archived";
+				source.canConnect = false;
+			} else if (scenario === "target-archived") {
+				// Even a stale affirmative capability cannot override a known archived status.
+				target.status = "archived";
+			} else if (scenario === "target-readonly") target.canConnect = false;
+			publish();
+			const edge = await point(page, 'svg path[role="button"]');
+			await page.mouse.click(edge.x, edge.y);
+			await page.waitForSelector('[data-testid="topology-details"]');
+			await page.$$eval('[data-testid="topology-details"] button', (buttons) => {
+				const disconnect = buttons.find((button) =>
+					button.textContent?.includes("Disconnect link"),
+				);
+				if (!disconnect) throw new Error("Missing disconnect action");
+				(disconnect as HTMLButtonElement).click();
 			});
+			await page.waitForSelector('[role="dialog"]');
+			await page.click('[role="dialog"] button:last-child');
+			await waitMutation(page, 1);
+			expect(mutations[0]).toEqual({
+				sourceId: source.id,
+				mutation: { kind: "disconnect", peerId: peer.id },
+			});
+			if (scenario === "late-archive") {
+				target.status = "archived";
+				target.canConnect = false;
+				publish();
+			} else if (scenario.startsWith("active-")) {
+				// A disconnected neighboring group leaves the projection, not the backing store.
+				const pruned = scenario === "active-source-pruned" ? source : target;
+				const persisted = topology.nodes;
+				topology.nodes = persisted.filter((node) => node.groupId !== pruned.groupId);
+				publish();
+				topology.nodes = persisted;
+				await page.waitForFunction(
+					(id) => !document.querySelector(`[data-topology-node="${id}"]`),
+					{},
+					pruned.id,
+				);
+			}
+			const disabled = !scenario.startsWith("active-");
+			await page.waitForFunction(
+				(expected) => {
+					const undo = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+						(button) => button.textContent?.trim() === "Undo",
+					);
+					return !!undo && undo.disabled === expected;
+				},
+				{},
+				disabled,
+			);
+			await page.$$eval("button", (buttons) => {
+				buttons.find((button) => button.textContent?.trim() === "Undo")?.click();
+			});
+			if (disabled) expect(mutations).toHaveLength(1);
+			else {
+				await waitMutation(page, 2);
+				expect(mutations.at(-1)).toEqual({
+					sourceId: source.id,
+					mutation: { kind: "connect", targetNarratorId: target.id },
+				});
+			}
+			expect(errors).toEqual([]);
+		} finally {
+			await close();
 		}
-		expect(errors).toEqual([]);
-	} finally {
-		await close();
-	}
-}, 30_000);
+	},
+	30_000,
+);
 
 test("dock visibility unsubscribes and reopens a fresh snapshot without unmounting the sibling composer", async () => {
 	const { page, errors, close } = await open(720, { withComposer: true });

@@ -39,8 +39,7 @@ import type { CustomApiProtocol, CustomApiProviderState, OpenAIProviderState } f
 import { defaultUserAgentModeForProtocol } from "./types";
 
 type ProvidersUpdater =
-	| CustomApiProviderState[]
-	| ((prev: CustomApiProviderState[]) => CustomApiProviderState[]);
+	CustomApiProviderState[] | ((prev: CustomApiProviderState[]) => CustomApiProviderState[]);
 
 type ProtocolOptionConfig = {
 	value: CustomApiProtocol;
@@ -227,7 +226,7 @@ export const CustomApiProviderSection = React.memo(function CustomApiProviderSec
 	// On open, seed an empty prefix from the current name so users see a prefix
 	// immediately without having to touch the name field. Runs once per mount.
 	const seededOnOpenRef = useRef(false);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: seed once on mount only
+	// seed once on mount only
 	useEffect(() => {
 		if (seededOnOpenRef.current) return;
 		seededOnOpenRef.current = true;

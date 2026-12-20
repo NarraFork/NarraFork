@@ -35,8 +35,8 @@ import {
 } from "./mirror-relay-stage";
 import {
 	groupMirrorUploads,
-	MirrorUploadPool,
 	mirrorUploadDiskBytes,
+	MirrorUploadPool,
 	orderMirrorUploads,
 } from "./mirror-upload-pool";
 import { UpdateServerMirrorHttp } from "./update-server-bridge-http";

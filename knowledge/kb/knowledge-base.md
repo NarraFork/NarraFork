@@ -7,6 +7,7 @@ anchors:
   - server/services/knowledge-acl.ts
   - server/services/knowledge-service.ts
   - server/services/knowledge-branch-service.ts
+  - server/lib/unified-patch.ts
   - server/services/knowledge-link-service.ts
   - server/services/knowledge-injection.ts
   - server/services/knowledge-pack-service.ts
@@ -70,7 +71,7 @@ keywords:
   - KnowledgeAdmin
   - 关键词注入
 status: draft
-verified_at: 92e4ec623cb683c57d17f650886b3b331d77903c
+verified_at: d34162f603dd31b446e05f83421ad2c79e648cca
 ---
 # 团队知识库
 
@@ -83,6 +84,8 @@ verified_at: 92e4ec623cb683c57d17f650886b3b331d77903c
 - 授权来源：`knowledge_grants`（grantType 为 clearance / tag / review，可带 `collectionId` 限定集合；集合级授权不外溢到别的集合，`effectiveCapsForCollection`）。批量解析全体用户权限有 200 用户上限，超出退化为只有 admin（`BATCH_CAPS_USER_LIMIT`、`knowledge-notify.ts`）。
 - 写权限分层：直接追加主线修订需 admin / 条目 owner / 写授权 / 集合 owner（`canDirectWriteEntry`），否则报错并提示走草稿评审；改密级、受控 tag、评审 tag 只有 admin（HTTP 面）或条目 owner（`isEntryOwnerOrAdmin`），写授权不等于改可见性的权力；评审需 admin / owner / 持有该条目全部评审 tag 的 review 授权，无评审 tag 时仅 admin/owner（`canReview`）。无权读集合时一律 NotFound，避免泄露存在性。
 - 个人条目与发布：个人条目状态只有 active / archived（可关联全局条目，带三方合并基线；也可独立）；发布申请在 `knowledge_submissions`，状态 pending / approved / rejected / changes_requested / conflict / withdrawn / superseded，rejected 为终态，作者改动或 rebase 个人条目会把未决申请自动置 superseded（`knowledge-branch-service.ts`、`knowledge/write-store.ts` 的状态集常量）。合并冲突进入 conflict，需 `resolveConflict`。
+- 个人条目与发布申请经[共用差异 Worker 池](../platform/workers.md)生成四行上下文的 `Bun.diff.hunks`；`formatUnifiedPatch` 保留既有文本头，发布详情只传回差异文本，不传 hunks。每个输入版本及合并后的正文分别最多 100 万字符，差异合计增删最多 10 万行。显式请求草稿差异、三方变基与审批合并超限报 413 `KNOWLEDGE_DIFF_LIMIT`，和超时、取消及 Worker 故障一样，既不写入也不把申请置为冲突。仅 Worker 应用补丁时报 `ERR_PATCH_DOES_NOT_APPLY` 才判为冲突；显式采用主版本的 `theirs` 不用计算差异。
+- 发布申请详情与 `KnowledgeReview.get_submission`、`KnowledgeRead` 的漂移提示仅把差异当作可选预览。`knowledgeDiffPreview` 只处理明确的差异超限或计算、Worker 故障，不处理取消、权限、查询或业务异常。此时申请保留授权正文和原有操作权限，返回 `diff: null` 与 `diffUnavailable` 错误码；页面直接显示可读版本的原文，不在 UI 线程重算。漂移读取仍显示当前主版本、落后版本数与变基提示，明确提示无法对比，并在 `metadata.drift.diffUnavailable` 给出错误码。
 - 链接：`knowledge_entry_links`，类型 related / expands / supersedes / depends_on / parent / mention / custom，`(from,to,linkType)` 去重，可钉到目标修订；管理权限等同源条目可读，目标也须可读；图遍历最多 200 节点、每跳最多 1000 条链接（`knowledge-link-service.ts`）。
 - 自动注入：条目作者声明的 `keywordsJson` 命中用户消息/工具输出时才被注入，未设关键词永不注入（仍可用 KnowledgeSearch 找到）；`settings.knowledge.injectMode` 为 `off` 时整体关闭，默认 `summary`（`knowledge-injection.ts:resolveInjections`、`settings/defaults.ts`）。
 - 存储后端：读写经 `knowledge/store.ts` 的端口，默认 SQLite，只有精确值 `postgres` 才选 PG，读写后端必须一致，不一致启动即报错。搜索走 `server/services/search/` 的后端抽象。

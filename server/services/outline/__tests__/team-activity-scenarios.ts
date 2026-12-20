@@ -396,16 +396,13 @@ export const OUTLINE_TEAM_ACTIVITY_SCENARIOS: TeamActivityScenario[] = [
 							content: `树 ${i}`,
 							task: { status: "doing" },
 						},
-						...Array.from(
-							{ length: 6 },
-							(_, j): OutlineOp => ({
-								op: "insert",
-								parent: { tempId: "root" },
-								content: `${long} ${i}.${j}`,
-								// A person's steps in A's trees (see `project`).
-								task: { status: "todo", manager: { kind: "human", id: p.alice.id } },
-							}),
-						),
+						...Array.from({ length: 6 }, (_, j): OutlineOp => ({
+							op: "insert",
+							parent: { tempId: "root" },
+							content: `${long} ${i}.${j}`,
+							// A person's steps in A's trees (see `project`).
+							task: { status: "todo", manager: { kind: "human", id: p.alice.id } },
+						})),
 					],
 					new Date(p.t.base - 60 * 60_000 + i * 1000),
 				);
@@ -415,13 +412,11 @@ export const OUTLINE_TEAM_ACTIVITY_SCENARIOS: TeamActivityScenario[] = [
 				p.space.id,
 				agent(p.b, p.alice.id),
 				trees.flatMap((tree) =>
-					tree.slice(1).map(
-						(child): OutlineOp => ({
-							op: "setTask",
-							block: { id: child.blockId },
-							task: { status: "done" },
-						}),
-					),
+					tree.slice(1).map((child): OutlineOp => ({
+						op: "setTask",
+						block: { id: child.blockId },
+						task: { status: "done" },
+					})),
 				),
 				p.t.next(),
 			);
@@ -514,14 +509,11 @@ export const OUTLINE_TEAM_ACTIVITY_SCENARIOS: TeamActivityScenario[] = [
 					human(p.alice.id),
 					[
 						{ op: "insert", tempId: "p", parent: null, content: `Notes ${k}` },
-						...Array.from(
-							{ length: 180 },
-							(_, i): OutlineOp => ({
-								op: "insert",
-								parent: { tempId: "p" },
-								content: `line ${k}-${i}`,
-							}),
-						),
+						...Array.from({ length: 180 }, (_, i): OutlineOp => ({
+							op: "insert",
+							parent: { tempId: "p" },
+							content: `line ${k}-${i}`,
+						})),
 					],
 					p.t.next(),
 				);
@@ -566,14 +558,11 @@ export const OUTLINE_TEAM_ACTIVITY_SCENARIOS: TeamActivityScenario[] = [
 				await write(
 					p.space.id,
 					agent(p.b, p.alice.id),
-					Array.from(
-						{ length: 200 },
-						(_, i): OutlineOp => ({
-							op: "insert",
-							parent: { id: p.root.blockId },
-							content: `note ${k}-${i}`,
-						}),
-					),
+					Array.from({ length: 200 }, (_, i): OutlineOp => ({
+						op: "insert",
+						parent: { id: p.root.blockId },
+						content: `note ${k}-${i}`,
+					})),
 					p.t.next(),
 				);
 			const look = await readOutlineTeamActivity(p.a, { locale: "en", now: p.t.look });

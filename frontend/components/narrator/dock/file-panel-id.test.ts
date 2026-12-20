@@ -548,7 +548,7 @@ describe("historical file panels", () => {
 				renderToString(
 					createElement(NarratorDockProvider, {
 						narratorId: "host",
-						// biome-ignore lint/correctness/noChildrenProp: required by the provider's createElement overload.
+						// required by the provider's createElement overload.
 						children: createElement(Capture),
 					}),
 				);

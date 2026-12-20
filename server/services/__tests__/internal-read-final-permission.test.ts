@@ -20,9 +20,8 @@ import type { FinalToolPermissionCheck } from "../narrator-permission";
 const { db, sqlite, dispose } = getFileTestDb();
 const realDb = { ...(await import("../../db")) };
 mock.module("../../db", () => ({ ...realDb, db, sqlite }));
-const { handlePermission, recheckFinalToolExecutionPermission } = await import(
-	"../narrator-permission"
-);
+const { handlePermission, recheckFinalToolExecutionPermission } =
+	await import("../narrator-permission");
 await import("../narrator-service");
 const { narratorPersistence: persistence } = await import("../narrator-persistence");
 const { executionPolicyEngine } = await import("../execution-policy/engine");

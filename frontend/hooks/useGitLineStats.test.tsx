@@ -344,29 +344,30 @@ test("two mounted consumers share one cancellable stats query and never wait to 
 	expect(container.textContent).toBe("main:17main:17");
 });
 
-test.each([
-	503, 501,
-])("stats failure %s keeps ready workspace and status without retry or probe", async (status) => {
-	client.setQueryData(["gitWorkspace", "n1"], { state: "ready", workspaceKey: "workspace" });
-	const reset = spyOn(client, "resetQueries");
-	const get = spyOn(api, "getGitLineStats").mockRejectedValue(
-		Object.assign(new Error("stats unavailable"), {
-			status,
-			data: status === 501 ? { code: "GIT_LINE_STATS_UNSUPPORTED" } : undefined,
-		}),
-	);
-	await render();
-	expect(get).toHaveBeenCalledTimes(1);
-	expect(reset).not.toHaveBeenCalled();
-	expect(client.getQueryData(["gitWorkspace", "n1"])).toEqual({
-		state: "ready",
-		workspaceKey: "workspace",
-	});
-	expect(container.textContent).toBe("main:unknownmain:unknown");
-	expect(container.querySelector('[data-probe="bar"]')?.getAttribute("data-error")).toBe(
-		"stats unavailable",
-	);
-});
+test.each([503, 501])(
+	"stats failure %s keeps ready workspace and status without retry or probe",
+	async (status) => {
+		client.setQueryData(["gitWorkspace", "n1"], { state: "ready", workspaceKey: "workspace" });
+		const reset = spyOn(client, "resetQueries");
+		const get = spyOn(api, "getGitLineStats").mockRejectedValue(
+			Object.assign(new Error("stats unavailable"), {
+				status,
+				data: status === 501 ? { code: "GIT_LINE_STATS_UNSUPPORTED" } : undefined,
+			}),
+		);
+		await render();
+		expect(get).toHaveBeenCalledTimes(1);
+		expect(reset).not.toHaveBeenCalled();
+		expect(client.getQueryData(["gitWorkspace", "n1"])).toEqual({
+			state: "ready",
+			workspaceKey: "workspace",
+		});
+		expect(container.textContent).toBe("main:unknownmain:unknown");
+		expect(container.querySelector('[data-probe="bar"]')?.getAttribute("data-error")).toBe(
+			"stats unavailable",
+		);
+	},
+);
 
 test("push, manual refresh and writes invalidate the shared query and update both consumers", async () => {
 	client.setQueryData(["gitWorkspace", "n1"], { state: "ready", workspaceKey: "workspace" });

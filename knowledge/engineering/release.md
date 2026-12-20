@@ -5,6 +5,7 @@ summary: scripts/release.ts 的两种目标、changelog 文件、GitHub Release 
 anchors:
   - shared/github-repository.ts
   - scripts/release.ts
+  - scripts/lib/ci-release-types.ts
   - scripts/lib/ci-release-plan.ts
   - scripts/lib/stable-baseline-patch.ts
   - scripts/mirror-update-server.ts
@@ -105,7 +106,7 @@ keywords:
   - /changelog
   - embedded-changelog.ts
 status: draft
-verified_at: 897f240453f706ce8ecce344d64c8f605d111221
+verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
 ---
 # 发布与更新
 

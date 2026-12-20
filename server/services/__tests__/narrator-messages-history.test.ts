@@ -631,19 +631,23 @@ describe("pending and child catch-up query equivalence", () => {
 		}
 		// Frozen old two-query shape: enumerate all visible Agent/Task/Send IDs first.
 		const oldIds = sqlite
-			.query<{ tool_use_id: string }, []>(`
+			.query<{ tool_use_id: string }, []>(
+				`
 			SELECT t.tool_use_id FROM narrator_tool_calls t JOIN narrator_message_refs r
 			ON r.message_id=t.message_id AND r.narrator_id='caller'
-			WHERE t.tool_name IN ('Agent','Task','Send')`)
+			WHERE t.tool_name IN ('Agent','Task','Send')`,
+			)
 			.all()
 			.map((row) => row.tool_use_id);
 		const expected = sqlite
-			.query<{ id: string }, string[]>(`
+			.query<{ id: string }, string[]>(
+				`
 			SELECT t.id FROM narrator_tool_calls t JOIN narrator_messages m ON m.id=t.message_id
 			JOIN narrators n ON n.id=t.narrator_id WHERE t.status='pending'
 			AND (t.narrator_id='caller' OR (n.parent_narrator_id='caller'
 			AND m.parent_tool_use_id IN (${oldIds.map(() => "?").join(",")})))
-			ORDER BY t.created_at`)
+			ORDER BY t.created_at`,
+			)
 			.all(...oldIds)
 			.map((row) => row.id)
 			.sort();
@@ -762,14 +766,16 @@ describe("pending and child catch-up query equivalence", () => {
 						);
 						if (!childQuery) throw new Error("missing child query");
 						const oldRows = sqlite
-							.query(`SELECT r.message_id,r.seq FROM narrator_message_refs r
+							.query(
+								`SELECT r.message_id,r.seq FROM narrator_message_refs r
 							JOIN narrator_messages m ON r.message_id=m.id WHERE ${anchors
 								.map(
 									() =>
 										"(r.narrator_id='owner-0' AND r.segment_compact_id IS NULL AND r.seq>-1 AND m.parent_tool_use_id=?)",
 								)
 								.join(" OR ")}
-							ORDER BY r.seq LIMIT 2`)
+							ORDER BY r.seq LIMIT 2`,
+							)
 							.values(...anchors.map((a) => a.parentToolUseId));
 						expect(childQuery.rows).toEqual(oldRows);
 						expect(childQuery.rows).toHaveLength(childCount);
@@ -887,11 +893,13 @@ describe("pending and child catch-up query equivalence", () => {
 		expect(childQuery).toBeDefined();
 		if (!childQuery) throw new Error("missing child query");
 		const oldRows = sqlite
-			.query(`SELECT r.message_id, r.seq FROM narrator_message_refs r
+			.query(
+				`SELECT r.message_id, r.seq FROM narrator_message_refs r
 			JOIN narrator_messages m ON r.message_id=m.id
 			WHERE (r.seq>2 AND r.segment_compact_id IS NULL AND m.parent_tool_use_id='a' AND r.narrator_id='caller')
 			OR (r.seq>5 AND r.segment_compact_id IS NULL AND m.parent_tool_use_id='b' AND r.narrator_id='caller')
-			ORDER BY r.seq LIMIT 3`)
+			ORDER BY r.seq LIMIT 3`,
+			)
 			.values();
 		expect(childQuery.rows).toEqual(oldRows);
 		expect(oldRows).toEqual([

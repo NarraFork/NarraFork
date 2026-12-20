@@ -7,17 +7,16 @@
  *   bun scripts/build-cross-platform.ts --skip-frontend    # skip Vite build
  */
 import { execSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { Worker } from "node:worker_threads";
 import { compiledWorkerBuildEntrypoints } from "../server/lib/compiled-worker";
+import { buildExecutor, executorFileName } from "../server/lib/local-executor/build";
 import { createHelperDistributionDependencies } from "../shared/helper-distribution";
 import { REMOTE_PEER_DISTRIBUTION } from "../shared/remote-peer-distribution";
 import { CURRENT_RECOVERY_MANIFEST_VERSIONS } from "../shared/update-identity";
 import type { BinaryMetadata } from "./lib/binary-metadata";
-import { createHash } from "node:crypto";
-import { buildExecutor, executorFileName } from "../server/lib/local-executor/build";
 import {
 	assetsUnder,
 	collectBuildModules,
@@ -65,9 +64,7 @@ const BUILD_PROFILE = resolveBuildProfile(VERSION, process.env);
 const alphaFrontend = args.includes("--alpha-frontend");
 if (
 	alphaFrontend &&
-	(BUILD_PROFILE.name !== "diagnostic" ||
-		skipFrontend ||
-		!existsSync(join(ROOT, ALPHA_BUILD_LOCK)))
+	(BUILD_PROFILE.name !== "diagnostic" || skipFrontend || !existsSync(join(ROOT, ALPHA_BUILD_LOCK)))
 ) {
 	throw new Error("--alpha-frontend requires a full local build through make build-alpha");
 }
@@ -76,7 +73,9 @@ process.env.NF_BUILD_ALPHA_FRONTEND = alphaFrontend ? "1" : "0";
 console.log(
 	`Backend build profile: ${BUILD_PROFILE.name}; version: ${VERSION}; strict validation: ${releaseCi}`,
 );
-console.log(`Backend compile flags: ${BUILD_PROFILE.compileArgs.join(" ")}`);
+console.log(
+	`Backend compile flags: ${compiledBuildArguments(BUILD_PROFILE.compileArgs).join(" ")}`,
+);
 let commitHash = "";
 try {
 	commitHash = execSync(
@@ -253,7 +252,13 @@ const embeddedExecutorModules = new Map<string, string>();
 			console.log(`→ Building local executor for ${key}...`);
 			const output = join(EXECUTOR_BUILD_DIR, key, executorFileName(go));
 			try {
-				await buildExecutor({ root: ROOT, platform: go, output, version, commit: commitHash || "unknown" });
+				await buildExecutor({
+					root: ROOT,
+					platform: go,
+					output,
+					version,
+					commit: commitHash || "unknown",
+				});
 			} catch (error) {
 				// A release must carry it; a local build without a usable Go (e.g. older
 				// than executor/go.mod asks for) embeds none, as without Go at all.
@@ -272,7 +277,9 @@ const embeddedExecutorModules = new Map<string, string>();
 }
 function embeddedExecutorModule(target: string): string {
 	const go = embeddedExecutorPlatform(target);
-	return (go && embeddedExecutorModules.get(`${go.goos}-${go.goarch}`)) || renderEmbeddedExecutor(null);
+	return (
+		(go && embeddedExecutorModules.get(`${go.goos}-${go.goarch}`)) || renderEmbeddedExecutor(null)
+	);
 }
 
 // Step 6: Compile for each platform (serial — shared build-info.ts requires sequential writes)
@@ -291,7 +298,10 @@ for (const platform of selectedPlatforms) {
 		renderBuildInfo({ ...buildInfo, platform: platform.platformId }),
 	);
 	// Each target embeds only its own platform's executor.
-	writeFileSync(join(generatedDir, "embedded-executor.ts"), embeddedExecutorModule(platform.target));
+	writeFileSync(
+		join(generatedDir, "embedded-executor.ts"),
+		embeddedExecutorModule(platform.target),
+	);
 
 	const outfile = join(DIST_DIR, platform.name);
 
@@ -305,8 +315,7 @@ for (const platform of selectedPlatforms) {
 		...Object.entries(runtimeBuildDefines(RUNTIME_BUILD_ID, false)).map(
 			([name, value]) => `--define=${name}=${value}`,
 		),
-		...compiledBuildArguments().filter((argument) => argument !== "--minify"),
-		...BUILD_PROFILE.compileArgs,
+		...compiledBuildArguments(BUILD_PROFILE.compileArgs),
 		"--target",
 		platform.target,
 		// Windows：面板自带 UI，编译产物不该再弹控制台；图标由

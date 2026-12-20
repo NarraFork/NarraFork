@@ -32,8 +32,7 @@ function fixture(): Database {
 function triggerSql(sqlite: Database, name: string): string | undefined {
 	return (
 		sqlite.query("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?").get(name) as
-			| { sql: string }
-			| undefined
+			{ sql: string } | undefined
 	)?.sql;
 }
 

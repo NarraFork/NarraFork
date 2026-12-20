@@ -215,9 +215,7 @@ describe("speech adapters", () => {
 		expect(
 			(
 				await collect(
-					(
-						await synthesize(config, { text: "test", instructions: "calm" }, signal())
-					).audio,
+					(await synthesize(config, { text: "test", instructions: "calm" }, signal())).audio,
 				)
 			).length,
 		).toBe(1);

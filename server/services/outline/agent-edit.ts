@@ -51,8 +51,8 @@
 
 import { AppError, NotFoundError } from "@server/lib/errors";
 import {
-	type BodyRef,
 	blockTitle,
+	type BodyRef,
 	isAlias,
 	isShortId,
 	type OutlineNote,
@@ -157,15 +157,7 @@ import {
 
 /** A checkbox as written: the box character, the status, or `none` for no checkbox. */
 export type OutlineCheckbox =
-	| " "
-	| "/"
-	| "x"
-	| "-"
-	| "todo"
-	| "doing"
-	| "done"
-	| "cancelled"
-	| "none";
+	" " | "/" | "x" | "-" | "todo" | "doing" | "done" | "cancelled" | "none";
 
 export type OutlineEditRequest =
 	| { add: string; markdown: string; after?: string; before?: string }
@@ -265,8 +257,7 @@ function targetOf(request: BlockEditRequest): string {
 }
 
 type Located =
-	| { kind: "block"; block: OutlineResolvedBlock }
-	| { kind: "root"; space: OutlineSpaceRow };
+	{ kind: "block"; block: OutlineResolvedBlock } | { kind: "root"; space: OutlineSpaceRow };
 
 /** One item of an add or replace, with the sid it will get and its final content. */
 interface PlannedItem {

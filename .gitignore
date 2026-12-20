@@ -43,7 +43,24 @@ analyze2/
 *.heapsnapshot
 script/
 scripts/*
+# Keep tracked scripts in Bun's project-wide lint and formatting scope.
+!scripts/build-cross-platform.ts
+!scripts/distribute-github-binaries-123.ts
+!scripts/download-parcel-watcher.ts
+!scripts/dump-responses-sse.ts
+!scripts/release.ts
+!scripts/run-ci-tests.ts
+!scripts/smoke-editor-cache-fixture.tsx
+!scripts/sql-trace-report.ts
+!scripts/test-codex-spark-reasoning.ts
+!scripts/test-openai-tools.ts
+!scripts/test-responses-e2e-bob.ts
+!scripts/test-responses-e2e.ts
+!scripts/test-responses-history.ts
+!scripts/test-responses-tools.ts
+!scripts/test-responses-usage.ts
 !scripts/check-style-tokens.ts
+!scripts/test-files.ts
 !scripts/summarize-ci-tests.py
 !scripts/ci-native-diagnostics.ts
 # Merges a CI run's shard timing artifacts into .github/test-timings.json.

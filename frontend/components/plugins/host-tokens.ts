@@ -155,6 +155,6 @@ function isSafeTokenValue(value: string): boolean {
 	// Costs nothing real: no legitimate token in TOKEN_SOURCES contains `url(`, and a
 	// rejected token falls back to the plugin's own `var(--nf-x, fallback)`.
 	if (/\burl\s*\(/i.test(value)) return false;
-	// biome-ignore lint/suspicious/noControlCharactersInRegex: rejecting control characters is the point
+	// rejecting control characters is the point
 	return !/[\u0000-\u001f\u007f]/.test(value);
 }

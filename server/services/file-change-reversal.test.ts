@@ -327,27 +327,26 @@ describe("explicit historical snapshot recovery", () => {
 			mode: 0o644,
 			reason: "merge_conflict",
 		},
-	])("snapshot restores original %s raw bytes/mode despite divergent current state", async ({
-		bytes,
-		mode,
-		reason,
-	}) => {
-		const before = await regular(bytes, mode);
-		const after = await regular("selected utf8\n");
-		const current = await regular("external conflicting bytes\n", 0o600);
-		const effects = [effect(before, after, 10)];
-		expect(await calculator().calculate({ identity, current, effects })).toMatchObject({
-			ok: false,
-			reason,
-		});
-		const result = success(
-			await calculator().calculate({ identity, current, effects, recoveryMode: "snapshot" }),
-		);
-		expect(result.desired).toEqual(before);
-		expect(await desiredBytes(result)).toEqual(bytes);
-		expect(result.steps[0].method).toBe("restore_snapshot");
-		expect(publishes).toBe(0);
-	});
+	])(
+		"snapshot restores original %s raw bytes/mode despite divergent current state",
+		async ({ bytes, mode, reason }) => {
+			const before = await regular(bytes, mode);
+			const after = await regular("selected utf8\n");
+			const current = await regular("external conflicting bytes\n", 0o600);
+			const effects = [effect(before, after, 10)];
+			expect(await calculator().calculate({ identity, current, effects })).toMatchObject({
+				ok: false,
+				reason,
+			});
+			const result = success(
+				await calculator().calculate({ identity, current, effects, recoveryMode: "snapshot" }),
+			);
+			expect(result.desired).toEqual(before);
+			expect(await desiredBytes(result)).toEqual(bytes);
+			expect(result.steps[0].method).toBe("restore_snapshot");
+			expect(publishes).toBe(0);
+		},
+	);
 
 	test("explicit snapshots restore the saved version including absence and prior no-ops", async () => {
 		const after = await regular("created\n");
@@ -500,25 +499,24 @@ describe("complete evidence before all shortcuts", () => {
 		expect(success(result).steps).toHaveLength(2);
 	});
 
-	test.each([
-		"deviceId",
-		"objectRole",
-		"canonicalPath",
-	] as const)("does not cross %s", async (field) => {
-		const f = await chain();
-		f.first.identity = {
-			...identity,
-			[field]:
-				field === "objectRole"
-					? "referent"
-					: field === "canonicalPath"
-						? join(sandbox, "different")
-						: "different",
-		};
-		expect(
-			await calculator().calculate({ identity, current: f.a, effects: [f.first] }),
-		).toMatchObject({ ok: false, reason: "identity_mismatch" });
-	});
+	test.each(["deviceId", "objectRole", "canonicalPath"] as const)(
+		"does not cross %s",
+		async (field) => {
+			const f = await chain();
+			f.first.identity = {
+				...identity,
+				[field]:
+					field === "objectRole"
+						? "referent"
+						: field === "canonicalPath"
+							? join(sandbox, "different")
+							: "different",
+			};
+			expect(
+				await calculator().calculate({ identity, current: f.a, effects: [f.first] }),
+			).toMatchObject({ ok: false, reason: "identity_mismatch" });
+		},
+	);
 
 	test("display/lexical aliases do not split identity; unknown current and invalid revision refuse", async () => {
 		const f = await chain();
@@ -592,25 +590,25 @@ describe("raw bytes, object types and mode", () => {
 		expect(publishes).toBe(0);
 	});
 
-	test.each([
-		"CRLF",
-		"GBK",
-	] as const)("real Git reverse merge preserves %s bytes and unrelated changes", async (format) => {
-		const raw = (a: string, human: string) =>
-			Buffer.concat([
-				format === "GBK" ? Buffer.from([0xc4, 0xe3, 0xba, 0xc3, 13, 10]) : Buffer.alloc(0),
-				Buffer.from(text(a, human, "base-b", "base-end", "\r\n")),
-			]);
-		const before = await regular(raw("base-a", "base-human"));
-		const after = await regular(raw("actor-a", "base-human"));
-		const current = await regular(raw("actor-a", "human"));
-		const result = await calculator().calculate({
-			identity,
-			current,
-			effects: [effect(before, after)],
-		});
-		expect(await desiredBytes(result)).toEqual(raw("base-a", "human"));
-	});
+	test.each(["CRLF", "GBK"] as const)(
+		"real Git reverse merge preserves %s bytes and unrelated changes",
+		async (format) => {
+			const raw = (a: string, human: string) =>
+				Buffer.concat([
+					format === "GBK" ? Buffer.from([0xc4, 0xe3, 0xba, 0xc3, 13, 10]) : Buffer.alloc(0),
+					Buffer.from(text(a, human, "base-b", "base-end", "\r\n")),
+				]);
+			const before = await regular(raw("base-a", "base-human"));
+			const after = await regular(raw("actor-a", "base-human"));
+			const current = await regular(raw("actor-a", "human"));
+			const result = await calculator().calculate({
+				identity,
+				current,
+				effects: [effect(before, after)],
+			});
+			expect(await desiredBytes(result)).toEqual(raw("base-a", "human"));
+		},
+	);
 
 	test("binary drift cannot use line merging, including NUL after Git's initial probe", async () => {
 		for (const suffix of [Buffer.from([0]), Buffer.from([1, 255]), Buffer.from([127])]) {
@@ -810,30 +808,29 @@ describe("stable inputs and actual private IO lifetime", () => {
 		expect(await desiredBytes(result)).toEqual(Buffer.from(text("base-a", "human")));
 	});
 
-	test.each([
-		"nested effect",
-		"replace entry",
-		"truncate array",
-		"replace array",
-	] as const)("prepare yields cannot observe caller %s mutation", async (mutation) => {
-		const effects = Array.from({ length: FILE_CHANGE_LIMITS.historyPageItems + 1 }, () =>
-			effect(absent, absent, 0),
-		);
-		const request: FileChangeReversalInput = { identity, current: absent, effects };
-		const pending = calculator().calculate(request);
-		// Runs after admission's await and before prepare's first setImmediate yield.
-		queueMicrotask(() => {
-			const last = effects[effects.length - 1];
-			if (!last) throw new Error("fixture missing last effect");
-			if (mutation === "nested effect") last.executionConfirmed = false;
-			if (mutation === "replace entry") effects[effects.length - 1] = { ...last, before: unknown };
-			if (mutation === "truncate array") effects.length = 0;
-			if (mutation === "replace array") request.effects = [];
-		});
-		const result = success(await pending);
-		expect(result.steps).toHaveLength(FILE_CHANGE_LIMITS.historyPageItems + 1);
-		expect(result.changed).toBe(false);
-	});
+	test.each(["nested effect", "replace entry", "truncate array", "replace array"] as const)(
+		"prepare yields cannot observe caller %s mutation",
+		async (mutation) => {
+			const effects = Array.from({ length: FILE_CHANGE_LIMITS.historyPageItems + 1 }, () =>
+				effect(absent, absent, 0),
+			);
+			const request: FileChangeReversalInput = { identity, current: absent, effects };
+			const pending = calculator().calculate(request);
+			// Runs after admission's await and before prepare's first setImmediate yield.
+			queueMicrotask(() => {
+				const last = effects[effects.length - 1];
+				if (!last) throw new Error("fixture missing last effect");
+				if (mutation === "nested effect") last.executionConfirmed = false;
+				if (mutation === "replace entry")
+					effects[effects.length - 1] = { ...last, before: unknown };
+				if (mutation === "truncate array") effects.length = 0;
+				if (mutation === "replace array") request.effects = [];
+			});
+			const result = success(await pending);
+			expect(result.steps).toHaveLength(FILE_CHANGE_LIMITS.historyPageItems + 1);
+			expect(result.changed).toBe(false);
+		},
+	);
 
 	test("successive timeouts cannot release two genuinely unfinished reads; late settlement unlocks only its scope", async () => {
 		const current = await regular("private IO gate\n");

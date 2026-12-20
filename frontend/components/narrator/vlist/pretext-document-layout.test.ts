@@ -7,8 +7,8 @@ import { recentRunSegmentMessageIds } from "../trace/run-segments";
 import type { MeasuredCollapsibleTrace } from "./measure/measure-tool-run";
 import { installCanvasStub } from "./measure/test-canvas-stub";
 import {
-	type BuildPretextDocumentLayoutOptions,
 	buildPretextDocumentLayout,
+	type BuildPretextDocumentLayoutOptions,
 	createLongestPrefixLookup,
 } from "./pretext-document-layout";
 import { resetWindowChoices } from "./pretext-window-choices";
@@ -463,30 +463,30 @@ describe("buildPretextDocumentLayout", () => {
 		expect(traceBodyExpanded(reasoningBody(newMessages, state))).toBe(false);
 	});
 
-	it.each([
-		"",
-		"streaming:reasoning:0",
-	])("does not guess canonical identities for legacy/synthetic block %s", (blockId) => {
-		const messages = [reasoningBodyMessage("legacy-body", blockId)];
-		let state = createVListInteractionState(5);
-		const high = reasoningBody(messages, state);
-		expect(high.spec.lifecycleId).toBeUndefined();
-		state = setReasoningBodyExpanded(state, high.spec, "seg0", true);
-		state = resetVListInteractionStateForLod(state, 2);
-		const low = activityBody(messages, state);
-		expect(low.spec.textBodyPreferences).toBeUndefined();
-		expect(traceBodyExpanded(low)).toBe(false);
-		expect(resolveTextExpansionPreference(low.spec, traceBodyKey(low))).toEqual({
-			specKey: low.spec.key,
-			bodyKey: traceBodyKey(low),
-		});
-		state = setReasoningBodyExpanded(state, low.spec, traceBodyKey(low), true);
-		expect(traceBodyExpanded(activityBody(messages, state))).toBe(true);
-		state = setReasoningBodyExpanded(state, low.spec, traceBodyKey(low), false);
-		state = resetVListInteractionStateForLod(state, 5);
-		// Raw high/low legacy scopes intentionally stay separate, with no migration.
-		expect(traceBodyExpanded(reasoningBody(messages, state))).toBe(true);
-	});
+	it.each(["", "streaming:reasoning:0"])(
+		"does not guess canonical identities for legacy/synthetic block %s",
+		(blockId) => {
+			const messages = [reasoningBodyMessage("legacy-body", blockId)];
+			let state = createVListInteractionState(5);
+			const high = reasoningBody(messages, state);
+			expect(high.spec.lifecycleId).toBeUndefined();
+			state = setReasoningBodyExpanded(state, high.spec, "seg0", true);
+			state = resetVListInteractionStateForLod(state, 2);
+			const low = activityBody(messages, state);
+			expect(low.spec.textBodyPreferences).toBeUndefined();
+			expect(traceBodyExpanded(low)).toBe(false);
+			expect(resolveTextExpansionPreference(low.spec, traceBodyKey(low))).toEqual({
+				specKey: low.spec.key,
+				bodyKey: traceBodyKey(low),
+			});
+			state = setReasoningBodyExpanded(state, low.spec, traceBodyKey(low), true);
+			expect(traceBodyExpanded(activityBody(messages, state))).toBe(true);
+			state = setReasoningBodyExpanded(state, low.spec, traceBodyKey(low), false);
+			state = resetVListInteractionStateForLod(state, 5);
+			// Raw high/low legacy scopes intentionally stay separate, with no migration.
+			expect(traceBodyExpanded(reasoningBody(messages, state))).toBe(true);
+		},
+	);
 
 	it("creates one exact layout manifest from the complete ordered message input", () => {
 		const built = buildPretextDocumentLayout(
@@ -554,60 +554,58 @@ describe("buildPretextDocumentLayout", () => {
 		});
 	});
 
-	it.each([
-		"user",
-		"assistant",
-		"compact",
-		"segment_compact",
-	] as const)("localizes native %s history tombstones before both measurement and rendering without mutating protocol rows", (kind) => {
-		const marker = historyClearedText("2026-01-01T00:00:00.000Z");
-		const element =
-			kind === "user" || kind === "assistant"
-				? { ...marker }
-				: {
-						type: kind,
-						subtype: "plan",
-						status: "completed",
-						historyClearVersion: 1,
-						historyClearedAt: marker.historyClearedAt,
-						summary: marker.text,
-					};
-		const source = rowWithElements(
-			{
-				...message(`cleared-${kind}`, 1, "assistant", marker.text),
-				role: kind === "user" ? "user" : kind === "assistant" ? "assistant" : "system",
-			},
-			[element],
-		) as unknown as NarratorMsg;
-		const nativeBlocks = source.blocks;
-		const build = (language: string, label: string) =>
-			buildPretextDocumentLayout([source], {
-				layoutRevision: `cleared-${kind}`,
-				documentRevision: 1,
-				lod: 5,
-				widthBucket: "300",
-				contentWidth: 300,
-				labelsRevision: language,
-				labels: { historyCleared: label },
-				isExpanded: () => true,
-			});
-		const english = build("en", "History cleared");
-		const chinese = build("zh-CN", "历史已清理");
-		const projected = JSON.stringify(
-			chinese.items.map(({ spec, measured }) => ({ data: spec.data, measured })),
-		);
-		expect(projected).toContain("历史已清理");
-		expect(projected).not.toContain("[History cleared]");
-		expect(chinese.items.map(({ spec }) => spec.key)).toEqual(
-			english.items.map(({ spec }) => spec.key),
-		);
-		expect(chinese.items[0].measured).not.toBe(english.items[0].measured);
-		expect(source.blocks).toBe(nativeBlocks);
-		expect(messageBody(source)[0]).toEqual(element);
-		expect(source.contentText).toBe("[History cleared]");
-		const rebuilt = build("zh-CN", "历史已清理");
-		expect(rebuilt.items[0].measured).toBe(chinese.items[0].measured);
-	});
+	it.each(["user", "assistant", "compact", "segment_compact"] as const)(
+		"localizes native %s history tombstones before both measurement and rendering without mutating protocol rows",
+		(kind) => {
+			const marker = historyClearedText("2026-01-01T00:00:00.000Z");
+			const element =
+				kind === "user" || kind === "assistant"
+					? { ...marker }
+					: {
+							type: kind,
+							subtype: "plan",
+							status: "completed",
+							historyClearVersion: 1,
+							historyClearedAt: marker.historyClearedAt,
+							summary: marker.text,
+						};
+			const source = rowWithElements(
+				{
+					...message(`cleared-${kind}`, 1, "assistant", marker.text),
+					role: kind === "user" ? "user" : kind === "assistant" ? "assistant" : "system",
+				},
+				[element],
+			) as unknown as NarratorMsg;
+			const nativeBlocks = source.blocks;
+			const build = (language: string, label: string) =>
+				buildPretextDocumentLayout([source], {
+					layoutRevision: `cleared-${kind}`,
+					documentRevision: 1,
+					lod: 5,
+					widthBucket: "300",
+					contentWidth: 300,
+					labelsRevision: language,
+					labels: { historyCleared: label },
+					isExpanded: () => true,
+				});
+			const english = build("en", "History cleared");
+			const chinese = build("zh-CN", "历史已清理");
+			const projected = JSON.stringify(
+				chinese.items.map(({ spec, measured }) => ({ data: spec.data, measured })),
+			);
+			expect(projected).toContain("历史已清理");
+			expect(projected).not.toContain("[History cleared]");
+			expect(chinese.items.map(({ spec }) => spec.key)).toEqual(
+				english.items.map(({ spec }) => spec.key),
+			);
+			expect(chinese.items[0].measured).not.toBe(english.items[0].measured);
+			expect(source.blocks).toBe(nativeBlocks);
+			expect(messageBody(source)[0]).toEqual(element);
+			expect(source.contentText).toBe("[History cleared]");
+			const rebuilt = build("zh-CN", "历史已清理");
+			expect(rebuilt.items[0].measured).toBe(chinese.items[0].measured);
+		},
+	);
 
 	it("does not translate ordinary user text that resembles a history tombstone", () => {
 		const source = message("ordinary-marker-quote", 1, "user", "[History cleared]");

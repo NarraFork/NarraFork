@@ -173,7 +173,7 @@ export function sanitizeDerivedUsername(value: string): string {
  */
 export function normalizeLdapUsername(value: unknown): string {
 	if (typeof value !== "string") return "";
-	// biome-ignore lint/suspicious/noControlCharactersInRegex: stripping them is the point
+	// stripping them is the point
 	const stripped = value.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim();
 	return stripped.slice(0, 256);
 }

@@ -566,25 +566,28 @@ describe("follow parent selection", () => {
 	test.each([
 		["en", narratorLocale.followParent],
 		["zh-CN", narratorZhLocale.followParent],
-	])("shows an honest follow label in %s and keeps concrete selection working", async (language, label) => {
-		await instance.changeLanguage(language);
-		await render(FOLLOW_PARENT_MODEL, models, true, true, {
-			withGlobalRoleActions: true,
-			onShowPrice: () => {
-				throw new Error("Parent has no resolved price metadata");
-			},
-		});
-		const follow = button(label);
-		// Current state renders as a selected row (checkmark + bold), not a disabled one.
-		expect(follow.disabled).toBe(false);
-		expect(follow.querySelector('[role="button"]')).toBeNull();
-		expect(host.textContent).not.toContain(FOLLOW_PARENT_MODEL);
-		// Clicking the already-current follow row is a no-op; concrete selection still works.
-		await act(async () => follow.click());
-		expect(selected).toEqual([]);
-		await act(async () => button("One").click());
-		expect(selected).toEqual(["a:one"]);
-	});
+	])(
+		"shows an honest follow label in %s and keeps concrete selection working",
+		async (language, label) => {
+			await instance.changeLanguage(language);
+			await render(FOLLOW_PARENT_MODEL, models, true, true, {
+				withGlobalRoleActions: true,
+				onShowPrice: () => {
+					throw new Error("Parent has no resolved price metadata");
+				},
+			});
+			const follow = button(label);
+			// Current state renders as a selected row (checkmark + bold), not a disabled one.
+			expect(follow.disabled).toBe(false);
+			expect(follow.querySelector('[role="button"]')).toBeNull();
+			expect(host.textContent).not.toContain(FOLLOW_PARENT_MODEL);
+			// Clicking the already-current follow row is a no-op; concrete selection still works.
+			await act(async () => follow.click());
+			expect(selected).toEqual([]);
+			await act(async () => button("One").click());
+			expect(selected).toEqual(["a:one"]);
+		},
+	);
 
 	test("does not invent a concrete model from the global default", () => {
 		expect(

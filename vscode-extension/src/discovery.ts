@@ -37,8 +37,7 @@ export interface DiscoveryFailure {
 }
 
 export type DiscoveryResult =
-	| { ok: true; endpoint: BackendEndpoint }
-	| { ok: false; failure: DiscoveryFailure };
+	{ ok: true; endpoint: BackendEndpoint } | { ok: false; failure: DiscoveryFailure };
 
 interface HealthPayload {
 	status?: unknown;

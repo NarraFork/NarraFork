@@ -327,7 +327,7 @@ function SystemTextBody({
 		<div style={{ position: "relative", width, height: bodyHeight }}>
 			{lines.map((line, i) => (
 				<div
-					// biome-ignore lint/suspicious/noArrayIndexKey: body lines are a stable ordered list
+					// body lines are a stable ordered list
 					key={i}
 					style={{
 						position: "absolute",
@@ -790,7 +790,7 @@ function SpecCarryoverCard({
 						if (hint)
 							return (
 								<Tooltip
-									// biome-ignore lint/suspicious/noArrayIndexKey: buttons are a stable ordered list
+									// buttons are a stable ordered list
 									key={i}
 									label={hint}
 									events={{ hover: true, focus: true, touch: true }}
@@ -813,7 +813,7 @@ function SpecCarryoverCard({
 							);
 						return (
 							<Button
-								// biome-ignore lint/suspicious/noArrayIndexKey: buttons are a stable ordered list
+								// buttons are a stable ordered list
 								key={i}
 								size="compact-xs"
 								variant={i === 0 ? "subtle" : "light"}
@@ -957,8 +957,8 @@ function TaskNoticeCard({
 		>
 			{/* The whole heading is a pointer shortcut for the chevron button at its end, which is
 			    the keyboard / assistive-technology control (it carries aria-expanded). */}
-			{/* biome-ignore lint/a11y/noStaticElementInteractions: the chevron button is the accessible control */}
-			{/* biome-ignore lint/a11y/useKeyWithClickEvents: the chevron button is the accessible control */}
+			{/* the chevron button is the accessible control */}
+			{/* the chevron button is the accessible control */}
 			<div
 				data-task-notice-head=""
 				onClick={
@@ -1081,7 +1081,7 @@ function TaskNoticeCard({
 					}}
 				>
 					{rows.map((row, index) => (
-						// biome-ignore lint/suspicious/noArrayIndexKey: rows are a stable ordered list
+						// rows are a stable ordered list
 						<TaskNoticeRowView key={index} row={row} line={line} marked={marked} />
 					))}
 				</div>
@@ -1130,8 +1130,8 @@ function TeamStatusCard({
 			}}
 		>
 			{/* The heading is a pointer shortcut for the chevron button (the accessible control). */}
-			{/* biome-ignore lint/a11y/noStaticElementInteractions: the chevron button is the accessible control */}
-			{/* biome-ignore lint/a11y/useKeyWithClickEvents: the chevron button is the accessible control */}
+			{/* the chevron button is the accessible control */}
+			{/* the chevron button is the accessible control */}
 			<div
 				data-team-status-head=""
 				onClick={
@@ -1178,7 +1178,7 @@ function TeamStatusCard({
 					}}
 				>
 					{summary.map((item, index) => (
-						// biome-ignore lint/suspicious/noArrayIndexKey: the counts are a stable ordered list
+						// the counts are a stable ordered list
 						<span key={index}>
 							{index > 0 ? " · " : ""}
 							<span

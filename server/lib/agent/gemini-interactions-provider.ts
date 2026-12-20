@@ -605,11 +605,10 @@ export class GeminiInteractionsProvider implements ProviderAdapter {
 					history.push({
 						type: "user_input",
 						content: [
-							...orderUserContent(item.text, images, "after").map(
-								(part): GeminiInputContent =>
-									part.type === "text"
-										? { type: "text", text: part.text }
-										: { type: "image", data: part.image.base64, mime_type: part.image.mediaType },
+							...orderUserContent(item.text, images, "after").map((part): GeminiInputContent =>
+								part.type === "text"
+									? { type: "text", text: part.text }
+									: { type: "image", data: part.image.base64, mime_type: part.image.mediaType },
 							),
 							...(item.media ?? []).map(interactionInlineMedia),
 						],

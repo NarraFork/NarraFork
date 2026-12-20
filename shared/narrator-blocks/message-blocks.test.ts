@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
-	type BlockSourceMessage,
 	blockAtIndex,
+	type BlockSourceMessage,
 	filterRowElements,
 	mapRowElements,
 	messageBlocks,

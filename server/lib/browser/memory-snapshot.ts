@@ -29,9 +29,7 @@ export function snapshotWorkerSpecifiers(
 	);
 }
 type SnapshotReply =
-	| { kind: "ready" }
-	| { kind: "done"; fileSize: number }
-	| { kind: "failed"; stage: SnapshotStage };
+	{ kind: "ready" } | { kind: "done"; fileSize: number } | { kind: "failed"; stage: SnapshotStage };
 const STAGES = new Set<SnapshotStage>([
 	"busy",
 	"input",

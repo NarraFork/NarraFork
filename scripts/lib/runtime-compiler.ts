@@ -165,6 +165,7 @@ export async function compileRuntimeBundle(options: {
 		},
 		plugins: [runtimeBuildPlugin(options.root, options.modules)],
 		compile: {
+			...COMPILED_BUILD_OPTIONS.compile,
 			executablePath: process.execPath,
 			outfile: options.outfile,
 			autoloadBunfig: false,

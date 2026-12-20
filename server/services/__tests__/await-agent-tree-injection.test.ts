@@ -17,9 +17,9 @@
 
 import { describe, expect, test } from "bun:test";
 import {
+	attachAwaitAgentNarratorIds,
 	AWAIT_AGENT_RESOLVED_FIELD,
 	AWAIT_AGENT_TITLE_FIELD,
-	attachAwaitAgentNarratorIds,
 } from "../await-agent-resolution";
 
 function awaitMessage(toolUseId: string, extra: Record<string, unknown> = {}) {

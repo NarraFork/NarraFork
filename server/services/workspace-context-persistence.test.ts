@@ -116,58 +116,58 @@ function change(cwd: string, expectedRevision = 0) {
 }
 
 describe("real SQLite workspace CAS", () => {
-	test.each([
-		"PATCH",
-		"POST",
-	])("real HTTP %s recovers a directoryless legacy session without bypassing ACL", async (method) => {
-		await db.update(narrators).set({ cwd: null, traits: [] }).where(eq(narrators.id, id));
-		const router = app(owner);
-		const get = await router.request(`/api/narrators/${id}/workspace-context`);
-		expect(get.status).toBe(200);
-		const previous = await get.json();
-		expect(previous.cwd).toBe("");
-		expect(previous.revision).toBe(0);
-		await expect(workspaceContextService.get(id)).rejects.toMatchObject({
-			code: "WORKSPACE_DIRECTORY_REQUIRED",
-		});
-		const url = `/api/narrators/${id}/${method === "PATCH" ? "cwd" : "workspace-context/switch"}`;
-		const init = {
-			method,
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify(
-				method === "PATCH"
-					? { cwd: join(root, "new") }
-					: {
-							expectedRevision: previous.revision,
-							requestId: "legacy-recovery",
-							target: { deviceId: "local", cwd: join(root, "new") },
-						},
-			),
-		};
-		const denied = await app("unrelated-user").request(url, init);
-		expect([403, 404]).toContain(denied.status);
-		const before = await db.query.narrators.findFirst({ where: eq(narrators.id, id) });
-		expect(before?.cwd).toBeNull();
-		expect(before?.workspaceContext).toBeNull();
-		expect(before?.workspaceRevision).toBe(0);
-		const switched = await router.request(url, init);
-		expect(switched.status).toBe(200);
-		const result = await switched.json();
-		expect(result.changed).toBe(true);
-		expect(result.previous.cwd).toBe("");
-		expect(result.current.revision).toBe(1);
-		expect(await workspaceContextService.get(id)).toEqual(result.current);
-		const persisted = await db.query.narrators.findFirst({ where: eq(narrators.id, id) });
-		expect(persisted?.cwd).toBe(join(root, "new"));
-		expect(persisted?.workspaceContext).toEqual(result.current);
-		expect(persisted?.contextProjectId).toBe(projectId);
-		const reminder = await db.query.narratorMessages.findFirst({
-			where: eq(narratorMessages.narratorId, id),
-		});
-		expect(JSON.stringify(readTestMessageContent(sqlite, reminder?.id ?? ""))).toContain(
-			join(root, "new"),
-		);
-	});
+	test.each(["PATCH", "POST"])(
+		"real HTTP %s recovers a directoryless legacy session without bypassing ACL",
+		async (method) => {
+			await db.update(narrators).set({ cwd: null, traits: [] }).where(eq(narrators.id, id));
+			const router = app(owner);
+			const get = await router.request(`/api/narrators/${id}/workspace-context`);
+			expect(get.status).toBe(200);
+			const previous = await get.json();
+			expect(previous.cwd).toBe("");
+			expect(previous.revision).toBe(0);
+			await expect(workspaceContextService.get(id)).rejects.toMatchObject({
+				code: "WORKSPACE_DIRECTORY_REQUIRED",
+			});
+			const url = `/api/narrators/${id}/${method === "PATCH" ? "cwd" : "workspace-context/switch"}`;
+			const init = {
+				method,
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify(
+					method === "PATCH"
+						? { cwd: join(root, "new") }
+						: {
+								expectedRevision: previous.revision,
+								requestId: "legacy-recovery",
+								target: { deviceId: "local", cwd: join(root, "new") },
+							},
+				),
+			};
+			const denied = await app("unrelated-user").request(url, init);
+			expect([403, 404]).toContain(denied.status);
+			const before = await db.query.narrators.findFirst({ where: eq(narrators.id, id) });
+			expect(before?.cwd).toBeNull();
+			expect(before?.workspaceContext).toBeNull();
+			expect(before?.workspaceRevision).toBe(0);
+			const switched = await router.request(url, init);
+			expect(switched.status).toBe(200);
+			const result = await switched.json();
+			expect(result.changed).toBe(true);
+			expect(result.previous.cwd).toBe("");
+			expect(result.current.revision).toBe(1);
+			expect(await workspaceContextService.get(id)).toEqual(result.current);
+			const persisted = await db.query.narrators.findFirst({ where: eq(narrators.id, id) });
+			expect(persisted?.cwd).toBe(join(root, "new"));
+			expect(persisted?.workspaceContext).toEqual(result.current);
+			expect(persisted?.contextProjectId).toBe(projectId);
+			const reminder = await db.query.narratorMessages.findFirst({
+				where: eq(narratorMessages.narratorId, id),
+			});
+			expect(JSON.stringify(readTestMessageContent(sqlite, reminder?.id ?? ""))).toContain(
+				join(root, "new"),
+			);
+		},
+	);
 	test("production HTTP and model device switches publish CAS identities and preserve frozen children", async () => {
 		const devices = [
 			{
@@ -757,76 +757,70 @@ describe("history-only HTTP actions after a workspace switch", () => {
 	}
 
 	for (const skipRevert of [undefined, true]) {
-		test.each([
-			"rollback",
-			"message",
-			"block",
-			"batch",
-		] as const)(`%s with skipRevert=${skipRevert} changes only history despite missing file evidence`, async (action) => {
-			const f = await fixture();
-			const spies = await forbidFileRollback();
-			const req = await request(f, action, skipRevert);
-			const response = await app(owner).request(req.path, req.init);
-			const body = await response.json();
-			expect(response.status, JSON.stringify(body)).toBe(200);
-			expect(body.ok).toBe(true);
-			if (action === "rollback" || action === "message") expect(await refs()).toEqual([f.user]);
-			else {
-				// Deleting selected blocks must retain the unrelated manual-switch reminder.
-				expect(await refs()).toEqual(
-					action === "block"
-						? [f.user, f.answer, f.later, f.workspaceReminder]
-						: [f.user, f.answer, f.workspaceReminder],
-				);
-				expect(readTestMessageContent(sqlite, f.answer)).toEqual([
-					{ type: "text", text: "keep this text" },
-				]);
-			}
-			for (const spy of spies) expect(spy).not.toHaveBeenCalled();
-			await assertFiles(f);
-		});
+		test.each(["rollback", "message", "block", "batch"] as const)(
+			`%s with skipRevert=${skipRevert} changes only history despite missing file evidence`,
+			async (action) => {
+				const f = await fixture();
+				const spies = await forbidFileRollback();
+				const req = await request(f, action, skipRevert);
+				const response = await app(owner).request(req.path, req.init);
+				const body = await response.json();
+				expect(response.status, JSON.stringify(body)).toBe(200);
+				expect(body.ok).toBe(true);
+				if (action === "rollback" || action === "message") expect(await refs()).toEqual([f.user]);
+				else {
+					// Deleting selected blocks must retain the unrelated manual-switch reminder.
+					expect(await refs()).toEqual(
+						action === "block"
+							? [f.user, f.answer, f.later, f.workspaceReminder]
+							: [f.user, f.answer, f.workspaceReminder],
+					);
+					expect(readTestMessageContent(sqlite, f.answer)).toEqual([
+						{ type: "text", text: "keep this text" },
+					]);
+				}
+				for (const spy of spies) expect(spy).not.toHaveBeenCalled();
+				await assertFiles(f);
+			},
+		);
 	}
 
 	for (const skipRevert of [false]) {
-		test.each([
-			"rollback",
-			"message",
-			"block",
-			"batch",
-		] as const)(`%s still refuses legacy file restoration (skipRevert=${skipRevert}) before interruption`, async (action) => {
-			const f = await fixture();
-			const before = await refs();
-			const session = await import("./narrator-session");
-			const interrupt = spyOn(session, "interruptAndWaitForIdle").mockRejectedValue(
-				new Error("must not interrupt"),
-			);
-			restorers.push(() => interrupt.mockRestore());
-			const req = await request(f, action, skipRevert);
-			const response = await app(owner).request(req.path, req.init);
-			expect(response.status).toBe(409);
-			// A file-restoring rollback needs a confirmed plan and HTTP deletions are
-			// history-only, so every action is refused at that gate before any IO.
-			expect((await response.json()).code).toBe("FILE_HISTORY_DISABLED");
-			expect(interrupt).not.toHaveBeenCalled();
-			expect(await refs()).toEqual(before);
-			await assertFiles(f);
-		});
+		test.each(["rollback", "message", "block", "batch"] as const)(
+			`%s still refuses legacy file restoration (skipRevert=${skipRevert}) before interruption`,
+			async (action) => {
+				const f = await fixture();
+				const before = await refs();
+				const session = await import("./narrator-session");
+				const interrupt = spyOn(session, "interruptAndWaitForIdle").mockRejectedValue(
+					new Error("must not interrupt"),
+				);
+				restorers.push(() => interrupt.mockRestore());
+				const req = await request(f, action, skipRevert);
+				const response = await app(owner).request(req.path, req.init);
+				expect(response.status).toBe(409);
+				// A file-restoring rollback needs a confirmed plan and HTTP deletions are
+				// history-only, so every action is refused at that gate before any IO.
+				expect((await response.json()).code).toBe("FILE_HISTORY_DISABLED");
+				expect(interrupt).not.toHaveBeenCalled();
+				expect(await refs()).toEqual(before);
+				await assertFiles(f);
+			},
+		);
 	}
 
-	test.each([
-		"rollback",
-		"message",
-		"block",
-		"batch",
-	] as const)("%s history-only still requires write access", async (action) => {
-		const f = await fixture();
-		const before = await refs();
-		const req = await request(f, action, true);
-		const response = await app("unrelated-user").request(req.path, req.init);
-		expect([403, 404]).toContain(response.status);
-		expect(await refs()).toEqual(before);
-		await assertFiles(f);
-	});
+	test.each(["rollback", "message", "block", "batch"] as const)(
+		"%s history-only still requires write access",
+		async (action) => {
+			const f = await fixture();
+			const before = await refs();
+			const req = await request(f, action, true);
+			const response = await app("unrelated-user").request(req.path, req.init);
+			expect([403, 404]).toContain(response.status);
+			expect(await refs()).toEqual(before);
+			await assertFiles(f);
+		},
+	);
 
 	test("history-only requests do not bypass parameter validation or exclusive history admission", async () => {
 		const f = await fixture();

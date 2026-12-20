@@ -7,8 +7,8 @@ import type { RecordingSettings, SavedRecording } from "@shared/request-recordin
 import { startApiRequest } from "../../api-request-tracker";
 import { RequestRecorderClient } from "../../request-recorder";
 import {
-	REQUEST_RECORDING_SAVED_DIR,
 	type RecorderOperation,
+	REQUEST_RECORDING_SAVED_DIR,
 } from "../../request-recorder-protocol";
 import { RequestRecorderStore } from "../../request-recorder-store";
 import { settings } from "../../settings";
@@ -30,13 +30,7 @@ let anyChatHadDump = false;
 let chatCount = 0;
 let failBeforeStart = false;
 let responseScenario:
-	| "empty"
-	| "nameless-tool"
-	| "no-start"
-	| "401"
-	| "503"
-	| "disconnect"
-	| undefined;
+	"empty" | "nameless-tool" | "no-start" | "401" | "503" | "disconnect" | undefined;
 
 const testProvider: ProviderAdapter = {
 	formatTools: (tools) => tools,
@@ -195,97 +189,94 @@ describe("request evidence 开关实时生效", () => {
 		}
 	});
 
-	test.each([
-		"empty",
-		"nameless-tool",
-		"401",
-		"503",
-		"disconnect",
-		"no-start",
-	] as const)("autoPin=errors 保存最终判定为错误的 %s，并在懒start后保留API关联", async (scenario) => {
-		const home = await mkdtemp(join(tmpdir(), "loop-recording-verdict-"));
-		const store = new RequestRecorderStore(home);
-		const evidence: RecordingSettings = {
-			ringEnabled: true,
-			ringRequestBytes: 1024 * 1024,
-			ringResponseBytes: 1024 * 1024,
-			autoPin: "errors",
-		};
-		const restore = setEvidence(evidence);
-		const operations: RecorderOperation[] = [];
-		let writes: Promise<void> = Promise.resolve();
-		const capture = spyOn(RequestRecorderClient.prototype, "capture").mockImplementation(
-			(operation) => {
-				operations.push(operation);
-				writes = writes.then(async () => {
-					await store.execute(operation);
-				});
-				return true;
-			},
-		);
-		try {
-			await store.execute({ type: "configure", settings: evidence });
-			responseScenario = scenario;
-			const apiIds = new Map<string, string>();
-			const events = await runLoop((event) => {
-				if (event.type !== "api_request_start") return;
-				const handle = startApiRequest({
-					recordingRequestId: event.requestId,
-					narratorId: "n-dump-live",
-					provider: event.provider,
-					model: event.model,
-					kind: "narrator",
-				});
-				apiIds.set(event.requestId, handle.id);
-			});
-			await writes;
-			const ends = operations.filter((operation) => operation.type === "end");
-			const begins = operations.filter((operation) => operation.type === "begin");
-			expect(ends.length).toBeGreaterThan(0);
-			expect(ends).toHaveLength(begins.length);
-			for (const end of ends) {
-				expect(end.status).toBe("error");
-				expect(end.error).toBeTruthy();
-			}
-			const listed = (await store.execute({ type: "list", narratorId: "n-dump-live" })) as {
-				items: SavedRecording[];
+	test.each(["empty", "nameless-tool", "401", "503", "disconnect", "no-start"] as const)(
+		"autoPin=errors 保存最终判定为错误的 %s，并在懒start后保留API关联",
+		async (scenario) => {
+			const home = await mkdtemp(join(tmpdir(), "loop-recording-verdict-"));
+			const store = new RequestRecorderStore(home);
+			const evidence: RecordingSettings = {
+				ringEnabled: true,
+				ringRequestBytes: 1024 * 1024,
+				ringResponseBytes: 1024 * 1024,
+				autoPin: "errors",
 			};
-			expect(listed.items).toHaveLength(ends.length);
-			for (const saved of listed.items) {
-				const end = ends.find((candidate) => saved.requestIds.includes(candidate.requestId));
-				expect(end).toBeDefined();
-				const manifest = JSON.parse(
-					await readFile(
-						join(
-							home,
-							REQUEST_RECORDING_SAVED_DIR,
-							createHash("sha256").update("n-dump-live").digest("hex"),
-							saved.id,
-							"manifest.json",
-						),
-						"utf8",
-					),
-				);
-				expect(manifest.requests[0].error).toBe(end?.error);
-				expect(manifest.requests[0].status).toBe("error");
-				if (scenario !== "no-start") {
-					const apiId = apiIds.get(saved.requestIds[0]);
-					expect(apiId).toBeDefined();
-					expect(saved.apiRequestIds).toEqual([apiId ?? "missing API association"]);
-					const verdict = events.find(
-						(event) => event.type === "api_request_end" && event.requestId === saved.requestIds[0],
-					);
-					if (verdict?.type === "api_request_end") expect(verdict.errorMessage).toBe(end?.error);
+			const restore = setEvidence(evidence);
+			const operations: RecorderOperation[] = [];
+			let writes: Promise<void> = Promise.resolve();
+			const capture = spyOn(RequestRecorderClient.prototype, "capture").mockImplementation(
+				(operation) => {
+					operations.push(operation);
+					writes = writes.then(async () => {
+						await store.execute(operation);
+					});
+					return true;
+				},
+			);
+			try {
+				await store.execute({ type: "configure", settings: evidence });
+				responseScenario = scenario;
+				const apiIds = new Map<string, string>();
+				const events = await runLoop((event) => {
+					if (event.type !== "api_request_start") return;
+					const handle = startApiRequest({
+						recordingRequestId: event.requestId,
+						narratorId: "n-dump-live",
+						provider: event.provider,
+						model: event.model,
+						kind: "narrator",
+					});
+					apiIds.set(event.requestId, handle.id);
+				});
+				await writes;
+				const ends = operations.filter((operation) => operation.type === "end");
+				const begins = operations.filter((operation) => operation.type === "begin");
+				expect(ends.length).toBeGreaterThan(0);
+				expect(ends).toHaveLength(begins.length);
+				for (const end of ends) {
+					expect(end.status).toBe("error");
+					expect(end.error).toBeTruthy();
 				}
+				const listed = (await store.execute({ type: "list", narratorId: "n-dump-live" })) as {
+					items: SavedRecording[];
+				};
+				expect(listed.items).toHaveLength(ends.length);
+				for (const saved of listed.items) {
+					const end = ends.find((candidate) => saved.requestIds.includes(candidate.requestId));
+					expect(end).toBeDefined();
+					const manifest = JSON.parse(
+						await readFile(
+							join(
+								home,
+								REQUEST_RECORDING_SAVED_DIR,
+								createHash("sha256").update("n-dump-live").digest("hex"),
+								saved.id,
+								"manifest.json",
+							),
+							"utf8",
+						),
+					);
+					expect(manifest.requests[0].error).toBe(end?.error);
+					expect(manifest.requests[0].status).toBe("error");
+					if (scenario !== "no-start") {
+						const apiId = apiIds.get(saved.requestIds[0]);
+						expect(apiId).toBeDefined();
+						expect(saved.apiRequestIds).toEqual([apiId ?? "missing API association"]);
+						const verdict = events.find(
+							(event) =>
+								event.type === "api_request_end" && event.requestId === saved.requestIds[0],
+						);
+						if (verdict?.type === "api_request_end") expect(verdict.errorMessage).toBe(end?.error);
+					}
+				}
+			} finally {
+				responseScenario = undefined;
+				capture.mockRestore();
+				restore();
+				await writes.catch(() => {});
+				await rm(home, { recursive: true, force: true });
 			}
-		} finally {
-			responseScenario = undefined;
-			capture.mockRestore();
-			restore();
-			await writes.catch(() => {});
-			await rm(home, { recursive: true, force: true });
-		}
-	});
+		},
+	);
 
 	test("consumer return 在最终判定前退出也结束录制，成功请求只在最终判定后finish", async () => {
 		const restore = setEvidence({ ringEnabled: true });

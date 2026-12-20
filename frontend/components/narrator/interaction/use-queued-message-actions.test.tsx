@@ -7,8 +7,8 @@ import { api, type BufferMessageSummary } from "../../../lib/api";
 import { ApiError } from "../../../lib/api/client";
 import { moveQueuedTurn, queuedMessageMode } from "./queue-message-mode";
 import {
-	type UseQueuedMessageActionsOptions,
 	useQueuedMessageActions,
+	type UseQueuedMessageActionsOptions,
 } from "./use-queued-message-actions";
 import { useQueuedMessageEdit } from "./use-queued-message-edit";
 
@@ -95,48 +95,50 @@ test("ordinary movement preserves guidance and rejects guidance drags", () => {
 	expect(moveQueuedTurn(queue, "a", "b").map((m) => m.id)).toEqual(["b", "guide", "a"]);
 	expect(moveQueuedTurn(queue, "guide", "a")).toBe(queue);
 });
-test.each([
-	"turn",
-	"tool",
-	"interrupt",
-] as const)("retry-only %s rows reject editing, mode changes and movement but allow retry/removal", async (queueMode) => {
-	const reserved: BufferMessageSummary = {
-		...entry("reserved", queueMode),
-		state: "failed",
-		retryOnly: true,
-	};
-	queue = [entry("a"), reserved, entry("b")];
-	options = { ...options, queuedMessages: queue };
-	await act(async () => root.render(<Probe />));
-	const edit = spyOn(api, "beginBufferedMessageEdit");
-	const change = spyOn(api, "setBufferedMessageMode");
-	const reorder = spyOn(api, "reorderBufferedMessages");
-	const retry = spyOn(api, "retryBufferedMessage").mockResolvedValue({ ok: true, resumed: false });
-	const remove = spyOn(api, "removeBufferedMessage").mockResolvedValue({ ok: true });
-	await act(async () => {
-		await actions.handleStartEditQueued(reserved);
-		for (const mode of ["turn", "tool", "interrupt"] as const)
-			expect(await actions.handleChangeMode(reserved.id, mode)).toBe(false);
-		actions.handleMoveQueued(reserved.id, -1);
-		actions.handleMoveQueued(reserved.id, 1);
-		actions.handleDragEndQueued({ active: { id: reserved.id }, over: { id: "a" } } as Parameters<
-			typeof actions.handleDragEndQueued
-		>[0]);
-	});
-	expect(moveQueuedTurn(queue, reserved.id, "a")).toBe(queue);
-	expect(moveQueuedTurn(queue, "a", reserved.id)).toBe(queue);
-	expect(edit).not.toHaveBeenCalled();
-	expect(change).not.toHaveBeenCalled();
-	expect(reorder).not.toHaveBeenCalled();
-	expect(actions.editingQueuedId).toBeNull();
-	await act(async () => {
-		expect(await actions.handleRetryQueued(reserved.id)).toEqual({ ok: true, resumed: false });
-	});
-	expect(retry).toHaveBeenCalledWith("n", reserved.id);
-	await act(async () => actions.handleRemoveQueued(reserved.id));
-	expect(remove).toHaveBeenCalledWith("n", reserved.id);
-	expect(queue.map((message) => message.id)).toEqual(["a", "b"]);
-});
+test.each(["turn", "tool", "interrupt"] as const)(
+	"retry-only %s rows reject editing, mode changes and movement but allow retry/removal",
+	async (queueMode) => {
+		const reserved: BufferMessageSummary = {
+			...entry("reserved", queueMode),
+			state: "failed",
+			retryOnly: true,
+		};
+		queue = [entry("a"), reserved, entry("b")];
+		options = { ...options, queuedMessages: queue };
+		await act(async () => root.render(<Probe />));
+		const edit = spyOn(api, "beginBufferedMessageEdit");
+		const change = spyOn(api, "setBufferedMessageMode");
+		const reorder = spyOn(api, "reorderBufferedMessages");
+		const retry = spyOn(api, "retryBufferedMessage").mockResolvedValue({
+			ok: true,
+			resumed: false,
+		});
+		const remove = spyOn(api, "removeBufferedMessage").mockResolvedValue({ ok: true });
+		await act(async () => {
+			await actions.handleStartEditQueued(reserved);
+			for (const mode of ["turn", "tool", "interrupt"] as const)
+				expect(await actions.handleChangeMode(reserved.id, mode)).toBe(false);
+			actions.handleMoveQueued(reserved.id, -1);
+			actions.handleMoveQueued(reserved.id, 1);
+			actions.handleDragEndQueued({ active: { id: reserved.id }, over: { id: "a" } } as Parameters<
+				typeof actions.handleDragEndQueued
+			>[0]);
+		});
+		expect(moveQueuedTurn(queue, reserved.id, "a")).toBe(queue);
+		expect(moveQueuedTurn(queue, "a", reserved.id)).toBe(queue);
+		expect(edit).not.toHaveBeenCalled();
+		expect(change).not.toHaveBeenCalled();
+		expect(reorder).not.toHaveBeenCalled();
+		expect(actions.editingQueuedId).toBeNull();
+		await act(async () => {
+			expect(await actions.handleRetryQueued(reserved.id)).toEqual({ ok: true, resumed: false });
+		});
+		expect(retry).toHaveBeenCalledWith("n", reserved.id);
+		await act(async () => actions.handleRemoveQueued(reserved.id));
+		expect(remove).toHaveBeenCalledWith("n", reserved.id);
+		expect(queue.map((message) => message.id)).toEqual(["a", "b"]);
+	},
+);
 
 test("retry-only ordinary rows keep fixed slots while reorder sends all ordinary IDs", async () => {
 	const reserved = { ...entry("reserved"), retryOnly: true, state: "failed" as const };
@@ -354,27 +356,27 @@ test("urgent dispatch hides ordinary rows, requires delivery ACK and suppresses 
 	expect(actions.urgentDispatches).toEqual([]);
 });
 
-test.each([
-	"tool",
-	"interrupt",
-] as const)("queued /new changed to %s completes without source delivery", async (mode) => {
-	const response = { ok: true as const, newNarratorId: "new-narrator" };
-	const request = spyOn(api, "setBufferedMessageMode").mockResolvedValue(response);
-	options.queuedMessages[0].text = "/new another task";
-	await act(async () => {
-		expect(await actions.handleChangeMode("a", mode)).toBe(true);
-	});
-	expect(request).toHaveBeenCalledWith("n", "a", mode);
-	expect(response).toEqual({ ok: true, newNarratorId: "new-narrator" });
-	expect(queue.map((message) => message.id)).toEqual(["guide", "b"]);
-	expect(actions.urgentDispatches).toEqual([]);
-	expect(options.reconcileBufferedMessages).toHaveBeenCalledTimes(1);
-	expect(notifications.show).not.toHaveBeenCalled();
-	// A delayed buffer snapshot cannot restore the consumed control command.
-	await act(async () => root.render(<Probe />));
-	expect(actions.visibleQueuedMessages.map((message) => message.id)).toEqual(["guide", "b"]);
-	expect(queue.map((message) => message.id)).toEqual(["guide", "b"]);
-});
+test.each(["tool", "interrupt"] as const)(
+	"queued /new changed to %s completes without source delivery",
+	async (mode) => {
+		const response = { ok: true as const, newNarratorId: "new-narrator" };
+		const request = spyOn(api, "setBufferedMessageMode").mockResolvedValue(response);
+		options.queuedMessages[0].text = "/new another task";
+		await act(async () => {
+			expect(await actions.handleChangeMode("a", mode)).toBe(true);
+		});
+		expect(request).toHaveBeenCalledWith("n", "a", mode);
+		expect(response).toEqual({ ok: true, newNarratorId: "new-narrator" });
+		expect(queue.map((message) => message.id)).toEqual(["guide", "b"]);
+		expect(actions.urgentDispatches).toEqual([]);
+		expect(options.reconcileBufferedMessages).toHaveBeenCalledTimes(1);
+		expect(notifications.show).not.toHaveBeenCalled();
+		// A delayed buffer snapshot cannot restore the consumed control command.
+		await act(async () => root.render(<Probe />));
+		expect(actions.visibleQueuedMessages.map((message) => message.id)).toEqual(["guide", "b"]);
+		expect(queue.map((message) => message.id)).toEqual(["guide", "b"]);
+	},
+);
 
 test("retry-created narrator is terminal even when the source did not resume", async () => {
 	options.queuedMessages[0] = { ...entry("a"), text: "/new another task", state: "failed" };
@@ -668,50 +670,53 @@ test("LAN HTTP without randomUUID uses getRandomValues for a UUIDv4 edit token",
 	expect(actions.editingQueuedId).toBe("a");
 });
 
-test.each([
-	"acquiring",
-	"active",
-])("%s edit blocks mutations of every queue row, including urgent admission", async (phase) => {
-	const admission = Promise.withResolvers<ReturnType<typeof leaseResponse>>();
-	const begin = spyOn(api, "beginBufferedMessageEdit").mockReturnValue(admission.promise);
-	const mode = spyOn(api, "setBufferedMessageMode").mockResolvedValue({
-		ok: true,
-		delivered: true,
-	});
-	const retry = spyOn(api, "retryBufferedMessage").mockResolvedValue({ ok: true, resumed: false });
-	const remove = spyOn(api, "removeBufferedMessage").mockResolvedValue({ ok: true });
-	const reorder = spyOn(api, "reorderBufferedMessages").mockResolvedValue({ ok: true });
-	let pending: Promise<void> | undefined;
-	await act(async () => {
-		pending = actions.handleStartEditQueued(queue[0]);
-	});
-	if (phase === "active")
-		await act(async () => {
-			admission.resolve(leaseResponse(begin.mock.calls[0][2]));
-			await pending;
+test.each(["acquiring", "active"])(
+	"%s edit blocks mutations of every queue row, including urgent admission",
+	async (phase) => {
+		const admission = Promise.withResolvers<ReturnType<typeof leaseResponse>>();
+		const begin = spyOn(api, "beginBufferedMessageEdit").mockReturnValue(admission.promise);
+		const mode = spyOn(api, "setBufferedMessageMode").mockResolvedValue({
+			ok: true,
+			delivered: true,
 		});
-	const before = queue;
-	await act(async () => {
-		expect(await actions.handleChangeMode("b", "interrupt")).toBe(false);
-		actions.handleRemoveQueued("b");
-		await expect(actions.handleRetryQueued("b")).rejects.toThrow("queuedEditPaused");
-		actions.handleMoveQueued("b", -1);
-		actions.handleDragEndQueued({ active: { id: "b" }, over: { id: "a" } } as Parameters<
-			typeof actions.handleDragEndQueued
-		>[0]);
-		await actions.handleCancelAllQueued();
-	});
-	expect(queue).toBe(before);
-	expect(actions.queueMutationsDisabled).toBe(true);
-	expect(actions.urgentDispatches).toEqual([]);
-	for (const operation of [mode, retry, remove, reorder, api.clearBufferedMessages])
-		expect(operation).not.toHaveBeenCalled();
-	if (phase === "acquiring")
-		await act(async () => {
-			admission.resolve(leaseResponse(begin.mock.calls[0][2]));
-			await pending;
+		const retry = spyOn(api, "retryBufferedMessage").mockResolvedValue({
+			ok: true,
+			resumed: false,
 		});
-});
+		const remove = spyOn(api, "removeBufferedMessage").mockResolvedValue({ ok: true });
+		const reorder = spyOn(api, "reorderBufferedMessages").mockResolvedValue({ ok: true });
+		let pending: Promise<void> | undefined;
+		await act(async () => {
+			pending = actions.handleStartEditQueued(queue[0]);
+		});
+		if (phase === "active")
+			await act(async () => {
+				admission.resolve(leaseResponse(begin.mock.calls[0][2]));
+				await pending;
+			});
+		const before = queue;
+		await act(async () => {
+			expect(await actions.handleChangeMode("b", "interrupt")).toBe(false);
+			actions.handleRemoveQueued("b");
+			await expect(actions.handleRetryQueued("b")).rejects.toThrow("queuedEditPaused");
+			actions.handleMoveQueued("b", -1);
+			actions.handleDragEndQueued({ active: { id: "b" }, over: { id: "a" } } as Parameters<
+				typeof actions.handleDragEndQueued
+			>[0]);
+			await actions.handleCancelAllQueued();
+		});
+		expect(queue).toBe(before);
+		expect(actions.queueMutationsDisabled).toBe(true);
+		expect(actions.urgentDispatches).toEqual([]);
+		for (const operation of [mode, retry, remove, reorder, api.clearBufferedMessages])
+			expect(operation).not.toHaveBeenCalled();
+		if (phase === "acquiring")
+			await act(async () => {
+				admission.resolve(leaseResponse(begin.mock.calls[0][2]));
+				await pending;
+			});
+	},
+);
 
 test("mixed clear waits for each delete ACK, preserves urgent rows, and reconciles once", async () => {
 	queue = [...queue, entry("urgent", "interrupt")];
@@ -749,27 +754,27 @@ test("mixed clear waits for each delete ACK, preserves urgent rows, and reconcil
 	expect(options.reconcileBufferedMessages).toHaveBeenCalledTimes(1);
 });
 
-test.each([
-	"reject",
-	"ok:false",
-])("mixed clear %s retains failed/unattempted rows and reports failure", async (failure) => {
-	queue = [...queue, entry("urgent", "interrupt")];
-	options = { ...options, queuedMessages: queue };
-	await act(async () => root.render(<Probe />));
-	const remove = spyOn(api, "removeBufferedMessage")
-		.mockResolvedValueOnce({ ok: true })
-		.mockImplementationOnce(async () => {
-			if (failure === "reject") throw new Error("mutation denied");
-			return { ok: false };
-		});
-	await act(async () => actions.handleCancelAllQueued());
-	expect(remove.mock.calls.map((call) => call[1])).toEqual(["a", "guide"]);
-	expect(queue.map((message) => message.id)).toEqual(["guide", "b", "urgent"]);
-	expect(notifications.show).toHaveBeenCalledWith(
-		expect.objectContaining({ color: "red", title: "queuedRemoveFailed" }),
-	);
-	expect(options.reconcileBufferedMessages).toHaveBeenCalledTimes(1);
-});
+test.each(["reject", "ok:false"])(
+	"mixed clear %s retains failed/unattempted rows and reports failure",
+	async (failure) => {
+		queue = [...queue, entry("urgent", "interrupt")];
+		options = { ...options, queuedMessages: queue };
+		await act(async () => root.render(<Probe />));
+		const remove = spyOn(api, "removeBufferedMessage")
+			.mockResolvedValueOnce({ ok: true })
+			.mockImplementationOnce(async () => {
+				if (failure === "reject") throw new Error("mutation denied");
+				return { ok: false };
+			});
+		await act(async () => actions.handleCancelAllQueued());
+		expect(remove.mock.calls.map((call) => call[1])).toEqual(["a", "guide"]);
+		expect(queue.map((message) => message.id)).toEqual(["guide", "b", "urgent"]);
+		expect(notifications.show).toHaveBeenCalledWith(
+			expect.objectContaining({ color: "red", title: "queuedRemoveFailed" }),
+		);
+		expect(options.reconcileBufferedMessages).toHaveBeenCalledTimes(1);
+	},
+);
 
 test("ordinary clear stays a single request and failure does not hide unacknowledged rows", async () => {
 	const clear = spyOn(api, "clearBufferedMessages").mockRejectedValue(new Error("clear denied"));
@@ -804,55 +809,54 @@ for (const [status, code, refused] of [
 	});
 }
 
-test.each([
-	"reacquire",
-	"save",
-	"renew",
-])("BUFFER_EDIT_STALE during %s latches the original draft revision until explicit exit", async (trigger) => {
-	const tick = captureRenewal();
-	const begin = spyOn(api, "beginBufferedMessageEdit").mockImplementation(async (_n, _m, token) =>
-		leaseResponse(token, 7),
-	);
-	const renew = spyOn(api, "renewBufferedMessageEdit").mockRejectedValue(new Error("lease lost"));
-	const update = spyOn(api, "updateBufferedMessage").mockResolvedValue({ ok: true });
-	await act(async () => actions.handleStartEditQueued(queue[0]));
-	expect(begin.mock.calls[0][3]).toBeUndefined();
-	const stale = new ApiError("content changed", 409, { code: "BUFFER_EDIT_STALE" });
-	if (trigger === "reacquire") {
-		await act(async () => tick());
-		begin.mockRejectedValueOnce(stale);
-		await act(async () => actions.handleStartEditQueued(queue[0]));
-		expect(begin.mock.calls[1][3]).toBe(7);
-	} else if (trigger === "save") {
-		update.mockRejectedValueOnce(stale);
-		await act(async () => {
-			expect(await actions.handleSaveEditQueued(queue[0], "my draft", editPayload)).toBe(false);
-		});
-	} else {
-		renew.mockRejectedValueOnce(stale);
-		await act(async () => tick());
-	}
-	expect(actions.editingQueuedId).toBe("a");
-	expect(actions.queuedEditProtected).toBe(false);
-	expect(actions.queuedEditStale).toBe(true);
-	expect(actions.queuedEditError).toBe("queuedEditStale");
-	const begins = begin.mock.calls.length;
-	const saves = update.mock.calls.length;
-	await act(async () => {
-		await actions.handleStartEditQueued(queue[0]);
-		expect(await actions.handleSaveEditQueued(queue[0], "cannot overwrite", editPayload)).toBe(
-			false,
+test.each(["reacquire", "save", "renew"])(
+	"BUFFER_EDIT_STALE during %s latches the original draft revision until explicit exit",
+	async (trigger) => {
+		const tick = captureRenewal();
+		const begin = spyOn(api, "beginBufferedMessageEdit").mockImplementation(async (_n, _m, token) =>
+			leaseResponse(token, 7),
 		);
-	});
-	expect(begin).toHaveBeenCalledTimes(begins);
-	expect(update).toHaveBeenCalledTimes(saves);
-	await act(async () => actions.handleCancelEditQueued());
-	begin.mockImplementation(async (_n, _m, token) => leaseResponse(token, 8));
-	await act(async () => actions.handleStartEditQueued(queue[0]));
-	expect(begin.mock.calls.at(-1)?.[3]).toBeUndefined();
-	expect(actions.queuedEditProtected).toBe(true);
-	expect(actions.queuedEditStale).toBe(false);
-});
+		const renew = spyOn(api, "renewBufferedMessageEdit").mockRejectedValue(new Error("lease lost"));
+		const update = spyOn(api, "updateBufferedMessage").mockResolvedValue({ ok: true });
+		await act(async () => actions.handleStartEditQueued(queue[0]));
+		expect(begin.mock.calls[0][3]).toBeUndefined();
+		const stale = new ApiError("content changed", 409, { code: "BUFFER_EDIT_STALE" });
+		if (trigger === "reacquire") {
+			await act(async () => tick());
+			begin.mockRejectedValueOnce(stale);
+			await act(async () => actions.handleStartEditQueued(queue[0]));
+			expect(begin.mock.calls[1][3]).toBe(7);
+		} else if (trigger === "save") {
+			update.mockRejectedValueOnce(stale);
+			await act(async () => {
+				expect(await actions.handleSaveEditQueued(queue[0], "my draft", editPayload)).toBe(false);
+			});
+		} else {
+			renew.mockRejectedValueOnce(stale);
+			await act(async () => tick());
+		}
+		expect(actions.editingQueuedId).toBe("a");
+		expect(actions.queuedEditProtected).toBe(false);
+		expect(actions.queuedEditStale).toBe(true);
+		expect(actions.queuedEditError).toBe("queuedEditStale");
+		const begins = begin.mock.calls.length;
+		const saves = update.mock.calls.length;
+		await act(async () => {
+			await actions.handleStartEditQueued(queue[0]);
+			expect(await actions.handleSaveEditQueued(queue[0], "cannot overwrite", editPayload)).toBe(
+				false,
+			);
+		});
+		expect(begin).toHaveBeenCalledTimes(begins);
+		expect(update).toHaveBeenCalledTimes(saves);
+		await act(async () => actions.handleCancelEditQueued());
+		begin.mockImplementation(async (_n, _m, token) => leaseResponse(token, 8));
+		await act(async () => actions.handleStartEditQueued(queue[0]));
+		expect(begin.mock.calls.at(-1)?.[3]).toBeUndefined();
+		expect(actions.queuedEditProtected).toBe(true);
+		expect(actions.queuedEditStale).toBe(false);
+	},
+);
 
 test("a mismatched successful reacquire response cannot replace the original revision baseline", async () => {
 	const tick = captureRenewal();
@@ -1045,32 +1049,32 @@ test("save failure keeps lease/editor and blocks cancel, switching, clear and ed
 	expect(api.releaseBufferedMessageEdit).not.toHaveBeenCalled();
 });
 
-test.each([
-	"retry",
-	"cancel",
-])("synchronous save errors release the busy ref so users can %s", async (next) => {
-	await act(async () => actions.handleStartEditQueued(queue[0]));
-	const update = spyOn(api, "updateBufferedMessage")
-		.mockImplementationOnce(() => {
-			throw new Error("synchronous validation failure");
-		})
-		.mockResolvedValue({ ok: true });
-	await act(async () => {
-		expect(await actions.handleSaveEditQueued(queue[0], "draft", editPayload)).toBe(false);
-	});
-	expect(actions.editingQueuedId).toBe("a");
-	if (next === "retry") {
+test.each(["retry", "cancel"])(
+	"synchronous save errors release the busy ref so users can %s",
+	async (next) => {
+		await act(async () => actions.handleStartEditQueued(queue[0]));
+		const update = spyOn(api, "updateBufferedMessage")
+			.mockImplementationOnce(() => {
+				throw new Error("synchronous validation failure");
+			})
+			.mockResolvedValue({ ok: true });
 		await act(async () => {
-			expect(await actions.handleSaveEditQueued(queue[0], "fixed", editPayload)).toBe(true);
+			expect(await actions.handleSaveEditQueued(queue[0], "draft", editPayload)).toBe(false);
 		});
-		expect(update).toHaveBeenCalledTimes(2);
-	} else {
-		await act(async () => actions.handleCancelEditQueued());
-	}
-	expect(actions.editingQueuedId).toBeNull();
-	expect(actions.queuedEditLockedId).toBeUndefined();
-	expect(api.releaseBufferedMessageEdit).toHaveBeenCalledTimes(1);
-});
+		expect(actions.editingQueuedId).toBe("a");
+		if (next === "retry") {
+			await act(async () => {
+				expect(await actions.handleSaveEditQueued(queue[0], "fixed", editPayload)).toBe(true);
+			});
+			expect(update).toHaveBeenCalledTimes(2);
+		} else {
+			await act(async () => actions.handleCancelEditQueued());
+		}
+		expect(actions.editingQueuedId).toBeNull();
+		expect(actions.queuedEditLockedId).toBeUndefined();
+		expect(api.releaseBufferedMessageEdit).toHaveBeenCalledTimes(1);
+	},
+);
 
 test("synchronous begin errors do not strand the acquisition ref", async () => {
 	const begin = spyOn(api, "beginBufferedMessageEdit")

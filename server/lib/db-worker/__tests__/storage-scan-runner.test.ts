@@ -14,7 +14,6 @@ import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEFAULT_DATABASE_STORAGE_SCAN_BUDGET_MS } from "../../../services/storage/database-storage-port";
 import {
 	type DatabaseObjectStorageResult,
 	isSqliteBusyError,
@@ -22,6 +21,7 @@ import {
 	loadScanContext,
 	measureTable,
 } from "../../../services/storage-scan-queries";
+import { DEFAULT_DATABASE_STORAGE_SCAN_BUDGET_MS } from "../../../services/storage/database-storage-port";
 import * as pool from "../pool";
 import { resetDbWorkerPoolForTest, shutdownDbWorkerPool } from "../pool";
 import type { StorageScanContextResult } from "../protocol";
@@ -486,7 +486,7 @@ describe("read failures are not reported as empty tables", () => {
 			get(target, property, receiver) {
 				if (property !== "prepare") return Reflect.get(target, property, receiver);
 				return (sql: string, ...rest: unknown[]) => {
-					// biome-ignore lint/suspicious/noExplicitAny: forwarding to bun:sqlite
+					// forwarding to bun:sqlite
 					const statement = (target.prepare as any)(sql, ...rest);
 					if (!/^SELECT (COUNT|COALESCE)/i.test(sql.trim())) return statement;
 					return new Proxy(statement, {
@@ -502,7 +502,7 @@ describe("read failures are not reported as empty tables", () => {
 										code: "SQLITE_BUSY",
 									});
 								}
-								// biome-ignore lint/suspicious/noExplicitAny: forwarding to bun:sqlite
+								// forwarding to bun:sqlite
 								return (stmtTarget.get as any)(...args);
 							};
 						},
@@ -573,7 +573,7 @@ describe("read failures are not reported as empty tables", () => {
 				if (property !== "prepare") return Reflect.get(target, property, receiver);
 				return (sql: string) => {
 					if (!/^SELECT (COUNT|COALESCE)/i.test(sql.trim())) {
-						// biome-ignore lint/suspicious/noExplicitAny: forwarding to bun:sqlite
+						// forwarding to bun:sqlite
 						return (target.prepare as any)(sql);
 					}
 					attempts += 1;

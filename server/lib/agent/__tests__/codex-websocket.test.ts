@@ -2,10 +2,10 @@ import { afterEach, describe, expect, test } from "bun:test";
 import {
 	buildCodexResponsesWebSocketRequest,
 	buildCodexResponsesWebSocketUrl,
+	clearCodexResponsesWebSocketSessions,
 	type CodexResponsesRequestBody,
 	CodexWebSocketRetryableError,
 	type CompletedResponseSnapshot,
-	clearCodexResponsesWebSocketSessions,
 	decidePrematureCodexReconnect,
 	extractTurnStateFromEvent,
 	hasRecentNarratorMessage,

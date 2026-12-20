@@ -56,9 +56,8 @@ const {
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { createRoot } = await import("react-dom/client");
 const { api } = await import("../lib/api");
-const { clearToken, confirmAuthUser, getAuthSnapshot, getToken, setToken } = await import(
-	"../lib/api/client"
-);
+const { clearToken, confirmAuthUser, getAuthSnapshot, getToken, setToken } =
+	await import("../lib/api/client");
 const { appearanceStore } = await import("../lib/appearance-preference-store");
 const { applySession } = await import("./useAuth");
 const { useAppearanceSync } = await import("./useAppearanceSync");
@@ -659,36 +658,36 @@ test("an explicit local hook edit before user identity resolves survives restori
 	expect(writes).toEqual([]);
 });
 
-test.each([
-	false,
-	true,
-])("an anonymous local edit does not cross token changes (legacy owner already known: %s)", async (ownerKnown) => {
-	if (ownerKnown) {
+test.each([false, true])(
+	"an anonymous local edit does not cross token changes (legacy owner already known: %s)",
+	async (ownerKnown) => {
+		if (ownerKnown) {
+			await mount();
+			await act(async () => root?.unmount());
+			root = undefined;
+			client.clear();
+			appearanceStore.activate(null);
+			clearToken();
+			setToken("token-a");
+		}
+		const oldUser = deferred<Awaited<ReturnType<typeof api.me>>>();
+		spyOn(api, "me").mockImplementation(async () =>
+			getToken() === "token-a" ? oldUser.promise : confirmedUser("b"),
+		);
 		await mount();
-		await act(async () => root?.unmount());
-		root = undefined;
-		client.clear();
-		appearanceStore.activate(null);
-		clearToken();
-		setToken("token-a");
-	}
-	const oldUser = deferred<Awaited<ReturnType<typeof api.me>>>();
-	spyOn(api, "me").mockImplementation(async () =>
-		getToken() === "token-a" ? oldUser.promise : confirmedUser("b"),
-	);
-	await mount();
-	expect(appearanceStore.getUserId()).toBe(null);
-	await change(() => view.oled[1](true));
-	expect(view.oled[0]).toBe(true);
-	await change(() => setToken("token-b"));
-	expect(appearanceStore.getUserId()).toBe("b");
-	expect(view.oled[0]).toBe(false);
-	await act(async () => oldUser.resolve({ id: "a" }));
-	await settle();
-	expect(appearanceStore.getUserId()).toBe("b");
-	expect(view.oled[0]).toBe(false);
-	expect(writes).toEqual([]);
-});
+		expect(appearanceStore.getUserId()).toBe(null);
+		await change(() => view.oled[1](true));
+		expect(view.oled[0]).toBe(true);
+		await change(() => setToken("token-b"));
+		expect(appearanceStore.getUserId()).toBe("b");
+		expect(view.oled[0]).toBe(false);
+		await act(async () => oldUser.resolve({ id: "a" }));
+		await settle();
+		expect(appearanceStore.getUserId()).toBe("b");
+		expect(view.oled[0]).toBe(false);
+		expect(writes).toEqual([]);
+	},
+);
 
 test("real token observer aborts an old write and applySession isolates new account and restores original choices", async () => {
 	await mount();

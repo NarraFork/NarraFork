@@ -9,7 +9,7 @@ import {
 	stopReadFanoutCapture,
 } from "../../lib/read-fanout-diagnostics";
 import { handleNarratorWS } from "../narrator-ws";
-import { type WSData, waitForWebSocketActivityDrain, wsHandlers } from "../ws-handler";
+import { waitForWebSocketActivityDrain, type WSData, wsHandlers } from "../ws-handler";
 
 function deferred() {
 	let resolve!: () => void;

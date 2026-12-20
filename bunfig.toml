@@ -1,2 +1,32 @@
 [test]
 preload = ["./tests/preload.ts"]
+
+# Keep Bun's recommended JS, TS, React and bun:test rules. Generated outputs
+# already covered by .gitignore (including the route tree) need no overrides.
+[lint]
+ignorePatterns = ["dist/", "vscode-extension/out/", "drizzle/"]
+
+[fmt]
+useTabs = true
+printWidth = 100
+# Keep documentation and workflow configuration outside the code formatter.
+ignorePatterns = [
+	"*.md",
+	"*.markdown",
+	"*.mdx",
+	"*.yml",
+	"*.yaml",
+	"dist/",
+	"vscode-extension/out/",
+	"drizzle/",
+	"drizzle-postgres/**/*.sql",
+	"drizzle-postgres/meta/*.json",
+]
+
+[fmt.sortImports]
+newlinesBetween = false
+
+# Preserve frozen evidence and the checksum-pinned model bank byte for byte.
+[[fmt.overrides]]
+files = ["docs/task-call-challenges/results/**/*.json", "server/lib/modeltrace/unified_bank.json"]
+options = { useTabs = false, tabWidth = 2, printWidth = 1 }

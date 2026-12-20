@@ -135,35 +135,32 @@ describe("table primary key parity", () => {
 		expect(validateCoverage(source, structuredClone(source))).toEqual([]);
 	});
 
-	test.each([
-		"name",
-		"order",
-		"wrong column",
-		"missing key",
-		"extra key",
-	])("detects %s drift", (change) => {
-		const source = compositeFixture();
-		const target = structuredClone(source);
-		const table = target.tables[1];
-		switch (change) {
-			case "name":
-				table.primaryKeys[0].name = "renamed_pk";
-				break;
-			case "order":
-				table.primaryKeys[0].columns.reverse();
-				break;
-			case "wrong column":
-				table.primaryKeys[0].columns = ["id"];
-				break;
-			case "missing key":
-				table.primaryKeys = [];
-				break;
-			case "extra key":
-				table.primaryKeys.push({ name: "extra_pk", columns: ["id"] });
-				break;
-		}
-		expect(validateCoverage(source, target).join("\n")).toContain("primary key");
-	});
+	test.each(["name", "order", "wrong column", "missing key", "extra key"])(
+		"detects %s drift",
+		(change) => {
+			const source = compositeFixture();
+			const target = structuredClone(source);
+			const table = target.tables[1];
+			switch (change) {
+				case "name":
+					table.primaryKeys[0].name = "renamed_pk";
+					break;
+				case "order":
+					table.primaryKeys[0].columns.reverse();
+					break;
+				case "wrong column":
+					table.primaryKeys[0].columns = ["id"];
+					break;
+				case "missing key":
+					table.primaryKeys = [];
+					break;
+				case "extra key":
+					table.primaryKeys.push({ name: "extra_pk", columns: ["id"] });
+					break;
+			}
+			expect(validateCoverage(source, target).join("\n")).toContain("primary key");
+		},
+	);
 
 	test("retains inline column primary flag comparison", () => {
 		const source = compositeFixture();
@@ -193,20 +190,16 @@ describe("constant expression index parity", () => {
 				?.indexes[0].expression,
 		).toBe("1");
 	});
-	test.each([
-		"2",
-		"1+0",
-		"(1)",
-		"lower(id)",
-		"",
-		"true",
-	])("rejects unknown expression %s even on both sides", (expression) => {
-		const source = expressionFixture();
-		source.tables[1].indexes[0].expression = expression;
-		expect(validateCoverage(source, structuredClone(source)).join(" ")).toContain(
-			"unsupported index expression",
-		);
-	});
+	test.each(["2", "1+0", "(1)", "lower(id)", "", "true"])(
+		"rejects unknown expression %s even on both sides",
+		(expression) => {
+			const source = expressionFixture();
+			source.tables[1].indexes[0].expression = expression;
+			expect(validateCoverage(source, structuredClone(source)).join(" ")).toContain(
+				"unsupported index expression",
+			);
+		},
+	);
 	test("removal or replacement with a column is a mismatch", () => {
 		const source = expressionFixture();
 		for (const columns of [[], ["id"]]) {
@@ -893,13 +886,14 @@ describe("real schema parity", () => {
 		});
 	});
 
-	test.each(
-		PARITY_MUTATIONS.map((mutation) => [mutation.name, mutation] as const),
-	)("negative mutation is detected: %s", (_name, mutation) => {
-		const mutated = structuredClone(target);
-		mutation.apply(mutated);
-		expect(validateCoverage(source, mutated).length).toBeGreaterThan(0);
-	});
+	test.each(PARITY_MUTATIONS.map((mutation) => [mutation.name, mutation] as const))(
+		"negative mutation is detected: %s",
+		(_name, mutation) => {
+			const mutated = structuredClone(target);
+			mutation.apply(mutated);
+			expect(validateCoverage(source, mutated).length).toBeGreaterThan(0);
+		},
+	);
 
 	test("checkParity reports no differences and no undetected mutation", () => {
 		expect(checkParity(source, target)).toEqual([]);

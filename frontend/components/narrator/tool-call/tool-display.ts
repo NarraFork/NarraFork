@@ -244,12 +244,12 @@ export function getCategoryColor(cat: ToolCategory): ToolDisplayColor {
 		// does, and the glyph disambiguates.
 		case "transfer":
 			return "blue";
+		// Same indigo: these fetch information from another session / auxiliary model
+		// rather than mutating files or talking to the user. Send/ask's blue stays
+		// with the communication pair.
 		case "taskOutput":
 		case "await":
 		case "watch":
-		// Same indigo: both fetch information from another session / auxiliary model
-		// rather than mutating files or talking to the user. Send/ask's blue stays
-		// with the communication pair.
 		case "contextAsk":
 			return "indigo";
 		case "agent":
@@ -324,8 +324,8 @@ import {
 import { readLeafText } from "@shared/pretext-layout/tool-io-projection";
 import {
 	hasSubagentToolInputSummary,
-	type SubagentToolInputSummary,
 	subagentSummaryToPartialInput,
+	type SubagentToolInputSummary,
 } from "@shared/subagent-tool-summary";
 import {
 	TEAM_TOOL_ITEM_ACTIONS,
@@ -511,8 +511,7 @@ export function getSummary(
 		(input as Record<string, unknown>)._streamingChars != null
 	) {
 		const fields = (input as Record<string, unknown>)._streamingFields as
-			| Record<string, string>
-			| undefined;
+			Record<string, string> | undefined;
 		const filePath = (input as Record<string, unknown>)._streamingFilePath as string | undefined;
 		const chars = Number((input as Record<string, unknown>)._streamingChars) || 0;
 		if (fields && (toolName === "Agent" || toolName === "Task")) {

@@ -14,9 +14,9 @@ import { IconChevronDown, IconChevronUp, IconDotsVertical } from "@tabler/icons-
 import { useTranslation } from "react-i18next";
 import type { BufferMessageSummary } from "../../../lib/api";
 import type { QueueMode } from "../composer/SendOptionsSplitButton";
-import { QueuedMessageRow } from "./QueuedMessageRow";
 import { queuedMessageMode } from "./queue-message-mode";
 import type { QueuedEditPayload } from "./queued-attachment-edit";
+import { QueuedMessageRow } from "./QueuedMessageRow";
 import type { UrgentDispatch } from "./use-queued-message-actions";
 
 export interface QueuedMessagesData {

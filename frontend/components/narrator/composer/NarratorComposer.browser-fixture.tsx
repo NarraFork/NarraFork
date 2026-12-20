@@ -36,9 +36,9 @@ import {
 	loadDraftImageAttachments,
 } from "./draft-image-attachments";
 import { FileReferenceScopeProvider } from "./FileReferenceScope";
+import { persistNarratorInputDraft, readNarratorInputDraft } from "./narrator-draft-storage";
 import type { NarratorComposerHandle } from "./NarratorComposer";
 import { NarratorComposerRow, type NarratorComposerRowProps } from "./NarratorComposerRow";
-import { persistNarratorInputDraft, readNarratorInputDraft } from "./narrator-draft-storage";
 
 const i18n = i18next.createInstance();
 await i18n

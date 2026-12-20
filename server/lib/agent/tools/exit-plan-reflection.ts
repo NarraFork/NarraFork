@@ -20,12 +20,7 @@ export { PLAN_REVIEW_TOOL_NAME };
 export const PLAN_REFLECTION_TYPE = "plan_reflection";
 
 export type PlanReflectionStatus =
-	| "running"
-	| "awaiting_user"
-	| "confirmed"
-	| "cancelled"
-	| "failed"
-	| "aborted";
+	"running" | "awaiting_user" | "confirmed" | "cancelled" | "failed" | "aborted";
 
 export type ExitPlanReflectionDecision =
 	| { action: "confirm"; reflection?: string }

@@ -177,27 +177,28 @@ async function click(element: HTMLElement) {
 	await flush();
 }
 
-test.each([
-	"en",
-	"zh-CN",
-])("lists every table with its value and default in %s", async (language) => {
-	await i18n.changeLanguage(language);
-	server.tableRetention = { ...DEFAULTS, aclEventsDays: 400 };
-	await render();
-	const labels = language === "en" ? en : zh;
-	expect(document.querySelectorAll("[data-table-retention-field]")).toHaveLength(7);
-	expect(row("aclEventsDays").textContent).toContain(labels.tableRetentionField_aclEventsDays);
-	expect(input("aclEventsDays").value).toBe("400");
-	expect(row("aclEventsDays").querySelector("[data-table-retention-default]")?.textContent).toBe(
-		labels.tableRetentionDefaultDays.replace("{{value}}", "365"),
-	);
-	expect(
-		row("scheduledTaskRunsKeepLatest").querySelector("[data-table-retention-default]")?.textContent,
-	).toBe(labels.tableRetentionDefaultRuns.replace("{{value}}", "1000"));
-	expect(button(labels.tableRetentionSave).disabled).toBe(true);
-	expect(button(labels.tableRetentionReset).disabled).toBe(false);
-	expect(save).not.toHaveBeenCalled();
-});
+test.each(["en", "zh-CN"])(
+	"lists every table with its value and default in %s",
+	async (language) => {
+		await i18n.changeLanguage(language);
+		server.tableRetention = { ...DEFAULTS, aclEventsDays: 400 };
+		await render();
+		const labels = language === "en" ? en : zh;
+		expect(document.querySelectorAll("[data-table-retention-field]")).toHaveLength(7);
+		expect(row("aclEventsDays").textContent).toContain(labels.tableRetentionField_aclEventsDays);
+		expect(input("aclEventsDays").value).toBe("400");
+		expect(row("aclEventsDays").querySelector("[data-table-retention-default]")?.textContent).toBe(
+			labels.tableRetentionDefaultDays.replace("{{value}}", "365"),
+		);
+		expect(
+			row("scheduledTaskRunsKeepLatest").querySelector("[data-table-retention-default]")
+				?.textContent,
+		).toBe(labels.tableRetentionDefaultRuns.replace("{{value}}", "1000"));
+		expect(button(labels.tableRetentionSave).disabled).toBe(true);
+		expect(button(labels.tableRetentionReset).disabled).toBe(false);
+		expect(save).not.toHaveBeenCalled();
+	},
+);
 
 test("saves only the changed fields, and only on Save", async () => {
 	await render();

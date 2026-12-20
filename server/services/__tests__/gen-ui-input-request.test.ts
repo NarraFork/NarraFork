@@ -23,9 +23,8 @@ const realDb = { ...(await import("../../db")) };
 mock.module("../../db", () => ({ ...realDb, db, sqlite }));
 const service = await import("../narrator-question-service");
 const { bindNarratorMessageRefs } = await import("../narrator-refs/store");
-const { openGenUiRequest, getGenUiRequest, submitGenUiRequest } = await import(
-	"../gen-ui/input-request"
-);
+const { openGenUiRequest, getGenUiRequest, submitGenUiRequest } =
+	await import("../gen-ui/input-request");
 const { listHumanAttentionForPrincipal } = await import("../human-attention-service");
 const { createGenUiRoutes } = await import("../../routes/gen-ui");
 const { deliverInjection } = await import("../narrator-injection");

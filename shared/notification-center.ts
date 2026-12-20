@@ -58,8 +58,7 @@ export interface NotificationUnreadCounts {
 }
 
 export type MarkNotificationsReadBody =
-	| { scope: "items"; ids: string[] }
-	| { scope: "all"; before: number; kind?: NotificationKind };
+	{ scope: "items"; ids: string[] } | { scope: "all"; before: number; kind?: NotificationKind };
 
 export const NOTIFICATION_CENTER_CHANGED_WS_TYPE = "notification_center_changed";
 export const NOTIFICATION_PREVIEW_MAX_LENGTH = 120;

@@ -29,16 +29,16 @@ import { generateId } from "../../../../server/lib/id";
 import { settings } from "../../../../server/lib/settings";
 import { outlineRoutes } from "../../../../server/routes/outline";
 import { pendingPermissions } from "../../../../server/services/narrator-session-state";
-import { findPlanningRoot } from "../../../../server/services/outline/plans";
-import { ensureSessionSpace } from "../../../../server/services/outline/spaces";
-import { outlineStore } from "../../../../server/services/outline/store";
-import { writeOutline } from "../../../../server/services/outline/write";
 import {
 	decideOutlinePlanRequest,
 	enterOutlinePlanMode,
 	resolveOutlineExitPlanInput,
 	reviewOutlinePlan,
 } from "../../../../server/services/outline-plan-mode";
+import { findPlanningRoot } from "../../../../server/services/outline/plans";
+import { ensureSessionSpace } from "../../../../server/services/outline/spaces";
+import { outlineStore } from "../../../../server/services/outline/store";
+import { writeOutline } from "../../../../server/services/outline/write";
 import {
 	handleOutlinePageMessage,
 	type OutlinePageSocket,

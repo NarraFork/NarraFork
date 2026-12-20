@@ -3,11 +3,11 @@ import { eq } from "drizzle-orm";
 import { cleanDb } from "../../../tests/setup";
 import {
 	backgroundTasks,
-	runtimeAwaitedTerminalConsumptions as consumptions,
 	narratorBufferedMessages as mailboxRows,
 	narratorMessageRefs,
 	narratorMessages,
 	narrators,
+	runtimeAwaitedTerminalConsumptions as consumptions,
 	runtimePublicationOutbox as outboxRows,
 } from "../../db/schema";
 import {

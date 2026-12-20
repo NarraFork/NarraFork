@@ -12,7 +12,6 @@ import {
 	readRuntimeRegistrationColumn,
 	registerRun,
 } from "../../lib/validators/runtime-registration";
-
 import {
 	attachDelegatedReport,
 	classifyDelegatedResult,

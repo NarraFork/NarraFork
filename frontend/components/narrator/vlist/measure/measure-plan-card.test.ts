@@ -40,12 +40,10 @@ describe("measurePlanCard", () => {
 	});
 
 	it("chrome equals padding×2 + border×2 + header + mb (no actions)", async () => {
-		const { measurePlanCard, planCardChrome, planCardHeaderHeight } = await import(
-			"./measure-plan-card"
-		);
-		const { PLAN_CARD_PADDING, PLAN_CARD_BORDER, PLAN_HEADER_MB } = await import(
-			"./measure-plan-card"
-		);
+		const { measurePlanCard, planCardChrome, planCardHeaderHeight } =
+			await import("./measure-plan-card");
+		const { PLAN_CARD_PADDING, PLAN_CARD_BORDER, PLAN_HEADER_MB } =
+			await import("./measure-plan-card");
 
 		const expectedChrome =
 			PLAN_CARD_PADDING * 2 + PLAN_CARD_BORDER * 2 + planCardHeaderHeight(false) + PLAN_HEADER_MB;
@@ -92,9 +90,8 @@ describe("measurePlanCard", () => {
 		const { planCardHeaderHeight, planCardChrome } = await import("./measure-plan-card");
 		const { PLAN_HEADER_ICON, PLAN_HEADER_BUTTON } = await import("./measure-plan-card");
 		const { typographyMetrics } = await import("../pretext-fonts");
-		const { resetTypographyForTest, setTypography } = await import(
-			"@shared/pretext-layout/typography"
-		);
+		const { resetTypographyForTest, setTypography } =
+			await import("@shared/pretext-layout/typography");
 
 		// At the default setting the xs label line is 20 (120% of the Mantine 17), already
 		// taller than the 18px compact-xs button: the buttons fit inside the header.

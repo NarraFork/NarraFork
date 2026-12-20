@@ -1,7 +1,7 @@
 import {
+	coerceAskQuestionShape,
 	type CoercedAskQuestion,
 	type CoercedAskQuestionOption,
-	coerceAskQuestionShape,
 } from "@shared/ask-user-question-shape";
 
 export type QuestionOption = CoercedAskQuestionOption;

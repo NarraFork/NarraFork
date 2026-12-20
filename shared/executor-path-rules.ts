@@ -79,7 +79,7 @@ export function validateExecutorPathRules(rules: readonly ExecutorPathRule[]): {
 		if (path.length > MAX_EXECUTOR_PATH_LENGTH) {
 			problems.push({ index, message: "Path is too long" });
 		}
-		// biome-ignore lint/suspicious/noControlCharactersInRegex: rejecting control characters is the intent
+		// rejecting control characters is the intent
 		if (/[\u0000-\u001f\u007f]/.test(path)) {
 			problems.push({ index, message: "Path may not contain control characters" });
 		}

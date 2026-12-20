@@ -30,9 +30,9 @@ import {
 	renderSideCarBodyToText,
 	SIDECAR_PROJECTION_MAX_LINES,
 	type SideCarBody,
-	type SideCarModelTemplates,
 	sideCarBodyToMarkdown,
 	sideCarBodyToPlainText,
+	type SideCarModelTemplates,
 	TEAM_STATUS_BODY_COUNT_MAX,
 	TEAM_STATUS_BODY_STATES,
 	TEAM_STATUS_COUNT_CAP,
@@ -786,29 +786,29 @@ describe("coerceSideCarBody / readSideCarBody", () => {
 		expect(coerceSideCarBody([{ kind: "notice" }])).toBeUndefined();
 	});
 
-	it.each([
-		undefined,
-		false,
-		true,
-	])("preserves optional boolean display intent %s in messages", (showToUser) => {
-		const item = {
-			fromId: "agent",
-			text: "Report",
-			...(showToUser === undefined ? {} : { showToUser }),
-		};
-		const body: SideCarBody = { kind: "messages", items: [item] };
-		expect(coerceSideCarBody(body)).toEqual(body);
-		expect(readSideCarBody({ bodyJson: JSON.parse(JSON.stringify(body)) })).toEqual(body);
-		if (showToUser === undefined) expect(item).not.toHaveProperty("showToUser");
-	});
+	it.each([undefined, false, true])(
+		"preserves optional boolean display intent %s in messages",
+		(showToUser) => {
+			const item = {
+				fromId: "agent",
+				text: "Report",
+				...(showToUser === undefined ? {} : { showToUser }),
+			};
+			const body: SideCarBody = { kind: "messages", items: [item] };
+			expect(coerceSideCarBody(body)).toEqual(body);
+			expect(readSideCarBody({ bodyJson: JSON.parse(JSON.stringify(body)) })).toEqual(body);
+			if (showToUser === undefined) expect(item).not.toHaveProperty("showToUser");
+		},
+	);
 
-	it.each(
-		["false", "true", 0, 1, null, {}, []].map((showToUser) => ({ showToUser })),
-	)("rejects non-boolean display intent %j", ({ showToUser }) => {
-		expect(
-			coerceSideCarBody({ kind: "messages", items: [{ text: "Report", showToUser }] }),
-		).toBeUndefined();
-	});
+	it.each(["false", "true", 0, 1, null, {}, []].map((showToUser) => ({ showToUser })))(
+		"rejects non-boolean display intent %j",
+		({ showToUser }) => {
+			expect(
+				coerceSideCarBody({ kind: "messages", items: [{ text: "Report", showToUser }] }),
+			).toBeUndefined();
+		},
+	);
 
 	it("display intent changes neither model-facing text nor the full reader projection", () => {
 		const body: SideCarBody = { kind: "messages", items: [{ fromTitle: "Agent", text: "Report" }] };

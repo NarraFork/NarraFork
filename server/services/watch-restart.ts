@@ -20,8 +20,7 @@ export function restartWatchPrincipal(value: unknown): { userId: string | null }
 }
 
 export type ResumableWatchTarget = WatchTarget & { timeoutMs: number } & (
-		| { type: "bash"; runId: string }
-		| { type: "terminal" }
+		{ type: "bash"; runId: string } | { type: "terminal" }
 	);
 
 /**

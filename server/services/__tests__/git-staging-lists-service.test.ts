@@ -13,8 +13,8 @@ import { resolveGitStagingRepository } from "../git-staging-kernel";
 import {
 	createGitStagingListsService,
 	executeGitStagingWork,
-	type GitStagingChange,
 	getGitStagingListsService,
+	type GitStagingChange,
 	isGitStagingListWriting,
 } from "../git-staging-lists-service";
 import {

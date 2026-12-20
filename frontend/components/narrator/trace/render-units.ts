@@ -119,10 +119,7 @@ export interface ActivityTextInput {
 }
 
 export type ActivityInput =
-	| ActivityReasoningInput
-	| ActivityToolInput
-	| ActivityAuxiliaryInput
-	| ActivityTextInput;
+	ActivityReasoningInput | ActivityToolInput | ActivityAuxiliaryInput | ActivityTextInput;
 
 /**
  * Marks an activity unit as the L1 fold of one FINISHED round: everything between

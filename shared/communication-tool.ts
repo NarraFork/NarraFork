@@ -151,8 +151,8 @@ export function mergeSendDeliveryTargets(
 			preservePriorReceipt && prior?.receiptDisposition === "recipient_deleted"
 				? "recipient_deleted"
 				: preservePriorReceipt &&
-						prior?.receiptDisposition === "superseded" &&
-						target.receiptDisposition === "active"
+					  prior?.receiptDisposition === "superseded" &&
+					  target.receiptDisposition === "active"
 					? "superseded"
 					: (target.receiptDisposition ??
 						(preservePriorReceipt ? prior?.receiptDisposition : undefined));

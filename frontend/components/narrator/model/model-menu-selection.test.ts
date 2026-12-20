@@ -30,14 +30,12 @@ const aggregations: ModelAggregation[] = [
 ];
 
 describe("model menu selection", () => {
-	test.each([
-		null,
-		undefined,
-		"",
-		FOLLOW_DEFAULT_MODEL,
-	])("normalizes default selection %s", (value) => {
-		expect(modelMenuSelection(value, aggregations).targetValue).toBe(FOLLOW_DEFAULT_MODEL);
-	});
+	test.each([null, undefined, "", FOLLOW_DEFAULT_MODEL])(
+		"normalizes default selection %s",
+		(value) => {
+			expect(modelMenuSelection(value, aggregations).targetValue).toBe(FOLLOW_DEFAULT_MODEL);
+		},
+	);
 	test("keeps ordinary and summary model values", () => {
 		for (const value of ["a:model", "__summary__", FOLLOW_PARENT_MODEL, "removed:model"]) {
 			expect(modelMenuSelection(value, aggregations).targetValue).toBe(value);

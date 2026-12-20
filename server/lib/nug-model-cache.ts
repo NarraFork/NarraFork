@@ -1,11 +1,11 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { type ModelCard, validateRawMetadata } from "@shared/model-catalog/card";
-import { type LegacyResolvedEnvelope, legacyMetadataToRaw } from "./model-catalog/legacy-v1";
+import { legacyMetadataToRaw, type LegacyResolvedEnvelope } from "./model-catalog/legacy-v1";
 import {
 	captureModelOptionsArray,
-	ModelOptionsCacheMap,
 	modelOptionPrice,
+	ModelOptionsCacheMap,
 	optionInput,
 	registerModelOptionsCapture,
 } from "./model-options-contract";

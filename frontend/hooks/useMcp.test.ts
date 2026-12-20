@@ -38,14 +38,14 @@ const { useRefreshAllMcpServers, useUpdateMcpServer } = await import("./useMcp")
 
 type RefreshData = { results: Array<{ name: string; ok: boolean }> };
 function mutation() {
-	// biome-ignore lint/correctness/useHookAtTopLevel: React Query hooks are stubs here; inspect mutation callbacks without mounting React.
+	// eslint-disable-next-line react-hooks/rules-of-hooks -- React Query hooks are stubs here; inspect mutation callbacks without mounting React.
 	return useRefreshAllMcpServers() as unknown as {
 		onSuccess: (data: RefreshData) => Promise<void>;
 	};
 }
 
 function updateMutation() {
-	// biome-ignore lint/correctness/useHookAtTopLevel: React Query hooks are stubbed to expose callbacks.
+	// eslint-disable-next-line react-hooks/rules-of-hooks -- React Query hooks are stubbed to expose callbacks.
 	return useUpdateMcpServer() as unknown as {
 		onMutate: (
 			variables: { id: string } & Record<string, unknown>,

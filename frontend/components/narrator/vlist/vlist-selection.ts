@@ -31,12 +31,12 @@ import {
 } from "@shared/native-injection";
 import { readCommunicationInjection } from "@shared/pretext-layout/segment-adapter";
 import { stringifyForDisplay } from "@shared/pretext-layout/tool-io-projection";
+import { nestedRowsOfTool } from "../message/message-segments";
 import type { BlockMeta, CollectedSelectedText } from "../message/MessageSelectionCtx";
 import {
-	MAX_COLLECTED_SELECTED_TEXT_CHARS,
 	makeMessageBlockSelectionId,
+	MAX_COLLECTED_SELECTED_TEXT_CHARS,
 } from "../message/MessageSelectionCtx";
-import { nestedRowsOfTool } from "../message/message-segments";
 import { isNestedRow, nestedRowsByParent } from "../message/nested-rows";
 import type { ContentBlock, NarratorMsg } from "../narrator-panel-types";
 import { groupReasoningRuns } from "../trace/reasoning-segments";

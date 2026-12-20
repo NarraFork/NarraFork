@@ -239,18 +239,16 @@ describe("PATCH /api/admin/auth-config", () => {
 describe("POST /api/admin/ldap/test", () => {
 	function useProbe(result: LdapProbeResult): { seen: unknown[] } {
 		const seen: unknown[] = [];
-		setLdapClientFactoryForTests(
-			(config): LdapAuthClient => ({
-				async authenticate() {
-					return { kind: "invalid" } as const;
-				},
-				async probe(input) {
-					seen.push({ config, input });
-					return result;
-				},
-				async close() {},
-			}),
-		);
+		setLdapClientFactoryForTests((config): LdapAuthClient => ({
+			async authenticate() {
+				return { kind: "invalid" } as const;
+			},
+			async probe(input) {
+				seen.push({ config, input });
+				return result;
+			},
+			async close() {},
+		}));
 		return { seen };
 	}
 

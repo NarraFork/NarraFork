@@ -28,8 +28,8 @@ import {
 	TestMonacoEditor,
 } from "../file-editor/file-editor-test-model";
 import * as monacoComponent from "../file-editor/MonacoEditor";
-import { SpecPanel } from "./SpecPanel";
 import { __resetSpecFileSelectors, revealSpecFile } from "./spec-file-reveal";
+import { SpecPanel } from "./SpecPanel";
 
 const NARRATOR = "narrator-1";
 const i18n = i18next.createInstance();

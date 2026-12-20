@@ -20,7 +20,7 @@
 import { and, eq, inArray, or, sql } from "drizzle-orm";
 import { db } from "../db";
 import { aclGrants, projects } from "../db/schema";
-import { type ReadQueryOptions, readQuery, readQueryFirst } from "../db/worker-read";
+import { readQuery, readQueryFirst, type ReadQueryOptions } from "../db/worker-read";
 import { NotFoundError } from "../lib/errors";
 import { type AclPrincipal, applyGrant, type GrantRow, resolveCaps } from "./acl/acl-core";
 import { bindPlaceholders, grantPrincipalText, projectReadableText } from "./read/acl-sql";

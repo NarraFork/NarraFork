@@ -282,7 +282,7 @@ async function sameBody(store: OutlineStore, taskId: string, body: TaskBody): Pr
 	if (!created) return body.rest.length === 0;
 	const versions = await store.listCommitVersions(created.commitId, body.rest.length + 50);
 	const under = new Set([taskId]);
-	for (let grew = true; grew; ) {
+	for (let grew = true; grew;) {
 		grew = false;
 		for (const v of versions) {
 			if (v.parentId && under.has(v.parentId) && !under.has(v.blockId)) {

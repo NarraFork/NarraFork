@@ -66,8 +66,8 @@ import {
 	narratorService,
 } from "../services/narrator-service";
 import {
-	clearBufferedMessageSoftStopIfIdle,
 	clearBufferedMessages,
+	clearBufferedMessageSoftStopIfIdle,
 	getBufferedMessagesAsync,
 	isRefusedOutlineGoal,
 	pushBufferedMessage,
@@ -79,8 +79,8 @@ import {
 } from "../services/narrator-session";
 import {
 	committedNarratorStatusPatch,
-	type NarratorStatusVersion,
 	narratorStatusPatchColumns,
+	type NarratorStatusVersion,
 	nextNarratorStatusVersion,
 } from "../services/narrator-status-version";
 import { addStatsSubscriber, removeStatsSubscriber } from "../services/output-stats";
@@ -1383,8 +1383,7 @@ async function sendListStateSnapshot(ws: NarratorWS, narratorIds: string[]): Pro
 		// Load counts after status so an idle snapshot also carries the background
 		// occupancy signal. Use the same bounded count semantics as the runtime API.
 		let counts:
-			| Map<string, import("@shared/background-task-list").BackgroundTaskActiveCounts>
-			| undefined;
+			Map<string, import("@shared/background-task-list").BackgroundTaskActiveCounts> | undefined;
 		const freshCountIds = new Set<string>();
 		const wakeWorkActiveIds = new Set<string>();
 		try {
@@ -2149,9 +2148,8 @@ if (hotOnce("narrafork.narratorWs.listenersRegistered")) {
 	// recent-tabs writer shares the same per-user lock.
 	eventBus.on("narrator:title_updated", async (event) => {
 		try {
-			const { syncNarratorTitleToRecentTabs } = await import(
-				"../services/user-preferences-service"
-			);
+			const { syncNarratorTitleToRecentTabs } =
+				await import("../services/user-preferences-service");
 			await syncNarratorTitleToRecentTabs(event.narratorId, event.title);
 		} catch (err) {
 			logger.error("Failed to sync recent tabs after title update", {

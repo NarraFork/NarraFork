@@ -1,6 +1,6 @@
 import {
-	type ProvidersState,
 	providersReducer,
+	type ProvidersState,
 	providersStateFromSettings,
 	type SavedSnapshot,
 } from "./providers-reducer";

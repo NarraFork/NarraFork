@@ -6,10 +6,10 @@ import {
 	PROVIDER_PROTOCOL_VERSION,
 	PROVIDER_REQUEST_MAX_BYTES,
 	PROVIDER_SEARCH_METHOD,
-	type ProviderNativeMedia,
-	type ProviderStreamEvent,
 	providerEventSchema,
+	type ProviderNativeMedia,
 	providerNativeMediaSchema,
+	type ProviderStreamEvent,
 } from "@server/lib/plugins/protocol";
 import type { PluginRuntime } from "./plugin-runtime";
 
@@ -468,18 +468,9 @@ export interface ProviderGenerateParams extends ProviderBaseParams {
 
 export type ProviderOperationKind = "chat" | "generate";
 export type ProviderOperationState =
-	| "accepting"
-	| "streaming"
-	| "cancelling"
-	| "terminal_received"
-	| "failed"
-	| "closed";
+	"accepting" | "streaming" | "cancelling" | "terminal_received" | "failed" | "closed";
 export type ProviderCancelReason =
-	| "user_abort"
-	| "timeout"
-	| "output_limit"
-	| "shutdown"
-	| "superseded";
+	"user_abort" | "timeout" | "output_limit" | "shutdown" | "superseded";
 
 export interface ProviderCancelResult {
 	operationId: string;
@@ -2161,8 +2152,7 @@ function normalizeModelCatalog(value: unknown, maximum: number): ModelCatalog {
 			throw new ProviderRpcError("INVALID_RESPONSE", "Invalid model reasoning efforts");
 		}
 		const reasoningEfforts = rawReasoningEfforts as
-			| Array<"none" | "low" | "medium" | "high" | "xhigh" | "max">
-			| undefined;
+			Array<"none" | "low" | "medium" | "high" | "xhigh" | "max"> | undefined;
 		return {
 			id,
 			displayName: requireString(model.displayName, "model.displayName"),

@@ -3,9 +3,9 @@ import { createDiffDocument } from "@shared/pretext-layout/diff-core";
 import { createSourceText } from "@shared/pretext-layout/source-text";
 import {
 	classifyToolDetail,
+	toolBodyId,
 	type ToolCappedDetail,
 	type ToolDetailSection,
-	toolBodyId,
 } from "@shared/pretext-layout/tool-detail";
 import { measureToolBody, measureToolDetail } from "./measure/measure-tool-call";
 import { installCanvasStub } from "./measure/test-canvas-stub";
@@ -19,9 +19,9 @@ import {
 	resolveToolDetailModelTargets,
 	resolveToolDetailViewTargets,
 	sameViewTarget,
-	type VListViewOwner,
 	viewStateSig,
 	viewTargetSpecKey,
+	type VListViewOwner,
 } from "./vlist-content-view-target";
 
 const disposeCanvas = installCanvasStub();

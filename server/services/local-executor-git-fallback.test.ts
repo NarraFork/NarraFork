@@ -12,9 +12,8 @@ mock.module("../lib/local-executor/routes", () => ({
 		fallbacks.push({ reason, detail });
 	},
 }));
-const { createRemoteGitService, LocalExecutorGitNotServedError } = await import(
-	"./remote-git-service"
-);
+const { createRemoteGitService, LocalExecutorGitNotServedError } =
+	await import("./remote-git-service");
 const { withInProcessGitFallback } = await import("./local-executor-git");
 
 afterAll(() => mock.restore());

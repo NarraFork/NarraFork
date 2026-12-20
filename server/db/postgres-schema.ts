@@ -16,7 +16,6 @@ import {
 	unique,
 	uniqueIndex,
 } from "drizzle-orm/pg-core";
-
 // JSON stays text on disk; the codec preserves SQLite JSON-mode application values.
 const jsonText = customType<{ data: unknown; driverData: string }>({
 	dataType: () => "text",
@@ -4807,7 +4806,7 @@ export const teamWorkEvents = pgTable(
 		),
 	],
 );
-// biome-ignore format: coverage is parsed as strict JSON by parity tooling.
+// prettier-ignore
 export const POSTGRES_SCHEMA_COVERAGE = {
   "tableCount": 157,
   "columnCount": 2016,

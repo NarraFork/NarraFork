@@ -3,10 +3,10 @@ import { NotFoundError, ValidationError } from "../lib/errors";
 import { eventBus } from "../lib/event-bus";
 import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
+import { recordKnowledgeAclEvent } from "./knowledge-audit";
 import type { KnowledgeLevelRow } from "./knowledge/read-store";
 import { knowledgeReadStore, knowledgeWriteStore } from "./knowledge/store";
 import { type AclGrantRowWrite, WriteConflictError } from "./knowledge/write-store";
-import { recordKnowledgeAclEvent } from "./knowledge-audit";
 
 /** A user's role as stored on the JWT/users table. */
 export type Role = "admin" | "user";

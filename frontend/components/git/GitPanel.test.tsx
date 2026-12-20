@@ -15,8 +15,8 @@ import { api } from "../../lib/api";
 import {
 	type GitBranches,
 	type GitTarget,
-	type GitWorkspace,
 	gitTargetKey,
+	type GitWorkspace,
 } from "../../lib/api/git";
 import { narratorWSManager } from "../../lib/narrator-ws-manager";
 import commonLocale from "../../locales/en/common.json";
@@ -1116,9 +1116,8 @@ describe("GitPanel", () => {
 	});
 
 	test("workspace switch closes old confirmations and clears unfinished input", async () => {
-		const { container, queryClient, calls, update } = await renderNarratorWorkspace(
-			readyWorkspace(),
-		);
+		const { container, queryClient, calls, update } =
+			await renderNarratorWorkspace(readyWorkspace());
 		await workspaceAct(async () => buttonByLabel(container, "AI Generate").click());
 		await waitForWorkspace(() => container.querySelector("input")?.value === "old workspace draft");
 		expect(container.querySelector("input")?.value).toBe("old workspace draft");

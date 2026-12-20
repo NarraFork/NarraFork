@@ -144,127 +144,126 @@ test("synchronous creation failures keep bounded scalar root diagnostics without
 	noSlots();
 });
 
-test.each([
-	"timeout",
-	"abort",
-])("a worker with no ready frame handles %s without receiving database identity", async (mode) => {
-	const url = standIn("self.onmessage = () => {}; setInterval(() => {}, 1000);");
-	let sends = 0;
-	let terminations = 0;
-	const started = Promise.withResolvers<void>();
-	intercept((RealWorker) => {
-		const worker = new RealWorker(url);
-		spyOn(worker, "postMessage").mockImplementation(() => {
-			sends++;
+test.each(["timeout", "abort"])(
+	"a worker with no ready frame handles %s without receiving database identity",
+	async (mode) => {
+		const url = standIn("self.onmessage = () => {}; setInterval(() => {}, 1000);");
+		let sends = 0;
+		let terminations = 0;
+		const started = Promise.withResolvers<void>();
+		intercept((RealWorker) => {
+			const worker = new RealWorker(url);
+			spyOn(worker, "postMessage").mockImplementation(() => {
+				sends++;
+			});
+			const terminate = worker.terminate.bind(worker);
+			spyOn(worker, "terminate").mockImplementation(() => {
+				terminations++;
+				return terminate();
+			});
+			started.resolve();
+			return worker;
 		});
-		const terminate = worker.terminate.bind(worker);
-		spyOn(worker, "terminate").mockImplementation(() => {
-			terminations++;
-			return terminate();
-		});
-		started.resolve();
-		return worker;
-	});
-	const realTimeout = globalThis.setTimeout;
-	const timers = spyOn(globalThis, "setTimeout").mockImplementation(((
-		fn: TimerHandler,
-		delay?: number,
-		...args: unknown[]
-	) =>
-		realTimeout(
-			fn,
-			delay &&
-				delay > 9_000 &&
-				delay <= 10_000 &&
-				typeof fn === "function" &&
-				fn.name !== "warnIfSlow"
-				? 15
-				: delay,
-			...args,
-		)) as typeof setTimeout);
-	restores.push(() => timers.mockRestore());
-	const controller = new AbortController();
-	const pending = load(controller.signal);
-	await started.promise;
-	if (mode === "abort") controller.abort();
-	await expect(pending).rejects.toThrow(mode === "timeout" ? "readiness timed out" : "cancelled");
-	expect(
-		timers.mock.calls.some(
-			([fn, ms]) =>
-				ms && ms > 9_000 && ms <= 10_000 && typeof fn === "function" && fn.name !== "warnIfSlow",
-		),
-	).toBe(true);
-	expect(sends).toBe(0);
-	expect(terminations).toBe(1);
-	if (mode === "timeout")
-		expect(failureDiagnostics()[0]).toMatchObject({ phase: "ready", code: "TIMEOUT" });
-	else expect(logger.error).not.toHaveBeenCalled();
-	noSlots();
-});
+		const realTimeout = globalThis.setTimeout;
+		const timers = spyOn(globalThis, "setTimeout").mockImplementation(((
+			fn: TimerHandler,
+			delay?: number,
+			...args: unknown[]
+		) =>
+			realTimeout(
+				fn,
+				delay &&
+					delay > 9_000 &&
+					delay <= 10_000 &&
+					typeof fn === "function" &&
+					fn.name !== "warnIfSlow"
+					? 15
+					: delay,
+				...args,
+			)) as typeof setTimeout);
+		restores.push(() => timers.mockRestore());
+		const controller = new AbortController();
+		const pending = load(controller.signal);
+		await started.promise;
+		if (mode === "abort") controller.abort();
+		await expect(pending).rejects.toThrow(mode === "timeout" ? "readiness timed out" : "cancelled");
+		expect(
+			timers.mock.calls.some(
+				([fn, ms]) =>
+					ms && ms > 9_000 && ms <= 10_000 && typeof fn === "function" && fn.name !== "warnIfSlow",
+			),
+		).toBe(true);
+		expect(sends).toBe(0);
+		expect(terminations).toBe(1);
+		if (mode === "timeout")
+			expect(failureDiagnostics()[0]).toMatchObject({ phase: "ready", code: "TIMEOUT" });
+		else expect(logger.error).not.toHaveBeenCalled();
+		noSlots();
+	},
+);
 
-test.each([
-	undefined,
-	null,
-	"stale-build",
-])("frozen validation rejects ready build %s before dispatch", async (buildId) => {
-	const build = await Bun.build({
-		entrypoints: [join(import.meta.dir, "../../lib/db-worker/failure.ts")],
-		target: "bun",
-		define: { __NARRAFORK_RUNTIME_BUILD_ID__: JSON.stringify("frozen-build") },
-	});
-	expect(build.success).toBe(true);
-	const modulePath = join(root, "frozen-failure.mjs");
-	await Bun.write(modulePath, build.outputs[0]);
-	const frozen = await import(modulePath);
-	expect(() => frozen.assertWorkerBuildId("frozen-build")).not.toThrow();
-	const check = spyOn(failures, "assertWorkerBuildId").mockImplementation(
-		frozen.assertWorkerBuildId,
-	);
-	restores.push(() => check.mockRestore());
-	const url = standIn(
-		`self.onmessage = () => {}; postMessage(${JSON.stringify({ type: "ready", buildId, contract: MODEL_HISTORY_REVISION_CONTRACT })});`,
-	);
-	let sends = 0;
-	intercept((RealWorker) => {
-		const worker = new RealWorker(url);
-		spyOn(worker, "postMessage").mockImplementation(() => {
-			sends++;
+test.each([undefined, null, "stale-build"])(
+	"frozen validation rejects ready build %s before dispatch",
+	async (buildId) => {
+		const build = await Bun.build({
+			entrypoints: [join(import.meta.dir, "../../lib/db-worker/failure.ts")],
+			target: "bun",
+			define: { __NARRAFORK_RUNTIME_BUILD_ID__: JSON.stringify("frozen-build") },
 		});
-		return worker;
-	});
-	await expect(load()).rejects.toThrow("readiness validation failed");
-	expect(check).toHaveBeenCalledWith(buildId);
-	expect(sends).toBe(0);
-	expect(failureDiagnostics()).toContainEqual(
-		expect.objectContaining({ phase: "ready", code: "DB_WORKER_BUILD_MISMATCH" }),
-	);
-	noSlots();
-});
+		expect(build.success).toBe(true);
+		const modulePath = join(root, "frozen-failure.mjs");
+		await Bun.write(modulePath, build.outputs[0]);
+		const frozen = await import(modulePath);
+		expect(() => frozen.assertWorkerBuildId("frozen-build")).not.toThrow();
+		const check = spyOn(failures, "assertWorkerBuildId").mockImplementation(
+			frozen.assertWorkerBuildId,
+		);
+		restores.push(() => check.mockRestore());
+		const url = standIn(
+			`self.onmessage = () => {}; postMessage(${JSON.stringify({ type: "ready", buildId, contract: MODEL_HISTORY_REVISION_CONTRACT })});`,
+		);
+		let sends = 0;
+		intercept((RealWorker) => {
+			const worker = new RealWorker(url);
+			spyOn(worker, "postMessage").mockImplementation(() => {
+				sends++;
+			});
+			return worker;
+		});
+		await expect(load()).rejects.toThrow("readiness validation failed");
+		expect(check).toHaveBeenCalledWith(buildId);
+		expect(sends).toBe(0);
+		expect(failureDiagnostics()).toContainEqual(
+			expect.objectContaining({ phase: "ready", code: "DB_WORKER_BUILD_MISMATCH" }),
+		);
+		noSlots();
+	},
+);
 
-test.each([
-	undefined,
-	"model-history-v0",
-])("a worker that trusts contract %s refuses to start, asking for a restart", async (contract) => {
-	// A source run spawns each new thread from the files on disk: after a `git pull` that is newer
-	// code than this process migrated to, and its signatures would never agree with ours.
-	const url = standIn(
-		`self.onmessage = () => {}; postMessage(${JSON.stringify({ type: "ready", buildId: null, contract })});`,
-	);
-	let sends = 0;
-	intercept((RealWorker) => {
-		const worker = new RealWorker(url);
-		spyOn(worker, "postMessage").mockImplementation(() => {
-			sends++;
+test.each([undefined, "model-history-v0"])(
+	"a worker that trusts contract %s refuses to start, asking for a restart",
+	async (contract) => {
+		// A source run spawns each new thread from the files on disk: after a `git pull` that is newer
+		// code than this process migrated to, and its signatures would never agree with ours.
+		const url = standIn(
+			`self.onmessage = () => {}; postMessage(${JSON.stringify({ type: "ready", buildId: null, contract })});`,
+		);
+		let sends = 0;
+		intercept((RealWorker) => {
+			const worker = new RealWorker(url);
+			spyOn(worker, "postMessage").mockImplementation(() => {
+				sends++;
+			});
+			return worker;
 		});
-		return worker;
-	});
-	const error = await load().catch((error) => error);
-	expect(error).toMatchObject({ code: "MODEL_HISTORY_WORKER_CODE_CHANGED", statusCode: 503 });
-	expect(error.message).toContain("restart the server");
-	expect(sends).toBe(0);
-	expect(failureDiagnostics()).toContainEqual(expect.objectContaining({ phase: "ready" }));
-	noSlots();
-});
+		const error = await load().catch((error) => error);
+		expect(error).toMatchObject({ code: "MODEL_HISTORY_WORKER_CODE_CHANGED", statusCode: 503 });
+		expect(error.message).toContain("restart the server");
+		expect(sends).toBe(0);
+		expect(failureDiagnostics()).toContainEqual(expect.objectContaining({ phase: "ready" }));
+		noSlots();
+	},
+);
 
 test("a hot reload stops the threads that loaded the old code; later reads get new ones", async () => {
 	let exited = 0;
@@ -312,136 +311,136 @@ test("reloads over a pool from code before retireAll stop its idle threads and n
 	expect((await load()).messages).toHaveLength(2);
 });
 
-test.each([
-	"SQLITE_BUSY",
-	"SQLITE_LOCKED_SHAREDCACHE",
-])("%s retries a whole source only after releasing its worker and discards streamed pages", async (code) => {
-	const url = standIn(
-		`let page=false; self.onmessage=({data})=>{ if(!page) {page=true; postMessage({type:'page',rows:[{id:'partial',toolCalls:[]}]});} else postMessage({type:'error',message:'Model history read-only worker failed',code:${JSON.stringify(code)}}); }; postMessage({type:'ready',buildId:null});`,
-	);
-	let attempts = 0;
-	const worker = intercept((RealWorker, args) => new RealWorker(++attempts === 1 ? url : args[0]));
-	const warn = spyOn(logger, "warn").mockImplementation(() => noSlots());
-	restores.push(() => warn.mockRestore());
-	const result = await load();
-	expect(worker).toHaveBeenCalledTimes(2);
-	expect(result.messages.map((row) => row.id)).toEqual(["m0"]);
-	expect(modelHistorySourceStats()).toMatchObject({ workers: 0, queued: 0, cacheEntries: 1 });
-});
-
-test.each([
-	undefined,
-	"SQLITE_ERROR",
-	"DB_WORKER_BUILD_MISMATCH",
-])("runtime error %s is not retried by its locked-looking text", async (code) => {
-	const url = standIn(
-		`self.onmessage=()=>postMessage(${JSON.stringify({ type: "error", message: "database is locked", code })});postMessage({type:'ready'});`,
-	);
-	const worker = intercept((RealWorker) => new RealWorker(url));
-	await expect(load()).rejects.toThrow("database is locked");
-	expect(worker).toHaveBeenCalledTimes(1);
-	noSlots();
-});
-
-test.each([
-	"SQLITE_BUSY",
-	"SQLITE_ERROR",
-])("request metadata SELECT preserves %s without broadening retries", async (code) => {
-	const oldRead = settings.narratorBlocks.read;
-	settings.narratorBlocks.read = false;
-	restores.push(() => {
-		settings.narratorBlocks.read = oldRead;
-	});
-	const original = db.query.bind(db);
-	let metadataReads = 0;
-	const query = spyOn(db, "query").mockImplementation(((sql: string) => {
-		if (
-			sql === "SELECT 1 FROM narrator_messages WHERE body_rows_only = 1 LIMIT 1" &&
-			++metadataReads === 1
-		)
-			throw Object.assign(new Error("database is locked"), { code });
-		return original(sql);
-	}) as typeof db.query);
-	restores.push(() => query.mockRestore());
-	let sends = 0;
-	const worker = intercept((RealWorker, args) => {
-		const instance = new RealWorker(...args);
-		const send = instance.postMessage.bind(instance);
-		spyOn(instance, "postMessage").mockImplementation((message) => {
-			if ("narratorId" in message) sends++;
-			send(message);
-		});
-		return instance;
-	});
-	if (code === "SQLITE_BUSY") {
-		expect((await load()).messages).toHaveLength(1);
+test.each(["SQLITE_BUSY", "SQLITE_LOCKED_SHAREDCACHE"])(
+	"%s retries a whole source only after releasing its worker and discards streamed pages",
+	async (code) => {
+		const url = standIn(
+			`let page=false; self.onmessage=({data})=>{ if(!page) {page=true; postMessage({type:'page',rows:[{id:'partial',toolCalls:[]}]});} else postMessage({type:'error',message:'Model history read-only worker failed',code:${JSON.stringify(code)}}); }; postMessage({type:'ready',buildId:null});`,
+		);
+		let attempts = 0;
+		const worker = intercept(
+			(RealWorker, args) => new RealWorker(++attempts === 1 ? url : args[0]),
+		);
+		const warn = spyOn(logger, "warn").mockImplementation(() => noSlots());
+		restores.push(() => warn.mockRestore());
+		const result = await load();
 		expect(worker).toHaveBeenCalledTimes(2);
-		expect(metadataReads).toBe(2);
-		expect(sends).toBe(1);
-	} else {
-		await expect(load()).rejects.toMatchObject({ code: "SQLITE_ERROR" });
+		expect(result.messages.map((row) => row.id)).toEqual(["m0"]);
+		expect(modelHistorySourceStats()).toMatchObject({ workers: 0, queued: 0, cacheEntries: 1 });
+	},
+);
+
+test.each([undefined, "SQLITE_ERROR", "DB_WORKER_BUILD_MISMATCH"])(
+	"runtime error %s is not retried by its locked-looking text",
+	async (code) => {
+		const url = standIn(
+			`self.onmessage=()=>postMessage(${JSON.stringify({ type: "error", message: "database is locked", code })});postMessage({type:'ready'});`,
+		);
+		const worker = intercept((RealWorker) => new RealWorker(url));
+		await expect(load()).rejects.toThrow("database is locked");
 		expect(worker).toHaveBeenCalledTimes(1);
-		expect(sends).toBe(0);
 		noSlots();
-	}
-});
+	},
+);
 
-test.each([
-	"error",
-	"close",
-])("runtime %s after ready is not mistaken for startup or retried", async (mode) => {
-	const url = standIn(
-		`self.onmessage=()=>{ ${mode === "close" ? "process.exit(7)" : "throw new TypeError('PRIVATE_DRIVER_SECRET')"}; };postMessage({type:'ready'});`,
-	);
-	const worker = intercept((RealWorker) => new RealWorker(url));
-	await expect(load()).rejects.toThrow(
-		mode === "close" ? "closed before completion" : "read-only worker failed",
-	);
-	expect(worker).toHaveBeenCalledTimes(1);
-	const logs = JSON.stringify(failureDiagnostics());
-	expect(logs).toContain(`"phase":"${mode === "close" ? "close" : "run"}"`);
-	expect(logs).not.toContain("PRIVATE_DRIVER_SECRET");
-	noSlots();
-});
-
-test.each([
-	"dispatch",
-	"error",
-	"messageerror",
-])("runtime %s diagnostics discard arbitrary error names, paths and stacks", async (mode) => {
-	const url = standIn("self.onmessage=()=>{};postMessage({type:'ready'});");
-	const fault = Object.assign(new TypeError("PRIVATE_BODY_SECRET token=secret"), {
-		name: `${root}/PRIVATE_PATH_SECRET`,
-		code: "SQLITE_PRIVATE_BODY_SECRET",
-		stack: `PRIVATE_BODY_SECRET\n at PRIVATE_STACK_SECRET (${root}/PRIVATE_PATH_SECRET.ts:12:34)`,
-	});
-	const worker = intercept((RealWorker) => {
-		const instance = new RealWorker(url);
-		spyOn(instance, "postMessage").mockImplementation(() => {
-			if (mode === "dispatch") throw fault;
-			instance.dispatchEvent(
-				new ErrorEvent(mode, {
-					error: fault,
-					message: "PRIVATE_BODY_SECRET postgres://alice:private@host/db token=secret",
-					filename: `${root}/PRIVATE_PATH_SECRET.ts`,
-					lineno: 12,
-					colno: 34,
-				}),
-			);
+test.each(["SQLITE_BUSY", "SQLITE_ERROR"])(
+	"request metadata SELECT preserves %s without broadening retries",
+	async (code) => {
+		const oldRead = settings.narratorBlocks.read;
+		settings.narratorBlocks.read = false;
+		restores.push(() => {
+			settings.narratorBlocks.read = oldRead;
 		});
-		return instance;
-	});
-	await expect(load()).rejects.toThrow("Model history read-only worker");
-	expect(worker).toHaveBeenCalledTimes(1);
-	const logs = failureDiagnostics();
-	expect(logs).toHaveLength(1);
-	expect(logs[0]).toMatchObject({
-		phase: mode === "error" ? "run" : mode === "messageerror" ? "message" : "dispatch",
-		errorType: "WorkerError",
-		code: undefined,
-	});
-	noSlots();
-});
+		const original = db.query.bind(db);
+		let metadataReads = 0;
+		const query = spyOn(db, "query").mockImplementation(((sql: string) => {
+			if (
+				sql === "SELECT 1 FROM narrator_messages WHERE body_rows_only = 1 LIMIT 1" &&
+				++metadataReads === 1
+			)
+				throw Object.assign(new Error("database is locked"), { code });
+			return original(sql);
+		}) as typeof db.query);
+		restores.push(() => query.mockRestore());
+		let sends = 0;
+		const worker = intercept((RealWorker, args) => {
+			const instance = new RealWorker(...args);
+			const send = instance.postMessage.bind(instance);
+			spyOn(instance, "postMessage").mockImplementation((message) => {
+				if ("narratorId" in message) sends++;
+				send(message);
+			});
+			return instance;
+		});
+		if (code === "SQLITE_BUSY") {
+			expect((await load()).messages).toHaveLength(1);
+			expect(worker).toHaveBeenCalledTimes(2);
+			expect(metadataReads).toBe(2);
+			expect(sends).toBe(1);
+		} else {
+			await expect(load()).rejects.toMatchObject({ code: "SQLITE_ERROR" });
+			expect(worker).toHaveBeenCalledTimes(1);
+			expect(sends).toBe(0);
+			noSlots();
+		}
+	},
+);
+
+test.each(["error", "close"])(
+	"runtime %s after ready is not mistaken for startup or retried",
+	async (mode) => {
+		const url = standIn(
+			`self.onmessage=()=>{ ${mode === "close" ? "process.exit(7)" : "throw new TypeError('PRIVATE_DRIVER_SECRET')"}; };postMessage({type:'ready'});`,
+		);
+		const worker = intercept((RealWorker) => new RealWorker(url));
+		await expect(load()).rejects.toThrow(
+			mode === "close" ? "closed before completion" : "read-only worker failed",
+		);
+		expect(worker).toHaveBeenCalledTimes(1);
+		const logs = JSON.stringify(failureDiagnostics());
+		expect(logs).toContain(`"phase":"${mode === "close" ? "close" : "run"}"`);
+		expect(logs).not.toContain("PRIVATE_DRIVER_SECRET");
+		noSlots();
+	},
+);
+
+test.each(["dispatch", "error", "messageerror"])(
+	"runtime %s diagnostics discard arbitrary error names, paths and stacks",
+	async (mode) => {
+		const url = standIn("self.onmessage=()=>{};postMessage({type:'ready'});");
+		const fault = Object.assign(new TypeError("PRIVATE_BODY_SECRET token=secret"), {
+			name: `${root}/PRIVATE_PATH_SECRET`,
+			code: "SQLITE_PRIVATE_BODY_SECRET",
+			stack: `PRIVATE_BODY_SECRET\n at PRIVATE_STACK_SECRET (${root}/PRIVATE_PATH_SECRET.ts:12:34)`,
+		});
+		const worker = intercept((RealWorker) => {
+			const instance = new RealWorker(url);
+			spyOn(instance, "postMessage").mockImplementation(() => {
+				if (mode === "dispatch") throw fault;
+				instance.dispatchEvent(
+					new ErrorEvent(mode, {
+						error: fault,
+						message: "PRIVATE_BODY_SECRET postgres://alice:private@host/db token=secret",
+						filename: `${root}/PRIVATE_PATH_SECRET.ts`,
+						lineno: 12,
+						colno: 34,
+					}),
+				);
+			});
+			return instance;
+		});
+		await expect(load()).rejects.toThrow("Model history read-only worker");
+		expect(worker).toHaveBeenCalledTimes(1);
+		const logs = failureDiagnostics();
+		expect(logs).toHaveLength(1);
+		expect(logs[0]).toMatchObject({
+			phase: mode === "error" ? "run" : mode === "messageerror" ? "message" : "dispatch",
+			errorType: "WorkerError",
+			code: undefined,
+		});
+		noSlots();
+	},
+);
 
 test.each([
 	{
@@ -468,39 +467,37 @@ test.each([
 		loggedType: "WorkerError",
 		loggedCode: undefined,
 	},
-])("received diagnostics reclassify $loggedType and never spread arbitrary fields", async ({
-	errorType,
-	code,
-	loggedType,
-	loggedCode,
-}) => {
-	const diagnostic = {
-		errorType,
-		code,
-		name: "SyntaxError",
-		entry: `${root}/PRIVATE_PATH_SECRET.ts`,
-		phase: "PRIVATE_BODY_SECRET",
-		buildId: "PRIVATE_BODY_SECRET",
-		message: "PRIVATE_BODY_SECRET postgres://alice:private@host/db token=secret",
-		stack: `PRIVATE_BODY_SECRET\n at PRIVATE_STACK_SECRET (${root}/PRIVATE_PATH_SECRET.ts:12:34)`,
-		file: `${root}/PRIVATE_PATH_SECRET.ts`,
-		line: { contentJson: "PRIVATE_BODY_SECRET" },
-		nested: { errorType: "PRIVATE_BODY_SECRET", code: "SQLITE_BUSY" },
-	};
-	const url = standIn(
-		`self.onmessage=()=>{const diagnostic=${JSON.stringify(diagnostic)};diagnostic.error=Object.assign(new TypeError('PRIVATE_BODY_SECRET'),{code:'SQLITE_BUSY'});diagnostic.cause=diagnostic.error;diagnostic.circular=diagnostic;postMessage({type:'error',message:'database is locked',diagnostic});};postMessage({type:'ready'});`,
-	);
-	const worker = intercept((RealWorker) => new RealWorker(url));
-	await expect(load()).rejects.toMatchObject({
-		message: "database is locked",
-		code: "MODEL_HISTORY_READ_FAILED",
-	});
-	expect(worker).toHaveBeenCalledTimes(1);
-	const logs = failureDiagnostics();
-	expect(logs).toHaveLength(1);
-	expect(logs[0]).toMatchObject({ phase: "read", errorType: loggedType, code: loggedCode });
-	noSlots();
-});
+])(
+	"received diagnostics reclassify $loggedType and never spread arbitrary fields",
+	async ({ errorType, code, loggedType, loggedCode }) => {
+		const diagnostic = {
+			errorType,
+			code,
+			name: "SyntaxError",
+			entry: `${root}/PRIVATE_PATH_SECRET.ts`,
+			phase: "PRIVATE_BODY_SECRET",
+			buildId: "PRIVATE_BODY_SECRET",
+			message: "PRIVATE_BODY_SECRET postgres://alice:private@host/db token=secret",
+			stack: `PRIVATE_BODY_SECRET\n at PRIVATE_STACK_SECRET (${root}/PRIVATE_PATH_SECRET.ts:12:34)`,
+			file: `${root}/PRIVATE_PATH_SECRET.ts`,
+			line: { contentJson: "PRIVATE_BODY_SECRET" },
+			nested: { errorType: "PRIVATE_BODY_SECRET", code: "SQLITE_BUSY" },
+		};
+		const url = standIn(
+			`self.onmessage=()=>{const diagnostic=${JSON.stringify(diagnostic)};diagnostic.error=Object.assign(new TypeError('PRIVATE_BODY_SECRET'),{code:'SQLITE_BUSY'});diagnostic.cause=diagnostic.error;diagnostic.circular=diagnostic;postMessage({type:'error',message:'database is locked',diagnostic});};postMessage({type:'ready'});`,
+		);
+		const worker = intercept((RealWorker) => new RealWorker(url));
+		await expect(load()).rejects.toMatchObject({
+			message: "database is locked",
+			code: "MODEL_HISTORY_READ_FAILED",
+		});
+		expect(worker).toHaveBeenCalledTimes(1);
+		const logs = failureDiagnostics();
+		expect(logs).toHaveLength(1);
+		expect(logs[0]).toMatchObject({ phase: "read", errorType: loggedType, code: loggedCode });
+		noSlots();
+	},
+);
 
 test("received diagnostic code cannot replace the actual failure or trigger lock retries", async () => {
 	const url = standIn(
@@ -595,22 +592,22 @@ test("history retry count is bounded and cancellation during backoff does not sp
 	noSlots();
 });
 
-test.each([
-	"off",
-	"zero",
-])("disabled worker %s may serve a verified cache hit but never computes a miss inline", async (mode) => {
-	const cached = await load();
-	if (mode === "off") process.env.NARRAFORK_DB_WORKER = "off";
-	else process.env.NARRAFORK_DB_WORKER_CONCURRENCY = "0";
-	const worker = intercept(() => {
-		throw new Error("must not construct");
-	});
-	expect(await load()).toBe(cached);
-	insert(1);
-	await expect(load()).rejects.toMatchObject({ code: "MODEL_HISTORY_WORKER_DISABLED" });
-	expect(worker).not.toHaveBeenCalled();
-	expect(modelHistorySourceStats()).toMatchObject({ workers: 0, queued: 0 });
-});
+test.each(["off", "zero"])(
+	"disabled worker %s may serve a verified cache hit but never computes a miss inline",
+	async (mode) => {
+		const cached = await load();
+		if (mode === "off") process.env.NARRAFORK_DB_WORKER = "off";
+		else process.env.NARRAFORK_DB_WORKER_CONCURRENCY = "0";
+		const worker = intercept(() => {
+			throw new Error("must not construct");
+		});
+		expect(await load()).toBe(cached);
+		insert(1);
+		await expect(load()).rejects.toMatchObject({ code: "MODEL_HISTORY_WORKER_DISABLED" });
+		expect(worker).not.toHaveBeenCalled();
+		expect(modelHistorySourceStats()).toMatchObject({ workers: 0, queued: 0 });
+	},
+);
 
 test("history admission rejects overload and queued cancellation releases all slots", async () => {
 	const url = standIn("self.onmessage=()=>{};postMessage({type:'ready'});");

@@ -6,7 +6,7 @@ import { createPreviewShell } from "@shared/gen-ui-preview-shell";
 import { captureGenUiSnapshot, createCaptureDiagnostics } from "./capture";
 import { assertReferenceWorkspace, uiError, workspaceKey } from "./files";
 import { readInspectionRuntime } from "./inspection-runtime";
-import { type InspectionToolRecord, inspectionTarget } from "./inspection-target";
+import { inspectionTarget, type InspectionToolRecord } from "./inspection-target";
 import { readKit, readKitBundle } from "./kit";
 import type { KitToolEnvironment } from "./kit-runtime";
 import { buildGenUiPreview } from "./preview";

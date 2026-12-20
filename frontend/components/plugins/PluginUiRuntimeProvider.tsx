@@ -21,8 +21,6 @@ import {
  * propagation path and turned shell edits into full page reloads. See that file's header.
  */
 import { readHostPresentation, subscribeHostPresentation } from "./host-presentation";
-import { pluginContributionStore, toPluginUiContribution } from "./PluginContributionStore";
-import type { PluginUiSessionContext } from "./PluginUiSurfaceContext";
 import { pluginOverlayBoundsStore } from "./plugin-overlay-bounds";
 import {
 	fallbackPluginUiContext,
@@ -32,6 +30,8 @@ import {
 	type SlotRecord,
 	usePluginUiRuntime,
 } from "./plugin-ui-runtime-context";
+import { pluginContributionStore, toPluginUiContribution } from "./PluginContributionStore";
+import type { PluginUiSessionContext } from "./PluginUiSurfaceContext";
 import type { PluginDockPanelParams } from "./protocol";
 import { parsePluginDockPanelParams } from "./protocol";
 import { PluginUiHostError, PluginUiSession } from "./runtime";

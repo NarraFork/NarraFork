@@ -1,4 +1,4 @@
-import { type MessageBodySource, messageBody } from "@shared/narrator-blocks/message-blocks";
+import { messageBody, type MessageBodySource } from "@shared/narrator-blocks/message-blocks";
 /** List-owned interaction state. Virtual row mounting never creates or destroys drafts. */
 export interface AskInPassingDraft {
 	readonly value: string;

@@ -466,7 +466,7 @@ export function PanZoomStage({
 			</Group>
 
 			{/* Canvas */}
-			{/* biome-ignore lint/a11y/noStaticElementInteractions: interactive zoom/pan canvas; keyboard shortcuts handled globally */}
+			{/* interactive zoom/pan canvas; keyboard shortcuts handled globally */}
 			<div
 				ref={containerRef}
 				onWheel={handleWheel}

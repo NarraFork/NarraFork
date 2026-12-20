@@ -6,6 +6,8 @@ anchors:
   - server/lib/runtime-target.ts
   - server/index.ts
   - server/main.ts
+  - server/lib/__tests__/shutdown-activity.test.ts
+  - server/lib/__tests__/shutdown-late-database-work.test.ts
   - server/serve.ts
   - server/app.ts
   - server/manager/
@@ -47,14 +49,14 @@ keywords:
   - NIM_MODIFY
   - 托盘图标
 status: draft
-verified_at: d206ac78e22b2d6a69dd75ec58fe3499b62e87d8
+verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
 ---
 # 启动与进程
 
 后端是一个 Bun 进程，入口 `server/index.ts` 按命令行标志分流到不同角色；服务角色经 `serve.ts` 动态加载 `main.ts` 完成启动。
 
 ## 关键规则
-- 入口先中和环境里的 HTTP(S)_PROXY、把管理器令牌吸入内存，再分流（`server/index.ts`）。离线 `changelists`、`narrafork://` 激活客户端、数据库完整性探测/WAL 应急检查点/快照构建子进程、文件变更审计、watcher、插件运行时等分支都在 `./main` 之前处理，否则会以读写方式打开数据库并占用实例锁（`server/index.ts` 各分支）。
+- 入口先中和环境里的 HTTP(S)_PROXY、把管理器令牌吸入内存，再分流（`server/index.ts`）。离线 `changelists`、`narrafork://` 激活客户端、数据库完整性探测/WAL 应急检查点/快照构建子进程、`--data-export-zip-worker` 限核打包、文件变更审计、watcher、插件运行时等分支都在 `./main` 之前处理，否则会以读写方式打开数据库并占用实例锁（`server/index.ts` 各分支）。
 - 是否进入图形化管理器：平台为 win32，无 `--serve`，且（有 `--manager` 或是编译产物）（`server/manager/launch-mode.ts:shouldRunManager`）。其余情况（含源码 `bun run dev`、管理器拉起的 `--serve` 子进程）走服务模式。管理器服务由 `manager/backend-process.ts` 作为子进程拉起并做健康轮询。
 - 托盘重注册（`manager/win32.ts:addTrayIcon`、`manager/tray-lifecycle.ts`、`manager/main.ts`）：窗口过程收到 `TaskbarCreated`，且不在交接或退出中，才调用 `tray.restore()`。`addTrayIcon` 先 `Shell_NotifyIconW(NIM_MODIFY)`，成功表示通知区图标仍在；失败再 `NIM_ADD`。Windows 10 起主屏 DPI 或分辨率变化也会广播 `TaskbarCreated`，这时图标还在，只发 `NIM_ADD` 会因重复注册失败。`restore()` 失败只追加 `log.trayFailed`，不调用 `showManagerWindow()`。启动后第一次 `tray.restore()` 若 `tray.added` 为假，仍 `showManagerWindow()`。
 - 服务模式先 `waitForPreviousServerShutdown`（重启交接），失败则以启动问题退出，不在旧服务仍在时抢启动（`server/index.ts:runServer`）。
@@ -79,6 +81,7 @@ verified_at: d206ac78e22b2d6a69dd75ec58fe3499b62e87d8
 - 启动不调度数据库完整性检查。上次非正常关闭或已有损坏标记也不会自动触发全库校验；手动检查和显式离线修复见 [实例锁、完整性与重启恢复](instance-recovery.md)。
 - SQLite 下团队的后台维护经 `main.ts:startTeamDatabaseMaintenance` 逐个挂上（status、coordinator、work、overlap），关闭时统一停；coordinator 一项在后台一次性删掉旧的 `coordinator-outputs/` 落盘目录（P5，见[协调者](../collaboration/teams/coordinator.md)），不阻塞启动；P1b 删掉了服务端合并的私有 ref 清理与 PR 轮询（合并改由代理做，见[合并工作项与基线配置](../collaboration/teams/merge.md)）。
 - SQLite 下同一分支还启动只增表的保留作业（`startTableRetentionMaintenance`，每分钟一轮小分片删除，见[只增表的保留清理](../data/table-retention.md)）；关闭时和通知中心维护一起停（`stopTableRetentionMaintenance`）。
+- 关闭期间，`main.ts` 在 `computeWorkers.close` 关闭[共用差异池](workers.md)，随后在 `gitWorkers.close` 等待 Git 暂存 Worker 及其差异子进程释放，之后才关闭数据库读池。
 - 关闭：SIGINT/SIGTERM/SIGHUP 与 `exit` 钩子在 `main.ts` 末尾注册，`hotOnce` 防热重载重复注册；`performGracefulShutdown` 先 `httpLifecycle.stopAccepting()`，再逐步停各生产者（含 `workspaceChangeSource.shutdown`，停掉工作区 watcher）；读 worker 池关闭后有一步 `walCheckpointer.stop`（最多 4 秒），停掉 WAL 检查点线程并恢复主连接自动检查点，再关前缀快照库。干净关闭标记与锁释放见 [实例锁、完整性与重启恢复](instance-recovery.md)。
 
 ## 从哪读起

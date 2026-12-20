@@ -1,13 +1,7 @@
 import { TEXT_FILE_EXTENSIONS } from "./text-file-types";
 
 export type SharePreviewKind =
-	| "image"
-	| "video"
-	| "audio"
-	| "pdf"
-	| "html"
-	| "text"
-	| "unsupported";
+	"image" | "video" | "audio" | "pdf" | "html" | "text" | "unsupported";
 export type ShareTextFormat = "plain" | "code" | "json" | "markdown";
 export interface SharePreviewType {
 	kind: SharePreviewKind;

@@ -1,7 +1,7 @@
 import {
 	type KeyboardEvent,
-	type MouseEvent,
 	memo,
+	type MouseEvent,
 	type PointerEvent,
 	useLayoutEffect,
 	useRef,

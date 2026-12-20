@@ -46,8 +46,7 @@ export interface PluginStorageScope {
 }
 
 export type PluginStorageScopeInput =
-	| PluginStorageScope
-	| { scopeType: PluginStorageScopeType; scopeId?: string };
+	PluginStorageScope | { scopeType: PluginStorageScopeType; scopeId?: string };
 
 export interface PluginStorageLimits {
 	maxValueBytes: number;

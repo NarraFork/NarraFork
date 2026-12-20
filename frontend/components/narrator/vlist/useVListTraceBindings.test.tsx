@@ -5,7 +5,7 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { TraceRowInteractionProps } from "../trace/TraceRowInteraction";
-import { type MeasuredCollapsibleTrace, measureActivityTrace } from "./measure/measure-tool-run";
+import { measureActivityTrace, type MeasuredCollapsibleTrace } from "./measure/measure-tool-run";
 import { installCanvasStub } from "./measure/test-canvas-stub";
 import * as renderRegistry from "./render-registry";
 import type { VListRenderLabels } from "./useVListLabels";

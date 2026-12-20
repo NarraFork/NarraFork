@@ -24,8 +24,8 @@ import {
 import { api } from "../../lib/api";
 import {
 	isRecentTabsScopeCurrent,
-	type RecentTabsScope,
 	recentTabsFlatQueryKey,
+	type RecentTabsScope,
 	requireRecentTabsScope,
 	useRecentTabsScope,
 } from "../../lib/recent-tabs-owner";

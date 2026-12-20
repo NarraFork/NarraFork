@@ -26,7 +26,7 @@
 
 import { usePlatform } from "@frontend/hooks/usePlatform";
 import { useUserPreferences } from "@frontend/hooks/useUserPreferences";
-import { ApiError, api } from "@frontend/lib/api";
+import { api, ApiError } from "@frontend/lib/api";
 import {
 	closeDownloadTab,
 	navigateDownloadTab,

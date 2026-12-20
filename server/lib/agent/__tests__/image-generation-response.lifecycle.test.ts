@@ -9,8 +9,8 @@ import type { WorkerPool } from "../../worker-runtime/pool";
 import {
 	closeImageGenerationResponseWorkers,
 	generateAndStoreImages,
-	ImageGenerationResponseError,
 	imageGenerationResponseDirectory,
+	ImageGenerationResponseError,
 	recoverStoredImages,
 	resetImageGenerationResponseWorkersForTests,
 } from "../image-generation-response";
@@ -312,48 +312,45 @@ describe("image response exclusive bounded worker sessions", () => {
 		}
 	});
 
-	test.each([
-		[null],
-		["invalid"],
-		[[]],
-		[{}],
-		[{ ok: false, error: 1 }],
-	])("malformed local reply %j preserves raw bytes and waits for actual exit without replay", async (frame) => {
-		let exited = false;
-		let dispatched = 0;
-		spyOn(compiledWorkers, "connectCompiledWorker").mockImplementation(async (...args) => {
-			const connected = await connect(...args);
-			connected.worker.once("exit", () => {
-				exited = true;
+	test.each([[null], ["invalid"], [[]], [{}], [{ ok: false, error: 1 }]])(
+		"malformed local reply %j preserves raw bytes and waits for actual exit without replay",
+		async (frame) => {
+			let exited = false;
+			let dispatched = 0;
+			spyOn(compiledWorkers, "connectCompiledWorker").mockImplementation(async (...args) => {
+				const connected = await connect(...args);
+				connected.worker.once("exit", () => {
+					exited = true;
+				});
+				spyOn(connected.worker, "postMessage").mockImplementation(() => {
+					dispatched++;
+					connected.worker.emit("message", frame);
+				});
+				return connected;
 			});
-			spyOn(connected.worker, "postMessage").mockImplementation(() => {
-				dispatched++;
-				connected.worker.emit("message", frame);
-			});
-			return connected;
-		});
-		const send = mock(async () => ({ response: response() }));
-		const failure = (await generateAndStoreImages(
-			params(),
-			{ narratorId, signal: signal() },
-			send,
-		).catch((error: unknown) => error)) as ImageGenerationResponseError;
-		expect(failure).toBeInstanceOf(ImageGenerationResponseError);
-		expect(failure.message).toBe("Invalid image response worker reply");
-		expect(exited).toBe(true);
-		expect(dispatched).toBe(1);
-		expect(send).toHaveBeenCalledTimes(1);
-		expect(
-			await readFile(
-				join(
-					imageGenerationResponseDirectory(narratorId, failure.responseId as string),
-					"response.json",
+			const send = mock(async () => ({ response: response() }));
+			const failure = (await generateAndStoreImages(
+				params(),
+				{ narratorId, signal: signal() },
+				send,
+			).catch((error: unknown) => error)) as ImageGenerationResponseError;
+			expect(failure).toBeInstanceOf(ImageGenerationResponseError);
+			expect(failure.message).toBe("Invalid image response worker reply");
+			expect(exited).toBe(true);
+			expect(dispatched).toBe(1);
+			expect(send).toHaveBeenCalledTimes(1);
+			expect(
+				await readFile(
+					join(
+						imageGenerationResponseDirectory(narratorId, failure.responseId as string),
+						"response.json",
+					),
+					"utf8",
 				),
-				"utf8",
-			),
-		).toContain("b64_json");
-		expect(stats().workers).toBe(0);
-	});
+			).toContain("b64_json");
+			expect(stats().workers).toBe(0);
+		},
+	);
 
 	test("network generation has no new total deadline; the stale-read budget starts only locally", async () => {
 		const network = Promise.withResolvers<void>();

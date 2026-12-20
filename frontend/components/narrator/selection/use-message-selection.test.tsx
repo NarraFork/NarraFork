@@ -6,11 +6,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { NodeFilter, parseHTML } from "linkedom";
 import { act, memo, StrictMode, useContext, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { ApiError, api } from "../../../lib/api";
+import { api, ApiError } from "../../../lib/api";
 import { MessageSelectionCtx, type MessageSelectionResolver } from "../message/MessageSelectionCtx";
 import type { NarratorMsg } from "../narrator-panel-types";
 import { getGlobalOnSelectionRange } from "../scroll/swipeState";
-import { type UseMessageSelectionOptions, useMessageSelection } from "./use-message-selection";
+import { useMessageSelection, type UseMessageSelectionOptions } from "./use-message-selection";
 
 // The vlist remains a dynamically loaded surface, including in test fixtures
 // outside its module boundary. Only this test needs the real index builder.
@@ -297,36 +297,35 @@ describe("selection resolver publication", () => {
 		expect(selection.selectionMode).toBe(false);
 	});
 
-	test.each([
-		"delete",
-		"fork",
-		"compact",
-	] as const)("existing %s handler queries the current resolver at event time", async (action) => {
-		await render();
-		await publish(indexedResolver(["a"]));
-		await clickToggle();
-		const handler = {
-			delete: selection.handleBatchDelete,
-			fork: selection.handleBatchFork,
-			compact: selection.handleSegmentCompact,
-		}[action];
-		await publish({
-			resolveSelectedMeta: () => [
-				{ blockId: "msg-a-0", messageId: "latest-message", blockIndex: 2 },
-			],
-			resolveSelectedMessageIds: () => ["latest-message"],
-		});
-		await act(async () => handler());
-		if (action === "delete") {
-			expect(deleteBlocks).toHaveBeenCalledWith("narrator-a", [
-				{ messageId: "latest-message", blockIndex: 2, blockId: "latest-message/b2" },
-			]);
-		} else if (action === "fork") {
-			expect(forkMessages).toHaveBeenCalledWith("narrator-a", ["latest-message"]);
-		} else {
-			expect(compactMessages).toHaveBeenCalledWith("narrator-a", ["latest-message"]);
-		}
-	});
+	test.each(["delete", "fork", "compact"] as const)(
+		"existing %s handler queries the current resolver at event time",
+		async (action) => {
+			await render();
+			await publish(indexedResolver(["a"]));
+			await clickToggle();
+			const handler = {
+				delete: selection.handleBatchDelete,
+				fork: selection.handleBatchFork,
+				compact: selection.handleSegmentCompact,
+			}[action];
+			await publish({
+				resolveSelectedMeta: () => [
+					{ blockId: "msg-a-0", messageId: "latest-message", blockIndex: 2 },
+				],
+				resolveSelectedMessageIds: () => ["latest-message"],
+			});
+			await act(async () => handler());
+			if (action === "delete") {
+				expect(deleteBlocks).toHaveBeenCalledWith("narrator-a", [
+					{ messageId: "latest-message", blockIndex: 2, blockId: "latest-message/b2" },
+				]);
+			} else if (action === "fork") {
+				expect(forkMessages).toHaveBeenCalledWith("narrator-a", ["latest-message"]);
+			} else {
+				expect(compactMessages).toHaveBeenCalledWith("narrator-a", ["latest-message"]);
+			}
+		},
+	);
 
 	test.each([
 		["cleared resolver", null],
@@ -337,20 +336,20 @@ describe("selection resolver publication", () => {
 		],
 		["async null", { resolveRange: async () => null }],
 		["async rejection", { resolveRange: () => Promise.reject(new Error("unavailable")) }],
-	] satisfies [
-		string,
-		MessageSelectionResolver | null,
-	][])("%s preserves real DOM range and copy fallback", async (_name, resolver) => {
-		await render();
-		await publish(indexedResolver(["a", "stale", "c"]));
-		await clickToggle();
-		const range = selection.selectionCtxValue.rangeSelectTo;
-		await publish(resolver);
-		await act(async () => range("msg-c-0"));
-		expect([...selection.selectedBlockIds]).toEqual(["msg-a-0", "msg-dom-middle-0", "msg-c-0"]);
-		await act(async () => selection.handleBatchCopy());
-		expect(writeText).toHaveBeenCalledWith("DOM A\n\nDOM middle\n\nDOM C");
-	});
+	] satisfies [string, MessageSelectionResolver | null][])(
+		"%s preserves real DOM range and copy fallback",
+		async (_name, resolver) => {
+			await render();
+			await publish(indexedResolver(["a", "stale", "c"]));
+			await clickToggle();
+			const range = selection.selectionCtxValue.rangeSelectTo;
+			await publish(resolver);
+			await act(async () => range("msg-c-0"));
+			expect([...selection.selectedBlockIds]).toEqual(["msg-a-0", "msg-dom-middle-0", "msg-c-0"]);
+			await act(async () => selection.handleBatchCopy());
+			expect(writeText).toHaveBeenCalledWith("DOM A\n\nDOM middle\n\nDOM C");
+		},
+	);
 
 	test("new narrator owns child-effect registration; old cleanup and registration cannot overwrite it", async () => {
 		await render("narrator-a", indexedResolver(["a", "old", "c"]));
@@ -405,46 +404,45 @@ describe("batch-delete rollback feedback", () => {
 		],
 	};
 
-	test.each([
-		"conflict",
-		"resolved-partial",
-		"missing-history-commit",
-	] as const)("%s shows actual file outcomes and refreshes history without reporting success", async (mode) => {
-		const result =
-			mode === "missing-history-commit"
-				? { ...partial, status: "committed" as const, journalStatus: "committed" as const }
-				: partial;
-		if (mode === "conflict") {
-			deleteBlocks.mockRejectedValue(new ApiError("history retained", 409, { result }));
-		} else {
-			deleteBlocks.mockResolvedValue({ ok: true, deleted: 0, failed: 0, revertResult: result });
-		}
-		const resources = ["messages", "file-tree-status", "tool-calls"];
-		for (const resource of resources)
-			queryClient.setQueryData(["narrators", "narrator-a", resource], {});
-		await render();
-		await publish(indexedResolver(["a"]));
-		await clickToggle();
-		await act(async () => selection.handleBatchDelete());
-		expect(deleteBlocks).toHaveBeenCalledTimes(1);
-		expect(show).toHaveBeenCalledTimes(1);
-		const notification = show.mock.calls[0][0];
-		expect(notification.color).toBe("red");
-		expect(notification.autoClose).toBe(false);
-		// Exceptions are listed per file; the successful write is reported as a count,
-		// so a partial result still states that a.ts was actually restored.
-		expect(notification.message).not.toContain("/repo/a.ts");
-		expect(notification.message).toContain("revertResultSuccessCount");
-		expect(notification.message).toContain("/repo/b.ts: revertFileStatus.failed (EACCES)");
-		expect(notification.message).toContain("[remote] /repo/c.ts: revertFileStatus.unknown");
-		expect(notification.message).toContain("revertHistoryUnchanged");
-		expect(options.chunkListRef.current?.refreshStructure).toHaveBeenCalledTimes(1);
-		for (const resource of resources) {
-			expect(queryClient.getQueryState(["narrators", "narrator-a", resource])?.isInvalidated).toBe(
-				true,
-			);
-		}
-	});
+	test.each(["conflict", "resolved-partial", "missing-history-commit"] as const)(
+		"%s shows actual file outcomes and refreshes history without reporting success",
+		async (mode) => {
+			const result =
+				mode === "missing-history-commit"
+					? { ...partial, status: "committed" as const, journalStatus: "committed" as const }
+					: partial;
+			if (mode === "conflict") {
+				deleteBlocks.mockRejectedValue(new ApiError("history retained", 409, { result }));
+			} else {
+				deleteBlocks.mockResolvedValue({ ok: true, deleted: 0, failed: 0, revertResult: result });
+			}
+			const resources = ["messages", "file-tree-status", "tool-calls"];
+			for (const resource of resources)
+				queryClient.setQueryData(["narrators", "narrator-a", resource], {});
+			await render();
+			await publish(indexedResolver(["a"]));
+			await clickToggle();
+			await act(async () => selection.handleBatchDelete());
+			expect(deleteBlocks).toHaveBeenCalledTimes(1);
+			expect(show).toHaveBeenCalledTimes(1);
+			const notification = show.mock.calls[0][0];
+			expect(notification.color).toBe("red");
+			expect(notification.autoClose).toBe(false);
+			// Exceptions are listed per file; the successful write is reported as a count,
+			// so a partial result still states that a.ts was actually restored.
+			expect(notification.message).not.toContain("/repo/a.ts");
+			expect(notification.message).toContain("revertResultSuccessCount");
+			expect(notification.message).toContain("/repo/b.ts: revertFileStatus.failed (EACCES)");
+			expect(notification.message).toContain("[remote] /repo/c.ts: revertFileStatus.unknown");
+			expect(notification.message).toContain("revertHistoryUnchanged");
+			expect(options.chunkListRef.current?.refreshStructure).toHaveBeenCalledTimes(1);
+			for (const resource of resources) {
+				expect(
+					queryClient.getQueryState(["narrators", "narrator-a", resource])?.isInvalidated,
+				).toBe(true);
+			}
+		},
+	);
 
 	test("a lost response retains its error and still refreshes file and history state", async () => {
 		deleteBlocks.mockRejectedValue(new Error("connection lost"));
@@ -459,27 +457,26 @@ describe("batch-delete rollback feedback", () => {
 });
 
 describe("pending selection ranges", () => {
-	test.each([
-		"range",
-		"null",
-		"rejection",
-	] as const)("late %s from the previous narrator cannot change its successor selection", async (result) => {
-		const pending = deferredRange();
-		await render("narrator-a", { resolveRange: () => pending.promise });
-		await act(async () => getGlobalOnSelectionRange()?.("msg-a-0", "msg-c-0"));
-		await render("narrator-b", indexedResolver(["a", "c"]));
-		await clickToggle();
-		const context = selection.selectionCtxValue;
-		const renders = consumerRenders;
-		await act(async () => {
-			if (result === "range") pending.resolve(new Set(["obsolete"]));
-			else if (result === "null") pending.resolve(null);
-			else pending.reject(new Error("obsolete"));
-		});
-		expect([...selection.selectedBlockIds]).toEqual(["msg-a-0"]);
-		expect(selection.selectionCtxValue).toBe(context);
-		expect(consumerRenders).toBe(renders);
-	});
+	test.each(["range", "null", "rejection"] as const)(
+		"late %s from the previous narrator cannot change its successor selection",
+		async (result) => {
+			const pending = deferredRange();
+			await render("narrator-a", { resolveRange: () => pending.promise });
+			await act(async () => getGlobalOnSelectionRange()?.("msg-a-0", "msg-c-0"));
+			await render("narrator-b", indexedResolver(["a", "c"]));
+			await clickToggle();
+			const context = selection.selectionCtxValue;
+			const renders = consumerRenders;
+			await act(async () => {
+				if (result === "range") pending.resolve(new Set(["obsolete"]));
+				else if (result === "null") pending.resolve(null);
+				else pending.reject(new Error("obsolete"));
+			});
+			expect([...selection.selectedBlockIds]).toEqual(["msg-a-0"]);
+			expect(selection.selectionCtxValue).toBe(context);
+			expect(consumerRenders).toBe(renders);
+		},
+	);
 
 	test("index cleanup and republication do not cancel an in-flight same-owner range", async () => {
 		const pending = deferredRange();
@@ -491,24 +488,23 @@ describe("pending selection ranges", () => {
 		expect([...selection.selectedBlockIds]).toEqual(["msg-a-0", "loaded-offscreen", "msg-c-0"]);
 	});
 
-	test.each([
-		"exit",
-		"toggle",
-		"new range",
-	] as const)("a late range cannot overwrite a newer %s interaction", async (interaction) => {
-		const pending = deferredRange();
-		await render("narrator-a", { resolveRange: () => pending.promise });
-		await act(async () => getGlobalOnSelectionRange()?.("msg-a-0", "msg-c-0"));
-		if (interaction === "exit") await act(async () => selection.exitSelection());
-		else if (interaction === "toggle") await clickToggle();
-		else {
-			await publish(indexedResolver(["a", "newest", "c"]));
+	test.each(["exit", "toggle", "new range"] as const)(
+		"a late range cannot overwrite a newer %s interaction",
+		async (interaction) => {
+			const pending = deferredRange();
+			await render("narrator-a", { resolveRange: () => pending.promise });
 			await act(async () => getGlobalOnSelectionRange()?.("msg-a-0", "msg-c-0"));
-		}
-		const context = selection.selectionCtxValue;
-		await act(async () => pending.resolve(new Set(["obsolete"])));
-		expect(selection.selectionCtxValue).toBe(context);
-	});
+			if (interaction === "exit") await act(async () => selection.exitSelection());
+			else if (interaction === "toggle") await clickToggle();
+			else {
+				await publish(indexedResolver(["a", "newest", "c"]));
+				await act(async () => getGlobalOnSelectionRange()?.("msg-a-0", "msg-c-0"));
+			}
+			const context = selection.selectionCtxValue;
+			await act(async () => pending.resolve(new Set(["obsolete"])));
+			expect(selection.selectionCtxValue).toBe(context);
+		},
+	);
 
 	test("unmount retires registration and late event callbacks without touching their targets", async () => {
 		const pending = deferredRange();

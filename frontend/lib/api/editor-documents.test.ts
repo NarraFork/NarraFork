@@ -37,59 +37,59 @@ function mockFetch(fn: (url: string, options?: RequestInit) => Response | Promis
 		fn(String(url), options)) as typeof fetch;
 }
 
-test.each([
-	"raw",
-	"v1",
-	"older",
-] as const)("explicit protocol negotiation interoperates with %s server without reinterpreting hashes", async (mode) => {
-	const requests: { url: string; body?: unknown }[] = [];
-	mockFetch((url, options) => {
-		requests.push({ url, body: options?.body ? JSON.parse(String(options.body)) : undefined });
-		if (new URL(url, "http://fixture").pathname.endsWith("/capabilities"))
-			return mode === "older"
-				? new Response(null, { status: 404 })
-				: Response.json(
-						mode === "raw"
-							? { protocols: ["text-v1", "raw-v2"], readMode: "raw-v2" }
-							: { protocols: ["text-v1"] },
-					);
-		return Response.json(
-			mode === "raw" ? rawDocument() : { docId: "v1", baseHash: "decoded-only" },
+test.each(["raw", "v1", "older"] as const)(
+	"explicit protocol negotiation interoperates with %s server without reinterpreting hashes",
+	async (mode) => {
+		const requests: { url: string; body?: unknown }[] = [];
+		mockFetch((url, options) => {
+			requests.push({ url, body: options?.body ? JSON.parse(String(options.body)) : undefined });
+			if (new URL(url, "http://fixture").pathname.endsWith("/capabilities"))
+				return mode === "older"
+					? new Response(null, { status: 404 })
+					: Response.json(
+							mode === "raw"
+								? { protocols: ["text-v1", "raw-v2"], readMode: "raw-v2" }
+								: { protocols: ["text-v1"] },
+						);
+			return Response.json(
+				mode === "raw" ? rawDocument() : { docId: "v1", baseHash: "decoded-only" },
+			);
+		});
+		const selected = await editorDocumentApi.readMode("n", { path: "/a", origin: "legacy" });
+		const result = await editorDocumentApi.create("n", {
+			path: "/a",
+			origin: "legacy",
+			...(selected === "raw-v2" ? { protocol: "raw-v2" as const } : {}),
+		});
+		expect(requests).toHaveLength(2);
+		expect(requests[1].body).toEqual(
+			mode === "raw"
+				? { path: "/a", origin: "legacy", protocol: "raw-v2" }
+				: { path: "/a", origin: "legacy" },
 		);
-	});
-	const selected = await editorDocumentApi.readMode("n", { path: "/a", origin: "legacy" });
-	const result = await editorDocumentApi.create("n", {
-		path: "/a",
-		origin: "legacy",
-		...(selected === "raw-v2" ? { protocol: "raw-v2" as const } : {}),
-	});
-	expect(requests).toHaveLength(2);
-	expect(requests[1].body).toEqual(
-		mode === "raw"
-			? { path: "/a", origin: "legacy", protocol: "raw-v2" }
-			: { path: "/a", origin: "legacy" },
-	);
-	expect(result.protocol === "raw-v2").toBe(mode === "raw");
-});
+		expect(result.protocol === "raw-v2").toBe(mode === "raw");
+	},
+);
 
-test.each([
-	403, 422, 500,
-])("negotiated raw provider failure %s is never downgraded to a v1 writer", async (status) => {
-	let posts = 0;
-	mockFetch((url) => {
-		if (new URL(url, "http://fixture").pathname.endsWith("/capabilities"))
-			return Response.json({ protocols: ["raw-v2", "text-v1"], readMode: "raw-v2" });
-		posts++;
-		return Response.json(
-			{ error: "Capability unavailable", code: "EDITOR_PROVIDER_UNSUPPORTED" },
-			{ status },
-		);
-	});
-	await expect(
-		editorDocumentApi.create("n", { path: "/a", origin: "legacy", protocol: "raw-v2" }),
-	).rejects.toThrow("Capability unavailable");
-	expect(posts).toBe(1);
-});
+test.each([403, 422, 500])(
+	"negotiated raw provider failure %s is never downgraded to a v1 writer",
+	async (status) => {
+		let posts = 0;
+		mockFetch((url) => {
+			if (new URL(url, "http://fixture").pathname.endsWith("/capabilities"))
+				return Response.json({ protocols: ["raw-v2", "text-v1"], readMode: "raw-v2" });
+			posts++;
+			return Response.json(
+				{ error: "Capability unavailable", code: "EDITOR_PROVIDER_UNSUPPORTED" },
+				{ status },
+			);
+		});
+		await expect(
+			editorDocumentApi.create("n", { path: "/a", origin: "legacy", protocol: "raw-v2" }),
+		).rejects.toThrow("Capability unavailable");
+		expect(posts).toBe(1);
+	},
+);
 
 test("remote read negotiation uses the actual file scope and never offers a v1 writer", async () => {
 	let observed = "";

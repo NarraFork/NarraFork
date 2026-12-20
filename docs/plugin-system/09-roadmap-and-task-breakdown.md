@@ -231,8 +231,9 @@ P3 + P4 + P5 + P10 + P11 ──> P12 发布、迁移、运维和 GA 验收
 
 ```sh
 bun test tests/server/lib/plugins/contracts.test.ts
-bunx tsgo --noEmit
-bunx @biomejs/biome check server/lib/plugins tests/server/lib/plugins/contracts.test.ts
+bun run typecheck
+bun lint --quiet server/lib/plugins tests/server/lib/plugins/contracts.test.ts
+bun fmt --check server/lib/plugins tests/server/lib/plugins/contracts.test.ts
 bun -e 'JSON.parse(await Bun.file("docs/plugin-system/contracts/manifest-v1.schema.json").text()); console.log("manifest-v1.schema.json: valid JSON")'
 ```
 

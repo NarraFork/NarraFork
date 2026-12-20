@@ -34,8 +34,8 @@ import type { PluginDockPanelParams } from "../../plugins/protocol";
 import { WebviewPanel } from "../browser/WebviewPanel";
 import { NarratorDockContext } from "../dock/NarratorDockContext";
 import { outlineParamsPatch } from "../dock/outline-dock";
-import { NarratorPanel } from "../NarratorPanel";
 import { NarratorPanelVisibilityProvider } from "../narrator-panel-visibility";
+import { NarratorPanel } from "../NarratorPanel";
 import { usePanelCompact } from "../panels/shared";
 import type { WebviewLeafConfig } from "../split-tree";
 import {

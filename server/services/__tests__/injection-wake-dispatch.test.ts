@@ -70,9 +70,8 @@ spyOn(runModule, "startNarratorRun").mockImplementation(async (request) => {
 });
 const { getExecutionOwner, tryClaimExecution } = await import("../agent-runtime/ownership");
 
-const { hasUnansweredTurnInput, startInjectionContinuationIfPossible } = await import(
-	"../narrator-session"
-);
+const { hasUnansweredTurnInput, startInjectionContinuationIfPossible } =
+	await import("../narrator-session");
 // Preserve collaborator initialization order without unused/shadowed local bindings.
 await import("../parent-inbound-queue");
 await import("../bg-completion-queue");
@@ -145,9 +144,8 @@ function seedNarrator(
 
 describe("parent injection initiating user", () => {
 	test("pending injection userId comes from the producing pass metadata", async () => {
-		const { recordTaskNoticeUser, takePendingInjectionBatch } = await import(
-			"../parent-injection-queue"
-		);
+		const { recordTaskNoticeUser, takePendingInjectionBatch } =
+			await import("../parent-injection-queue");
 		const { createMailboxStore } = await import("../agent-runtime/mailbox");
 		seedNarrator(PARENT_ID, { status: "working" });
 		seedNarrator(SUB_ID, { variant: "subagent:general", parent: PARENT_ID });
@@ -182,9 +180,8 @@ describe("parent injection initiating user", () => {
 		seedNarrator(SUB_ID, { variant: "subagent:general", parent: PARENT_ID });
 		const { narrators, users } = await import("../../db/schema");
 		const { eq } = await import("drizzle-orm");
-		const { ensureCommunicationNodeTx, grantFixtureNarratorWrite } = await import(
-			"./runtime-communication-fixtures"
-		);
+		const { ensureCommunicationNodeTx, grantFixtureNarratorWrite } =
+			await import("./runtime-communication-fixtures");
 		db.transaction((tx) => {
 			tx.insert(users)
 				.values({ id: "A", username: "A", passwordHash: "test", createdAt: now })

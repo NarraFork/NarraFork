@@ -87,8 +87,7 @@ async function transferOne(
 				ORDER BY arrival_seq LIMIT 1`,
 		);
 		const row = head[0] as
-			| { id: string; delivery_id: string; dedupe_key: string; arrival_seq: number }
-			| undefined;
+			{ id: string; delivery_id: string; dedupe_key: string; arrival_seq: number } | undefined;
 		if (!row) return;
 		claimedId = row.delivery_id;
 		await tx.unsafe(
