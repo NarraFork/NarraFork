@@ -14,7 +14,6 @@ const { db, sqlite } = fixture;
 const realDb = { ...(await import("../../db")) };
 mock.module("../../db", () => ({ ...realDb, db, sqlite }));
 const ws = await import("../../websocket/narrator-ws");
-const agent = await import("../../lib/agent");
 const { handleTransientError } = await import("../narrator-recovery");
 const { estimateNarratorBuildHistoryTokens } = await import("../narrator-history-token-estimate");
 
@@ -81,6 +80,7 @@ function seed(shape: (typeof shapes)[number]): void {
 				narratorId: ID,
 				role: "user",
 				contentJson: [{ type: "text", text: id }],
+				contextCharsJson: { segments: [{ category: "user", chars: id.length }] },
 				contentText: id,
 				parentToolUseId: placement,
 				createdAt: NOW,
@@ -122,67 +122,21 @@ describe.each(shapes)("$name", (shape) => {
 
 	test("history estimate treats rows under the destination as own turns, nothing else", async () => {
 		seed(shape);
-		const seen: Array<{ id: string; parentToolUseId: string | null }> = [];
-		const build = spyOn(agent, "buildHistory").mockImplementation(async (messages) => {
-			for (const message of messages)
-				seen.push({ id: message.id, parentToolUseId: message.parentToolUseId ?? null });
-			return { history: [] } as never;
-		});
-		const resolve = spyOn(agent, "resolveProviderAndModel").mockImplementation(
-			() =>
-				({
-					model: "claude-sonnet-4-20250514",
-					provider: "anthropic",
-					adapter: { injectSystemPrompt: () => {} },
-				}) as never,
-		);
-		try {
-			await estimateNarratorBuildHistoryTokens(ID, "en");
-		} finally {
-			build.mockRestore();
-			resolve.mockRestore();
-		}
-		expect(seen).toEqual([
-			{ id: "display-own", parentToolUseId: null },
-			{ id: "display-under-dest", parentToolUseId: shape.delivers ? null : DEST },
-			{ id: "display-nested", parentToolUseId: "some-other-call" },
-		]);
+		const expectedChars = "display-own".length + (shape.delivers ? "display-under-dest".length : 0);
+		const estimate = await estimateNarratorBuildHistoryTokens(ID, "en");
+		expect(estimate?.promptTokens).toBe(Math.ceil(expectedChars * 0.3));
 	});
 });
 
 test("history estimate is the same for a delegated and a parentless session with the same deliverTo", async () => {
-	// The history mirrors the placement it is given, so any divergence in how the two
-	// sessions' rows are treated shows up in the token count.
-	const build = spyOn(agent, "buildHistory").mockImplementation(
-		async (messages) =>
-			({
-				history: messages.map((message) => ({
-					role: "user",
-					content: `${message.id}:${message.parentToolUseId ?? "top"}`,
-				})),
-			}) as never,
-	);
-	const resolve = spyOn(agent, "resolveProviderAndModel").mockImplementation(
-		() =>
-			({
-				model: "claude-sonnet-4-20250514",
-				provider: "anthropic",
-				adapter: { injectSystemPrompt: () => {} },
-			}) as never,
-	);
-	try {
-		const estimates = [];
-		for (const shape of shapes.filter((candidate) => candidate.delivers)) {
-			cleanDb(sqlite);
-			db.insert(narrators).values({ id: CALLER, createdAt: NOW, updatedAt: NOW }).run();
-			seed(shape);
-			estimates.push((await estimateNarratorBuildHistoryTokens(ID, "en"))?.promptTokens);
-		}
-		expect(estimates).toHaveLength(2);
-		expect(estimates[0]).toBeGreaterThan(0);
-		expect(estimates[1]).toBe(estimates[0]);
-	} finally {
-		build.mockRestore();
-		resolve.mockRestore();
+	const estimates = [];
+	for (const shape of shapes.filter((candidate) => candidate.delivers)) {
+		cleanDb(sqlite);
+		db.insert(narrators).values({ id: CALLER, createdAt: NOW, updatedAt: NOW }).run();
+		seed(shape);
+		estimates.push((await estimateNarratorBuildHistoryTokens(ID, "en"))?.promptTokens);
 	}
+	expect(estimates).toHaveLength(2);
+	expect(estimates[0]).toBeGreaterThan(0);
+	expect(estimates[1]).toBe(estimates[0]);
 });

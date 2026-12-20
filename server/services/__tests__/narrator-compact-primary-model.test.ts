@@ -167,6 +167,8 @@ describe("narratorContext.generatePrimaryModelCompactSummary", () => {
 		expect(result?.summary).toContain("Primary-model high-quality summary.");
 		expect(result?.model).toBe("anthropic:claude-opus-4-6");
 		expect(result?.contextPercent).toBe(18);
+		// Reasoning was streamed but is not separately metered: use the text ratio instead.
+		expect(result?.summaryTokens).toBeUndefined();
 		expect(textChunks.join("")).toContain("Primary-model high-quality summary.");
 		expect(reasoningChunks).toEqual(["analyzing prefix"]);
 
@@ -188,6 +190,29 @@ describe("narratorContext.generatePrimaryModelCompactSummary", () => {
 		expect(suffix).not.toContain("Assistant reply the prefix ends with");
 		expect(suffix).not.toContain("kept_verbatim_after_compaction");
 		expect(suffix).toContain("Do not call any tools");
+	});
+
+	test("Gemini candidate tokens already exclude thoughts; plain text needs no deduction", async () => {
+		stubNarrator();
+		for (const events of [
+			[{ text: "summary", usage: { completionTokens: 34 } }],
+			[
+				{ reasoning: "thinking" },
+				{ text: "summary", usage: { completionTokens: 34, reasoningTokens: 12 } },
+			],
+		]) {
+			const adapter = makePrimaryAdapter({ events });
+			adapter.toolLoadingTarget = () => ({ protocol: "gemini-compatible" });
+			const result = await narratorContext.generatePrimaryModelCompactSummary(
+				TEST_NARRATOR_ID,
+				"en",
+				{
+					anchor: remember(adapter),
+					history: HISTORY,
+				},
+			);
+			expect(result?.summaryTokens).toBe(34);
+		}
 	});
 
 	test("reads the real model history (rows without createdAt) and keeps the tail", async () => {

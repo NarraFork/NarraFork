@@ -20,8 +20,13 @@ import {
 	narratorWhitelistDirs,
 	projects,
 } from "../../../server/db/schema";
+import { measureMessageCharacters } from "../../../server/lib/context-characters";
 import { logger } from "../../../server/lib/logger";
-import { getNarratorWorkerTestDb } from "../../../server/services/__tests__/narrator-worker-fixture";
+import {
+	captureWorkerRejection,
+	captureWorkerRejectionThrower,
+	getNarratorWorkerTestDb,
+} from "../../../server/services/__tests__/narrator-worker-fixture";
 import { readNarratorContextBlobSync } from "../../../server/services/narrator-context-blobs";
 import { messageVersionOf as runtimeMessageVersionOf } from "../../../server/services/narrator-runtime-counters";
 import { cleanDb } from "../../setup";
@@ -94,6 +99,11 @@ function insertMessage(params: {
 			narratorId,
 			role: params.role ?? "assistant",
 			contentJson: params.contentJson,
+			contextCharsJson: measureMessageCharacters(
+				params.role ?? "assistant",
+				params.contentJson,
+				params.contentText,
+			),
 			contentText: params.contentText ?? null,
 			parentToolUseId: params.parentToolUseId ?? null,
 			createdAt: ts(),
@@ -1571,7 +1581,8 @@ describe("narratorService message query regressions", () => {
 		const { promise } = await retryFailedCompact("n1", "en", marker.id, "provider:retry");
 		await started;
 		expect(cancelCompact("n1")).toBe(true);
-		await expect(promise).rejects.toMatchObject({ name: "AbortError" });
+		// Settle Worker reads outside Bun's nested .rejects/.resolves event loop.
+		expect(await captureWorkerRejection(promise)).toMatchObject({ name: "AbortError" });
 
 		const detail = await narratorService.getCompactSummary("n1", marker.id);
 		expect(detail).toMatchObject({
@@ -1662,7 +1673,9 @@ describe("narratorService message query regressions", () => {
 
 	it("retry preparation failure releases its compact lock reservation", async () => {
 		seedBase();
-		await expect(retryFailedCompact("n1", "en", "missing-marker")).rejects.toMatchObject({
+		expect(
+			await captureWorkerRejection(retryFailedCompact("n1", "en", "missing-marker")),
+		).toMatchObject({
 			statusCode: 404,
 		});
 		expect(compactLocks.has("n1")).toBe(false);
@@ -1676,7 +1689,9 @@ describe("narratorService message query regressions", () => {
 			promise: Promise.resolve({ kind: "history", compacted: false, mode: "blocking" }),
 		});
 		try {
-			await expect(retryFailedCompact("n1", "en", "failed-marker")).rejects.toMatchObject({
+			expect(
+				await captureWorkerRejection(retryFailedCompact("n1", "en", "failed-marker")),
+			).toMatchObject({
 				statusCode: 409,
 				code: "COMPACT_IN_PROGRESS",
 			});
@@ -1772,7 +1787,7 @@ describe("narratorService message query regressions", () => {
 			const result = await retryFailedCompact("n1", "en", marker.id, "provider:retry");
 			expect(result).toMatchObject({ oldMessageId: marker.id, replacedMessageId: marker.id });
 			expect(result.message.id).not.toBe(marker.id);
-			await expect(result.promise).resolves.toBe(true);
+			expect(await result.promise).toBe(true);
 
 			const historyEvents = capture.sent.filter((event) =>
 				["messages_deleted", "message_updated", "compact_done", "compact_failed"].includes(
@@ -1837,7 +1852,7 @@ describe("narratorService message query regressions", () => {
 			const result = await retryFailedCompact("n1", "en", marker.id, "provider:retry");
 			expect(result.message.id).toBe(marker.id);
 			expect(result.replacedMessageId).toBeUndefined();
-			await expect(result.promise).resolves.toBe(true);
+			expect(await result.promise).toBe(true);
 
 			expect(capture.sent.some((event) => event.type === "messages_deleted")).toBe(false);
 			const updatedIds = capture.sent
@@ -1863,7 +1878,7 @@ describe("narratorService message query regressions", () => {
 		try {
 			const result = await retryFailedCompact("n1", "en", marker.id, "provider:retry");
 			expect(result.message.id).not.toBe(marker.id);
-			await expect(result.promise).rejects.toThrow("retry summary failed");
+			expect(await captureWorkerRejectionThrower(result.promise)).toThrow("retry summary failed");
 			const failed = capture.sent.find((event) => event.type === "compact_failed");
 			expect(failed).toMatchObject({
 				messageId: result.message.id,
@@ -1980,7 +1995,9 @@ describe("narratorService message query regressions", () => {
 			});
 			expect(marker).toBeDefined();
 			if (!marker) throw new Error("Expected compact marker");
-			await expect(narratorService.deleteCompactMessage("n1", marker.id)).rejects.toMatchObject({
+			expect(
+				await captureWorkerRejection(narratorService.deleteCompactMessage("n1", marker.id)),
+			).toMatchObject({
 				statusCode: 409,
 			});
 			expect(
@@ -1989,7 +2006,7 @@ describe("narratorService message query regressions", () => {
 
 			expect(cancelCompact("n1")).toBe(true);
 			resolveSummary({ summary: "late summary", contextPercent: 4 });
-			await expect(compactPromise).rejects.toMatchObject({ name: "AbortError" });
+			expect(await captureWorkerRejection(compactPromise)).toMatchObject({ name: "AbortError" });
 			expect(
 				await db.query.narratorMessages.findFirst({ where: eq(narratorMessages.id, marker.id) }),
 			).toBeUndefined();
@@ -2078,7 +2095,7 @@ describe("narratorService message query regressions", () => {
 		resolveSummary({ summary: "must not apply", contextPercent: 9 });
 
 		try {
-			await expect(compactPromise).rejects.toBeTruthy();
+			expect(await captureWorkerRejection(compactPromise)).toBeTruthy();
 		} finally {
 			connections.delete(fakeWs);
 		}
@@ -2177,7 +2194,7 @@ describe("narratorService message query regressions", () => {
 		resolveSummary({ summary: "must not apply", contextPercent: 9 });
 
 		try {
-			await expect(compactPromise).rejects.toBeTruthy();
+			expect(await captureWorkerRejection(compactPromise)).toBeTruthy();
 		} finally {
 			connections.delete(fakeWs);
 		}
