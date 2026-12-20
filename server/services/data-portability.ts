@@ -29,13 +29,14 @@
  */
 
 import { Database } from "bun:sqlite";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomInt } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { access, type FileHandle, mkdtemp, open, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { isDeepStrictEqual } from "node:util";
 import { createInflateRaw, inflateRawSync } from "node:zlib";
 import { getCredentialStore } from "@server/lib/credential-store";
 import { BundleError, bundleCatalogError } from "@server/lib/credential-transfer/bundle";
@@ -56,14 +57,21 @@ import {
 	sealProviderTransferItems,
 	withoutKeys,
 } from "@server/services/data-portability-keys";
+import {
+	GenUiRequestValidationError,
+	validateGenUiRequestDefinition,
+} from "@server/services/gen-ui/request-definition";
+import { notifyHumanAttentionChanged } from "@server/services/human-attention-events";
 import type { NarratorPrincipal } from "@server/services/narrator-acl";
 import {
+	communicationAuthorityText,
 	communicationWritePredicate,
 	currentCommunicationPrincipalTx,
 } from "@server/services/narrator-communication/access";
 import { resetNarratorContextBlobsBackfill } from "@server/services/narrator-context-blobs-backfill";
 import { scheduleNarratorPurge } from "@server/services/narrator-purge";
 import { clearNarratorSeqFloorHealed } from "@server/services/narrator-refs/seq-store";
+import { getNarratorMessageRefsPort } from "@server/services/narrator-refs/store";
 import {
 	messageCountSql,
 	messageVersionSql,
@@ -73,10 +81,13 @@ import {
 import { resetSpecImportStateCache } from "@server/services/outline/spec-import/state";
 import { invalidateTaskBackend } from "@server/services/task-source/backend";
 import { forgetTeamSessions } from "@server/services/teams/team-session-memo";
+import { resolveNarratorRuntimePolicyNow } from "@server/services/trait-layer-service";
 import { addImportedRequestsToUsageDaily } from "@server/services/usage-daily";
+import type { GenUiRequestDefinition } from "@shared/gen-ui-request";
 import { legacyClearedToolOutputSql } from "@shared/narrator-blocks/retention";
 import type { CommunicationImportReport } from "@shared/narrator-communication";
 import { COMMUNICATION_LIMITS } from "@shared/narrator-communication";
+import { QUESTION_SNAPSHOT_MAX_BYTES } from "@shared/question-protocol";
 import { identifyService } from "@shared/sourcing/identify";
 import {
 	MAX_IMPORT_BYTES,
@@ -85,14 +96,15 @@ import {
 	MAX_SNAPSHOT_UNCOMPRESSED_BYTES,
 } from "@shared/storage-transfer";
 import archiver from "archiver";
-import { db, sqlite } from "../db";
+import { activeDatabaseBackend, db, sqlite } from "../db";
 import {
 	backfillNarratorAliasSelectors,
 	recomputeNarratorAliasSelectors,
 } from "../db/alias-selector-backfill";
 import { getDbPath } from "../db/connection";
+import { narratorQuestions } from "../db/schema";
 import { buildSnapshotInSubprocess } from "../db/snapshot-build";
-import { SNAPSHOT_TABLES } from "../db/snapshot-protocol";
+import { PORTABLE_OPEN_FORM_SQL, SNAPSHOT_TABLES } from "../db/snapshot-protocol";
 import { eventBus } from "../lib/event-bus";
 
 /** Archives without sealed provider keys; every version of this importer reads them. */
@@ -833,7 +845,7 @@ function tableColumns(schema: string, table: string): string[] {
 	).map((row) => row.name);
 }
 
-/** 导出包携带的表；其余表（projects/users/…）在目标库的存在性无法由导入保证。 */
+/** 批量合并并修复外键的表；待答表单在修复后按当前权限单独重建。 */
 const IMPORTED_TABLES = [
 	"narrators",
 	"narrator_context_blobs",
@@ -922,6 +934,142 @@ function copyImportedToolOutputs(attachName: string, baseline: number): void {
 			WHERE o.tool_call_id = narrator_tool_calls.id AND ${legacyClearedToolOutputSql("o.output_json")})`,
 		[baseline],
 	);
+}
+
+const MAX_IMPORT_FORMS = 256;
+interface ArchivedForm {
+	id: string;
+	narratorId: string;
+	toolCallId: string;
+	toolUseId: string;
+	version: number;
+	createdAt: string;
+	definition: string;
+	input: string;
+	output: string;
+}
+/** A ZIP is history, not proof of authority to run as somebody else. Only the signed-in
+ * owner can recover their own open forms, never on top of a local conversation. */
+function restoreOpenForms(
+	archive: string,
+	principal: NarratorPrincipal | null,
+	baselines: Map<string, number>,
+) {
+	if (
+		!principal?.isAdmin ||
+		activeDatabaseBackend !== "sqlite" ||
+		getNarratorMessageRefsPort() ||
+		!tableColumns(archive, "narrator_questions").includes("assigned_user_id")
+	)
+		return false;
+	// Inspect at most one extra row before validating any executable markup. Large
+	// archives still import as history, never as an arbitrary subset of live forms.
+	const overBudget = sqlite.prepare(`
+		SELECT count(*) FROM (
+			SELECT octet_length(questions_json) AS bytes FROM ${archive}.narrator_questions
+			LIMIT ${MAX_IMPORT_FORMS + 1}
+		) HAVING count(*) > ${MAX_IMPORT_FORMS} OR sum(bytes) > ${1024 * 1024}`);
+	if (overBudget.get()) {
+		logger.warn(
+			`Import kept GenUI forms as history: more than ${MAX_IMPORT_FORMS} forms or 1 MiB of definitions`,
+		);
+		return false;
+	}
+	const userId = principal.userId;
+	// Turns are not in the archive. Rebind only to the authenticated caller, never
+	// granting cross-session recall based on a missing source turn.
+	const executionPrincipalJson = {
+		version: 1,
+		userId,
+		crossRecallRestricted: true,
+		restoredFromArchive: true,
+	} as const;
+	// The same backup can be restored repeatedly after clearing local sessions. A
+	// deterministic +1 would accept stale submissions from a previous installation.
+	const versionStep = randomInt(1, 2 ** 40);
+	// Drive indexed lookups from the bounded archive table, not the local transcript.
+	const candidates = sqlite.prepare<ArchivedForm, [number, number, number, number, string]>(`
+		SELECT q.id, n.id AS narratorId, c.id AS toolCallId, c.tool_use_id AS toolUseId,
+		       q.assignment_version AS version, q.created_at AS createdAt,
+		       q.questions_json AS definition, c.input_json AS input, o.output_json AS output
+		FROM ${archive}.narrator_questions q
+		CROSS JOIN main.narrators n ON n.id = q.narrator_id AND n.rowid > ?
+		CROSS JOIN main.narrator_tool_calls c ON c.id = q.tool_call_id AND c.narrator_id = n.id AND c.rowid > ?
+		CROSS JOIN main.narrator_tool_outputs o ON o.tool_call_id = c.id
+		CROSS JOIN main.narrator_messages m ON m.id = c.message_id AND m.narrator_id = n.id AND m.rowid > ?
+		CROSS JOIN main.narrator_message_refs r ON r.narrator_id = n.id AND r.message_id = m.id AND r.rowid > ?
+		WHERE n.owner_user_id = ? AND ${communicationAuthorityText("n")} AND ${PORTABLE_OPEN_FORM_SQL}
+		  AND q.execution_principal_json IS NULL AND octet_length(q.id) BETWEEN 1 AND 128
+		  AND octet_length(c.id) BETWEEN 1 AND 128 AND octet_length(n.id) BETWEEN 1 AND 128
+		  AND typeof(q.assignment_version) = 'integer'
+		  AND octet_length(q.questions_json) <= ${QUESTION_SNAPSHOT_MAX_BYTES}
+		  AND octet_length(c.input_json) <= octet_length(q.questions_json) + 8192
+		  AND octet_length(o.output_json) <= 8192 AND octet_length(q.created_at) <= 64
+		  AND octet_length(c.tool_use_id) BETWEEN 1 AND 256
+		`);
+	let restored = false;
+	const canAsk = new Map<string, boolean>();
+	for (const row of candidates.iterate(
+		baselines.get("narrators") ?? 0,
+		baselines.get("narrator_tool_calls") ?? 0,
+		baselines.get("narrator_messages") ?? 0,
+		baselines.get("narrator_message_refs") ?? 0,
+		userId,
+	)) {
+		if (
+			!Number.isSafeInteger(row.version) ||
+			row.version < 1 ||
+			row.version >= Number.MAX_SAFE_INTEGER - versionStep ||
+			!/^[A-Za-z0-9_-]+$/.test(row.id)
+		)
+			continue;
+		let definition: GenUiRequestDefinition;
+		try {
+			const receipt = JSON.parse(row.output)?._metadata?.genUiRequest;
+			if (receipt?.version !== 1 || receipt.requestId !== row.id) continue;
+			definition = JSON.parse(row.definition);
+			validateGenUiRequestDefinition(definition);
+			const { version: _, ...fields } = definition;
+			// These two fields belong to the ledger, not the arguments seen by GenUI.
+			const stored = JSON.parse(row.input);
+			if (!stored || typeof stored !== "object" || Array.isArray(stored)) continue;
+			delete stored.__geminiThoughtSignature;
+			delete stored.__geminiThoughtSignatureSource;
+			if (!isDeepStrictEqual(stored, { action: "request", ...fields })) continue;
+		} catch (error) {
+			if (error instanceof SyntaxError || error instanceof GenUiRequestValidationError) continue;
+			throw error;
+		}
+		let allowed = canAsk.get(row.narratorId);
+		if (allowed === undefined) {
+			allowed =
+				resolveNarratorRuntimePolicyNow(row.narratorId, userId, db).capabilities.askUserQuestion !==
+				"disabled";
+			canAsk.set(row.narratorId, allowed);
+		}
+		if (!allowed) continue;
+		const result = db
+			.insert(narratorQuestions)
+			.values({
+				id: row.id,
+				narratorId: row.narratorId,
+				toolCallId: row.toolCallId,
+				toolUseId: row.toolUseId,
+				origin: "input_request",
+				assignedUserId: userId,
+				assignmentVersion: row.version + versionStep,
+				questionsJson: definition,
+				context: definition.context,
+				summaryJson: [{ id: "form", header: definition.title }],
+				createdAt: row.createdAt,
+				executionPrincipalJson,
+			})
+			.onConflictDoNothing()
+			.returning({ id: narratorQuestions.id })
+			.get();
+		if (result) restored = true;
+	}
+	return restored;
 }
 
 /** 列值表达式：被引用行存在则保留原值，否则置 NULL（NULL 本身也走 ELSE）。 */
@@ -1598,6 +1746,7 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 			.join(", ");
 
 		let overwrittenIds: string[] = [];
+		let restoredForms = false;
 		const transaction = sqlite.transaction(() => {
 			const counts: ImportResult = {
 				requestsInserted: 0,
@@ -1808,6 +1957,7 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 					excludedNarrators,
 					principal,
 				);
+				restoredForms = restoreOpenForms(attachName, principal, baselines);
 			}
 			// 本次新增的请求计入用量日账本（按 rowid 基线，重复导入被主键跳过的行不会重复计数）
 			if (include.requests)
@@ -1863,6 +2013,7 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 				if (overwrittenIds.length > 0) clearNarratorSeqFloorHealed(overwrittenIds);
 				if (result.sessionsInserted > 0 || result.sessionsOverwritten > 0) {
 					eventBus.emit({ type: "narrator:imported" });
+					if (restoredForms) notifyHumanAttentionChanged();
 					// An archive keeps a deleted session that a kept one still reads; purge it here.
 					scheduleNarratorPurge();
 				}

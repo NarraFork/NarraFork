@@ -19,6 +19,8 @@ anchors:
   - server/lib/share-preview-worker.ts
   - server/lib/validators/public-narrator-shares.ts
   - server/services/public-narrator-share-gen-ui.ts
+  - server/services/__tests__/public-narrator-share-gen-ui.test.ts
+  - server/services/gen-ui/receipt.ts
   - server/services/public-narrator-share-rate-limit.ts
   - shared/public-narrator-share.ts
   - shared/share-preview.ts
@@ -39,7 +41,7 @@ keywords:
   - 分享链接
   - preview-info
 status: draft
-verified_at: 15ac8734e99e0dcdc8020dcc8510e4ae7b414d06
+verified_at: f5e0925f443a80354323c3a69397b34fe38a1267
 ---
 # 分享
 
@@ -52,6 +54,7 @@ verified_at: 15ac8734e99e0dcdc8020dcc8510e4ae7b414d06
 - 访客端点在 `/api/public/narrator-shares/:shareId/...`，不走会话鉴权：请求头必须严格为 `Authorization: Share <43 位令牌>`，shareId 为 21 位；不符、已撤销、叙述者不存在一律同一个 404（`verifyPublicShare`、`revalidatePublicShare`）。响应带 `no-store`、`noindex`、`no-referrer`。
 - 访客能读的端点（`routes/public-narrator-shares.ts`）：`/:shareId`（会话卡）、`/session`、`/pretext-document`、`/tool-calls/:toolUseId`、`/tool-calls/:toolUseId/input-document`、`/text-documents/:refId`、`/message-location/:messageId`，以及读写讨论 `/discussion`（复用 chat-service 的 `listPublicDiscussion`/`postPublicDiscussion`）；其余路径 404。
 - 实时更新不走独立通道：访客页在 `/ws/narrator` 上以分享凭据模式连接（前端 `setNarratorWSShareAuth`），服务端经 `public-narrator-share-connections.ts` 的预算预留连接、经 `public-narrator-share-gen-ui.ts` 把叙述者事件投影成可公开的形态：Gen UI 工具的来源一律判为 private、不对访客放行（只给摘要，`isPublicToolSourceAllowed`），未知来源也不放行；匿名连接不会进入大纲实时会话。
+- 访客 HTTP、WS 实时与补发都把 GenUI 答复和明确结束的独立用户消息替换为静态摘要，去掉正文副本，保留消息身份与子树。仅识别转录中的直接注入或精确消息关联；旧档没有问题行时，按提问时间在源会话向前最多查 64 次成功调用，必须有未清除的小型回执且请求 ID 完全一致。无来源的旧正文无法可靠区分，不能按问卷字段或文案猜测。
 - 限流（`public-narrator-share-rate-limit.ts`）：令牌桶，按 IP 与按链接分开计数，互不重置——ip 容量 120/补充 2 每秒、read 240/4、post 20/0.2、connect 30/0.5；超限抛 `RateLimitError`。
 - 全部预算集中在 `PUBLIC_SHARE_LIMITS`：请求体 64KB、响应 1MB、单条消息文本 8000 字符、分页默认 50/最大 100、每分享 20 连接/每 IP 20/总 200、连接最长 30 分钟等。撤销通过同步监听 `onPublicShareRevoked` 立即通知并断开连接。
 

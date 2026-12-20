@@ -34,8 +34,12 @@ describe("dedicated snapshot process", () => {
 		await buildSnapshotInSubprocess({ ...input, sourcePath, outputPath });
 		const snapshot = new Database(outputPath, { readonly: true });
 		try {
-			for (const table of [...SNAPSHOT_TABLES.requests, ...SNAPSHOT_TABLES.sessions])
-				expect(snapshot.query(`SELECT id FROM ${table}`).get()).toEqual({ id: "retained" });
+			for (const table of [...SNAPSHOT_TABLES.requests, ...SNAPSHOT_TABLES.sessions]) {
+				// An id-only legacy question is not proof of a pending, assigned form.
+				expect(snapshot.query(`SELECT id FROM ${table}`).get()).toEqual(
+					table === "narrator_questions" ? null : { id: "retained" },
+				);
+			}
 		} finally {
 			snapshot.close();
 		}

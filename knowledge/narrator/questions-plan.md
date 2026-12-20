@@ -49,7 +49,7 @@ keywords:
   - .narrafork/plans
   - Question 工具
 status: draft
-verified_at: a1394ffa86b936ae82ff0e55f459091026935775
+verified_at: f5e0925f443a80354323c3a69397b34fe38a1267
 ---
 # 提问与计划模式
 
@@ -59,7 +59,7 @@ Agent 向人提问有两档：同步（阻塞等待）和异步（不停工，�
 - `AskUserQuestion` 与 `ExitPlanMode` 属于“始终需要用户批准”的工具，与权限模式无关（`narrator-permission.ts:ALWAYS_ASK_TOOLS`）。同步提问由权限闸挂起会话，用户回答后工具以 `answers` 返回 “User answered: …”（`ask-user-question.ts:execute`）。
 - 一次 1–4 个问题，每题选项 0–4 个（0 为自由输入），“Other” 由界面自动提供；单选题才支持 `preview`（schema 描述）。
 - 异步提问：`async: true` 且必须带非空 `context`（上限 2KiB，`QUESTION_CONTEXT_MAX_BYTES`）；先落一行 `narrator_questions`（状态 open / answered / dismissed / withdrawn，来源 `agent_async` 或 `user_deferred`），`tool_call_id` 唯一索引保证重放不产生第二行（`narrator-question-service.ts:createAsyncQuestion`）。
-- `origin=input_request` 是 [GenUI 内置异步表单](../agent/tools/interaction.md) 的独立定义，沿用同一行的状态、事件和消息投递；`questions_json` 为固定版本对象，`answers_json` 为有类型的字段和按钮消息，不使用标题键。由工具的真实执行用户作答，管理员不可代答。普通问卷 HTTP 列表、详情和决策不接收表单；`Question` 与待唤醒检查仍含这类请求。详情和操作走 `GET/POST /:id/gen-ui/requests/:requestId`，同一提交重发在当前权限下返回原消息 ID，不重复投递，换内容、换提交或旧责任代次返回冲突。答复进入会话，不是私信。
+- `origin=input_request` 是 [GenUI 内置异步表单](../agent/tools/interaction.md) 的独立定义，沿用同一行的状态、事件和消息投递；`questions_json` 为固定版本对象，`answers_json` 为有类型的字段和按钮消息，不使用标题键。由工具的真实执行用户作答，管理员不可代答。普通问卷 HTTP 列表、详情和决策不接收表单；`Question` 与待唤醒检查仍含这类请求。详情和操作走 `GET/POST /:id/gen-ui/requests/:requestId`，同一提交重发在当前权限下返回原消息 ID，不重复投递，换内容、换提交或旧责任代次返回冲突。答复进入会话，不是私信。答复和明确结束的 `asyncQuestionAnswers` 展示体标明 `origin: input_request`，供分享和导出遮蔽；普通问卷不附此标记。
 - 答案回流：答案/驳回在一个同步事务内完成“条件更新状态 + 写消息 + 写历史引用”，失败则问题仍保持 open 可重试；撤回同样以 `status='open'` 为条件，先到者生效（返回 `stale`）。答案作为 `role: "user"` 的消息行经 `deliverInjection` 投递，因为模型每次请求都重放完整历史，改旧工具输出不会让正在运行的循环看到（见 [提示词与注入](prompts.md)）。
 - 定时运行发起异步提问时，私有执行主体快照同时记录宿主任务 ID。空闲时无论直接答复还是恢复收件箱，唤醒都按答案消息查原 `AskUserQuestion` 或 `GenUI` 调用（按 origin、会话、主键和 toolUseId 核对，拒绝历史副本）及其持久回合，复核任务和执行用户；不能从答复者或最新运行推断。定时来源缺损时仍保存答复，但不自动续跑。模型实际收到的未采用回执若与当前运行主体或任务不一致（或无法验证），只禁止跨会话 Recall，不丢回执、不改变其他工具权限。
 - 启动恢复与旧会话升级：按索引合并已回答与已跳过两类未结案记录。已结案不再唤醒；未结案只凭同一答复的历史引用或当前收件版本上的持久采用标记判断已消费，后续助手文字或工具调用不算。无采用证据但具备受信主体的已保存答复，按原答复消息 ID 幂等恢复，不新增答案历史。旧记录没有受信主体时不自动唤醒。

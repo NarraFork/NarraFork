@@ -1471,6 +1471,7 @@ async function deliverDecision(
 	const messageId = generateId();
 	const body: SideCarBody = {
 		kind: "asyncQuestionAnswers",
+		...(record.origin === "input_request" ? { origin: record.origin } : {}),
 		questionId: record.id,
 		createdAt: record.createdAt,
 		context: record.context,

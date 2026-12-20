@@ -606,7 +606,8 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	],
 	// 固定表清单的构建同样放在独立进程：`INSERT … SELECT` 与 `VACUUM` 都是 O(数据量) 的同步操作。
 	// 目录查询用来确认独立的前缀快照文件里有这张表。
-	"server/db/snapshot-builder-worker.ts": ["driver", "pragma", "vacuum", "sqliteCatalog"],
+	"server/db/snapshot-builder-worker.ts": ["driver", "pragma", "vacuum", "sqliteCatalog", "json1"],
+	"server/db/snapshot-protocol.ts": ["json1", "collate"],
 	"server/services/narrator-display-page-reader.ts": ["driver"],
 	"server/lib/db-worker/display-page-query.ts": ["driver"],
 	"server/lib/db-worker/compact-summary-query.ts": ["driver"],
@@ -720,7 +721,9 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 	// Readers that assemble block-format bodies from their rows (SQLite-only, like block
 	// storage): exports, the session interchange, and the body length they measure in SQL.
 	"server/lib/narrator-body-length.ts": ["json1"],
-	"server/services/narrator-export.ts": ["handle"],
+	"server/services/narrator-export.ts": ["handle", "json1"],
+	"server/services/gen-ui/receipt.ts": ["json1"],
+	"server/services/public-narrator-share-gen-ui.ts": ["json1"],
 	"server/services/session-interchange/export.ts": ["handle"],
 	"server/services/narrator-turns.ts": ["handle", "sqliteCatalog"],
 	// The deleted-session purge shards its deletes on the native connection (SQLite-only).

@@ -58,6 +58,7 @@ import { bodySql, readBodies } from "../../lib/narrator-bodies";
 import { getSubagentType, isSubagentVariant } from "../../lib/narrator-utils";
 import { settings } from "../../lib/settings";
 import { getImagePath, imageToBase64 } from "../../lib/uploads";
+import { genUiReceiptSql, genUiRequestIdSql, isGenUiReceiptBlock } from "../gen-ui/receipt";
 import {
 	exportBodiesFromBlocks,
 	iterateNarratorTranscript,
@@ -130,11 +131,12 @@ const MESSAGE_COLUMNS = {
 	contentText: narratorMessages.contentText,
 	model: narratorMessages.model,
 	createdAt: narratorMessages.createdAt,
+	genUiReceipt: genUiReceiptSql,
 } as const;
 type MessageRow = Pick<
 	typeof narratorMessages.$inferSelect,
-	keyof typeof MESSAGE_COLUMNS | "contentJson"
->;
+	Exclude<keyof typeof MESSAGE_COLUMNS, "genUiReceipt"> | "contentJson"
+> & { genUiReceipt: boolean };
 type ToolRow = Pick<
 	NarratorToolCallRow,
 	| "messageId"
@@ -147,7 +149,7 @@ type ToolRow = Pick<
 	| "errorMessage"
 	| "completedAt"
 	| "createdAt"
->;
+> & { genUiRequestId: string | null };
 
 class Budget {
 	private used = 0;
@@ -169,6 +171,8 @@ interface ReadContext {
 	images: { embedded: number };
 	/** tool_use id → subagent narrator id, for the calls that spawned one. */
 	subagentByToolUseId: Map<string, string>;
+	/** Older archives can retain a request tool receipt but no question row. Scoped to one transcript. */
+	genUiRequestIds: Set<string>;
 	/**
 	 * Reasoning sources that are the official Anthropic API: the prefixes of
 	 * providers configured with `officialApi`. A signature minted anywhere else
@@ -256,7 +260,15 @@ async function loadImageBlock(
 
 async function userMessage(row: MessageRow, ctx: ReadContext): Promise<InterchangeMessage | null> {
 	const blocks: InterchangeUserBlock[] = [];
-	const content = blocksOf(row.contentJson);
+	let content = blocksOf(row.contentJson);
+	// A decision is its own user message. Replace it before projecting either the native
+	// modelText, a legacy sibling text block or the denormalized contentText fallback.
+	if (
+		!isHistoryProtectedContent(content) &&
+		(row.genUiReceipt || content.some((block) => isGenUiReceiptBlock(block, ctx.genUiRequestIds)))
+	) {
+		content = [{ type: "text", text: GEN_UI_PUBLIC_SUMMARY }];
+	}
 	const text = modelTextFromContentBlocks(content) || (content.length ? "" : row.contentText) || "";
 	if (text.trim()) blocks.push({ type: "text", text });
 	for (const block of content) {
@@ -316,7 +328,14 @@ function assistantMessages(
 	const finished = new Map<string, ToolRow>();
 	const privateIds = new Set<string>();
 	for (const tool of tools) {
-		if (isGenUiToolName(tool.toolName)) privateIds.add(tool.toolUseId);
+		if (isGenUiToolName(tool.toolName)) {
+			privateIds.add(tool.toolUseId);
+			if (
+				typeof tool.genUiRequestId === "string" &&
+				/^[a-zA-Z0-9_-]{1,128}$/.test(tool.genUiRequestId)
+			)
+				ctx.genUiRequestIds.add(tool.genUiRequestId);
+		}
 		if (tool.status === "success" || tool.status === "fail") finished.set(tool.toolUseId, tool);
 	}
 	const blocks: InterchangeAssistantBlock[] = [];
@@ -448,7 +467,8 @@ async function loadTools(messageIds: string[]): Promise<Map<string, ToolRow[]>> 
 			messageId: narratorToolCalls.messageId,
 			toolUseId: narratorToolCalls.toolUseId,
 			toolName: narratorToolCalls.toolName,
-			// GenUI needs only its identity and retention state, not source, receipts or errors.
+			// Keep only the structured request id from small, successful GenUI receipts.
+			genUiRequestId: sql<string | null>`${sql.raw(genUiRequestIdSql("narrator_tool_calls"))}`,
 			inputJson: sql`CASE WHEN ${GEN_UI_SESSION_TOOL_SQL} OR ${CLEARED_SESSION_TOOL_SQL}
 				THEN NULL ELSE ${narratorToolCalls.inputJson} END`.mapWith(narratorToolCalls.inputJson),
 			outputCleared: CLEARED_SESSION_TOOL_SQL,
@@ -598,6 +618,7 @@ export async function narratorToInterchange(
 		budget: new Budget(),
 		images: { embedded: 0 },
 		subagentByToolUseId: new Map(),
+		genUiRequestIds: new Set(),
 		officialSources: officialAnthropicSources(),
 		signal,
 	};
@@ -636,6 +657,7 @@ export async function narratorToInterchange(
 		const childMessages = await readTopLevel(child.id, {
 			...ctx,
 			subagentByToolUseId: new Map(),
+			genUiRequestIds: new Set(),
 		});
 		if (childMessages.length === 0) continue;
 		subagents.push({

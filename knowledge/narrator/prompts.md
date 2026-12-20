@@ -47,7 +47,7 @@ keywords:
   - side-car
   - InjectionCadence
 status: draft
-verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
+verified_at: f5e0925f443a80354323c3a69397b34fe38a1267
 ---
 # 提示词与注入
 
@@ -78,6 +78,7 @@ verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
 - 发送者显示名冻结：`collectSenderContext` 记录首次见到的人类显示名（JSON 映射），`projectFrozenSenders` 只改展示用户名，不改来源行、身份、角色和 origin（`lib/agent/sender-context.ts`、`sender-projection.ts`）。
 - 当前输入归属：`sender-projection.ts:findCurrentSenderMessage` 从末尾找最后一条顶层 `user` 行，跳过 `sys`/`disp`/`system` 和宿主写的非回合行（重建工具声明通知，`continue-tail.ts:isNonTurnHostRow`）；`agent-runtime/history.ts:projectCurrentInput` 拿它和本次输入文本对上就算已持久化，不再作为单独的 system 输入重发。重试保留通知在被重试消息之后，若不跳过，原提示会在历史里一次、又作为当前输入再发一次（`project-teams-upgrade.test.ts` 断言重试后的模型输入里提示只出现一次、通知仍在）。
 - 注入块的结构：持久化为自包含的原生块，`modelText` 为模型文本、`body` 为结构化展示体，旧行可能带相邻文本块并经 `normalizeLegacyInjectionBlock` 归一（`shared/native-injection.ts`）；`shared/sidecar-body.ts:renderSideCarBodyToText` 决定结构化体怎样拼成文本，文案由 `lib/sidecar-templates.ts:getSideCarModelTemplates(locale)` 提供。`teamStatus` 体（团队状态的计数，≤200 字节）只给前端画折叠行，`renderSideCarBodyToText` 返回空串，模型看到的仍是同一行的 `modelText`（见[协调者](../collaboration/teams/coordinator.md)）。
+- GenUI 表单答复的 `body.origin` 只标记来源，不进入模型文案。导出或分享时应替换整条答复，不能只移除 `body` 而留下 `modelText`、旧相邻文本或 `contentText`。
 - 循环自发的侧车提示源 `output_rule_retry`（body 为 `notice`，params `{keyword}`；模型文案键 `sidecar.noticeOutputRuleRetry`，前端标题键 `noticeOutputRuleRetry`）在模型回复命中输出重试规则时由 `loop.ts` 经 `queueLoopNotice` + `deliverInjectionRow` 投递，并在重试请求前进入当前输入或重建历史（见 [Agent Loop](../agent/loop.md)）。
 - 提示词库：每条一个 markdown 文件 `~/.narrafork/prompt-library/<id>.md`，正文上限 `MAX_PROMPT_CHARS` = 10000（与 `createNarratorSchema.systemPrompt` 上限对齐）、名称 ≤ 100、描述 ≤ 500；路由 `/api/prompt-library`（列表、`POST /summarize` 无状态摘要、`/:id` 读写删，只要求登录）与 `/api/prompt-optimize/draft`（无会话时的提示词优化）；前端 `usePromptLibrary` 共用查询键 `["prompt-library"]`。
 - 团队协调者提示词（`team-lead.ts`，en / zh-CN）说明工作项自己的基线（P3a）：`work.create`/`Agent` 的 `base`；工作项都从基线此刻的提交开出（服务端从不 fetch，基线是 `origin/<分支>` 且需要最新时先 `git fetch origin`；本地基线只有有人更新时才动、fetch 不动它，要跟随 origin 就用 `origin/<分支>` 作基线并先 fetch；`work.create` 回报起点提交与时间，本地基线落后 origin 时也提示）、叠在别的项分支上会自动加依赖、合并说明列出所有叠在它分支上的项、离开叠放分支会去掉自动加的依赖、合并步骤里 `<base>` 指分支名（基线是 `origin/release` 时 `git merge --no-ff origin/release`、`gh pr create --base release`，不会出现 `origin/origin/…`）、`work.update { item, base }` 只改记录由工人 `git merge`、团队基线由人在设置里改；依赖合并的提醒（`unblockedNote`）对叠在合并项分支上的项给出改基线的指令。
