@@ -44,7 +44,7 @@ keywords:
   - narrafork-test-
   - HTMLElement.prototype
 status: draft
-verified_at: 469a73619ec52591c2e6cf2bbff413f2b7524948
+verified_at: f5e0925f443a80354323c3a69397b34fe38a1267
 ---
 # 测试
 
@@ -63,6 +63,7 @@ verified_at: 469a73619ec52591c2e6cf2bbff413f2b7524948
 - 文件数据库夹具关闭时先等待读 Worker 退出，再 `sqlite.close(true)` 立即释放准备语句；否则默认延迟关闭可让 Windows 的 WAL 文件保持占用。目录清理仍必须成功，不能用吞掉 `EBUSY` 来代替资源释放（`narrator-worker-fixture.ts`）。
 - 断言 Worker 读失败时先把 promise 结算完再交给 `expect`：Bun 的 `.rejects` 匹配器可能卡住复用的读 Worker，故用 `settleWorkerRead(...).result()`（`file-worker-database.ts`）或 `captureWorkerRejection` / `captureWorkerRejectionThrower`（`narrator-worker-fixture.ts`）。等待 Worker 读之后才发生的事件时，轮询必须让出宏任务（如 `setTimeout`），只 `await Promise.resolve()` 的循环会永远空转（`workspace-title.test.ts:modelCalled`）。
 - SQLite 方言守卫按具体源登记，而非放宽整个模块：单会话 Spec 的 JSON1 `json_extract/json_set` 已在 `sqlite-dialect-inventory.guard.test.ts` 为 `server/routes/user-preferences.ts` 精确登记 `handle/json1`。PG 的等价 JSON 点读/原位写仍待 port，不能为过测试退回拉取全部历史 layout map。
+- GenUI 待答快照、公开回执识别及截断前的导出投影按使用点登记 JSON1；快照的共享筛选条件用 `COLLATE BINARY` 精确比对受派人、来源和状态。方言登记不豁免 Worker、行数和字节上限。
 - 历史详情的 SQLite `indexHint/json1` 仅登记 `narrator-history-detail.ts`。`PG_INTEGRATION=1` 启用 `display-page-reader.pg.test.ts` 和 `narrator-history-detail.pg.test.ts` 的临时 PostgreSQL 真实读取、预算与撤权回归。
 - 待办首题短标题在 `server/services/human-attention-service.ts` 用 JSON1 从有大小上限的 `summary_json` 投影，对应清单只登记 `json1`。`human-attention-service.test.ts` 覆盖 Worker 查询不拉取完整工具输入。
 - 完整性检查的 `SQLITE_CORRUPT` / `SQLITE_NOTADB` 判断集中在 `server/db/integrity-protocol.ts:isIntegrityCorruption`；方言清单为该模块登记 `errorCode`，检查进程和数据库重试告警复用同一判断。

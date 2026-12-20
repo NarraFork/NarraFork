@@ -1,4 +1,4 @@
-/** One human-decision center. List queries carry summaries; expanded rows own their forms. */
+/** Notification center: a single decision card and the paginated question history. */
 
 import type { ExecutionTargetIdentity } from "@frontend/lib/api/types";
 import {
@@ -6,19 +6,8 @@ import {
 	localizeDangerText,
 	localizeDangerTexts,
 } from "@frontend/lib/localize-danger-copy";
-import type { AsyncQuestion, PendingPermission } from "@frontend/types/narrator";
-import {
-	Alert,
-	Badge,
-	Box,
-	Button,
-	Divider,
-	Drawer,
-	Group,
-	Paper,
-	Stack,
-	Text,
-} from "@mantine/core";
+import type { PendingPermission } from "@frontend/types/narrator";
+import { Alert, Badge, Box, Button, Group, Paper, Stack, Text } from "@mantine/core";
 import type { GenUiRequestReceipt } from "@shared/gen-ui-request";
 import type { HumanAttentionItem } from "@shared/human-attention";
 import { isOutlinePlanInput, outlinePlanSubmissionOf } from "@shared/outline-plan-submission";
@@ -31,8 +20,7 @@ import {
 	reflectionTitleKeySuffix,
 } from "@shared/pretext-layout/reflection";
 import { worktreeRemovalLabel } from "@shared/pretext-layout/workspace-tool-display";
-import { IconClockPause, IconInbox } from "@tabler/icons-react";
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import {
 	createContext,
@@ -49,15 +37,10 @@ import {
 import { useTranslation } from "react-i18next";
 import { globalQuestionsQueryKey } from "../../../hooks/useAsyncQuestions";
 import {
-	groupHumanAttentionByScope,
-	humanAttentionListKey,
 	invalidateHumanAttentionDecision,
 	isAttentionGone,
-	loadedHumanAttentionItems,
-	useHumanAttention,
 	useHumanAttentionDetail,
 } from "../../../hooks/useHumanAttention";
-import { useMobileDrawerHistory } from "../../../hooks/useMobileDrawerHistory";
 import { ApiError, api } from "../../../lib/api";
 import {
 	outlineRouterLink,
@@ -75,14 +58,7 @@ import { AskUserQuestionBanner, coerceQuestions } from "./AskUserQuestionBanner"
 import { AsyncQuestionSummary } from "./AsyncQuestionDetail";
 import { toBannerQuestions } from "./async-question-questions";
 
-/**
- * The markdown renderer the owning session uses, loaded on demand.
- *
- * Lazy because this inbox mounts on the dashboard and in every session header,
- * while a markdown body only appears once a row is expanded. Importing it eagerly
- * would pull react-markdown (plus its remark/rehype chain) into the app shell for
- * users who never open a decision.
- */
+/** Keep Markdown and its plugins out of the bundle until a decision needs them. */
 const ReviewMarkdownBody = lazy(() =>
 	import("../markdown/MarkdownContent").then((m) => ({ default: m.MarkdownContent })),
 );
@@ -100,104 +76,6 @@ const GenUiRequestCard = lazy(() =>
  */
 const INERT_FILE_REFERENCES = { context: null } as const;
 
-/** A global-inbox row: the question plus enough context to say which session it is. */
-export interface GlobalQuestion extends AsyncQuestion {
-	narratorTitle: string | null;
-}
-
-export { globalQuestionsQueryKey } from "../../../hooks/useAsyncQuestions";
-
-export function useGlobalAsyncQuestions(enabled = true) {
-	return useQuery({
-		queryKey: globalQuestionsQueryKey,
-		queryFn: () => api.getAllAsyncQuestions(),
-		enabled,
-	});
-}
-
-/**
- * Split the inbox into "this session" and "elsewhere".
- *
- * Exported for testing: the grouping is what replaced a whole component, so it is worth
- * pinning that a question is never dropped or double-counted by it.
- */
-export function groupQuestionsByScope(
-	items: readonly GlobalQuestion[],
-	currentNarratorId?: string,
-): { current: GlobalQuestion[]; others: GlobalQuestion[] } {
-	return groupHumanAttentionByScope(items, currentNarratorId);
-}
-
-interface InboxButtonProps {
-	currentNarratorId?: string;
-	variant?: "row" | "compact";
-}
-
-export function HumanAttentionInboxButton({
-	currentNarratorId,
-	variant = "row",
-}: InboxButtonProps) {
-	const { t } = useTranslation("narrator");
-	const [opened, setOpened] = useState(false);
-	const query = useHumanAttention();
-	const items = loadedHumanAttentionItems(query.data?.pages);
-	const { current, others } = groupHumanAttentionByScope(items, currentNarratorId);
-	const blocking = items.filter((item) => item.blocking).length;
-	const count = `${items.length}${query.hasNextPage ? "+" : ""}`;
-	const scopeLabels = [
-		current.length > 0 ? t("inboxBadgeCurrentSession", { count: current.length }) : null,
-		others.length > 0 ? t("inboxBadgeOtherSessions", { count: others.length }) : null,
-	].filter((label): label is string => label !== null);
-
-	// The archive is navigation, not a notification: pending/history remain reachable
-	// after the last open item is answered. Only live attention adds urgent styling.
-	const hasAttention = items.length > 0 || query.hasNextPage;
-	return (
-		<>
-			<Button
-				size={variant === "compact" ? "compact-xs" : "compact-sm"}
-				fullWidth={variant === "row"}
-				justify={variant === "row" ? "flex-start" : undefined}
-				variant={blocking > 0 ? "light" : "subtle"}
-				color={blocking > 0 ? "yellow" : "gray"}
-				leftSection={blocking > 0 ? <IconClockPause size={14} /> : <IconInbox size={14} />}
-				onClick={() => setOpened(true)}
-				aria-label={hasAttention ? t("humanAttentionOpen", { count }) : t("humanAttentionTitle")}
-			>
-				<Group gap={6} wrap="wrap">
-					<Text size="xs">
-						{query.isError && !items.length
-							? t("humanAttentionLoadError")
-							: hasAttention
-								? t("humanAttentionBadge", { count })
-								: t("humanAttentionTitle")}
-					</Text>
-					{currentNarratorId && scopeLabels.length > 0 && (
-						<Text size="xs">
-							{scopeLabels.map((label, index) => (
-								<span key={label}>
-									{index > 0 ? " · " : null}
-									{label}
-								</span>
-							))}
-						</Text>
-					)}
-					{blocking > 0 && (
-						<Text size="xs" fw={600}>
-							{t("inboxBadgeAwaitedSuffix", { count: blocking })}
-						</Text>
-					)}
-				</Group>
-			</Button>
-			<HumanAttentionInboxDrawer
-				opened={opened}
-				onClose={() => setOpened(false)}
-				currentNarratorId={currentNarratorId}
-			/>
-		</>
-	);
-}
-
 const noop = () => {};
 export const CloseAttentionContext = createContext<() => void>(noop);
 const isolatedPermissionKeys = {
@@ -209,57 +87,9 @@ const isolatedPermissionKeys = {
 	activePermissionId: null,
 };
 
-export function HumanAttentionInboxDrawer({
-	opened,
-	onClose,
-	currentNarratorId,
-}: {
-	opened: boolean;
-	onClose: () => void;
-	currentNarratorId?: string;
-}) {
+export function QuestionLifecycleGroup({ filter }: { filter: "pending" | "history" }) {
 	const { t } = useTranslation("narrator");
-	const query = useHumanAttention(opened);
-	const items = loadedHumanAttentionItems(query.data?.pages);
-	useMobileDrawerHistory(opened, onClose);
-	return (
-		<Drawer
-			opened={opened}
-			onClose={onClose}
-			position="right"
-			size="lg"
-			onKeyDown={(event) => {
-				if (["Enter", "ArrowLeft", "ArrowRight"].includes(event.key)) event.stopPropagation();
-			}}
-			title={
-				<Group gap="xs">
-					<IconInbox size={18} />
-					<Text fw={500}>{t("humanAttentionTitle")}</Text>
-					{(items.length > 0 || query.hasNextPage) && (
-						<Badge size="sm" variant="light">
-							{items.length}
-							{query.hasNextPage ? "+" : ""}
-						</Badge>
-					)}
-				</Group>
-			}
-		>
-			{opened && (
-				<HumanAttentionInboxContent onClose={onClose} currentNarratorId={currentNarratorId} />
-			)}
-		</Drawer>
-	);
-}
-
-export function QuestionLifecycleGroup({
-	filter,
-	compact = false,
-}: {
-	filter: "pending" | "history";
-	compact?: boolean;
-}) {
-	const { t } = useTranslation("narrator");
-	const [expanded, setExpanded] = useState(!compact && filter === "pending");
+	const [expanded, setExpanded] = useState(false);
 	const query = useInfiniteQuery({
 		queryKey: [...globalQuestionsQueryKey, filter],
 		initialPageParam: undefined as string | undefined,
@@ -271,9 +101,9 @@ export function QuestionLifecycleGroup({
 		<Stack gap="sm" data-question-group={filter}>
 			<Button
 				variant="subtle"
-				color={compact ? "gray" : undefined}
-				size={compact ? "xs" : undefined}
-				justify={compact ? "start" : undefined}
+				color="gray"
+				size="xs"
+				justify="start"
 				aria-expanded={expanded}
 				onClick={() => setExpanded((value) => !value)}
 			>
@@ -306,92 +136,6 @@ export function QuestionLifecycleGroup({
 				</>
 			)}
 		</Stack>
-	);
-}
-
-/** Shared decision surface. Both drawers use the same authority and private forms. */
-export function HumanAttentionInboxContent({
-	onClose,
-	currentNarratorId,
-}: {
-	onClose: () => void;
-	currentNarratorId?: string;
-}) {
-	const { t } = useTranslation("narrator");
-	const client = useQueryClient();
-	const query = useHumanAttention();
-	const items = loadedHumanAttentionItems(query.data?.pages);
-	const { current, others } = groupHumanAttentionByScope(items, currentNarratorId);
-	useEffect(() => {
-		void client.invalidateQueries({ queryKey: humanAttentionListKey }, { cancelRefetch: false });
-	}, [client]);
-	return (
-		<CloseAttentionContext.Provider value={onClose}>
-			<PermEnterHintCtx.Provider value={isolatedPermissionKeys}>
-				{/* Stop portal events before they reach the session's composer shortcuts. */}
-				<Stack
-					gap="lg"
-					onKeyDown={(event) => {
-						if (["Enter", "ArrowLeft", "ArrowRight"].includes(event.key)) event.stopPropagation();
-					}}
-				>
-					<Text size="xs" c="dimmed">
-						{t("humanAttentionDesc")}
-					</Text>
-					<Text size="sm" fw={600} data-question-group="open">
-						{t("asyncQuestionOpenGroup")}
-					</Text>
-					{query.isLoading && <Text size="sm">{t("humanAttentionLoading")}</Text>}
-					{query.isError && (
-						<RetryNotice
-							message={t("humanAttentionLoadError")}
-							retry={() => void query.refetch()}
-							busy={query.isFetching}
-						/>
-					)}
-					{!query.isLoading && !query.isError && !query.hasNextPage && !items.length && (
-						<Text size="sm" c="dimmed">
-							{t("humanAttentionEmpty")}
-						</Text>
-					)}
-					{current.length > 0 && (
-						<Stack gap="sm" data-attention-scope="current">
-							<Text size="xs" fw={600} c="dimmed">
-								{t("inboxGroupCurrentSession")}
-							</Text>
-							{current.map((item) => (
-								<HumanAttentionRow key={item.id} item={item} />
-							))}
-						</Stack>
-					)}
-					{current.length > 0 && others.length > 0 && <Divider />}
-					{others.length > 0 && (
-						<Stack gap="sm" data-attention-scope="others">
-							{currentNarratorId && (
-								<Text size="xs" fw={600} c="dimmed">
-									{t("inboxGroupOtherSessions")}
-								</Text>
-							)}
-							{others.map((item) => (
-								<HumanAttentionRow key={item.id} item={item} />
-							))}
-						</Stack>
-					)}
-					{query.hasNextPage && (
-						<Button
-							variant="light"
-							loading={query.isFetchingNextPage}
-							onClick={() => void query.fetchNextPage()}
-						>
-							{t("humanAttentionLoadMore")}
-						</Button>
-					)}
-					<Divider />
-					<QuestionLifecycleGroup filter="pending" />
-					<QuestionLifecycleGroup filter="history" />
-				</Stack>
-			</PermEnterHintCtx.Provider>
-		</CloseAttentionContext.Provider>
 	);
 }
 
@@ -471,14 +215,12 @@ interface DecisionCardProps {
 	item: HumanAttentionItem;
 	awaitingFormReceipt?: boolean;
 	onDecided: (result?: HumanAttentionDecision) => void;
+	onAnsweredElsewhere?: () => void;
 	onBusyChange: (busy: boolean) => void;
 }
 
 /** Optional for the same forms used outside the single-card flow. */
-export interface AttentionDecisionEvents {
-	awaitingFormReceipt?: boolean;
-	onDecided: DecisionCardProps["onDecided"];
-	onBusyChange: DecisionCardProps["onBusyChange"];
+export interface AttentionDecisionEvents extends Omit<DecisionCardProps, "item"> {
 	/** For independent outline endpoints that do not invalidate the inbox themselves. */
 	refresh: () => void;
 	/** Only the outline plan feedback and pending reason lack their own draft store. */
@@ -489,6 +231,7 @@ export interface AttentionDecisionEvents {
 export function HumanAttentionDecisionCard({
 	item,
 	onDecided,
+	onAnsweredElsewhere,
 	onBusyChange,
 	awaitingFormReceipt,
 }: DecisionCardProps) {
@@ -496,6 +239,7 @@ export function HumanAttentionDecisionCard({
 	const draftKey = `attention:${item.id}`;
 	const attention: AttentionDecisionEvents = {
 		awaitingFormReceipt,
+		onAnsweredElsewhere,
 		onBusyChange,
 		refresh: () => void invalidateHumanAttentionDecision(client, item),
 		onDecided: (result) => {
@@ -515,29 +259,12 @@ export function HumanAttentionDecisionCard({
 	);
 }
 
-function HumanAttentionRow({ item }: { item: HumanAttentionItem }) {
-	const [expanded, setExpanded] = useState(false);
-	return (
-		<Paper withBorder p="sm" data-attention-id={item.id} data-attention-kind={item.kind}>
-			<HumanAttentionReview
-				item={item}
-				expanded={expanded}
-				onToggle={() => setExpanded((value) => !value)}
-			/>
-		</Paper>
-	);
-}
-
 function HumanAttentionReview({
 	item,
-	expanded = true,
-	onToggle,
 	attention,
 }: {
 	item: HumanAttentionItem;
-	expanded?: boolean;
-	onToggle?: () => void;
-	attention?: AttentionDecisionEvents;
+	attention: AttentionDecisionEvents;
 }) {
 	const { t } = useTranslation("narrator");
 	const onClose = useContext(CloseAttentionContext);
@@ -545,11 +272,9 @@ function HumanAttentionReview({
 	const navigateHref = useOutlineRouterHrefNavigate();
 	const outline = item.source === "outline";
 	const narrator = item.narratorTitle || item.narratorId;
-	// The expanded question already contains the full heading and every option. Do not
-	// echo the tool name, synthetic request id and a truncated copy above the same text.
-	const questionCard =
-		!!attention && (item.source === "question" || item.kind === "blocking_question");
-	const pendingOnly = attention?.awaitingFormReceipt && !item.canAct;
+	// The question itself already contains its full heading and options.
+	const questionCard = item.source === "question" || item.kind === "blocking_question";
+	const pendingOnly = attention.awaitingFormReceipt && !item.canAct;
 	const source = !outline
 		? t("humanAttentionSource", { tool: item.toolName, narrator })
 		: item.outline?.sessionHidden
@@ -569,9 +294,9 @@ function HumanAttentionReview({
 						{t(`humanAttentionKind.${item.kind}`)}
 					</Badge>
 				)}
-				{!outline && (!attention || item.blocking) && (
-					<Badge size="xs" color={item.blocking ? "yellow" : "gray"}>
-						{t(item.blocking ? "humanAttentionBlocking" : "humanAttentionLater")}
+				{!outline && item.blocking && (
+					<Badge size="xs" color="yellow">
+						{t("humanAttentionBlocking")}
 					</Badge>
 				)}
 				{!pendingOnly && !item.canAct && (
@@ -584,21 +309,14 @@ function HumanAttentionReview({
 						{narrator}
 					</Text>
 				)}
-				{attention && !pendingOnly && <OwnerLink item={item} />}
+				{!pendingOnly && <OwnerLink item={item} />}
 			</Group>
 			{!questionCard && (
 				<>
 					<Text size="sm">
 						{outline
 							? outlineRowText(t, item)
-							: item.summary ||
-								t(
-									item.source === "question"
-										? item.blocking
-											? "asyncQuestionAwaitedNotice"
-											: "asyncQuestionInboxTitle"
-										: `humanAttentionKind.${item.kind}`,
-								)}
+							: item.summary || t(`humanAttentionKind.${item.kind}`)}
 					</Text>
 					{source && (
 						<Text size="xs" c="dimmed">
@@ -607,32 +325,17 @@ function HumanAttentionReview({
 					)}
 				</>
 			)}
-			{onToggle && (
-				<Group justify="space-between">
-					<Button
-						size="compact-xs"
-						variant="light"
-						aria-expanded={expanded}
-						onClick={onToggle}
-						data-testid={outline ? "outline-attention-review" : undefined}
-					>
-						{t(expanded ? "humanAttentionCollapse" : "humanAttentionReview")}
-					</Button>
-					<OwnerLink item={item} />
-				</Group>
+			{outline ? (
+				<OutlineNavProvider
+					onNavigate={navigateOutline}
+					renderLink={outlineRouterLink}
+					onNavigateHref={navigateHref}
+				>
+					<OutlineAttentionDetail item={item} onOpen={onClose} attention={attention} />
+				</OutlineNavProvider>
+			) : (
+				<HumanAttentionForm item={item} attention={attention} />
 			)}
-			{expanded &&
-				(outline ? (
-					<OutlineNavProvider
-						onNavigate={navigateOutline}
-						renderLink={outlineRouterLink}
-						onNavigateHref={navigateHref}
-					>
-						<OutlineAttentionDetail item={item} onOpen={onClose} attention={attention} />
-					</OutlineNavProvider>
-				) : (
-					<HumanAttentionForm item={item} attention={attention} />
-				))}
 		</Stack>
 	);
 }
@@ -1068,7 +771,7 @@ function HumanAttentionForm({
 	attention,
 }: {
 	item: HumanAttentionItem;
-	attention?: AttentionDecisionEvents;
+	attention: AttentionDecisionEvents;
 }) {
 	const { t } = useTranslation("narrator");
 	const client = useQueryClient();
@@ -1102,7 +805,7 @@ function HumanAttentionForm({
 			// Starting a plan review is not a verdict. Notify before reconciliation removes the row.
 			if (!result) return;
 			if (askDraft && result !== "defer") removeSession("ask-draft", askDraft);
-			attention?.onDecided(result);
+			attention.onDecided(result);
 		},
 		onError: () => {
 			// A sibling surface may have saved a newer draft while this request was in flight.
@@ -1112,7 +815,7 @@ function HumanAttentionForm({
 		onSettled: () =>
 			invalidateHumanAttentionDecision(client, item).finally(() => {
 				actionLock.current = false;
-				attention?.onBusyChange(false);
+				attention.onBusyChange(false);
 			}),
 	});
 	const run = (result: HumanAttentionDecision | null, action: DecisionAction) => {
@@ -1125,7 +828,7 @@ function HumanAttentionForm({
 		)
 			return;
 		actionLock.current = true;
-		attention?.onBusyChange(true);
+		attention.onBusyChange(true);
 		mutation.mutate({ result, action });
 	};
 
@@ -1140,7 +843,7 @@ function HumanAttentionForm({
 	// GenUI also has regular permission gates. Only its assigned questions use the form endpoint.
 	if (item.source === "question" && item.toolName === "GenUI") {
 		const visible = query.isSuccess && !query.data.tooLarge && summary.canAct && item.canAct;
-		if (visible || attention?.awaitingFormReceipt) {
+		if (visible || attention.awaitingFormReceipt) {
 			// A WS invalidation may beat the POST receipt. Hide the form immediately without
 			// unmounting the request listener or counting an unrelated removal as success.
 			return (
@@ -1153,9 +856,10 @@ function HumanAttentionForm({
 							toolCallId={item.toolCallId}
 							toolUseId={item.toolUseId}
 							pendingOnly={!visible}
-							onBusyChange={attention?.onBusyChange}
+							onBusyChange={attention.onBusyChange}
+							onAnsweredElsewhere={attention.onAnsweredElsewhere}
 							onDecided={(status) => {
-								attention?.onDecided(status);
+								attention.onDecided(status);
 								void invalidateHumanAttentionDecision(client, item);
 							}}
 						/>
@@ -1197,7 +901,7 @@ function HumanAttentionForm({
 		(readOnly || !!question);
 	return (
 		<Stack gap="sm">
-			{(!attention || (permission && permission.toolName !== "AskUserQuestion")) && (
+			{permission && permission.toolName !== "AskUserQuestion" && (
 				<Text size="xs" c="dimmed">
 					{t("humanAttentionOwner", { narrator: item.narratorId, request: item.requestId })}
 				</Text>
@@ -1208,12 +912,11 @@ function HumanAttentionForm({
 					{questionContext}
 				</Text>
 			)}
-			{permission?.subagentNarratorId &&
-				(!attention || permission.toolName !== "AskUserQuestion") && (
-					<Text size="xs" c="dimmed">
-						{t("humanAttentionChild", { narrator: permission.subagentNarratorId })}
-					</Text>
-				)}
+			{permission?.subagentNarratorId && permission.toolName !== "AskUserQuestion" && (
+				<Text size="xs" c="dimmed">
+					{t("humanAttentionChild", { narrator: permission.subagentNarratorId })}
+				</Text>
+			)}
 			{permission && (
 				<PermissionReviewContext
 					permission={permission}
@@ -1248,7 +951,7 @@ function HumanAttentionForm({
 			>
 				{question ? (
 					<AskUserQuestionBanner
-						inbox={attention ? "card" : "row"}
+						inbox
 						requestId={item.requestId}
 						draftId={question.toolCallId}
 						answerKey="id"
@@ -1274,7 +977,7 @@ function HumanAttentionForm({
 					/>
 				) : permission?.toolName === "AskUserQuestion" ? (
 					<AskUserQuestionBanner
-						inbox={attention ? "card" : "row"}
+						inbox
 						requestId={item.requestId}
 						draftId={item.toolCallId}
 						questions={coerceQuestions(permission.inputJson?.questions)}
@@ -1312,7 +1015,3 @@ function HumanAttentionForm({
 		</Stack>
 	);
 }
-
-// Temporary compatibility names: these are aliases of the SAME center, not a second inbox.
-export const AsyncQuestionInboxButton = HumanAttentionInboxButton;
-export const AsyncQuestionInboxDrawer = HumanAttentionInboxDrawer;

@@ -41,7 +41,8 @@ import {
 	isGenUiToolName,
 	publicGenUiSummary,
 } from "@shared/gen-ui-public";
-import { clearedToolOutputSql } from "@shared/narrator-blocks/retention";
+import { clearedToolOutputSql, isHistoryProtectedContent } from "@shared/narrator-blocks/retention";
+import { QUESTION_RECEIPT_MAX_BYTES } from "@shared/question-protocol";
 import { and, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import {
 	type NarratorSurfaceReadBudget,
@@ -64,7 +65,8 @@ import {
 	ownTurnSql,
 	RUNTIME_SOURCE_COLUMNS,
 } from "../lib/runtime-source";
-import { blockReadsEnabled } from "./narrator-block-scans";
+import { archivedGenUiReceiptSql, genUiReceiptSql } from "./gen-ui/receipt";
+import { blockReadsEnabled, storedElementsSql } from "./narrator-block-scans";
 import { resolveLazyLineage } from "./narrator-refs-backfill";
 import { projectPublicNarratorPayload } from "./public-narrator-share-gen-ui";
 import { toolOutputJson } from "./tool-call-output";
@@ -239,6 +241,7 @@ interface ExportMessageRow {
 	parentToolUseId: string | null;
 	/** Indexed server-owned identity, also available when a child's JSON is clamped. */
 	hasPrivateUi?: number;
+	genUiReceipt?: boolean;
 	/**
 	 * Only set on child (subagent) rows: their content is clamped in SQL, so a
 	 * reader has to be told when what they see is an excerpt. Top-level rows are
@@ -629,6 +632,32 @@ const messageHasPrivateUi = sql<number>`EXISTS (
 	LIMIT 1
 )`;
 
+/**
+ * Full bodies go through the public projection. An excerpt can lose the native
+ * marker after modelText, though, and an archive can lack both question indexes.
+ * Check only user injections, in the worker, before slicing. As for question
+ * supplements, the byte cap covers the text, structured body and JSON overhead.
+ */
+function excerptReceiptSql(fromBlocks: boolean) {
+	const marker = (json: string, root: string) => `CASE
+		${root === "$.raw" ? "WHEN subtype IS NOT 'system_injection' THEN FALSE" : ""}
+		WHEN octet_length(${json}) > ${QUESTION_RECEIPT_MAX_BYTES * 3} THEN FALSE
+		WHEN json_valid(${json}) THEN EXISTS (
+			SELECT 1 FROM json_each(${json}, '${root}') el WHERE el.type = 'object'
+			AND json_extract(el.value, '$.type') = 'system_injection'
+			AND json_extract(el.value, '$.source') = 'async_question'
+			AND json_extract(el.value, '$.body.kind') = 'asyncQuestionAnswers'
+			AND (json_extract(el.value, '$.body.origin') = 'input_request' OR ${archivedGenUiReceiptSql})
+		) ELSE FALSE END`;
+	const storedMarker = fromBlocks
+		? storedElementsSql("narrator_messages", marker)
+		: marker(bodySql("narrator_messages", false), "$");
+	return sql`CASE WHEN ${genUiReceiptSql} THEN TRUE
+		WHEN ${narratorMessages.role} = 'user' THEN ${sql.raw(storedMarker)} ELSE FALSE END`.mapWith(
+		Boolean,
+	);
+}
+
 const MESSAGE_COLUMNS = {
 	hasPrivateUi: messageHasPrivateUi,
 	id: narratorMessages.id,
@@ -896,13 +925,17 @@ const BLOCK_CONTENT_CHARS = sql<number>`${sql.raw(assembledBodyLengthSql("narrat
  * A block-format child is measured in SQL as well (`BLOCK_CONTENT_CHARS`), and only
  * one that fits is assembled from its rows, so the same bound holds.
  */
-async function loadChildMessages(toolUseIds: string[]): Promise<ExportMessageRow[]> {
+async function loadChildMessages(
+	toolUseIds: string[],
+	readBudget: NarratorSurfaceReadBudget,
+): Promise<ExportMessageRow[]> {
 	if (toolUseIds.length === 0) return [];
 	const fromBlocks = exportBodiesFromBlocks();
 	const body = sql.raw(bodySql("narrator_messages", fromBlocks));
-	const rows = await db
+	const query = db
 		.select({
 			...CHILD_MESSAGE_COLUMNS,
+			genUiReceipt: excerptReceiptSql(fromBlocks),
 			contentJsonText: sql<
 				string | null
 			>`substr(CAST(${body} AS TEXT), 1, ${EXPORT_CHILD_CONTENT_LIMIT})`,
@@ -921,6 +954,7 @@ async function loadChildMessages(toolUseIds: string[]): Promise<ExportMessageRow
 		.orderBy(narratorMessages.createdAt)
 		// One over the cap: enough to know more exist without reading them all.
 		.limit(EXPORT_CHILD_MESSAGES_PER_PAGE + 1);
+	const rows = await readQuery(query, narratorSurfaceReadOptions(readBudget));
 	const assembled = blockBodies(
 		sqlite,
 		rows
@@ -1106,8 +1140,9 @@ async function projectExportMessages(
 		}
 	}
 	const prepared = rows.map((row) => {
-		if (!row.hasPrivateUi) return row;
-		if (!Array.isArray(row.contentJson)) {
+		const receipt = row.genUiReceipt && !isHistoryProtectedContent(row.contentJson);
+		if (!receipt && !row.hasPrivateUi) return row;
+		if (receipt || !Array.isArray(row.contentJson)) {
 			return {
 				...row,
 				contentJson: [
@@ -1752,8 +1787,7 @@ export interface ExportTurnSummary {
 /**
  * 选择弹窗用的轮次索引：与导出同一套 scope、同一个轮号计数器，只读预览。
  *
- * 不读 `content_json`：一页几十条消息的正文可以到几 MB，而这里只需要"这是哪一轮"。
- * 带 GenUI 私有卡片的消息与导出一样不暴露正文，只给公开摘要。
+ * Worker 只返回预览，不传输正文。GenUI 私有卡片和独立答复都只给公开摘要。
  */
 export async function listNarratorExportTurns(
 	narratorId: string,
@@ -1780,7 +1814,10 @@ export async function listNarratorExportTurns(
 		readBudget,
 	)) {
 		if (page.refs.length === 0) continue;
-		const summaries = await loadTurnSummaries(page.refs.map((ref) => ref.messageId));
+		const summaries = await loadTurnSummaries(
+			page.refs.map((ref) => ref.messageId),
+			readBudget,
+		);
 		for (const ref of page.refs) {
 			const row = summaries.get(ref.messageId);
 			if (!row) continue;
@@ -1806,29 +1843,22 @@ export async function listNarratorExportTurns(
 
 async function loadTurnSummaries(
 	messageIds: string[],
+	readBudget: NarratorSurfaceReadBudget,
 ): Promise<Map<string, { role: string; preview: string; createdAt: string }>> {
 	if (messageIds.length === 0) return new Map();
-	const rows = await db
+	const query = db
 		.select({
 			id: narratorMessages.id,
 			role: narratorMessages.role,
 			createdAt: narratorMessages.createdAt,
-			hasPrivateUi: messageHasPrivateUi,
-			preview: sql<string>`substr(coalesce(${narratorMessages.contentText}, ''), 1, ${TURN_PREVIEW_CHARS})`,
+			preview: sql<string>`CASE WHEN ${messageHasPrivateUi} OR ${excerptReceiptSql(exportBodiesFromBlocks())}
+				THEN ${GEN_UI_PUBLIC_SUMMARY}
+				ELSE substr(coalesce(${narratorMessages.contentText}, ''), 1, ${TURN_PREVIEW_CHARS}) END`,
 		})
 		.from(narratorMessages)
 		.where(inArray(narratorMessages.id, messageIds));
-	return new Map(
-		rows.map((row) => [
-			row.id,
-			{
-				role: row.role,
-				createdAt: row.createdAt,
-				// 与 `projectExportMessages` 同一边界：私有卡片的正文不进预览。
-				preview: row.hasPrivateUi ? GEN_UI_PUBLIC_SUMMARY : row.preview,
-			},
-		]),
-	);
+	const rows = await readQuery(query, narratorSurfaceReadOptions(readBudget));
+	return new Map(rows.map((row) => [row.id, row]));
 }
 
 /**
@@ -1945,7 +1975,7 @@ export async function* streamNarratorExport(
 			const toolUseIds = toolRows.map((row) => row.toolUseId).filter(Boolean);
 			// A subagent transcript is already the child level; descending again
 			// would recurse without bound.
-			const childRows = header.isSubagent ? [] : await loadChildMessages(toolUseIds);
+			const childRows = header.isSubagent ? [] : await loadChildMessages(toolUseIds, readBudget);
 			if (childRows.length > EXPORT_CHILD_MESSAGES_PER_PAGE) {
 				stats.childMessagesOmitted += childRows.length - EXPORT_CHILD_MESSAGES_PER_PAGE;
 				childRows.length = EXPORT_CHILD_MESSAGES_PER_PAGE;

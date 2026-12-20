@@ -433,8 +433,9 @@ test("cloned, stale, unowned or unsupported attempts cannot create phantom work"
 
 // Exercise the actual inbox, request sandbox, ACL, and SQLite writer together. Only
 // login and the final model wake are fixtures. No live server or external connection.
-(process.env.BROWSER_EXECUTABLE ? test : test.skip)(
-	"Chrome: find a persisted question in Pending and verify a lost receipt before advancing",
+const chrome = process.env.BROWSER_EXECUTABLE ?? process.env.NF_TEST_CHROMIUM_PATH;
+(chrome ? test : test.skip)(
+	"Chrome: desktop and phone race in Pending; only the winner recovers its lost receipt and advances",
 	async () => {
 		const { requestId } = await open();
 		const { narratorRoutes } = await import("../../routes/narrators");
@@ -458,8 +459,9 @@ test("cloned, stale, unowned or unsupported attempts cannot create phantom work"
 		});
 		client.route("/api/narrators", createGenUiRoutes());
 		client.route("/api/narrators", narratorRoutes);
+		const bothPosted = Promise.withResolvers<void>();
 		let writes = 0;
-		let checks = 0;
+		const statuses: number[] = [];
 		const server = Bun.serve({
 			hostname: "127.0.0.1",
 			port: 0,
@@ -474,12 +476,15 @@ test("cloned, stale, unowned or unsupported attempts cannot create phantom work"
 				const file = asset(path);
 				if (file) return file;
 				if (path === `/api/narrators/source/gen-ui/requests/${requestId}`) {
-					const response = await client.fetch(req);
 					if (req.method === "POST") {
-						writes++;
-						if (response.ok) return new Response(null, { status: 502 });
-					} else if (writes) checks++;
-					return response;
+						// Reach the real handler together, regardless of browser scheduling.
+						if (++writes === 2) bothPosted.resolve();
+						await bothPosted.promise;
+						const response = await client.fetch(req);
+						statuses.push(response.status);
+						return response.ok ? new Response(null, { status: 502 }) : response;
+					}
+					return client.fetch(req);
 				}
 				if (req.method === "GET" && path.startsWith("/api/narrators/human-attention"))
 					return client.fetch(req);
@@ -489,37 +494,93 @@ test("cloned, stale, unowned or unsupported attempts cannot create phantom work"
 		let browser: Awaited<ReturnType<typeof launch>> | undefined;
 		try {
 			browser = await launch({
-				executablePath: process.env.BROWSER_EXECUTABLE,
+				executablePath: chrome,
 				headless: true,
 				args: ["--no-sandbox", "--disable-dev-shm-usage"],
 			});
-			const page = await browser.newPage();
-			page.setDefaultTimeout(10000);
-			await page.setViewport({ width: 390, height: 760 });
-			await page.goto(`http://127.0.0.1:${server.port}/request-inbox`);
-			await page.waitForSelector("[data-attention-start]");
-			expect(await page.$("iframe")).toBeNull();
-			await page.locator("[data-attention-start]").click();
-			const frame = await (
-				await page.waitForSelector('iframe[title="Pick the label"]')
-			)?.contentFrame();
-			if (!frame) throw new Error("Missing assigned request");
-			await frame.waitForSelector("input");
-			await frame.type("input", "Start now");
-			await frame.click("button");
-			await page.waitForFunction(() => document.body.textContent?.includes("Handled: 1"));
-			expect(writes).toBe(1);
-			expect(checks).toBeGreaterThanOrEqual(1);
+			const entries = [];
+			for (const [width, note] of [
+				[390, "Start now"],
+				[1280, "Start later"],
+			] as const) {
+				const page = await (await browser.createBrowserContext()).newPage();
+				page.setDefaultTimeout(10000);
+				await page.setViewport({ width, height: 760 });
+				await page.goto(`http://127.0.0.1:${server.port}/request-inbox`);
+				await page.waitForSelector("[data-attention-start]");
+				expect(await page.$("iframe")).toBeNull();
+				await page.locator("[data-attention-start]").click();
+				const frame = await (
+					await page.waitForSelector('iframe[title="Pick the label"]')
+				)?.contentFrame();
+				if (!frame) throw new Error("Missing assigned request");
+				await frame.waitForSelector("input");
+				await frame.type("input", note);
+				entries.push({ page, frame, note });
+			}
+			const results = await Promise.all(
+				entries.map(async ({ page, frame, note }) => {
+					const reply = (method: string) =>
+						page.waitForResponse(
+							(r) => r.request().method() === method && r.url().endsWith(`/requests/${requestId}`),
+						);
+					// A focus refresh before the submit may be aborted. Only observe the
+					// reconciliation GET after the POST response, not that earlier request.
+					const posted = reply("POST");
+					const [post, check] = await Promise.all([
+						posted,
+						posted.then(() => reply("GET")),
+						frame.click("button"),
+					]);
+					const sent = JSON.parse(post.request().postData() ?? "{}");
+					expect(sent.fields).toEqual({ note });
+					expect(check.status()).toBe(200);
+					// Chrome may release the network body as soon as the card unmounts.
+					// Compare the actual submitted ID with the winner recorded in SQLite.
+					const saved = db
+						.select({
+							status: narratorQuestions.status,
+							submissionId: narratorQuestions.submissionId,
+						})
+						.from(narratorQuestions)
+						.where(eq(narratorQuestions.id, requestId))
+						.get();
+					expect(saved?.status).toBe("answered");
+					const won = saved?.submissionId === sent.submissionId;
+					expect(post.status()).toBe(won ? 502 : 409);
+					if (won) await page.waitForFunction(() => document.body.innerText.includes("Handled: 1"));
+					else {
+						// The round now owns the notice after the private form has disappeared.
+						await page.waitForFunction(() =>
+							document.body.innerText.includes("Already answered. Your submission was not saved."),
+						);
+						expect(await page.evaluate(() => document.body.innerText)).not.toContain("Handled: 1");
+					}
+					expect(await page.$("iframe")).toBeNull();
+					return won ? note : null;
+				}),
+			);
+			expect(statuses.sort()).toEqual([200, 409]);
 			expect(scheduled).toHaveLength(1);
-			expect(db.select().from(narratorQuestions).get()?.answersJson).toEqual({
-				message: "Done",
-				fields: { note: "Start now" },
+			expect(db.select().from(narratorQuestionEvents).all()).toHaveLength(1);
+			expect(db.select().from(narratorMessages).all()).toHaveLength(2); // prompt + one answer
+			expect(db.select().from(narratorQuestions).get()).toMatchObject({
+				answerMessageId: scheduled[0],
+				answersJson: { message: "Done", fields: { note: results.find(Boolean) } },
 			});
 			expect(
 				(await listHumanAttentionForPrincipal({ userId: "owner", isAdmin: false })).items,
 			).toEqual([]);
-			await page.waitForNetworkIdle({ idleTime: 150 });
+			for (const { page } of entries) {
+				await page.reload();
+				await page.waitForFunction(() =>
+					document.body.textContent?.includes("Nothing waiting for a human decision."),
+				);
+				expect(await page.$("[data-attention-start], iframe")).toBeNull();
+			}
+			expect(writes).toBe(2);
 		} finally {
+			bothPosted.resolve();
 			await browser?.close();
 			await server.stop(true);
 		}
