@@ -7,9 +7,9 @@ import {
 } from "@shared/integrations/principals";
 import {
 	type ResourceRef,
+	resourceRefSchema,
 	type ResourceRelationResolver,
 	type ResourceScope,
-	resourceRefSchema,
 	resourceScopeKey,
 	resourceScopeSchema,
 } from "@shared/integrations/resources";

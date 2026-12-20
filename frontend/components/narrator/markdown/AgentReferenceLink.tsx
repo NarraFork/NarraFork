@@ -7,16 +7,16 @@ import { agentReferenceMetrics } from "@shared/pretext-layout/agent-reference-fl
 import { getTypographyRevision, onTypographyChange } from "@shared/pretext-layout/typography";
 import { IconCircleDashed } from "@tabler/icons-react";
 import {
-	type CSSProperties,
 	createContext,
+	type CSSProperties,
 	useCallback,
 	useContext,
 	useMemo,
 	useSyncExternalStore,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { NarratorStatusIcon } from "../../nav/NarratorStatusIcon";
 import { getNarratorStatusDisplaySubstatus } from "../../nav/narrator-status-icon-logic";
+import { NarratorStatusIcon } from "../../nav/NarratorStatusIcon";
 import classes from "./AgentReferenceLink.module.css";
 
 export const AgentReferenceOpenerContext = createContext<((id: string) => void) | null>(null);

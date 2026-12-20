@@ -203,7 +203,7 @@ export function extractAnthropicUsage(usage: {
 	cache_creation_input_tokens?: number | null;
 }): UsageData {
 	// 尝试从嵌套对象中提取 5m/1h 缓存明细（如果存在）
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic structure
+	// dynamic structure
 	const cacheCreation = (usage as any).cache_creation;
 	const cache5m = cacheCreation?.ephemeral_5m_input_tokens || 0;
 	const cache1h = cacheCreation?.ephemeral_1h_input_tokens || 0;

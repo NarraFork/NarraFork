@@ -29,7 +29,7 @@ function makeProvider(overrides: Record<string, string> = {}): OpenAIProvider {
 		codexWebSearch: false,
 		codexImageGeneration: false,
 		...overrides,
-		// biome-ignore lint/suspicious/noExplicitAny: test config subset
+		// test config subset
 	} as any);
 }
 
@@ -251,7 +251,7 @@ describe("codex HTTP turn-state", () => {
 				);
 			}
 			return sseResponse();
-			// biome-ignore lint/suspicious/noExplicitAny: fetch stub
+			// fetch stub
 		}) as any;
 
 		try {
@@ -280,7 +280,7 @@ describe("codex HTTP turn-state", () => {
 				body: JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
 			});
 			return sseResponse({ "x-codex-turn-state": "ts-per-turn" });
-			// biome-ignore lint/suspicious/noExplicitAny: fetch stub
+			// fetch stub
 		}) as any;
 
 		try {

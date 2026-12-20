@@ -17,7 +17,7 @@
 
 import { db as defaultDb } from "@server/db";
 import { credentialUsageTotals } from "@server/db/schema";
-import { type ReadQueryOptions, readQuery } from "@server/db/worker-read";
+import { readQuery, type ReadQueryOptions } from "@server/db/worker-read";
 import { aggregateCostStatus, type CostStatus } from "@server/lib/cost-estimate";
 import { generateId } from "@server/lib/id";
 import { logger } from "@server/lib/logger";

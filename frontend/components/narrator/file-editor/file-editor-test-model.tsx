@@ -119,7 +119,7 @@ export function TestMonacoEditor(props: MonacoEditorProps) {
 		};
 	}, [model, props.documentKey, props.onReady]);
 	const navigationKey = JSON.stringify([props.selection, props.navigationRequestId]);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: navigation is an explicit metadata request
+	// navigation is an explicit metadata request
 	useEffect(() => {
 		model.navigation = props.selection;
 		model.selected = null;

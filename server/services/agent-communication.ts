@@ -160,14 +160,7 @@ export interface SendTargetResult extends SendDeliveryTarget {
 	label?: string;
 	title?: string | null;
 	status:
-		| "queued"
-		| "started"
-		| "completed"
-		| "failed"
-		| "timeout"
-		| "aborted"
-		| "cancelled"
-		| "blocked";
+		"queued" | "started" | "completed" | "failed" | "timeout" | "aborted" | "cancelled" | "blocked";
 	/** Stable original receiving message ID even when the message ref is later edited. */
 	taskId?: string;
 	receiptMessageId?: string;

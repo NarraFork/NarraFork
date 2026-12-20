@@ -22,7 +22,7 @@ import {
 	UnstyledButton,
 } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
-import { LOCALE_OPTIONS, type Locale } from "@shared/i18n-locales";
+import { type Locale, LOCALE_OPTIONS } from "@shared/i18n-locales";
 import {
 	IconAlertTriangle,
 	IconBrush,
@@ -40,9 +40,9 @@ import {
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { deviceSelectData, LOCAL_DEVICE } from "../../components/common/device-directory-options";
 import { DeviceDirectoryModal } from "../../components/common/DeviceDirectoryPicker";
 import { DirectoryPicker } from "../../components/common/DirectoryPicker";
-import { deviceSelectData, LOCAL_DEVICE } from "../../components/common/device-directory-options";
 import { useAllModels } from "../../hooks/useModels";
 import { useProjects } from "../../hooks/useProjects";
 import {

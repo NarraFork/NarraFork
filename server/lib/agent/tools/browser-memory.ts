@@ -3,8 +3,8 @@ import { resolve } from "node:path";
 import {
 	heapSnapshot,
 	type MemoryMetrics,
-	type MemoryOptions,
 	memoryMetrics,
+	type MemoryOptions,
 } from "../../browser/memory";
 import { MAX_HEAP_SNAPSHOT_BYTES, MEMORY_CLEANUP_TIMEOUT_MS } from "../../browser/memory-constants";
 import { waitForMemory } from "../../browser/memory-job";

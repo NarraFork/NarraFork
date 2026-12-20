@@ -13,14 +13,6 @@ import { AppError, NotFoundError, ValidationError } from "../lib/errors";
 import { eventBus } from "../lib/event-bus";
 import { generateId } from "../lib/id";
 import { slugify } from "../lib/slug";
-import type { KnowledgeReadOptions } from "./knowledge/read-store";
-import { knowledgeReadStore, knowledgeWriteStore } from "./knowledge/store";
-import {
-	CLAIMABLE_SUBMISSION_STATUSES,
-	CLOSED_ON_ENTRY_DELETE_STATUSES,
-	OPEN_SUBMISSION_SCAN_LIMIT,
-	WITHDRAWABLE_SUBMISSION_STATUSES,
-} from "./knowledge/write-store";
 import {
 	type AclCollection,
 	type AclEntry,
@@ -33,6 +25,14 @@ import {
 	resolvePrincipalCaps,
 } from "./knowledge-acl";
 import { emitEntryDrifted } from "./knowledge-notify";
+import type { KnowledgeReadOptions } from "./knowledge/read-store";
+import { knowledgeReadStore, knowledgeWriteStore } from "./knowledge/store";
+import {
+	CLAIMABLE_SUBMISSION_STATUSES,
+	CLOSED_ON_ENTRY_DELETE_STATUSES,
+	OPEN_SUBMISSION_SCAN_LIMIT,
+	WITHDRAWABLE_SUBMISSION_STATUSES,
+} from "./knowledge/write-store";
 
 function nowIso(): string {
 	return new Date().toISOString();
@@ -983,10 +983,7 @@ async function rebaseDraft(
  *    claimable (pending / conflict); see `createSubmissionGuarded`.
  */
 export type PersonalEntrySubmitBlocker =
-	| "archived"
-	| "missing_target"
-	| "missing_title"
-	| "open_request";
+	"archived" | "missing_target" | "missing_title" | "open_request";
 
 const SUBMIT_BLOCKER_MESSAGES: Record<
 	Exclude<PersonalEntrySubmitBlocker, "open_request">,

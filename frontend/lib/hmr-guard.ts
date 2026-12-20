@@ -45,7 +45,7 @@ if (import.meta.hot) {
 
 	const restoreReload = () => {
 		if (origReload) {
-			// biome-ignore lint/suspicious/noExplicitAny: restoring native API
+			// restoring native API
 			(window.location as any).reload = origReload;
 			origReload = null;
 		}
@@ -138,7 +138,7 @@ if (import.meta.hot) {
 			// We race it by temporarily replacing location.reload with a no-op.
 			// The real reload is restored on ws:connect or after a safety timeout.
 			origReload = window.location.reload;
-			// biome-ignore lint/suspicious/noExplicitAny: patching native API
+			// patching native API
 			(window.location as any).reload = () => {
 				console.debug("[hmr-guard] Suppressed Vite full-reload after tab returned from background");
 			};

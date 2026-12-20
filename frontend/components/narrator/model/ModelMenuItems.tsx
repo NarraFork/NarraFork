@@ -24,12 +24,6 @@ import {
 	createModelSearchIndex,
 	modelSearchText,
 } from "../../../lib/model-search";
-import {
-	type ModelMenuActions,
-	ModelMenuRow,
-	ModelSourceBrowser,
-	ProviderBadges,
-} from "./ModelSourceBrowser";
 import { modelInheritanceLabel } from "./model-inheritance-label";
 import {
 	AUTO_FAMILY_GROUP_PREFIX,
@@ -42,6 +36,12 @@ import {
 	revealModelMenuItemBelowHeader,
 	shouldAutoFocusModelFilter,
 } from "./model-menu-selection";
+import {
+	type ModelMenuActions,
+	ModelMenuRow,
+	ModelSourceBrowser,
+	ProviderBadges,
+} from "./ModelSourceBrowser";
 
 interface ModelMenuItemsProps extends ModelMenuActions {
 	allModels: ModelOption[];

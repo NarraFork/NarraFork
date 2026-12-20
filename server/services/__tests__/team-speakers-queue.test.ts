@@ -60,9 +60,8 @@ mock.module("../../lib/agent/provider", () => ({
 	}),
 }));
 
-const { acceptUserMessage, closeNarrator, hasPendingBufferedWork } = await import(
-	"../narrator-session"
-);
+const { acceptUserMessage, closeNarrator, hasPendingBufferedWork } =
+	await import("../narrator-session");
 const { getBufferedMessagesAsync } = await import("../narrator-buffer");
 const { getExecutionOwner } = await import("../agent-runtime/ownership");
 const { backgroundOccupancyStore } = await import("../background-occupancy-store");

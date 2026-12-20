@@ -8,8 +8,8 @@ import { useSessionHits } from "../../hooks/useSearch";
 import type { SearchRequest, SessionSearchHit, SessionSearchResult } from "../../lib/api";
 import { formatSmartTime } from "../../lib/format";
 import { highlightSearchText, searchHighlightTerms } from "../../lib/search-utils";
-import classes from "./Search.module.css";
 import { SearchResultFrame } from "./SearchResultFrame";
+import classes from "./Search.module.css";
 
 const linkStyle = { textDecoration: "none", color: "inherit" } as const;
 /** Long excerpts are cut before highlighting so a huge message cannot stall rendering. */

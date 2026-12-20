@@ -119,16 +119,16 @@ export function singleSendSelector(input: Record<string, unknown>): string | und
  * returning the SAME references otherwise — an unaffected page pays no copy.
  */
 export function attachAwaitAgentNarratorIds(
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	tree: any[],
 	resolved: ReadonlyMap<string, AwaitAgentResolution>,
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 ): any[] {
 	if (resolved.size === 0 || !Array.isArray(tree) || tree.length === 0) return tree;
 	// Build lazily: `Array.prototype.map` would allocate a new array (and a new
 	// message object per entry) even when nothing matched, defeating the identity
 	// contract this function promises for unaffected pages.
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	let next: any[] | null = null;
 	for (let i = 0; i < tree.length; i++) {
 		const msg = tree[i];
@@ -144,7 +144,7 @@ export function attachAwaitAgentNarratorIds(
 }
 
 /** Patch one message, returning the SAME reference when nothing changed. */
-// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+// dynamic JSON structure
 function patchMessage(msg: any, resolved: ReadonlyMap<string, AwaitAgentResolution>): any {
 	const children = msg?.children?.length
 		? attachAwaitAgentNarratorIds(msg.children, resolved)
@@ -153,7 +153,7 @@ function patchMessage(msg: any, resolved: ReadonlyMap<string, AwaitAgentResoluti
 	if (!Array.isArray(msg?.contentJson)) {
 		return childrenChanged ? { ...msg, children } : msg;
 	}
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	let contentJson: any[] | null = null;
 	for (let i = 0; i < msg.contentJson.length; i++) {
 		const block = msg.contentJson[i];
@@ -164,7 +164,7 @@ function patchMessage(msg: any, resolved: ReadonlyMap<string, AwaitAgentResoluti
 		}
 		// `??=` does not narrow here (the source expression is `any`), so assign to a
 		// definitely-non-null local and keep the accumulator in sync.
-		// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+		// dynamic JSON structure
 		const acc: any[] = contentJson ?? msg.contentJson.slice(0, i);
 		contentJson = acc;
 		acc.push({

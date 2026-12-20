@@ -8,9 +8,8 @@ const { db, sqlite, ready } = getRuntimeTestDb();
 await ready;
 const realDb = { ...(await import("../../db")) };
 mock.module("../../db", () => ({ ...realDb, db, sqlite }));
-const { ensureNotificationsTableForTests, NOTIFICATION_RETENTION_MAX_AGE_MS } = await import(
-	"../notification-center-service"
-);
+const { ensureNotificationsTableForTests, NOTIFICATION_RETENTION_MAX_AGE_MS } =
+	await import("../notification-center-service");
 const {
 	startNotificationCenterMaintenance,
 	stopNotificationCenterMaintenance,

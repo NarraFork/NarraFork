@@ -7,7 +7,7 @@ import { AppError } from "../lib/errors";
 import { eventBus } from "../lib/event-bus";
 import { hotOnce } from "../lib/hot-safe";
 import { logger } from "../lib/logger";
-import { type ValidatedAccessToken, validateAccessTokenById } from "../lib/oauth-provider";
+import { validateAccessTokenById, type ValidatedAccessToken } from "../lib/oauth-provider";
 import {
 	countOAuthSecurityEvent,
 	recordOAuthRateLimitTransition,

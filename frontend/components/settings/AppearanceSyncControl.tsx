@@ -7,7 +7,7 @@ import {
 	type SwitchProps,
 	Tooltip,
 } from "@mantine/core";
-import { type AppearancePreferenceKey, appearanceDefinition } from "@shared/appearance-preferences";
+import { appearanceDefinition, type AppearancePreferenceKey } from "@shared/appearance-preferences";
 import { IconCloud, IconCloudOff } from "@tabler/icons-react";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";

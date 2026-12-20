@@ -28,11 +28,11 @@ import {
 	KNOWLEDGE_DIR,
 	KNOWLEDGE_INDEX,
 	type KnowledgeGaps,
-	type KnowledgeNode,
 	knowledgeGaps,
+	type KnowledgeNode,
 	parseNode,
 } from "@shared/knowledge-tree";
-import { type TeamGit, type TreeBlob, teamGit } from "./team-git";
+import { type TeamGit, teamGit, type TreeBlob } from "./team-git";
 
 /** At most this many node files are read; a larger tree fails the check. */
 export const KNOWLEDGE_CHECK_MAX_NODE_FILES = 2000;

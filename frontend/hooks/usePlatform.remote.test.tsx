@@ -24,9 +24,8 @@ mock.module("../lib/narrator-ws-manager", () => ({
 const platform = await import("./usePlatform");
 const { useNarratorTerminals } = await import("./useTerminals");
 const { useGitWorkspace, useGitStatus, useGitBadgeRefresh } = await import("./useGit");
-const { useChatUnread, useNarratorChatRoom, useChatUnreadLive, useChatRoomLive } = await import(
-	"./useChat"
-);
+const { useChatUnread, useNarratorChatRoom, useChatUnreadLive, useChatRoomLive } =
+	await import("./useChat");
 const { useOutlineEnabled, useOutlineEnabledInCache } = await import("./useOutlineEnabled");
 const {
 	useOutlineSpaces,

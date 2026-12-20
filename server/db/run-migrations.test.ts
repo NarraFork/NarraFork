@@ -692,30 +692,30 @@ describe("hash-based migration self-heal", () => {
 		return folder;
 	}
 
-	test.each([
-		"CRLF to LF",
-		"LF to CRLF",
-	] as const)("recognizes migration ledger line endings: %s (Windows checkout)", async (direction) => {
-		// Each direction replays the complete real history on a fresh DB. Keeping
-		// them independent gives each real migration its normal test budget rather
-		// than charging two cold, growing-history replays to one five-second case.
-		const folder = crlfMigrationsFolder();
-		try {
-			sqlite = new Database(":memory:");
-			if (direction === "CRLF to LF") applyPendingMigrationsByHash(sqlite, folder);
-			else await runMigrations(sqlite);
-			const before = hashCount(sqlite);
-			expect(before).toBe(readMigrationFiles({ migrationsFolder: folder }).length);
+	test.each(["CRLF to LF", "LF to CRLF"] as const)(
+		"recognizes migration ledger line endings: %s (Windows checkout)",
+		async (direction) => {
+			// Each direction replays the complete real history on a fresh DB. Keeping
+			// them independent gives each real migration its normal test budget rather
+			// than charging two cold, growing-history replays to one five-second case.
+			const folder = crlfMigrationsFolder();
+			try {
+				sqlite = new Database(":memory:");
+				if (direction === "CRLF to LF") applyPendingMigrationsByHash(sqlite, folder);
+				else await runMigrations(sqlite);
+				const before = hashCount(sqlite);
+				expect(before).toBe(readMigrationFiles({ migrationsFolder: folder }).length);
 
-			// A differently-ended build must recognize the ledger, not replay its
-			// model-history contract inserts or stamp a second copy of each hash.
-			if (direction === "CRLF to LF") await runMigrations(sqlite);
-			else applyPendingMigrationsByHash(sqlite, folder);
-			expect(hashCount(sqlite)).toBe(before);
-		} finally {
-			rmSync(folder, { recursive: true, force: true });
-		}
-	});
+				// A differently-ended build must recognize the ledger, not replay its
+				// model-history contract inserts or stamp a second copy of each hash.
+				if (direction === "CRLF to LF") await runMigrations(sqlite);
+				else applyPendingMigrationsByHash(sqlite, folder);
+				expect(hashCount(sqlite)).toBe(before);
+			} finally {
+				rmSync(folder, { recursive: true, force: true });
+			}
+		},
+	);
 
 	test("recreates a missing table after the watermark was polluted (the real incident)", async () => {
 		sqlite = await migratedDatabase();

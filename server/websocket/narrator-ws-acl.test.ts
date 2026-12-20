@@ -38,9 +38,8 @@ await ready;
 const realDbModule = { ...(await import("../db")) };
 mock.module("../db", () => ({ db, sqlite }));
 
-const { broadcastToNarrator, getNarratorConnections, handleNarratorWS } = await import(
-	"./narrator-ws"
-);
+const { broadcastToNarrator, getNarratorConnections, handleNarratorWS } =
+	await import("./narrator-ws");
 
 type SentMessage = Record<string, unknown>;
 type FakeNarratorWS = Parameters<typeof handleNarratorWS.open>[0];

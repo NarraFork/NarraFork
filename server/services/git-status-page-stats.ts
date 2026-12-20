@@ -2,12 +2,12 @@ import type { GitLineStats } from "../../shared/git-line-stats";
 import {
 	GIT_STATUS_PAGE_MAX_BYTES,
 	GIT_STATUS_PAGE_MAX_LIMIT,
+	gitStatusBadgeChar,
 	type GitStatusFilterChar,
+	gitStatusMatchesSection,
 	type GitStatusPageFile,
 	type GitStatusPageStatsQuery,
 	type GitStatusPageStatsResult,
-	gitStatusBadgeChar,
-	gitStatusMatchesSection,
 	isGitStatusFilterChar,
 } from "../../shared/git-status-page";
 import { GitStatusPageError } from "./git-status-page-protocol";

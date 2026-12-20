@@ -27,8 +27,8 @@ import { useWorkspaceContext, workspaceFileTarget } from "../../hooks/useWorkspa
 import { api } from "../../lib/api";
 import type { ChatMessage } from "../../lib/api/chat";
 import { hasSendableComposerContent } from "../narrator/composer/composer-send-gate";
-import { FileReferenceScopeProvider } from "../narrator/composer/FileReferenceScope";
 import { trimFileReferenceInput } from "../narrator/composer/file-reference-input";
+import { FileReferenceScopeProvider } from "../narrator/composer/FileReferenceScope";
 import {
 	NarratorComposer,
 	type NarratorComposerHandle,

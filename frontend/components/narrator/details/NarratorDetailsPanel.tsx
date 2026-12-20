@@ -440,9 +440,9 @@ function NarratorDetailsContent({
 	const { data: cmdWhitelist } = useCmdWhitelist(opened ? narratorId : "");
 	const { data: cmdBlacklist } = useCmdBlacklist(opened ? narratorId : "");
 	const { data: narratorSkills } = useNarratorSkills(narratorId, opened);
-	// biome-ignore lint/suspicious/noExplicitAny: narrator is loosely typed (ApiEntity)
+	// narrator is loosely typed (ApiEntity)
 	const isKnowledgeSteward = Array.isArray((narrator as any)?.traits)
-		? // biome-ignore lint/suspicious/noExplicitAny: loose
+		? // loose
 			((narrator as any).traits as string[]).includes("knowledge-steward")
 		: false;
 	const refreshNarratorSkillsMutation = useRefreshNarratorSkills();

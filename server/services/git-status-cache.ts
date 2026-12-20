@@ -7,12 +7,12 @@ import {
 	dropLocalGitLineStats,
 	invalidateLocalGitLineStats,
 } from "./git-line-stats-cache";
-import { type GitStatusSummary, gitService, withGitRequestContext } from "./git-service";
+import { gitService, type GitStatusSummary, withGitRequestContext } from "./git-service";
 import {
 	clearGitStatusQueries,
 	dropLocalGitStatusQueries,
-	GIT_QUERY_CACHE_MAX_ENTRIES,
 	getLocalGitStatusQueryKey,
+	GIT_QUERY_CACHE_MAX_ENTRIES,
 	gitStatusQueryCacheSize,
 	invalidateLocalGitStatusQueries,
 	peekGitStatusQuery,

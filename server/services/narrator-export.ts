@@ -224,7 +224,7 @@ interface ExportRefRow {
 interface ExportMessageRow {
 	id: string;
 	role: string;
-	// biome-ignore lint/suspicious/noExplicitAny: contentJson is dynamic SDK JSON
+	// contentJson is dynamic SDK JSON
 	contentJson: any;
 	contentText: string | null;
 	model: string | null;
@@ -411,7 +411,7 @@ async function loadLatestCompactSeq(
  * One indexed `LIMIT 1` lookup answers it exactly.
  */
 async function hasHistoryBelow(
-	// biome-ignore lint/suspicious/noExplicitAny: drizzle SQL predicate union
+	// drizzle SQL predicate union
 	scopeClause: any,
 	boundarySeq: number,
 	ownPlacement: OwnTurnPlacement,
@@ -450,7 +450,7 @@ async function hasHistoryBelow(
 async function loadRefPage(
 	// The narrator is already encoded in `scopeClause` (together with any inherited
 	// ancestry), so passing its id separately would invite the two disagreeing.
-	// biome-ignore lint/suspicious/noExplicitAny: drizzle SQL predicate union
+	// drizzle SQL predicate union
 	scopeClause: any,
 	cursor: { seq: number; refId: string } | null,
 	latestCompactSeq: number | null,
@@ -506,7 +506,7 @@ async function loadRefPage(
  * interchange session.
  */
 export interface TranscriptScope {
-	// biome-ignore lint/suspicious/noExplicitAny: drizzle SQL predicate union
+	// drizzle SQL predicate union
 	clause: any;
 	latestCompactSeq: number | null;
 	ownTurnPlacement: OwnTurnPlacement;
@@ -755,9 +755,7 @@ async function loadToolCallMeta(messageIds: string[]) {
 				ELSE length(COALESCE(${narratorToolCalls.errorMessage}, '')) END`.as("error_bytes"),
 			inputBytes: sql<number>`CASE
 				WHEN ${narratorToolCalls.toolName} = ${GEN_UI_TOOL_NAME} OR ${CLEARED_EXPORT_TOOL_SQL} THEN 0
-				ELSE length(COALESCE(CAST(${narratorToolCalls.inputJson} AS TEXT), '')) END`.as(
-				"input_bytes",
-			),
+				ELSE length(COALESCE(CAST(${narratorToolCalls.inputJson} AS TEXT), '')) END`.as("input_bytes"),
 			outputBytes: sql<number>`CASE
 				WHEN ${narratorToolCalls.toolName} = ${GEN_UI_TOOL_NAME} THEN 0
 				ELSE length(COALESCE(CAST(${toolOutputJson} AS TEXT), '')) END`.as("output_bytes"),
@@ -1382,7 +1380,7 @@ function prettyJson(raw: string): string {
 	}
 }
 
-// biome-ignore lint/suspicious/noExplicitAny: content blocks are dynamic SDK JSON
+// content blocks are dynamic SDK JSON
 function contentBlocks(contentJson: any): any[] {
 	return Array.isArray(contentJson) ? contentJson : [];
 }
@@ -1595,7 +1593,7 @@ export function buildExportFileName(
 	// because this string ends up inside a `Content-Disposition` header and, on the
 	// client, as a filename. Matching them is the whole point of these patterns, so
 	// the control-character rule is suppressed on the exact lines that need it.
-	// biome-ignore lint/suspicious/noControlCharactersInRegex: matching control chars is the intent
+	// matching control chars is the intent
 	const UNSAFE_NAME_CHARS = /[\u0000-\u001f\u007f"'\\/:*?<>|\r\n]/g;
 	// Negated printable range: keeps only ASCII 0x20-0x7e, so control characters
 	// are excluded by construction rather than enumerated.

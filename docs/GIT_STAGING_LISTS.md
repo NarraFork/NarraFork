@@ -259,7 +259,8 @@ bun server/index.ts changelists --workspace "$ROOT" recover \
 
 ```sh
 bun test --isolate ./tests/server/services/git-changelists-skill.test.ts
-bunx @biomejs/biome check tests/server/services/git-changelists-skill.test.ts
+bun lint --quiet tests/server/services/git-changelists-skill.test.ts
+bun fmt --check tests/server/services/git-changelists-skill.test.ts
 ```
 
 测试只在临时仓库写 Git 和分组数据，运行真实 CLI、独立只读 SQLite 查询与特殊文件名操作，核对 HEAD、原生部分暂存及工作文件不变，并确认无需主服务或主数据库。真实仓库的初始化、同步、提交或删除不能用作试运行。

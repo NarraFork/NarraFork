@@ -1,7 +1,5 @@
-import { readDbAll, readQuery } from "../db/worker-read";
-/** Bounded event history. Source ACL and read watermarks are authoritative, not the projection. */
-
 import { isConversationRoomKind } from "@shared/chat-room-kinds";
+/** Bounded event history. Source ACL and read watermarks are authoritative, not the projection. */
 import {
 	type MarkNotificationsReadBody,
 	NOTIFICATION_CENTER_CHANGED_WS_TYPE,
@@ -23,6 +21,7 @@ import {
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "../db";
 import { narrators, projects, users } from "../db/schema";
+import { readDbAll, readQuery } from "../db/worker-read";
 import { NotFoundError, ValidationError } from "../lib/errors";
 import { eventBus } from "../lib/event-bus";
 import { generateId } from "../lib/id";

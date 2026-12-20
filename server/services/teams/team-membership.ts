@@ -241,8 +241,7 @@ export function describeTeamCleanup(narratorId: string, input: Record<string, un
 			: `Team cleanup of work item ${itemId || "(missing)"}`,
 	];
 	const loss = input.confirmedLoss as
-		| { head?: unknown; dirtyFileCount?: unknown; unreachableCommits?: unknown }
-		| undefined;
+		{ head?: unknown; dirtyFileCount?: unknown; unreachableCommits?: unknown } | undefined;
 	if (input.force === true && loss)
 		parts.push(
 			`FORCED: discards ${String(loss.dirtyFileCount)} uncommitted file(s) and ${String(loss.unreachableCommits)} commit(s) the main branch and upstream lack (head ${String(loss.head)})`,

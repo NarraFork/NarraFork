@@ -34,9 +34,8 @@ mock.module("react-i18next", () => ({
 	}),
 }));
 
-const { AwaitingConfirmationBadge, awaitingConfirmationText } = await import(
-	"./AwaitingConfirmationBadge"
-);
+const { AwaitingConfirmationBadge, awaitingConfirmationText } =
+	await import("./AwaitingConfirmationBadge");
 
 let root: Root;
 let container: HTMLElement;

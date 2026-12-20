@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import {
 	assertLegacyRuntimeOwner,
-	type CurrentResourceAuthority,
 	createWorktreeResourceAccess,
+	type CurrentResourceAuthority,
 	resolveWorktreeResourceOwner,
-	type WorktreeResourceRecord,
 	withResourceDeadline,
+	type WorktreeResourceRecord,
 } from "./worktree-resource-owner";
 
 const resource = (): WorktreeResourceRecord => ({

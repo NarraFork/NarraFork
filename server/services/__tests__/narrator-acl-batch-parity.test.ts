@@ -189,30 +189,31 @@ describe("judgeNarratorAccessBatch agrees with canReadNarrator / canWriteNarrato
 				WRITE_AUDIENCES.map((writeAudience) => [projectKind, visibility, writeAudience] as const),
 			),
 	);
-	test.each(
-		matrix,
-	)("%s %s/%s agrees for every grant combination", async (projectKind, visibility, writeAudience) => {
-		const project =
-			projectKind === "standalone"
-				? null
-				: projectKind === "public project"
-					? projectId
-					: privateProjectId;
-		const id = await narrator(project, visibility, writeAudience);
-		try {
-			await grantAll("narrator", id);
-			const batch = await expectParity(id, `${projectKind} ${visibility}/${writeAudience}`);
-			expect(batch.size).toBe(principals.length);
-			compared += principals.length;
-			for (const verdict of batch.values()) {
-				if (verdict.write) anyWrite++;
-				else if (verdict.read) anyReadOnly++;
+	test.each(matrix)(
+		"%s %s/%s agrees for every grant combination",
+		async (projectKind, visibility, writeAudience) => {
+			const project =
+				projectKind === "standalone"
+					? null
+					: projectKind === "public project"
+						? projectId
+						: privateProjectId;
+			const id = await narrator(project, visibility, writeAudience);
+			try {
+				await grantAll("narrator", id);
+				const batch = await expectParity(id, `${projectKind} ${visibility}/${writeAudience}`);
+				expect(batch.size).toBe(principals.length);
+				compared += principals.length;
+				for (const verdict of batch.values()) {
+					if (verdict.write) anyWrite++;
+					else if (verdict.read) anyReadOnly++;
+				}
+			} finally {
+				await db.delete(aclGrants).where(eq(aclGrants.scopeId, id));
+				await db.delete(narrators).where(eq(narrators.id, id));
 			}
-		} finally {
-			await db.delete(aclGrants).where(eq(aclGrants.scopeId, id));
-			await db.delete(narrators).where(eq(narrators.id, id));
-		}
-	});
+		},
+	);
 
 	test("the complete audience matrix exercises write and read-only outcomes", () => {
 		expect(compared).toBe(3 * 3 * 3 * principals.length);

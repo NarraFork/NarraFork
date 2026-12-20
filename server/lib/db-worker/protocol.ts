@@ -132,11 +132,7 @@ export interface SelectDigestBatchResult {
 }
 export type ReadBind = string | number | null | boolean | bigint | Uint8Array;
 export type EncodedReadBind =
-	| string
-	| number
-	| null
-	| { type: "bigint"; value: string }
-	| { type: "blob"; value: Uint8Array };
+	string | number | null | { type: "bigint"; value: string } | { type: "blob"; value: Uint8Array };
 export interface SelectValuesParams {
 	kind: "selectValues" | "selectChunks";
 	sql: string;
@@ -400,10 +396,7 @@ export interface DbWorkerChunkAck {
 	sequence: number;
 }
 export type DbWorkerInbound =
-	| DbWorkerRequest
-	| DbWorkerShutdown
-	| DbWorkerCancel
-	| DbWorkerChunkAck;
+	DbWorkerRequest | DbWorkerShutdown | DbWorkerCancel | DbWorkerChunkAck;
 
 export interface DbWorkerReady {
 	type: "ready";
@@ -423,7 +416,7 @@ export interface DbWorkerProgress {
 export interface DbWorkerSuccess {
 	type: "result";
 	requestId: string;
-	// biome-ignore lint/suspicious/noExplicitAny: payload shape is task-specific
+	// payload shape is task-specific
 	result: any;
 	durationMs: number;
 	/** Numeric observations outside the business DTO. */

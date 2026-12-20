@@ -5,8 +5,8 @@ import type { ToolContext } from "@server/lib/agent/types";
 import { isGenUiReadAction } from "@shared/gen-ui-tool-policy";
 import type { WorkspaceContext } from "@shared/workspace-context";
 import { workspaceKey } from "./files";
-import { type InspectionDependencies, inspectGenUi } from "./inspect";
-import { type InspectionToolRecord, inspectionTarget } from "./inspection-target";
+import { inspectGenUi, type InspectionDependencies } from "./inspect";
+import { inspectionTarget, type InspectionToolRecord } from "./inspection-target";
 import type { KitSnapshot } from "./kit";
 import type { KitToolEnvironment } from "./kit-runtime";
 

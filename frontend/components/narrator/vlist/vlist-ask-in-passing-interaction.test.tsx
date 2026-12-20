@@ -28,8 +28,8 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { installCanvasStub } from "./measure/test-canvas-stub";
 import { VLIST_REGISTRY } from "./registry";
-import type { AskInPassingPendingInteraction } from "./render/RenderAskInPassing";
 import { renderElement, resolveRenderExtra } from "./render-registry";
+import type { AskInPassingPendingInteraction } from "./render/RenderAskInPassing";
 import {
 	isVListAskInPassingPending,
 	readAskInPassingTargetNarratorId,

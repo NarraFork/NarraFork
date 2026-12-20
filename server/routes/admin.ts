@@ -26,8 +26,8 @@ import {
 	adminCreateUserSchema,
 	adminUpdateSettingsSchema,
 	adminUpdateUserSchema,
-	type LdapSettingsInput,
 	ldapConnectionTestSchema,
+	type LdapSettingsInput,
 } from "../lib/validators";
 import { notifyAuthChanged, requireAdmin, requireAuth } from "../middleware/auth";
 import { knowledgeAcl } from "../services/knowledge-acl";

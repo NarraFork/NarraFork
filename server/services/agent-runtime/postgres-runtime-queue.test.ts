@@ -26,8 +26,8 @@ import {
 	getPostgresRuntimeQueue,
 	LegacySourceChangedError,
 	probeRuntimeQueueSchema,
-	RuntimeQueueSchemaPendingError,
 	requirePostgresRuntimeQueue,
+	RuntimeQueueSchemaPendingError,
 	setPostgresRuntimeQueue,
 } from "./postgres-runtime-queue";
 
@@ -40,7 +40,7 @@ function pgError(sqlstate: string, message = `pg ${sqlstate}`): Error {
 function fakeSelect(rows: unknown[]) {
 	const chain: Record<string, unknown> = {};
 	for (const method of ["from", "where", "limit", "orderBy", "for"]) chain[method] = () => chain;
-	// biome-ignore lint/suspicious/noThenProperty: intentional thenable — it stands in for drizzle's awaited query builder
+	// intentional thenable — it stands in for drizzle's awaited query builder
 	chain.then = (
 		onFulfilled?: (value: unknown[]) => unknown,
 		onRejected?: (reason: unknown) => unknown,
@@ -903,7 +903,7 @@ describe("postgres runtime queue: composition-root binding (the P2 consumption p
 			readMigrationState: () => Promise.resolve([]),
 			closed: false,
 			close: () => Promise.resolve(),
-			// biome-ignore lint/suspicious/noExplicitAny: stub runtime matches postgres-composition.test.ts
+			// stub runtime matches postgres-composition.test.ts
 		} as any);
 
 		const bound = getPostgresRuntimeQueue();

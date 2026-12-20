@@ -39,7 +39,7 @@ import { pipeline } from "node:stream/promises";
 import { isDeepStrictEqual } from "node:util";
 import { createInflateRaw, inflateRawSync } from "node:zlib";
 import { getCredentialStore } from "@server/lib/credential-store";
-import { BundleError, bundleCatalogError } from "@server/lib/credential-transfer/bundle";
+import { bundleCatalogError, BundleError } from "@server/lib/credential-transfer/bundle";
 import type { CredentialTransferData } from "@server/lib/credential-transfer/kinds";
 import { AppError, catalogError } from "@server/lib/errors";
 import { invalidateGitIdentityCache } from "@server/lib/git-identity";
@@ -1395,13 +1395,15 @@ function restoreImportedCommunication(
 		if (
 			hasNodes &&
 			sqlite
-				.prepare(`SELECT 1 FROM ${attachName}.narrator_communication_nodes i
+				.prepare(
+					`SELECT 1 FROM ${attachName}.narrator_communication_nodes i
 				 JOIN temp.${mapping} m ON m.narrator_id = i.narrator_id AND m.new_node = 1
 				 GROUP BY i.narrator_id HAVING COUNT(*) > 1 OR
 				 MAX(typeof(${version}) <> 'integer' OR ${version} < 1 OR
 				 (i.parent_narrator_id IS NOT NULL AND typeof(i.parent_narrator_id) <> 'text') OR
 				 (${original} IS NOT NULL AND typeof(${original}) <> 'text') OR
-				 i.parent_narrator_id = i.narrator_id OR ${original} = i.narrator_id) = 1 LIMIT 1`)
+				 i.parent_narrator_id = i.narrator_id OR ${original} = i.narrator_id) = 1 LIMIT 1`,
+				)
 				.get()
 		) {
 			invalidCommunicationImport();
@@ -1437,7 +1439,8 @@ function restoreImportedCommunication(
 		// ancestor chains and a seventeenth node all fail the whole session transaction.
 		if (
 			sqlite
-				.prepare(`WITH RECURSIVE paths(id, parent, depth) AS (
+				.prepare(
+					`WITH RECURSIVE paths(id, parent, depth) AS (
 				 SELECT n.narrator_id, n.parent_narrator_id, 1
 				 FROM main.narrator_communication_nodes n JOIN temp.${mapping} m
 				 ON m.narrator_id = n.narrator_id WHERE m.new_node = 1
@@ -1446,7 +1449,8 @@ function restoreImportedCommunication(
 				 WHERE p.depth < ${COMMUNICATION_LIMITS.maxDepth}
 			 ) SELECT 1 FROM paths p WHERE p.parent IS NOT NULL AND (
 				 p.depth >= ${COMMUNICATION_LIMITS.maxDepth} OR NOT EXISTS (
-				 SELECT 1 FROM main.narrator_communication_nodes n WHERE n.narrator_id = p.parent)) LIMIT 1`)
+				 SELECT 1 FROM main.narrator_communication_nodes n WHERE n.narrator_id = p.parent)) LIMIT 1`,
+				)
 				.get()
 		) {
 			invalidCommunicationImport();
@@ -1521,8 +1525,10 @@ function planIncomingSessions(
 		? new Set(
 				(
 					sqlite
-						.prepare(`SELECT n.id FROM main.narrators n
-						 WHERE n.id IN (SELECT id FROM ${attachName}.narrators) AND (${writable.sql})`)
+						.prepare(
+							`SELECT n.id FROM main.narrators n
+						 WHERE n.id IN (SELECT id FROM ${attachName}.narrators) AND (${writable.sql})`,
+						)
 						.all(...writable.params) as Array<{ id: string }>
 				).map(({ id }) => id),
 			)
@@ -1808,8 +1814,7 @@ export async function applyImport(token: string, options: ImportOptions): Promis
 					// 也会丢掉导出之后本地新增的历史。合并语义不删除本地数据。
 					const backendBefore = (
 						sqlite.prepare(`SELECT task_backend FROM main.narrators WHERE id = ?`).get(id) as
-							| { task_backend: string | null }
-							| undefined
+							{ task_backend: string | null } | undefined
 					)?.task_backend;
 					// The counters a reader sees now, before the archive's values are merged in.
 					localCounters.set(

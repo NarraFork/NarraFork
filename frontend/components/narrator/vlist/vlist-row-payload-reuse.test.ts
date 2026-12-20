@@ -30,8 +30,8 @@ import { describe, expect, it } from "bun:test";
 import {
 	beginRowPayloadFrame,
 	commitRowPayloadFrame,
-	type RowPayloadReuseState,
 	reuseRowPayload,
+	type RowPayloadReuseState,
 	sameBoundActionKeys,
 	sameNumberList,
 	sameRowPayloadGeneration,

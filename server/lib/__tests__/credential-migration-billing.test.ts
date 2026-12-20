@@ -64,9 +64,8 @@ afterAll(() => {
 	mock.restore();
 });
 const { resolveProviderAndModel } = await import("../agent/provider");
-const { PooledProvider, resetProviderKeyRuntimeForTests } = await import(
-	"../agent/pooled-provider"
-);
+const { PooledProvider, resetProviderKeyRuntimeForTests } =
+	await import("../agent/pooled-provider");
 const { migrateCredentialFiles } = await import("../credential-migration");
 
 const connection = (id: string) => ({

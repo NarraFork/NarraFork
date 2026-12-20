@@ -157,9 +157,8 @@ let useRealProviderDetails = false;
 const { api, ApiError } = await import("../../lib/api");
 const { Route: parentFileRoute } = await import("../../routes/settings/providers");
 const { Route: addFileRoute } = await import("../../routes/settings/providers.add");
-const { Route: callbackFileRoute } = await import(
-	"../../routes/settings/providers.tokendance.callback"
-);
+const { Route: callbackFileRoute } =
+	await import("../../routes/settings/providers.tokendance.callback");
 const tokenDanceFlow = await import("./tokendance-flow");
 restoreDom();
 

@@ -27,14 +27,14 @@ import {
 	writeSpecForPlugin as writeSpecForPluginSession,
 } from "./narrator-session";
 import {
-	type CapabilityAuthorizationRequest as BrokerAuthorizationRequest,
 	type AuthorizationResult as BrokerAuthorizationResult,
+	type CapabilityAuthorizationRequest as BrokerAuthorizationRequest,
 	type CapabilityResource as BrokerCapabilityResource,
 	type HostCallContext,
 	hostCallContextSchema,
 	type InvocationPrincipal,
-	type InvocationScope,
 	invocationPrincipalSchema,
+	type InvocationScope,
 	invocationScopeSchema,
 	type PluginPrincipal,
 	pluginPrincipalSchema,
@@ -210,12 +210,7 @@ export interface QueryFailed {
 export type QueryResult<T extends JsonValue = JsonValue> = QuerySucceeded<T> | QueryFailed;
 
 export type CommandStatus =
-	| "succeeded"
-	| "accepted"
-	| "running"
-	| "failed"
-	| "cancelled"
-	| "unknown";
+	"succeeded" | "accepted" | "running" | "failed" | "cancelled" | "unknown";
 
 export interface CommandResult<T extends JsonValue = JsonValue> {
 	schema: typeof COMMAND_RESULT_SCHEMA;
@@ -3166,7 +3161,7 @@ export function createCommandRequest<T>(
 	};
 }
 
-type NarraForkDatabase = typeof import("../db")["db"];
+type NarraForkDatabase = (typeof import("../db"))["db"];
 type PluginManagerPublicMethods = Pick<PluginManager, "list" | "getStatus" | "enable" | "disable">;
 
 /** Narrow facade over narrator services so tests can inject a fake. */

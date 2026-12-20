@@ -22,8 +22,8 @@ import { knowledgeRoutes } from "../../routes/knowledge";
 import type { Principal } from "../knowledge-acl";
 import {
 	decodeEntryCursor,
-	ENTRY_PAGE_MAX_SCAN_ROWS,
 	encodeEntryCursor,
+	ENTRY_PAGE_MAX_SCAN_ROWS,
 	knowledgeService,
 } from "../knowledge-service";
 

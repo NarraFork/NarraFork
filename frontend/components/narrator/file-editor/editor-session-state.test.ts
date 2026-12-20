@@ -57,15 +57,13 @@ async function setup(load = true) {
 			uploadId: "upload",
 			state: "sealed" as const,
 		})),
-		commit: mock<typeof editorDocumentApi.commit>(
-			async (): Promise<EditorCommitResult> => ({
-				status: "saved",
-				hash: "saved-hash",
-				operationId: "op",
-				snapshotRevision: revision,
-				bytes: 8,
-			}),
-		),
+		commit: mock<typeof editorDocumentApi.commit>(async (): Promise<EditorCommitResult> => ({
+			status: "saved",
+			hash: "saved-hash",
+			operationId: "op",
+			snapshotRevision: revision,
+			bytes: 8,
+		})),
 		getUpload: mock<typeof editorDocumentApi.getUpload>(async () => ({
 			uploadId: "upload",
 			state: "committing" as const,

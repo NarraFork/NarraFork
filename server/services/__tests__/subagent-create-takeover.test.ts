@@ -219,158 +219,167 @@ describe("independent Agent admission", () => {
 		expect(childRow(createdId())).toMatchObject({ status: "archived" });
 		expectNoDelivery(createdId());
 	});
-	test.each([
-		"registration",
-		"start",
-	] as const)("failure in %s archives the unstarted session and preserves the error", async (phase) => {
-		const runtime = await import("../agent-runtime/run");
-		const failure = new Error(`refused ${phase}`);
-		const fail =
-			phase === "start"
-				? spyOn(runtime, "startNarratorRun").mockRejectedValue(failure)
-				: spyOn(getRuntimePublicationService(), "startRun").mockRejectedValue(failure);
-		restoreSpies.push(() => fail.mockRestore());
-		await expect(runSubagent(input())).rejects.toBe(failure);
-		expect(childRow(createdId())).toMatchObject({ status: "archived" });
-		expect(runEnded(createdId())).toBe(true);
-		expectNoDelivery(createdId());
-	});
-	test.each([
-		"owned",
-		"admission_closed",
-	] as const)("refused admission (%s) archives only an unowned session", async (reason) => {
-		const runtime = await import("../agent-runtime/run");
-		const terminal = Promise.resolve({
-			started: false,
-			output: "",
-			finalText: "",
-			hasError: false,
-			interrupted: false,
-			timedOut: false,
-		});
-		const start = spyOn(runtime, "startNarratorRun").mockResolvedValue({
-			started: false,
-			notStartedReason: reason,
-			terminal,
-			completion: terminal,
-		});
-		restoreSpies.push(() => start.mockRestore());
-		await expect(runSubagent(input())).rejects.toThrow(reason);
-		expect(childRow(createdId())?.status === "archived").toBe(reason === "admission_closed");
-		expectNoDelivery(createdId());
-	});
-	test.each([
-		"success",
-		"error",
-		"throw",
-	] as const)("returns the immutable launch receipt before a %s terminal", async (outcome) => {
-		const gate = Promise.withResolvers<void>();
-		const entered = Promise.withResolvers<void>();
-		releaseExecution = gate.resolve;
-		const execute = spyOn(passExecutor, "executeAgentLoop").mockImplementation(async () => {
-			entered.resolve();
-			await gate.promise;
-			if (outcome === "throw") throw new Error("Child exception");
-			return { finalText: "child answer", hasError: outcome === "error", shouldUpdateTitle: false };
-		});
-		restoreSpies.push(() => execute.mockRestore());
-		const req = input();
-		const caller = new AbortController();
-		const { eventBus } = await import("../../lib/event-bus");
-		const lifecycle: unknown[] = [];
-		const onCompleted = (event: unknown) => {
-			lifecycle.push(event);
-		};
-		eventBus.on("narrator:subagent_completed", onCompleted);
-		restoreSpies.push(() => eventBus.off("narrator:subagent_completed", onCompleted));
-		const binding = await insertParentAgentCall(req.toolUseId);
-		const task = `${"Check the implementation. ".repeat(12)}Keep the fixture unchanged.`;
-		const { narratorService } = await import("../narrator-service");
-		const initial = spyOn(narratorService, "persistSubagentUserMessage");
-		restoreSpies.push(() => initial.mockRestore());
-		const output = await runSubagent({
-			...req,
-			task,
-			toolCallBinding: binding,
-			signal: caller.signal,
-		});
-		const id = createdId();
-		expect(output).toBe(
-			`<subagent_id>independent-child</subagent_id>\n\n[Independent child](nf-agent://open?id=${id})`,
-		);
-		await entered.promise;
-		expect(initial.mock.calls[0]?.[1]).toBe(`${req.prompt}\n\nTask: ${task}`);
-		const run = getRunControl(id);
-		if (!run) throw new Error("Expected the child to be running while the model is blocked");
-		expect(run.logicalRunId).toBeTruthy();
-		expect(childRow(id)?.originToolCallId).toBe(binding.toolCallId);
-		expect(await readSubagentExecutionBoundary(id)).toMatchObject({
-			sourceToolCallId: binding.toolCallId,
-			executionAttempt: 1,
-			executionSegmentId: binding.executionSegmentId,
-		});
-		expectNoDelivery(id);
-		caller.abort("caller turn ended");
-		expect(run.cancel.signal.aborted).toBe(false);
-		gate.resolve();
-		const result = await run.terminal;
-		expect(result.hasError).toBe(outcome !== "success");
-		expect(runEnded(id)).toBe(true);
-		expect(childRow(id)?.status).toBe("idle");
-		// The team work-item observer needs identity, not a copy of the answer.
-		expect(lifecycle).toEqual([
-			{
-				type: "narrator:subagent_completed",
-				narratorId: id,
-				parentNarratorId: parentId,
-				toolUseId: req.toolUseId,
-			},
-		]);
-		expectNoDelivery(id);
-		expect(
-			db.select().from(narratorToolCalls).where(eq(narratorToolCalls.id, binding.toolCallId)).get()
-				?.status,
-		).toBe("running");
-	});
+	test.each(["registration", "start"] as const)(
+		"failure in %s archives the unstarted session and preserves the error",
+		async (phase) => {
+			const runtime = await import("../agent-runtime/run");
+			const failure = new Error(`refused ${phase}`);
+			const fail =
+				phase === "start"
+					? spyOn(runtime, "startNarratorRun").mockRejectedValue(failure)
+					: spyOn(getRuntimePublicationService(), "startRun").mockRejectedValue(failure);
+			restoreSpies.push(() => fail.mockRestore());
+			await expect(runSubagent(input())).rejects.toBe(failure);
+			expect(childRow(createdId())).toMatchObject({ status: "archived" });
+			expect(runEnded(createdId())).toBe(true);
+			expectNoDelivery(createdId());
+		},
+	);
+	test.each(["owned", "admission_closed"] as const)(
+		"refused admission (%s) archives only an unowned session",
+		async (reason) => {
+			const runtime = await import("../agent-runtime/run");
+			const terminal = Promise.resolve({
+				started: false,
+				output: "",
+				finalText: "",
+				hasError: false,
+				interrupted: false,
+				timedOut: false,
+			});
+			const start = spyOn(runtime, "startNarratorRun").mockResolvedValue({
+				started: false,
+				notStartedReason: reason,
+				terminal,
+				completion: terminal,
+			});
+			restoreSpies.push(() => start.mockRestore());
+			await expect(runSubagent(input())).rejects.toThrow(reason);
+			expect(childRow(createdId())?.status === "archived").toBe(reason === "admission_closed");
+			expectNoDelivery(createdId());
+		},
+	);
+	test.each(["success", "error", "throw"] as const)(
+		"returns the immutable launch receipt before a %s terminal",
+		async (outcome) => {
+			const gate = Promise.withResolvers<void>();
+			const entered = Promise.withResolvers<void>();
+			releaseExecution = gate.resolve;
+			const execute = spyOn(passExecutor, "executeAgentLoop").mockImplementation(async () => {
+				entered.resolve();
+				await gate.promise;
+				if (outcome === "throw") throw new Error("Child exception");
+				return {
+					finalText: "child answer",
+					hasError: outcome === "error",
+					shouldUpdateTitle: false,
+				};
+			});
+			restoreSpies.push(() => execute.mockRestore());
+			const req = input();
+			const caller = new AbortController();
+			const { eventBus } = await import("../../lib/event-bus");
+			const lifecycle: unknown[] = [];
+			const onCompleted = (event: unknown) => {
+				lifecycle.push(event);
+			};
+			eventBus.on("narrator:subagent_completed", onCompleted);
+			restoreSpies.push(() => eventBus.off("narrator:subagent_completed", onCompleted));
+			const binding = await insertParentAgentCall(req.toolUseId);
+			const task = `${"Check the implementation. ".repeat(12)}Keep the fixture unchanged.`;
+			const { narratorService } = await import("../narrator-service");
+			const initial = spyOn(narratorService, "persistSubagentUserMessage");
+			restoreSpies.push(() => initial.mockRestore());
+			const output = await runSubagent({
+				...req,
+				task,
+				toolCallBinding: binding,
+				signal: caller.signal,
+			});
+			const id = createdId();
+			expect(output).toBe(
+				`<subagent_id>independent-child</subagent_id>\n\n[Independent child](nf-agent://open?id=${id})`,
+			);
+			await entered.promise;
+			expect(initial.mock.calls[0]?.[1]).toBe(`${req.prompt}\n\nTask: ${task}`);
+			const run = getRunControl(id);
+			if (!run) throw new Error("Expected the child to be running while the model is blocked");
+			expect(run.logicalRunId).toBeTruthy();
+			expect(childRow(id)?.originToolCallId).toBe(binding.toolCallId);
+			expect(await readSubagentExecutionBoundary(id)).toMatchObject({
+				sourceToolCallId: binding.toolCallId,
+				executionAttempt: 1,
+				executionSegmentId: binding.executionSegmentId,
+			});
+			expectNoDelivery(id);
+			caller.abort("caller turn ended");
+			expect(run.cancel.signal.aborted).toBe(false);
+			gate.resolve();
+			const result = await run.terminal;
+			expect(result.hasError).toBe(outcome !== "success");
+			expect(runEnded(id)).toBe(true);
+			expect(childRow(id)?.status).toBe("idle");
+			// The team work-item observer needs identity, not a copy of the answer.
+			expect(lifecycle).toEqual([
+				{
+					type: "narrator:subagent_completed",
+					narratorId: id,
+					parentNarratorId: parentId,
+					toolUseId: req.toolUseId,
+				},
+			]);
+			expectNoDelivery(id);
+			expect(
+				db
+					.select()
+					.from(narratorToolCalls)
+					.where(eq(narratorToolCalls.id, binding.toolCallId))
+					.get()?.status,
+			).toBe("running");
+		},
+	);
 	test.each([
 		["a briefing", '[Team awareness] Other work in this project:\n- your team: "Schema"'],
 		["whitespace only", " \n\t "],
-	] as const)("an appendix (%s) follows the first message, never the task", async (_name, appendix) => {
-		const gate = Promise.withResolvers<void>();
-		const entered = Promise.withResolvers<void>();
-		releaseExecution = gate.resolve;
-		const execute = spyOn(passExecutor, "executeAgentLoop").mockImplementation(async () => {
-			entered.resolve();
-			await gate.promise;
-			return { finalText: "done", hasError: false, shouldUpdateTitle: false };
-		});
-		restoreSpies.push(() => execute.mockRestore());
-		const req = input();
-		const binding = await insertParentAgentCall(req.toolUseId);
-		const { narratorService } = await import("../narrator-service");
-		// Observed, not replaced: the message is really saved.
-		const initial = spyOn(narratorService, "persistSubagentUserMessage");
-		restoreSpies.push(() => initial.mockRestore());
-		await runSubagent({ ...req, task: "Fix the parser.", appendix, toolCallBinding: binding });
-		await entered.promise;
-		const id = createdId();
-		const asked = `${req.prompt}\n\nTask: Fix the parser.`;
-		const expected = appendix.trim() ? `${asked}\n\n${appendix}` : asked;
-		const call = initial.mock.calls[0];
-		expect(call?.[1]).toBe(expected);
-		expect((call?.[3] as { messageTask?: { text: string } } | undefined)?.messageTask?.text).toBe(
-			"Fix the parser.",
-		);
-		const saved = db
-			.select({ text: narratorMessages.contentText })
-			.from(narratorMessages)
-			.where(eq(narratorMessages.narratorId, id))
-			.all()
-			.map((row) => row.text ?? "");
-		expect(saved.some((text) => text.includes(expected))).toBe(true);
-		if (!appendix.trim())
-			expect(saved.some((text) => text.includes("Task: Fix the parser.\n"))).toBe(false);
-		gate.resolve();
-		await getRunControl(id)?.terminal;
-	});
+	] as const)(
+		"an appendix (%s) follows the first message, never the task",
+		async (_name, appendix) => {
+			const gate = Promise.withResolvers<void>();
+			const entered = Promise.withResolvers<void>();
+			releaseExecution = gate.resolve;
+			const execute = spyOn(passExecutor, "executeAgentLoop").mockImplementation(async () => {
+				entered.resolve();
+				await gate.promise;
+				return { finalText: "done", hasError: false, shouldUpdateTitle: false };
+			});
+			restoreSpies.push(() => execute.mockRestore());
+			const req = input();
+			const binding = await insertParentAgentCall(req.toolUseId);
+			const { narratorService } = await import("../narrator-service");
+			// Observed, not replaced: the message is really saved.
+			const initial = spyOn(narratorService, "persistSubagentUserMessage");
+			restoreSpies.push(() => initial.mockRestore());
+			await runSubagent({ ...req, task: "Fix the parser.", appendix, toolCallBinding: binding });
+			await entered.promise;
+			const id = createdId();
+			const asked = `${req.prompt}\n\nTask: Fix the parser.`;
+			const expected = appendix.trim() ? `${asked}\n\n${appendix}` : asked;
+			const call = initial.mock.calls[0];
+			expect(call?.[1]).toBe(expected);
+			expect((call?.[3] as { messageTask?: { text: string } } | undefined)?.messageTask?.text).toBe(
+				"Fix the parser.",
+			);
+			const saved = db
+				.select({ text: narratorMessages.contentText })
+				.from(narratorMessages)
+				.where(eq(narratorMessages.narratorId, id))
+				.all()
+				.map((row) => row.text ?? "");
+			expect(saved.some((text) => text.includes(expected))).toBe(true);
+			if (!appendix.trim())
+				expect(saved.some((text) => text.includes("Task: Fix the parser.\n"))).toBe(false);
+			gate.resolve();
+			await getRunControl(id)?.terminal;
+		},
+	);
 });

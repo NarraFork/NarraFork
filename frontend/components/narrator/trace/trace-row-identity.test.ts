@@ -57,7 +57,7 @@ test("running Send trace uses resolved id but excludes parent and fanout", () =>
 	).toBeUndefined();
 });
 
-// biome-ignore lint/suspicious/noExplicitAny: structural test fixtures
+// structural test fixtures
 function msg(partial: Record<string, any>): NarratorMsg {
 	return { contentText: null, ...partial } as unknown as NarratorMsg;
 }

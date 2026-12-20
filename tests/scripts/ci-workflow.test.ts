@@ -268,6 +268,28 @@ describe("generic CI workflow", () => {
 		}
 	});
 
+	test("uses the native toolchain without reinstalling legacy packages transitively", () => {
+		const pkg = JSON.parse(readFileSync(join(repository, "package.json"), "utf8"));
+		expect(pkg.scripts.typecheck).toBe(rootTypecheck);
+		expect(pkg.scripts.check).toBe("bun lint --quiet . && bun fmt --check .");
+		expect(pkg.scripts.format).toBe("bun fmt .");
+		const lock = Bun.JSONC.parse(readFileSync(join(repository, "bun.lock"), "utf8")) as {
+			packages: Record<string, [string, string?, { dependencies?: Record<string, string> }?]>;
+		};
+		const consumers: string[] = [];
+		for (const [name, [resolved, , metadata]] of Object.entries(lock.packages)) {
+			if (metadata?.dependencies?.diff) consumers.push(name);
+			if (/^(?:diff@|@biomejs\/|@typescript\/native-preview)/.test(resolved)) {
+				throw new Error(`Unexpected legacy dependency: ${resolved}`);
+			}
+		}
+		// The local build-only adapter implements only the router's debug logger contract.
+		expect(consumers).toEqual(["@tanstack/router-utils"]);
+		expect(lock.packages["@tanstack/router-utils/diff"]?.[0]).toStartWith(
+			"@narrafork/router-log-diff@file:",
+		);
+	});
+
 	test("uses the official registry for every GitHub Bun install step", () => {
 		for (const file of new Bun.Glob(".github/workflows/*.yml").scanSync({ cwd: repository })) {
 			const value = Bun.YAML.parse(readFileSync(join(repository, file), "utf8")) as Workflow;
@@ -494,10 +516,10 @@ describe("generic CI workflow", () => {
 			"plugin-platform-acceptance.yml:contract-tests",
 		]);
 	});
-	test("enforces migration assets, whole-repository lint, translation and knowledge tree checks", () => {
+	test("enforces migration assets, whole-repository lint and format, translation and knowledge checks", () => {
 		for (const run of [
 			"bun scripts/check-sqlite-migration-assets.ts",
-			"bunx @biomejs/biome check .",
+			"bun run check",
 			"bun run i18n:check",
 			"bun scripts/knowledge.ts check",
 		]) {
@@ -534,24 +556,24 @@ describe("generic CI workflow", () => {
 		);
 	});
 
-	test.each([
-		"update-first",
-		"install-first",
-	] as const)("switches signed Ubuntu mirrors after %s failure without dropping dependencies", (mode) => {
-		const { result, script, sources, actual, trace } = aptMirrorScenario(mode);
-		expect(result.stderr).toBe("");
-		expect(result.status).toBe(0);
-		expect(actual).toBe(
-			sources.replace(/^URIs:.*$/gm, "URIs: https://azure.archive.ubuntu.com/ubuntu/"),
-		);
-		expect(trace).toEqual([
-			"update https://archive.ubuntu.com/ubuntu/",
-			...(mode === "install-first" ? ["install https://archive.ubuntu.com/ubuntu/"] : []),
-			"update https://azure.archive.ubuntu.com/ubuntu/",
-			"install https://azure.archive.ubuntu.com/ubuntu/",
-		]);
-		expect(script).not.toMatch(/allow-unauthenticated|trusted=yes|Check-Valid-Until=false/);
-	});
+	test.each(["update-first", "install-first"] as const)(
+		"switches signed Ubuntu mirrors after %s failure without dropping dependencies",
+		(mode) => {
+			const { result, script, sources, actual, trace } = aptMirrorScenario(mode);
+			expect(result.stderr).toBe("");
+			expect(result.status).toBe(0);
+			expect(actual).toBe(
+				sources.replace(/^URIs:.*$/gm, "URIs: https://azure.archive.ubuntu.com/ubuntu/"),
+			);
+			expect(trace).toEqual([
+				"update https://archive.ubuntu.com/ubuntu/",
+				...(mode === "install-first" ? ["install https://archive.ubuntu.com/ubuntu/"] : []),
+				"update https://azure.archive.ubuntu.com/ubuntu/",
+				"install https://azure.archive.ubuntu.com/ubuntu/",
+			]);
+			expect(script).not.toMatch(/allow-unauthenticated|trusted=yes|Check-Valid-Until=false/);
+		},
+	);
 
 	test("touches neither apt nor its mirrors when the runner image has every tool", () => {
 		const { result, sources, actual, trace } = aptMirrorScenario("none-missing");

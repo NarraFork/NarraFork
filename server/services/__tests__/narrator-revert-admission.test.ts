@@ -396,9 +396,8 @@ async function seedAwaitReexecution(recovery: boolean, suffix = "") {
 for (const recovery of [false, true]) {
 	test(`${recovery ? "recovery" : "denied retry"} Await releases the start mutex for independent child Send(parent)`, async () => {
 		const { users } = await import("../../db/schema");
-		const { ensureCommunicationNodeTx, grantFixtureNarratorWrite } = await import(
-			"./runtime-communication-fixtures"
-		);
+		const { ensureCommunicationNodeTx, grantFixtureNarratorWrite } =
+			await import("./runtime-communication-fixtures");
 		const userId = "revert-send-principal";
 		db.transaction((tx) => {
 			tx.insert(users)
@@ -535,9 +534,8 @@ for (const recovery of [false, true])
 		test(`${recovery ? "persisted recovery" : "denied retry"} replays ${rawMedia ? "raw media" : "media refs"}`, async () => {
 			const { saveUploadedMedia, deleteUploadedMedia } = await import("../../lib/media-uploads");
 			const { mediaRefToContentBlock } = await import("@shared/media-attachments");
-			const { resolveNativeMediaBlocks, toolMediaBlocks } = await import(
-				"../../lib/agent/native-media"
-			);
+			const { resolveNativeMediaBlocks, toolMediaBlocks } =
+				await import("../../lib/agent/native-media");
 			const bytes = Buffer.alloc(46);
 			bytes.write("RIFF", 0);
 			bytes.writeUInt32LE(38, 4);

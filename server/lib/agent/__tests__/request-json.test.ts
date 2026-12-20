@@ -79,30 +79,31 @@ describe("bounded request JSON", () => {
 			["invalid error", (requestId) => ({ requestId, error: 1 })],
 			["ambiguous result", (requestId) => ({ requestId, text: "text", error: "error" })],
 		];
-		test.each(
-			malformedReplies,
-		)("rejects %s without recomputing or replaying", async (_name, reply) => {
-			let injected = 0;
-			let exited = false;
-			worker.once("exit", () => {
-				exited = true;
-			});
-			const dispatch = spyOn(worker, "postMessage").mockImplementation((message) => {
-				if (worker.emit("message", reply(message.requestId))) injected++;
-			});
-			try {
-				const failure = await stringifyRequestBody({ text: "x".repeat(LARGE) }).catch(
-					(error: unknown) => error,
-				);
-				expect(failure).toBeInstanceOf(Error);
-				expect((failure as Error).message).toBe("Invalid request JSON worker response");
-				expect(exited).toBe(true);
-				expect(injected).toBe(1);
-				expect(dispatch).toHaveBeenCalledTimes(1);
-			} finally {
-				dispatch.mockRestore();
-			}
-		});
+		test.each(malformedReplies)(
+			"rejects %s without recomputing or replaying",
+			async (_name, reply) => {
+				let injected = 0;
+				let exited = false;
+				worker.once("exit", () => {
+					exited = true;
+				});
+				const dispatch = spyOn(worker, "postMessage").mockImplementation((message) => {
+					if (worker.emit("message", reply(message.requestId))) injected++;
+				});
+				try {
+					const failure = await stringifyRequestBody({ text: "x".repeat(LARGE) }).catch(
+						(error: unknown) => error,
+					);
+					expect(failure).toBeInstanceOf(Error);
+					expect((failure as Error).message).toBe("Invalid request JSON worker response");
+					expect(exited).toBe(true);
+					expect(injected).toBe(1);
+					expect(dispatch).toHaveBeenCalledTimes(1);
+				} finally {
+					dispatch.mockRestore();
+				}
+			},
+		);
 
 		test("native escaping errors retain the packet ID and fail without replay", async () => {
 			const post = worker.postMessage.bind(worker);

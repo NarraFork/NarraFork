@@ -21,13 +21,13 @@
 
 import { useUserPreferences } from "@frontend/hooks/useUserPreferences";
 import { useCallback, useMemo, useRef, useState } from "react";
-import type { VListViewControls } from "./VListContentViewHost";
 import {
 	sameViewTarget,
+	viewStateSig,
 	type VListViewOwner,
 	type VListViewTarget,
-	viewStateSig,
 } from "./vlist-content-view-target";
+import type { VListViewControls } from "./VListContentViewHost";
 
 export interface UseVListContentViewResult {
 	/** Passed to every render body through `extra.viewControls`. */

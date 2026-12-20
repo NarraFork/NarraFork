@@ -12,8 +12,8 @@ import {
 import type { HumanAttentionItem } from "@shared/human-attention";
 import { IconChevronDown, IconChevronUp, IconFolder, IconSearch } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
-import { OwnerLink, outlineRowText } from "../narrator/question/GlobalQuestionInbox";
-import { type AttentionFilter, type AttentionProject, attentionFilters } from "./attention-round";
+import { outlineRowText, OwnerLink } from "../narrator/question/GlobalQuestionInbox";
+import { type AttentionFilter, attentionFilters, type AttentionProject } from "./attention-round";
 
 export function AttentionFilters({
 	search,

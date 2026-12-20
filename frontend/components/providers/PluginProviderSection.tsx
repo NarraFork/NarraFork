@@ -39,10 +39,10 @@ import type { ProxyOverride } from "../../lib/proxy";
 import { ProxyOverrideField } from "../common/ProxyOverrideField";
 import {
 	buildPluginDockPanelParams,
+	pluginContributionStore,
 	type PluginDockPanelHostApi,
 	PluginDockPanelView,
 	PluginUiSurfaceProvider,
-	pluginContributionStore,
 	syncPluginUiContributions,
 } from "../plugins";
 import { PluginConfigForm, type SchemaNode } from "../plugins-admin";

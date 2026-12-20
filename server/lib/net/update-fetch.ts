@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { settings } from "../settings";
-import { OutboundProxyConfigurationError, outboundFetch } from "./outbound-fetch";
+import { outboundFetch, OutboundProxyConfigurationError } from "./outbound-fetch";
 import { applyProxyExemptions } from "./proxy";
 import { ambientNoProxy, ambientSystemProxy } from "./proxy-env";
 import { getWindowsSystemProxyConfig, selectWindowsSystemProxy } from "./windows-system-proxy";

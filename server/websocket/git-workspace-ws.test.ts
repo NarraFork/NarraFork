@@ -178,9 +178,8 @@ mock.module("../services/git-management-service", () => ({
 		invalidations++;
 	},
 }));
-const { handleGitWorkspaceMessage, releaseGitWorkspaceSubscriptions } = await import(
-	"./git-workspace-ws"
-);
+const { handleGitWorkspaceMessage, releaseGitWorkspaceSubscriptions } =
+	await import("./git-workspace-ws");
 const frames: {
 	type: string;
 	subscriptionId?: string;

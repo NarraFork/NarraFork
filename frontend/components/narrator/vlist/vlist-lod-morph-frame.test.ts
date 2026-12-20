@@ -676,18 +676,15 @@ describe("actual selected planners preserve full-source correctness", () => {
 	for (const unifiedMorph of [false, true]) {
 		it(`${unifiedMorph ? "unified" : "keyframe"}: group cap and duplicate unitIds survive lazy full-source derivation`, () => {
 			const box = { top: 100, height: 30_000 };
-			const sources = Array.from(
-				{ length: 40 },
-				(_, i): LodElementSource => ({
-					unitId: `unit-${i}`,
-					key: `card-${i}`,
-					kind: "trace-row",
-					top: 100 + i * 500,
-					height: 20,
-					groupBox: box,
-					unitAnchored: true,
-				}),
-			);
+			const sources = Array.from({ length: 40 }, (_, i): LodElementSource => ({
+				unitId: `unit-${i}`,
+				key: `card-${i}`,
+				kind: "trace-row",
+				top: 100 + i * 500,
+				height: 20,
+				groupBox: box,
+				unitAnchored: true,
+			}));
 			sources.splice(1, 0, { ...sources[0], key: "duplicate", top: 20_000 });
 			const before = geometryFrom(sources);
 			const after = geometryFrom(

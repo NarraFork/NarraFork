@@ -36,9 +36,8 @@ mock.module("../../../services/agent-runtime/publication", () => ({
 }));
 const { executeTool, freezeToolExecutionTarget } = await import("../tool-executor");
 const { toolRegistry } = await import("../tool-registry");
-const { handlePermission, resolvePermissionDecision } = await import(
-	"../../../services/narrator-permission"
-);
+const { handlePermission, resolvePermissionDecision } =
+	await import("../../../services/narrator-permission");
 const { localBackend, setExecutorBackendResolver } = await import("../execution/registry");
 const permission = mock(async () => ({ behavior: "allow" as const }));
 const persistedTarget = mock(async () => {});

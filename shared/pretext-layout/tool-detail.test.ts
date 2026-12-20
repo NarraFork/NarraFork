@@ -14,17 +14,17 @@ import {
 	resolveDisplayText,
 	resolveFileDiffStats,
 	type ToolAskDetail,
+	toolBodyId,
 	type ToolCappedDetail,
 	type ToolDetailData,
 	type ToolErrorDetail,
+	toolInputFieldView,
 	type ToolMetaRowsDetail,
 	type ToolSectionBody,
 	type ToolSectionLabel,
 	type ToolSectionsDetail,
 	type ToolSpecTasksDetail,
 	type ToolStructuredDetail,
-	toolBodyId,
-	toolInputFieldView,
 } from "./tool-detail";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1061,21 +1061,21 @@ describe("protocol receipts stay out of displayed tool output", () => {
 		expect((sectionBody(d, "command") as ToolCappedDetail).text).toBe("$ bun test");
 	});
 
-	it.each([
-		false,
-		true,
-	])("preserves shell stdout and launch errors (background=%s)", (background) => {
-		const text = "<background_task_id>example</background_task_id>\nlaunch error";
-		const d = classifyToolDetail({
-			previewId: "shell-protocol",
-			toolName: "Bash",
-			category: "bash",
-			status: background ? "fail" : "success",
-			inputJson: { command: "example", run_in_background: background },
-			outputJson: text,
-		});
-		expect((sectionBody(d, "output") as ToolCappedDetail).text).toBe(text);
-	});
+	it.each([false, true])(
+		"preserves shell stdout and launch errors (background=%s)",
+		(background) => {
+			const text = "<background_task_id>example</background_task_id>\nlaunch error";
+			const d = classifyToolDetail({
+				previewId: "shell-protocol",
+				toolName: "Bash",
+				category: "bash",
+				status: background ? "fail" : "success",
+				inputJson: { command: "example", run_in_background: background },
+				outputJson: text,
+			});
+			expect((sectionBody(d, "output") as ToolCappedDetail).text).toBe(text);
+		},
+	);
 });
 
 describe("parseLiveOutputChars", () => {

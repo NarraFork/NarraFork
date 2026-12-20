@@ -8,6 +8,11 @@
 import { describe, expect, it } from "bun:test";
 import type { NarratorRound } from "@shared/narrator-rounds";
 import {
+	normalizeRoundFavorites,
+	roundFavoritesKey,
+	toggleRoundFavorite,
+} from "./round-rail-favorites";
+import {
 	formatRoundClock,
 	formatRoundMeta,
 	formatRoundSpan,
@@ -15,11 +20,6 @@ import {
 	formatTokenCount,
 	shouldShowRoundRail,
 } from "./RoundRail";
-import {
-	normalizeRoundFavorites,
-	roundFavoritesKey,
-	toggleRoundFavorite,
-} from "./round-rail-favorites";
 import { mergeRounds, patchRound } from "./useNarratorRounds";
 
 function round(seq: number, extra: Partial<NarratorRound> = {}): NarratorRound {

@@ -36,10 +36,10 @@ import { FileChangeBlobStore } from "./file-change-blob-store";
 import {
 	auditFileChangePhysical,
 	closeFileChangePhysicalAudits,
+	FILE_CHANGE_PHYSICAL_AUDIT_LIMITS as LIMITS,
 	type FileChangeAuditIdentity,
 	type FileChangePhysicalAuditOptions,
 	type FileChangePhysicalAuditSummary,
-	FILE_CHANGE_PHYSICAL_AUDIT_LIMITS as LIMITS,
 } from "./file-change-physical-audit";
 
 // Migration-built bytes are copied to a NEW private file for every test. No application
@@ -580,85 +580,79 @@ if (process.argv.includes(flag)) {
 });
 
 describe("physical audit: fail-closed paths and metadata", () => {
-	test.each([
-		"../escape",
-		"/private/body",
-		"sha256/../wrong",
-		"sha256\\aa\\wrong",
-	])("rejects catalog storageKey injection %s", async (injection) => {
-		const ref = await put("never-follow-injection");
-		sqlite
-			.query("UPDATE file_change_blobs SET storage_key = ? WHERE digest = ?")
-			.run(injection, ref.digest);
-		const summary = await auditFileChangePhysical(await options());
-		expect(summary.full).toBe(false);
-		expect(codes(summary)).toContain("invalid_catalog_metadata");
-		expect(summary.metrics.readBytes).toBe(0);
-		expect(JSON.stringify(summary)).not.toContain(injection);
-	});
-	test.each([
-		"../escape",
-		`${"a".repeat(64)}\n`,
-		"z".repeat(64),
-		"",
-	])("rejects invalid digest without treating it as a path (%s)", async (digest) => {
-		insertMissing(1);
-		sqlite.query("UPDATE file_change_blobs SET digest = ?").run(digest);
-		const summary = await auditFileChangePhysical(await options());
-		expect(summary.full).toBe(false);
-		expect(codes(summary)).toContain("invalid_catalog_digest");
-		expect(summary.metrics.readBytes).toBe(0);
-	});
+	test.each(["../escape", "/private/body", "sha256/../wrong", "sha256\\aa\\wrong"])(
+		"rejects catalog storageKey injection %s",
+		async (injection) => {
+			const ref = await put("never-follow-injection");
+			sqlite
+				.query("UPDATE file_change_blobs SET storage_key = ? WHERE digest = ?")
+				.run(injection, ref.digest);
+			const summary = await auditFileChangePhysical(await options());
+			expect(summary.full).toBe(false);
+			expect(codes(summary)).toContain("invalid_catalog_metadata");
+			expect(summary.metrics.readBytes).toBe(0);
+			expect(JSON.stringify(summary)).not.toContain(injection);
+		},
+	);
+	test.each(["../escape", `${"a".repeat(64)}\n`, "z".repeat(64), ""])(
+		"rejects invalid digest without treating it as a path (%s)",
+		async (digest) => {
+			insertMissing(1);
+			sqlite.query("UPDATE file_change_blobs SET digest = ?").run(digest);
+			const summary = await auditFileChangePhysical(await options());
+			expect(summary.full).toBe(false);
+			expect(codes(summary)).toContain("invalid_catalog_digest");
+			expect(summary.metrics.readBytes).toBe(0);
+		},
+	);
 
-	test.each([
-		"root",
-		"ancestor",
-		"shard",
-		"object",
-		"temporary",
-		"source",
-	])("never follows a symlink at %s", async (where) => {
-		const ref = await put("protected-source-body");
-		const secret = join(sandbox, "outside-secret");
-		await writeFile(secret, "outside-raw-secret", { mode: 0o600 });
-		const target =
-			where === "root"
-				? blobRoot
-				: where === "ancestor"
-					? sandbox
-					: where === "shard"
-						? join(blobRoot, "sha256", ref.digest.slice(0, 2))
-						: where === "object"
-							? pathFor(ref)
-							: where === "source"
-								? databasePath
-								: join(blobRoot, ".tmp");
-		let request = await options();
-		if (where === "ancestor") {
-			const alias = join(sandbox, "alias");
-			await symlink(blobRoot, alias);
-			request = { ...request, blobRoot: join(alias, "nested") };
-		} else {
-			const moved = `${target}.original`;
-			renameSync(target, moved);
-			await symlink(where === "object" ? secret : moved, target);
-		}
-		// Re-pin the root identity after the swap. Replacing a child (shard, .tmp, the object)
-		// changes the root's ctime, so a stale identity is rejected as root_identity_mismatch
-		// before the replaced entry is ever reached. On a coarse/stale timestamp the test then
-		// passed only by that accident; with a fresh pin it proves the symlink itself refused.
-		if (where !== "root" && where !== "ancestor")
-			request = { ...request, rootIdentity: await identity(blobRoot) };
-		const summary = await auditFileChangePhysical(request);
-		expect(summary.full).toBe(false);
-		expect(summary.metrics.readBytes).toBe(0);
-		// A symlinked .tmp is never followed; lstat sees a link, not a 0700 directory.
-		expect(codes(summary).some((code) => /unsafe|identity|non_private_mode/.test(code))).toBe(true);
-		expect(codes(summary)).not.toContain("root_identity_mismatch");
-		expect(JSON.stringify(summary)).not.toContain("outside-raw-secret");
-		expect(JSON.stringify(summary)).not.toContain("outside-raw-secret");
-		expect(await readFile(secret)).toEqual(Buffer.from("outside-raw-secret"));
-	});
+	test.each(["root", "ancestor", "shard", "object", "temporary", "source"])(
+		"never follows a symlink at %s",
+		async (where) => {
+			const ref = await put("protected-source-body");
+			const secret = join(sandbox, "outside-secret");
+			await writeFile(secret, "outside-raw-secret", { mode: 0o600 });
+			const target =
+				where === "root"
+					? blobRoot
+					: where === "ancestor"
+						? sandbox
+						: where === "shard"
+							? join(blobRoot, "sha256", ref.digest.slice(0, 2))
+							: where === "object"
+								? pathFor(ref)
+								: where === "source"
+									? databasePath
+									: join(blobRoot, ".tmp");
+			let request = await options();
+			if (where === "ancestor") {
+				const alias = join(sandbox, "alias");
+				await symlink(blobRoot, alias);
+				request = { ...request, blobRoot: join(alias, "nested") };
+			} else {
+				const moved = `${target}.original`;
+				renameSync(target, moved);
+				await symlink(where === "object" ? secret : moved, target);
+			}
+			// Re-pin the root identity after the swap. Replacing a child (shard, .tmp, the object)
+			// changes the root's ctime, so a stale identity is rejected as root_identity_mismatch
+			// before the replaced entry is ever reached. On a coarse/stale timestamp the test then
+			// passed only by that accident; with a fresh pin it proves the symlink itself refused.
+			if (where !== "root" && where !== "ancestor")
+				request = { ...request, rootIdentity: await identity(blobRoot) };
+			const summary = await auditFileChangePhysical(request);
+			expect(summary.full).toBe(false);
+			expect(summary.metrics.readBytes).toBe(0);
+			// A symlinked .tmp is never followed; lstat sees a link, not a 0700 directory.
+			expect(codes(summary).some((code) => /unsafe|identity|non_private_mode/.test(code))).toBe(
+				true,
+			);
+			expect(codes(summary)).not.toContain("root_identity_mismatch");
+			expect(JSON.stringify(summary)).not.toContain("outside-raw-secret");
+			expect(JSON.stringify(summary)).not.toContain("outside-raw-secret");
+			expect(await readFile(secret)).toEqual(Buffer.from("outside-raw-secret"));
+		},
+	);
 
 	test("FIFO object never blocks or reads; hard links and non-private modes are unknown", async () => {
 		const ref = await put("fifo-target");

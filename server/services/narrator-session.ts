@@ -26,8 +26,8 @@ import { isDanglingReasoningOnlyAssistantMessage } from "@shared/reasoning-conte
 import { parseReplyContext, type ReplyContext } from "@shared/reply-context";
 import {
 	isPreloadedMode,
-	type RoutineModeConfig,
 	resolveEffectiveToolRoutineMode,
+	type RoutineModeConfig,
 	type ToolRoutineMode,
 } from "@shared/routine-modes";
 import {
@@ -165,10 +165,10 @@ import {
 	deliverInboxInjection,
 	flushInboxPublicationBarrier,
 	hasWakeEligibleInboxWork,
-	type InboxWakeOptions,
 	inboxClaim,
 	inboxConsumption,
 	inboxMetadata,
+	type InboxWakeOptions,
 	materializeClaimedInboxUserMessage,
 	peekInbox,
 	persistClaimedUserInput,
@@ -195,8 +195,8 @@ import {
 } from "./agent-runtime/prepare-prefix-request";
 import { RuntimeReadConflictError } from "./agent-runtime/read-conflict";
 import {
-	type RuntimeMailboxRow,
 	resolveRuntimeQueueBackend,
+	type RuntimeMailboxRow,
 } from "./agent-runtime/runtime-queue-port";
 import { lastServedProvider } from "./auto-sticky-source";
 import { backgroundOccupancyStore } from "./background-occupancy-store";
@@ -229,42 +229,6 @@ import {
 } from "./narrator-reply-context";
 import { bumpMessageVersionSync } from "./narrator-runtime-counters";
 import { enrichToolUseBlocks, narratorService, truncateToolIO } from "./narrator-service";
-import { generateQuickTitle, setProvisionalTitleFromUserMessage } from "./narrator-title";
-import { resolveContinueTurnTiming } from "./narrator-turn-timing";
-import {
-	assertOAuthNarratorRuntimeActive,
-	type OAuthNarratorRuntimePolicy,
-} from "./oauth-narrator-runtime-policy";
-import { formatParentInboundMessages } from "./parent-inbound-queue";
-import {
-	migrateLegacyParentInjections,
-	type PendingInjection,
-	projectPendingInjection,
-} from "./parent-injection-queue";
-import { syncNarratorProjectLinksSafely } from "./project-index";
-import { broadcastSpecChanged } from "./spec-broadcast";
-import { drainSpecUpdatesForNarrator } from "./spec-update-queue";
-import { specVfsService } from "./spec-vfs-service";
-import { resolveSubagentModelForRun, subagentRunReasoningEffort } from "./subagent-model";
-import {
-	type ContinuationTarget,
-	type InterruptGuardNote,
-	type NarratorTaskSource,
-	resolveTaskBackend,
-	taskSourceForNarrator,
-} from "./task-source";
-import { buildFinalToolStartAuthorization } from "./tool-final-start-authorization";
-import { mcpToolMarker, parseMcpServerMarker } from "./tool-load-markers";
-import { resolveEffectiveTraits, resolveNarratorRuntimePolicy } from "./trait-layer-service";
-import {
-	createSpecContinuationState,
-	planSpecContinuation,
-	type SpecContinuationCause,
-	type SpecContinuationState,
-} from "./turn-continuation-decisions";
-
-// === In-memory state (imported from narrator-session-state) ===
-
 import type {
 	ActiveNarrator,
 	BufferedExecutionIntent,
@@ -298,6 +262,40 @@ import {
 	withNarratorStartAdmission,
 	withNarratorWorkAdmission,
 } from "./narrator-session-state";
+import { generateQuickTitle, setProvisionalTitleFromUserMessage } from "./narrator-title";
+import { resolveContinueTurnTiming } from "./narrator-turn-timing";
+import {
+	assertOAuthNarratorRuntimeActive,
+	type OAuthNarratorRuntimePolicy,
+} from "./oauth-narrator-runtime-policy";
+import { formatParentInboundMessages } from "./parent-inbound-queue";
+import {
+	migrateLegacyParentInjections,
+	type PendingInjection,
+	projectPendingInjection,
+} from "./parent-injection-queue";
+import { syncNarratorProjectLinksSafely } from "./project-index";
+import { broadcastSpecChanged } from "./spec-broadcast";
+import { drainSpecUpdatesForNarrator } from "./spec-update-queue";
+import { specVfsService } from "./spec-vfs-service";
+import { resolveSubagentModelForRun, subagentRunReasoningEffort } from "./subagent-model";
+import {
+	type ContinuationTarget,
+	type InterruptGuardNote,
+	type NarratorTaskSource,
+	resolveTaskBackend,
+	taskSourceForNarrator,
+} from "./task-source";
+import { buildFinalToolStartAuthorization } from "./tool-final-start-authorization";
+import { mcpToolMarker, parseMcpServerMarker } from "./tool-load-markers";
+// === In-memory state (imported from narrator-session-state) ===
+import { resolveEffectiveTraits, resolveNarratorRuntimePolicy } from "./trait-layer-service";
+import {
+	createSpecContinuationState,
+	planSpecContinuation,
+	type SpecContinuationCause,
+	type SpecContinuationState,
+} from "./turn-continuation-decisions";
 
 export type { PersistedUserImageBlock };
 // Re-exported so existing imports (tests, other services) keep working; the
@@ -382,9 +380,9 @@ function interruptPlannedUpdateRecovery(narratorId: string): boolean {
 // === Imported from extracted modules ===
 
 import {
-	type FileReferenceSnapshot,
 	fileReferenceContentForDisplay,
 	fileReferenceMessageForDisplay,
+	type FileReferenceSnapshot,
 } from "@shared/file-reference";
 import {
 	freezeFileReferenceSnapshots,
@@ -467,8 +465,8 @@ import {
 // Defined next to the snapshot hooks so both loops agree on the set.
 import { buildTreeSnapshotExecutionHooks } from "./tree-snapshot-loop-hooks";
 import {
-	type ContinuationStallState,
 	computeContinuationStallState,
+	type ContinuationStallState,
 } from "./turn-continuation-decisions";
 
 /**
@@ -754,10 +752,10 @@ export function shouldSendQueuedNewInitialMessage(
 ): boolean {
 	return Boolean(
 		initialMessage ||
-			buffered.fileReferences?.length ||
-			buffered.media?.length ||
-			buffered.images?.length ||
-			buffered.textFiles?.length,
+		buffered.fileReferences?.length ||
+		buffered.media?.length ||
+		buffered.images?.length ||
+		buffered.textFiles?.length,
 	);
 }
 
@@ -4041,8 +4039,8 @@ async function feedMessageUnlocked(
 			mailboxStartsHumanTurn(claimedInput) &&
 			Boolean(
 				internalOptions?.bufferedId ||
-					internalOptions?.bufferedRow ||
-					internalOptions?.humanReplyContext,
+				internalOptions?.bufferedRow ||
+				internalOptions?.humanReplyContext,
 			);
 		// A scheduled mailbox null is anonymous, even when the prior run had a user.
 		userId = scheduledTaskId ? (accepted.createdBy ?? null) : (accepted.createdBy ?? userId);
@@ -4695,12 +4693,7 @@ export async function createNarratorForPlugin(
 			model: input.model,
 			cwd: input.cwd ?? parent.cwd ?? ".",
 			permissionMode: input.permissionMode as
-				| "default"
-				| "acceptEdits"
-				| "bypassPermissions"
-				| "readOnly"
-				| "dontAsk"
-				| undefined,
+				"default" | "acceptEdits" | "bypassPermissions" | "readOnly" | "dontAsk" | undefined,
 			planReflectionAutoApproveOverride: input.planReflectionAutoApproveOverride,
 		});
 		return {
@@ -4753,9 +4746,8 @@ async function pluginSpecRoute(
 	narratorId: string,
 	command: "tasks" | "fence",
 ): Promise<"spec" | "outline"> {
-	const { assertSpecTasksUsed, readTaskBackend, readTaskSession, waitForSpecImport } = await import(
-		"./task-source/backend"
-	);
+	const { assertSpecTasksUsed, readTaskBackend, readTaskSession, waitForSpecImport } =
+		await import("./task-source/backend");
 	// An import under way decides where the session's tasks are: the command waits for it (a
 	// moment), then goes there (outline P2 PR 12b).
 	await waitForSpecImport(narratorId);
@@ -4886,9 +4878,8 @@ export async function setSpecBehaviorFenceForPlugin(
 	} catch {
 		// Fence may not exist yet; treat as empty.
 	}
-	const { TEAM_SOP_CLOSE, TEAM_SOP_OPEN, fenceWithoutFirstPluginSop } = await import(
-		"./behavior-fence-sop"
-	);
+	const { TEAM_SOP_CLOSE, TEAM_SOP_OPEN, fenceWithoutFirstPluginSop } =
+		await import("./behavior-fence-sop");
 	const withoutSop = fenceWithoutFirstPluginSop(current);
 	const body = text.trim();
 	let next: string;
@@ -5116,12 +5107,7 @@ export async function addOutlineTaskForPlugin(
  * R1); or the continuation declined all the same (`not_started`).
  */
 export type PluginTaskNotStarted =
-	| "finished"
-	| "busy"
-	| "plan_mode"
-	| "continuation_off"
-	| "continuation_mode"
-	| "not_started";
+	"finished" | "busy" | "plan_mode" | "continuation_off" | "continuation_mode" | "not_started";
 
 async function pluginStartBlocker(
 	narratorId: string,
@@ -5414,9 +5400,8 @@ export async function recoverPendingQuestionAnswerDeliveries(
 	options: { signal?: AbortSignal } = {},
 ): Promise<number> {
 	if (getNarratorMessageRefsPort()) return 0;
-	const { getAsyncQuestionExecutionPrincipal, getBoundedQuestionReceipt } = await import(
-		"./narrator-question-service"
-	);
+	const { getAsyncQuestionExecutionPrincipal, getBoundedQuestionReceipt } =
+		await import("./narrator-question-service");
 	const narratorRowid = sql<number>`${narrators}.rowid`;
 	const questionRowid = sql<number>`${narratorQuestions}.rowid`;
 	// Startup recovery: every page is a Worker read under the caller's signal. Scheduling is
@@ -5628,9 +5613,7 @@ function readQuestionReceiptState(
 type QuestionReceiptState = Awaited<ReturnType<typeof readQuestionReceiptState>>;
 function questionReceiptAdopted(
 	row:
-		| Pick<NonNullable<QuestionReceiptState>, "refAdoptedAt" | "mailboxAdoptedAt">
-		| null
-		| undefined,
+		Pick<NonNullable<QuestionReceiptState>, "refAdoptedAt" | "mailboxAdoptedAt"> | null | undefined,
 ): boolean {
 	return row?.refAdoptedAt != null || row?.mailboxAdoptedAt != null;
 }
@@ -5705,9 +5688,8 @@ export async function retryDeferredQuestionAnswerDeliveries(
 	locale: Locale = "en",
 ): Promise<number> {
 	if (getNarratorMessageRefsPort()) return 0;
-	const { getAsyncQuestionExecutionPrincipal, getBoundedQuestionReceipt } = await import(
-		"./narrator-question-service"
-	);
+	const { getAsyncQuestionExecutionPrincipal, getBoundedQuestionReceipt } =
+		await import("./narrator-question-service");
 	const pending = await readQuery(
 		db
 			.select({ id: narratorQuestions.id, messageId: narratorQuestions.answerMessageId })
@@ -6881,11 +6863,7 @@ const NON_RERUNNABLE_TOOL_NAMES = new Set([
 const RERUNNABLE_DECIDED_BY = new Set(["user", "aborted"]);
 
 export type ReExecuteDeniedReason =
-	| "not_found"
-	| "not_denied"
-	| "not_latest_turn"
-	| "not_rerunnable_tool"
-	| "narrator_busy";
+	"not_found" | "not_denied" | "not_latest_turn" | "not_rerunnable_tool" | "narrator_busy";
 
 export type ReExecuteDeniedResult =
 	| { ok: true; shouldContinue?: boolean; errorMessage?: string }
@@ -7195,9 +7173,8 @@ async function reExecuteDeniedToolCallUnlocked(
 					input: toolInput,
 				});
 
-				const { createDurableMediaReferences, executePersistedToolAfterReflections } = await import(
-					"../lib/agent/loop"
-				);
+				const { createDurableMediaReferences, executePersistedToolAfterReflections } =
+					await import("../lib/agent/loop");
 				const toolName = toolCall.toolName;
 				const reflectionHistory = await buildRuntimeHistory({
 					narratorId,
@@ -7242,9 +7219,8 @@ async function reExecuteDeniedToolCallUnlocked(
 					rootTurnId: codexLineage?.rootTurnId,
 					stickySessionSeed: narratorStickySessionSeed(narrator),
 					beforeProviderRequest: async () => {
-						const { ensureConversationIdentityPersisted } = await import(
-							"./narrator-conversation-identity"
-						);
+						const { ensureConversationIdentityPersisted } =
+							await import("./narrator-conversation-identity");
 						await ensureConversationIdentityPersisted(narratorId, active);
 					},
 					model: active.model,
@@ -10485,12 +10461,12 @@ export async function recoverStaleToolCallsOnStartup(
 export async function recoverOnStartup(
 	protection: NarratorStartupProtectionSets = {},
 ): Promise<void> {
-	// biome-ignore lint/suspicious/noExplicitAny: globalThis symbol key
+	// globalThis symbol key
 	if ((globalThis as any)[HOT_RELOAD_GUARD]) {
 		logger.info("Skipping narrator recovery (hot reload detected)");
 		return;
 	}
-	// biome-ignore lint/suspicious/noExplicitAny: globalThis symbol key
+	// globalThis symbol key
 	(globalThis as any)[HOT_RELOAD_GUARD] = true;
 
 	// A restart invalidates attempt-bound approval authority, including approved
@@ -10771,9 +10747,8 @@ export async function resolveOptionalToolState(
 
 	// Layered, so the UI reports a project/user-level deny as disabled_by_trait
 	// instead of claiming the tool is merely not loaded.
-	const { resolveEffectiveTraits, resolveNarratorProjectId } = await import(
-		"./trait-layer-service"
-	);
+	const { resolveEffectiveTraits, resolveNarratorProjectId } =
+		await import("./trait-layer-service");
 	const narratorProjectId = await resolveNarratorProjectId(narrator);
 
 	// Same project layer the session build uses, so this never reports a state the

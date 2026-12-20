@@ -684,23 +684,25 @@ describe("source history rewrites retain lazy readers", () => {
 		);
 	});
 
-	test.each([
-		"update",
-		"delete",
-	])("compact %s retains the lazy child's original marker", async (action) => {
-		await seedParentWithCompact();
-		const child = await narratorService.forkNarrator("parent", null, { inheritMode: "full" });
-		if (action === "update")
-			await narratorMessageQueries.updateCompactSummary("parent", "parent-compact", "changed");
-		else await narratorMessageQueries.deleteCompactMessage("parent", "parent-compact");
-		expect((await lazyStateOf(child.id))?.refsBackfillCursor).toBe(4);
-		await ensureAllRefsMaterialized(child.id);
-		const refs = await refsOf(child.id);
-		expect(refs.filter((ref) => ref.seq === 4)).toEqual([{ messageId: "parent-compact", seq: 4 }]);
-		expect(
-			await narratorMessageQueries.getCompactSummary(child.id, "parent-compact"),
-		).toMatchObject({ summary: "summary" });
-	});
+	test.each(["update", "delete"])(
+		"compact %s retains the lazy child's original marker",
+		async (action) => {
+			await seedParentWithCompact();
+			const child = await narratorService.forkNarrator("parent", null, { inheritMode: "full" });
+			if (action === "update")
+				await narratorMessageQueries.updateCompactSummary("parent", "parent-compact", "changed");
+			else await narratorMessageQueries.deleteCompactMessage("parent", "parent-compact");
+			expect((await lazyStateOf(child.id))?.refsBackfillCursor).toBe(4);
+			await ensureAllRefsMaterialized(child.id);
+			const refs = await refsOf(child.id);
+			expect(refs.filter((ref) => ref.seq === 4)).toEqual([
+				{ messageId: "parent-compact", seq: 4 },
+			]);
+			expect(
+				await narratorMessageQueries.getCompactSummary(child.id, "parent-compact"),
+			).toMatchObject({ summary: "summary" });
+		},
+	);
 
 	test("a child revert reservation prevents source deletion without changing child refs/cursor", async () => {
 		await seedParentWithCompact();

@@ -19,12 +19,7 @@ export type TaskReflectionDecision =
 export const TASK_REFLECTION_TYPE = "task_reflection";
 
 export type TaskReflectionStatus =
-	| "running"
-	| "awaiting_user"
-	| "confirmed"
-	| "cancelled"
-	| "failed"
-	| "aborted";
+	"running" | "awaiting_user" | "confirmed" | "cancelled" | "failed" | "aborted";
 
 export type TaskReflectionDecidedBy = "reflection" | "user";
 

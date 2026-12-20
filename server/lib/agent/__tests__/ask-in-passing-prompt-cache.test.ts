@@ -36,7 +36,7 @@ async function capture(
 		defaultModel: "gpt-5.3-codex",
 		apiMode,
 		...(apiMode === "codex" ? { codexWebSocket: false } : {}),
-		// biome-ignore lint/suspicious/noExplicitAny: test config subset
+		// test config subset
 	} as any);
 	let captured: Captured | undefined;
 	const realFetch = globalThis.fetch;
@@ -51,7 +51,7 @@ async function capture(
 				? 'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
 				: 'data: {"type":"response.completed","response":{"output":[]}}\n\n';
 		return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } });
-		// biome-ignore lint/suspicious/noExplicitAny: fetch stub
+		// fetch stub
 	}) as any;
 	try {
 		for await (const _event of provider.chat({
@@ -132,18 +132,18 @@ describe("an aside reads its host's prompt cache", () => {
 		});
 	});
 
-	test.each([
-		"responses",
-		"completions",
-	] as const)("%s relays route by the borrowed key", async (apiMode) => {
-		const aside = await capture(apiMode, {
-			conversationId: "aside-conversation",
-			promptCacheKey: "host-conversation",
-			history: hostHistory,
-			content: "What does fusing mean here?",
-		});
-		expect(aside.body.prompt_cache_key).toBe("host-conversation");
-	});
+	test.each(["responses", "completions"] as const)(
+		"%s relays route by the borrowed key",
+		async (apiMode) => {
+			const aside = await capture(apiMode, {
+				conversationId: "aside-conversation",
+				promptCacheKey: "host-conversation",
+				history: hostHistory,
+				content: "What does fusing mean here?",
+			});
+			expect(aside.body.prompt_cache_key).toBe("host-conversation");
+		},
+	);
 
 	test("without a borrowed key the conversation is its own cache key", async () => {
 		const host = await capture("codex", {

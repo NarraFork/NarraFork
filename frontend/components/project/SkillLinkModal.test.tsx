@@ -418,60 +418,60 @@ describe("skill link dialog", () => {
 		expect(requests).toHaveLength(0);
 	});
 
-	test.each([
-		"create",
-		"update",
-	])("%s trims the URL, submits once and blocks editing and all close paths while pending", async (kind) => {
-		await renderModal({ skill: kind === "update" ? skill : undefined });
-		await enter(`  ${url}  `);
-		if (kind === "update") await click("skillLinkConfirmOverwrite");
-		await submit(2);
-		expect(requests).toHaveLength(1);
-		expect(requests[0].kind).toBe(kind);
-		expect(requests[0].projectId).toBeUndefined();
-		expect(requests[0].input).toEqual({
-			...(kind === "update" ? { name: skill.name } : {}),
-			url,
-			signal: requests[0].input.signal,
-		});
-		expect(requests[0].input.signal.aborted).toBe(false);
-		expect(button("skillLinkPending").disabled).toBe(true);
-		expect(button("cancel").disabled).toBe(true);
-		if (kind === "update") expect(button("skillLinkConfirmOverwrite").disabled).toBe(true);
-		expect(
-			container.querySelector('[data-input="skillLinkUrl"]')?.getAttribute("data-disabled"),
-		).toBe("true");
-		for (const attribute of ["data-close-outside", "data-close-escape", "data-close-button"]) {
-			expect(container.querySelector("[data-modal]")?.getAttribute(attribute)).toBe("false");
-		}
-		expect(container.textContent).toContain("skillLinkInterruptedHint");
-		await click("cancel");
-		await click("modal-close");
-		await submit();
-		expect(requests).toHaveLength(1);
-		expect(close).not.toHaveBeenCalled();
-	});
+	test.each(["create", "update"])(
+		"%s trims the URL, submits once and blocks editing and all close paths while pending",
+		async (kind) => {
+			await renderModal({ skill: kind === "update" ? skill : undefined });
+			await enter(`  ${url}  `);
+			if (kind === "update") await click("skillLinkConfirmOverwrite");
+			await submit(2);
+			expect(requests).toHaveLength(1);
+			expect(requests[0].kind).toBe(kind);
+			expect(requests[0].projectId).toBeUndefined();
+			expect(requests[0].input).toEqual({
+				...(kind === "update" ? { name: skill.name } : {}),
+				url,
+				signal: requests[0].input.signal,
+			});
+			expect(requests[0].input.signal.aborted).toBe(false);
+			expect(button("skillLinkPending").disabled).toBe(true);
+			expect(button("cancel").disabled).toBe(true);
+			if (kind === "update") expect(button("skillLinkConfirmOverwrite").disabled).toBe(true);
+			expect(
+				container.querySelector('[data-input="skillLinkUrl"]')?.getAttribute("data-disabled"),
+			).toBe("true");
+			for (const attribute of ["data-close-outside", "data-close-escape", "data-close-button"]) {
+				expect(container.querySelector("[data-modal]")?.getAttribute(attribute)).toBe("false");
+			}
+			expect(container.textContent).toContain("skillLinkInterruptedHint");
+			await click("cancel");
+			await click("modal-close");
+			await submit();
+			expect(requests).toHaveLength(1);
+			expect(close).not.toHaveBeenCalled();
+		},
+	);
 
-	test.each([
-		"create",
-		"update",
-	])("failed %s preserves URL and error and permits an explicit retry", async (kind) => {
-		await renderModal({ skill: kind === "update" ? skill : undefined, projectId: "project-a" });
-		await enter(` ${url} `);
-		if (kind === "update") await click("skillLinkConfirmOverwrite");
-		await submit();
-		await act(async () => requests[0].reject(new Error("Skill URL not found")));
-		expect(value()).toBe(` ${url} `);
-		expect(container.querySelector('[role="alert"]')?.textContent).toBe("Skill URL not found");
-		if (kind === "update")
-			expect(button("skillLinkConfirmOverwrite").getAttribute("data-checked")).toBe("true");
-		expect(button(kind === "update" ? "updateSkillFromLink" : "createSkillFromLink").disabled).toBe(
-			false,
-		);
-		expect(close).not.toHaveBeenCalled();
-		await submit();
-		expect(requests).toHaveLength(2);
-	});
+	test.each(["create", "update"])(
+		"failed %s preserves URL and error and permits an explicit retry",
+		async (kind) => {
+			await renderModal({ skill: kind === "update" ? skill : undefined, projectId: "project-a" });
+			await enter(` ${url} `);
+			if (kind === "update") await click("skillLinkConfirmOverwrite");
+			await submit();
+			await act(async () => requests[0].reject(new Error("Skill URL not found")));
+			expect(value()).toBe(` ${url} `);
+			expect(container.querySelector('[role="alert"]')?.textContent).toBe("Skill URL not found");
+			if (kind === "update")
+				expect(button("skillLinkConfirmOverwrite").getAttribute("data-checked")).toBe("true");
+			expect(
+				button(kind === "update" ? "updateSkillFromLink" : "createSkillFromLink").disabled,
+			).toBe(false);
+			expect(close).not.toHaveBeenCalled();
+			await submit();
+			expect(requests).toHaveLength(2);
+		},
+	);
 
 	test("uses a localized fallback, clears errors when editing and wraps long explanatory/error text", async () => {
 		await renderModal({ skill });
@@ -490,52 +490,51 @@ describe("skill link dialog", () => {
 		expect(container.querySelector('[role="alert"]')).toBeNull();
 	});
 
-	test.each([
-		"create",
-		"update",
-	])("successful %s closes and does not retain URL or confirmation on reopening", async (kind) => {
-		const props = { skill: kind === "update" ? skill : undefined };
-		await renderModal(props);
-		await ready(kind === "update");
-		await submit();
-		await act(async () => requests[0].resolve(result));
-		expect(close).toHaveBeenCalledTimes(1);
-		await renderModal({ ...props, opened: false });
-		await renderModal(props);
-		expect(value()).toBe("");
-		expect(button(kind === "update" ? "updateSkillFromLink" : "createSkillFromLink").disabled).toBe(
-			true,
-		);
-	});
+	test.each(["create", "update"])(
+		"successful %s closes and does not retain URL or confirmation on reopening",
+		async (kind) => {
+			const props = { skill: kind === "update" ? skill : undefined };
+			await renderModal(props);
+			await ready(kind === "update");
+			await submit();
+			await act(async () => requests[0].resolve(result));
+			expect(close).toHaveBeenCalledTimes(1);
+			await renderModal({ ...props, opened: false });
+			await renderModal(props);
+			expect(value()).toBe("");
+			expect(
+				button(kind === "update" ? "updateSkillFromLink" : "createSkillFromLink").disabled,
+			).toBe(true);
+		},
+	);
 
-	test.each([
-		"project",
-		"skill",
-		"mode",
-	])("changing %s aborts and ignores old success while the new form is pending", async (change) => {
-		await renderModal({ projectId: "project-a", skill });
-		await ready();
-		await submit();
-		const oldRequest = requests[0];
-		await renderModal({
-			projectId: change === "project" ? "project-b" : "project-a",
-			skill:
-				change === "mode"
-					? undefined
-					: change === "skill"
-						? { ...skill, name: "next-skill" }
-						: skill,
-		});
-		expect(oldRequest.input.signal.aborted).toBe(true);
-		expect(value()).toBe("");
-		await ready(change !== "mode");
-		await submit();
-		await act(async () => oldRequest.resolve(result));
-		expect(close).not.toHaveBeenCalled();
-		expect(button("skillLinkPending").disabled).toBe(true);
-		await act(async () => requests[1].resolve(result));
-		expect(close).toHaveBeenCalledTimes(1);
-	});
+	test.each(["project", "skill", "mode"])(
+		"changing %s aborts and ignores old success while the new form is pending",
+		async (change) => {
+			await renderModal({ projectId: "project-a", skill });
+			await ready();
+			await submit();
+			const oldRequest = requests[0];
+			await renderModal({
+				projectId: change === "project" ? "project-b" : "project-a",
+				skill:
+					change === "mode"
+						? undefined
+						: change === "skill"
+							? { ...skill, name: "next-skill" }
+							: skill,
+			});
+			expect(oldRequest.input.signal.aborted).toBe(true);
+			expect(value()).toBe("");
+			await ready(change !== "mode");
+			await submit();
+			await act(async () => oldRequest.resolve(result));
+			expect(close).not.toHaveBeenCalled();
+			expect(button("skillLinkPending").disabled).toBe(true);
+			await act(async () => requests[1].resolve(result));
+			expect(close).toHaveBeenCalledTimes(1);
+		},
+	);
 
 	test("a scope change discards the old error and ignores late failure", async () => {
 		await renderModal({ projectId: "project-a" });
@@ -549,27 +548,25 @@ describe("skill link dialog", () => {
 		expect(close).not.toHaveBeenCalled();
 	});
 
-	test.each([
-		"closed",
-		"disabled",
-		"unsupported",
-		"unmounted",
-	])("%s cancels waiting and ignores late results", async (change) => {
-		await renderModal({ skill });
-		await ready();
-		await submit();
-		if (change === "unmounted") await act(async () => root.render(null));
-		else
-			await renderModal({
-				skill: { ...skill, canUpdateFromUrl: change !== "unsupported" },
-				opened: change !== "closed",
-				enabled: change !== "disabled",
-			});
-		expect(requests[0].input.signal.aborted).toBe(true);
-		expect(container.querySelector("form")).toBeNull();
-		await act(async () => requests[0].resolve(result));
-		expect(close).not.toHaveBeenCalled();
-	});
+	test.each(["closed", "disabled", "unsupported", "unmounted"])(
+		"%s cancels waiting and ignores late results",
+		async (change) => {
+			await renderModal({ skill });
+			await ready();
+			await submit();
+			if (change === "unmounted") await act(async () => root.render(null));
+			else
+				await renderModal({
+					skill: { ...skill, canUpdateFromUrl: change !== "unsupported" },
+					opened: change !== "closed",
+					enabled: change !== "disabled",
+				});
+			expect(requests[0].input.signal.aborted).toBe(true);
+			expect(container.querySelector("form")).toBeNull();
+			await act(async () => requests[0].resolve(result));
+			expect(close).not.toHaveBeenCalled();
+		},
+	);
 
 	test("unsupported skill, disabled management or missing project scope cannot start a request", async () => {
 		await renderModal({ skill: { name: "external" } });
@@ -647,26 +644,26 @@ describe("skill card entries", () => {
 		expect(requests[1].input.name).toBe(skill.name);
 	});
 
-	test.each([
-		"create",
-		"update",
-	])("project changes cancel old %s and do not reopen a dialog", async (kind) => {
-		projectSkills = [skill];
-		await act(async () => root.render(<ProjectSkillsManager projectId="project-a" />));
-		const entry = kind === "update" ? "updateSkillFromLink" : "addSkill";
-		await click(entry);
-		if (kind === "create") await click("skillAddLink");
-		await ready(kind === "update");
-		await submit();
-		await act(async () => root.render(<ProjectSkillsManager projectId="project-b" />));
-		expect(requests[0].input.signal.aborted).toBe(true);
-		expect(container.querySelector("form")).toBeNull();
-		await click(entry);
-		if (kind === "create") await click("skillAddLink");
-		expect(value()).toBe("");
-		await act(async () => requests[0].resolve(result));
-		expect(container.querySelector("form")).not.toBeNull();
-	});
+	test.each(["create", "update"])(
+		"project changes cancel old %s and do not reopen a dialog",
+		async (kind) => {
+			projectSkills = [skill];
+			await act(async () => root.render(<ProjectSkillsManager projectId="project-a" />));
+			const entry = kind === "update" ? "updateSkillFromLink" : "addSkill";
+			await click(entry);
+			if (kind === "create") await click("skillAddLink");
+			await ready(kind === "update");
+			await submit();
+			await act(async () => root.render(<ProjectSkillsManager projectId="project-b" />));
+			expect(requests[0].input.signal.aborted).toBe(true);
+			expect(container.querySelector("form")).toBeNull();
+			await click(entry);
+			if (kind === "create") await click("skillAddLink");
+			expect(value()).toBe("");
+			await act(async () => requests[0].resolve(result));
+			expect(container.querySelector("form")).not.toBeNull();
+		},
+	);
 
 	test("project inherits disabled management and cancels when its outer modal closes", async () => {
 		projectSkills = [skill];

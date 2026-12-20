@@ -42,12 +42,7 @@ export interface RevertJournalPage<T, C> {
 	nextCursor: C | null;
 }
 export type RevertFileStatus =
-	| "applied"
-	| "unchanged"
-	| "conflict"
-	| "failed"
-	| "unknown"
-	| "not_attempted";
+	"applied" | "unchanged" | "conflict" | "failed" | "unknown" | "not_attempted";
 export interface RevertFileResult {
 	status: RevertFileStatus;
 	reason: string | null;

@@ -40,9 +40,8 @@ mock.module("@frontend/hooks/usePlatform", () => ({
 	useUploadCapability: () => ({ serveAvatars: { supported: false } }),
 }));
 
-const { injectUserBubbleHeader, injectUserBubbleIsSelf, resolveBubbleIsSelf } = await import(
-	"./vlist-user-bubble-header"
-);
+const { injectUserBubbleHeader, injectUserBubbleIsSelf, resolveBubbleIsSelf } =
+	await import("./vlist-user-bubble-header");
 
 const CREATOR = { id: "u1", username: "alice", avatarColor: "#f00", avatarImageId: null };
 

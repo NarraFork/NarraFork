@@ -761,11 +761,7 @@ export function mapEffortParam(
 				? ANTHROPIC_EFFORT_TIERS_WITH_XHIGH
 				: ANTHROPIC_EFFORT_TIERS;
 	return clampReasoningEffort(reasoningEffort as ReasoningEffort, supported) as
-		| "low"
-		| "medium"
-		| "high"
-		| "xhigh"
-		| "max";
+		"low" | "medium" | "high" | "xhigh" | "max";
 }
 
 // === SSE event types ===

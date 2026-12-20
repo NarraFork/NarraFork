@@ -10,13 +10,13 @@
 import { useNarratorBaseBranches } from "@frontend/hooks/useNarratorBaseBranches";
 import { useProject } from "@frontend/hooks/useProjects";
 import { useUpgradeToTeam } from "@frontend/hooks/useTeams";
-import type { UpgradeToTeamPayload } from "@frontend/lib/api/teams";
 import { describeApiError } from "@frontend/lib/api-error";
+import type { UpgradeToTeamPayload } from "@frontend/lib/api/teams";
 import { Alert, Button, Group, Modal, Stack, Text } from "@mantine/core";
 import type { TeamDetail } from "@shared/project-teams";
 import { useTranslation } from "react-i18next";
-import { TeamCreateFields, useTeamDraft } from "./TeamCreateFields";
 import { upgradeDefaultBase } from "./team-draft";
+import { TeamCreateFields, useTeamDraft } from "./TeamCreateFields";
 
 type Translate = ReturnType<typeof useTranslation>["t"];
 

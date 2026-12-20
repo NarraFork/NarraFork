@@ -103,28 +103,34 @@ describe("provider-independent file material", () => {
 		[{ startLineNumber: 10, startColumn: 1, endLineNumber: 21, endColumn: 1 }, "#L10-L20"],
 		[{ startLineNumber: 10, startColumn: 3, endLineNumber: 12, endColumn: 2 }, "#L10-L12"],
 		[{ startLineNumber: 10, startColumn: 3, endLineNumber: 10, endColumn: 7 }, "#L10"],
-	] as Array<
-		[FileSelection | undefined, string]
-	>)("formats exclusive selection %j as an agent-compatible line link", (selection, fragment) => {
-		const data = snapshot();
-		data.reference = { ...data.reference, deviceId: "local", path: "/repo/src/中文.ts", selection };
-		const before = structuredClone(data);
-		const projected = projectFileReferenceText("inspect", [data]);
-		const links = headerLinks(projected);
-		expect(links).toHaveLength(1);
-		expect(links[0].href).toBe(
-			`nf-file://open?device=local&path=%2Frepo%2Fsrc%2F%E4%B8%AD%E6%96%87.ts${fragment}`,
-		);
-		const target = fileTargetFromHref(links[0].href);
-		expect(target?.deviceId).toBe("local");
-		expect(target?.path).toBe(data.reference.path);
-		if (!selection) expect(target?.selection).toBeUndefined();
-		else
-			expect(projected).toContain(
-				`${selection.startLineNumber}:${selection.startColumn}–${selection.endLineNumber}:${selection.endColumn} (end exclusive)`,
+	] as Array<[FileSelection | undefined, string]>)(
+		"formats exclusive selection %j as an agent-compatible line link",
+		(selection, fragment) => {
+			const data = snapshot();
+			data.reference = {
+				...data.reference,
+				deviceId: "local",
+				path: "/repo/src/中文.ts",
+				selection,
+			};
+			const before = structuredClone(data);
+			const projected = projectFileReferenceText("inspect", [data]);
+			const links = headerLinks(projected);
+			expect(links).toHaveLength(1);
+			expect(links[0].href).toBe(
+				`nf-file://open?device=local&path=%2Frepo%2Fsrc%2F%E4%B8%AD%E6%96%87.ts${fragment}`,
 			);
-		expect(data).toEqual(before);
-	});
+			const target = fileTargetFromHref(links[0].href);
+			expect(target?.deviceId).toBe("local");
+			expect(target?.path).toBe(data.reference.path);
+			if (!selection) expect(target?.selection).toBeUndefined();
+			else
+				expect(projected).toContain(
+					`${selection.startLineNumber}:${selection.startColumn}–${selection.endLineNumber}:${selection.endColumn} (end exclusive)`,
+				);
+			expect(data).toEqual(before);
+		},
+	);
 
 	test.each([
 		"/repo/src/中文 &name[草稿](副本 100%).ts",

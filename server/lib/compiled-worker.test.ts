@@ -402,117 +402,118 @@ interface CompiledProbeResult {
 	nfHome: string;
 }
 
-test.each([
-	"local runtime API",
-	"release CLI",
-] as const)("%s embeds a runnable worker and bounds missing-entry failure outside the source cwd", async (recipe) => {
-	// Keep both compile entrypoints under server/, just like the real application.
-	const sourceDir = await mkdtemp(join(import.meta.dir, ".compiled-worker-probe-"));
-	let artifacts: string | undefined;
-	try {
-		artifacts = await mkdtemp(join(tmpdir(), "nf-worker-layout-"));
-		const cwd = join(artifacts, "empty-cwd");
-		const home = join(artifacts, "home");
-		await mkdir(cwd);
-		await mkdir(home);
-		const env = { ...process.env, HOME: home, USERPROFILE: home, NARRAFORK_HOME: home };
-		const probe = join(sourceDir, "probe.ts");
-		await writeFile(probe, probeSource);
-		const driver = join(sourceDir, "compile.ts");
-		await writeFile(
-			driver,
-			`import { compileRuntimeBundle } from ${JSON.stringify(join(project, "scripts/lib/runtime-compiler.ts"))};
+test.each(["local runtime API", "release CLI"] as const)(
+	"%s embeds a runnable worker and bounds missing-entry failure outside the source cwd",
+	async (recipe) => {
+		// Keep both compile entrypoints under server/, just like the real application.
+		const sourceDir = await mkdtemp(join(import.meta.dir, ".compiled-worker-probe-"));
+		let artifacts: string | undefined;
+		try {
+			artifacts = await mkdtemp(join(tmpdir(), "nf-worker-layout-"));
+			const cwd = join(artifacts, "empty-cwd");
+			const home = join(artifacts, "home");
+			await mkdir(cwd);
+			await mkdir(home);
+			const env = { ...process.env, HOME: home, USERPROFILE: home, NARRAFORK_HOME: home };
+			const probe = join(sourceDir, "probe.ts");
+			await writeFile(probe, probeSource);
+			const driver = join(sourceDir, "compile.ts");
+			await writeFile(
+				driver,
+				`import { compileRuntimeBundle } from ${JSON.stringify(join(project, "scripts/lib/runtime-compiler.ts"))};
 await compileRuntimeBundle({ ...JSON.parse(process.argv[2]), modules: new Map() });`,
-		);
-		const binaries: string[] = [];
-		for (const present of [true, false]) {
-			const binary = join(
-				artifacts,
-				`probe-${present}${process.platform === "win32" ? ".exe" : ""}`,
 			);
-			binaries.push(binary);
-			const entrypoints = [
-				probe,
-				...(present ? [join(project, "server/services/git-untracked-line-worker.ts")] : []),
-			];
-			const args =
-				recipe === "local runtime API"
-					? [
-							driver,
-							JSON.stringify({
-								root: project,
-								entrypoints,
-								outfile: binary,
-								buildId: "compiled-worker-layout-test",
-								repository: "test/compiled-worker",
-							}),
-						]
-					: ["build", ...entrypoints, ...compiledBuildArguments(), "--outfile", binary];
-			await exec(process.execPath, args, {
-				cwd: project,
-				env,
-				timeout: 60_000,
-				maxBuffer: 256 * 1024,
-			});
-		}
-		// Source mode must still use its one real file URL, independently of process.cwd().
-		const sourceRun = await exec(process.execPath, [probe], {
-			cwd,
-			env,
-			timeout: 10_000,
-			maxBuffer: 32 * 1024,
-		});
-		const sourceResult = JSON.parse(sourceRun.stdout.trim()) as CompiledProbeResult;
-		expect(sourceResult.compiled).toBe(false);
-		expect(sourceResult.ok).toBe(true);
-		expect(sourceResult.specifiers).toHaveLength(1);
-		expect(sourceResult.specifier).toBe(
-			pathToFileURL(join(project, "server/services/git-untracked-line-worker.ts")).href,
-		);
-		await rm(sourceDir, { recursive: true, force: true });
-		expect(await readdir(cwd)).toEqual([]);
-		for (const [index, binary] of binaries.entries()) {
-			const { stdout } = await exec(binary, [], {
+			const binaries: string[] = [];
+			for (const present of [true, false]) {
+				const binary = join(
+					artifacts,
+					`probe-${present}${process.platform === "win32" ? ".exe" : ""}`,
+				);
+				binaries.push(binary);
+				const entrypoints = [
+					probe,
+					...(present ? [join(project, "server/services/git-untracked-line-worker.ts")] : []),
+				];
+				const args =
+					recipe === "local runtime API"
+						? [
+								driver,
+								JSON.stringify({
+									root: project,
+									entrypoints,
+									outfile: binary,
+									buildId: "compiled-worker-layout-test",
+									repository: "test/compiled-worker",
+								}),
+							]
+						: ["build", ...entrypoints, ...compiledBuildArguments(), "--outfile", binary];
+				await exec(process.execPath, args, {
+					cwd: project,
+					env,
+					timeout: 60_000,
+					maxBuffer: 256 * 1024,
+				});
+			}
+			// Source mode must still use its one real file URL, independently of process.cwd().
+			const sourceRun = await exec(process.execPath, [probe], {
 				cwd,
 				env,
 				timeout: 10_000,
 				maxBuffer: 32 * 1024,
 			});
-			const result = JSON.parse(stdout.trim()) as CompiledProbeResult;
-			expect(result.compiled).toBe(true);
-			expect(result.cwd).toBe(cwd);
-			expect(result.home).toBe(home);
-			expect(result.nfHome).toBe(home);
-			expect(result.closed).toBe(true);
-			expect(result.exits).toHaveLength(result.created);
-			expect(result.specifiers).toHaveLength(3);
-			if (index === 0) {
-				expect(result.ok, JSON.stringify(result)).toBe(true);
-				if (!result.specifier) throw new Error("Compiled probe returned no worker entry");
-				// Both small graphs use the common server/ root, not the full app's repo root.
-				expect(result.specifier).toContain("/root/services/git-untracked-line-worker.js");
-				expect(result.specifier).toBe(result.specifiers[0]);
-				expect(result.attemptsBeforeCache).toBe(1);
-				const entry = String(workerEntryFromSpecifier(result.specifier));
-				expect(result.message).toEqual({
-					value: { complete: true, files: [], readFiles: 0, readBytes: 0 },
+			const sourceResult = JSON.parse(sourceRun.stdout.trim()) as CompiledProbeResult;
+			expect(sourceResult.compiled).toBe(false);
+			expect(sourceResult.ok).toBe(true);
+			expect(sourceResult.specifiers).toHaveLength(1);
+			expect(sourceResult.specifier).toBe(
+				pathToFileURL(join(project, "server/services/git-untracked-line-worker.ts")).href,
+			);
+			await rm(sourceDir, { recursive: true, force: true });
+			expect(await readdir(cwd)).toEqual([]);
+			for (const [index, binary] of binaries.entries()) {
+				const { stdout } = await exec(binary, [], {
+					cwd,
+					env,
+					timeout: 10_000,
+					maxBuffer: 32 * 1024,
 				});
-				expect(result.posts.filter((post) => post.action !== "ping")).toEqual([
-					{ entry, action: "read" },
-				]);
-				expect(result.attempts).toEqual([entry, entry]);
-			} else {
-				expect(result.ok).toBe(false);
-				expect(result.error).toContain("No worker entry loaded");
-				expect(result.elapsedMs).toBeLessThan(3_000);
-				expect(result.attempts).toEqual(
-					result.specifiers.map((specifier) => String(workerEntryFromSpecifier(specifier))),
-				);
-				expect(result.posts.every((post) => post.action === "ping")).toBe(true);
+				const result = JSON.parse(stdout.trim()) as CompiledProbeResult;
+				expect(result.compiled).toBe(true);
+				expect(result.cwd).toBe(cwd);
+				expect(result.home).toBe(home);
+				expect(result.nfHome).toBe(home);
+				expect(result.closed).toBe(true);
+				expect(result.exits).toHaveLength(result.created);
+				expect(result.specifiers).toHaveLength(3);
+				if (index === 0) {
+					expect(result.ok, JSON.stringify(result)).toBe(true);
+					if (!result.specifier) throw new Error("Compiled probe returned no worker entry");
+					// Both small graphs use the common server/ root, not the full app's repo root.
+					expect(result.specifier).toContain("/root/services/git-untracked-line-worker.js");
+					expect(result.specifier).toBe(result.specifiers[0]);
+					expect(result.attemptsBeforeCache).toBe(1);
+					const entry = String(workerEntryFromSpecifier(result.specifier));
+					expect(result.message).toEqual({
+						value: { complete: true, files: [], readFiles: 0, readBytes: 0 },
+					});
+					expect(result.posts.filter((post) => post.action !== "ping")).toEqual([
+						{ entry, action: "read" },
+					]);
+					expect(result.attempts).toEqual([entry, entry]);
+				} else {
+					expect(result.ok).toBe(false);
+					expect(result.error).toContain("No worker entry loaded");
+					expect(result.elapsedMs).toBeLessThan(3_000);
+					expect(result.attempts).toEqual(
+						result.specifiers.map((specifier) => String(workerEntryFromSpecifier(specifier))),
+					);
+					expect(result.posts.every((post) => post.action === "ping")).toBe(true);
+				}
 			}
+		} finally {
+			await rm(sourceDir, { recursive: true, force: true });
+			if (artifacts) await rm(artifacts, { recursive: true, force: true });
 		}
-	} finally {
-		await rm(sourceDir, { recursive: true, force: true });
-		if (artifacts) await rm(artifacts, { recursive: true, force: true });
-	}
-}, 180_000);
+	},
+	180_000,
+);

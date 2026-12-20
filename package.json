@@ -97,7 +97,6 @@
 		"zod": "^4.6.7"
 	},
 	"devDependencies": {
-		"@biomejs/biome": "^2.4.12",
 		"@tanstack/router-plugin": "1.168.18",
 		"@types/archiver": "^7.0.0",
 		"@types/bun": "^1.5.0",
@@ -139,7 +138,7 @@
 		"build:macos-x64": "bun scripts/build-cross-platform.ts --platform=darwin-x64",
 		"build:windows": "bun scripts/build-cross-platform.ts --platform=windows",
 		"plugins:validate-release": "bun scripts/validate-plugin-release.ts",
-		"check": "bunx @biomejs/biome check .",
+		"check": "bun lint --quiet . && bun fmt --check .",
 		"db:generate": "bun scripts/generate-sqlite-migrations.ts",
 		"executor:protocol": "bun scripts/generate-executor-protocol.ts",
 		"db:generate:pg": "bun scripts/postgres-migrations.ts generate",
@@ -152,7 +151,7 @@
 		"dev:cold": "bun server/dev-all.ts --cold",
 		"dev:ts": "bun server/dev-all.ts",
 		"dev:frontend": "bunx vite --config frontend/vite.config.ts",
-		"format": "bunx @biomejs/biome check --write .",
+		"format": "bun fmt .",
 		"i18n:check": "bun server/scripts/check-i18n.ts",
 		"build:runtime": "bun scripts/build-runtime.ts",
 		"start": "bun server/dev-all.ts --production",

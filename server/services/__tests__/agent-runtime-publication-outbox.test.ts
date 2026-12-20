@@ -12,12 +12,11 @@ import { MAILBOX_LIMITS as L } from "../agent-runtime/limits";
 import { createMailboxStore } from "../agent-runtime/mailbox";
 import {
 	createPublicationOutbox,
-	type PublicationIntent,
-	type PublicationRun,
 	publicationDedupeKey,
+	type PublicationIntent,
 	publicationOutboxEventWhere,
+	type PublicationRun,
 } from "../agent-runtime/publication-outbox";
-
 import { closeRuntimeTestDb, getRuntimeTestDb as getTestDb } from "./agent-runtime-test-database";
 
 const { db, sqlite, ready } = getTestDb();
@@ -104,55 +103,53 @@ describe("transactional publication outbox", () => {
 		).toMatchObject({ state: "cancelled", text: "" });
 	});
 
-	test.each([
-		"pending",
-		"queued",
-		"materialized",
-		"cancelled",
-	] as const)("existing publication identity wins over regenerated oversized summary (%s)", (state) => {
-		reserve("dedupe-first");
-		const first = publisher.commitIntent(intent("dedupe-first"));
-		if (state !== "pending") publisher.transferNext("recipient", "bash");
-		if (state === "cancelled") mailbox.cancel(first.deliveryId as string, "cancelled");
-		if (state === "materialized") {
-			const row = mailbox.claimBatch("recipient", { token: "t", epoch: "e" })[0];
-			if (!row) throw new Error("Expected claimed notification");
-			mailbox.materialize(
-				{ id: row.id, narratorId: "recipient", token: "t", epoch: "e" },
-				(tx, claimed) => {
-					const messageId = claimed.recipientMessageId as string;
-					tx.insert(narratorMessages)
-						.values({
-							id: messageId,
-							narratorId: "recipient",
-							role: "user",
-							contentJson: [],
-							createdAt: time,
-						})
-						.run();
-					tx.insert(narratorMessageRefs)
-						.values({ id: "notice-ref", narratorId: "recipient", messageId, seq: 1 })
-						.run();
-					return { messageId, refId: "notice-ref" };
-				},
-			);
-		}
-		const duplicate = publisher.commitIntent({
-			...intent("dedupe-first"),
-			summary: "x".repeat(L.publicationBytes + 1),
-			resultRef: "x".repeat(1024),
-		});
-		expect(duplicate).toEqual({ ...first, status: "duplicate" });
-		expect(() => publisher.commitIntent({ ...intent("dedupe-first"), logicalRunId: "" })).toThrow(
-			"publication pointer",
-		);
-		expect(() =>
-			publisher.commitIntent({
+	test.each(["pending", "queued", "materialized", "cancelled"] as const)(
+		"existing publication identity wins over regenerated oversized summary (%s)",
+		(state) => {
+			reserve("dedupe-first");
+			const first = publisher.commitIntent(intent("dedupe-first"));
+			if (state !== "pending") publisher.transferNext("recipient", "bash");
+			if (state === "cancelled") mailbox.cancel(first.deliveryId as string, "cancelled");
+			if (state === "materialized") {
+				const row = mailbox.claimBatch("recipient", { token: "t", epoch: "e" })[0];
+				if (!row) throw new Error("Expected claimed notification");
+				mailbox.materialize(
+					{ id: row.id, narratorId: "recipient", token: "t", epoch: "e" },
+					(tx, claimed) => {
+						const messageId = claimed.recipientMessageId as string;
+						tx.insert(narratorMessages)
+							.values({
+								id: messageId,
+								narratorId: "recipient",
+								role: "user",
+								contentJson: [],
+								createdAt: time,
+							})
+							.run();
+						tx.insert(narratorMessageRefs)
+							.values({ id: "notice-ref", narratorId: "recipient", messageId, seq: 1 })
+							.run();
+						return { messageId, refId: "notice-ref" };
+					},
+				);
+			}
+			const duplicate = publisher.commitIntent({
 				...intent("dedupe-first"),
-				eventKind: "" as PublicationIntent["eventKind"],
-			}),
-		).toThrow("event identity");
-	});
+				summary: "x".repeat(L.publicationBytes + 1),
+				resultRef: "x".repeat(1024),
+			});
+			expect(duplicate).toEqual({ ...first, status: "duplicate" });
+			expect(() => publisher.commitIntent({ ...intent("dedupe-first"), logicalRunId: "" })).toThrow(
+				"publication pointer",
+			);
+			expect(() =>
+				publisher.commitIntent({
+					...intent("dedupe-first"),
+					eventKind: "" as PublicationIntent["eventKind"],
+				}),
+			).toThrow("event identity");
+		},
+	);
 	test("releaseUnusedRunSlots removes only matching reserved slots and participates in caller transaction", async () => {
 		reserve("release");
 		reserve("other");
@@ -375,52 +372,55 @@ describe("transactional publication outbox", () => {
 				.some((row) => row.eventKind === "completed" && row.state === "failed"),
 		).toBe(true);
 	});
-	test.each([
-		false,
-		true,
-	])("failRecipient preserves terminal reservation and atomically commits source result (deleted=%s)", async (deleted) => {
-		db.insert(narrators).values({ id: "source", createdAt: time, updatedAt: time }).run();
-		reserve("running");
-		publisher.commitIntent(intent("running", "started"));
-		if (deleted) db.delete(narrators).where(eq(narrators.id, "recipient")).run();
-		expect(publisher.failRecipient("recipient", "recipient permanently unavailable")).toBe(2);
-		const slots = db.select().from(runtimePublicationOutbox).all();
-		expect(slots.find((row) => row.eventKind === "started")?.state).toBe("failed");
-		expect(slots.find((row) => row.eventKind === "terminal")).toMatchObject({
-			state: "reserved",
-			arrivalSeq: null,
-			lastError: "recipient permanently unavailable",
-		});
-		expect(publisher.failRecipient("recipient", "repeat")).toBe(0);
-		db.transaction((tx) => {
-			tx.update(narrators)
-				.set({ title: "source terminal result" })
-				.where(eq(narrators.id, "source"))
-				.run();
-			expect(publisher.commitIntent(intent("running"), tx)).toMatchObject({
-				status: "committed",
+	test.each([false, true])(
+		"failRecipient preserves terminal reservation and atomically commits source result (deleted=%s)",
+		async (deleted) => {
+			db.insert(narrators).values({ id: "source", createdAt: time, updatedAt: time }).run();
+			reserve("running");
+			publisher.commitIntent(intent("running", "started"));
+			if (deleted) db.delete(narrators).where(eq(narrators.id, "recipient")).run();
+			expect(publisher.failRecipient("recipient", "recipient permanently unavailable")).toBe(2);
+			const slots = db.select().from(runtimePublicationOutbox).all();
+			expect(slots.find((row) => row.eventKind === "started")?.state).toBe("failed");
+			expect(slots.find((row) => row.eventKind === "terminal")).toMatchObject({
+				state: "reserved",
 				arrivalSeq: null,
+				lastError: "recipient permanently unavailable",
 			});
-		});
-		expect(
-			db.select({ result: narrators.title }).from(narrators).where(eq(narrators.id, "source")).get()
-				?.result,
-		).toBe("source terminal result");
-		expect(
-			db
-				.select()
-				.from(runtimePublicationOutbox)
-				.all()
-				.find((row) => row.eventKind === "completed"),
-		).toMatchObject({
-			state: "failed",
-			summary: "done",
-			resultRef: "tool-result:task",
-			lastError: "recipient permanently unavailable",
-		});
-		expect(publisher.commitIntent(intent("running")).status).toBe("duplicate");
-		expect(await publisher.listPending()).toHaveLength(0);
-	});
+			expect(publisher.failRecipient("recipient", "repeat")).toBe(0);
+			db.transaction((tx) => {
+				tx.update(narrators)
+					.set({ title: "source terminal result" })
+					.where(eq(narrators.id, "source"))
+					.run();
+				expect(publisher.commitIntent(intent("running"), tx)).toMatchObject({
+					status: "committed",
+					arrivalSeq: null,
+				});
+			});
+			expect(
+				db
+					.select({ result: narrators.title })
+					.from(narrators)
+					.where(eq(narrators.id, "source"))
+					.get()?.result,
+			).toBe("source terminal result");
+			expect(
+				db
+					.select()
+					.from(runtimePublicationOutbox)
+					.all()
+					.find((row) => row.eventKind === "completed"),
+			).toMatchObject({
+				state: "failed",
+				summary: "done",
+				resultRef: "tool-result:task",
+				lastError: "recipient permanently unavailable",
+			});
+			expect(publisher.commitIntent(intent("running")).status).toBe("duplicate");
+			expect(await publisher.listPending()).toHaveLength(0);
+		},
+	);
 	test("failRecipient marks reserved pages without repeatedly selecting the first page", () => {
 		for (let i = 0; i < L.pageSize + 1; i++) publisher.reserveRunSlots(run(`page-${i}`));
 		expect(publisher.failRecipient("recipient", "gone")).toBe(L.pageSize);

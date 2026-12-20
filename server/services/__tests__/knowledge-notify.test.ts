@@ -28,7 +28,6 @@ import { db } from "../../db";
 import { aclGrants, knowledgeTags, users } from "../../db/schema";
 import { eventBus, type NarraForkEvent } from "../../lib/event-bus";
 import { generateId } from "../../lib/id";
-import { knowledgeReadStore, setKnowledgeReadStore } from "../knowledge/store";
 import {
 	BATCH_CAPS_USER_LIMIT,
 	knowledgeAcl,
@@ -42,6 +41,7 @@ import {
 	setKnowledgeNotifyPush,
 } from "../knowledge-notify";
 import { knowledgeService } from "../knowledge-service";
+import { knowledgeReadStore, setKnowledgeReadStore } from "../knowledge/store";
 
 /**
  * Seed knowledge grants into the unified `acl_grants` table.

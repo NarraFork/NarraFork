@@ -22,8 +22,8 @@ import { createPostgresClient } from "../../../../server/db/postgres-client";
 import * as pgSchema from "../../../../server/db/postgres-schema";
 import { generateId } from "../../../../server/lib/id";
 import {
-	type AccessFixtures,
 	accessCases,
+	type AccessFixtures,
 	buildAccessWorld,
 	runAccessCases,
 } from "../../../../server/services/outline/__tests__/access-matrix";

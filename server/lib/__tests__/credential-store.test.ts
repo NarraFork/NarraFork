@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	type CodexCredential,
-	CodexManager,
 	codexFromCredential,
+	CodexManager,
 	codexToCredential,
 } from "../codex-manager";
 import {

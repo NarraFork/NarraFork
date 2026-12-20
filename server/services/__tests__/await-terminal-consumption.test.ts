@@ -13,9 +13,8 @@ const realDbModule = { ...(await import("../../db")) };
 mock.module("../../db", () => ({ db, sqlite }));
 const { eventBus } = await import("../../lib/event-bus");
 const { backgroundTaskService } = await import("../background-task-service");
-const { getRuntimePublicationService, runtimePublication } = await import(
-	"../agent-runtime/publication"
-);
+const { getRuntimePublicationService, runtimePublication } =
+	await import("../agent-runtime/publication");
 const { awaitTool, listRunningAwaits } = await import("../../lib/agent/tools/await");
 const parent = "await-receipt-parent";
 const taskId = "await-receipt-bash";

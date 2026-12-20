@@ -24,14 +24,7 @@ export interface NarratorWsSubscriptionLimitError {
  * so holding one never makes anybody a recipient of the coordinator's notifications.
  */
 export type RecentTabType =
-	| "chapter"
-	| "narrator"
-	| "project"
-	| "workspace"
-	| "subagent"
-	| "group"
-	| "folder"
-	| "team";
+	"chapter" | "narrator" | "project" | "workspace" | "subagent" | "group" | "folder" | "team";
 
 /**
  * Every tab the sidebar stores today lives in `work`, the sidebar's one list. `projects` is

@@ -2,12 +2,12 @@ import { describe, expect, spyOn, test } from "bun:test";
 import type { GitLineStats } from "../../shared/git-line-stats";
 import {
 	GIT_STATUS_PAGE_MAX_BYTES,
+	gitStatusBadgeChar,
+	gitStatusMatchesSection,
 	type GitStatusPageQuery,
 	type GitStatusPageResult,
 	type GitStatusPageStatsResponse,
 	type GitStatusPageStatsRow,
-	gitStatusBadgeChar,
-	gitStatusMatchesSection,
 } from "../../shared/git-status-page";
 import { GitStatusPageEngine } from "./git-status-page-engine";
 import {

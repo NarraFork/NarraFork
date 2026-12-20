@@ -523,9 +523,8 @@ export function teamPathLockGuardCurrent(guard: TeamPathLockGuard | null | undef
 /** Whether Send from `source` reaches `target` (the same check Send makes). */
 async function sendReaches(source: string, target: string): Promise<boolean> {
 	try {
-		const { assertCommunicationSendAuthorizedTx } = await import(
-			"../narrator-communication/access"
-		);
+		const { assertCommunicationSendAuthorizedTx } =
+			await import("../narrator-communication/access");
 		assertCommunicationSendAuthorizedTx(db, source, target);
 		return true;
 	} catch {

@@ -20,8 +20,8 @@
 
 import {
 	TEAM_EVENT_DETAIL_MAX_BYTES,
-	type TeamPersonDecisionEventKind,
 	teamApprovalKind,
+	type TeamPersonDecisionEventKind,
 } from "@shared/project-teams";
 import { eq } from "drizzle-orm";
 import { activeDatabaseBackend, db } from "../../db";
@@ -43,9 +43,8 @@ export interface DecisionTarget {
  */
 export async function readDecisionTarget(requestId: string): Promise<DecisionTarget | null> {
 	try {
-		const { pendingPermissions, pendingDangerReflections } = await import(
-			"../narrator-session-state"
-		);
+		const { pendingPermissions, pendingDangerReflections } =
+			await import("../narrator-session-state");
 		const pending = pendingPermissions.get(requestId) ?? pendingDangerReflections.get(requestId);
 		if (pending) return { narratorId: pending.narratorId, toolName: pending.toolName };
 		const row = db

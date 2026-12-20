@@ -197,7 +197,7 @@ async function render(source: string, narratorId: string | undefined = "owner") 
 							},
 						}}
 					>
-						{/* biome-ignore lint/a11y/noStaticElementInteractions: simulates the list's delegated selection surface. */}
+						{/* simulates the list's delegated selection surface. */}
 						<div role="presentation" onClick={() => rowClicks++}>
 							{extra.header as React.ReactNode}
 						</div>

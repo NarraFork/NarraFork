@@ -2,8 +2,8 @@ import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "b
 import { MantineProvider } from "@mantine/core";
 import {
 	APPEARANCE_KEYS,
-	type AppearancePreferenceKey,
 	appearanceDefinition,
+	type AppearancePreferenceKey,
 } from "@shared/appearance-preferences";
 import { createInstance } from "i18next";
 import { parseHTML } from "linkedom";
@@ -80,9 +80,8 @@ mock.module("../LanguageSwitcher", () => ({
 	),
 }));
 const { AppearanceSection } = await import("./AppearanceSection");
-const { AppearanceCustomSyncSwitch, AppearanceSyncControl, AppearanceSwitch } = await import(
-	"./AppearanceSyncControl"
-);
+const { AppearanceCustomSyncSwitch, AppearanceSyncControl, AppearanceSwitch } =
+	await import("./AppearanceSyncControl");
 const i18n = createInstance();
 await i18n.init({
 	lng: "en",

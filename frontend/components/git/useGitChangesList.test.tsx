@@ -857,32 +857,32 @@ describe("Git changes display handoff", () => {
 		expect(latest.isCurrent).toBe(true);
 	});
 
-	test.each([
-		"configuration",
-		"refresh",
-	] as const)("%s keeps finite scroll geometry while viewport height is unavailable", async (transition) => {
-		await initial();
-		const viewport = latest.viewportRef.current;
-		if (!viewport) throw new Error("Missing viewport");
-		Object.defineProperty(viewport, "clientHeight", { configurable: true, value: undefined });
-		if (transition === "configuration") {
-			await render({
-				config: { ...flat, expanded: { staged: [], unstaged: ["src"] } },
-				pages: [page("old-snapshot", ["old-file"])],
-			});
-			await flush();
-		} else {
-			await render({ generation: "g2", pages: [page("new", ["new-file"])] });
-			await flush();
-			await merge(source("g2", "new"), result("new", ["new-file"], 3));
-			await flush();
-		}
-		expect(viewport.scrollTop).toBe(0);
-		expect(Number.isFinite(latest.window.start)).toBe(true);
-		expect(Number.isFinite(latest.window.totalRows)).toBe(true);
-		expect(names()).toEqual([transition === "configuration" ? "old-file" : "new-file"]);
-		expect(latest.isCurrent).toBe(true);
-	});
+	test.each(["configuration", "refresh"] as const)(
+		"%s keeps finite scroll geometry while viewport height is unavailable",
+		async (transition) => {
+			await initial();
+			const viewport = latest.viewportRef.current;
+			if (!viewport) throw new Error("Missing viewport");
+			Object.defineProperty(viewport, "clientHeight", { configurable: true, value: undefined });
+			if (transition === "configuration") {
+				await render({
+					config: { ...flat, expanded: { staged: [], unstaged: ["src"] } },
+					pages: [page("old-snapshot", ["old-file"])],
+				});
+				await flush();
+			} else {
+				await render({ generation: "g2", pages: [page("new", ["new-file"])] });
+				await flush();
+				await merge(source("g2", "new"), result("new", ["new-file"], 3));
+				await flush();
+			}
+			expect(viewport.scrollTop).toBe(0);
+			expect(Number.isFinite(latest.window.start)).toBe(true);
+			expect(Number.isFinite(latest.window.totalRows)).toBe(true);
+			expect(names()).toEqual([transition === "configuration" ? "old-file" : "new-file"]);
+			expect(latest.isCurrent).toBe(true);
+		},
+	);
 
 	test("directory configuration keeps its frame and statistics until the layout ACK commits", async () => {
 		const { config, snapshot, viewport, simulation } = await treeAtBottom();
@@ -1062,30 +1062,30 @@ describe("Git changes display handoff", () => {
 	test.each([
 		{ top: 840, expected: 1200 },
 		{ top: 60, expected: 60 },
-	])("scrolling to $top while configuration is pending respects the latest viewport", async ({
-		top,
-		expected,
-	}) => {
-		const { config, snapshot, viewport } = await treeAtBottom();
-		const worker = ports[0];
-		worker.holdWindows = true;
-		await render({
-			config: { ...config, expanded: { staged: [], unstaged: ["a"] } },
-			pages: [snapshot],
-		});
-		await flush();
-		viewport.scrollTop = top;
-		await scrollFrame();
-		await act(async () => worker.releaseWindows());
-		expect(viewport.scrollTop).toBe(expected);
-		worker.holdWindows = false;
-		await flush();
-		expect(viewport.scrollTop).toBe(expected);
-		const firstVisible = Math.floor(expected / GIT_CHANGES_ROW_HEIGHT);
-		expect(latest.window.start).toBeLessThanOrEqual(firstVisible);
-		expect(latest.window.start + latest.window.rows.length).toBeGreaterThan(firstVisible);
-		expect(latest.isCurrent).toBe(true);
-	});
+	])(
+		"scrolling to $top while configuration is pending respects the latest viewport",
+		async ({ top, expected }) => {
+			const { config, snapshot, viewport } = await treeAtBottom();
+			const worker = ports[0];
+			worker.holdWindows = true;
+			await render({
+				config: { ...config, expanded: { staged: [], unstaged: ["a"] } },
+				pages: [snapshot],
+			});
+			await flush();
+			viewport.scrollTop = top;
+			await scrollFrame();
+			await act(async () => worker.releaseWindows());
+			expect(viewport.scrollTop).toBe(expected);
+			worker.holdWindows = false;
+			await flush();
+			expect(viewport.scrollTop).toBe(expected);
+			const firstVisible = Math.floor(expected / GIT_CHANGES_ROW_HEIGHT);
+			expect(latest.window.start).toBeLessThanOrEqual(firstVisible);
+			expect(latest.window.start + latest.window.rows.length).toBeGreaterThan(firstVisible);
+			expect(latest.isCurrent).toBe(true);
+		},
+	);
 
 	test("collapsing a directory restores its hidden file anchor to the visible parent", async () => {
 		const { config, snapshot, viewport, simulation } = await treeAtBottom();

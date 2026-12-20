@@ -7,8 +7,8 @@ import { OpenAIProvider } from "../openai-provider";
 import type { ChatParams, DbMessage, ProviderAdapter } from "../provider";
 import {
 	classifyToolAdditions,
-	DEFERRED_TOOL_PLACEHOLDER,
 	defaultToolLoadingModes,
+	DEFERRED_TOOL_PLACEHOLDER,
 	deriveToolLoadingState,
 	epochRecordOf,
 	formatRequestTools,
@@ -19,10 +19,10 @@ import {
 	resolveToolLoadingStrategy,
 	selectRequestTools,
 	ToolEpochError,
-	type ToolLoadingState,
-	type ToolLoadingStrategy,
 	toolLoadingChangeOf,
 	toolLoadingDrift,
+	type ToolLoadingState,
+	type ToolLoadingStrategy,
 } from "../tool-loading";
 import { toolRegistry } from "../tool-registry";
 import type { ResolvedToolDefinition } from "../types";
@@ -177,17 +177,20 @@ describe("prefix tool addition admission", () => {
 		"openai_additional_tools",
 		"kimi_system_tools",
 		"custom_injection",
-	] as const)("published compatible strategy %s permits automatic device and resident additions", (strategy) => {
-		expect(
-			classifyToolAdditions({ prefix, toolNames: [], baseToolNames: ["Read"], strategy }, [
-				"SwitchDevice",
-				"Terminal",
-			]),
-		).toEqual({
-			allowed: ["SwitchDevice", "Terminal"],
-			blocked: [],
-		});
-	});
+	] as const)(
+		"published compatible strategy %s permits automatic device and resident additions",
+		(strategy) => {
+			expect(
+				classifyToolAdditions({ prefix, toolNames: [], baseToolNames: ["Read"], strategy }, [
+					"SwitchDevice",
+					"Terminal",
+				]),
+			).toEqual({
+				allowed: ["SwitchDevice", "Terminal"],
+				blocked: [],
+			});
+		},
+	);
 
 	test("an explicit empty mode list never gains custom injection as a fallback", () => {
 		const target = { protocol: "completions-compatible" as const };

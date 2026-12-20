@@ -42,12 +42,12 @@ import {
 	useState,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { useFileReferenceScope } from "../composer/FileReferenceScope";
 import { createFileReferenceId } from "../composer/file-reference-input";
-import { FileContextMenu } from "./FileContextMenu";
-import { FileRenameModal } from "./FileRenameModal";
+import { useFileReferenceScope } from "../composer/FileReferenceScope";
 import { FileTreeIcon } from "./file-icons";
 import type { FileMenuTarget } from "./file-menu-target";
+import { FileContextMenu } from "./FileContextMenu";
+import { FileRenameModal } from "./FileRenameModal";
 import { TREE_ROOT_KEY } from "./tree-patch";
 import type { TreeEntry, TreeLineStats, TreeState } from "./tree-store";
 import { useFileTree } from "./useFileTree";

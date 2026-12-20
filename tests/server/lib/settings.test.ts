@@ -7,12 +7,12 @@ import { getNarraforkHome } from "../../../server/lib/narrafork-home";
 import {
 	deepMerge,
 	getDefaults,
-	settings as liveSettings,
 	type McpServerConfig,
 	normalizeMcpServerIds,
 	parseSettingsText,
 	reloadSettings,
 	saveSettings,
+	settings as liveSettings,
 	stripObsoleteSettingsKeys,
 } from "../../../server/lib/settings";
 import { StartupError } from "../../../server/lib/startup-status/startup-error";
@@ -178,7 +178,7 @@ describe("settings deepMerge", () => {
 		const overrides = { a: 2, unknown: "foo" };
 		const result = deepMerge(defaults, overrides);
 		expect(result.a).toBe(2);
-		// biome-ignore lint/suspicious/noExplicitAny: test utility cast
+		// test utility cast
 		expect((result as any).unknown).toBe("foo");
 	});
 });

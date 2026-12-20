@@ -29,8 +29,7 @@ import type { KnowledgeEntryScope } from "../panels/panel-kind";
 
 /** The entry shape each scope hands to the panel. */
 export type ScopedKnowledgeEntry =
-	| { scope: "global"; entry: KnowledgeEntry }
-	| { scope: "personal"; entry: KnowledgePersonalEntry };
+	{ scope: "global"; entry: KnowledgeEntry } | { scope: "personal"; entry: KnowledgePersonalEntry };
 
 /**
  * The entry's body, or null when the entry itself is not loaded.

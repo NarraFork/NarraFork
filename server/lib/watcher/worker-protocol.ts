@@ -64,8 +64,4 @@ export interface WorkerErrorMessage {
 }
 
 export type WatcherWorkerMessage =
-	| ReadyMessage
-	| AckMessage
-	| EventsMessage
-	| WorkerLogMessage
-	| WorkerErrorMessage;
+	ReadyMessage | AckMessage | EventsMessage | WorkerLogMessage | WorkerErrorMessage;

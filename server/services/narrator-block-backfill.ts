@@ -237,8 +237,7 @@ const projection = hotSafe("narrator-block-backfill:projection", () => ({
 	upgradeTimer: undefined as ReturnType<typeof setTimeout> | undefined,
 	upgradeResume: false,
 	upgradeBackfill: undefined as
-		| { reader: SliceReader; readProjection: ProjectionReader }
-		| undefined,
+		{ reader: SliceReader; readProjection: ProjectionReader } | undefined,
 	/**
 	 * The current `restore` pass: whether it began at the first envelope, and how many it
 	 * wrote back. A whole pass that wrote none stops the job.
@@ -833,10 +832,7 @@ export function setBlockBackfillPaused(paused: boolean): BlockBackfillStatus {
 
 /** Why a projection job cannot run now. */
 export type ProjectionBlock =
-	| "unavailable"
-	| "compact_json_off"
-	| "compact_json_on"
-	| "backfill_incomplete";
+	"unavailable" | "compact_json_off" | "compact_json_on" | "backfill_incomplete";
 
 /**
  * What `job` needs that is missing: `clear` runs only where new envelopes are written

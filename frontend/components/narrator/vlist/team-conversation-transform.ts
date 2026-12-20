@@ -269,8 +269,7 @@ function unitSources(
 	if (unit.kind === "activity") return unit.sourceMessages as SourceMessage[];
 	if (unit.kind === "element") return sources.get(unit.spec.key) ?? [];
 	const seg = unit.seg as unknown as
-		| { kind: "message"; msg: SourceMessage }
-		| { kind: "tool-run"; sourceMessages: SourceMessage[] };
+		{ kind: "message"; msg: SourceMessage } | { kind: "tool-run"; sourceMessages: SourceMessage[] };
 	return seg.kind === "message" ? [seg.msg] : seg.sourceMessages;
 }
 

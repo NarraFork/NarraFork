@@ -309,9 +309,7 @@ describe("undoing a decision made in the person's name", () => {
 		// reverting it would leave the plan approved. Refused, nothing written.
 		const second = await plan("Second plan");
 		const space = (await store.getSpace(
-			(
-				await store.getBlock(second.root)
-			)?.spaceId as string,
+			(await store.getBlock(second.root))?.spaceId as string,
 		)) as OutlineSpaceRow;
 		await write(space, { kind: "agent", id: session }, alice, [
 			{ op: "setTask", block: { id: second.root }, task: { status: "doing" } },

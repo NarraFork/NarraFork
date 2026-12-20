@@ -3,7 +3,7 @@ import type {
 	ProviderPreset,
 	SourcingCatalog,
 } from "@shared/sourcing/presets";
-import { type UseQueryResult, useQuery } from "@tanstack/react-query";
+import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { sourcingApi } from "../../lib/api/sourcing";
 import type { UserAgentMode } from "./types";
 

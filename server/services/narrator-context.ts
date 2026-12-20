@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
-import { type SummaryRetryInfo, summaryGenerate } from "../lib/agent";
+import { summaryGenerate, type SummaryRetryInfo } from "../lib/agent";
 import {
 	type CachedPrefixForkAnchor,
 	type CachedPrefixForkResult,

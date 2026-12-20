@@ -11,8 +11,8 @@ import instance, {
 } from "../lib/i18n";
 import { ensureTypographyCssVars } from "../lib/typography-css-vars";
 import {
-	type TypographyPreferences,
 	typographyFromPreferences,
+	type TypographyPreferences,
 } from "../lib/typography-preferences";
 import type { useUserPreferences } from "./useUserPreferences";
 

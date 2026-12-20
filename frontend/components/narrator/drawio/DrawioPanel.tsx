@@ -39,7 +39,6 @@ import {
 } from "../../../hooks/useDrawioSessions";
 import { ApiError } from "../../../lib/api";
 import { drawioApi } from "../../../lib/api/drawio";
-import { DrawioVersionsMenu } from "./DrawioVersionsMenu";
 import {
 	buildEditorUrl,
 	DRAWIO_I18N,
@@ -50,13 +49,14 @@ import {
 	buildConfigureMessage,
 	buildLoadMessage,
 	createDebouncer,
-	DRAWIO_AUTOSAVE_DEBOUNCE_MS,
-	DRAWIO_SELECTION_DEBOUNCE_MS,
 	decideAfterAutosave,
 	decideOnRemoteChange,
+	DRAWIO_AUTOSAVE_DEBOUNCE_MS,
+	DRAWIO_SELECTION_DEBOUNCE_MS,
 	parseEmbedMessage,
 	serializeEmbedCommand,
 } from "./drawio-session-sync";
+import { DrawioVersionsMenu } from "./DrawioVersionsMenu";
 
 export interface DrawioPanelProps {
 	narratorId: string;

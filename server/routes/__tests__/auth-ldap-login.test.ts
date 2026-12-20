@@ -88,18 +88,16 @@ function installSessionStore(options: {
 /** Install a directory client that answers every bind with `outcome`. */
 function useDirectory(outcome: LdapAuthOutcome): void {
 	ldapCalls = [];
-	setLdapClientFactoryForTests(
-		(): LdapAuthClient => ({
-			async authenticate(username, password) {
-				ldapCalls.push({ username, password });
-				return outcome;
-			},
-			async probe() {
-				return { stage: "ok", ok: true, message: "ok" };
-			},
-			async close() {},
-		}),
-	);
+	setLdapClientFactoryForTests((): LdapAuthClient => ({
+		async authenticate(username, password) {
+			ldapCalls.push({ username, password });
+			return outcome;
+		},
+		async probe() {
+			return { stage: "ok", ok: true, message: "ok" };
+		},
+		async close() {},
+	}));
 }
 
 function enableDirectory(): void {
@@ -311,18 +309,16 @@ describe("POST /api/auth/login with LDAP configured", () => {
 	test("a slow directory does not hold the bcrypt slots other logins need", async () => {
 		enableDirectory();
 		const releases: Array<() => void> = [];
-		setLdapClientFactoryForTests(
-			(): LdapAuthClient => ({
-				async authenticate() {
-					await new Promise<void>((resolve) => releases.push(resolve));
-					return { kind: "invalid" };
-				},
-				async probe() {
-					return { stage: "ok", ok: true, message: "ok" };
-				},
-				async close() {},
-			}),
-		);
+		setLdapClientFactoryForTests((): LdapAuthClient => ({
+			async authenticate() {
+				await new Promise<void>((resolve) => releases.push(resolve));
+				return { kind: "invalid" };
+			},
+			async probe() {
+				return { stage: "ok", ok: true, message: "ok" };
+			},
+			async close() {},
+		}));
 		installSessionStore({
 			credential: { id: LOCAL_USER_ID, passwordHash: localPasswordHash, mfaEnabled: false },
 			profiles: { [LOCAL_USER_ID]: profile(LOCAL_USER_ID, "alice") },

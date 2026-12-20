@@ -7,7 +7,6 @@ import {
 	resolveForkDepth,
 } from "../fork-narrator-depth";
 import type { ToolDefinition, ToolResult } from "../types";
-
 import baseDescription from "./fork-narrator.txt" with { type: "text" };
 
 export const forkNarratorTool: ToolDefinition = {

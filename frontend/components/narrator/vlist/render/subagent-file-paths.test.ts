@@ -53,9 +53,12 @@ describe("subagent file path displays", () => {
 		["\\\\host\\share", "\\\\host\\share\\src\\a.ts", "src\\a.ts"],
 		["\\\\host\\share", "\\\\host\\share-copy\\a.ts", "\\\\host\\share-copy\\a.ts"],
 		[null, "/repo/a.ts", "/repo/a.ts"],
-	])("formats workspace %s and file %s without guessing filesystem identity", (root, path, want) => {
-		expect(display(root, path).path).toBe(want);
-	});
+	])(
+		"formats workspace %s and file %s without guessing filesystem identity",
+		(root, path, want) => {
+			expect(display(root, path).path).toBe(want);
+		},
+	);
 
 	it.each([
 		["/repo/", "src/a.ts", "/repo/src/a.ts"],

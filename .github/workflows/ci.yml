@@ -57,7 +57,7 @@ jobs:
       - name: Check SQLite migration assets
         run: bun scripts/check-sqlite-migration-assets.ts
       - name: Check formatting and lint
-        run: bunx @biomejs/biome check .
+        run: bun run check
       - name: Check design tokens
         run: bun run check:tokens
       - name: Check translations

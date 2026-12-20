@@ -257,113 +257,113 @@ function selection(selector: FileChangeRevertSelector) {
 }
 
 describe("GenUI ordinary file history", () => {
-	test.each([
-		"messages",
-		"tool_calls",
-	] as const)("retained journal selects GenUI by %s and reverts its recorded creation", async (kind) => {
-		// Test-only history injection exercises old recorded data, not local production admission.
-		const internal = runtime as unknown as {
-			executeBound(request: { backend: ExecutionBackend }): Promise<unknown>;
-		};
-		const executeBound = internal.executeBound.bind(runtime);
-		internal.executeBound = (request) =>
-			executeBound({
-				...request,
-				backend: new Proxy(request.backend, {
-					get(target, property) {
-						return property === "kind" ? "remote" : Reflect.get(target, property);
-					},
-				}),
+	test.each(["messages", "tool_calls"] as const)(
+		"retained journal selects GenUI by %s and reverts its recorded creation",
+		async (kind) => {
+			// Test-only history injection exercises old recorded data, not local production admission.
+			const internal = runtime as unknown as {
+				executeBound(request: { backend: ExecutionBackend }): Promise<unknown>;
+			};
+			const executeBound = internal.executeBound.bind(runtime);
+			internal.executeBound = (request) =>
+				executeBound({
+					...request,
+					backend: new Proxy(request.backend, {
+						get(target, property) {
+							return property === "kind" ? "remote" : Reflect.get(target, property);
+						},
+					}),
+				});
+			const created = await call({ action: "create", prefix: "demo" });
+			const write = localBackend.writeFileBytes.bind(localBackend);
+			const dispatch = spyOn(localBackend, "writeFileBytes").mockImplementation(
+				async (path, bytes, opts) => {
+					expect(opts?.exclusive).toBe(true);
+					expect(opts?.signal).toBeInstanceOf(AbortSignal);
+					const row = db
+						.select()
+						.from(schema.narratorToolCalls)
+						.where(eq(schema.narratorToolCalls.id, created.toolCallId))
+						.get();
+					expect(row?.fileChangeOperationId).toBeString();
+					expect(db.select().from(schema.fileChangeEffects).all()).toHaveLength(0);
+					await write(path, bytes, opts);
+				},
+			);
+			restores.push(() => dispatch.mockRestore());
+			const result = await created.execute();
+			dispatch.mockRestore();
+			const journalRow = db
+				.select()
+				.from(schema.narratorToolCalls)
+				.where(eq(schema.narratorToolCalls.id, created.toolCallId))
+				.get();
+			expect(journalRow?.fileChangeOperationId).toBeString();
+			expect(db.select().from(schema.fileChangeEffects).all()).toHaveLength(1);
+			const ref = readGenUiFileReference(result.metadata?.genUi);
+			if (!ref) throw new Error("Missing UI reference");
+			const entry = join(ref.directory, "App.tsx");
+			expect(await readFile(entry, "utf8")).toContain("export default function App");
+			expect(result.metadata?.fileChangeEvidence).toMatchObject({
+				version: 3,
+				outcome: "changed",
+				settlement: "settled",
 			});
-		const created = await call({ action: "create", prefix: "demo" });
-		const write = localBackend.writeFileBytes.bind(localBackend);
-		const dispatch = spyOn(localBackend, "writeFileBytes").mockImplementation(
-			async (path, bytes, opts) => {
-				expect(opts?.exclusive).toBe(true);
-				expect(opts?.signal).toBeInstanceOf(AbortSignal);
-				const row = db
-					.select()
-					.from(schema.narratorToolCalls)
-					.where(eq(schema.narratorToolCalls.id, created.toolCallId))
-					.get();
-				expect(row?.fileChangeOperationId).toBeString();
-				expect(db.select().from(schema.fileChangeEffects).all()).toHaveLength(0);
-				await write(path, bytes, opts);
-			},
-		);
-		restores.push(() => dispatch.mockRestore());
-		const result = await created.execute();
-		dispatch.mockRestore();
-		const journalRow = db
-			.select()
-			.from(schema.narratorToolCalls)
-			.where(eq(schema.narratorToolCalls.id, created.toolCallId))
-			.get();
-		expect(journalRow?.fileChangeOperationId).toBeString();
-		expect(db.select().from(schema.fileChangeEffects).all()).toHaveLength(1);
-		const ref = readGenUiFileReference(result.metadata?.genUi);
-		if (!ref) throw new Error("Missing UI reference");
-		const entry = join(ref.directory, "App.tsx");
-		expect(await readFile(entry, "utf8")).toContain("export default function App");
-		expect(result.metadata?.fileChangeEvidence).toMatchObject({
-			version: 3,
-			outcome: "changed",
-			settlement: "settled",
-		});
-		expect(db.select().from(schema.fileAttributions).all()).toMatchObject([
-			{
-				action: "write",
-				toolName: "GenUI",
-				filePath: ".narrafork/gen_ui/demo-unique/App.tsx",
-			},
-		]);
-		const selector: FileChangeRevertSelector =
-			kind === "messages"
-				? { kind, messageIds: [created.messageId] }
-				: { kind, toolCallIds: [created.toolCallId] };
-		const selected = await selection(selector);
-		expect(selected.issues).toEqual([]);
-		expect(selected.noDiskTools).toEqual([]);
-		expect(selected.effects).toHaveLength(1);
-		expect(selected.effects[0].identity.canonicalPath).toBe(entry);
-		expect(selected.effects[0].before).toEqual({ kind: "absent" });
-		const namespace = await runtime.initialize();
-		const authorized = access();
-		const budget = namespace.catalog.getBudget();
-		if (!budget) throw new Error("Missing file-history namespace budget");
-		const planOptions = { namespaceKey: budget.namespaceKey };
-		const planner = new RevertPlannerService(db, {
-			access: authorized,
-			blobStore: namespace.store,
-			blobCatalog: namespace.catalog,
-			generation: namespace.generation,
-			planOptions,
-		});
-		const { plan } = await planner.prepare({
-			principal,
-			narratorId: "narrator",
-			expectedMessageVersion: 7,
-			idempotencyKey: generateId(),
-			kind: "history_delete",
-			revertScope: "narrator",
-			selector,
-		});
-		const transaction = new RevertTransactionService(db, {
-			access: authorized,
-			runtime,
-			namespace,
-			planOptions,
-		});
-		const restored = await transaction.execute({
-			principal,
-			narratorId: "narrator",
-			planId: plan.id,
-			planHash: plan.planHash ?? "",
-		}).result;
-		expect(restored.status).toBe("committed");
-		expect(await readdir(ref.directory)).toEqual([]);
-		expect(db.select().from(schema.narratorToolCalls).all()).toEqual([]);
-	});
+			expect(db.select().from(schema.fileAttributions).all()).toMatchObject([
+				{
+					action: "write",
+					toolName: "GenUI",
+					filePath: ".narrafork/gen_ui/demo-unique/App.tsx",
+				},
+			]);
+			const selector: FileChangeRevertSelector =
+				kind === "messages"
+					? { kind, messageIds: [created.messageId] }
+					: { kind, toolCallIds: [created.toolCallId] };
+			const selected = await selection(selector);
+			expect(selected.issues).toEqual([]);
+			expect(selected.noDiskTools).toEqual([]);
+			expect(selected.effects).toHaveLength(1);
+			expect(selected.effects[0].identity.canonicalPath).toBe(entry);
+			expect(selected.effects[0].before).toEqual({ kind: "absent" });
+			const namespace = await runtime.initialize();
+			const authorized = access();
+			const budget = namespace.catalog.getBudget();
+			if (!budget) throw new Error("Missing file-history namespace budget");
+			const planOptions = { namespaceKey: budget.namespaceKey };
+			const planner = new RevertPlannerService(db, {
+				access: authorized,
+				blobStore: namespace.store,
+				blobCatalog: namespace.catalog,
+				generation: namespace.generation,
+				planOptions,
+			});
+			const { plan } = await planner.prepare({
+				principal,
+				narratorId: "narrator",
+				expectedMessageVersion: 7,
+				idempotencyKey: generateId(),
+				kind: "history_delete",
+				revertScope: "narrator",
+				selector,
+			});
+			const transaction = new RevertTransactionService(db, {
+				access: authorized,
+				runtime,
+				namespace,
+				planOptions,
+			});
+			const restored = await transaction.execute({
+				principal,
+				narratorId: "narrator",
+				planId: plan.id,
+				planHash: plan.planHash ?? "",
+			}).result;
+			expect(restored.status).toBe("committed");
+			expect(await readdir(ref.directory)).toEqual([]);
+			expect(db.select().from(schema.narratorToolCalls).all()).toEqual([]);
+		},
+	);
 
 	test("show has no file-change operation, attribution or revert effect", async () => {
 		const directory = join(workspace, ".narrafork/gen_ui/existing");
@@ -381,29 +381,27 @@ describe("GenUI ordinary file history", () => {
 		expect(selected.noDiskTools).toEqual([{ toolCallId: shown.toolCallId, reason: "read_only" }]);
 	});
 
-	test.each([
-		"attempt",
-		"origin",
-		"target",
-		"status",
-	])("rejects mismatched %s before directory creation", async (field) => {
-		const created = await call({ action: "create", prefix: "demo" });
-		db.update(schema.narratorToolCalls)
-			.set(
-				field === "attempt"
-					? { executionAttempt: 2 }
-					: field === "origin"
-						? { executionOriginToolCallId: "not-live" }
-						: field === "target"
-							? { canonicalFilePath: join(workspace, "elsewhere") }
-							: { status: "pending", executionStartedAt: null },
-			)
-			.where(eq(schema.narratorToolCalls.id, created.toolCallId))
-			.run();
-		await expect(created.execute()).rejects.toThrow("Tool-call row/attempt");
-		expect(await readdir(workspace)).toEqual([]);
-		expect(db.select().from(schema.fileChangeOperations).all()).toEqual([]);
-	});
+	test.each(["attempt", "origin", "target", "status"])(
+		"rejects mismatched %s before directory creation",
+		async (field) => {
+			const created = await call({ action: "create", prefix: "demo" });
+			db.update(schema.narratorToolCalls)
+				.set(
+					field === "attempt"
+						? { executionAttempt: 2 }
+						: field === "origin"
+							? { executionOriginToolCallId: "not-live" }
+							: field === "target"
+								? { canonicalFilePath: join(workspace, "elsewhere") }
+								: { status: "pending", executionStartedAt: null },
+				)
+				.where(eq(schema.narratorToolCalls.id, created.toolCallId))
+				.run();
+			await expect(created.execute()).rejects.toThrow("Tool-call row/attempt");
+			expect(await readdir(workspace)).toEqual([]);
+			expect(db.select().from(schema.fileChangeOperations).all()).toEqual([]);
+		},
+	);
 
 	test("disabled local history preserves exclusive App.tsx creation and attribution despite corrupt legacy storage", async () => {
 		await mkdir(join(root, "private"), { mode: 0o700 });

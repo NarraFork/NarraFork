@@ -9,17 +9,17 @@ import {
 	HELPER_TOOL_VERSIONS,
 	type HelperPlatform,
 	type HelperSource,
-	type HelperTool,
 	helperSourceIdentity,
+	type HelperTool,
 } from "../../shared/helper-distribution";
 import { isWindowsPeFile, type WindowsPeArch } from "../../shared/windows-pe";
 import {
 	abortable,
 	captureHelperSource,
 	createDistributionContext,
+	distributionCancellationKey,
 	type DistributionContext,
 	type DistributionFetch,
-	distributionCancellationKey,
 	distributionPath,
 	downloadDistributionFile,
 	getHelperManifest,

@@ -18,8 +18,8 @@ import { createPostgresClient } from "../../../../server/db/postgres-client";
 import {
 	countOutlineTreeSpaces,
 	createPostgresOutlineAccessExecutor,
-	type OutlineTreeScope,
 	outlineAccessBackend,
+	type OutlineTreeScope,
 	readOutlineTreeSpaceFacts,
 	readOutlineTreeSpacePage,
 	setOutlineAccessExecutor,

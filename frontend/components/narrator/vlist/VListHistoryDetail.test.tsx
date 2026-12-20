@@ -17,12 +17,12 @@ import { installCanvasStub } from "./measure/test-canvas-stub";
 import type { RenderLod } from "./prepared-block";
 import { buildPretextDocumentLayout } from "./pretext-document-layout";
 import { renderElement } from "./render-registry";
-import { HistoryDetailContext, useVListHistoryDetail } from "./VListHistoryDetail";
 import { resolveVListBlockTarget } from "./vlist-block-target";
 import { buildSelectionCopyText } from "./vlist-copy-text";
 import { resolveVListEditTarget } from "./vlist-edit-target";
 import { jumpTargetItemIndex } from "./vlist-jump-target";
 import { buildSelectionIndex } from "./vlist-selection";
+import { HistoryDetailContext, useVListHistoryDetail } from "./VListHistoryDetail";
 
 const message: TreeMessage = (
 	decodeBlockPage({
@@ -351,24 +351,25 @@ describe("read-only history detail with real API, renderer and query lifecycle",
 		expect(document.body.textContent).toContain("Glob");
 	});
 
-	test.each([
-		409, 404, 413,
-	])("status %i is explicit, not empty success or automatic retry", async (status) => {
-		reply = () =>
-			status === 413
-				? Response.json({ ...emptyPage, text: "x".repeat(HISTORY_DETAIL_MAX_BYTES) })
-				: Response.json({ error: "unavailable" }, { status });
-		await render();
-		await click("main button");
-		expect(document.querySelector('[role="alert"]')?.textContent).toBe(
-			status === 409
-				? en.historyDetail.changed
-				: status === 404
-					? en.historyDetail.unavailable
-					: en.historyDetail.tooLarge,
-		);
-		expect(calls).toHaveLength(1);
-	});
+	test.each([409, 404, 413])(
+		"status %i is explicit, not empty success or automatic retry",
+		async (status) => {
+			reply = () =>
+				status === 413
+					? Response.json({ ...emptyPage, text: "x".repeat(HISTORY_DETAIL_MAX_BYTES) })
+					: Response.json({ error: "unavailable" }, { status });
+			await render();
+			await click("main button");
+			expect(document.querySelector('[role="alert"]')?.textContent).toBe(
+				status === 409
+					? en.historyDetail.changed
+					: status === 404
+						? en.historyDetail.unavailable
+						: en.historyDetail.tooLarge,
+			);
+			expect(calls).toHaveLength(1);
+		},
+	);
 
 	test("retry is manual, an empty page is explicit, and closing drops the detail query", async () => {
 		reply = () =>

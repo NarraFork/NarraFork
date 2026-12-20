@@ -79,9 +79,8 @@ describe("measureReasoning — non-expanded forms are a single fixed row", () =>
 
 describe("measureReasoning — expanded form = header + markdown body", () => {
 	it("expanded height = header + body padding + markdown height", async () => {
-		const { measureReasoning, reasoningHeaderRowHeight, REASONING_BODY_PADDING_Y } = await import(
-			"./measure-reasoning"
-		);
+		const { measureReasoning, reasoningHeaderRowHeight, REASONING_BODY_PADDING_Y } =
+			await import("./measure-reasoning");
 		const { measureMarkdown } = await import("./measure-markdown");
 		const { reasoningBodyInnerWidth } = await import("./measure-reasoning");
 
@@ -222,9 +221,8 @@ describe("measureReasoning — LOD / expand toggles change the form and height",
 	});
 
 	it("prepareReasoningMeasurer parses once and re-measures across widths/LODs", async () => {
-		const { prepareReasoningMeasurer, reasoningHeaderRowHeight } = await import(
-			"./measure-reasoning"
-		);
+		const { prepareReasoningMeasurer, reasoningHeaderRowHeight } =
+			await import("./measure-reasoning");
 		const measure = prepareReasoningMeasurer({
 			text: "a fairly long recurring reasoning phrase repeated for wrapping purposes here",
 		});

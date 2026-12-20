@@ -5,7 +5,7 @@ import { parseReplyContext, type ReplyContext } from "@shared/reply-context";
 import { and, asc, eq, gt, inArray, isNull } from "drizzle-orm";
 import { db } from "../db";
 import { narrators, narratorToolCalls } from "../db/schema";
-import { type ReadQueryOptions, readQuery, readQueryFirst } from "../db/worker-read";
+import { readQuery, readQueryFirst, type ReadQueryOptions } from "../db/worker-read";
 import { hotSafe } from "../lib/hot-safe";
 import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
@@ -13,8 +13,8 @@ import { getNarraforkPath } from "../lib/narrafork-home";
 import { parseSubstatus } from "../lib/narrator-utils";
 import type { Locale } from "../lib/prompt-i18n";
 import {
-	restartResumable,
 	restartEligible as sharedRestartEligible,
+	restartResumable,
 } from "../lib/restart-eligibility";
 import { RuntimeReadConflictError } from "./agent-runtime/read-conflict";
 import { narratorPersistence } from "./narrator-persistence";
@@ -67,7 +67,7 @@ async function readRestartCalls(
 	const calls: RestartTool[] = [];
 	for (let start = 0; start < ids.length; start += 100) {
 		const owners = ids.slice(start, start + 100);
-		for (let after = ""; ; ) {
+		for (let after = ""; ;) {
 			const page = await readQuery(
 				db
 					.select(RESTART_TOOL_COLUMNS)

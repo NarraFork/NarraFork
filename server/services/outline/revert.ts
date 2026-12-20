@@ -292,7 +292,7 @@ class RevertAnalysis {
 		}
 
 		// Decide the skips together: one skip can make another necessary.
-		for (let changed = true; changed; ) {
+		for (let changed = true; changed;) {
 			changed = false;
 			for (const target of this.targets.values()) {
 				if (!this.active(target.id) || target.action === "delete") continue;

@@ -52,9 +52,8 @@ const {
 	recheckFinalToolExecutionPermission,
 	resolvePermissionDecision,
 } = await import("../narrator-permission");
-const { appendMessageRef, narratorPersistence: persistence } = await import(
-	"../narrator-persistence"
-);
+const { appendMessageRef, narratorPersistence: persistence } =
+	await import("../narrator-persistence");
 const guard = await import("../teams/team-path-lock-guard");
 const locks = await import("../teams/team-path-locks");
 

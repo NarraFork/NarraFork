@@ -7,9 +7,9 @@ import {
 	updateTextOwnership,
 } from "./git-changelist-ownership";
 import {
+	decodeDiff,
 	type DiffRequest,
 	type DiffResponse,
-	decodeDiff,
 	encodeDiff,
 } from "./git-staging-diff-process";
 import { GitStagingKernelError } from "./git-staging-process";

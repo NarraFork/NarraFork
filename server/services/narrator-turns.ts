@@ -21,7 +21,7 @@ import {
 	narratorTurns as pgTurns,
 } from "../db/postgres-schema";
 import { narratorMessages, narratorTurns } from "../db/schema";
-import { type ReadQueryOptions, readQueryFirst } from "../db/worker-read";
+import { readQueryFirst, type ReadQueryOptions } from "../db/worker-read";
 import { DbReadError } from "../lib/db-worker/errors";
 import { hotSafe } from "../lib/hot-safe";
 import { generateId } from "../lib/id";

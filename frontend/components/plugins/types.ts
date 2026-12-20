@@ -20,19 +20,10 @@ import type {
 export type PluginViewSurface = PluginHostSurface;
 
 export type PluginUiStatus =
-	| "available"
-	| "missing"
-	| "disabled"
-	| "denied"
-	| "incompatible"
-	| "error";
+	"available" | "missing" | "disabled" | "denied" | "incompatible" | "error";
 
 export type PluginContributionAvailability =
-	| "available"
-	| "disabled"
-	| "denied"
-	| "incompatible"
-	| "missing";
+	"available" | "disabled" | "denied" | "incompatible" | "missing";
 
 export interface PluginUiContribution {
 	pluginId: string;

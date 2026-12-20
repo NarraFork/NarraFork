@@ -131,26 +131,26 @@ afterAll(async () => {
 });
 
 describe("share preview HTTP", () => {
-	test.each([
-		"request-recordings",
-		"saved-request-recordings",
-	])("all public share routes hide %s even after a registry path changes", async (directory) => {
-		const f = await fixture("ordinary.json", "public workspace evidence");
-		const privateDir = join(narraforkDir, directory, `share-privacy-${f.id}`);
-		await mkdir(privateDir, { recursive: true });
-		const privateFile = join(privateDir, "request.json");
-		await writeFile(privateFile, "private-recording-marker");
-		try {
-			f.record.storagePath = privateFile;
-			for (const ending of ["", "/preview", "/preview-info"]) {
-				const response = await app.request(`/api/shares/${f.id}${ending}`);
-				expect(response.status).toBe(404);
-				expect(await response.text()).not.toContain("private-recording-marker");
+	test.each(["request-recordings", "saved-request-recordings"])(
+		"all public share routes hide %s even after a registry path changes",
+		async (directory) => {
+			const f = await fixture("ordinary.json", "public workspace evidence");
+			const privateDir = join(narraforkDir, directory, `share-privacy-${f.id}`);
+			await mkdir(privateDir, { recursive: true });
+			const privateFile = join(privateDir, "request.json");
+			await writeFile(privateFile, "private-recording-marker");
+			try {
+				f.record.storagePath = privateFile;
+				for (const ending of ["", "/preview", "/preview-info"]) {
+					const response = await app.request(`/api/shares/${f.id}${ending}`);
+					expect(response.status).toBe(404);
+					expect(await response.text()).not.toContain("private-recording-marker");
+				}
+			} finally {
+				await rm(privateDir, { recursive: true, force: true });
 			}
-		} finally {
-			await rm(privateDir, { recursive: true, force: true });
-		}
-	});
+		},
+	);
 	test("video and audio have correct MIME and do not require authentication", async () => {
 		for (const [name, mime] of [
 			["x.mp4", "video/mp4"],
@@ -365,19 +365,19 @@ describe("HTML worker admission and ownership", () => {
 		expect(read).not.toHaveBeenCalled();
 	});
 
-	test.each([
-		"throw new Error('native sanitizer crashed');",
-		"process.exit(7);",
-	])("native runtime failure is not replayed or run inline: %s", async (body) => {
-		const f = await fixture("crash.html", "<script>unsafe()</script>");
-		const injected = htmlWorkerFixture(body);
-		const read = forbidMainThreadHtmlRead();
-		await expect(renderShareHtml(f.path, new AbortController().signal)).rejects.toThrow();
-		expect(injected.spy).toHaveBeenCalledTimes(1);
-		expect(injected.dispatched).toBe(1);
-		expect(injected.exited.size).toBe(1);
-		expect(read).not.toHaveBeenCalled();
-	});
+	test.each(["throw new Error('native sanitizer crashed');", "process.exit(7);"])(
+		"native runtime failure is not replayed or run inline: %s",
+		async (body) => {
+			const f = await fixture("crash.html", "<script>unsafe()</script>");
+			const injected = htmlWorkerFixture(body);
+			const read = forbidMainThreadHtmlRead();
+			await expect(renderShareHtml(f.path, new AbortController().signal)).rejects.toThrow();
+			expect(injected.spy).toHaveBeenCalledTimes(1);
+			expect(injected.dispatched).toBe(1);
+			expect(injected.exited.size).toBe(1);
+			expect(read).not.toHaveBeenCalled();
+		},
+	);
 
 	test.each([false, true])("total timeout covers a native worker ready=%s", async (ready) => {
 		const f = await fixture("timeout.html", "<p>never inline</p>");
@@ -395,30 +395,30 @@ describe("HTML worker admission and ownership", () => {
 		expect(read).not.toHaveBeenCalled();
 	});
 
-	test.each([
-		false,
-		true,
-	])("production close disables admission and waits for native exit, ready=%s", async (ready) => {
-		const f = await fixture("close.html", "<p>no reopening</p>");
-		const injected = htmlWorkerFixture("", ready);
-		const read = forbidMainThreadHtmlRead();
-		const active = Promise.allSettled([renderShareHtml(f.path, new AbortController().signal)]);
-		await (ready ? injected.startedTask : injected.createdTask);
-		const closing = closeSharePreviewHtmlWorkers();
-		expect(closeSharePreviewHtmlWorkers()).toBe(closing);
-		await closing;
-		for (const result of await active) {
-			expect(result.status).toBe("rejected");
-			if (result.status === "rejected") expect(result.reason.statusCode).toBe(503);
-		}
-		expect(injected.exited.size).toBe(1);
-		expect(injected.dispatched).toBe(ready ? 1 : 0);
-		await expect(renderShareHtml(f.path, new AbortController().signal)).rejects.toMatchObject({
-			statusCode: 503,
-		});
-		expect(injected.spy).toHaveBeenCalledTimes(1);
-		expect(read).not.toHaveBeenCalled();
-	});
+	test.each([false, true])(
+		"production close disables admission and waits for native exit, ready=%s",
+		async (ready) => {
+			const f = await fixture("close.html", "<p>no reopening</p>");
+			const injected = htmlWorkerFixture("", ready);
+			const read = forbidMainThreadHtmlRead();
+			const active = Promise.allSettled([renderShareHtml(f.path, new AbortController().signal)]);
+			await (ready ? injected.startedTask : injected.createdTask);
+			const closing = closeSharePreviewHtmlWorkers();
+			expect(closeSharePreviewHtmlWorkers()).toBe(closing);
+			await closing;
+			for (const result of await active) {
+				expect(result.status).toBe("rejected");
+				if (result.status === "rejected") expect(result.reason.statusCode).toBe(503);
+			}
+			expect(injected.exited.size).toBe(1);
+			expect(injected.dispatched).toBe(ready ? 1 : 0);
+			await expect(renderShareHtml(f.path, new AbortController().signal)).rejects.toMatchObject({
+				statusCode: 503,
+			});
+			expect(injected.spy).toHaveBeenCalledTimes(1);
+			expect(read).not.toHaveBeenCalled();
+		},
+	);
 
 	test("reset is explicit and repeatable after production close", async () => {
 		await closeSharePreviewHtmlWorkers();

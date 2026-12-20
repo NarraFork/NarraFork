@@ -10,15 +10,13 @@ import { cleanDb } from "../../setup";
 
 // The snapshot worker shares the preload-isolated file-backed database.
 const { sqlite } = await import("../../../server/db");
-const { closePrefixSnapshotStore } = await import(
-	"../../../server/services/narrator-prefix-snapshots"
-);
+const { closePrefixSnapshotStore } =
+	await import("../../../server/services/narrator-prefix-snapshots");
 const savedRoutines = settings.routines;
 const { OPTIONAL_TOOLS } = await import("../../../server/lib/agent/tools/index");
 const { toolRegistry } = await import("../../../server/lib/agent/tool-registry");
-const { loadOptionalTool, unloadOptionalTool, resolveOptionalToolState } = await import(
-	"../../../server/services/narrator-session"
-);
+const { loadOptionalTool, unloadOptionalTool, resolveOptionalToolState } =
+	await import("../../../server/services/narrator-session");
 const NARRATOR_ID = "notification-registration-test";
 
 beforeEach(async () => {

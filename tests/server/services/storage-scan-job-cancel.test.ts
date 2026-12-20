@@ -48,9 +48,8 @@ mock.module("../../../server/services/storage-service", () => ({
 	storageService: {},
 }));
 
-const { cancelStorageScan, getStorageScanJob, startStorageScan } = await import(
-	"../../../server/services/storage-scan-job"
-);
+const { cancelStorageScan, getStorageScanJob, startStorageScan } =
+	await import("../../../server/services/storage-scan-job");
 
 const database = "database" satisfies StorageCategoryKey;
 const uploads = "uploads" satisfies StorageCategoryKey;

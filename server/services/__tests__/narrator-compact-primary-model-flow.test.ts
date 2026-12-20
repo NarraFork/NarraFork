@@ -147,9 +147,8 @@ async function compactedMarker() {
 
 describe("runCustomCompact with the cached primary-model prefix", () => {
 	test("counts only primary summary text tokens, plus fixed input, the retained tail and the local hint", async () => {
-		const { noteNarratorContextUsage, flushNarratorContextUsage } = await import(
-			"../narrator-context-composition"
-		);
+		const { noteNarratorContextUsage, flushNarratorContextUsage } =
+			await import("../narrator-context-composition");
 		const anchor = rememberAnchor({});
 		anchor.adapter.toolLoadingTarget = () => ({ protocol: "openai-responses" });
 		anchor.adapter.chat = async function* () {

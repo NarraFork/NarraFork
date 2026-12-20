@@ -7,7 +7,7 @@
  */
 import { describe, expect, test } from "bun:test";
 import type { ResolveProjectDirectoryResponse } from "@shared/project-directory";
-import { type TeamStartLookup, teamStartEligibility } from "./create-narrator-team";
+import { teamStartEligibility, type TeamStartLookup } from "./create-narrator-team";
 
 const project = (
 	overrides: Partial<{ archived: boolean; canWrite: boolean; gitWorkTree: boolean }> = {},

@@ -3,7 +3,7 @@
  * short-read Worker pool. Admission and execution share one deadline; reads never fall back.
  */
 import { readQuery } from "@server/db/worker-read";
-import { type AuthReadOptions, authReadAdmission } from "@server/lib/auth-read-admission";
+import { authReadAdmission, type AuthReadOptions } from "@server/lib/auth-read-admission";
 
 export function authRead<T>(
 	query: Parameters<typeof readQuery<T>>[0],

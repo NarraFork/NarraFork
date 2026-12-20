@@ -4,7 +4,7 @@ import {
 	useWorkspaceContext,
 	workspaceContextKey,
 } from "@frontend/hooks/useWorkspaceContext";
-import { ApiError, api } from "@frontend/lib/api";
+import { api, ApiError } from "@frontend/lib/api";
 import { formatLocaleDateTime } from "@frontend/lib/intl-format";
 import { narratorWSManager } from "@frontend/lib/narrator-ws-manager";
 import {
@@ -32,9 +32,8 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "reac
 import { useTranslation } from "react-i18next";
 import { DirectoryPicker } from "../../common/DirectoryPicker";
 import { useEditorPanelVisible } from "../narrator-panel-visibility";
-import { WorktreeRemovalDialog } from "./WorktreeRemovalDialog";
 import { type WorktreeDraft, WorktreeFlow, type WorktreeFlowState } from "./worktree-flow";
-import { type WorktreeSort, worktreeDirectoryLabel, worktreeLabel } from "./worktree-list-view";
+import { worktreeDirectoryLabel, worktreeLabel, type WorktreeSort } from "./worktree-list-view";
 import {
 	releaseWorktreeListPages,
 	retainWorktreeFirstPage,
@@ -48,6 +47,7 @@ import {
 	type ReceiptScope,
 	WorktreeReceiptStore,
 } from "./worktree-receipt-store";
+import { WorktreeRemovalDialog } from "./WorktreeRemovalDialog";
 
 const subscribeCredentials = (listener: () => void) =>
 	narratorWSManager.onCredentialChange(listener);
@@ -232,7 +232,7 @@ function ScopedWorktreeControls({
 	};
 	if (!flowRef.current) flowRef.current = makeFlow();
 	const flow = flowRef.current;
-	// biome-ignore lint/correctness/useExhaustiveDependencies: keyed owner scope is immutable; hydrate only on mount
+	// keyed owner scope is immutable; hydrate only on mount
 	useEffect(() => {
 		alive.current = true;
 		try {

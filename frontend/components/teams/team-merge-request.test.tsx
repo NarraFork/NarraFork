@@ -21,8 +21,8 @@ import { I18nextProvider } from "react-i18next";
 import { api } from "../../lib/api";
 import en from "../../locales/en/projects.json";
 import zh from "../../locales/zh-CN/projects.json";
-import { MergeRequestButton } from "./TeamMergeRequest";
 import { MERGE_REQUEST_TITLE_MAX, mergeRequestMessage } from "./team-page-model";
+import { MergeRequestButton } from "./TeamMergeRequest";
 
 const keys = [
 	"window",

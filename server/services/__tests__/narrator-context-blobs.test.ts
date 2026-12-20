@@ -11,8 +11,8 @@ import type { ContextUsageSnapshot } from "@shared/context-usage";
 import { cleanDb } from "../../../tests/setup";
 import { sqliteContextQuery } from "../context-composition-history";
 import {
-	readNarratorContextBlobSync,
 	readNarratorContextBlobsQuery,
+	readNarratorContextBlobSync,
 	writeNarratorContextBlobsNative,
 	writeNarratorContextBlobsQuery,
 	writeNarratorContextBlobsSync,

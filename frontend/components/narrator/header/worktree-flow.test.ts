@@ -68,36 +68,36 @@ function setup(overrides: Partial<WorktreeFlowPorts> = {}) {
 	return { flow, prepare, create, reconcile, switchPath, calls, steps };
 }
 describe("quick worktree flow", () => {
-	test.each([
-		"branch",
-		"destination",
-	])("advanced %s override is validated before unused default collisions", async (kind) => {
-		const prepare = mock(async (input: WorktreePrepareRequest) => {
-			if (kind === "branch" && !input.branchName) throw new Error("default fix branch exists");
-			if (kind === "destination" && !input.destinationPath)
-				throw new Error("default destination exists");
-			return {
-				branchName: input.branchName ?? "fix",
-				worktreeName: "fix",
-				destinationPath: input.destinationPath ?? "/worktrees/fix-2",
-			};
-		});
-		const s = setup({ prepare });
-		await s.flow.submit({ ...draft, name: "fix" }, context);
-		expect(s.create).not.toHaveBeenCalled();
-		await s.flow.submit(
-			{
-				...draft,
-				name: "fix",
-				...(kind === "branch" ? { branchOverride: "fix-2" } : { destinationPath: "/custom/new" }),
-			},
-			context,
-		);
-		expect(s.create).toHaveBeenCalledTimes(1);
-		expect(s.create.mock.calls[0]?.[0]).toMatchObject(
-			kind === "branch" ? { branch: { name: "fix-2" } } : { destinationPath: "/custom/new" },
-		);
-	});
+	test.each(["branch", "destination"])(
+		"advanced %s override is validated before unused default collisions",
+		async (kind) => {
+			const prepare = mock(async (input: WorktreePrepareRequest) => {
+				if (kind === "branch" && !input.branchName) throw new Error("default fix branch exists");
+				if (kind === "destination" && !input.destinationPath)
+					throw new Error("default destination exists");
+				return {
+					branchName: input.branchName ?? "fix",
+					worktreeName: "fix",
+					destinationPath: input.destinationPath ?? "/worktrees/fix-2",
+				};
+			});
+			const s = setup({ prepare });
+			await s.flow.submit({ ...draft, name: "fix" }, context);
+			expect(s.create).not.toHaveBeenCalled();
+			await s.flow.submit(
+				{
+					...draft,
+					name: "fix",
+					...(kind === "branch" ? { branchOverride: "fix-2" } : { destinationPath: "/custom/new" }),
+				},
+				context,
+			);
+			expect(s.create).toHaveBeenCalledTimes(1);
+			expect(s.create.mock.calls[0]?.[0]).toMatchObject(
+				kind === "branch" ? { branch: { name: "fix-2" } } : { destinationPath: "/custom/new" },
+			);
+		},
+	);
 	test("unknown recovery reads the original frozen request and never regenerates its id", async () => {
 		const create = mock(async (_request: WorktreeCreateRequest): Promise<WorktreeCreateResult> => {
 			throw new Error("lost response");
@@ -117,31 +117,29 @@ describe("quick worktree flow", () => {
 		expect(s.flow.state.step).toBe("done");
 		expect(create).toHaveBeenCalledTimes(1);
 	});
-	test.each([
-		"unknown",
-		"failed",
-	] as const)("verified %s permits only the corresponding safe next action", async (outcome) => {
-		const create = mock(
-			async (_input: WorktreeCreateRequest): Promise<WorktreeCreateResult> => ({
+	test.each(["unknown", "failed"] as const)(
+		"verified %s permits only the corresponding safe next action",
+		async (outcome) => {
+			const create = mock(async (_input: WorktreeCreateRequest): Promise<WorktreeCreateResult> => ({
 				...created,
 				outcome: "unknown",
 				worktree: null,
-			}),
-		);
-		const reconcile = mock(
-			async (_input: WorktreeCreateRequest): Promise<WorktreeCreateResult> => ({
-				...created,
-				outcome,
-				worktree: null,
-			}),
-		);
-		const s = setup({ create, reconcile });
-		await s.flow.submit({ ...draft, name: "fix" }, context);
-		await s.flow.reconcile();
-		await s.flow.submit({ ...draft, name: "new" }, { ...context, revision: 9 });
-		expect(create).toHaveBeenCalledTimes(outcome === "failed" ? 2 : 1);
-		expect(reconcile.mock.calls[0]?.[0].expectedRevision).toBe(7);
-	});
+			}));
+			const reconcile = mock(
+				async (_input: WorktreeCreateRequest): Promise<WorktreeCreateResult> => ({
+					...created,
+					outcome,
+					worktree: null,
+				}),
+			);
+			const s = setup({ create, reconcile });
+			await s.flow.submit({ ...draft, name: "fix" }, context);
+			await s.flow.reconcile();
+			await s.flow.submit({ ...draft, name: "new" }, { ...context, revision: 9 });
+			expect(create).toHaveBeenCalledTimes(outcome === "failed" ? 2 : 1);
+			expect(reconcile.mock.calls[0]?.[0].expectedRevision).toBe(7);
+		},
+	);
 	test("404 or denied receipt cannot be treated as proof of creation failure", async () => {
 		const s = setup({
 			create: async () => ({ ...created, outcome: "unknown", worktree: null }),
@@ -227,14 +225,12 @@ describe("quick worktree flow", () => {
 		expect(s.flow.state.error).toBe("empty");
 		expect(s.flow.state.errorCode).toBeUndefined();
 		const failed = setup({
-			create: mock(
-				async (): Promise<WorktreeCreateResult> => ({
-					outcome: "failed",
-					worktree: null,
-					residuals: { destinationExists: null, branchExists: null },
-					error: { code: "GIT_TOO_OLD_FOR_PARTIAL_CLONE", message: "refused" },
-				}),
-			),
+			create: mock(async (): Promise<WorktreeCreateResult> => ({
+				outcome: "failed",
+				worktree: null,
+				residuals: { destinationExists: null, branchExists: null },
+				error: { code: "GIT_TOO_OLD_FOR_PARTIAL_CLONE", message: "refused" },
+			})),
 		});
 		await failed.flow.submit({ ...draft, name: "fix" }, context);
 		expect(failed.flow.state).toMatchObject({
@@ -307,21 +303,20 @@ describe("quick worktree flow", () => {
 		await first;
 		expect(s.create).toHaveBeenCalledTimes(1);
 	});
-	test.each([
-		"invalid name",
-		"collision",
-		"summary timeout",
-	])("prepare failure %s remains retryable, not successful", async (message) => {
-		const s = setup({
-			prepare: mock(async () => {
-				throw new Error(message);
-			}),
-		});
-		await s.flow.submit({ ...draft, requirement: "repair" }, context);
-		expect(s.flow.state.error).toBe(message);
-		expect(s.flow.state.unknown).toBe(false);
-		expect(s.create).not.toHaveBeenCalled();
-	});
+	test.each(["invalid name", "collision", "summary timeout"])(
+		"prepare failure %s remains retryable, not successful",
+		async (message) => {
+			const s = setup({
+				prepare: mock(async () => {
+					throw new Error(message);
+				}),
+			});
+			await s.flow.submit({ ...draft, requirement: "repair" }, context);
+			expect(s.flow.state.error).toBe(message);
+			expect(s.flow.state.unknown).toBe(false);
+			expect(s.create).not.toHaveBeenCalled();
+		},
+	);
 	test("busy 409 preserves created worktree; retry only switches", async () => {
 		const switching = mock(async (): Promise<void> => {
 			throw Object.assign(new Error("busy 409"), { status: 409 });

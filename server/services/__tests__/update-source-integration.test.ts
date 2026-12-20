@@ -177,83 +177,85 @@ describe("release notes source snapshots", () => {
 		).rejects.toThrow("source changed");
 		expect(requested).toHaveLength(0);
 	});
-	test.each([
-		"repository",
-		"channel",
-		"source",
-	])("a %s change during notes read discards the result", async (field) => {
-		const update = selectGithub();
-		const sourceIdentity = getCurrentUpdateSourceIdentity();
-		if (!sourceIdentity) throw new Error("Expected source");
-		const original = githubReleaseUpdater.getNotes;
-		try {
-			githubReleaseUpdater.getNotes = async () => {
-				if (field === "repository") update.githubRepository = "changed/repo";
-				else if (field === "channel") update.channel = "beta";
-				else update.source = "update-server";
-				return { notes: "Must never reach the old artifact" };
-			};
-			await expect(getUpdateNotes({ version, sha512, sourceIdentity })).rejects.toThrow(
-				"source changed",
-			);
-		} finally {
-			githubReleaseUpdater.getNotes = original;
-		}
-	});
+	test.each(["repository", "channel", "source"])(
+		"a %s change during notes read discards the result",
+		async (field) => {
+			const update = selectGithub();
+			const sourceIdentity = getCurrentUpdateSourceIdentity();
+			if (!sourceIdentity) throw new Error("Expected source");
+			const original = githubReleaseUpdater.getNotes;
+			try {
+				githubReleaseUpdater.getNotes = async () => {
+					if (field === "repository") update.githubRepository = "changed/repo";
+					else if (field === "channel") update.channel = "beta";
+					else update.source = "update-server";
+					return { notes: "Must never reach the old artifact" };
+				};
+				await expect(getUpdateNotes({ version, sha512, sourceIdentity })).rejects.toThrow(
+					"source changed",
+				);
+			} finally {
+				githubReleaseUpdater.getNotes = original;
+			}
+		},
+	);
 });
 
 describe("selected update source integration", () => {
-	test.each([
-		undefined,
-		{ mode: "default" as const },
-	])("canonical mirror detection inherits global proxy with override %j and proxy edits preserve provenance", async (proxy) => {
-		const serverUrl = "https://updates.proxy-fixture.example";
-		settings.proxy = { mode: "custom", url: "http://global.proxy-fixture.example:8080" };
-		settings.update = {
-			source: "update-server",
-			githubRepository: repository,
-			serverUrl,
-			product: "private-product",
-			channel: "stable",
-			checkIntervalMinutes: 60,
-			autoDownload: false,
-			proxy,
-		};
-		const identity = getCurrentUpdateSourceIdentity();
-		installFetch((url) => {
-			if (
-				url.startsWith(serverUrl) &&
-				url.endsWith(`/assets/${createHash("sha256").update(metadata).digest("hex")}`)
-			)
-				return new Response(metadata);
-			expect(url).toStartWith(`${serverUrl}/api/v3/products/private-product/mirror/`);
-			return url.endsWith("/index") ? Response.json(mirrorIndex()) : emptyAvailability();
-		});
-		const checked = await checkForUpdate({ force: true });
-		expect(checked.releaseInfo?.sourceIdentity).toEqual(identity ?? undefined);
-		expect(checked.releaseInfo?.recoveryManifestVersions).toEqual([1, 2, 3]);
-		expect(requestOptions).toHaveLength(3);
-		expect(
-			requestOptions.every(
-				(options) => options.proxy === "http://global.proxy-fixture.example:8080/",
-			),
-		).toBe(true);
-		if (!checked.releaseInfo) throw new Error("Expected canonical update descriptor");
-		const inheritedRequestCount = requestOptions.length;
-		settings.update.proxy = { mode: "custom", url: "http://dedicated.proxy-fixture.example:3128" };
-		const after = await checkForUpdate({ force: true });
-		expect(requestOptions).toHaveLength(inheritedRequestCount + 3);
-		expect(
-			requestOptions
-				.slice(inheritedRequestCount)
-				.every((options) => options.proxy === "http://dedicated.proxy-fixture.example:3128/"),
-		).toBe(true);
-		expect(after.releaseInfo?.sourceIdentity).toEqual(identity ?? undefined);
-		expect(getCurrentUpdateSourceIdentity()).toEqual(identity);
-		expect(isUpdateSourceCurrent(checked.releaseInfo)).toBe(true);
-		expect(requested.every((url) => new URL(url).origin === serverUrl)).toBe(true);
-		expect(requested.filter((url) => url.includes("/assets/"))).toHaveLength(2);
-	});
+	test.each([undefined, { mode: "default" as const }])(
+		"canonical mirror detection inherits global proxy with override %j and proxy edits preserve provenance",
+		async (proxy) => {
+			const serverUrl = "https://updates.proxy-fixture.example";
+			settings.proxy = { mode: "custom", url: "http://global.proxy-fixture.example:8080" };
+			settings.update = {
+				source: "update-server",
+				githubRepository: repository,
+				serverUrl,
+				product: "private-product",
+				channel: "stable",
+				checkIntervalMinutes: 60,
+				autoDownload: false,
+				proxy,
+			};
+			const identity = getCurrentUpdateSourceIdentity();
+			installFetch((url) => {
+				if (
+					url.startsWith(serverUrl) &&
+					url.endsWith(`/assets/${createHash("sha256").update(metadata).digest("hex")}`)
+				)
+					return new Response(metadata);
+				expect(url).toStartWith(`${serverUrl}/api/v3/products/private-product/mirror/`);
+				return url.endsWith("/index") ? Response.json(mirrorIndex()) : emptyAvailability();
+			});
+			const checked = await checkForUpdate({ force: true });
+			expect(checked.releaseInfo?.sourceIdentity).toEqual(identity ?? undefined);
+			expect(checked.releaseInfo?.recoveryManifestVersions).toEqual([1, 2, 3]);
+			expect(requestOptions).toHaveLength(3);
+			expect(
+				requestOptions.every(
+					(options) => options.proxy === "http://global.proxy-fixture.example:8080/",
+				),
+			).toBe(true);
+			if (!checked.releaseInfo) throw new Error("Expected canonical update descriptor");
+			const inheritedRequestCount = requestOptions.length;
+			settings.update.proxy = {
+				mode: "custom",
+				url: "http://dedicated.proxy-fixture.example:3128",
+			};
+			const after = await checkForUpdate({ force: true });
+			expect(requestOptions).toHaveLength(inheritedRequestCount + 3);
+			expect(
+				requestOptions
+					.slice(inheritedRequestCount)
+					.every((options) => options.proxy === "http://dedicated.proxy-fixture.example:3128/"),
+			).toBe(true);
+			expect(after.releaseInfo?.sourceIdentity).toEqual(identity ?? undefined);
+			expect(getCurrentUpdateSourceIdentity()).toEqual(identity);
+			expect(isUpdateSourceCurrent(checked.releaseInfo)).toBe(true);
+			expect(requested.every((url) => new URL(url).origin === serverUrl)).toBe(true);
+			expect(requested.filter((url) => url.includes("/assets/"))).toHaveLength(2);
+		},
+	);
 
 	test("beta-to-stable change during forced GitHub detection refuses the captured result", async () => {
 		const update = selectGithub();
@@ -274,42 +276,42 @@ describe("selected update source integration", () => {
 		expect(requested).toEqual(before);
 	});
 
-	test.each([
-		"product",
-		"channel",
-	] as const)("mirror %s change during detection refuses the captured result", async (field) => {
-		const serverUrl = "https://updates.integration.example";
-		settings.update = {
-			...settings.update,
-			source: "update-server",
-			githubRepository: repository,
-			serverUrl,
-			product: "first",
-			channel: "stable",
-			checkIntervalMinutes: 60,
-			autoDownload: false,
-		};
-		const update = settings.update;
-		installFetch((url) => {
-			if (
-				url.startsWith(serverUrl) &&
-				url.endsWith(`/assets/${createHash("sha256").update(metadata).digest("hex")}`)
-			)
-				return new Response(metadata);
-			expect(url).toStartWith(`${serverUrl}/api/v3/products/first/mirror/`);
-			if (field === "product") update.product = "second";
-			else update.channel = "beta";
-			return url.endsWith("/index") ? Response.json(mirrorIndex()) : emptyAvailability();
-		});
-		const checked = await checkForUpdate({ force: true });
-		if (!checked.releaseInfo) throw new Error("Missing checked canonical release");
-		expect(checked.releaseInfo.recoveryManifestVersions).toEqual([1, 2, 3]);
-		expect(requested.filter((url) => url.includes("/assets/"))).toHaveLength(1);
-		expect(isUpdateSourceCurrent(checked.releaseInfo)).toBe(false);
-		const before = [...requested];
-		expect((await downloadUpdate(checked.releaseInfo)).success).toBe(false);
-		expect(requested).toEqual(before);
-	});
+	test.each(["product", "channel"] as const)(
+		"mirror %s change during detection refuses the captured result",
+		async (field) => {
+			const serverUrl = "https://updates.integration.example";
+			settings.update = {
+				...settings.update,
+				source: "update-server",
+				githubRepository: repository,
+				serverUrl,
+				product: "first",
+				channel: "stable",
+				checkIntervalMinutes: 60,
+				autoDownload: false,
+			};
+			const update = settings.update;
+			installFetch((url) => {
+				if (
+					url.startsWith(serverUrl) &&
+					url.endsWith(`/assets/${createHash("sha256").update(metadata).digest("hex")}`)
+				)
+					return new Response(metadata);
+				expect(url).toStartWith(`${serverUrl}/api/v3/products/first/mirror/`);
+				if (field === "product") update.product = "second";
+				else update.channel = "beta";
+				return url.endsWith("/index") ? Response.json(mirrorIndex()) : emptyAvailability();
+			});
+			const checked = await checkForUpdate({ force: true });
+			if (!checked.releaseInfo) throw new Error("Missing checked canonical release");
+			expect(checked.releaseInfo.recoveryManifestVersions).toEqual([1, 2, 3]);
+			expect(requested.filter((url) => url.includes("/assets/"))).toHaveLength(1);
+			expect(isUpdateSourceCurrent(checked.releaseInfo)).toBe(false);
+			const before = [...requested];
+			expect((await downloadUpdate(checked.releaseInfo)).success).toBe(false);
+			expect(requested).toEqual(before);
+		},
+	);
 	test("GitHub prepares a verified full binary without contacting update-server or helpers", async () => {
 		settings.update = {
 			...settings.update,
@@ -517,32 +519,34 @@ describe("selected update source integration", () => {
 		settings.update.serverUrl = "https://other.integration.example";
 		expect(isUpdateSourceCurrent(result.releaseInfo)).toBe(false);
 	});
-	test.each([
-		"source-policy",
-		"scheduled",
-	] as const)("a %s change during payload transfer cannot replace the prepared artifact", async (change) => {
-		const update = selectGithub();
-		installFetch(() => new Response(payload));
-		const initial = await downloadUpdate(fixtureReleaseInfo());
-		expect(initial.success).toBe(true);
-		if (!initial.preparedIdentity) throw new Error("Missing original prepared selector");
-		const manifest = join(getUpdateDirectory(), "placed-update.json");
-		const originalMetadata = readFileSync(manifest, "utf8");
-		let changed = false;
-		const next = await downloadUpdate(fixtureReleaseInfo(), (progress) => {
-			if (!changed && progress.phase === "downloading" && progress.bytesDownloaded > 0) {
-				changed = true;
-				if (change === "source-policy") update.channel = "beta";
-				else scheduleUpdate(version);
-			}
-		});
-		expect(changed).toBe(true);
-		expect(next.success).toBe(false);
-		expect(readFileSync(manifest, "utf8")).toBe(originalMetadata);
-		expect((await getUpdateStatus(version)).preparedIdentity?.id).toBe(initial.preparedIdentity.id);
-		expect(readFileSync(initial.updatePath as string)).toEqual(payload);
-		expectNoTemporaryArtifacts();
-	});
+	test.each(["source-policy", "scheduled"] as const)(
+		"a %s change during payload transfer cannot replace the prepared artifact",
+		async (change) => {
+			const update = selectGithub();
+			installFetch(() => new Response(payload));
+			const initial = await downloadUpdate(fixtureReleaseInfo());
+			expect(initial.success).toBe(true);
+			if (!initial.preparedIdentity) throw new Error("Missing original prepared selector");
+			const manifest = join(getUpdateDirectory(), "placed-update.json");
+			const originalMetadata = readFileSync(manifest, "utf8");
+			let changed = false;
+			const next = await downloadUpdate(fixtureReleaseInfo(), (progress) => {
+				if (!changed && progress.phase === "downloading" && progress.bytesDownloaded > 0) {
+					changed = true;
+					if (change === "source-policy") update.channel = "beta";
+					else scheduleUpdate(version);
+				}
+			});
+			expect(changed).toBe(true);
+			expect(next.success).toBe(false);
+			expect(readFileSync(manifest, "utf8")).toBe(originalMetadata);
+			expect((await getUpdateStatus(version)).preparedIdentity?.id).toBe(
+				initial.preparedIdentity.id,
+			);
+			expect(readFileSync(initial.updatePath as string)).toEqual(payload);
+			expectNoTemporaryArtifacts();
+		},
+	);
 	test("failed GitHub checks never fall back to the configured legacy server", async () => {
 		settings.update = {
 			...settings.update,

@@ -6,7 +6,6 @@ import { StrictMode } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
-import { readEditorRawPage } from "../frontend/components/narrator/file-editor/EditorPagedView";
 import { editorDiskStateRegistry } from "../frontend/components/narrator/file-editor/editor-disk-state";
 import {
 	type EditorDocumentLease,
@@ -32,9 +31,10 @@ import {
 	getEditorWorkerDiagnostics,
 	hashEditorSnapshot,
 } from "../frontend/components/narrator/file-editor/editor-worker-client";
+import { readEditorRawPage } from "../frontend/components/narrator/file-editor/EditorPagedView";
 import { FileEditorContent } from "../frontend/components/narrator/file-editor/FileEditorContent";
-import { getEditorViewDiagnostics } from "../frontend/components/narrator/file-editor/MonacoEditor";
 import { loadMonaco } from "../frontend/components/narrator/file-editor/monaco-loader";
+import { getEditorViewDiagnostics } from "../frontend/components/narrator/file-editor/MonacoEditor";
 import { FilePanelContent } from "../frontend/components/narrator/file-panel/FilePanelContent";
 import { NarratorPanelVisibilityProvider } from "../frontend/components/narrator/narrator-panel-visibility";
 import { setToken } from "../frontend/lib/api/client";

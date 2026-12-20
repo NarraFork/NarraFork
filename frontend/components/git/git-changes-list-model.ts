@@ -7,13 +7,13 @@ import type {
 } from "../../../shared/git-staging-lists";
 import {
 	type GitStatusFilterChar,
+	gitStatusMatchesSection,
 	type GitStatusPage,
 	type GitStatusPageCacheState,
 	type GitStatusPageFile,
 	type GitStatusPageSection,
 	type GitStatusPageStatsResult,
 	type GitStatusPageStatsRow,
-	gitStatusMatchesSection,
 	normalizeGitStatusFilter,
 } from "../../../shared/git-status-page";
 import { normalizeExpandedPaths } from "./git-folder-prefs";

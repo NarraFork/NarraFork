@@ -25,8 +25,7 @@ export interface DiffResults {
 export type DiffResult = DiffResults[DiffRequest["kind"]];
 export type DiffJob = { requestId: string; request: DiffRequest };
 export type DiffReply = { requestId: string; kind: DiffRequest["kind"] } & (
-	| { ok: true; value: DiffResult }
-	| { ok: false; message: string; limit: boolean }
+	{ ok: true; value: DiffResult } | { ok: false; message: string; limit: boolean }
 );
 
 export const MAX_REVISION_CHARS = 1_000_000;

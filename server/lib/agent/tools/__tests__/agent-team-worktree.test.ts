@@ -256,24 +256,26 @@ describe("Agent with a team work item", () => {
 	test.each([
 		{ args: {}, pool: "worker", inherit: true },
 		{ args: { template: "general" }, pool: "general", inherit: false },
-	])("a queued item's workdir selects the worker pool unless given a template (%j)", async ({
-		args,
-		pool,
-		inherit,
-	}) => {
-		const { teamTool } = await import("../team");
-		const { item } = JSON.parse(
-			(await teamTool.execute({ action: "work.create", title: "Later" }, ctx())).output,
-		);
-		const result = await agentTool.execute({ workdir: item.worktree, task: "go", ...args }, ctx());
-		expect(result.isError).toBeFalsy();
-		expect(runCalls[0]).toMatchObject({
-			cwd: item.worktree,
-			subagentType: pool,
-			inheritCapabilities: inherit,
-		});
-		expect(only()).toMatchObject({ state: "in_progress", workerNarratorId: "p3a-worker-1" });
-	});
+	])(
+		"a queued item's workdir selects the worker pool unless given a template (%j)",
+		async ({ args, pool, inherit }) => {
+			const { teamTool } = await import("../team");
+			const { item } = JSON.parse(
+				(await teamTool.execute({ action: "work.create", title: "Later" }, ctx())).output,
+			);
+			const result = await agentTool.execute(
+				{ workdir: item.worktree, task: "go", ...args },
+				ctx(),
+			);
+			expect(result.isError).toBeFalsy();
+			expect(runCalls[0]).toMatchObject({
+				cwd: item.worktree,
+				subagentType: pool,
+				inheritCapabilities: inherit,
+			});
+			expect(only()).toMatchObject({ state: "in_progress", workerNarratorId: "p3a-worker-1" });
+		},
+	);
 
 	test("D: a queued item whose dependency has not merged still starts (a reminder, not a gate)", async () => {
 		const { teamTool } = await import("../team");
@@ -655,8 +657,7 @@ describe("P3a: a work item's own base", () => {
 	};
 	const row = (id: string) =>
 		db.select().from(teamWorkItems).where(eq(teamWorkItems.id, id)).get() as
-			| typeof teamWorkItems.$inferSelect
-			| undefined;
+			typeof teamWorkItems.$inferSelect | undefined;
 	const events = (id: string) =>
 		db
 			.select({ kind: teamWorkEvents.kind, detail: teamWorkEvents.detailJson })
@@ -897,9 +898,8 @@ describe("P3a: a work item's own base", () => {
 
 		// The schema item merges into main: the note tells the coordinator to move API's base.
 		const notes: string[] = [];
-		const { setUnblockDeliveryForTests } = await import(
-			"@server/services/teams/work-item-dependencies"
-		);
+		const { setUnblockDeliveryForTests } =
+			await import("@server/services/teams/work-item-dependencies");
 		setUnblockDeliveryForTests(async (input) => {
 			notes.push(input.text);
 			return true;
@@ -1357,9 +1357,8 @@ describe("P6b: the worker's start briefing", () => {
 	});
 
 	test("bounded: at most ten items and 2 KB, the rest counted", async () => {
-		const { BRIEFING_ITEMS_MAX, BRIEFING_MAX_BYTES } = await import(
-			"@server/services/teams/team-work-briefing"
-		);
+		const { BRIEFING_ITEMS_MAX, BRIEFING_MAX_BYTES } =
+			await import("@server/services/teams/team-work-briefing");
 		for (let i = 0; i < 14; i++)
 			storedItem(
 				LEAD,

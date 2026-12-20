@@ -5,12 +5,7 @@
 
 export type TaskClass = "normal" | "short";
 export type TaskQueueFullReason =
-	| "total-count"
-	| "total-bytes"
-	| "normal-count"
-	| "normal-bytes"
-	| "key-count"
-	| "active-bytes";
+	"total-count" | "total-bytes" | "normal-count" | "normal-bytes" | "key-count" | "active-bytes";
 export type TaskQueueWaitReason = "capacity" | "key" | "active-bytes";
 
 export class TaskQueueError extends Error {

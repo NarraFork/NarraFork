@@ -238,10 +238,7 @@ export function ProjectBasicsForm({
 }
 
 export type ProjectRuleKey =
-	| "whitelistDirs"
-	| "blacklistDirs"
-	| "commandWhitelist"
-	| "commandBlacklist";
+	"whitelistDirs" | "blacklistDirs" | "commandWhitelist" | "commandBlacklist";
 
 const RULE_KIND = {
 	whitelistDirs: "directoryWhitelist",
@@ -339,7 +336,7 @@ export function ProjectRuleList({
 			</Text>
 			{canManage ? (
 				<PermissionRuleEditor
-					// biome-ignore lint/suspicious/noExplicitAny: the editor's rule union is keyed by kind
+					// the editor's rule union is keyed by kind
 					rules={rules as any}
 					kind={RULE_KIND[ruleKey]}
 					devices={devices.data ?? []}

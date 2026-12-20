@@ -7,8 +7,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { measureToolCall, type ToolCallStatus } from "../measure/measure-tool-call";
 import { installCanvasStub } from "../measure/test-canvas-stub";
-import type { VListViewControls } from "../VListContentViewHost";
 import { resolveToolDetailViewTargets } from "../vlist-content-view-target";
+import type { VListViewControls } from "../VListContentViewHost";
 import { RenderToolCall } from "./RenderToolCall";
 
 let root: Root;

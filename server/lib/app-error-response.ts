@@ -79,7 +79,7 @@ export function buildAppErrorResponse(error: unknown, c: Context): Response | nu
 		return c.json(toErrorPayload(catalogError("DATABASE_READ_UNAVAILABLE")), 503);
 	}
 	if (error instanceof AppError) {
-		// biome-ignore lint/suspicious/noExplicitAny: Hono requires a literal status union
+		// Hono requires a literal status union
 		return c.json(toErrorPayload(error), error.statusCode as any);
 	}
 	const unavailablePayload = toDatabaseReadUnavailablePayload(error);

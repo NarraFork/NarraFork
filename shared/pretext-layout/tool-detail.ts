@@ -22,13 +22,13 @@ import { outlineAddressPath } from "../outline-links";
 import { isOutlinePlanInput } from "../outline-plan-submission";
 import {
 	DEFAULT_PLAN_TREE_VIEW,
+	parsePlanTree,
 	type PlanTree,
 	type PlanTreeView,
-	parsePlanTree,
 } from "../outline-plan-tree";
 import { readOutlineAskDisplay, readOutlineEditDisplay } from "../outline-tool-display";
 import { hasUsablePlanBody } from "../plan-reference";
-import { classifySharePreview, type SharePreviewRef, sharePreviewHeight } from "../share-preview";
+import { classifySharePreview, sharePreviewHeight, type SharePreviewRef } from "../share-preview";
 import { readBackgroundTaskId, stripAwaitAgentEnvelope } from "../subagent-result-text";
 import {
 	deriveToolProgress,
@@ -149,8 +149,7 @@ export interface ToolMediaRef {
 export type ToolBodySource = `input.${string}` | `output.${string}`;
 export type ToolBodyFormat = "text" | "code" | "markdown" | "diff" | "media";
 export type ToolBodyFollowTarget =
-	| { kind: "end" }
-	| { kind: "diff-row"; focus: DiffSourcePoint | null };
+	{ kind: "end" } | { kind: "diff-row"; focus: DiffSourcePoint | null };
 
 /** Runtime boundary for the renderer marker; arbitrary tool-input objects are not references. */
 export function isTextDocumentRef(
@@ -1792,8 +1791,8 @@ function classifyFile(
 				...(textDocument
 					? { textDocument, revision: textDocument.revision, textTruncated: false }
 					: toolName === "Write" &&
-							fields.textDocumentSource &&
-							typeof fields.textDocumentSource === "object"
+						  fields.textDocumentSource &&
+						  typeof fields.textDocumentSource === "object"
 						? {
 								textDocumentSource:
 									fields.textDocumentSource as import("./text-document").TextDocumentSource,
@@ -3311,8 +3310,8 @@ function classifyShare(
 							metadata.previewReason === "tooLarge"
 								? "tooLarge"
 								: metadata.previewReason === "compressed" ||
-										metadata.compressed === true ||
-										metadata.isDirectory === true
+									  metadata.compressed === true ||
+									  metadata.isDirectory === true
 									? "compressed"
 									: capability.kind === "unsupported"
 										? "unsupported"

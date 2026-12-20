@@ -213,78 +213,86 @@ describe("attachment staging and upload transport", () => {
 		expect(fetchRequests.some((request) => request.init.method === "DELETE")).toBe(path !== "send");
 	});
 
-	test.each([
-		"failure",
-		"cancel",
-	] as const)("hanging cleanup never delays %s recovery", async (mode) => {
-		const controller = new AbortController();
-		respondXHR = (xhr) => {
-			if (xhrRequests.length === 1) xhr.reply({ uploadId: "first" });
-			else if (mode === "cancel") controller.abort();
-			else xhr.reply({ reason: "second failed" }, 413);
-		};
-		respondFetch = () => new Promise(() => {});
-		const pending = submit("send", [largeFile("one.txt"), largeFile("two.txt")], controller.signal);
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		try {
-			await expect(
-				Promise.race([
-					pending,
-					new Promise((_, reject) => {
-						timer = setTimeout(() => reject(new Error("cleanup blocked")), 100);
-					}),
-				]),
-			).rejects.toThrow(mode === "cancel" ? "Upload cancelled" : "second failed");
-		} finally {
-			clearTimeout(timer);
-		}
-		const cleanup = fetchRequests[0];
-		expect(cleanup.init.method).toBe("DELETE");
-		expect(cleanup.init.signal).toBeInstanceOf(AbortSignal);
-		expect(cleanup.init.signal).not.toBe(controller.signal);
-		expect(cleanup.init.signal?.aborted).toBe(false);
-	});
+	test.each(["failure", "cancel"] as const)(
+		"hanging cleanup never delays %s recovery",
+		async (mode) => {
+			const controller = new AbortController();
+			respondXHR = (xhr) => {
+				if (xhrRequests.length === 1) xhr.reply({ uploadId: "first" });
+				else if (mode === "cancel") controller.abort();
+				else xhr.reply({ reason: "second failed" }, 413);
+			};
+			respondFetch = () => new Promise(() => {});
+			const pending = submit(
+				"send",
+				[largeFile("one.txt"), largeFile("two.txt")],
+				controller.signal,
+			);
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			try {
+				await expect(
+					Promise.race([
+						pending,
+						new Promise((_, reject) => {
+							timer = setTimeout(() => reject(new Error("cleanup blocked")), 100);
+						}),
+					]),
+				).rejects.toThrow(mode === "cancel" ? "Upload cancelled" : "second failed");
+			} finally {
+				clearTimeout(timer);
+			}
+			const cleanup = fetchRequests[0];
+			expect(cleanup.init.method).toBe("DELETE");
+			expect(cleanup.init.signal).toBeInstanceOf(AbortSignal);
+			expect(cleanup.init.signal).not.toBe(controller.signal);
+			expect(cleanup.init.signal?.aborted).toBe(false);
+		},
+	);
 
-	test.each([
-		false,
-		true,
-	])("shared XHR preserves header/progress/response behavior (multipart=%s)", async (multipart) => {
-		const progress: number[] = [];
-		respondXHR = (xhr) => {
-			xhr.upload.onprogress?.({ lengthComputable: true, loaded: 1, total: 2 } as ProgressEvent);
-			xhr.upload.onprogress?.({ lengthComputable: false, loaded: 1, total: 0 } as ProgressEvent);
-			xhr.reply({ ok: true });
-		};
-		const options = {
-			headers: { "Content-Type": "text/plain", Authorization: "Bearer test" },
-			onProgress: (fraction: number) => progress.push(fraction),
-		};
-		const response = multipart
-			? await postFormDataWithProgress("/upload", new FormData(), options)
-			: await postBodyWithProgress("/upload", new Blob(["hello"]), options);
-		expect(xhrRequests[0].headers.get("content-type")).toBe(multipart ? null : "text/plain");
-		expect(xhrRequests[0].headers.get("authorization")).toBe("Bearer test");
-		expect(progress).toEqual([0.5]);
-		expect(response.headers.get("x-upload-test")).toBe("yes");
-		expect(await response.json()).toEqual({ ok: true });
-	});
+	test.each([false, true])(
+		"shared XHR preserves header/progress/response behavior (multipart=%s)",
+		async (multipart) => {
+			const progress: number[] = [];
+			respondXHR = (xhr) => {
+				xhr.upload.onprogress?.({ lengthComputable: true, loaded: 1, total: 2 } as ProgressEvent);
+				xhr.upload.onprogress?.({ lengthComputable: false, loaded: 1, total: 0 } as ProgressEvent);
+				xhr.reply({ ok: true });
+			};
+			const options = {
+				headers: { "Content-Type": "text/plain", Authorization: "Bearer test" },
+				onProgress: (fraction: number) => progress.push(fraction),
+			};
+			const response = multipart
+				? await postFormDataWithProgress("/upload", new FormData(), options)
+				: await postBodyWithProgress("/upload", new Blob(["hello"]), options);
+			expect(xhrRequests[0].headers.get("content-type")).toBe(multipart ? null : "text/plain");
+			expect(xhrRequests[0].headers.get("authorization")).toBe("Bearer test");
+			expect(progress).toEqual([0.5]);
+			expect(response.headers.get("x-upload-test")).toBe("yes");
+			expect(await response.json()).toEqual({ ok: true });
+		},
+	);
 
-	test.each([
-		false,
-		true,
-	])("shared XHR handles cancellation before and during upload (multipart=%s)", async (multipart) => {
-		const upload = (signal: AbortSignal) =>
-			multipart
-				? postFormDataWithProgress("/upload", new FormData(), { signal })
-				: postBodyWithProgress("/upload", new Blob(["hello"]), { signal });
-		const before = new AbortController();
-		before.abort();
-		await expect(upload(before.signal)).rejects.toMatchObject({ data: { code: "UPLOAD_ABORTED" } });
-		expect(xhrRequests).toHaveLength(0);
-		const during = new AbortController();
-		respondXHR = () => during.abort();
-		await expect(upload(during.signal)).rejects.toMatchObject({ data: { code: "UPLOAD_ABORTED" } });
-	});
+	test.each([false, true])(
+		"shared XHR handles cancellation before and during upload (multipart=%s)",
+		async (multipart) => {
+			const upload = (signal: AbortSignal) =>
+				multipart
+					? postFormDataWithProgress("/upload", new FormData(), { signal })
+					: postBodyWithProgress("/upload", new Blob(["hello"]), { signal });
+			const before = new AbortController();
+			before.abort();
+			await expect(upload(before.signal)).rejects.toMatchObject({
+				data: { code: "UPLOAD_ABORTED" },
+			});
+			expect(xhrRequests).toHaveLength(0);
+			const during = new AbortController();
+			respondXHR = () => during.abort();
+			await expect(upload(during.signal)).rejects.toMatchObject({
+				data: { code: "UPLOAD_ABORTED" },
+			});
+		},
+	);
 });
 
 describe("upload APIs", () => {

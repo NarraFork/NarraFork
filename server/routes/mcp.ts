@@ -558,7 +558,7 @@ mcpOAuthCallbackRoutes.get("/callback", async (c) => {
 
 /** Import MCP servers from JSON (Claude Desktop / Cursor / VS Code format). */
 mcpRoutes.post("/servers/import", requireAdmin, async (c) => {
-	// biome-ignore lint/suspicious/noExplicitAny: flexible import format, checked field by field below
+	// flexible import format, checked field by field below
 	const body = await c.req.json<{ json?: any }>();
 	const json = body.json;
 	if (!json || typeof json !== "object") {
@@ -567,7 +567,7 @@ mcpRoutes.post("/servers/import", requireAdmin, async (c) => {
 
 	// Normalize: accept { mcpServers: { ... } } or { servers: { ... } } or bare { name: { ... } }
 	// Also accept single server config object (JetBrains format): { type: "sse", url: "..." }
-	// biome-ignore lint/suspicious/noExplicitAny: flexible import format
+	// flexible import format
 	let serverMap: Record<string, any> = {};
 	if (json.mcpServers && typeof json.mcpServers === "object") {
 		serverMap = json.mcpServers;

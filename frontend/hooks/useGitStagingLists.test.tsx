@@ -54,9 +54,8 @@ mock.module("../lib/narrator-ws-manager", () => ({
 		onConnectionChange: () => () => {},
 	},
 }));
-const { useGitStagingLists, useGitStagingFiles, useGitStagingDiff } = await import(
-	"./useGitStagingLists"
-);
+const { useGitStagingLists, useGitStagingFiles, useGitStagingDiff } =
+	await import("./useGitStagingLists");
 const target: GitTarget = { narratorId: "n", workspaceKey: "w", canWrite: true };
 const version = { expectedGeneration: 1, observationId: "o1" };
 const stats = { M: { files: 2, added: 3, removed: 2, binaryFiles: 0, gitlinkFiles: 0 } };
@@ -378,35 +377,36 @@ test("pending epochs retire captured mutation closures even after an unchanged o
 	expect({ summaryReads, files: fileReads, diffReads }).toEqual(before);
 });
 
-test.each([
-	503, 409,
-])("staging HTTP %s suspends authorization only for transient or explicit identity errors", async (status) => {
-	await render(true, true);
-	const id = sent.find((message) => message.type === "git_workspace_subscribe")?.subscriptionId;
-	const captured = latest.mutation.mutateAsync;
-	const before = { files: fileReads.length, diff: diffReads };
-	api.getGitStagingLists = async () => {
-		summaryReads++;
-		throw new ApiError("Temporary", status, {
-			code: status === 503 ? "DB_READ_WORKER_UNAVAILABLE" : "GIT_WORKSPACE_CHANGED",
-			messageCode: status === 503 ? "DATABASE_READ_UNAVAILABLE" : undefined,
-		});
-	};
-	await latest.query.refetch();
-	await flush();
-	expect(latest.refused).toBe(false);
-	expect(latest.summary).toBeUndefined();
-	expect(latest.writable).toBe(false);
-	const reads = summaryReads;
-	await latest.query.refetch();
-	await latest.refresh();
-	await expect(captured({ action: "sync" })).rejects.toThrow("observation changed");
-	expect(summaryReads).toBe(reads);
-	expect({ files: fileReads.length, diff: diffReads }).toEqual(before);
-	expect(actions).toEqual([]);
-	if (status === 503)
-		expect(sent.at(-1)).toEqual({ type: "git_workspace_refresh", subscriptionId: id });
-});
+test.each([503, 409])(
+	"staging HTTP %s suspends authorization only for transient or explicit identity errors",
+	async (status) => {
+		await render(true, true);
+		const id = sent.find((message) => message.type === "git_workspace_subscribe")?.subscriptionId;
+		const captured = latest.mutation.mutateAsync;
+		const before = { files: fileReads.length, diff: diffReads };
+		api.getGitStagingLists = async () => {
+			summaryReads++;
+			throw new ApiError("Temporary", status, {
+				code: status === 503 ? "DB_READ_WORKER_UNAVAILABLE" : "GIT_WORKSPACE_CHANGED",
+				messageCode: status === 503 ? "DATABASE_READ_UNAVAILABLE" : undefined,
+			});
+		};
+		await latest.query.refetch();
+		await flush();
+		expect(latest.refused).toBe(false);
+		expect(latest.summary).toBeUndefined();
+		expect(latest.writable).toBe(false);
+		const reads = summaryReads;
+		await latest.query.refetch();
+		await latest.refresh();
+		await expect(captured({ action: "sync" })).rejects.toThrow("observation changed");
+		expect(summaryReads).toBe(reads);
+		expect({ files: fileReads.length, diff: diffReads }).toEqual(before);
+		expect(actions).toEqual([]);
+		if (status === 503)
+			expect(sent.at(-1)).toEqual({ type: "git_workspace_refresh", subscriptionId: id });
+	},
+);
 
 test("one explicit unchanged refresh sends one HTTP sync and no WS refresh or content rereads", async () => {
 	await render(true, true);
@@ -493,29 +493,30 @@ test("an uninitialized summary never implicitly writes or reads group files", as
 	await latest.mutation.mutateAsync({ action: "init" });
 	expect(actions).toEqual([{ action: "init" }]);
 });
-test.each([
-	true,
-])("move invalidates summary and both affected groups with push=%s", async (push) => {
-	connected = push;
-	await render(true, true);
-	fileReads = [];
-	const before = summaryReads;
-	const beforeDiff = diffReads;
-	await latest.mutation.mutateAsync({
-		action: "move",
-		fromListId: "A",
-		toListId: "B",
-		paths: ["same.txt"],
-		...version,
-	});
-	await flush();
-	expect(actions).toEqual([
-		{ action: "move", fromListId: "A", toListId: "B", paths: ["same.txt"], ...version },
-	]);
-	expect(fileReads.sort()).toEqual(["A", "B"]);
-	expect(summaryReads).toBe(before + 1);
-	expect(diffReads).toBe(beforeDiff + 1);
-});
+test.each([true])(
+	"move invalidates summary and both affected groups with push=%s",
+	async (push) => {
+		connected = push;
+		await render(true, true);
+		fileReads = [];
+		const before = summaryReads;
+		const beforeDiff = diffReads;
+		await latest.mutation.mutateAsync({
+			action: "move",
+			fromListId: "A",
+			toListId: "B",
+			paths: ["same.txt"],
+			...version,
+		});
+		await flush();
+		expect(actions).toEqual([
+			{ action: "move", fromListId: "A", toListId: "B", paths: ["same.txt"], ...version },
+		]);
+		expect(fileReads.sort()).toEqual(["A", "B"]);
+		expect(summaryReads).toBe(before + 1);
+		expect(diffReads).toBe(beforeDiff + 1);
+	},
+);
 test("HTTP, ownership WS and settled state publications deduplicate the same generation", async () => {
 	await render(true, true);
 	const before = summaryReads;
@@ -602,34 +603,34 @@ test("a stale selected generation is rejected before issuing a write", async () 
 	).rejects.toThrow("observation changed");
 	expect(actions).toEqual([]);
 });
-test.each([
-	"GIT_STAGING_BUSY",
-	"GIT_STAGING_INVALID",
-])("ordinary %s conflicts retire old selection without requiring an absent state event", async (code) => {
-	await render();
-	const captured = latest.mutation.mutateAsync;
-	const oldKey = latest.selectionKey;
-	const before = summaryReads;
-	actionError = new ApiError("Action unavailable", 409, { code });
-	await expect(
-		latest.mutation.mutateAsync({ action: "rename", listId: "B", name: "new", ...version }),
-	).rejects.toThrow("Action unavailable");
-	await flush();
-	expect(latest.writable).toBe(true);
-	expect(latest.selectionKey).not.toBe(oldKey);
-	expect(summaryReads).toBe(before);
-	actionError = undefined;
-	await expect(
-		captured({ action: "rename", listId: "B", name: "new", ...version }),
-	).rejects.toThrow("observation changed");
-	await latest.mutation.mutateAsync({
-		action: "rename",
-		listId: "B",
-		name: "chosen again",
-		...version,
-	});
-	expect(actions).toHaveLength(2);
-});
+test.each(["GIT_STAGING_BUSY", "GIT_STAGING_INVALID"])(
+	"ordinary %s conflicts retire old selection without requiring an absent state event",
+	async (code) => {
+		await render();
+		const captured = latest.mutation.mutateAsync;
+		const oldKey = latest.selectionKey;
+		const before = summaryReads;
+		actionError = new ApiError("Action unavailable", 409, { code });
+		await expect(
+			latest.mutation.mutateAsync({ action: "rename", listId: "B", name: "new", ...version }),
+		).rejects.toThrow("Action unavailable");
+		await flush();
+		expect(latest.writable).toBe(true);
+		expect(latest.selectionKey).not.toBe(oldKey);
+		expect(summaryReads).toBe(before);
+		actionError = undefined;
+		await expect(
+			captured({ action: "rename", listId: "B", name: "new", ...version }),
+		).rejects.toThrow("observation changed");
+		await latest.mutation.mutateAsync({
+			action: "rename",
+			listId: "B",
+			name: "chosen again",
+			...version,
+		});
+		expect(actions).toHaveLength(2);
+	},
+);
 
 test("a true stale rejection stays unwritable until an explicit verified refresh, not merely its old summary", async () => {
 	await render();
@@ -805,26 +806,26 @@ test.each([
 	expect((readers.first.error as ApiError).data?.code).toBe("GIT_STAGING_INVALID_PAGE_CHAIN");
 });
 
-test.each([
-	"second",
-	"third",
-])("repeated %s cursor retains the valid prefix and stops", async (repeatAt) => {
-	const calls: Array<string | undefined> = [];
-	api.getGitStagingFiles = async (_target, _listId, query) => {
-		calls.push(query?.cursor);
-		return stagingPage(
-			query?.cursor,
-			!query?.cursor ? "second" : query.cursor === repeatAt ? "second" : "third",
+test.each(["second", "third"])(
+	"repeated %s cursor retains the valid prefix and stops",
+	async (repeatAt) => {
+		const calls: Array<string | undefined> = [];
+		api.getGitStagingFiles = async (_target, _listId, query) => {
+			calls.push(query?.cursor);
+			return stagingPage(
+				query?.cursor,
+				!query?.cursor ? "second" : query.cursor === repeatAt ? "second" : "third",
+			);
+		};
+		await renderFiles();
+		await flush();
+		expect(calls).toEqual(
+			repeatAt === "second" ? [undefined, "second"] : [undefined, "second", "third"],
 		);
-	};
-	await renderFiles();
-	await flush();
-	expect(calls).toEqual(
-		repeatAt === "second" ? [undefined, "second"] : [undefined, "second", "third"],
-	);
-	expect(readers.first.pages).toHaveLength(repeatAt === "second" ? 1 : 2);
-	expect((readers.first.error as ApiError).data?.code).toBe("GIT_STAGING_INVALID_PAGE_CHAIN");
-});
+		expect(readers.first.pages).toHaveLength(repeatAt === "second" ? 1 : 2);
+		expect((readers.first.error as ApiError).data?.code).toBe("GIT_STAGING_INVALID_PAGE_CHAIN");
+	},
+);
 
 test("a refetch validates its new cursors before replacing the complete cached chain", async () => {
 	let phase: "initial" | "cycle" | "recovered" = "initial";
@@ -1077,57 +1078,55 @@ test("unmounting the initiating observer leaves a shared authorized request vali
 	expect(readers.other.error).toBeNull();
 });
 
-test.each([
-	"workspace",
-	"account",
-	"filter",
-	"snapshot",
-])("switching %s cancels an old page and rejects its late result", async (kind) => {
-	const pending = deferredPage();
-	let oldSignal: AbortSignal | undefined;
-	const calls: Array<{ workspace: string; cursor?: string; filter?: GitStatusFilterChar[] }> = [];
-	api.getGitStagingFiles = async (currentTarget, _listId, query, signal) => {
-		calls.push({
-			workspace: currentTarget.workspaceKey,
-			cursor: query?.cursor,
-			filter: query?.filter,
-		});
-		if (calls.length === 2) {
-			oldSignal = signal;
-			return pending.promise;
-		}
-		return {
-			...stagingPage(query?.cursor, calls.length === 1 ? "second" : null),
-			workspaceKey: currentTarget.workspaceKey,
-			snapshotVersion: summary.lists[0].snapshotVersion,
+test.each(["workspace", "account", "filter", "snapshot"])(
+	"switching %s cancels an old page and rejects its late result",
+	async (kind) => {
+		const pending = deferredPage();
+		let oldSignal: AbortSignal | undefined;
+		const calls: Array<{ workspace: string; cursor?: string; filter?: GitStatusFilterChar[] }> = [];
+		api.getGitStagingFiles = async (currentTarget, _listId, query, signal) => {
+			calls.push({
+				workspace: currentTarget.workspaceKey,
+				cursor: query?.cursor,
+				filter: query?.filter,
+			});
+			if (calls.length === 2) {
+				oldSignal = signal;
+				return pending.promise;
+			}
+			return {
+				...stagingPage(query?.cursor, calls.length === 1 ? "second" : null),
+				workspaceKey: currentTarget.workspaceKey,
+				snapshotVersion: summary.lists[0].snapshotVersion,
+			};
 		};
-	};
-	await renderFiles();
-	const captured = readers.first;
-	const oldQuery = client
-		.getQueryCache()
-		.find({ queryKey: ["gitStagingFiles", "w", "A", "n", "alice", "v1", []], exact: true });
-	const props: FilesProbeProps = {};
-	if (kind === "workspace") props.target = { ...target, workspaceKey: "other" };
-	if (kind === "account") client.setQueryData(["auth", "me"], { id: "bob" });
-	if (kind === "filter") props.filter = ["M"];
-	if (kind === "snapshot")
-		summary = {
-			...summary,
-			lists: summary.lists.map((entry) => ({ ...entry, snapshotVersion: "v2" })),
-		};
-	await renderFiles([props]);
-	expect(oldSignal?.aborted).toBe(true);
-	await captured.fetchNextPage();
-	pending.resolve(stagingPage("late", "never"));
-	await flush();
-	expect(calls).toHaveLength(kind === "account" ? 2 : 3);
-	expect((oldQuery?.state.data as { pages: GitStagingFilesPage[] }).pages).toHaveLength(1);
-	expect(readers.first.pages.flatMap((page) => page.files).map((entry) => entry.path)).toEqual(
-		kind === "account" ? [] : ["first.txt"],
-	);
-	expect(readers.first.error).toBeNull();
-});
+		await renderFiles();
+		const captured = readers.first;
+		const oldQuery = client
+			.getQueryCache()
+			.find({ queryKey: ["gitStagingFiles", "w", "A", "n", "alice", "v1", []], exact: true });
+		const props: FilesProbeProps = {};
+		if (kind === "workspace") props.target = { ...target, workspaceKey: "other" };
+		if (kind === "account") client.setQueryData(["auth", "me"], { id: "bob" });
+		if (kind === "filter") props.filter = ["M"];
+		if (kind === "snapshot")
+			summary = {
+				...summary,
+				lists: summary.lists.map((entry) => ({ ...entry, snapshotVersion: "v2" })),
+			};
+		await renderFiles([props]);
+		expect(oldSignal?.aborted).toBe(true);
+		await captured.fetchNextPage();
+		pending.resolve(stagingPage("late", "never"));
+		await flush();
+		expect(calls).toHaveLength(kind === "account" ? 2 : 3);
+		expect((oldQuery?.state.data as { pages: GitStagingFilesPage[] }).pages).toHaveLength(1);
+		expect(readers.first.pages.flatMap((page) => page.files).map((entry) => entry.path)).toEqual(
+			kind === "account" ? [] : ["first.txt"],
+		);
+		expect(readers.first.error).toBeNull();
+	},
+);
 
 test("authorization loss removes private group facts and blocks a captured action", async () => {
 	await render();

@@ -490,68 +490,73 @@ describe("AnthropicProvider final wire-body cache construction", () => {
 		expect(blocks.at(-1)?.cache_control).toEqual({ type: "ephemeral" });
 	});
 
-	test.each([
-		true,
-		false,
-	])("appends ordered text after a signed tool turn (official=%s)", async (official) => {
-		installFetchCapture();
-		const provider = new AnthropicProvider(config(official));
-		const history = [
-			{ role: "user", content: "read" },
-			{
-				role: "assistant",
-				content: [
-					{ type: "thinking", thinking: "plan", signature: "signed" },
-					{ type: "tool_use", id: "call", name: "Read", input: {} },
+	test.each([true, false])(
+		"appends ordered text after a signed tool turn (official=%s)",
+		async (official) => {
+			installFetchCapture();
+			const provider = new AnthropicProvider(config(official));
+			const history = [
+				{ role: "user", content: "read" },
+				{
+					role: "assistant",
+					content: [
+						{ type: "thinking", thinking: "plan", signature: "signed" },
+						{ type: "tool_use", id: "call", name: "Read", input: {} },
+					],
+				},
+				{
+					role: "user",
+					content: [{ type: "tool_result", tool_use_id: "call", content: "result" }],
+				},
+			];
+			const params = chatParams(provider, "", history);
+			params.reasoningEffort = "high";
+			const original = await sendParams(provider, { ...params, history: structuredClone(history) });
+			const before = structuredClone(history);
+			const replay = await sendParams(provider, {
+				...params,
+				conversationId: "independent",
+				promptCacheKey: params.conversationId,
+				replay: { validateCredential: () => true },
+				textOnly: true,
+				additionalMessages: [
+					{ role: "user", content: "first" },
+					{ role: "user", content: "second" },
 				],
-			},
-			{ role: "user", content: [{ type: "tool_result", tool_use_id: "call", content: "result" }] },
-		];
-		const params = chatParams(provider, "", history);
-		params.reasoningEffort = "high";
-		const original = await sendParams(provider, { ...params, history: structuredClone(history) });
-		const before = structuredClone(history);
-		const replay = await sendParams(provider, {
-			...params,
-			conversationId: "independent",
-			promptCacheKey: params.conversationId,
-			replay: { validateCredential: () => true },
-			textOnly: true,
-			additionalMessages: [
-				{ role: "user", content: "first" },
-				{ role: "user", content: "second" },
-			],
-		});
-		expect(history).toEqual(before);
-		expect(original.body.tool_choice).toBeUndefined();
-		expect(replay.body.tool_choice).toEqual({ type: "none" });
-		expect(replay.body.tools).toEqual(original.body.tools);
-		expect(replay.body.system).toEqual(original.body.system);
-		const messages = messagesFrom(original.body);
-		expect(messages[1].content).toContainEqual({
-			type: "thinking",
-			thinking: "plan",
-			signature: "signed",
-		});
-		expect(messagesFrom(replay.body)).toEqual([
-			...messages.slice(0, -1),
-			{
-				role: "user",
-				content: [
-					...(messages[2].content as WireBlock[]),
-					{ type: "text", text: "first" },
-					{ type: "text", text: "second" },
-				],
-			},
-		]);
-		expect(collectCacheControlPaths(replay.body)).toEqual(collectCacheControlPaths(original.body));
-		if (official) {
-			const key = "x-claude-code-session-id";
-			expect(replay.headers.get(key)).not.toBe(original.headers.get(key));
-			const metadata = replay.body.metadata as { user_id: string };
-			expect(JSON.parse(metadata.user_id).session_id).toBe(replay.headers.get(key));
-		}
-	});
+			});
+			expect(history).toEqual(before);
+			expect(original.body.tool_choice).toBeUndefined();
+			expect(replay.body.tool_choice).toEqual({ type: "none" });
+			expect(replay.body.tools).toEqual(original.body.tools);
+			expect(replay.body.system).toEqual(original.body.system);
+			const messages = messagesFrom(original.body);
+			expect(messages[1].content).toContainEqual({
+				type: "thinking",
+				thinking: "plan",
+				signature: "signed",
+			});
+			expect(messagesFrom(replay.body)).toEqual([
+				...messages.slice(0, -1),
+				{
+					role: "user",
+					content: [
+						...(messages[2].content as WireBlock[]),
+						{ type: "text", text: "first" },
+						{ type: "text", text: "second" },
+					],
+				},
+			]);
+			expect(collectCacheControlPaths(replay.body)).toEqual(
+				collectCacheControlPaths(original.body),
+			);
+			if (official) {
+				const key = "x-claude-code-session-id";
+				expect(replay.headers.get(key)).not.toBe(original.headers.get(key));
+				const metadata = replay.body.metadata as { user_id: string };
+				expect(JSON.parse(metadata.user_id).session_id).toBe(replay.headers.get(key));
+			}
+		},
+	);
 
 	test("a compact continuation keeps its breakpoint before a fork's suffix", async () => {
 		installFetchCapture();

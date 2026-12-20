@@ -129,7 +129,7 @@ export function EditExistingImageThumb({
 	onRemove,
 	disabled = false,
 }: {
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON block
+	// dynamic JSON block
 	block: any;
 	imageNarratorId?: string;
 	onRemove: () => void;

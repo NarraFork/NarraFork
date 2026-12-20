@@ -116,7 +116,7 @@ async function runEditorRawSnapshot(
 			} else if (consumed !== snapshot.length) throw new Error("EDITOR_SNAPSHOT_LENGTH");
 			const result = await call({ text: text ?? "", eof: text === null });
 			if (result.bytes && spool)
-				for (let offset = 0; offset < result.bytes.length; ) {
+				for (let offset = 0; offset < result.bytes.length;) {
 					const count = Math.min(packed.length - packedBytes, result.bytes.length - offset);
 					packed.set(result.bytes.subarray(offset, offset + count), packedBytes);
 					offset += count;

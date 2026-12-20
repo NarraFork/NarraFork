@@ -23,12 +23,12 @@ import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useOutlineSpace } from "../../hooks/useOutline";
 import { ApiError } from "../../lib/api";
-import classes from "./Outline.module.css";
-import { useOutlineSpaceName } from "./OutlineSpaceName";
 import { OutlineLink } from "./outline-nav";
+import { useOutlineSpaceName } from "./OutlineSpaceName";
 import { OutlineSearchTree } from "./tree/OutlineSearchTree";
 import { OutlineTree } from "./tree/OutlineTree";
 import type { TreeLocateTarget } from "./tree/tree-locate";
+import classes from "./Outline.module.css";
 
 export function OutlineSpaceHome({
 	spaceId,

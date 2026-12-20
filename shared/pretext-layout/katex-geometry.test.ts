@@ -12,9 +12,9 @@ import { describe, expect, it } from "bun:test";
 import katexModule from "katex";
 import {
 	clearGlyphAdvanceCache,
+	getGlyphAdvanceCacheSize,
 	GLYPH_ADVANCE_CACHE_CEILING,
 	type GlyphWidthResolver,
-	getGlyphAdvanceCacheSize,
 	KATEX_FONT_SCALE,
 	KATEX_LINE_HEIGHT,
 	type KatexRuntime,

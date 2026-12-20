@@ -4,9 +4,9 @@ import {
 	detectRichUnsupported,
 	initialSpecEditorMode,
 	isMarkdownSpecPath,
+	selectSpecEditorMode,
 	type SpecEditorViewInput,
 	type SpecRichUnsupportedKind,
-	selectSpecEditorMode,
 	syncSpecEditorView,
 } from "./spec-editor-mode";
 

@@ -4,8 +4,8 @@ import { IconChevronDown, IconChevronRight, IconFolder, IconFolderOpen } from "@
 import type { TFunction } from "i18next";
 import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import classes from "./GitCommitFileTree.module.css";
 import { buildGitFileTree, type GitFileTreeNode } from "./git-file-tree";
+import classes from "./GitCommitFileTree.module.css";
 
 export const COMMIT_STATUS_COLOR: Record<GitCommitFileStatus, string> = {
 	added: "green",

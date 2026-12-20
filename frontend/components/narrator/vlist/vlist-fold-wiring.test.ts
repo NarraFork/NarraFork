@@ -347,7 +347,7 @@ describe("fold transition: play happens before paint", () => {
 
 	it("resolves a planned row by its spec-key attribute", () => {
 		expect(ROW).toContain("data-nf-row-key={item.spec.key}");
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: matching the shell's selector source verbatim
+		// matching the shell's selector source verbatim
 		expect(SHELL).toContain('[data-nf-row-key="${cssAttrEscape(motion.key)}"]');
 	});
 
@@ -366,13 +366,13 @@ describe("fold transition: play happens before paint", () => {
 	it("plays the reveal clip on the row's INNER body box, not the padded hit box", () => {
 		expect(ROW).toContain("data-nf-row-body={item.spec.key}");
 		const body = playEffect();
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: matching the shell's selector source verbatim
+		// matching the shell's selector source verbatim
 		expect(body).toContain('[data-nf-row-body="${cssAttrEscape(motion.key)}"]');
 		// The choice must be driven by the motion kind, not applied to both: only a `shift`
 		// translates the whole row and belongs on the outer hit box. A `reveal` (clip) and a
 		// `resize` (height) both act on the inner box that carries `overflow: hidden`.
 		expect(body).toContain('motion.kind === "shift"');
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: matching the shell's selector source verbatim
+		// matching the shell's selector source verbatim
 		expect(body).toContain('[data-nf-row-key="${cssAttrEscape(motion.key)}"]');
 	});
 
@@ -384,7 +384,7 @@ describe("fold transition: play happens before paint", () => {
 	 * would have the second op cancel the first before it ever ran.
 	 */
 	it("gives the toggled row's reveal and shift distinct cancel scopes", () => {
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: matching the shell's scope expression verbatim
+		// matching the shell's scope expression verbatim
 		expect(playEffect()).toContain("`${rowScope(motion.key)}:${motion.kind}`");
 	});
 
@@ -394,7 +394,7 @@ describe("fold transition: play happens before paint", () => {
 		// addressable attribute the controller cannot reach it and the border stays at
 		// its committed box while the cards inside it animate.
 		expect(SHELL).toContain("data-tool-run-frame={run.key}");
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: matching the shell's selector source verbatim
+		// matching the shell's selector source verbatim
 		expect(SHELL).toContain('[data-tool-run-frame="${cssAttrEscape(frameMotion.key)}"]');
 	});
 
@@ -451,9 +451,9 @@ describe("fold transition: play happens before paint", () => {
 		expect(body).toContain("after: read.nested");
 		// Resolved two levels deep: the trace by its row key, then the row within it. A
 		// trace-level query alone returns the FIRST row (the row-above bug).
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: matching the shell's selector source verbatim
+		// matching the shell's selector source verbatim
 		expect(body).toContain('[data-nf-trace-row="${cssAttrEscape(nestedMotion.rowKey)}"]');
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: matching the shell's selector source verbatim
+		// matching the shell's selector source verbatim
 		expect(body).toContain('[data-nf-row-key="${cssAttrEscape(nestedMotion.traceKey)}"]');
 	});
 
@@ -480,7 +480,7 @@ describe("fold transition: play happens before paint", () => {
 	 */
 	it("scopes a nested row apart from its trace element", () => {
 		expect(playEffect()).toContain(
-			// biome-ignore lint/suspicious/noTemplateCurlyInString: matching the shell's scope expression verbatim
+			// matching the shell's scope expression verbatim
 			"`${rowScope(nestedMotion.traceKey)}:nested:${nestedMotion.rowKey}`",
 		);
 	});

@@ -3,14 +3,14 @@ import type { Locale } from "@shared/i18n-locales";
 import { startAuthentication, startRegistration } from "@simplewebauthn/browser";
 import { writeCurrentUserCache } from "../current-user-cache";
 import {
-	ApiError,
 	apiBase,
+	ApiError,
 	authorizedFetch,
 	confirmAuthUser,
 	getAuthSnapshot,
-	type RequestOptions,
 	readFetchError,
 	request,
+	type RequestOptions,
 } from "./client";
 import type { ApiEntity } from "./types";
 

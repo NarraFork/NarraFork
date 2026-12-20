@@ -23,8 +23,7 @@ export interface FinishedTaskDescriptor {
 }
 
 export type FinishedEntry<Task> =
-	| { kind: "task"; task: Task }
-	| { kind: "ask-in-passing"; session: AskInPassingSession };
+	{ kind: "task"; task: Task } | { kind: "ask-in-passing"; session: AskInPassingSession };
 
 /**
  * When a task stopped: its completion stamp, else its start.

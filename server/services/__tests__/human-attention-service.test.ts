@@ -29,9 +29,8 @@ const realDb = { ...(await import("../../db")) };
 mock.module("../../db", () => ({ ...realDb, db, sqlite }));
 const { listHumanAttentionForPrincipal: list, getHumanAttentionForPrincipal: detail } =
 	await import("../human-attention-service");
-const { pendingPermissions, pendingDangerReflections, pendingDangerConfirmations } = await import(
-	"../narrator-session-state"
-);
+const { pendingPermissions, pendingDangerReflections, pendingDangerConfirmations } =
+	await import("../narrator-session-state");
 const {
 	createTaskReflectionDecision,
 	cleanupTaskReflection,
@@ -41,9 +40,8 @@ const {
 } = await import("../../lib/agent/tools/task-reflection");
 const { createExitPlanReflectionDecision, cleanupExitPlanReflection, takeOverExitPlanReflection } =
 	await import("../../lib/agent/tools/exit-plan-reflection");
-const { awaitAsyncQuestion, isAsyncQuestionAwaited, setQuestionServiceSeam } = await import(
-	"../narrator-question-service"
-);
+const { awaitAsyncQuestion, isAsyncQuestionAwaited, setQuestionServiceSeam } =
+	await import("../narrator-question-service");
 const { NotFoundError } = await import("../../lib/errors");
 const now = "2026-09-07T00:00:00.000Z";
 const owner = { userId: "owner", isAdmin: false };

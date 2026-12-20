@@ -258,7 +258,7 @@ interface Token {
 	ended: boolean;
 	cleanup?: () => void;
 }
-// biome-ignore lint/suspicious/noExplicitAny: native SQLite methods have heterogeneous signatures.
+// native SQLite methods have heterogeneous signatures.
 type Method = (this: any, ...args: any[]) => any;
 
 /** One reporter per worker; no global SQLite prototype changes and no per-row messages. */

@@ -72,8 +72,9 @@ import {
 	expectedPendingRevs,
 	inIdOrder,
 	lockedClaimIds,
-	type NarratorStateRow,
 	narratorSessions,
+	type NarratorStateRow,
+	oldestClaimsFirst,
 	OUTLINE_BATCH_SPACES,
 	OUTLINE_RENEW_LIMIT,
 	type OutlineBlockMeta,
@@ -99,7 +100,6 @@ import {
 	type OutlineTaskSeenRow,
 	type OutlineVersionRow,
 	type OutlineViewStateRow,
-	oldestClaimsFirst,
 	pendingAsExpected,
 	writesAsExpected,
 } from "./port";

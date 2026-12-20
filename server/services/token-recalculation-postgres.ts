@@ -3,10 +3,10 @@ import { TOKEN_ACCOUNTING_VERSION } from "../../shared/token-accounting";
 import {
 	TOKEN_COUNTER_COLUMNS,
 	TOKEN_RECALCULATION_BATCH_SIZE,
-	type TokenRecalculationRow,
-	type TokenRecalculationStore,
 	tokenCountersChanged,
+	type TokenRecalculationRow,
 	tokenRecalculationScanSql,
+	type TokenRecalculationStore,
 } from "./token-recalculation";
 
 /** One bounded UPDATE per batch; the version and counters change atomically. */

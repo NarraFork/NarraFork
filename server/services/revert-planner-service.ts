@@ -17,9 +17,9 @@ import {
 	type FileChangeBlobRef,
 	type FileChangeIdentity,
 	type FileChangeRevertAction,
+	fileChangeRevertActionMatches,
 	type FileChangeRevertSelector,
 	type FileChangeState,
-	fileChangeRevertActionMatches,
 	fileChangeStatesEqual,
 	type KnownFileChangeState,
 } from "@shared/file-change-protocol";
@@ -40,11 +40,11 @@ import {
 	fingerprintRevertPlanFiles,
 	isRevertPlanFileNoOp,
 	type RevertPlanHeader,
+	revertPlanHeaderDigest,
 	type RevertPlanManifestProof,
 	type RevertPlanOwner,
 	RevertPlanService,
 	type RevertPlanSummary,
-	revertPlanHeaderDigest,
 } from "./revert-plan-service";
 import {
 	isSnapshotSelectionComplete,

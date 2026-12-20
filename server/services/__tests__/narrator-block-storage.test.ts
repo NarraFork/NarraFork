@@ -40,9 +40,8 @@ const blockSync = await import("../narrator-block-sync");
 const turns = await import("../narrator-turns");
 const epochs = await import("../narrator-epochs");
 const { toolRegistry } = await import("../../lib/agent/tool-registry");
-const { clearModelHistorySourceCacheForTest } = await import(
-	"../agent-runtime/model-history-source"
-);
+const { clearModelHistorySourceCacheForTest } =
+	await import("../agent-runtime/model-history-source");
 
 const NOW = "2026-10-01T00:00:00.000Z";
 
@@ -461,9 +460,8 @@ describe("epoch reconcile", () => {
 		const { toolRegistry } = await import("../../lib/agent/tool-registry");
 		const { buildContextManagementHooks } = await import("../narrator-session");
 		const runtimeHistory = await import("../agent-runtime/history");
-		const { deriveToolLoadingState, selectRequestTools } = await import(
-			"../../lib/agent/tool-loading"
-		);
+		const { deriveToolLoadingState, selectRequestTools } =
+			await import("../../lib/agent/tool-loading");
 		const realReconcile = epochs.reconcileEpoch;
 		const reconcileSpy = spyOn(epochs, "reconcileEpoch").mockImplementation((input) =>
 			realReconcile({ ...input, resolveTarget: target("request-test") }),

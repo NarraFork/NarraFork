@@ -45,9 +45,8 @@ const { toolContinuationService } = await import("@server/services/tool-continua
 await import("@server/services/narrator-service");
 const { narratorPersistence } = await import("@server/services/narrator-persistence");
 const updateCoordinator = await import("@server/services/update-coordinator");
-const { checkpointPlannedUpdateContinuations } = await import(
-	"@server/services/update-recovery-service"
-);
+const { checkpointPlannedUpdateContinuations } =
+	await import("@server/services/update-recovery-service");
 const { z } = await import("zod");
 const { executeTool } = await import("../tool-executor");
 const { toolRegistry } = await import("../tool-registry");

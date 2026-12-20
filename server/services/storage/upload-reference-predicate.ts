@@ -1,4 +1,4 @@
-import { type SQLWrapper, sql } from "drizzle-orm";
+import { sql, type SQLWrapper } from "drizzle-orm";
 
 /** Exact top-level image-element check; only owner IDs cross the Worker boundary. */
 export function uploadReferencePredicate(contentJson: SQLWrapper, dialect: "sqlite" | "postgres") {

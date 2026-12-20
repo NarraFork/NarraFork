@@ -2,10 +2,7 @@ import type { ToolResultImagesMode } from "@shared/tool-result-images";
 import type { ProxyOverride } from "../../lib/proxy";
 
 export type CustomApiProtocol =
-	| "anthropic-messages"
-	| "openai-responses"
-	| "completions-compatible"
-	| "gemini-compatible";
+	"anthropic-messages" | "openai-responses" | "completions-compatible" | "gemini-compatible";
 
 /** Per-provider User-Agent selection mode. */
 export type UserAgentMode = "narrafork" | "claude-code" | "codex" | "custom";

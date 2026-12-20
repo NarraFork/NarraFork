@@ -50,8 +50,6 @@ import { ApiError } from "../../lib/api/client";
 import { copyTextToClipboard } from "../../lib/clipboard";
 import { WCO_TITLEBAR_TITLE_MIN_WIDTH } from "../../lib/wco-titlebar";
 import { useEditorPanelVisible } from "../narrator/narrator-panel-visibility";
-import { ChatComposerAttachments, type PendingChatAttachment } from "./ChatComposerAttachments";
-import { ChatMessageList } from "./ChatMessageList";
 import {
 	clearChatComposerDraft,
 	getChatDraftStorageId,
@@ -62,6 +60,8 @@ import {
 import { buildForwardText } from "./chat-forward-text";
 import { CHAT_HEADER_HEIGHT } from "./chat-header";
 import { CHAT_ATTACHMENTS_PER_MESSAGE_MAX, CHAT_MESSAGE_MAX_CHARS } from "./chat-limits";
+import { ChatComposerAttachments, type PendingChatAttachment } from "./ChatComposerAttachments";
+import { ChatMessageList } from "./ChatMessageList";
 
 /**
  * Mirror of `CHAT_ATTACHMENTS_UNAVAILABLE_CODE` (server/lib/chat-attachments.ts).

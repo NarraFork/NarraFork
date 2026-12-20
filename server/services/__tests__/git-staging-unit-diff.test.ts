@@ -1,8 +1,8 @@
 import { expect, spyOn, test } from "bun:test";
 import {
+	GIT_STAGING_LIMITS as LIMITS,
 	type GitStagingDiff,
 	type GitStagingUnit,
-	GIT_STAGING_LIMITS as LIMITS,
 } from "../../../shared/git-staging-lists";
 import { parseUnifiedDiff } from "../../../shared/pretext-layout/parse-unified-diff";
 import { formatUnifiedPatch } from "../../lib/unified-patch";

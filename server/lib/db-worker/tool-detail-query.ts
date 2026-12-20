@@ -32,8 +32,7 @@ export interface ToolDetailIdentity {
 }
 
 export type ToolDetailMetadata =
-	| { kind: "found"; identity: ToolDetailIdentity }
-	| { kind: "ambiguous" | "notFound" | "tooLarge" };
+	{ kind: "found"; identity: ToolDetailIdentity } | { kind: "ambiguous" | "notFound" | "tooLarge" };
 
 type ToolDetailSnapshot = ToolDetailMetadata & { json?: string };
 

@@ -1,9 +1,9 @@
 import type { AgentConfig, AgentEvent, ToolCallBinding } from "../../lib/agent/types";
 import type { EventHandlerContext } from "../narrator-event-handler";
 import {
+	executeAgentLoop,
 	type ExecuteLoopOptions,
 	type ExecuteLoopResult,
-	executeAgentLoop,
 } from "../narrator-executor";
 
 /** Scenario labels are adapter inputs, not a reimplementation of runtime policy. */

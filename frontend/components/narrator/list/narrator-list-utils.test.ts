@@ -8,13 +8,13 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import type { NarratorListItem } from "./NarratorListCard";
 import {
 	applyNarratorListEvent,
 	filterNarratorsByLocalQuery,
 	isNarratorMutationPendingFor,
 	type NarratorsInfiniteData,
 } from "./narrator-list-utils";
+import type { NarratorListItem } from "./NarratorListCard";
 
 /** Minimal list row; the reducer only reads `id` unless it is patching. */
 function item(id: string, extra: Partial<NarratorListItem> = {}): NarratorListItem {

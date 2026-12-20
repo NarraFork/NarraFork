@@ -44,9 +44,8 @@ const {
 const { generateId } = await import("../../lib/id");
 const { narratorService } = await import("../../services/narrator-service");
 const work = await import("../../services/teams/work-items");
-const { capReviewSummaries, resetWorkStatCacheForTests } = await import(
-	"../../services/teams/team-work-view"
-);
+const { capReviewSummaries, resetWorkStatCacheForTests } =
+	await import("../../services/teams/team-work-view");
 const board = await import("../../services/teams/team-board");
 const {
 	TEAM_EVENT_DETAIL_PREVIEW_CHARS,
@@ -109,7 +108,7 @@ async function call(
 	userId: string,
 	path: string,
 	init: { method?: string; body?: unknown } = {},
-	// biome-ignore lint/suspicious/noExplicitAny: response bodies are checked field by field
+	// response bodies are checked field by field
 ): Promise<{ status: number; body: any }> {
 	const { method = "GET", body } = init;
 	const response = await appAs(userId).request(`http://localhost${path}`, {

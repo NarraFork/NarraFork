@@ -38,8 +38,8 @@ import {
 	type PluginHostResolverInput,
 } from "./plugin-host-dispatcher";
 import {
-	type PluginPermissionStore,
 	permissionGrantPayload,
+	type PluginPermissionStore,
 	type StoredPermissionGrant,
 } from "./plugin-permission-store";
 import {

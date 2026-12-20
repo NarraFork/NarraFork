@@ -228,9 +228,8 @@ function requireField<K extends keyof TeamInput>(
 }
 
 async function principalOf(ctx: ToolContext) {
-	const { narratorWorktreePrincipalForTool } = await import(
-		"../../../services/narrator-worktree-runtime"
-	);
+	const { narratorWorktreePrincipalForTool } =
+		await import("../../../services/narrator-worktree-runtime");
 	return narratorWorktreePrincipalForTool(ctx);
 }
 
@@ -470,9 +469,8 @@ async function run(input: TeamInput, ctx: ToolContext): Promise<ToolResult> {
 				reason: input.reason,
 				actor,
 			});
-			const { unfinishedDependentsOf } = await import(
-				"../../../services/teams/work-item-dependencies"
-			);
+			const { unfinishedDependentsOf } =
+				await import("../../../services/teams/work-item-dependencies");
 			const { queued, waitingForNothing } = unfinishedDependentsOf(item.teamId, item.id);
 			const named = (refs: readonly { id: string; title: string }[]) =>
 				refs.map((ref) => `"${ref.title}" (${ref.id})`).join(", ");

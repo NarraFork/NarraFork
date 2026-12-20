@@ -179,7 +179,7 @@ describe("dock message jump wiring", () => {
 		);
 		expect(child).toContain("key={subagentNarratorId}");
 		expect(child).toContain("highlightRequestId={highlightRequestId}");
-		// biome-ignore lint/suspicious/noTemplateCurlyInString: assert source text, not interpolation
+		// assert source text, not interpolation
 		expect(child).not.toContain("`${subagentNarratorId}:${highlightRequestId}`");
 		const panel = await Bun.file(new URL("../NarratorPanel.tsx", import.meta.url)).text();
 		expect(panel).toContain("highlightRequestId={highlightRequestId}");

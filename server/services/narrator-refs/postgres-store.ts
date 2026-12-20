@@ -18,10 +18,10 @@ import { alias } from "drizzle-orm/pg-core";
 import { withPgRetry } from "../../db/pg-retry";
 import {
 	agentMessageTasks,
+	narratorMessageRefs as refs,
 	narratorMessages as messages,
 	narrators,
 	narratorToolCalls,
-	narratorMessageRefs as refs,
 	users,
 } from "../../db/postgres-schema";
 import { generateId } from "../../lib/id";
@@ -274,8 +274,7 @@ export async function persistPgMessageWithRef(
 		message: {
 			...created,
 			composerDocument: (created.composerDocument ?? null) as
-				| import("@shared/composer-document").ComposerDocument
-				| null,
+				import("@shared/composer-document").ComposerDocument | null,
 			// PostgreSQL has not enabled character caching yet; legacy rows remain unknown.
 			contextCharsJson: null,
 			costStatus: created.costStatus as "complete" | "partial" | "unknown" | null,

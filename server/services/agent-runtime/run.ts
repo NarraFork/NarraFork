@@ -14,8 +14,8 @@ import { executionPrincipalOf, RUNTIME_SOURCE_COLUMNS } from "../../lib/runtime-
 import { withSqlTraceSpan } from "../../lib/sql-trace";
 import type { ImageRef } from "../../lib/uploads";
 import {
-	type RunBindingInput,
 	readRuntimeRegistrationColumn,
+	type RunBindingInput,
 } from "../../lib/validators/runtime-registration";
 import { ensureReplyContext, syncActiveReplyContext } from "../narrator-reply-context";
 import {
@@ -393,9 +393,8 @@ async function executeRun(
 			return notStarted;
 		}
 		if (getSubagentType(source.variant)) {
-			const { isNewSubagentModelSelectionRun, reselectSubagentModelForNewRun } = await import(
-				"../subagent-model-switch"
-			);
+			const { isNewSubagentModelSelectionRun, reselectSubagentModelForNewRun } =
+				await import("../subagent-model-switch");
 			if (
 				isNewSubagentModelSelectionRun(req) &&
 				(await reselectSubagentModelForNewRun(id, principal))

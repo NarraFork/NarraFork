@@ -37,8 +37,8 @@ import { readTargetComponentDependencies } from "./lib/component-release-inputs"
 import { type GhRunner, publishGitHubRelease, runGh } from "./lib/github-release";
 import { selectGitHubBaselines } from "./lib/github-release-baseline";
 import {
-	type PublicationBuildSource,
 	prepareIndexRepairReceiptAssets,
+	type PublicationBuildSource,
 	writePublicationReceipt,
 } from "./lib/publication-receipt";
 import {

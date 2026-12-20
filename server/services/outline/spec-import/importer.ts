@@ -82,7 +82,7 @@ import { isOutlineEnabled } from "../feature";
 import { forgetSpecImportLeftover } from "../lease-keeper";
 import { OUTLINE_TASKS_PAGE_ALIAS } from "../model";
 import { OUTLINE_TASKS_PAGE_TITLE } from "../person-tasks";
-import { PluginTaskError, pluginBlockedNoteSid } from "../plugin-tasks";
+import { pluginBlockedNoteSid, PluginTaskError } from "../plugin-tasks";
 import { yieldToEventLoop } from "../session-scope";
 import { outlineStore } from "../store";
 import type { OutlineBlockMeta, OutlineCommitRow, OutlineSpaceRow } from "../store/port";
@@ -102,12 +102,12 @@ import {
 	planSpecFile,
 	planSpecTasks,
 	SPEC_IMPORT_TEXT,
+	specFileCodeLang,
+	specFileTag,
 	type SpecImportExpectedTask,
 	type SpecImportNode,
 	type SpecImportTask,
 	type SpecImportTaskPlan,
-	specFileCodeLang,
-	specFileTag,
 } from "./plan";
 import {
 	readSpecFilePointers,
@@ -1361,7 +1361,7 @@ async function removeStale(
 	}
 	const stalePages: string[] = [];
 	let after: { orderKey: string; id: string } | null = null;
-	for (let read = 0; read < limits.stalePages; ) {
+	for (let read = 0; read < limits.stalePages;) {
 		const page = await outlineStore.listSpacePages(space.id, { after, limit: 100 });
 		for (const row of page) {
 			if (

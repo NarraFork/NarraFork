@@ -17,12 +17,10 @@ const testHome = mkdtempSync(join(tmpdir(), "narrafork-portability-counters-"));
 process.env.NARRAFORK_HOME = testHome;
 const { sqlite } = await import("../../db");
 const { applyImport, exportData, previewImport } = await import("../data-portability");
-const { isNarratorSeqFloorHealed, markNarratorSeqFloorHealed } = await import(
-	"../narrator-refs/seq-store"
-);
-const { messageCountSql, messageVersionSql, modelHistoryRevisionSql, nextSeqSql } = await import(
-	"../narrator-runtime-counters"
-);
+const { isNarratorSeqFloorHealed, markNarratorSeqFloorHealed } =
+	await import("../narrator-refs/seq-store");
+const { messageCountSql, messageVersionSql, modelHistoryRevisionSql, nextSeqSql } =
+	await import("../narrator-runtime-counters");
 
 const NOW = "2026-12-01T00:00:00Z";
 const include = { sessions: true, requests: false, providers: false };

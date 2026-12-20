@@ -66,38 +66,38 @@ afterEach(() => {
 	}
 });
 
-test.each([
-	"disable",
-	"replace",
-] as const)("rejects a pinned credential changed by %s during acquisition", async (change) => {
-	const { manager, tmpHome } = createManagerWithCredentials([{ id: "cred-a", priority: 0 }]);
-	tempHomes.push(tmpHome);
-	const context = await manager.acquireContext();
-	const refresh = Promise.withResolvers<CallContext>();
-	const ensure = spyOn(
-		manager as unknown as { tryEnsureToken(): Promise<CallContext | null> },
-		"tryEnsureToken",
-	).mockReturnValue(refresh.promise);
-	try {
-		const pending = manager.acquirePinnedContext(context.id);
-		expect(ensure).toHaveBeenCalledTimes(1);
-		if (change === "disable") {
-			manager.setDisabled(context.id, true);
-		} else {
-			expect(
-				manager.importFromTransfer(
-					[{ ...context.credential, accessToken: "replacement-token" }],
-					() => "replace",
-				).replaced,
-			).toBe(1);
+test.each(["disable", "replace"] as const)(
+	"rejects a pinned credential changed by %s during acquisition",
+	async (change) => {
+		const { manager, tmpHome } = createManagerWithCredentials([{ id: "cred-a", priority: 0 }]);
+		tempHomes.push(tmpHome);
+		const context = await manager.acquireContext();
+		const refresh = Promise.withResolvers<CallContext>();
+		const ensure = spyOn(
+			manager as unknown as { tryEnsureToken(): Promise<CallContext | null> },
+			"tryEnsureToken",
+		).mockReturnValue(refresh.promise);
+		try {
+			const pending = manager.acquirePinnedContext(context.id);
+			expect(ensure).toHaveBeenCalledTimes(1);
+			if (change === "disable") {
+				manager.setDisabled(context.id, true);
+			} else {
+				expect(
+					manager.importFromTransfer(
+						[{ ...context.credential, accessToken: "replacement-token" }],
+						() => "replace",
+					).replaced,
+				).toBe(1);
+			}
+			refresh.resolve(context);
+			await expect(pending).rejects.toThrow("The parent Codex credential is unavailable");
+		} finally {
+			ensure.mockRestore();
+			manager.dispose();
 		}
-		refresh.resolve(context);
-		await expect(pending).rejects.toThrow("The parent Codex credential is unavailable");
-	} finally {
-		ensure.mockRestore();
-		manager.dispose();
-	}
-});
+	},
+);
 
 describe("CodexManager session affinity", () => {
 	test("consecutive failures reset on success and evict affinity at the threshold", async () => {

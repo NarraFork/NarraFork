@@ -12,7 +12,7 @@
  * it competes with an inline style, not a class.
  */
 .nf-toast-selectable {
-	/* biome-ignore lint/complexity/noImportantStyles: Mantine sets cursor inline on the notification root, so only !important restores the caret. */
+	/* Mantine sets cursor inline on the notification root, so only !important restores the caret. */
 	cursor: auto !important;
 	user-select: text;
 	-webkit-user-select: text;

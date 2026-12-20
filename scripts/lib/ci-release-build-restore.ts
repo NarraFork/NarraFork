@@ -15,10 +15,10 @@ import {
 } from "./ci-release-io";
 import {
 	assertCiMainAncestor,
-	type CiReleaseComponentChecks,
 	ciApi,
 	ciApiList,
 	ciGhRunner,
+	type CiReleaseComponentChecks,
 	parseCiId,
 	resolveCiDispatch,
 	revalidateCiReleasePlan,

@@ -24,9 +24,8 @@ mock.module("../../../server/db", () => ({
 const { ensureFts } = await import("../../../server/db/fts");
 ensureFts(fixture.sqlite, { skipUncleanShutdownRebuild: true });
 const { createSqliteSearchStore } = await import("../../../server/services/search/sqlite-store");
-const { createSqliteSearchQueryExecutor } = await import(
-	"../../../server/services/search/sqlite-worker-runner"
-);
+const { createSqliteSearchQueryExecutor } =
+	await import("../../../server/services/search/sqlite-worker-runner");
 const searchStore = createSqliteSearchStore(
 	createSqliteSearchQueryExecutor(fixture.sqlite.filename),
 );

@@ -3,8 +3,8 @@ import { modelCardView } from "./card";
 import bundledCatalog from "./dist/catalog.json";
 import {
 	normalizeOverride,
-	OverrideValidationError,
 	overrideToRaw,
+	OverrideValidationError,
 	rawToOverride,
 } from "./override";
 import { modelProfile } from "./profile";

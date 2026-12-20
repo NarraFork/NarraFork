@@ -1,7 +1,7 @@
 import {
-	type MessageBodySource,
 	mapRowElements,
 	messageBody,
+	type MessageBodySource,
 } from "@shared/narrator-blocks/message-blocks";
 import type { PlanTreeView } from "@shared/outline-plan-tree";
 import type { PretextLayoutIndex, PretextLayoutManifest } from "@shared/pretext-layout";

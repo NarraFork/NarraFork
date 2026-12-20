@@ -284,7 +284,7 @@ export function SessionCard({
 			padding="sm"
 			component={Link}
 			to="/narrators/$narratorId"
-			// biome-ignore lint/suspicious/noExplicitAny: Card's polymorphic props lose route typing
+			// Card's polymorphic props lose route typing
 			params={{ narratorId: session.narratorId } as any}
 			style={{
 				textDecoration: "none",

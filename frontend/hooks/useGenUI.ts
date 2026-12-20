@@ -13,7 +13,7 @@ export function useGenUI(narratorId: string, file: GenUiFileReference) {
 		setError(null);
 		setAttempt((value) => value + 1);
 	}, []);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: an explicit refresh must rebuild unchanged file references.
+	// an explicit refresh must rebuild unchanged file references.
 	useEffect(() => {
 		const controller = new AbortController();
 		let active = true;

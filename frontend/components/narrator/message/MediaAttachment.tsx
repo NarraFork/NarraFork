@@ -148,7 +148,7 @@ function MediaAttachmentPreview({
 			</Text>
 			{url && !failed ? (
 				isVideo ? (
-					// biome-ignore lint/a11y/useMediaCaption: User-supplied media has no caption track; do not fabricate captions.
+					// User-supplied media has no caption track; do not fabricate captions.
 					<video
 						src={url}
 						controls
@@ -166,7 +166,7 @@ function MediaAttachmentPreview({
 						}}
 					/>
 				) : (
-					// biome-ignore lint/a11y/useMediaCaption: User-supplied media has no caption track; do not fabricate captions.
+					// User-supplied media has no caption track; do not fabricate captions.
 					<audio
 						src={url}
 						controls

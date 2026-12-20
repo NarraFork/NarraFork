@@ -63,9 +63,8 @@ const { MantineProvider } = await import("@mantine/core");
 const { notifications } = await import("@mantine/notifications");
 const { I18nextProvider } = await import("react-i18next");
 const { api, ApiError } = await import("../../../lib/api");
-const { getAuthSnapshot, subscribeAuth, setToken, clearToken } = await import(
-	"../../../lib/api/client"
-);
+const { getAuthSnapshot, subscribeAuth, setToken, clearToken } =
+	await import("../../../lib/api/client");
 const { NugRechargeDialog } = await import("./NugRechargeDialog");
 notifyManager.setScheduler(queueMicrotask);
 const i18n = createInstance();
@@ -306,57 +305,57 @@ test("没有失败请求的独立充值显式使用 standalone 意图", async ()
 	expect(create.mock.calls[0]?.[2]).toEqual({ mode: "standalone" });
 });
 
-test.each([
-	"gateway-502",
-	"network",
-])("%s recovers through the real Query retry, confirms quota, then signals paid once", async (failure) => {
-	let attempts = 0;
-	const firstAttempt = deferred<void>();
-	const quotaEntered = deferred<void>();
-	const quotaAnswer = deferred<Awaited<ReturnType<typeof api.nugGetQuota>>>();
-	poll.mockImplementation(async () => {
-		attempts++;
-		if (attempts === 1) {
-			firstAttempt.resolve();
-			throw failure === "gateway-502"
-				? new ApiError("gateway down", 502)
-				: new TypeError("network unavailable");
-		}
-		return order("paid");
-	});
-	balance.mockImplementation(() => {
-		quotaEntered.resolve();
-		return quotaAnswer.promise;
-	});
-	await mountAndCreate();
-	await firstAttempt.promise;
-	expect(qrVisible()).toBe(true);
-	expect(events).toEqual([]);
-	expect(await fireNextTimer()).toBe(true);
-	await quotaEntered.promise;
-	expect(balance).toHaveBeenCalledWith("gateway", undefined, {
-		orderId: "order-A",
-		binding: BINDING,
-	});
-	expect(events).toEqual([]);
-	await act(async () => {
-		quotaAnswer.resolve(quota);
-		await Promise.resolve();
-	});
-	expect(events).toEqual(["quota", "continue", "paid", "close"]);
-	expect(create).toHaveBeenCalledTimes(1);
-	expect(config).toHaveBeenCalledWith("gateway", {
-		mode: "request",
-		narratorId: "narrator-A",
-		paymentContext: PAYMENT_CONTEXT,
-	});
-	expect(create.mock.calls[0]?.[2]).toEqual({
-		mode: "request",
-		narratorId: "narrator-A",
-		paymentContext: PAYMENT_CONTEXT,
-	});
-	expect(poll.mock.calls).toEqual(Array(2).fill(["gateway", "order-A", BINDING]));
-});
+test.each(["gateway-502", "network"])(
+	"%s recovers through the real Query retry, confirms quota, then signals paid once",
+	async (failure) => {
+		let attempts = 0;
+		const firstAttempt = deferred<void>();
+		const quotaEntered = deferred<void>();
+		const quotaAnswer = deferred<Awaited<ReturnType<typeof api.nugGetQuota>>>();
+		poll.mockImplementation(async () => {
+			attempts++;
+			if (attempts === 1) {
+				firstAttempt.resolve();
+				throw failure === "gateway-502"
+					? new ApiError("gateway down", 502)
+					: new TypeError("network unavailable");
+			}
+			return order("paid");
+		});
+		balance.mockImplementation(() => {
+			quotaEntered.resolve();
+			return quotaAnswer.promise;
+		});
+		await mountAndCreate();
+		await firstAttempt.promise;
+		expect(qrVisible()).toBe(true);
+		expect(events).toEqual([]);
+		expect(await fireNextTimer()).toBe(true);
+		await quotaEntered.promise;
+		expect(balance).toHaveBeenCalledWith("gateway", undefined, {
+			orderId: "order-A",
+			binding: BINDING,
+		});
+		expect(events).toEqual([]);
+		await act(async () => {
+			quotaAnswer.resolve(quota);
+			await Promise.resolve();
+		});
+		expect(events).toEqual(["quota", "continue", "paid", "close"]);
+		expect(create).toHaveBeenCalledTimes(1);
+		expect(config).toHaveBeenCalledWith("gateway", {
+			mode: "request",
+			narratorId: "narrator-A",
+			paymentContext: PAYMENT_CONTEXT,
+		});
+		expect(create.mock.calls[0]?.[2]).toEqual({
+			mode: "request",
+			narratorId: "narrator-A",
+			paymentContext: PAYMENT_CONTEXT,
+		});
+		expect(poll.mock.calls).toEqual(Array(2).fill(["gateway", "order-A", BINDING]));
+	},
+);
 
 test.each([
 	new ApiError("binding expired", 409, { code: "NUG_PAYMENT_CONTEXT" }),
@@ -430,87 +429,85 @@ test("B 下单未返回就切到 C：C 能独立下单，迟到 B 不能覆盖 C
 	expect(events).toEqual([]);
 });
 
-test.each([
-	"paymentContext",
-	"narratorId",
-	"providerId",
-	"authGeneration",
-])("%s 变化时在 layout 前隐藏已有 B QR；旧 paid 轮询不能进入新 scope", async (change) => {
-	const latePoll = deferred<OrderResponse>();
-	const initialGeneration = getAuthSnapshot().generation;
-	poll.mockReturnValueOnce(latePoll.promise).mockResolvedValue(orderC());
-	await mountAndCreate();
-	expect(qrVisible()).toBe(true);
-	const payment = {
-		resumeAction: "continue" as const,
-		paymentContext: change === "paymentContext" ? CONTEXT_C : PAYMENT_CONTEXT,
-	};
-	const scope: DialogScope = {
-		narratorId: change === "narratorId" ? "narrator-C" : "narrator-A",
-		providerId: change === "providerId" ? "gateway-C" : "gateway",
-		onLayout: () => expect(qrVisible()).toBe(false),
-	};
-	if (change === "narratorId" || change === "providerId") {
-		config.mockImplementation(async (_source, intent) => {
-			if (intent?.mode === "request" && intent.paymentContext === PAYMENT_CONTEXT)
-				throw new ApiError("context belongs to the previous narrator/source", 409, {
-					code: "NUG_PAYMENT_CONTEXT",
-				});
-			return billingConfig;
-		});
-	}
-	if (change === "authGeneration") {
-		await mountAndCreate(undefined, false, {
-			onLayout: (generation) => {
-				if (generation !== initialGeneration) expect(qrVisible()).toBe(false);
-			},
-		});
+test.each(["paymentContext", "narratorId", "providerId", "authGeneration"])(
+	"%s 变化时在 layout 前隐藏已有 B QR；旧 paid 轮询不能进入新 scope",
+	async (change) => {
+		const latePoll = deferred<OrderResponse>();
+		const initialGeneration = getAuthSnapshot().generation;
+		poll.mockReturnValueOnce(latePoll.promise).mockResolvedValue(orderC());
+		await mountAndCreate();
+		expect(qrVisible()).toBe(true);
+		const payment = {
+			resumeAction: "continue" as const,
+			paymentContext: change === "paymentContext" ? CONTEXT_C : PAYMENT_CONTEXT,
+		};
+		const scope: DialogScope = {
+			narratorId: change === "narratorId" ? "narrator-C" : "narrator-A",
+			providerId: change === "providerId" ? "gateway-C" : "gateway",
+			onLayout: () => expect(qrVisible()).toBe(false),
+		};
+		if (change === "narratorId" || change === "providerId") {
+			config.mockImplementation(async (_source, intent) => {
+				if (intent?.mode === "request" && intent.paymentContext === PAYMENT_CONTEXT)
+					throw new ApiError("context belongs to the previous narrator/source", 409, {
+						code: "NUG_PAYMENT_CONTEXT",
+					});
+				return billingConfig;
+			});
+		}
+		if (change === "authGeneration") {
+			await mountAndCreate(undefined, false, {
+				onLayout: (generation) => {
+					if (generation !== initialGeneration) expect(qrVisible()).toBe(false);
+				},
+			});
+			await act(async () => {
+				setToken("dialog-owner-C");
+			});
+		} else await mountAndCreate(payment, false, scope);
+		expect(qrVisible()).toBe(false);
 		await act(async () => {
-			setToken("dialog-owner-C");
+			latePoll.resolve(order("paid"));
 		});
-	} else await mountAndCreate(payment, false, scope);
-	expect(qrVisible()).toBe(false);
-	await act(async () => {
-		latePoll.resolve(order("paid"));
-	});
-	expect(balance).not.toHaveBeenCalled();
-	expect(events).toEqual([]);
-	create.mockResolvedValueOnce(orderC());
-	await mountAndCreate({ resumeAction: "continue", paymentContext: CONTEXT_C }, true, scope);
-	expect(create.mock.calls.at(-1)?.[0]).toBe(scope.providerId);
-	expect(create.mock.calls.at(-1)?.[2]).toEqual({
-		mode: "request",
-		narratorId: scope.narratorId ?? "narrator-A",
-		paymentContext: CONTEXT_C,
-	});
-	expect(document.querySelector(`img[src="${C_URL}"]`)).not.toBeNull();
-});
+		expect(balance).not.toHaveBeenCalled();
+		expect(events).toEqual([]);
+		create.mockResolvedValueOnce(orderC());
+		await mountAndCreate({ resumeAction: "continue", paymentContext: CONTEXT_C }, true, scope);
+		expect(create.mock.calls.at(-1)?.[0]).toBe(scope.providerId);
+		expect(create.mock.calls.at(-1)?.[2]).toEqual({
+			mode: "request",
+			narratorId: scope.narratorId ?? "narrator-A",
+			paymentContext: CONTEXT_C,
+		});
+		expect(document.querySelector(`img[src="${C_URL}"]`)).not.toBeNull();
+	},
+);
 
-test.each([
-	"quota",
-	"resume",
-])("B 已 paid 但 %s 仍在途，切到 C 后不能更新额度、清除新失败或关闭新窗口", async (stage) => {
-	const lateQuota = deferred<Awaited<ReturnType<typeof api.nugGetQuota>>>();
-	const lateResume = deferred<{ ok: boolean }>();
-	create.mockResolvedValueOnce(order("paid")).mockResolvedValueOnce(orderC("paid"));
-	if (stage === "quota") balance.mockReturnValueOnce(lateQuota.promise);
-	else
-		resume.mockImplementationOnce(async () => {
-			events.push("continue");
-			return lateResume.promise;
+test.each(["quota", "resume"])(
+	"B 已 paid 但 %s 仍在途，切到 C 后不能更新额度、清除新失败或关闭新窗口",
+	async (stage) => {
+		const lateQuota = deferred<Awaited<ReturnType<typeof api.nugGetQuota>>>();
+		const lateResume = deferred<{ ok: boolean }>();
+		create.mockResolvedValueOnce(order("paid")).mockResolvedValueOnce(orderC("paid"));
+		if (stage === "quota") balance.mockReturnValueOnce(lateQuota.promise);
+		else
+			resume.mockImplementationOnce(async () => {
+				events.push("continue");
+				return lateResume.promise;
+			});
+		await mountAndCreate();
+		const beforeSwitch = [...events];
+		await mountAndCreate({ resumeAction: "continue", paymentContext: CONTEXT_C }, false);
+		await act(async () => {
+			lateQuota.resolve(quota);
+			lateResume.resolve({ ok: true });
 		});
-	await mountAndCreate();
-	const beforeSwitch = [...events];
-	await mountAndCreate({ resumeAction: "continue", paymentContext: CONTEXT_C }, false);
-	await act(async () => {
-		lateQuota.resolve(quota);
-		lateResume.resolve({ ok: true });
-	});
-	expect(events).toEqual(beforeSwitch);
-	await act(async () => button(narratorEn.recharge.createOrder).click());
-	expect(events.slice(beforeSwitch.length)).toEqual(["quota", "continue", "paid", "close"]);
-	expect(balance.mock.calls.at(-1)?.[2]).toEqual({ orderId: "order-C", binding: "c".repeat(43) });
-});
+		expect(events).toEqual(beforeSwitch);
+		await act(async () => button(narratorEn.recharge.createOrder).click());
+		expect(events.slice(beforeSwitch.length)).toEqual(["quota", "continue", "paid", "close"]);
+		expect(balance.mock.calls.at(-1)?.[2]).toEqual({ orderId: "order-C", binding: "c".repeat(43) });
+	},
+);
 
 test("跨标签 token 变化尚未触发 render 时，旧 paid quota 确认仍按 authGeneration 拒绝", async () => {
 	const lateQuota = deferred<Awaited<ReturnType<typeof api.nugGetQuota>>>();

@@ -250,66 +250,66 @@ function recoveryFixture(transport: "http" | "sse", controller = new AbortContro
 }
 
 describe("real loop/executor overflow recovery", () => {
-	test.each([
-		"http",
-		"sse",
-	] as const)("%s compact succeeds before rebuilding a request with exactly one latest input", async (transport) => {
-		const h = recoveryFixture(transport);
-		runCustomCompactImpl = async () => {
-			h.compact();
-			h.succeed();
-			return true;
-		};
-		const failed = await h.pass();
-		expect(failed.contextLengthExceeded).toBe(true);
-		expect(failed.completedAssistantTurn).toBe(false);
-		expect(failed.retryableError).toBeUndefined();
-		const recovery = await h.recover(0);
-		expect(recovery).toEqual({ action: "retry_compacted", overflowRetries: 1 });
-		const retried = await h.pass();
-		expect(retried).toMatchObject({
-			completedNaturally: true,
-			completedAssistantTurn: true,
-			finalText: "recovered answer",
-			hasError: false,
-		});
-		expect(h.requests).toHaveLength(2);
-		expect(JSON.stringify(h.requests[0].messages)).toContain("oversized old history");
-		const rebuilt = JSON.stringify(h.requests[1].messages);
-		expect(rebuilt).toContain("compact summary");
-		expect(rebuilt).not.toContain("oversized old history");
-		expect(rebuilt.split("unique latest input")).toHaveLength(2);
-		expect(rebuilt.split("settled tool output")).toHaveLength(2);
-		expect(
-			h.events.some((event) => event.type === "tool_executing" || event.type === "tool_result"),
-		).toBe(false);
-		expect(h.events.some((event) => event.type === "retrying" || event.type === "tool_call")).toBe(
-			false,
-		);
-		expect(runCustomCompactCalls).toBe(1);
-		expect(resetContextOverflowRetriesAfterProgress(1, failed.completedAssistantTurn)).toBe(1);
-		expect(resetContextOverflowRetriesAfterProgress(1, retried.completedAssistantTurn)).toBe(0);
-	});
+	test.each(["http", "sse"] as const)(
+		"%s compact succeeds before rebuilding a request with exactly one latest input",
+		async (transport) => {
+			const h = recoveryFixture(transport);
+			runCustomCompactImpl = async () => {
+				h.compact();
+				h.succeed();
+				return true;
+			};
+			const failed = await h.pass();
+			expect(failed.contextLengthExceeded).toBe(true);
+			expect(failed.completedAssistantTurn).toBe(false);
+			expect(failed.retryableError).toBeUndefined();
+			const recovery = await h.recover(0);
+			expect(recovery).toEqual({ action: "retry_compacted", overflowRetries: 1 });
+			const retried = await h.pass();
+			expect(retried).toMatchObject({
+				completedNaturally: true,
+				completedAssistantTurn: true,
+				finalText: "recovered answer",
+				hasError: false,
+			});
+			expect(h.requests).toHaveLength(2);
+			expect(JSON.stringify(h.requests[0].messages)).toContain("oversized old history");
+			const rebuilt = JSON.stringify(h.requests[1].messages);
+			expect(rebuilt).toContain("compact summary");
+			expect(rebuilt).not.toContain("oversized old history");
+			expect(rebuilt.split("unique latest input")).toHaveLength(2);
+			expect(rebuilt.split("settled tool output")).toHaveLength(2);
+			expect(
+				h.events.some((event) => event.type === "tool_executing" || event.type === "tool_result"),
+			).toBe(false);
+			expect(
+				h.events.some((event) => event.type === "retrying" || event.type === "tool_call"),
+			).toBe(false);
+			expect(runCustomCompactCalls).toBe(1);
+			expect(resetContextOverflowRetriesAfterProgress(1, failed.completedAssistantTurn)).toBe(1);
+			expect(resetContextOverflowRetriesAfterProgress(1, retried.completedAssistantTurn)).toBe(0);
+		},
+	);
 
-	test.each([
-		"noop",
-		"failure",
-	] as const)("%s compact stops without another provider request", async (mode) => {
-		const h = recoveryFixture("sse");
-		runCustomCompactImpl = async () => {
-			if (mode === "failure") throw new Error("summary failed");
-			return false;
-		};
-		expect((await h.pass()).contextLengthExceeded).toBe(true);
-		const recovery = await h.recover(0);
-		expect(recovery).toEqual({
-			action: "failed",
-			overflowRetries: 1,
-			reason: mode === "noop" ? "compact_noop" : "compact_failed",
-		});
-		expect(h.requests).toHaveLength(1);
-		expect(runCustomCompactCalls).toBe(1);
-	});
+	test.each(["noop", "failure"] as const)(
+		"%s compact stops without another provider request",
+		async (mode) => {
+			const h = recoveryFixture("sse");
+			runCustomCompactImpl = async () => {
+				if (mode === "failure") throw new Error("summary failed");
+				return false;
+			};
+			expect((await h.pass()).contextLengthExceeded).toBe(true);
+			const recovery = await h.recover(0);
+			expect(recovery).toEqual({
+				action: "failed",
+				overflowRetries: 1,
+				reason: mode === "noop" ? "compact_noop" : "compact_failed",
+			});
+			expect(h.requests).toHaveLength(1);
+			expect(runCustomCompactCalls).toBe(1);
+		},
+	);
 
 	test("repeated overflow is bounded at two active compacts without completed assistant progress", async () => {
 		const h = recoveryFixture("http");
@@ -331,36 +331,34 @@ describe("real loop/executor overflow recovery", () => {
 		expect(runCustomCompactCalls).toBe(2);
 	});
 
-	test.each([
-		"before_recovery",
-		"inflight",
-		"boundary",
-		"compact",
-	] as const)("cancelled at %s never authorizes retry or starts a subsequent compact", async (phase) => {
-		const h = recoveryFixture("sse");
-		expect((await h.pass()).contextLengthExceeded).toBe(true);
-		if (phase === "before_recovery") h.controller.abort();
-		if (phase === "inflight") {
-			seedInflightBackgroundCompact(true);
-			awaitCompactImpl = async () => {
-				h.controller.abort();
-			};
-		}
-		if (phase === "boundary")
-			compactBoundaryImpl = async () => {
-				h.controller.abort();
-				return "boundary-msg";
-			};
-		if (phase === "compact")
-			runCustomCompactImpl = async () => {
-				h.controller.abort();
-				return true;
-			};
-		const recovery = await h.recover(0);
-		expect(recovery.action).toBe("failed");
-		expect(runCustomCompactCalls).toBe(phase === "compact" ? 1 : 0);
-		expect(h.requests).toHaveLength(1);
-	});
+	test.each(["before_recovery", "inflight", "boundary", "compact"] as const)(
+		"cancelled at %s never authorizes retry or starts a subsequent compact",
+		async (phase) => {
+			const h = recoveryFixture("sse");
+			expect((await h.pass()).contextLengthExceeded).toBe(true);
+			if (phase === "before_recovery") h.controller.abort();
+			if (phase === "inflight") {
+				seedInflightBackgroundCompact(true);
+				awaitCompactImpl = async () => {
+					h.controller.abort();
+				};
+			}
+			if (phase === "boundary")
+				compactBoundaryImpl = async () => {
+					h.controller.abort();
+					return "boundary-msg";
+				};
+			if (phase === "compact")
+				runCustomCompactImpl = async () => {
+					h.controller.abort();
+					return true;
+				};
+			const recovery = await h.recover(0);
+			expect(recovery.action).toBe("failed");
+			expect(runCustomCompactCalls).toBe(phase === "compact" ? 1 : 0);
+			expect(h.requests).toHaveLength(1);
+		},
+	);
 });
 
 describe("handleContextOverflow — wait for in-flight compact before spending retry quota", () => {
@@ -435,28 +433,28 @@ describe("handleContextOverflow — wait for in-flight compact before spending r
 		expect(runCustomCompactCalls).toBe(0);
 	});
 
-	test.each([
-		"anthropic",
-		"codex",
-	])("%s starts emergency compact on the first overflow", async (provider) => {
-		latestCompactSeqQueue = [null];
-		runCustomCompactImpl = async () => true;
+	test.each(["anthropic", "codex"])(
+		"%s starts emergency compact on the first overflow",
+		async (provider) => {
+			latestCompactSeqQueue = [null];
+			runCustomCompactImpl = async () => true;
 
-		const result = await handleContextOverflow({
-			narratorId: NARRATOR_ID,
-			locale: "en",
-			provider,
-			model: "test-model",
-			overflowRetries: 0,
-			maxRetries: 2,
-			baselineCompactSeq: -1,
-		});
+			const result = await handleContextOverflow({
+				narratorId: NARRATOR_ID,
+				locale: "en",
+				provider,
+				model: "test-model",
+				overflowRetries: 0,
+				maxRetries: 2,
+				baselineCompactSeq: -1,
+			});
 
-		expect(result.action).toBe("retry_compacted");
-		// A real recovery attempt consumes one unit of quota.
-		expect(result.overflowRetries).toBe(1);
-		expect(runCustomCompactCalls).toBe(1);
-	});
+			expect(result.action).toBe("retry_compacted");
+			// A real recovery attempt consumes one unit of quota.
+			expect(result.overflowRetries).toBe(1);
+			expect(runCustomCompactCalls).toBe(1);
+		},
+	);
 
 	test("an aborted in-flight compact wait does not fail as compact_noop and reports the interrupt", async () => {
 		seedInflightBackgroundCompact(false);

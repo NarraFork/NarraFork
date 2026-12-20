@@ -8,8 +8,7 @@ import { RECALL_LIMITS } from "../../lib/recall-contract";
 import { type NarratorPrincipal, narratorReadableWhere } from "../narrator-acl";
 
 export type RecallAuthority =
-	| { principal: NarratorPrincipal }
-	| { denied: "identity" | "destination" | "source" };
+	{ principal: NarratorPrincipal } | { denied: "identity" | "destination" | "source" };
 
 interface RecallAuthorityScope {
 	userId?: string | null;

@@ -88,22 +88,25 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Check plugin acceptance files
-        run: >-
-          bunx @biomejs/biome check --vcs-enabled=false
-          server/lib/plugins
-          server/services/plugin-*.ts
-          server/services/__tests__/plugin-*.test.ts
-          server/routes/plugin-ui.ts
-          server/routes/plugins.ts
-          frontend/components/plugins
-          tests/server/integration/plugins
-          tests/server/services/plugin-*.test.ts
-          tests/frontend/plugins
-          tests/fixtures/plugins/e2e/reference-ui-hostile
-          scripts/drill-plugin-rollback.ts
-          scripts/smoke-plugin-ui.ts
-          scripts/smoke-narrator-dock.ts
-          scripts/validate-plugin-release.ts
+        run: |
+          files=(
+            server/lib/plugins
+            server/services/plugin-*.ts
+            server/services/__tests__/plugin-*.test.ts
+            server/routes/plugin-ui.ts
+            server/routes/plugins.ts
+            frontend/components/plugins
+            tests/server/integration/plugins
+            tests/server/services/plugin-*.test.ts
+            tests/frontend/plugins
+            tests/fixtures/plugins/e2e/reference-ui-hostile
+            scripts/drill-plugin-rollback.ts
+            scripts/smoke-plugin-ui.ts
+            scripts/smoke-narrator-dock.ts
+            scripts/validate-plugin-release.ts
+          )
+          bun lint --quiet "${files[@]}"
+          bun fmt --check "${files[@]}"
 
       - name: Build frontend
         run: bun run build

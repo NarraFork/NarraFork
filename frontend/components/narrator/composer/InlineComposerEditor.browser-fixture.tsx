@@ -3,8 +3,8 @@ import { MantineProvider } from "@mantine/core";
 import {
 	type ComposerAsset,
 	type ComposerDocument,
-	type ComposerInlineNode,
 	composerDocumentText,
+	type ComposerInlineNode,
 	MAX_COMPOSER_DOCUMENT_NODES,
 	MAX_COMPOSER_DOCUMENT_TEXT,
 	parseComposerDocument,
@@ -23,9 +23,9 @@ import {
 	type InlineComposerEditorHandle,
 	type InlineComposerSelectionBookmark,
 } from "./InlineComposerEditor";
-import composerClasses from "./NarratorComposer.module.css";
 import { QuoteSelectionButton } from "./QuoteSelectionButton";
 import type { QuoteCandidate } from "./use-quote-candidate";
+import composerClasses from "./NarratorComposer.module.css";
 
 const instance = i18next.createInstance();
 await instance

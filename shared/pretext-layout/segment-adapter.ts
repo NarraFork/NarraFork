@@ -33,7 +33,7 @@ import {
 import { normalizeFileReferenceContext } from "../file-reference-context";
 import { knowledgeExcerpt } from "../knowledge-excerpt";
 import { isSubagentModelInheritance } from "../model-inheritance";
-import { blockAtIndex, type MessageWithBody, messageBody } from "../narrator-blocks/message-blocks";
+import { blockAtIndex, messageBody, type MessageWithBody } from "../narrator-blocks/message-blocks";
 import {
 	contextBlockViews,
 	injectionBlockViews,
@@ -53,9 +53,9 @@ import {
 	rawSideCarToMarkdown,
 	readSideCarBody,
 	type SideCarBody,
-	type SideCarInboundMessage,
 	sideCarBodyToMarkdown,
 	sideCarBodyToPlainText,
+	type SideCarInboundMessage,
 	verbatimOutputToMarkdown,
 } from "../sidecar-body";
 import { isClearedToolOutput } from "../storage-retention";
@@ -88,15 +88,15 @@ import { dangerCopyEnglishFallbacks } from "../danger-copy";
 import { isToolQueuedBehindUpstream, type ToolUpstreamPeer } from "../tool-shimmer";
 import { watchNoticeFromTask } from "../watch-command";
 import {
-	type AuxiliaryContentProjection,
 	auxiliaryContentKey,
+	type AuxiliaryContentProjection,
 	auxiliaryContentViews,
 	buildAuxiliaryContentData,
 	watchNoticeOutcomeLabel,
 } from "./auxiliary-content";
 import {
-	type CommunicationState,
 	communicationSelectors,
+	type CommunicationState,
 	communicationTargetLabel,
 	deriveCommunicationState,
 	resolveCommunicationTargets,
@@ -121,8 +121,8 @@ import {
 import {
 	appendReasoningTranslationParagraph,
 	mergedReasoningTranslationEvidence,
-	type ReasoningTranslationEvidence,
 	reasoningBlockDisplayText,
+	type ReasoningTranslationEvidence,
 	reasoningTranslationSources,
 } from "./reasoning-translation-sources";
 import {
@@ -144,8 +144,8 @@ import { contextUpdateKeys, taskNoticeFromBody, taskNoticeFromContextUpdate } fr
 import { teamStatusNoticeFromInjection } from "./team-status-notice";
 import { TEXT_PREVIEW_MAX_CHARS } from "./text-preview";
 import {
-	type ClassifyToolDetailInput,
 	classifyToolDetail,
+	type ClassifyToolDetailInput,
 	describeToolBody,
 	isTruncated,
 	resolveFileDiffStats,
@@ -2020,7 +2020,7 @@ function adaptMessage(
 						originLabel: "async_question_answer",
 						title: `${msg.creator?.username ?? ctx.labels?.asyncQuestionUser ?? "User"} · ${(
 							ctx.labels?.[label] ??
-								(answerBody.supplement ? "Supplemented question {id}" : "Answered question {id}")
+							(answerBody.supplement ? "Supplemented question {id}" : "Answered question {id}")
 						).replace("{id}", answerBody.questionId)}`,
 						text: answerBody.items.map((item) => item.header).join(" · ") || answerBody.questionId,
 						timeLabel: formatOriginNoticeTime(msg.createdAt),

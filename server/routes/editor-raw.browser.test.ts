@@ -111,11 +111,9 @@ test("Chrome146 production raw path: 20MiB, dual-view candidate swap, digests, e
 	const entered = deferred(),
 		released = deferred();
 	let slowBody:
-		| { entered: ReturnType<typeof deferred>; release: ReturnType<typeof deferred> }
-		| undefined;
+		{ entered: ReturnType<typeof deferred>; release: ReturnType<typeof deferred> } | undefined;
 	let slowClose:
-		| { entered: ReturnType<typeof deferred>; release: ReturnType<typeof deferred> }
-		| undefined;
+		{ entered: ReturnType<typeof deferred>; release: ReturnType<typeof deferred> } | undefined;
 	let documentCreates = 0,
 		expiredProbes = 0,
 		blockDisk = false;

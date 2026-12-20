@@ -786,9 +786,11 @@ test("fresh and connected full forks never scan 12000 stable old ref owners", as
 		.set({ parentNarratorId: "source", inheritMode: "full" })
 		.where(eq(narrators.id, "connected"));
 	sqlite
-		.prepare(`INSERT INTO narrator_message_refs (id, narrator_id, message_id, seq, is_compact, segment_compact_id)
+		.prepare(
+			`INSERT INTO narrator_message_refs (id, narrator_id, message_id, seq, is_compact, segment_compact_id)
 		SELECT lower(hex(randomblob(16))), 'connected', message_id, seq, is_compact, segment_compact_id
-		FROM narrator_message_refs WHERE narrator_id = 'source'`)
+		FROM narrator_message_refs WHERE narrator_id = 'source'`,
+		)
 		.run();
 	const dialect = new SQLiteSyncDialect();
 	for (const holder of ["source", "connected"]) {

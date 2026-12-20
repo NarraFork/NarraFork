@@ -757,55 +757,54 @@ test("an eligible loaded recent omitted from ranked search is still selectable",
 	}
 }, 15_000);
 
-test.each([
-	"blur",
-	"edit",
-	"caret",
-	"Escape",
-] as const)("pending exact mention verification cannot insert after %s", async (cancelBy) => {
-	const page = await open();
-	try {
-		const candidate = { id: "slow", title: "Target session", outsideSearchPage: true };
-		await page.evaluate(
-			(row) => (window as unknown as FixtureWindow).fixture.mentionCandidates([row], false, true),
-			candidate,
-		);
-		await loadDocument(page, textDocument("@Tar suffix"));
-		await page.evaluate(() => (window as unknown as FixtureWindow).fixture.nativeSelection(5));
-		await page.waitForSelector('[role="listbox"][aria-busy="false"] [data-mention-item]');
-		const exact = waitForExactMention(page, "slow");
-		let exactCalls = 0;
-		page.on("request", (request) => {
-			if (new URL(request.url()).searchParams.get("targetId") === "slow") exactCalls++;
-		});
-		await page.keyboard.press("Enter");
-		await exact;
-		await page.waitForSelector('[role="listbox"][aria-busy="true"]');
-		await page.keyboard.press("Enter");
-		expect((await snapshot(page)).sends).toBe(0);
-		expect(exactCalls).toBe(1);
-		if (cancelBy === "blur") await page.click("#quote-source");
-		else if (cancelBy === "edit") await page.keyboard.type("x");
-		else await page.keyboard.press(cancelBy === "caret" ? "End" : "Escape");
-		if (cancelBy === "edit") {
-			await page.waitForFunction(() =>
-				(window as unknown as FixtureWindow).fixture.snapshot().text?.includes("@Tarx"),
+test.each(["blur", "edit", "caret", "Escape"] as const)(
+	"pending exact mention verification cannot insert after %s",
+	async (cancelBy) => {
+		const page = await open();
+		try {
+			const candidate = { id: "slow", title: "Target session", outsideSearchPage: true };
+			await page.evaluate(
+				(row) => (window as unknown as FixtureWindow).fixture.mentionCandidates([row], false, true),
+				candidate,
 			);
-		} else await page.waitForSelector('[role="listbox"]', { hidden: true });
-		await page.evaluate(
-			(row) => (window as unknown as FixtureWindow).fixture.mentionCandidates([row]),
-			candidate,
-		);
-		await settle(page);
-		const result = await snapshot(page);
-		expect(result.document?.paragraphs[0].children).toEqual([
-			{ type: "text", text: cancelBy === "edit" ? "@Tarx suffix" : "@Tar suffix" },
-		]);
-		expect(result.sends).toBe(0);
-	} finally {
-		await close(page);
-	}
-}, 15_000);
+			await loadDocument(page, textDocument("@Tar suffix"));
+			await page.evaluate(() => (window as unknown as FixtureWindow).fixture.nativeSelection(5));
+			await page.waitForSelector('[role="listbox"][aria-busy="false"] [data-mention-item]');
+			const exact = waitForExactMention(page, "slow");
+			let exactCalls = 0;
+			page.on("request", (request) => {
+				if (new URL(request.url()).searchParams.get("targetId") === "slow") exactCalls++;
+			});
+			await page.keyboard.press("Enter");
+			await exact;
+			await page.waitForSelector('[role="listbox"][aria-busy="true"]');
+			await page.keyboard.press("Enter");
+			expect((await snapshot(page)).sends).toBe(0);
+			expect(exactCalls).toBe(1);
+			if (cancelBy === "blur") await page.click("#quote-source");
+			else if (cancelBy === "edit") await page.keyboard.type("x");
+			else await page.keyboard.press(cancelBy === "caret" ? "End" : "Escape");
+			if (cancelBy === "edit") {
+				await page.waitForFunction(() =>
+					(window as unknown as FixtureWindow).fixture.snapshot().text?.includes("@Tarx"),
+				);
+			} else await page.waitForSelector('[role="listbox"]', { hidden: true });
+			await page.evaluate(
+				(row) => (window as unknown as FixtureWindow).fixture.mentionCandidates([row]),
+				candidate,
+			);
+			await settle(page);
+			const result = await snapshot(page);
+			expect(result.document?.paragraphs[0].children).toEqual([
+				{ type: "text", text: cancelBy === "edit" ? "@Tarx suffix" : "@Tar suffix" },
+			]);
+			expect(result.sends).toBe(0);
+		} finally {
+			await close(page);
+		}
+	},
+	15_000,
+);
 
 test("loading Enter is owned and candidate enrichment preserves the keyboard-selected narrator ID", async () => {
 	const page = await open();
@@ -2801,54 +2800,54 @@ test("a same-name new image cannot overwrite a still-restoring draft image in re
 	}
 }, 20_000);
 
-test.each([
-	"none",
-	"before",
-	"after",
-] as const)("deleting a pending image updates membership, and undo may restore its original Blob (undo=%s)", async (undo) => {
-	const page = await openPersistentAttachments();
-	try {
-		const stored = await persistFirstImage(page);
-		await returnWithAttachmentReadHeld(page);
-		await page.click(
-			`[data-composer-asset-id="${stored[0].id}"] button[aria-label="Remove attachment"]`,
-		);
-		await settle(page);
-		expect((await snapshot(page)).document?.assets).toEqual([]);
-		if (undo === "before") {
-			await page.keyboard.down("Control");
-			await page.keyboard.press("z");
-			await page.keyboard.up("Control");
+test.each(["none", "before", "after"] as const)(
+	"deleting a pending image updates membership, and undo may restore its original Blob (undo=%s)",
+	async (undo) => {
+		const page = await openPersistentAttachments();
+		try {
+			const stored = await persistFirstImage(page);
+			await returnWithAttachmentReadHeld(page);
+			await page.click(
+				`[data-composer-asset-id="${stored[0].id}"] button[aria-label="Remove attachment"]`,
+			);
 			await settle(page);
-			expect((await snapshot(page)).document?.assets.map((asset) => asset.id)).toEqual([
-				stored[0].id,
-			]);
-		}
-		await page.evaluate(() =>
-			(window as unknown as FixtureWindow).fixture.releaseAttachmentReads(),
-		);
-		await waitAttachmentOwner(page, "persist-a");
-		if (undo === "after") {
-			// The record was already pruned: only this owner's undo resource pool can recover F.
-			expect(await waitStoredCount(page, 0)).toEqual([]);
-			await page.click('[role="textbox"]');
-			await page.keyboard.down("Control");
-			await page.keyboard.press("z");
-			await page.keyboard.up("Control");
-			await settle(page);
-		}
-		if (undo !== "none") {
-			await waitImageCount(page, 1);
-			expect(await waitStoredCount(page, 1)).toEqual(stored);
-		} else {
-			expect(await waitStoredCount(page, 0)).toEqual([]);
 			expect((await snapshot(page)).document?.assets).toEqual([]);
-			expect(await page.$('[data-composer-atom="attachment"]')).toBeNull();
+			if (undo === "before") {
+				await page.keyboard.down("Control");
+				await page.keyboard.press("z");
+				await page.keyboard.up("Control");
+				await settle(page);
+				expect((await snapshot(page)).document?.assets.map((asset) => asset.id)).toEqual([
+					stored[0].id,
+				]);
+			}
+			await page.evaluate(() =>
+				(window as unknown as FixtureWindow).fixture.releaseAttachmentReads(),
+			);
+			await waitAttachmentOwner(page, "persist-a");
+			if (undo === "after") {
+				// The record was already pruned: only this owner's undo resource pool can recover F.
+				expect(await waitStoredCount(page, 0)).toEqual([]);
+				await page.click('[role="textbox"]');
+				await page.keyboard.down("Control");
+				await page.keyboard.press("z");
+				await page.keyboard.up("Control");
+				await settle(page);
+			}
+			if (undo !== "none") {
+				await waitImageCount(page, 1);
+				expect(await waitStoredCount(page, 1)).toEqual(stored);
+			} else {
+				expect(await waitStoredCount(page, 0)).toEqual([]);
+				expect((await snapshot(page)).document?.assets).toEqual([]);
+				expect(await page.$('[data-composer-atom="attachment"]')).toBeNull();
+			}
+		} finally {
+			await closePersistentAttachments(page);
 		}
-	} finally {
-		await closePersistentAttachments(page);
-	}
-}, 20_000);
+	},
+	20_000,
+);
 
 test("a late attachment read cannot cross accounts and the original account keeps its Blob", async () => {
 	const page = await openPersistentAttachments();
@@ -2956,60 +2955,63 @@ test("native attachment persistence survives send hiding and failed-send restora
 	}
 }, 20_000);
 
-test.each([
-	"retry",
-	"switch",
-] as const)("legacy typing after a failed read preserves unknown stored images across %s", async (recovery) => {
-	const page = await openPersistentAttachments();
-	try {
-		const stored = await persistFirstImage(page);
-		await page.evaluate(() =>
-			(window as unknown as FixtureWindow).fixture.seedLegacyTextDraft("legacy"),
-		);
-		await returnWithAttachmentReadHeld(page, false);
-		await page.evaluate(() => (window as unknown as FixtureWindow).fixture.rejectAttachmentReads());
-		await waitAttachmentOwner(page, "persist-a");
-		await page.waitForSelector("[data-attachment-restore-error] button");
-		const saved = page.waitForResponse(
-			(response) =>
-				response.url().endsWith("/persist-a/draft") && response.request().method() === "PUT",
-		);
-		await page.click('[role="textbox"]');
-		await page.keyboard.down("Control");
-		await page.keyboard.press("End");
-		await page.keyboard.up("Control");
-		await page.keyboard.type(" typed");
-		await settle(page);
-		expect((await snapshot(page)).text).toBe("legacy typed");
-		expect(
-			(await page.evaluate(() => (window as unknown as FixtureWindow).fixture.cachedDraft()))
-				.composerDocument,
-		).toBeUndefined();
-		const response = await saved;
-		expect(JSON.parse(response.request().postData() ?? "{}").composerDocument).toBeUndefined();
-		expect(
-			await page.evaluate(() => (window as unknown as FixtureWindow).fixture.storedAttachments()),
-		).toEqual(stored);
-		if (recovery === "retry") {
-			await page.click("[data-attachment-restore-error] button");
-		} else {
+test.each(["retry", "switch"] as const)(
+	"legacy typing after a failed read preserves unknown stored images across %s",
+	async (recovery) => {
+		const page = await openPersistentAttachments();
+		try {
+			const stored = await persistFirstImage(page);
 			await page.evaluate(() =>
-				(window as unknown as FixtureWindow).fixture.switchToNarrator("persist-b"),
+				(window as unknown as FixtureWindow).fixture.seedLegacyTextDraft("legacy"),
 			);
-			await waitAttachmentOwner(page, "persist-b");
+			await returnWithAttachmentReadHeld(page, false);
 			await page.evaluate(() =>
-				(window as unknown as FixtureWindow).fixture.switchToNarrator("persist-a"),
+				(window as unknown as FixtureWindow).fixture.rejectAttachmentReads(),
 			);
+			await waitAttachmentOwner(page, "persist-a");
+			await page.waitForSelector("[data-attachment-restore-error] button");
+			const saved = page.waitForResponse(
+				(response) =>
+					response.url().endsWith("/persist-a/draft") && response.request().method() === "PUT",
+			);
+			await page.click('[role="textbox"]');
+			await page.keyboard.down("Control");
+			await page.keyboard.press("End");
+			await page.keyboard.up("Control");
+			await page.keyboard.type(" typed");
+			await settle(page);
+			expect((await snapshot(page)).text).toBe("legacy typed");
+			expect(
+				(await page.evaluate(() => (window as unknown as FixtureWindow).fixture.cachedDraft()))
+					.composerDocument,
+			).toBeUndefined();
+			const response = await saved;
+			expect(JSON.parse(response.request().postData() ?? "{}").composerDocument).toBeUndefined();
+			expect(
+				await page.evaluate(() => (window as unknown as FixtureWindow).fixture.storedAttachments()),
+			).toEqual(stored);
+			if (recovery === "retry") {
+				await page.click("[data-attachment-restore-error] button");
+			} else {
+				await page.evaluate(() =>
+					(window as unknown as FixtureWindow).fixture.switchToNarrator("persist-b"),
+				);
+				await waitAttachmentOwner(page, "persist-b");
+				await page.evaluate(() =>
+					(window as unknown as FixtureWindow).fixture.switchToNarrator("persist-a"),
+				);
+			}
+			await waitAttachmentOwner(page, "persist-a");
+			await waitImageCount(page, 1);
+			expect((await snapshot(page)).text).toBe("legacy typed");
+			expect((await snapshot(page)).missing).toBe(false);
+			expect(await waitStoredCount(page, 1)).toEqual(stored);
+		} finally {
+			await closePersistentAttachments(page);
 		}
-		await waitAttachmentOwner(page, "persist-a");
-		await waitImageCount(page, 1);
-		expect((await snapshot(page)).text).toBe("legacy typed");
-		expect((await snapshot(page)).missing).toBe(false);
-		expect(await waitStoredCount(page, 1)).toEqual(stored);
-	} finally {
-		await closePersistentAttachments(page);
-	}
-}, 20_000);
+	},
+	20_000,
+);
 
 test("reusing the mounted composer never exposes the previous account's live or restored files", async () => {
 	const page = await openPersistentAttachments(true);

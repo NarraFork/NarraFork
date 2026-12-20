@@ -10,12 +10,7 @@ import type { SourceProtocol } from "@shared/sourcing/identify";
 import type { SourceGroupView } from "./source-groups";
 
 export type ModelListSource =
-	| SourceProtocol
-	| "codex"
-	| "tokendance"
-	| "command-code"
-	| "nug"
-	| "plugin";
+	SourceProtocol | "codex" | "tokendance" | "command-code" | "nug" | "plugin";
 
 /** Catalog owners keep their complete model objects; only the shared id is required here. */
 export interface SourceModel {

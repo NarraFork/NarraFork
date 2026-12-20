@@ -1,7 +1,7 @@
 /** Portable plugin provider credentials: declared local targets only, never executable config. */
 import {
-	type ProviderRegistryEntry,
 	pluginProviderRegistry,
+	type ProviderRegistryEntry,
 } from "../../services/plugin-provider-registry";
 import { pluginSecretVault } from "../../services/plugin-secret-vault";
 import { getCredentialStore } from "../credential-store";

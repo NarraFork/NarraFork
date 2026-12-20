@@ -6,9 +6,9 @@ import type { GitStagingUnit, GitStagingUnitDiffMapping } from "@shared/git-stag
 import { parseUnifiedDiff } from "@shared/pretext-layout/parse-unified-diff";
 import { type ReactNode, useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import classes from "./GitPatchView.module.css";
-import { GitSplitDiff } from "./GitSplitDiff";
 import { completeStagingDiffMappings } from "./git-staging-diff-mappings";
+import { GitSplitDiff } from "./GitSplitDiff";
+import classes from "./GitPatchView.module.css";
 
 export interface GitPatchUnitActions {
 	units: readonly GitStagingUnit[];
@@ -61,7 +61,7 @@ function UnitFallback({
 			data-git-staging-unit-fallback
 			data-total={units.length}
 			aria-label={t("staging.allUnits")}
-			// biome-ignore lint/a11y/noNoninteractiveTabindex: the virtualized unit list is a keyboard scrollport
+			// the virtualized unit list is a keyboard scrollport
 			tabIndex={0}
 			onScroll={(event) => setTop(event.currentTarget.scrollTop)}
 		>

@@ -45,15 +45,15 @@ import {
 	resumeNextBufferedMessage,
 } from "../narrator-session";
 import { activeNarrators } from "../narrator-session-state";
+import {
+	resetOutlineTaskEditsForTests,
+	settleOutlineTaskEditsForTests,
+} from "../outline-task-edits";
 import { rejectOutlinePending } from "../outline/pending";
 import { OUTLINE_TASKS_PAGE_ALIAS } from "../outline/person-tasks";
 import { outlineStore } from "../outline/store";
 import type { OutlineBlockRow } from "../outline/store/port";
 import { writeOutline } from "../outline/write";
-import {
-	resetOutlineTaskEditsForTests,
-	settleOutlineTaskEditsForTests,
-} from "../outline-task-edits";
 import { invalidateTaskBackend, taskSourceForNarrator } from "../task-source";
 
 const NOW = "2026-11-03T00:00:00.000Z";

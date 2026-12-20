@@ -88,9 +88,8 @@ mock.module("@server/services/reflection-broadcast", () => ({
 }));
 
 const { createPendingPlanReflectionRunner } = await import("../loop");
-const { getPendingPlanReflectionRunner, registerPendingPlanReflectionRunner } = await import(
-	"../pending-plan-reflection"
-);
+const { getPendingPlanReflectionRunner, registerPendingPlanReflectionRunner } =
+	await import("../pending-plan-reflection");
 
 afterAll(() => {
 	mock.module("../provider", () => realProviderModule);

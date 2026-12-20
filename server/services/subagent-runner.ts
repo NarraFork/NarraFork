@@ -1,6 +1,6 @@
 import type { AgentCapabilityChanges } from "@shared/agent-capabilities";
 import { FOLLOW_PARENT_MODEL, type SubagentModelInheritance } from "@shared/model-inheritance";
-import { type WorkspacePathFlavor, withDeviceDirectory } from "@shared/workspace-directories";
+import { withDeviceDirectory, type WorkspacePathFlavor } from "@shared/workspace-directories";
 import { resolveOptionalExecutionTimeout } from "../lib/agent/execution-timeout";
 import type { ToolCallBinding, ToolUpdateExecutionLease } from "../lib/agent/types";
 import { ValidationError } from "../lib/errors";

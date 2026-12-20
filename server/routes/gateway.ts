@@ -82,8 +82,7 @@ gatewayRoutes.delete("/sessions/:id", async (c) => {
 export async function handleWebhookRequest(c: Context): Promise<Response> {
 	const config = await loadGatewayConfig();
 	const whConfig = config.platforms.find((p) => p.platform === "webhook") as
-		| WebhookConfig
-		| undefined;
+		WebhookConfig | undefined;
 
 	if (!whConfig?.enabled) {
 		return c.json({ error: "Webhook adapter not configured" }, 404);

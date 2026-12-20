@@ -286,140 +286,139 @@ describe("Watch result delivery survives storage outages", () => {
 		expect(await notices()).toHaveLength(1);
 	});
 
-	test.each([
-		"retry_cancel",
-		"recover_delivery",
-	] as const)("failed cancellation retains responsibility for %s", async (recovery) => {
-		acceleratePublicationRetries();
-		await bashTask();
-		const targetKill = mock(() => {});
-		backgroundTaskService.registerKillHandler(BASH, targetKill);
-		const published = spyOn(backgroundTaskService, "markCompleted").mockRejectedValue(
-			new Error("publication unavailable"),
-		);
-		const onObservationEnd = mock(() => {});
-		const observation = await createWatchObservation({
-			narratorId: PARENT,
-			title: "watch failed cancellation",
-			command: "bash fixture",
-			onObservationEnd,
-		});
-		await observation.finish({
-			status: "completed",
-			output: "frozen result survives failed cancellation",
-		});
-		const cancellation = spyOn(backgroundTaskService, "markCancelled").mockRejectedValueOnce(
-			new Error("cancellation write failed"),
-		);
-		const failed = await stopTool.execute({ type: "bash", id: observation.taskId }, context());
-		expect(failed.isError).toBe(true);
-		expect(failed.output).toContain("cancellation write failed");
-		expect(observation.signal.aborted).toBe(false);
-		expect(backgroundTaskService.isCancellationRequested(observation.taskId)).toBe(false);
-		expect(task(observation.taskId)?.status).toBe("running");
-		cancellation.mockRestore();
-		if (recovery === "retry_cancel") {
-			const stopped = await stopTool.execute({ type: "bash", id: observation.alias }, context());
-			expect(stopped.isError).toBeFalsy();
-			const attempts = published.mock.calls.length;
-			await Bun.sleep(20);
-			expect(published).toHaveBeenCalledTimes(attempts);
-			expect(task(observation.taskId)?.status).toBe("cancelled");
-		} else {
-			published.mockRestore();
-			expect((await settled(observation.taskId))?.status).toBe("completed");
-			expect(task(observation.taskId)?.output).toBe("frozen result survives failed cancellation");
-		}
-		expect(observation.signal.aborted).toBe(true);
-		expect(onObservationEnd).toHaveBeenCalledTimes(1);
-		expect(targetKill).not.toHaveBeenCalled();
-		expect(task(BASH)?.status).toBe("running");
-		expect(await notices()).toHaveLength(1);
-	});
-
-	test.each([
-		"stop",
-		"owner_deleted",
-		"shutdown",
-	] as const)("%s cancels pending delivery without retrying or ending the target", async (reason) => {
-		await bashTask();
-		const targetKill = mock(() => {});
-		backgroundTaskService.registerKillHandler(BASH, targetKill);
-		const published = spyOn(backgroundTaskService, "markCompleted").mockRejectedValue(
-			new Error("storage unavailable"),
-		);
-		const schedule = globalThis.setTimeout;
-		let lateRetry: (() => void) | undefined;
-		spyOn(globalThis, "setTimeout").mockImplementation(((
-			...args: Parameters<typeof setTimeout>
-		) => {
-			const [handler, delay, ...rest] = args;
-			if (PUBLISH_RETRY_DELAYS_MS.some((ms) => ms === delay)) {
-				lateRetry = () => {
-					if (typeof handler === "function") handler(...rest);
-				};
+	test.each(["retry_cancel", "recover_delivery"] as const)(
+		"failed cancellation retains responsibility for %s",
+		async (recovery) => {
+			acceleratePublicationRetries();
+			await bashTask();
+			const targetKill = mock(() => {});
+			backgroundTaskService.registerKillHandler(BASH, targetKill);
+			const published = spyOn(backgroundTaskService, "markCompleted").mockRejectedValue(
+				new Error("publication unavailable"),
+			);
+			const onObservationEnd = mock(() => {});
+			const observation = await createWatchObservation({
+				narratorId: PARENT,
+				title: "watch failed cancellation",
+				command: "bash fixture",
+				onObservationEnd,
+			});
+			await observation.finish({
+				status: "completed",
+				output: "frozen result survives failed cancellation",
+			});
+			const cancellation = spyOn(backgroundTaskService, "markCancelled").mockRejectedValueOnce(
+				new Error("cancellation write failed"),
+			);
+			const failed = await stopTool.execute({ type: "bash", id: observation.taskId }, context());
+			expect(failed.isError).toBe(true);
+			expect(failed.output).toContain("cancellation write failed");
+			expect(observation.signal.aborted).toBe(false);
+			expect(backgroundTaskService.isCancellationRequested(observation.taskId)).toBe(false);
+			expect(task(observation.taskId)?.status).toBe("running");
+			cancellation.mockRestore();
+			if (recovery === "retry_cancel") {
+				const stopped = await stopTool.execute({ type: "bash", id: observation.alias }, context());
+				expect(stopped.isError).toBeFalsy();
+				const attempts = published.mock.calls.length;
+				await Bun.sleep(20);
+				expect(published).toHaveBeenCalledTimes(attempts);
+				expect(task(observation.taskId)?.status).toBe("cancelled");
+			} else {
+				published.mockRestore();
+				expect((await settled(observation.taskId))?.status).toBe("completed");
+				expect(task(observation.taskId)?.output).toBe("frozen result survives failed cancellation");
 			}
-			return schedule(handler, delay, ...rest);
-		}) as typeof setTimeout);
-		const onObservationEnd = mock(() => {});
-		const observation = await createWatchObservation({
-			narratorId: PARENT,
-			title: "watch cancellable delivery",
-			command: "bash fixture",
-			onObservationEnd,
-		});
-		await observation.finish({ status: "completed", output: "frozen result awaiting storage" });
-		expect(lateRetry).toBeDefined();
-		if (reason === "stop")
-			expect(await backgroundTaskService.cancel(observation.taskId)).toBe(true);
-		else if (reason === "owner_deleted")
-			eventBus.emit({ type: "narrator:deleted", narratorId: PARENT, title: null });
-		else suspendWatchObservationsForShutdown();
-		lateRetry?.();
-		expect(published).toHaveBeenCalledTimes(1);
-		expect(observation.signal.aborted).toBe(true);
-		expect(onObservationEnd).toHaveBeenCalledTimes(1);
-		expect(targetKill).not.toHaveBeenCalled();
-		expect(task(BASH)?.status).toBe("running");
-		const delivered = await notices();
-		if (reason === "stop") {
-			expect(task(observation.taskId)?.status).toBe("cancelled");
-			expect(delivered).toHaveLength(1);
-			expect(delivered[0]?.text).toContain("cancelled");
-			expect(delivered[0]?.text).not.toContain("frozen result awaiting storage");
-		} else expect(delivered).toHaveLength(0);
-	});
+			expect(observation.signal.aborted).toBe(true);
+			expect(onObservationEnd).toHaveBeenCalledTimes(1);
+			expect(targetKill).not.toHaveBeenCalled();
+			expect(task(BASH)?.status).toBe("running");
+			expect(await notices()).toHaveLength(1);
+		},
+	);
+
+	test.each(["stop", "owner_deleted", "shutdown"] as const)(
+		"%s cancels pending delivery without retrying or ending the target",
+		async (reason) => {
+			await bashTask();
+			const targetKill = mock(() => {});
+			backgroundTaskService.registerKillHandler(BASH, targetKill);
+			const published = spyOn(backgroundTaskService, "markCompleted").mockRejectedValue(
+				new Error("storage unavailable"),
+			);
+			const schedule = globalThis.setTimeout;
+			let lateRetry: (() => void) | undefined;
+			spyOn(globalThis, "setTimeout").mockImplementation(((
+				...args: Parameters<typeof setTimeout>
+			) => {
+				const [handler, delay, ...rest] = args;
+				if (PUBLISH_RETRY_DELAYS_MS.some((ms) => ms === delay)) {
+					lateRetry = () => {
+						if (typeof handler === "function") handler(...rest);
+					};
+				}
+				return schedule(handler, delay, ...rest);
+			}) as typeof setTimeout);
+			const onObservationEnd = mock(() => {});
+			const observation = await createWatchObservation({
+				narratorId: PARENT,
+				title: "watch cancellable delivery",
+				command: "bash fixture",
+				onObservationEnd,
+			});
+			await observation.finish({ status: "completed", output: "frozen result awaiting storage" });
+			expect(lateRetry).toBeDefined();
+			if (reason === "stop")
+				expect(await backgroundTaskService.cancel(observation.taskId)).toBe(true);
+			else if (reason === "owner_deleted")
+				eventBus.emit({ type: "narrator:deleted", narratorId: PARENT, title: null });
+			else suspendWatchObservationsForShutdown();
+			lateRetry?.();
+			expect(published).toHaveBeenCalledTimes(1);
+			expect(observation.signal.aborted).toBe(true);
+			expect(onObservationEnd).toHaveBeenCalledTimes(1);
+			expect(targetKill).not.toHaveBeenCalled();
+			expect(task(BASH)?.status).toBe("running");
+			const delivered = await notices();
+			if (reason === "stop") {
+				expect(task(observation.taskId)?.status).toBe("cancelled");
+				expect(delivered).toHaveLength(1);
+				expect(delivered[0]?.text).toContain("cancelled");
+				expect(delivered[0]?.text).not.toContain("frozen result awaiting storage");
+			} else expect(delivered).toHaveLength(0);
+		},
+	);
 });
 
 describe("Watch observes Bash without owning its execution", () => {
-	test.each([
-		WATCH_COMMAND_PREFIX,
-		TERMINAL_WATCH_COMMAND_PREFIX,
-	])("%s handles cannot create a recursive watch, whether running or completed", async (prefix) => {
-		const id = `observation-${prefix === WATCH_COMMAND_PREFIX ? "current" : "legacy"}`;
-		const alias = `${id}-alias`;
-		await backgroundTaskService.createBashTask({
-			id,
-			alias,
-			parentNarratorId: PARENT,
-			command: `${prefix} fixture`,
-		});
-		for (const state of ["running", "completed"] as const) {
-			if (state === "completed")
-				await backgroundTaskService.markCompleted(id, "saved observation receipt");
-			for (const selector of [id, alias]) {
-				const result = await watchTool.execute({ type: "bash", id: selector }, context());
-				expect(result.isError).toBeFalsy();
-				expect(result.output).toContain("No watch was registered");
-				expect(result.output).toContain("original");
-				expect(result.output).toContain("TeamStatus");
-				expect(result.metadata).toMatchObject({ status: "unsupported_target", id });
-				expect(result.metadata?.watchId).toBeUndefined();
-				expect(db.select().from(backgroundTasks).all()).toHaveLength(1);
-				expect(task(id)?.status).toBe(state);
+	test.each([WATCH_COMMAND_PREFIX, TERMINAL_WATCH_COMMAND_PREFIX])(
+		"%s handles cannot create a recursive watch, whether running or completed",
+		async (prefix) => {
+			const id = `observation-${prefix === WATCH_COMMAND_PREFIX ? "current" : "legacy"}`;
+			const alias = `${id}-alias`;
+			await backgroundTaskService.createBashTask({
+				id,
+				alias,
+				parentNarratorId: PARENT,
+				command: `${prefix} fixture`,
+			});
+			for (const state of ["running", "completed"] as const) {
+				if (state === "completed")
+					await backgroundTaskService.markCompleted(id, "saved observation receipt");
+				for (const selector of [id, alias]) {
+					const result = await watchTool.execute({ type: "bash", id: selector }, context());
+					expect(result.isError).toBeFalsy();
+					expect(result.output).toContain("No watch was registered");
+					expect(result.output).toContain("original");
+					expect(result.output).toContain("TeamStatus");
+					expect(result.metadata).toMatchObject({ status: "unsupported_target", id });
+					expect(result.metadata?.watchId).toBeUndefined();
+					expect(db.select().from(backgroundTasks).all()).toHaveLength(1);
+					expect(task(id)?.status).toBe(state);
+				}
 			}
-		}
-	});
+		},
+	);
 
 	test("returns a handle without waiting for the running target", async () => {
 		await bashTask();
@@ -761,21 +760,21 @@ describe("Watch observes Bash without owning its execution", () => {
 });
 
 describe("retired agent observations", () => {
-	test.each([
-		"working",
-		"idle",
-	] as const)("Watch never observes a %s child or returns saved output", async (status) => {
-		db.update(narrators)
-			.set({ status, backgroundResult: "private child body" })
-			.where(eq(narrators.id, CHILD))
-			.run();
-		const read = spyOn(getRuntimePublicationService(), "readAgentTerminalResult");
-		const result = await watchTool.execute({ type: "agent", id: CHILD }, context());
-		expect(result.isError).toBe(true);
-		expect(result.output).not.toContain("private child body");
-		expect(observations()).toEqual([]);
-		expect(read).not.toHaveBeenCalled();
-	});
+	test.each(["working", "idle"] as const)(
+		"Watch never observes a %s child or returns saved output",
+		async (status) => {
+			db.update(narrators)
+				.set({ status, backgroundResult: "private child body" })
+				.where(eq(narrators.id, CHILD))
+				.run();
+			const read = spyOn(getRuntimePublicationService(), "readAgentTerminalResult");
+			const result = await watchTool.execute({ type: "agent", id: CHILD }, context());
+			expect(result.isError).toBe(true);
+			expect(result.output).not.toContain("private child body");
+			expect(observations()).toEqual([]);
+			expect(read).not.toHaveBeenCalled();
+		},
+	);
 
 	test("terminal read failures never fall back to a main-thread result", async () => {
 		const publication = getRuntimePublicationService();

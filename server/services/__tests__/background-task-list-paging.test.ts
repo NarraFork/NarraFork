@@ -41,9 +41,8 @@ mock.module("../narrator-session", () => ({
 	isLoopRunning: (id: string) => liveLoops.has(id),
 }));
 
-const { backgroundOccupancyStore, databaseBackgroundOccupancySource } = await import(
-	"../background-occupancy-store"
-);
+const { backgroundOccupancyStore, databaseBackgroundOccupancySource } =
+	await import("../background-occupancy-store");
 
 function setRuntimeLive(id: string, live: boolean): void {
 	if (live) liveLoops.add(id);
@@ -94,15 +93,12 @@ for (const method of ["broadcastTaskUpsert", "broadcastListDelta"] as const) {
 	});
 }
 
-const { BACKGROUND_TASK_LIST_OUTPUT_PREVIEW_CHARS, BACKGROUND_TASK_LIST_PAGE_SIZE } = await import(
-	"@shared/background-task-list"
-);
-const { getRuntimePublicationService, runtimePublication } = await import(
-	"../agent-runtime/publication"
-);
-const { wakeInboxIfEligible, runtimeInbox, claimInboxHead, inboxClaim } = await import(
-	"../agent-runtime/inbox"
-);
+const { BACKGROUND_TASK_LIST_OUTPUT_PREVIEW_CHARS, BACKGROUND_TASK_LIST_PAGE_SIZE } =
+	await import("@shared/background-task-list");
+const { getRuntimePublicationService, runtimePublication } =
+	await import("../agent-runtime/publication");
+const { wakeInboxIfEligible, runtimeInbox, claimInboxHead, inboxClaim } =
+	await import("../agent-runtime/inbox");
 const { tryClaimExecution } = await import("../agent-runtime/ownership");
 const { projectPendingInjection } = await import("../parent-injection-queue");
 const publicationWakes = new Set<string>();
@@ -599,9 +595,8 @@ describe("background task list HTTP compatibility", () => {
 		const first = await requestList("?limit=1");
 		expect(first.tasks.map((task) => task.id)).toEqual(["newer"]);
 		expect(first.activeTasks?.map((task) => task.id)).toEqual(["newer", "older"]);
-		const { flattenBackgroundTaskList, toBackgroundTaskListState } = await import(
-			"../../../frontend/components/narrator/background/background-task-list-state"
-		);
+		const { flattenBackgroundTaskList, toBackgroundTaskListState } =
+			await import("../../../frontend/components/narrator/background/background-task-list-state");
 		const currentTasks: BackgroundTaskListItem[] = flattenBackgroundTaskList(
 			toBackgroundTaskListState([first]),
 		);
@@ -1322,66 +1317,66 @@ describe("background service classification", () => {
 		});
 	});
 
-	test.each([
-		false,
-		true,
-	])("service-only descendants do not occupy a %s unified ancestor; mixed work does", async (unified) => {
-		await seedParent();
-		const now = new Date().toISOString();
-		await seedLegacyTask({ id: "service-child", createdAt: now });
-		if (unified) {
-			await seedTasks({
-				id: "service-child-projection",
-				parentNarratorId: PARENT,
-				type: "agent",
-				status: "completed",
-				subagentNarratorId: "service-child",
-				subagentType: "general",
-				startedAt: now,
-				completedAt: now,
-				createdAt: now,
-				updatedAt: now,
+	test.each([false, true])(
+		"service-only descendants do not occupy a %s unified ancestor; mixed work does",
+		async (unified) => {
+			await seedParent();
+			const now = new Date().toISOString();
+			await seedLegacyTask({ id: "service-child", createdAt: now });
+			if (unified) {
+				await seedTasks({
+					id: "service-child-projection",
+					parentNarratorId: PARENT,
+					type: "agent",
+					status: "completed",
+					subagentNarratorId: "service-child",
+					subagentType: "general",
+					startedAt: now,
+					completedAt: now,
+					createdAt: now,
+					updatedAt: now,
+				});
+			}
+			await backgroundTaskService.createBashTask({
+				id: "child-service",
+				parentNarratorId: "service-child",
+				command: "serve",
+				backgroundKind: "service",
 			});
-		}
-		await backgroundTaskService.createBashTask({
-			id: "child-service",
-			parentNarratorId: "service-child",
-			command: "serve",
-			backgroundKind: "service",
-		});
-		await flushDeltas();
-		expect(await backgroundTaskService.countActiveKindsByParent(PARENT)).toEqual({
-			activeCount: 0,
-			activeWorkCount: 0,
-			activeServiceCount: 0,
-		});
-		expect((await backgroundTaskService.listPageByParent(PARENT)).tasks[0]?.effectiveStatus).toBe(
-			"completed",
-		);
-		expect(await backgroundTaskService.countActiveKindsByParent("service-child")).toEqual({
-			activeCount: 1,
-			activeWorkCount: 0,
-			activeServiceCount: 1,
-		});
-		await backgroundTaskService.createBashTask({
-			id: "child-work",
-			parentNarratorId: "service-child",
-			command: "build",
-		});
-		await flushDeltas();
-		expect((await backgroundTaskService.listPageByParent(PARENT)).tasks[0]?.effectiveStatus).toBe(
-			"child_running",
-		);
-		expect(await backgroundTaskService.countActiveKindsByParent(PARENT)).toEqual({
-			activeCount: 1,
-			activeWorkCount: 1,
-			activeServiceCount: 0,
-		});
-		await backgroundTaskService.markCompleted("child-work", "done");
-		await flushDeltas();
-		expect(await backgroundTaskService.countActiveByParent(PARENT)).toBe(0);
-		expect((await backgroundTaskService.getById("child-service"))?.status).toBe("running");
-	});
+			await flushDeltas();
+			expect(await backgroundTaskService.countActiveKindsByParent(PARENT)).toEqual({
+				activeCount: 0,
+				activeWorkCount: 0,
+				activeServiceCount: 0,
+			});
+			expect((await backgroundTaskService.listPageByParent(PARENT)).tasks[0]?.effectiveStatus).toBe(
+				"completed",
+			);
+			expect(await backgroundTaskService.countActiveKindsByParent("service-child")).toEqual({
+				activeCount: 1,
+				activeWorkCount: 0,
+				activeServiceCount: 1,
+			});
+			await backgroundTaskService.createBashTask({
+				id: "child-work",
+				parentNarratorId: "service-child",
+				command: "build",
+			});
+			await flushDeltas();
+			expect((await backgroundTaskService.listPageByParent(PARENT)).tasks[0]?.effectiveStatus).toBe(
+				"child_running",
+			);
+			expect(await backgroundTaskService.countActiveKindsByParent(PARENT)).toEqual({
+				activeCount: 1,
+				activeWorkCount: 1,
+				activeServiceCount: 0,
+			});
+			await backgroundTaskService.markCompleted("child-work", "done");
+			await flushDeltas();
+			expect(await backgroundTaskService.countActiveByParent(PARENT)).toBe(0);
+			expect((await backgroundTaskService.getById("child-service"))?.status).toBe("running");
+		},
+	);
 
 	test("a large service collection cannot exhaust descendant work or work candidate budgets", async () => {
 		await seedParent();
@@ -1433,86 +1428,89 @@ describe("background task count frames", () => {
 		["unified", true, false],
 		["legacy", false, false],
 		["two idle levels", true, true],
-	] as const)("%s child work refreshes idle ancestors and clears on completion", async (_label, unified, deep) => {
-		await seedParent();
-		const now = new Date().toISOString();
-		const childId = "nested-agent";
-		await seedLegacyTask({ id: childId, createdAt: now });
-		const seedProjection = async (id: string, parentId: string, subagentId: string) => {
-			await seedTasks({
-				id,
-				parentNarratorId: parentId,
-				type: "agent",
-				status: "completed",
-				subagentNarratorId: subagentId,
-				subagentType: "general",
-				startedAt: now,
-				completedAt: now,
-				createdAt: now,
-				updatedAt: now,
+	] as const)(
+		"%s child work refreshes idle ancestors and clears on completion",
+		async (_label, unified, deep) => {
+			await seedParent();
+			const now = new Date().toISOString();
+			const childId = "nested-agent";
+			await seedLegacyTask({ id: childId, createdAt: now });
+			const seedProjection = async (id: string, parentId: string, subagentId: string) => {
+				await seedTasks({
+					id,
+					parentNarratorId: parentId,
+					type: "agent",
+					status: "completed",
+					subagentNarratorId: subagentId,
+					subagentType: "general",
+					startedAt: now,
+					completedAt: now,
+					createdAt: now,
+					updatedAt: now,
+				});
+			};
+			if (unified) await seedProjection("nested-projection", PARENT, childId);
+			let bashParentId = childId;
+			if (deep) {
+				bashParentId = "nested-grandchild";
+				await seedNarrators({
+					id: bashParentId,
+					type: "subagent",
+					variant: "subagent:general",
+					parentNarratorId: childId,
+					status: "idle",
+					isBackground: true,
+					backgroundStatus: "completed",
+					createdAt: now,
+					updatedAt: now,
+				});
+				await seedProjection("nested-grandchild-projection", childId, bashParentId);
+			}
+			await flushDeltas();
+			broadcasts.length = 0;
+			await backgroundTaskService.createBashTask({
+				id: "nested-bash",
+				parentNarratorId: bashParentId,
+				command: "long work",
 			});
-		};
-		if (unified) await seedProjection("nested-projection", PARENT, childId);
-		let bashParentId = childId;
-		if (deep) {
-			bashParentId = "nested-grandchild";
-			await seedNarrators({
-				id: bashParentId,
-				type: "subagent",
-				variant: "subagent:general",
-				parentNarratorId: childId,
-				status: "idle",
-				isBackground: true,
-				backgroundStatus: "completed",
-				createdAt: now,
-				updatedAt: now,
-			});
-			await seedProjection("nested-grandchild-projection", childId, bashParentId);
-		}
-		await flushDeltas();
-		broadcasts.length = 0;
-		await backgroundTaskService.createBashTask({
-			id: "nested-bash",
-			parentNarratorId: bashParentId,
-			command: "long work",
-		});
-		await flushDeltas();
-		const ancestorFrames = () =>
-			broadcasts.filter(
+			await flushDeltas();
+			const ancestorFrames = () =>
+				broadcasts.filter(
+					(frame) =>
+						frame.narratorId === PARENT && frame.message.type === "background_task_count_changed",
+				);
+			expect(
+				transitions(ancestorFrames().map((frame) => frame.message.activeBackgroundTaskCount)),
+			).toEqual([1]);
+			const ancestorDelta = broadcasts.find(
 				(frame) =>
-					frame.narratorId === PARENT && frame.message.type === "background_task_count_changed",
+					frame.narratorId === PARENT &&
+					frame.message.type === "background_task_list_delta" &&
+					frame.message.invalidate === true,
 			);
-		expect(
-			transitions(ancestorFrames().map((frame) => frame.message.activeBackgroundTaskCount)),
-		).toEqual([1]);
-		const ancestorDelta = broadcasts.find(
-			(frame) =>
-				frame.narratorId === PARENT &&
-				frame.message.type === "background_task_list_delta" &&
-				frame.message.invalidate === true,
-		);
-		expect(ancestorDelta?.message).toMatchObject({ invalidate: true, activeCount: 1 });
-		// Ancestors refetch from a bounded invalidation, while the changed direct
-		// task still receives its identity-preserving upsert.
-		expect(listRowDeltas(bashParentId).map((delta) => delta.upsert)).toEqual([
-			expect.objectContaining({ id: "nested-bash", effectiveStatus: "running" }),
-		]);
-		expect(await backgroundTaskService.countActiveByParent(PARENT)).toBe(1);
-		expect((await backgroundTaskService.countActiveByParentBatch([PARENT])).get(PARENT)).toBe(1);
-		const page = await backgroundTaskService.listPageByParent(PARENT);
-		expect(page.activeCount).toBe(1);
-		expect(page.tasks).toHaveLength(1);
-		expect(page.tasks[0]).toMatchObject({
-			id: unified ? "nested-projection" : childId,
-			effectiveStatus: "child_running",
-		});
-		await backgroundTaskService.markCompleted("nested-bash", "done");
-		await flushDeltas();
-		expect(
-			transitions(ancestorFrames().map((frame) => frame.message.activeBackgroundTaskCount)),
-		).toEqual([1, 0]);
-		expect(await backgroundTaskService.countActiveByParent(PARENT)).toBe(0);
-	});
+			expect(ancestorDelta?.message).toMatchObject({ invalidate: true, activeCount: 1 });
+			// Ancestors refetch from a bounded invalidation, while the changed direct
+			// task still receives its identity-preserving upsert.
+			expect(listRowDeltas(bashParentId).map((delta) => delta.upsert)).toEqual([
+				expect.objectContaining({ id: "nested-bash", effectiveStatus: "running" }),
+			]);
+			expect(await backgroundTaskService.countActiveByParent(PARENT)).toBe(1);
+			expect((await backgroundTaskService.countActiveByParentBatch([PARENT])).get(PARENT)).toBe(1);
+			const page = await backgroundTaskService.listPageByParent(PARENT);
+			expect(page.activeCount).toBe(1);
+			expect(page.tasks).toHaveLength(1);
+			expect(page.tasks[0]).toMatchObject({
+				id: unified ? "nested-projection" : childId,
+				effectiveStatus: "child_running",
+			});
+			await backgroundTaskService.markCompleted("nested-bash", "done");
+			await flushDeltas();
+			expect(
+				transitions(ancestorFrames().map((frame) => frame.message.activeBackgroundTaskCount)),
+			).toEqual([1, 0]);
+			expect(await backgroundTaskService.countActiveByParent(PARENT)).toBe(0);
+		},
+	);
 
 	test("a paused descendant transfer keeps an idle legacy ancestor occupied", async () => {
 		await seedParent();
@@ -1575,49 +1573,50 @@ describe("background task count frames", () => {
 		).toBe(1);
 	});
 
-	test.each([
-		21, 50,
-	])("%i parents with terminal probe leaves fit the separate row/node budgets", async (parentCount) => {
-		const now = new Date().toISOString();
-		const parentIds = Array.from({ length: parentCount }, (_, index) => `probe-parent-${index}`);
-		await seedNarrators(
-			parentIds.map((id) => ({
-				id,
-				type: "primary" as const,
-				variant: "primary" as const,
-				createdAt: now,
-				updatedAt: now,
-			})),
-		);
-		// Avoid expanding every narrator column for 10,050 rows. Keep all pre-start invalidations.
-		const leaves = sqlite
-			.query<{ id: string }, [string, string, string]>(
-				`WITH RECURSIVE leaf(i) AS (VALUES (0) UNION ALL SELECT i + 1 FROM leaf WHERE i < 200)
+	test.each([21, 50])(
+		"%i parents with terminal probe leaves fit the separate row/node budgets",
+		async (parentCount) => {
+			const now = new Date().toISOString();
+			const parentIds = Array.from({ length: parentCount }, (_, index) => `probe-parent-${index}`);
+			await seedNarrators(
+				parentIds.map((id) => ({
+					id,
+					type: "primary" as const,
+					variant: "primary" as const,
+					createdAt: now,
+					updatedAt: now,
+				})),
+			);
+			// Avoid expanding every narrator column for 10,050 rows. Keep all pre-start invalidations.
+			const leaves = sqlite
+				.query<{ id: string }, [string, string, string]>(
+					`WITH RECURSIVE leaf(i) AS (VALUES (0) UNION ALL SELECT i + 1 FROM leaf WHERE i < 200)
 				INSERT INTO narrators
 					(id, parent_narrator_id, type, variant, status, background_status, created_at, updated_at)
 				SELECT value || '-leaf-' || i, value, 'subagent', 'subagent:general', 'idle', 'completed', ?, ?
 				FROM json_each(?) CROSS JOIN leaf RETURNING id`,
-			)
-			.all(now, now, JSON.stringify(parentIds));
-		expect(leaves).toHaveLength(parentCount * 201);
-		backgroundOccupancyStore.refreshNarrators(leaves.map((row) => row.id));
-		await seedTasks(
-			parentIds.map((parentNarratorId) => ({
-				id: `${parentNarratorId}-bash`,
-				parentNarratorId,
-				type: "bash" as const,
-				status: "running" as const,
-				startedAt: now,
-				createdAt: now,
-				updatedAt: now,
-			})),
-		);
-		// This bulk fixture intentionally precedes the suite's explicit startup boundary.
-		await backgroundOccupancyStore.start();
-		const counts = await backgroundTaskService.countActiveByParentBatch(parentIds);
-		expect(counts.size).toBe(parentCount);
-		for (const id of parentIds) expect(counts.get(id)).toBe(1);
-	});
+				)
+				.all(now, now, JSON.stringify(parentIds));
+			expect(leaves).toHaveLength(parentCount * 201);
+			backgroundOccupancyStore.refreshNarrators(leaves.map((row) => row.id));
+			await seedTasks(
+				parentIds.map((parentNarratorId) => ({
+					id: `${parentNarratorId}-bash`,
+					parentNarratorId,
+					type: "bash" as const,
+					status: "running" as const,
+					startedAt: now,
+					createdAt: now,
+					updatedAt: now,
+				})),
+			);
+			// This bulk fixture intentionally precedes the suite's explicit startup boundary.
+			await backgroundOccupancyStore.start();
+			const counts = await backgroundTaskService.countActiveByParentBatch(parentIds);
+			expect(counts.size).toBe(parentCount);
+			for (const id of parentIds) expect(counts.get(id)).toBe(1);
+		},
+	);
 
 	test("deep descendant work counts through the chain without a read-time depth limit", async () => {
 		await seedParent();

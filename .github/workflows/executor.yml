@@ -306,20 +306,23 @@ jobs:
       - name: Check TypeScript
         run: bun check --no-script
 
-      - name: Check changed integration files
-        run: >-
-          bunx @biomejs/biome check
-          server/db/schema.ts
-          server/services/device-transfer-service.ts
-          server/services/__tests__/device-transfer-tasks.test.ts
-          server/services/terminal-service.ts
-          server/terminal/runtime-remote.ts
-          server/terminal/runtime-remote.test.ts
-          server/routes/devices.ts
-          frontend/lib/api/devices.ts
-          frontend/routes/settings/devices.tsx
-          frontend/locales/en/settings.json
-          frontend/locales/zh-CN/settings.json
+      - name: Check integration files
+        run: |
+          files=(
+            server/db/schema.ts
+            server/services/device-transfer-service.ts
+            server/services/__tests__/device-transfer-tasks.test.ts
+            server/services/terminal-service.ts
+            server/terminal/runtime-remote.ts
+            server/terminal/runtime-remote.test.ts
+            server/routes/devices.ts
+            frontend/lib/api/devices.ts
+            frontend/routes/settings/devices.tsx
+            frontend/locales/en/settings.json
+            frontend/locales/zh-CN/settings.json
+          )
+          bun lint --quiet "${files[@]}"
+          bun fmt --check "${files[@]}"
 
       - name: Run remote execution integration tests
         run: >-

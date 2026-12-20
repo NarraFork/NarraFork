@@ -23,6 +23,7 @@ import zhNarrator from "../../../locales/zh-CN/narrator.json";
 import { segmentMessages } from "../message/message-segments";
 import type { NarratorMsg } from "../narrator-panel-types";
 import { getCategory, getSummary } from "../tool-call/tool-display";
+import { extractDataRevision } from "./measure-cache";
 import {
 	CHANGE_ROW_GAP,
 	CHANGE_TOGGLE_GAP,
@@ -30,10 +31,9 @@ import {
 	type MeasuredToolCall,
 } from "./measure/measure-tool-call";
 import { installCanvasStub } from "./measure/test-canvas-stub";
-import { extractDataRevision } from "./measure-cache";
 import { VLIST_REGISTRY } from "./registry";
-import { diffStatsLabels } from "./render/diff-stats-text";
 import { renderElement, resolveRenderExtra } from "./render-registry";
+import { diffStatsLabels } from "./render/diff-stats-text";
 import { type AdapterContext, type AdapterSegment, adaptSegments } from "./segment-adapter";
 import { useVListLabels } from "./useVListLabels";
 

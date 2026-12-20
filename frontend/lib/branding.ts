@@ -18,8 +18,8 @@
 import {
 	DEFAULT_BRAND_ICON_COLOR,
 	DEFAULT_BRAND_NAME,
-	type ResolvedBranding,
 	resolveBranding,
+	type ResolvedBranding,
 } from "@shared/branding";
 import { assetUrl } from "./base-path";
 import { REMOTE_BUILD } from "./build-target";

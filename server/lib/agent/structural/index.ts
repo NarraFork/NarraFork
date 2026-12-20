@@ -31,15 +31,8 @@ export type {
 	UsageConfidence,
 	UsageFile,
 } from "./cross-file-usages";
-export {
-	assembleUsages,
-	CROSS_FILE_PRECISION_NOTE,
-	importMayReferTo,
-} from "./cross-file-usages";
-export type {
-	ExtractionInterface,
-	InterfaceSymbol,
-} from "./extraction-interface";
+export { assembleUsages, CROSS_FILE_PRECISION_NOTE, importMayReferTo } from "./cross-file-usages";
+export type { ExtractionInterface, InterfaceSymbol } from "./extraction-interface";
 export { analyzeExtraction, straddlingDeclarations } from "./extraction-interface";
 export type { GrammarTier } from "./grammar-manifest";
 export {
@@ -80,11 +73,7 @@ export type {
 	StructSelector,
 	StructureProvider,
 } from "./provider";
-export {
-	listStructureProviders,
-	registerStructureProvider,
-	resolveProvider,
-} from "./provider";
+export { listStructureProviders, registerStructureProvider, resolveProvider } from "./provider";
 export type { RankedEntry } from "./references";
 export { partitionByRange, rank, referenceCountFor, referenceLinesFor } from "./references";
 export type { StashEntry, StashFailure } from "./stash";

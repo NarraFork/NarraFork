@@ -19,7 +19,6 @@ import { IconCheck, IconMinus, IconRobot, IconTerminal2, IconX } from "@tabler/i
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useState } from "react";
 import { useTranslation } from "react-i18next";
-
 import { SetupAssistantAuthorizationModal } from "./SetupAssistantAuthorizationModal";
 
 const DependencyInstallTerminal = lazy(() =>

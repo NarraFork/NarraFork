@@ -4,9 +4,9 @@ import { constants, type Stats } from "node:fs";
 import { lstat, mkdir, open, rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import {
+	GIT_STAGING_LIMITS as LIMITS,
 	GIT_STAGING_UNASSIGNED_LIST_ID,
 	type GitStagingUnit,
-	GIT_STAGING_LIMITS as LIMITS,
 } from "../../shared/git-staging-lists";
 import {
 	materializeTextOwnership,
@@ -455,7 +455,7 @@ async function canonicalFiles(
 	);
 	const renames = new Map<string, string>();
 	const records = renamed.stdout.split("\0");
-	for (let i = 0; i < records.length - 1; ) {
+	for (let i = 0; i < records.length - 1;) {
 		const header = records[i++];
 		const match = /^:\d{6} \d{6} [a-f0-9]{40,64} [a-f0-9]{40,64} ([A-Z])(\d*)$/.exec(header);
 		if (!match) throw fail("GIT_STAGING_GIT_FAILED", "Malformed Git rename response");

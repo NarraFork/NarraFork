@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import {
 	groupMirrorUploads,
-	MirrorUploadPool,
 	mirrorUploadDiskBytes,
+	MirrorUploadPool,
 } from "../../scripts/lib/mirror-upload-pool";
 import { mirrorUploadConcurrency } from "../../shared/mirror-relay";
 

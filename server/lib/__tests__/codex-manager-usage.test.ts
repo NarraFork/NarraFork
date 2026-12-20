@@ -238,27 +238,27 @@ describe("CodexManager credit quota", () => {
 		expect(manager.snapshot().entries[0]?.useCreditQuota).toBe(false);
 	});
 
-	test.each([
-		true,
-		false,
-	])("cached exhausted windows require opt-in=%s despite positive credits", async (useCreditQuota) => {
-		const { manager, tmpHome } = createManagerWithOneCredential("cached-credits", {
-			useCreditQuota,
-			usage: exhaustedUsage(),
-		});
-		tempHomes.push(tmpHome);
-		expect(manager.snapshot().entries[0]?.disabled).toBe(!useCreditQuota);
-		if (useCreditQuota) {
-			expect((await manager.acquireContext()).id).toBe("cached-credits");
-			manager.updateCredential("cached-credits", { useCreditQuota: false });
-			expect(manager.snapshot().entries[0]).toMatchObject({
-				disabled: true,
-				disabledReason: "quota_exhausted",
-				useCreditQuota: false,
+	test.each([true, false])(
+		"cached exhausted windows require opt-in=%s despite positive credits",
+		async (useCreditQuota) => {
+			const { manager, tmpHome } = createManagerWithOneCredential("cached-credits", {
+				useCreditQuota,
+				usage: exhaustedUsage(),
 			});
-			expect(manager.snapshot().available).toBe(0);
-		}
-	});
+			tempHomes.push(tmpHome);
+			expect(manager.snapshot().entries[0]?.disabled).toBe(!useCreditQuota);
+			if (useCreditQuota) {
+				expect((await manager.acquireContext()).id).toBe("cached-credits");
+				manager.updateCredential("cached-credits", { useCreditQuota: false });
+				expect(manager.snapshot().entries[0]).toMatchObject({
+					disabled: true,
+					disabledReason: "quota_exhausted",
+					useCreditQuota: false,
+				});
+				expect(manager.snapshot().available).toBe(0);
+			}
+		},
+	);
 
 	test.each([
 		{ has_credits: false, unlimited: false, balance: "5" },
@@ -275,30 +275,30 @@ describe("CodexManager credit quota", () => {
 		});
 	});
 
-	test.each([
-		undefined,
-		{ has_credits: true, unlimited: false, balance: "0" },
-	])("refresh disables a credit-funded credential when credits become %j", async (remainingCredits) => {
-		const { manager, tmpHome } = createManagerWithOneCredential("drained-credits", {
-			useCreditQuota: true,
-			usage: { ...exhaustedUsage(), reset_credits_available: 10 },
-		});
-		tempHomes.push(tmpHome);
-		expect(manager.snapshot().available).toBe(1);
-		globalThis.fetch = (async () =>
-			createUsageResponseWithWeekly(
-				100,
-				Math.floor(Date.now() / 1000) + 3_600,
-				undefined,
-				undefined,
-				remainingCredits,
-			)) as unknown as typeof fetch;
-		await manager.getUsage("drained-credits");
-		expect(manager.snapshot().entries[0]).toMatchObject({
-			disabled: true,
-			disabledReason: "quota_exhausted",
-		});
-	});
+	test.each([undefined, { has_credits: true, unlimited: false, balance: "0" }])(
+		"refresh disables a credit-funded credential when credits become %j",
+		async (remainingCredits) => {
+			const { manager, tmpHome } = createManagerWithOneCredential("drained-credits", {
+				useCreditQuota: true,
+				usage: { ...exhaustedUsage(), reset_credits_available: 10 },
+			});
+			tempHomes.push(tmpHome);
+			expect(manager.snapshot().available).toBe(1);
+			globalThis.fetch = (async () =>
+				createUsageResponseWithWeekly(
+					100,
+					Math.floor(Date.now() / 1000) + 3_600,
+					undefined,
+					undefined,
+					remainingCredits,
+				)) as unknown as typeof fetch;
+			await manager.getUsage("drained-credits");
+			expect(manager.snapshot().entries[0]).toMatchObject({
+				disabled: true,
+				disabledReason: "quota_exhausted",
+			});
+		},
+	);
 
 	test("enabling does not revive stale quota state; a fresh credit balance does", async () => {
 		const { manager, tmpHome } = createManagerWithOneCredential("recover-credits", {
@@ -317,21 +317,20 @@ describe("CodexManager credit quota", () => {
 		expect(manager.snapshot().entries[0]?.quotaResetsAt).toBeUndefined();
 	});
 
-	test.each([
-		"manual",
-		"banned",
-		"too_many_failures",
-	])("fresh credits cannot recover %s disables", async (disabledReason) => {
-		const { manager, tmpHome } = createManagerWithOneCredential("disabled-credits", {
-			disabled: true,
-			disabledReason,
-		});
-		tempHomes.push(tmpHome);
-		manager.updateCredential("disabled-credits", { useCreditQuota: true });
-		mockExhaustedUsage();
-		await manager.getUsage("disabled-credits");
-		expect(manager.snapshot().entries[0]).toMatchObject({ disabled: true, disabledReason });
-	});
+	test.each(["manual", "banned", "too_many_failures"])(
+		"fresh credits cannot recover %s disables",
+		async (disabledReason) => {
+			const { manager, tmpHome } = createManagerWithOneCredential("disabled-credits", {
+				disabled: true,
+				disabledReason,
+			});
+			tempHomes.push(tmpHome);
+			manager.updateCredential("disabled-credits", { useCreditQuota: true });
+			mockExhaustedUsage();
+			await manager.getUsage("disabled-credits");
+			expect(manager.snapshot().entries[0]).toMatchObject({ disabled: true, disabledReason });
+		},
+	);
 
 	test("upstream quota exhaustion immediately disables even cached positive credits", () => {
 		const { manager, tmpHome } = createManagerWithOneCredential("upstream-credits", {

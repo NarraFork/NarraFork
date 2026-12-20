@@ -7,10 +7,10 @@ import { integrationAuthorities, integrationCapabilityGrants } from "@server/db/
 import { integrationAuthorityService } from "@server/services/integration-authority-service";
 import { CapabilityBroker, type HostCallContext } from "@server/services/plugin-capability-broker";
 import {
-	PluginIntegrationAuthorityService,
 	pluginInstallationAuthorityId,
+	PluginIntegrationAuthorityService,
 } from "@server/services/plugin-integration-authority-service";
-import { PluginPermissionStore, permissionSummary } from "@server/services/plugin-permission-store";
+import { permissionSummary, PluginPermissionStore } from "@server/services/plugin-permission-store";
 import { eq } from "drizzle-orm";
 import { captureWorkerRejection, captureWorkerRejectionThrower } from "./narrator-worker-fixture";
 

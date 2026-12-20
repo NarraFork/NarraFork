@@ -39,8 +39,8 @@ import {
 	type OutlineSpaceDetail,
 	type OutlineTreeResponse,
 	type OutlineTreeSpace,
-	type OutlineTreeSpaceSummaryLine,
 	type OutlineTreeSpacesResponse,
+	type OutlineTreeSpaceSummaryLine,
 } from "@shared/outline-api";
 import { resolveNarratorProjectId } from "../narrator-project";
 import { canWriteSpace, type OutlinePrincipal, projectUsersWith } from "./access";

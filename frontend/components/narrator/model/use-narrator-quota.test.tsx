@@ -99,30 +99,27 @@ afterAll(() => {
 });
 
 describe("snapshot-backed NUG recharge", () => {
-	test.each([
-		undefined,
-		null,
-		snapshot(null),
-		snapshot(0),
-		snapshot(-1),
-	])("unknown or exhausted allowance keeps a direct recharge entry (%j)", async (value) => {
-		await render({ snapshot: value });
-		expect(current.shouldShowNugRechargeButton).toBe(true);
-		expect(current.shouldShowNugRechargeInQuotaDetails).toBe(false);
-		expect(current.nugRechargeOpened).toBe(false);
-	});
-	test.each([
-		snapshot(0.000001),
-		snapshot(null, true),
-	])("positive or unlimited allowance keeps recharge in snapshot details (%j)", async (value) => {
-		await render({ snapshot: value });
-		expect(current.shouldShowNugRechargeButton).toBe(false);
-		expect(current.shouldShowNugRechargeInQuotaDetails).toBe(true);
-		await act(() => current.openNugRecharge());
-		expect(current.nugRechargeOpened).toBe(true);
-		await act(() => current.closeNugRecharge());
-		expect(current.nugRechargeOpened).toBe(false);
-	});
+	test.each([undefined, null, snapshot(null), snapshot(0), snapshot(-1)])(
+		"unknown or exhausted allowance keeps a direct recharge entry (%j)",
+		async (value) => {
+			await render({ snapshot: value });
+			expect(current.shouldShowNugRechargeButton).toBe(true);
+			expect(current.shouldShowNugRechargeInQuotaDetails).toBe(false);
+			expect(current.nugRechargeOpened).toBe(false);
+		},
+	);
+	test.each([snapshot(0.000001), snapshot(null, true)])(
+		"positive or unlimited allowance keeps recharge in snapshot details (%j)",
+		async (value) => {
+			await render({ snapshot: value });
+			expect(current.shouldShowNugRechargeButton).toBe(false);
+			expect(current.shouldShowNugRechargeInQuotaDetails).toBe(true);
+			await act(() => current.openNugRecharge());
+			expect(current.nugRechargeOpened).toBe(true);
+			await act(() => current.closeNugRecharge());
+			expect(current.nugRechargeOpened).toBe(false);
+		},
+	);
 	test("payment-required overrides a positive cached allowance and opens recharge", async () => {
 		await render({
 			snapshot: snapshot(10),

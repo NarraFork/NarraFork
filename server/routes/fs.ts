@@ -1367,8 +1367,7 @@ fsRoutes.post("/write", async (c) => {
 				worktreePath: cwd,
 				lineStats,
 				locale: (c.req.header("accept-language")?.startsWith("zh") ? "zh-CN" : "en") as
-					| "en"
-					| "zh-CN",
+					"en" | "zh-CN",
 				userId: c.get("user").sub,
 			});
 			notified = result.delivered;

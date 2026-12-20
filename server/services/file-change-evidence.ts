@@ -1,10 +1,10 @@
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import {
-	type ReadQueryOptions,
 	readDomainTask,
 	readQuery,
 	readQueryFirst,
+	type ReadQueryOptions,
 } from "@server/db/worker-read";
 import {
 	FILE_CHANGE_EVIDENCE_VERSION,
@@ -16,8 +16,8 @@ import {
 	type FileChangeMutationPhase,
 	type FileChangeSettlement,
 	type FileChangeState,
-	type FileWriteOutcome,
 	fileChangeStatesEqual,
+	type FileWriteOutcome,
 } from "@shared/file-change-protocol";
 import { and, asc, eq, isNull, type SQL, sql } from "drizzle-orm";
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite";
@@ -34,8 +34,8 @@ import { AppError } from "../lib/errors";
 import { generateId } from "../lib/id";
 import {
 	createFileChangeIdentity,
-	type FileChangeScopeIdentity,
 	fileChangeIdentityKey,
+	type FileChangeScopeIdentity,
 } from "./file-change-identity";
 
 type Executor = Pick<BunSQLiteDatabase, "select" | "insert" | "update">;

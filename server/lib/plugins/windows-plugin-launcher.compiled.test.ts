@@ -62,8 +62,7 @@ test("plugin CLI follows stdio lifetime and fails closed without a confirmed Win
 				`console.log(${JSON.stringify(sentinel)})`,
 			];
 			let failure:
-				| { code?: number | string; killed?: boolean; stdout?: string; stderr?: string }
-				| undefined;
+				{ code?: number | string; killed?: boolean; stdout?: string; stderr?: string } | undefined;
 			try {
 				await exec(executable, argv, options);
 			} catch (error) {

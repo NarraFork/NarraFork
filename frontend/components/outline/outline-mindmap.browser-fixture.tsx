@@ -713,8 +713,7 @@ export function nodeEditor(): {
 export function markNodeDom(): boolean {
 	const ed = surface().map.editing;
 	const el = ed?.view.pm.dom.querySelector(`[data-id="${ed.id}"]`) as
-		| (HTMLElement & { __mark?: number })
-		| null;
+		(HTMLElement & { __mark?: number }) | null;
 	if (!el) return false;
 	el.__mark = 1;
 	return true;
@@ -723,8 +722,7 @@ export function markNodeDom(): boolean {
 export function nodeDomKept(): boolean {
 	const ed = surface().map.editing;
 	const el = ed?.view.pm.dom.querySelector(`[data-id="${ed.id}"]`) as
-		| (HTMLElement & { __mark?: number })
-		| null;
+		(HTMLElement & { __mark?: number }) | null;
 	return el?.__mark === 1;
 }
 
@@ -1427,9 +1425,7 @@ export function foldRows(): FoldRowDom[] {
 					: null,
 				quick:
 					(row.querySelector<HTMLElement>("[data-fold-subtree]")?.dataset.foldSubtree as
-						| "expand"
-						| "collapse"
-						| undefined) ?? null,
+						"expand" | "collapse" | undefined) ?? null,
 				hidden: hiddenOf(row),
 				markers: row.querySelectorAll(
 					":scope > a > [data-collapsed], :scope > [role=img], :scope > span > [role=img]",

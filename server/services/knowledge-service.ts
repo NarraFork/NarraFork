@@ -4,15 +4,6 @@ import { eventBus } from "../lib/event-bus";
 import { generateId } from "../lib/id";
 import { logger } from "../lib/logger";
 import { settings } from "../lib/settings";
-import type {
-	KnowledgeEntryListCursor,
-	KnowledgeEntryListOrder,
-	KnowledgeEntryListRow,
-	KnowledgeEntryRow,
-	KnowledgeEntryTitleCursor,
-} from "./knowledge/read-store";
-import { knowledgeReadStore, knowledgeWriteStore } from "./knowledge/store";
-import { type KnowledgeCollectionRow, WriteConflictError } from "./knowledge/write-store";
 import {
 	type AclCollection,
 	type AclEntry,
@@ -33,6 +24,15 @@ import {
 } from "./knowledge-acl";
 import { recordKnowledgeAclEvent } from "./knowledge-audit";
 import { emitEntryDrifted } from "./knowledge-notify";
+import type {
+	KnowledgeEntryListCursor,
+	KnowledgeEntryListOrder,
+	KnowledgeEntryListRow,
+	KnowledgeEntryRow,
+	KnowledgeEntryTitleCursor,
+} from "./knowledge/read-store";
+import { knowledgeReadStore, knowledgeWriteStore } from "./knowledge/store";
+import { type KnowledgeCollectionRow, WriteConflictError } from "./knowledge/write-store";
 import { searchStore } from "./search/backend";
 import { canUseIndex, sanitizeQuery } from "./search/query";
 import type { KnowledgeSearchRow, SearchStrategy } from "./search/types";

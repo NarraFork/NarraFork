@@ -21,9 +21,8 @@ const { UnsavedTextsNotice } = await import("./UnsavedTextsNotice");
 const { TabLimitNotice } = await import("./TabLimitNotice");
 const { clearUnsavedTextsForTests, keepUnsavedTexts, markUnsavedAdding, unsavedTextsOf } =
 	await import("./unsaved-texts");
-const { acquireLiveSession, releaseLiveSession, retainLiveSession } = await import(
-	"./live-sessions"
-);
+const { acquireLiveSession, releaseLiveSession, retainLiveSession } =
+	await import("./live-sessions");
 type LiveClient = import("./live-client").LiveClient;
 type LiveTransport = import("./live-client").LiveTransport;
 

@@ -1,4 +1,4 @@
-import { Database, constants as sqliteConstants } from "bun:sqlite";
+import { constants as sqliteConstants, Database } from "bun:sqlite";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { lstat, mkdir, open } from "node:fs/promises";

@@ -15,9 +15,9 @@ import {
 import {
 	CONTEXT_CATEGORIES,
 	type ContextCategory,
+	contextCharacterPercent,
 	type ContextComposition,
 	type ContextSegment,
-	contextCharacterPercent,
 	isToolCategory,
 } from "@shared/context-composition";
 import type { ContextUsageSnapshot } from "@shared/context-usage";
@@ -204,7 +204,7 @@ export function ContextCompositionView({
 	// Legend buttons always select a whole category, even in sequence mode.
 	const [selection, setSelection] = useState<ContextCategory | number | null>(null);
 	const statusId = useId();
-	// biome-ignore lint/correctness/useExhaustiveDependencies: selection belongs to this generation and display mode
+	// selection belongs to this generation and display mode
 	useEffect(() => setSelection(null), [data.generation, mode]);
 	const bySegment = typeof selection === "number";
 	const selected = bySegment

@@ -35,8 +35,8 @@ import narratorZh from "../../../locales/zh-CN/narrator.json";
 import navZh from "../../../locales/zh-CN/nav.json";
 import outlineZh from "../../../locales/zh-CN/outline.json";
 import { NotificationCenterDrawer } from "../../notifications/NotificationCenterDrawer";
-import { setOutlineDigestRowImporterForTests } from "../OutlineDigestRow";
 import { OutlineNavProvider } from "../outline-nav";
+import { setOutlineDigestRowImporterForTests } from "../OutlineDigestRow";
 import { OutlineDigestPage } from "./OutlineDigestPage";
 import { OutlineReportEntry } from "./OutlineReportEntry";
 

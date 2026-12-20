@@ -809,8 +809,8 @@ function receiverIsRecognizedPg(
 					param.type === "Identifier"
 						? param
 						: param.type === "AssignmentPattern" &&
-								isNode(param.left) &&
-								(param.left as Node).type === "Identifier"
+							  isNode(param.left) &&
+							  (param.left as Node).type === "Identifier"
 							? (param.left as Node)
 							: null;
 				if (id && String(id.name) === name && typeReferencesPgDatabase(annotationOf(id), pg)) {
@@ -1255,8 +1255,7 @@ function findViolations(source: string, file: string): Violation[] {
 								(p) => isNode(p) && p.type === "Identifier" && String(p.name) === name,
 							) as Node;
 							const annotation = (parameter.typeAnnotation as Node | undefined)?.typeAnnotation as
-								| Node
-								| undefined;
+								Node | undefined;
 							const problem = forwardedCallbackProblem(annotation);
 							if (problem) {
 								found.push({ file, line: lineOf(node), reason: problem });

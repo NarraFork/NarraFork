@@ -80,7 +80,7 @@ import { listenWithLanFallback, resolveListenHost } from "./lib/net/listen-host"
 import { warmWindowsSystemProxy } from "./lib/net/windows-system-proxy";
 import { startNugRelayOwner, stopAllNugRelayClients } from "./lib/nug-relay/manager";
 import { openFrontendOnce } from "./lib/open-frontend";
-import { IS_WINDOWS, initWslFlag } from "./lib/platform";
+import { initWslFlag, IS_WINDOWS } from "./lib/platform";
 import { runPostShutdownHooks } from "./lib/post-shutdown-hooks";
 import { isProviderUnavailableError } from "./lib/provider-availability-error";
 import { IS_LOCAL_RUNTIME, isCompiledRuntime } from "./lib/runtime-target";
@@ -1436,9 +1436,8 @@ async function initializeDatabaseStartup(): Promise<void> {
 	 */
 	async function reportBrokenModelNarrators(recoveryError: string): Promise<void> {
 		try {
-			const { scanBrokenModelNarrators } = await import(
-				"./services/broken-model-migration-service"
-			);
+			const { scanBrokenModelNarrators } =
+				await import("./services/broken-model-migration-service");
 			const scan = await scanBrokenModelNarrators();
 			if (scan.totalBroken === 0 && scan.totalSuspect === 0) return;
 

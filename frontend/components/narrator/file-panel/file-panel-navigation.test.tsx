@@ -104,17 +104,16 @@ describe("isolated child file navigation", () => {
 		expect(child.edit.modal).toBeNull();
 	});
 
-	test.each([
-		null,
-		"",
-		"  ",
-	])("unknown historical device %s exposes neither a history opener nor a viewer", (deviceId) => {
-		const host = mock((..._args: Parameters<FilePanelOpener>) => {});
-		const child = probeIsolatedChild(host, deviceId);
-		expect(child.edit.open).toBeUndefined();
-		expect(child.edit.modal).toBeNull();
-		expect(host).not.toHaveBeenCalled();
-	});
+	test.each([null, "", "  "])(
+		"unknown historical device %s exposes neither a history opener nor a viewer",
+		(deviceId) => {
+			const host = mock((..._args: Parameters<FilePanelOpener>) => {});
+			const child = probeIsolatedChild(host, deviceId);
+			expect(child.edit.open).toBeUndefined();
+			expect(child.edit.modal).toBeNull();
+			expect(host).not.toHaveBeenCalled();
+		},
+	);
 
 	test("keeps the off-dock fallback when no host can open a file", () => {
 		const child = probeIsolatedChild(undefined);

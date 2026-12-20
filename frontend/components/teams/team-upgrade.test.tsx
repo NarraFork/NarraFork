@@ -21,8 +21,8 @@ import { api } from "../../lib/api";
 import { ApiError } from "../../lib/api/client";
 import en from "../../locales/en/projects.json";
 import zh from "../../locales/zh-CN/projects.json";
-import { type TeamDraft, useTeamDraft } from "./TeamCreateFields";
 import { canOfferTeamUpgrade, TEAM_UPGRADE_EXCLUDED_TRAITS } from "./team-upgrade-eligibility";
+import { type TeamDraft, useTeamDraft } from "./TeamCreateFields";
 import { buildUpgradePayload, teamErrorMessage } from "./UpgradeToTeamModal";
 
 const keys = ["window", "document", "navigator", "IS_REACT_ACT_ENVIRONMENT"] as const;

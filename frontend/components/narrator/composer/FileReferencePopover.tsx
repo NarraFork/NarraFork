@@ -15,8 +15,8 @@ import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
 	createFileReferenceId,
-	type FileReferenceQuery,
 	fileReferenceKeyAction,
+	type FileReferenceQuery,
 	recentFileReferences,
 	savedSelectionReference,
 } from "./file-reference-input";
@@ -141,9 +141,8 @@ export function FileReferencePopover({
 
 	useEffect(() => {
 		if (REMOTE_BUILD) return;
-		listRef.current
-			?.querySelectorAll("[data-file-reference-item]")
-			[index]?.scrollIntoView?.({ block: "nearest" });
+		const items = listRef.current?.querySelectorAll("[data-file-reference-item]");
+		items?.[index]?.scrollIntoView?.({ block: "nearest" });
 	}, [index]);
 
 	useEffect(() => {

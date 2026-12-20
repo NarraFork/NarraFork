@@ -15,9 +15,9 @@ import type { RevertSelectionResult } from "./revert-selection-service";
 import type { TransactionManifestRequest } from "./revert-transaction-manifest-worker";
 import {
 	closeRevertManifestWorkers,
-	RevertTransactionError,
 	resetRevertManifestWorkersForTests,
 	revertManifestWorkerSpecifiers,
+	RevertTransactionError,
 	runRevertManifestWorker,
 } from "./revert-transaction-worker";
 import { REVERT_MANIFEST_WORKER_VERSION } from "./revert-transaction-worker-protocol";

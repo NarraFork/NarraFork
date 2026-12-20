@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { rowWithElements } from "../narrator-blocks/message-blocks";
-import { type AdapterContext, type AdapterToolItem, adaptActivityUnit } from "./segment-adapter";
+import { adaptActivityUnit, type AdapterContext, type AdapterToolItem } from "./segment-adapter";
 
 const MISSING = "no call details";
 

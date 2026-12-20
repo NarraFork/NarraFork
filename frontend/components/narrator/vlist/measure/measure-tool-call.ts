@@ -123,8 +123,8 @@ export {
 } from "@shared/pretext-layout/tool-detail";
 
 import {
-	type FittedImageBox,
 	fitImageBox,
+	type FittedImageBox,
 	readImageIntrinsicSize,
 } from "@shared/pretext-layout/image-fit";
 import type { ReflectionNoticeData } from "@shared/pretext-layout/reflection";
@@ -151,9 +151,9 @@ import {
 	lineBoxHeight,
 	MONO_FAMILY,
 	SANS_FAMILY,
-	SPACING,
 	scaledFont,
 	scaledLineBoxHeight,
+	SPACING,
 	typographyMetrics,
 } from "../pretext-fonts";
 import { preparedMarkdownBlocks } from "./math-support";
@@ -231,12 +231,7 @@ export type ToolCategory =
 
 /** Tool-call status (subset of the live statuses that affect the height model). */
 export type ToolCallStatus =
-	| "pending"
-	| "initializing"
-	| "running"
-	| "success"
-	| "fail"
-	| "cancelled";
+	"pending" | "initializing" | "running" | "success" | "fail" | "cancelled";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Chrome constants (px) — CONTRACT §3/§4 + ToolCallCard.tsx / .module.css.

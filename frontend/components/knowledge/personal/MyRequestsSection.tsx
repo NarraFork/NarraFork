@@ -10,11 +10,11 @@ import { useTranslation } from "react-i18next";
 import type { KnowledgePersonalEntrySummary } from "../../../lib/api";
 import { formatLocaleDateTime } from "../../../lib/intl-format";
 import { knowledgeRequestDestination } from "../../../lib/knowledge-review-nav";
-import cardClasses from "../KnowledgeCards.module.css";
 import { SubmissionFindings } from "../SubmissionFindings";
 import { SubmissionStatusBadge } from "../SubmissionStatusBadge";
-import { PersonalEntryKindLabel } from "./PersonalEntryRow";
 import { type MyRequestRow, personalEntryDisplayTitle } from "./personal-entry-view";
+import { PersonalEntryKindLabel } from "./PersonalEntryRow";
+import cardClasses from "../KnowledgeCards.module.css";
 
 export function MyRequestsSection({
 	open,
