@@ -8,7 +8,7 @@ import {
 	type HumanAttentionQuickDecision,
 } from "@shared/human-attention";
 import { outlinePlanSubmissionOf } from "@shared/outline-plan-submission";
-import { and, eq, inArray, type SQLWrapper, sql } from "drizzle-orm";
+import { and, eq, inArray, sql, type SQLWrapper } from "drizzle-orm";
 import { db } from "../db";
 import {
 	narratorQuestions,
@@ -44,8 +44,8 @@ import {
 	listAwaitedAsyncQuestionIds,
 } from "./narrator-question-service";
 import {
-	type PendingPermission,
 	pendingDangerReflections,
+	type PendingPermission,
 	pendingPermissions,
 } from "./narrator-session-state";
 import type { OutlineBlockMeta } from "./outline/store/port";
@@ -1043,9 +1043,8 @@ export async function decideHumanAttentionForPrincipal(
 			) {
 				const { isOutlineEnabled } = await import("./outline/feature");
 				const { canReadSpace, canWriteSpace } = await import("./outline/access");
-				const { confirmOutlinePending, readPendingQuickSnapshots } = await import(
-					"./outline/pending"
-				);
+				const { confirmOutlinePending, readPendingQuickSnapshots } =
+					await import("./outline/pending");
 				const { outlineStore: store } = await import("./outline/store");
 				if (!isOutlineEnabled()) throw attentionDecisionConflict();
 				const pendingId = parsedId.requestId.slice(2);

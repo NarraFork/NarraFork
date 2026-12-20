@@ -83,8 +83,8 @@ import type {
 } from "@shared/outline-api";
 import {
 	OUTLINE_PLAN_STRUCTURE,
-	type PlanStructureNode,
 	planStructureIssues,
+	type PlanStructureNode,
 } from "@shared/outline-plan-structure";
 import { attentionDecisionConflict } from "../human-attention-decision";
 import { conditionalOutlineStore, type OutlineDecisionCondition } from "./conditional-decision";

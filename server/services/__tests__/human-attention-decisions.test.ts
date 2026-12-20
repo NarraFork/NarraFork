@@ -9,11 +9,11 @@ import {
 	getHumanAttentionForPrincipal as detail,
 } from "../human-attention-service";
 import { pendingPermissions } from "../narrator-session-state";
+import { enterOutlinePlanMode } from "../outline-plan-mode";
 import { lockOutlineTask, rejectOutlinePending } from "../outline/pending";
 import { findPlanningRoot, readPlanSubmission } from "../outline/plans";
 import { outlineStore as store } from "../outline/store";
 import { type OutlineOp, writeOutline } from "../outline/write";
-import { enterOutlinePlanMode } from "../outline-plan-mode";
 
 const NOW = "2026-12-01T00:00:00.000Z";
 const calls = new Set<string>();

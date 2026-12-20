@@ -47,9 +47,9 @@ import {
 	OUTLINE_LIMITS,
 	OUTLINE_PENDING_LIMITS,
 	type OutlinePendingDeciderJson,
+	outlinePendingLabel,
 	type OutlineTaskActorRef,
 	type OutlineTaskLockJson,
-	outlinePendingLabel,
 } from "./model";
 import { opBase, PENDING_WITHDRAW, pendingOps } from "./pending-hold";
 import { outlineStore } from "./store";
