@@ -145,7 +145,7 @@ Common checks:
 bunx @biomejs/biome check .
 
 # TypeScript type checking
-bunx tsgo --noEmit
+bun run typecheck
 
 # Run tests in isolation
 bun run test

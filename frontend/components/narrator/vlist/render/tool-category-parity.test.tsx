@@ -9,7 +9,7 @@
  * got `undefined`, and Mantine's colour parser threw ("Failed to parse color"),
  * taking the whole narrator view down with the root error boundary.
  *
- * The compile-time check below fails `tsgo` the moment the two unions drift; the
+ * The compile-time check below fails the moment the two unions drift; the
  * runtime cases cover the tables, the chip a ScheduledTask card actually paints,
  * and the gray fallback that keeps an unknown category from throwing.
  */
@@ -44,7 +44,7 @@ beforeAll(async () => {
 /**
  * Every category the CLASSIFIER can emit, enumerated independently of the vlist
  * tables (iterating `Object.keys(CATEGORY_COLOR)` would skip exactly the missing key).
- * `satisfies Record<…>` makes tsgo reject this list if a category is added or removed.
+ * `satisfies Record<…>` rejects this list if a category is added or removed.
  */
 const CLASSIFIER_CATEGORIES = Object.keys({
 	read: 1,

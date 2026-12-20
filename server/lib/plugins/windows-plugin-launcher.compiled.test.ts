@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 const exec = promisify(execFile);
 const project = resolve(import.meta.dir, "../../..");
 // The Windows launcher remains a submode of the existing plugin family, not another server.
-test("minified plugin CLI preserves entry mode and fails closed without a confirmed Windows Job", async () => {
+test("plugin CLI follows stdio lifetime and fails closed without a confirmed Windows Job", async () => {
 	const artifacts = await mkdtemp(join(tmpdir(), "nf-plugin-mode-"));
 	const probe = join(project, `.plugin-mode-probe-${crypto.randomUUID()}.ts`);
 	const binary = join(
@@ -24,40 +24,48 @@ test("minified plugin CLI preserves entry mode and fails closed without a confir
 			probe,
 			'import { runPluginRuntimeWorker } from "./server/plugin-runtime-worker";\nawait runPluginRuntimeWorker();\n',
 		);
-		await writeFile(
-			legacy,
-			'process.stdout.write("LEGACY_PLUGIN_ENTRY_OK\\n"); process.exit(0);\n',
-		);
+		// No process.exit(): a plugin without active handles must exit cleanly by itself.
+		await writeFile(legacy, 'process.stdout.write("LEGACY_PLUGIN_ENTRY_OK\\n");\n');
 		await exec(process.execPath, ["build", probe, "--compile", "--minify", "--outfile", binary], {
 			cwd: project,
 			timeout: 60_000,
 			maxBuffer: 1024 * 1024,
 		});
 		const options = { cwd: artifacts, timeout: 10_000, maxBuffer: 8 * 1024 };
-		const sourceLegacy = await exec(process.execPath, [probe, flag, legacy], options);
-		expect(sourceLegacy.stdout.trim()).toBe("LEGACY_PLUGIN_ENTRY_OK");
-		const compiledLegacy = await exec(binary, [flag, legacy], options);
-		expect(compiledLegacy.stdout.trim()).toBe("LEGACY_PLUGIN_ENTRY_OK");
-		// A nonexistent job (or a non-Windows host) must refuse before executing the target.
+		const fixture = join(project, "tests/fixtures/plugins/runtime/fixture.ts");
+		const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" });
 		const jobName = `Local\\NarraForkPlugin-${crypto.randomUUID()}`;
-		const args = [
-			flag,
-			mode,
-			jobName,
-			process.execPath,
-			"-e",
-			`console.log(${JSON.stringify(sentinel)})`,
-		];
-		for (const [executable, argv] of [
-			[process.execPath, [probe, ...args]],
-			[binary, args],
+		for (const [executable, args] of [
+			[process.execPath, [join(project, "server/index.ts"), flag]],
+			[binary, [flag]],
 		] as const) {
 			if (executable === binary) await rm(probe, { force: true });
+			const idle = await exec(executable, [...args, legacy], options);
+			expect(idle.stdout.trim()).toBe("LEGACY_PLUGIN_ENTRY_OK");
+
+			// Only send initialize after hello, then close stdin and require a natural exit (0).
+			const rpc = exec(executable, [...args, fixture], options);
+			rpc.child.stdout?.once("data", () => {
+				rpc.child.stdin?.end(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+			});
+			const { stdout } = await rpc;
+			expect(stdout).toContain('"method":"hello"');
+			expect(stdout).toContain('"initialized":true');
+
+			// A nonexistent job (or a non-Windows host) must refuse before executing the target.
+			const argv = [
+				...args,
+				mode,
+				jobName,
+				process.execPath,
+				"-e",
+				`console.log(${JSON.stringify(sentinel)})`,
+			];
 			let failure:
 				| { code?: number | string; killed?: boolean; stdout?: string; stderr?: string }
 				| undefined;
 			try {
-				await exec(executable, [...argv], options);
+				await exec(executable, argv, options);
 			} catch (error) {
 				failure = error as NonNullable<typeof failure>;
 			}

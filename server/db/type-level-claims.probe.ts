@@ -17,8 +17,8 @@
  * documented reasoning gets revisited deliberately instead of silently becoming true by accident.
  *
  * Scope is deliberately minimal: local declarations only, no import from the real modules, no
- * runtime behavior, nothing exported that anything can call. It is compiled by `tsgo --noEmit`
- * along with the rest of the repo, and read by
+ * runtime behavior, nothing exported that anything can call. `bun check --no-script` checks it
+ * along with the rest of the repo. It is also read by
  * `transaction-atomicity-contract.test.ts` (which asserts the counterexamples are present).
  */
 

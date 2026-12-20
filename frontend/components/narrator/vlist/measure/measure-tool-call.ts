@@ -194,8 +194,8 @@ import { pretextLineMetrics } from "./pretext-metrics";
 // ─────────────────────────────────────────────────────────────────────────────
 // Tool category — a LOCAL copy of `ToolCategory` in tool-call/tool-display.ts.
 // Not imported from there: that module pulls the detail classifier, and this
-// file must stay pure arithmetic. tool-category-parity.test.tsx fails tsgo when
-// the two unions drift. The registry casts a live category string onto this.
+// file must stay pure arithmetic. tool-category-parity.test.tsx checks the two
+// unions agree at compile time. The registry casts a live category string onto this.
 // ─────────────────────────────────────────────────────────────────────────────
 export type ToolCategory =
 	| "read"

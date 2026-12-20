@@ -145,7 +145,7 @@ bun run dev:all
 bunx @biomejs/biome check .
 
 # TypeScript 类型检查
-bunx tsgo --noEmit
+bun run typecheck
 
 # 隔离运行测试
 bun run test

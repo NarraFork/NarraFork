@@ -9,7 +9,8 @@
 	// blocks that could no longer catch the rejection they existed to handle — and the build
 	// still succeeded.
 	//
-	// Run with: bunx tsgo --noEmit -p examples/plugins/tsconfig.json
+	// When an example has TypeScript sources under src/, run from the repository root:
+	// bun check --no-script -p examples/plugins/tsconfig.json
 	"extends": "../../tsconfig.json",
 	"include": ["**/src/**/*.ts", "**/src/**/*.tsx"],
 	"exclude": ["node_modules", "**/dist"]

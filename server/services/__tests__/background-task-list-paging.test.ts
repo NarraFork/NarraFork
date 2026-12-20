@@ -1589,20 +1589,18 @@ describe("background task count frames", () => {
 				updatedAt: now,
 			})),
 		);
-		for (const parentId of parentIds) {
-			await seedNarrators(
-				Array.from({ length: 201 }, (_, index) => ({
-					id: `${parentId}-leaf-${index}`,
-					parentNarratorId: parentId,
-					type: "subagent" as const,
-					variant: "subagent:general" as const,
-					status: "idle" as const,
-					backgroundStatus: "completed" as const,
-					createdAt: now,
-					updatedAt: now,
-				})),
-			);
-		}
+		// Avoid expanding every narrator column for 10,050 rows. Keep all pre-start invalidations.
+		const leaves = sqlite
+			.query<{ id: string }, [string, string, string]>(
+				`WITH RECURSIVE leaf(i) AS (VALUES (0) UNION ALL SELECT i + 1 FROM leaf WHERE i < 200)
+				INSERT INTO narrators
+					(id, parent_narrator_id, type, variant, status, background_status, created_at, updated_at)
+				SELECT value || '-leaf-' || i, value, 'subagent', 'subagent:general', 'idle', 'completed', ?, ?
+				FROM json_each(?) CROSS JOIN leaf RETURNING id`,
+			)
+			.all(now, now, JSON.stringify(parentIds));
+		expect(leaves).toHaveLength(parentCount * 201);
+		backgroundOccupancyStore.refreshNarrators(leaves.map((row) => row.id));
 		await seedTasks(
 			parentIds.map((parentNarratorId) => ({
 				id: `${parentNarratorId}-bash`,

@@ -63,6 +63,8 @@ const workflow = Bun.YAML.parse(
 ) as Workflow;
 const packageManager = JSON.parse(readFileSync(join(repository, "package.json"), "utf8"))
 	.packageManager as string;
+// Plain `bun check` would dispatch the repository's unrelated `check` script.
+const rootTypecheck = "bun check --no-script";
 const pins = {
 	checkout: "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
 	bun: "oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6",
@@ -284,7 +286,7 @@ describe("generic CI workflow", () => {
 	});
 
 	test("installs the packageManager Bun version with the frozen lockfile before any check", () => {
-		expect(packageManager).toBe("bun@1.4.5");
+		expect(packageManager).toBe("bun@1.5.0");
 		for (const id of ["static-checks", "build", "tests"]) {
 			const steps = job(id).steps;
 			const checkout = step(id, (value) => value.uses === pins.checkout);
@@ -307,9 +309,7 @@ describe("generic CI workflow", () => {
 		expect(steps.indexOf(command("build", "bun install --frozen-lockfile"))).toBeLessThan(
 			steps.indexOf(install),
 		);
-		expect(steps.indexOf(install)).toBeLessThan(
-			steps.indexOf(command("build", "bunx tsgo --noEmit")),
-		);
+		expect(steps.indexOf(install)).toBeLessThan(steps.indexOf(command("build", rootTypecheck)));
 		expect(install.if).toBeUndefined();
 		for (const id of ["static-checks", "tests"]) {
 			expect(job(id).steps.some((value) => value.run?.includes("--cwd vscode-extension"))).toBe(
@@ -468,9 +468,7 @@ describe("generic CI workflow", () => {
 				readFileSync(join(repository, ".github/workflows", name), "utf8"),
 			) as Workflow;
 			for (const [id, value] of Object.entries(auxiliary.jobs)) {
-				const typecheck = value.steps.findIndex(
-					(entry) => entry.run?.trim() === "bunx tsgo --noEmit",
-				);
+				const typecheck = value.steps.findIndex((entry) => entry.run?.trim() === rootTypecheck);
 				if (typecheck < 0) continue;
 				checked.push(`${name}:${id}`);
 				const before = value.steps.slice(0, typecheck);
@@ -514,7 +512,7 @@ describe("generic CI workflow", () => {
 			"build",
 			(value) => !!value.run?.includes("test -f frontend/routeTree.gen.ts"),
 		);
-		const typecheck = command("build", "bunx tsgo --noEmit");
+		const typecheck = command("build", rootTypecheck);
 		const upload = step(
 			"build",
 			(value) => value.uses === pins.upload && value.with?.name === "ci-frontend",
@@ -689,7 +687,7 @@ describe("generic CI workflow", () => {
 		) as Workflow;
 		const contract = plugin.jobs["contract-tests"];
 		const typecheck = contract.steps.find((value) => value.name === "Check TypeScript");
-		expect(typecheck?.run).toBe("bunx tsgo --noEmit");
+		expect(typecheck?.run).toBe(rootTypecheck);
 		expect(typecheck?.if).toBeUndefined();
 		expect(typecheck?.["continue-on-error"]).toBeUndefined();
 		expect(contract.if).toBeUndefined();
@@ -703,7 +701,7 @@ describe("generic CI workflow", () => {
 		expect(native["timeout-minutes"]).toBe(20);
 		expect(native.if).toBeUndefined();
 		expect(native["continue-on-error"]).toBeUndefined();
-		expect(native.steps.some((value) => value.run?.includes("tsgo --noEmit"))).toBe(false);
+		expect(native.steps.some((value) => value.run?.includes(rootTypecheck))).toBe(false);
 		const security = native.steps.find(
 			(value) => value.name === "Run path and runner security tests",
 		);

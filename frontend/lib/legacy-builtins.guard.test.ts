@@ -243,7 +243,7 @@ const RESOLVE_EXTENSIONS = [".ts", ".tsx", ".js", ".jsx"] as const;
  * `./server/*` alias. Extensionless specifiers try the extensions above and then an
  * `index.*` barrel — the two shapes the repo actually uses. Returns null when nothing
  * exists, which keeps a stale import from failing the guard for the wrong reason
- * (tsgo is the tool that reports an unresolvable import).
+ * (the type checker reports unresolvable imports).
  */
 function resolveServerSpecifier(specifier: string): string | null {
 	const relativePath = specifier.slice("@server/".length);

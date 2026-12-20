@@ -89,6 +89,11 @@ function connectBilling() {
 	};
 	return fakeSettings.tokendance.generation;
 }
+function paymentLifetime(seconds: number) {
+	// test.each collects cases before the mocked response is built. Sample both times together.
+	const createdAt = Math.floor(Date.now() / 1000);
+	return { created_at: createdAt, expired_at: createdAt + seconds };
+}
 function paymentFixture(overrides: Record<string, unknown> = {}) {
 	const seconds = Math.floor(Date.now() / 1000);
 	return {
@@ -735,8 +740,8 @@ describe("TokenDance billing", () => {
 	});
 	test("24-hour session lifetime boundary is allowed without automatic background work", async () => {
 		const generation = connectBilling();
-		const seconds = Math.floor(Date.now() / 1000);
-		fetchMock(() => json(paymentFixture({ expired_at: seconds + 86399 })));
+		const times = paymentLifetime(86400);
+		fetchMock(() => json(paymentFixture(times)));
 		const session = await createPayment("day-boundary-owner", {
 			amount: 10,
 			generation,
@@ -918,7 +923,7 @@ describe("TokenDance billing", () => {
 		{ status: "unknown" },
 		{ status: "paid", paid_at: 1 },
 		{ expired_at: Number.MAX_SAFE_INTEGER },
-		{ expired_at: Math.floor(Date.now() / 1000) + 86401 },
+		paymentLifetime(86401),
 	])("rejects unsafe or inconsistent payment fields (%j)", async (overrides) => {
 		const generation = connectBilling();
 		fetchMock(() => json(paymentFixture(overrides)));

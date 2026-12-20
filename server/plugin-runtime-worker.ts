@@ -25,7 +25,7 @@ import { WINDOWS_PLUGIN_LAUNCHER_MODE } from "./lib/plugins/windows-plugin-launc
  */
 export const PLUGIN_RUNTIME_WORKER_FLAG = "--plugin-runtime-worker";
 
-export async function runPluginRuntimeWorker(): Promise<never> {
+export async function runPluginRuntimeWorker(): Promise<void> {
 	const flagIndex = process.argv.indexOf(PLUGIN_RUNTIME_WORKER_FLAG);
 	const entryPath = flagIndex >= 0 ? process.argv[flagIndex + 1] : undefined;
 	if (entryPath === WINDOWS_PLUGIN_LAUNCHER_MODE) {
@@ -45,17 +45,7 @@ export async function runPluginRuntimeWorker(): Promise<never> {
 		console.error(error);
 		process.exit(1);
 	}
-	// Do NOT force-exit here. The plugin entry registers its stdio RPC listeners
-	// (process.stdin data handler) during import, which keeps the event loop
-	// alive; calling process.exit(0) unconditionally killed the plugin right
-	// after it sent its hello frame — the host then wrote the initialize request
-	// into a closed stdin pipe and saw "EPIPE: broken pipe, write", failing every
-	// activation in compiled builds (dev mode spawns `bun <entry>` directly and
-	// was unaffected). A plugin whose entry returns without registering anything
-	// exits naturally when the event loop drains (Bun exits with code 0).
-	await new Promise<void>(() => {});
-	// Unreachable: the plugin's stdio listeners (or their absence) decide when the
-	// process exits — a live plugin keeps the event loop busy, an idle one lets
-	// Bun exit naturally with code 0. Never force-exit here (see above).
-	throw new Error("unreachable");
+	// Let the plugin's stdin listener keep RPC alive after hello. Forcing exit here
+	// breaks initialize; leaving the caller's top-level await pending makes Bun 1.5
+	// exit with code 13 once the event loop drains.
 }

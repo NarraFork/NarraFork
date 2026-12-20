@@ -39,7 +39,7 @@ NarraFork 把 AI 会话、开发工具和团队协作放在一个自托管平台
 | `bun run db:baseline:pg` | 将旧PG多快照结构收敛为单基线（不是SQL squash） |
 | `bun run db:resume:pg` | 按摘要校验恢复未完成的PG元数据发布 |
 | `bunx @biomejs/biome check .` | Biome 代码检查 + 格式检查（白名单命令，无需用户批准） |
-| `bunx tsgo --noEmit` | TypeScript 类型检查（白名单命令，无需用户批准） |
+| `bun run typecheck` | Bun 原生 TypeScript 类型检查（`bun check --no-script`） |
 | `bunx @biomejs/biome check --write <file>` | Biome 格式化（白名单命令，建议单文件执行） |
 | `bun test <路径>` | 运行测试。手动跑子集请加 `--isolate`；判断"是否有回归"必须以 `--isolate` 结果为准（原因见 docs/TESTING.md） |
 
@@ -179,7 +179,7 @@ frontend/
 ## 代码风格
 
 - **Biome** 强制格式化和代码检查 — 优先使用 `bunx @biomejs/biome check .`（白名单命令，无需用户批准）而非 `bun run check`
-- **TypeScript 类型检查** — 使用 `bunx tsgo --noEmit`（白名单命令，无需用户批准）
+- **TypeScript 类型检查** — 使用 `bun run typecheck` 或 `bun check --no-script`。不要用裸 `bun check` 做类型检查，它优先运行项目同名脚本。
 - 使用 **tab** 缩进，最大行宽 **100** 字符
 - 路径别名：`@server/*` → `./server/*`，`@frontend/*` → `./frontend/*`
 - 全局使用 ESM（`"type": "module"`）
