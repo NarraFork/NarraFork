@@ -114,6 +114,11 @@ function limitOrdinaryRequestBody(req: Request, url: URL): Request | Response {
 	return new Request(req, { body: limited, duplex: "half" } as RequestInit);
 }
 
+/** The route calls this only once it has authorized a download and consumed any POST body. */
+export type StorageExportEnv = {
+	Bindings: AppEnv["Bindings"] & { beginStorageExport?(): void };
+};
+
 /** The sole HTTP/WS dispatcher, shared by public, manager and private RTC listeners. */
 export function createServerRequestDispatcher(options: {
 	app: Hono<AppEnv>;
@@ -379,11 +384,16 @@ export function createServerRequestDispatcher(options: {
 			});
 			const limited = limitOrdinaryRequestBody(req, url);
 			if (limited instanceof Response) return limited;
-			return app.fetch(limited, {
+			const bindings: StorageExportEnv["Bindings"] = {
 				clientIp: remote?.clientIp ?? clientIp,
 				peerIp,
 				trustedProxy: !remote && isTrustedProxyAddress(peerIp, trustedProxyCidrs),
-			});
+			};
+			if (url.pathname.startsWith("/api/storage/export")) {
+				// Bun needs the original request, not the wrapped POST body seen by Hono.
+				bindings.beginStorageExport = () => server.timeout?.(req, 0);
+			}
+			return app.fetch(limited, bindings);
 		};
 		const execution = lifecycle.run(requestId, req, execute, !!trustedRemoteRequestContext(req));
 		// WS admission runs outside Hono. Resolve known reader failures here so Bun does

@@ -1,6 +1,12 @@
 import { beforeEach, describe, expect, mock, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Hono, type MiddlewareHandler } from "hono";
+import type { AppEnv } from "../../app";
+import { createServerRequestLifecycle } from "../../http-request-lifecycle";
 import { AppError, catalogError } from "../../lib/errors";
+import { createStartupReadinessGate } from "../../lib/startup-readiness";
 import type { ImportOptions, TransferSelection } from "../../services/data-portability";
 
 const PASSPHRASE = "correct horse battery";
@@ -18,7 +24,7 @@ const consumeStepUp = mock((token: string | undefined) => {
 const createExportTicket = mock(
 	(_selection: TransferSelection, _now: number, _passphrase?: string) => "download-ticket",
 );
-const exportData = mock(async () => {
+const exportData = mock<typeof import("../../services/data-portability").exportData>(async () => {
 	throw new Error("The streaming export service must not be reached by these tests");
 });
 const applyImport = mock(async (_token: string, options: ImportOptions) => {
@@ -43,7 +49,9 @@ const previewImport = mock(async () => {
 const previewImportFromStream = mock(async () => {
 	throw new Error("Unexpected streaming preview");
 });
-const redeemExportTicket = mock(() => undefined);
+const redeemExportTicket = mock<
+	typeof import("../../services/data-portability").redeemExportTicket
+>(() => null);
 
 mock.module("../../middleware/auth", () => ({ requireAdmin }));
 mock.module("../../services/step-up-service", () => ({ consumeStepUp }));
@@ -57,10 +65,10 @@ mock.module("../../services/data-portability", () => ({
 	redeemExportTicket,
 }));
 
-const { storageTransferRoutes } = await import("../storage-transfer");
+const { storageTransferRoutes, exportTicketDownloadRoutes } = await import("../storage-transfer");
 
 function makeApp() {
-	const app = new Hono();
+	const app = new Hono<AppEnv>();
 	app.use("*", async (c, next) => {
 		if (role) {
 			c.set("user", {
@@ -79,6 +87,7 @@ function makeApp() {
 		}
 		return c.json({ error: String(error) }, 500);
 	});
+	app.route("/api/storage/export/download", exportTicketDownloadRoutes);
 	app.route("/api/storage", storageTransferRoutes);
 	return app;
 }
@@ -159,6 +168,149 @@ describe("storage provider export authorization", () => {
 			purpose: "storage.export.providers",
 		});
 		expect(createExportTicket).toHaveBeenCalledWith(PROVIDERS_ONLY, expect.any(Number), PASSPHRASE);
+	});
+});
+
+describe("export listener idle timeout", () => {
+	async function dispatcher() {
+		const { createServerRequestDispatcher } = await import("../../http-dispatcher");
+		const startupReadiness = createStartupReadinessGate();
+		startupReadiness.settle({ ok: true });
+		const dispatch = createServerRequestDispatcher({
+			app: makeApp(),
+			lifecycle: createServerRequestLifecycle(),
+			startupReadiness,
+			activeDatabaseBackend: "sqlite",
+		});
+		const timeout = mock((_req: Request, _seconds: number) => {});
+		return {
+			timeout,
+			request: (req: Request) =>
+				dispatch(req, { timeout, requestIP: () => null, upgrade: () => false }),
+		};
+	}
+
+	test("never lifts the idle limit during authentication, invalid input or ticket issuance", async () => {
+		const { timeout, request } = await dispatcher();
+		const url = "http://localhost/api/storage/export";
+		role = undefined;
+		await request(new Request(`${url}?providers=0`));
+		await request(new Request(`${url}/download?ticket=invalid`));
+		role = "admin";
+		await request(new Request(url)); // Providers selected without step-up.
+		await request(new Request(url, { method: "POST", body: "{}" }));
+		await request(
+			new Request(url, {
+				method: "POST",
+				body: JSON.stringify({
+					selection: PROVIDERS_ONLY,
+					passphrase: PASSPHRASE,
+					stepUpToken: "bad",
+				}),
+			}),
+		);
+		await request(
+			new Request(`${url}/ticket`, {
+				method: "POST",
+				body: JSON.stringify({
+					...PROVIDERS_ONLY,
+					passphrase: PASSPHRASE,
+					stepUpToken: "valid-step-up",
+				}),
+			}),
+		);
+		expect(createExportTicket).toHaveBeenCalledTimes(1);
+		expect(timeout).not.toHaveBeenCalled();
+		expect(exportData).not.toHaveBeenCalled();
+	});
+
+	test.each([
+		"get",
+		"post",
+		"ticket",
+	])("authorizes %s before disabling only the original request timeout", async (mode) => {
+		const { timeout, request } = await dispatcher();
+		const url = "http://localhost/api/storage/export";
+		const controller = new AbortController();
+		const options = { signal: controller.signal };
+		if (mode === "ticket") {
+			role = undefined;
+			redeemExportTicket.mockReturnValueOnce({
+				selection: PROVIDERS_ONLY,
+				passphrase: PASSPHRASE,
+			});
+		}
+		const req =
+			mode === "post"
+				? new Request(url, {
+						...options,
+						method: "POST",
+						body: JSON.stringify({
+							selection: PROVIDERS_ONLY,
+							passphrase: PASSPHRASE,
+							stepUpToken: "valid-step-up",
+						}),
+					})
+				: new Request(
+						mode === "ticket" ? `${url}/download?ticket=valid` : `${url}?providers=0`,
+						options,
+					);
+		const order: string[] = [];
+		timeout.mockImplementationOnce(() => {
+			if (mode === "post" && consumeStepUp.mock.calls.length === 1) order.push("step-up");
+			if (mode === "ticket" && redeemExportTicket.mock.calls.length === 1) order.push("redeemed");
+			order.push("timeout");
+		});
+		exportData.mockImplementationOnce(async () => {
+			order.push("queue");
+			throw new Error("stop before staging");
+		});
+		await request(req);
+		expect(order).toEqual([
+			...(mode === "get" ? [] : [mode === "post" ? "step-up" : "redeemed"]),
+			"timeout",
+			"queue",
+		]);
+		expect(timeout).toHaveBeenCalledTimes(1);
+		expect(timeout.mock.calls[0][0]).toBe(req);
+		expect(timeout.mock.calls[0][1]).toBe(0);
+		controller.abort();
+		expect(exportData.mock.calls[0][1]?.signal?.aborted).toBe(true);
+	});
+});
+
+describe("export download lifecycle", () => {
+	test.each(["finish", "cancel", "disconnect"])("cleans up on %s", async (mode) => {
+		const dir = await mkdtemp(join(tmpdir(), "nf-export-route-"));
+		const zipPath = join(dir, "test.zip");
+		const cleanup = Promise.withResolvers<void>();
+		const controller = new AbortController();
+		const data = Buffer.alloc(1024 * 1024, 0x50);
+		try {
+			await writeFile(zipPath, data);
+			exportData.mockResolvedValueOnce({
+				zipPath,
+				counts: { requests: 2, sessions: 0, providers: 0 },
+				cleanup: async () => cleanup.resolve(),
+			});
+			const response = await makeApp().request("/api/storage/export?providers=0", {
+				signal: controller.signal,
+			});
+			expect(response.status).toBe(200);
+			expect(response.headers.get("Content-Type")).toBe("application/zip");
+			const signal = exportData.mock.calls[0]?.[1]?.signal;
+			expect(signal?.aborted).toBe(false);
+			if (mode === "finish") expect(Buffer.from(await response.arrayBuffer())).toEqual(data);
+			else if (mode === "cancel") await response.body?.cancel();
+			else {
+				controller.abort();
+				expect(signal?.aborted).toBe(true);
+			}
+			await cleanup.promise;
+		} finally {
+			controller.abort();
+			await rm(dir, { recursive: true, force: true });
+		}
 	});
 });
 
