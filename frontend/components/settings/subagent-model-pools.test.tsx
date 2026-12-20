@@ -167,7 +167,7 @@ async function render(node: ReactNode) {
 		root.render(
 			<I18nextProvider i18n={testI18n}>
 				<QueryClientProvider client={queryClient}>
-					<MantineProvider>{node}</MantineProvider>
+					<MantineProvider env="test">{node}</MantineProvider>
 				</QueryClientProvider>
 			</I18nextProvider>,
 		),
