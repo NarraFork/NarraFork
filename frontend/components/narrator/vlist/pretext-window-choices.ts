@@ -1,13 +1,14 @@
 import { messageBody } from "@shared/narrator-blocks/message-blocks";
-import {
-	isReasoningBlock,
-	usesStructuredReasoning,
-} from "@shared/pretext-layout/reasoning-segments";
+import { usesStructuredReasoning } from "@shared/pretext-layout/reasoning-segments";
 import { STREAMING_MESSAGE_ID } from "@shared/pretext-layout/streaming-live-blocks";
 import type { MessageSegmentationCache, RenderSegment } from "../message/message-segments";
 import { isNestedRow } from "../message/nested-rows";
 import type { ContentBlock, NarratorMsg } from "../narrator-panel-types";
-import { isRoundHeadMessage } from "../trace/render-units";
+import {
+	type ActivityInput,
+	type ActivityReasoningInput,
+	isRoundHeadMessage,
+} from "../trace/render-units";
 import type { BuildPretextDocumentLayoutOptions } from "./pretext-document-layout";
 import type { BuiltPretextLayoutManifest } from "./pretext-layout-manifest";
 import {
@@ -118,8 +119,7 @@ function captureWindow(
 		const choices: BlockChoice[] = [];
 		next.blocks.set(msg.id, choices);
 		let moved: Map<string, BlockChoice[]> | undefined;
-		const blocks = messageBody(msg);
-		for (const [i, block] of blocks.entries()) {
+		for (const [i, block] of messageBody(msg).entries()) {
 			const { type, id } = block;
 			let prior = old?.[i];
 			if (!moved && prior && old && !matches(prior, block)) {
@@ -164,44 +164,7 @@ function captureWindow(
 				restoredSteps: prior?.restoredSteps,
 				batch: options.isolateRestoredRows ? restoredBatch-- : next.batch,
 			};
-			// Both levels parse a contiguous reasoning run as one source. Splitting
-			// its continuation into a new trace invents a row (and a second step 0).
-			// An inserted tool still gets its own batch, even inside this envelope.
-			if (
-				options.isolateRestoredRows &&
-				!prior &&
-				i > 0 &&
-				isReasoningBlock(choice) &&
-				isReasoningBlock(choices[i - 1])
-			) {
-				choice.batch = choices[i - 1].batch;
-			}
 			choices.push(choice);
-		}
-		if (options.isolateRestoredRows && !old && usesStructuredReasoning(msg.model)) {
-			// Full-text preferences are independent of whether the ten-row
-			// cutoff lands in this run. Capture the original source coordinates
-			// once for every multi-block run, including short ones and L3+.
-			for (let first = 0; first < blocks.length; first++) {
-				if (!isReasoningBlock(blocks[first])) continue;
-				let end = first + 1;
-				while (end < blocks.length && isReasoningBlock(blocks[end])) end++;
-				if (end === first + 1) continue;
-				const { owners } = restoredReasoningSteps(
-					blocks.slice(first, end) as unknown as AdapterContentBlock[],
-				);
-				let offset = 0;
-				for (let i = first; i < end; i++) {
-					const start = offset;
-					while (owners[offset] === i - first) offset++;
-					choices[i].restoredSteps = {
-						count: offset - start,
-						offset: start,
-						runId: choices[first].id,
-					};
-				}
-				first = end - 1;
-			}
 		}
 	}
 	if (options.lod === 1) {
@@ -229,6 +192,39 @@ export function prepareWindowChoices(
 		recent: next.recent,
 		finished: next.finished,
 		restoring,
+		// The logical grouper already removed invisible text and separated
+		// auxiliary rows, cards and answers. Never infer runs from raw adjacency.
+		captureReasoningRuns(items: readonly ActivityInput[]) {
+			if (!restoring) return;
+			for (let end = items.length; end > 0; ) {
+				const last = items[end - 1];
+				if (last.kind !== "reasoning" || !last.stableKeyOffset) {
+					end--;
+					continue;
+				}
+				const first = end - 1 - last.stableKeyOffset;
+				const choices = next.blocks.get(last.msg.id);
+				// stableKeyOffset is the offset within this grouper-owned run.
+				const run = items.slice(first, end) as ActivityReasoningInput[];
+				end = first;
+				if (!choices) continue;
+				const head = choices[run[0].blockIndex];
+				if (!head) continue;
+				const owners = usesStructuredReasoning(last.msg.model)
+					? restoredReasoningSteps(run.map((item) => item.block as unknown as AdapterContentBlock))
+							.owners
+					: undefined;
+				let offset = 0;
+				for (const [i, item] of run.entries()) {
+					const choice = choices[item.blockIndex];
+					choice.batch = head.batch;
+					if (!owners) continue;
+					const start = offset;
+					while (owners[offset] === i) offset++;
+					choice.restoredSteps = { count: offset - start, offset: start, runId: head.id };
+				}
+			}
+		},
 		// Only the hidden prefix shares a fold control. The visible blocks retain
 		// their own batches, so inserting B between A and C cannot resize either.
 		shareFold(items: readonly { msg: NarratorMsg; blockIndex: number }[], visibleSuffix?: number) {

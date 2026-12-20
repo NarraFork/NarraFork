@@ -760,7 +760,9 @@ describe("verified history window", () => {
 				c = messageBody(tool("C", 0))[0];
 			const thought = [
 				{ type: "reasoning", id: "first", text: "inspect" },
+				{ type: "text", id: "blank", text: "  \n" },
 				{ type: "reasoning", id: "rest", text: "the files" },
+				{ type: "reasoning", id: "more", text: "and folders" },
 			];
 			const message = text("m", 0);
 			const initial = rowWithElements(message, [...thought, a, c]) as TreeMessage;
@@ -979,6 +981,45 @@ describe("verified history window", () => {
 				for (const [key, height] of original) expect(repaired.get(key)).toBe(height);
 				expect(visible(co)).toContain("second");
 				expect(visible(co)).toContain("third");
+			} finally {
+				co.cancel();
+			}
+		});
+		test(`L${lod}: invisible text inside a joined thought never consumes a visible slot`, async () => {
+			const n = `restore-blank-${lod}`;
+			const build = { ...mobile, lod };
+			const thought = rowWithElements({ ...text("thought", 0), model: "gpt-5" }, [
+				{ type: "reasoning", id: "a", text: "**first**\n\na" },
+				{ type: "reasoning", id: "b", text: "**second**\n\nb" },
+				{ type: "text", id: "empty", text: "  \n\t " },
+				{ type: "reasoning", id: "c", text: "continued" },
+				{ type: "reasoning", id: "d", text: "**third**\n\nc" },
+			]) as TreeMessage;
+			const rows = [thought, ...Array.from({ length: 8 }, (_, i) => tool(`next-${i}`, i + 1))];
+			const { source } = fixture(rows, rows);
+			const snapshot = (co: PretextLayoutCoordinator) => {
+				const { items, index } = co.getSnapshot();
+				const traces = (items ?? []).map((it) => it.measured as MeasuredCollapsibleTrace);
+				return {
+					titles: traces.flatMap((t) => t.rows.map((r) => r.title)),
+					hidden: traces.flatMap((t) => (t.toggle ? [t.toggle.hiddenCount] : [])),
+					height: Math.round((index?.totalHeight ?? 0) * 100),
+				};
+			};
+			const cold = new PretextLayoutCoordinator();
+			await cold.load(n, build, source);
+			const expected = snapshot(cold);
+			expect(expected.titles.slice(0, 2)).toEqual(["second", "third"]);
+			expect(expected.hidden).toEqual([1]);
+			cold.reset();
+			const co = new PretextLayoutCoordinator();
+			try {
+				expect(co.restore(n, build, source)).toBe(true);
+				expect(snapshot(co)).toEqual(expected);
+				expect(await co.historyRecovery("ready", view)).toBe(true);
+				expect(snapshot(co)).toEqual(expected);
+				co.rebuild({ ...build, showEarlier: () => true });
+				expect(snapshot(co).titles).toEqual(["first", ...expected.titles]);
 			} finally {
 				co.cancel();
 			}

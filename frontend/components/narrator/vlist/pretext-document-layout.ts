@@ -445,6 +445,8 @@ function planRestoredFolds(
 	};
 	for (const unit of units) {
 		if (unit.kind !== "activity" || unit.items.length < 2) continue;
+		choices.captureReasoningRuns(unit.items);
+		if (options.lod > 2) continue;
 		const fold = restoredActivityFold(
 			unit.items as unknown as AdapterActivityInput[],
 			context,
@@ -570,9 +572,9 @@ export function buildPretextDocumentLayout(
 	// L1 additionally folds each finished round's process into one unit, leaving the
 	// round's opening message and final reply on screen (see `planRoundFold`).
 	const foldOptions = { ...groupingOptions, foldFinishedRounds: options.lod === 1 };
-	if (choices?.restoring && options.lod <= 2) {
-		// Use the same segmentation as a cold open (including multi-block
-		// reasoning and retained task cards) only to select the fold controls.
+	if (choices?.restoring) {
+		// Capture the same visible runs as a cold open for step identity
+		// at every LOD, and for the low-LOD fold controls.
 		const logical = prepareSegments({ ...segmentOptions, layoutBatch: () => 0 });
 		planRestoredFolds(groupRenderUnits(logical, true, foldOptions), choices, options);
 	}
