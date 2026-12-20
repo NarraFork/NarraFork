@@ -4742,7 +4742,10 @@ function buildSubagentCardData(item: AdapterToolItem, ctx: AdapterContext) {
 	// no projection of the text cuts it), else from the result's note or the line a background
 	// launch names the task in (calls from before the metadata).
 	const delegation = readSubagentDelegation(readLeafText(input.task), resultContent, metadata);
-	const agentType = readNonEmptyString(input, "subagent_type") ?? item.tc.toolName;
+	const agentType =
+		readNonEmptyString(input, "template") ??
+		readNonEmptyString(input, "subagent_type") ??
+		item.tc.toolName;
 	// Thinking-effort badge. Same precedence as SubagentCard.tsx minus the live
 	// narrator query (which the adapter has no access to): the activity summary
 	// already carries the child narrator's EFFECTIVE tier, so it wins over the
@@ -4754,13 +4757,17 @@ function buildSubagentCardData(item: AdapterToolItem, ctx: AdapterContext) {
 		readNonEmptyString(input, "reasoningEffort");
 	// The header is a wrapping summary of the original call, not part of the
 	// prompt viewer. Hydrating its fallback text would change the header height.
+	const updateTarget = readNonEmptyString(projected, "update");
+	const taskPreview = readLeafText(projected.task)?.slice(0, 80);
 	const description =
 		readNonEmptyString(projected, "description") ??
 		(projectedPrompt
 			? projectedPrompt.includes("\n")
 				? projectedPrompt.slice(0, 80)
 				: projectedPrompt
-			: item.tc.toolName);
+			: updateTarget
+				? `update: ${updateTarget.slice(0, 80)}`
+				: taskPreview || item.tc.toolName);
 	return {
 		agentType,
 		description,

@@ -1,3 +1,4 @@
+import type { AgentCapabilityChanges } from "@shared/agent-capabilities";
 import { encodeToolOutput } from "@shared/agent-protocol/tool-output";
 import { type FastModeOverride, normalizeFastModeOverride } from "@shared/fast-mode";
 import {
@@ -130,7 +131,8 @@ import { agentMessageDeliveryBody } from "./agent-message-delivery";
 import { type AgentMessageSender, buildAgentMessageOrigin } from "./agent-message-origin";
 import {
 	BOT_RUNTIME_CEILING,
-	delegationPreloadTools,
+	DELEGATION_OPTIONAL_TOOLS,
+	editDelegationPolicy,
 	isRuntimeToolAllowed,
 	MAX_DELEGATION_DEPTH,
 	type RuntimePolicy,
@@ -151,7 +153,7 @@ import type {
 	UnloadToolResult,
 } from "./command-service";
 import { getAvailableOptionalToolIds } from "./command-service";
-import { canonicalTemplateName, compileDelegationCeiling } from "./custom-subagent-service";
+import { compileDelegationCeiling } from "./custom-subagent-service";
 import { integrationResourceBindingService } from "./integration-resource-binding-service";
 import { assertNarratorAccess, type NarratorAccessNeed } from "./narrator-acl";
 import { newEnvelopeColumns } from "./narrator-block-sync";
@@ -532,6 +534,7 @@ interface CreateSubagentInput {
 	systemPrompt?: string;
 	/** Compiled template ceiling; compiled from `subagentType` when omitted. */
 	runtimePolicy?: RuntimePolicyTrait;
+	capabilities?: AgentCapabilityChanges;
 	defaultDeviceId?: string | null;
 	/**
 	 * Per-device directories for a subagent of a remote session. Without them the child's
@@ -560,18 +563,11 @@ function nestedCeiling(
 }
 
 /**
- * The optional tools a subagent starts with loaded (a worker's Terminal and Browser, a
- * reviewer's Browser), written to `enabledTools` the way a knowledge steward's tools are.
- * Only what both its own ceiling and its delegator's allow: a helper never starts with a
- * tool its parent could not use.
+ * Select optional tools by the resulting delegation rather than by a template name.
  */
-function subagentPreloadTools(
-	subagentType: string,
-	ceiling: RuntimePolicyTrait,
-	delegator: RuntimePolicy,
-): string[] {
+function subagentPreloadTools(ceiling: RuntimePolicyTrait, delegator: RuntimePolicy): string[] {
 	const own = resolveRuntimePolicy([ceiling]);
-	return delegationPreloadTools(canonicalTemplateName(subagentType)).filter(
+	return DELEGATION_OPTIONAL_TOOLS.filter(
 		(name) => isRuntimeToolAllowed(own, name) && isRuntimeToolAllowed(delegator, name),
 	);
 }
@@ -2108,12 +2104,14 @@ export const narratorService = {
 			// The template is compiled into an ordinary ceiling trait; the parent's own
 			// restrictions are not copied but followed live through the registered
 			// policy source, so a later tightening of the parent reaches the child.
+			const preset =
+				input.runtimePolicy ??
+				(await compileDelegationCeiling(input.subagentType, {
+					outlineSession: parent.taskBackend === "outline",
+				}));
 			const runtimePolicy = nestedCeiling(
 				withDelegationDepth(
-					input.runtimePolicy ??
-						(await compileDelegationCeiling(input.subagentType, {
-							outlineSession: parent.taskBackend === "outline",
-						})),
+					editDelegationPolicy(preset, { capabilities: input.capabilities }),
 					parentDepth + 1,
 				),
 				parentDepth > 0 ? parentPolicy : null,
@@ -2139,7 +2137,7 @@ export const narratorService = {
 				withRuntimePolicyTrait(["standalone"], runtimePolicy),
 				lineage,
 			);
-			const preloadTools = subagentPreloadTools(input.subagentType, runtimePolicy, parentPolicy);
+			const preloadTools = subagentPreloadTools(runtimePolicy, parentPolicy);
 			// The delegator is the policy/model source and the controller; the model pool
 			// the child follows the source within is fixed now, from the template.
 			const runtimeRegistration = {

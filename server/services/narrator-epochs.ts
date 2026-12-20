@@ -204,7 +204,13 @@ export function snapshotToolDefinitions(
 
 export type PrefixToolInput = Pick<
 	ReconcileEpochInput,
-	"managed" | "current" | "candidates" | "registryRevision" | "prompt" | "reconnecting"
+	| "managed"
+	| "current"
+	| "grantedBuiltins"
+	| "candidates"
+	| "registryRevision"
+	| "prompt"
+	| "reconnecting"
 >;
 
 export interface ReconciledEpoch {
@@ -221,6 +227,7 @@ export interface ReconcileEpochInput {
 	messages: readonly DbMessage[];
 	managed: ReadonlySet<string>;
 	current: Iterable<string>;
+	grantedBuiltins?: readonly string[];
 	candidates?: readonly ToolDefinition[];
 	registryRevision?: string;
 	/**
@@ -381,7 +388,14 @@ async function reconcilePrefix(input: ReconcileEpochInput): Promise<ReconciledEp
 	// is honoured by declaring it in a new baseline, at the cost of this prefix's cache.
 	const pendingLoads =
 		epoch?.prefix && profile && !targetChanged && !profileChanged
-			? undeclaredExplicitLoads(messages, managed, current, epoch, candidates)
+			? undeclaredExplicitLoads(
+					messages,
+					managed,
+					current,
+					epoch,
+					candidates,
+					input.grantedBuiltins,
+				)
 			: [];
 	let changed = false;
 	let opened = false;
