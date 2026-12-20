@@ -1,9 +1,9 @@
 /**
  * Permissions of the team surface (P3).
  *
- * - `Team` cleanup removes a worktree: it always asks a person — hard deny in read-only, dontAsk,
- *   plan and review modes, denied outright for an external (OAuth) session before any danger
- *   reflection, and the final start gate accepts only a person's recorded decision.
+ * - Both removal tools require an exact plan and a new proof for each attempt. Even a clean,
+ *   owned checkout needs bypassPermissions, a precise full grant, or a human decision.
+ *   Hard limits, including OAuth, precede planning; reflection is never a removal grant.
  * - Other `Team` actions are the team's own bookkeeping: allowed outside read-only and review.
  * - Delegating into a team work item's own worktree, and file writes inside one, need no person;
  *   any other directory still does, exactly as before.
@@ -30,8 +30,27 @@ mock.module("../narrator-service", () => ({
 	narratorService: { ...realNarratorService.narratorService, updateStatus: async () => {} },
 }));
 const { localBackend } = await import("../../lib/agent/execution/local-backend");
-const { handlePermission, recheckFinalToolExecutionPermission, resolvePermissionDecision } =
-	await import("../narrator-permission");
+const {
+	handlePermission,
+	recheckFinalToolExecutionPermission,
+	resolvePermissionDecision,
+	resolvePermission,
+	reprocessAllPendingPermissions,
+} = await import("../narrator-permission");
+const { buildFinalToolStartAuthorization } = await import("../tool-final-start-authorization");
+const { executionPolicyEngine } = await import("../execution-policy/engine");
+const { bindPermissionRecovery } = await import("../../lib/agent/recovery-gate");
+const digest = "a".repeat(64);
+let eligible = true;
+const plan = () => ({
+	path: worktree,
+	digest,
+	autoEligible: eligible,
+	managedRoot: join(cwd, ".worktrees"),
+	reason: `Remove ${worktree} and keep the branch.`,
+});
+const prepare = mock(async () => plan());
+mock.module("../worktree-removal-decision", () => ({ prepareWorktreeRemovalDecision: prepare }));
 const { narratorPersistence: persistence } = await import("../narrator-persistence");
 const { pendingPermissions } = await import("../narrator-session-state");
 
@@ -54,8 +73,13 @@ async function team(
 	permissionMode: "default" | "bypassPermissions" | "dontAsk",
 	traits: string[] = [],
 ) {
+	sqlite.run(
+		"INSERT INTO users (id, username, password_hash, role, created_at) VALUES ('u','u','fixture','admin',?)",
+		[NOW],
+	);
 	await db.insert(narrators).values({
 		id: "n",
+		ownerUserId: "u",
 		cwd,
 		permissionMode,
 		traits: ["team", ...traits],
@@ -73,8 +97,8 @@ async function team(
 		[NOW, NOW],
 	);
 	sqlite.run(
-		`INSERT INTO narrator_worktree_resources (id, device_id, repository_key, worktree_path, state, create_request_id)
-		VALUES ('wt', 'local', 'repo', ?, 'ready', 'req')`,
+		`INSERT INTO narrator_worktree_resources (id, device_id, repository_key, worktree_path, state, create_request_id, owner_narrator_id)
+		VALUES ('wt', 'local', 'repo', ?, 'ready', 'team-item', 'n')`,
 		[worktree],
 	);
 	sqlite.run(
@@ -136,6 +160,7 @@ async function decide(
 				? { executionBackend: localBackend, executionTarget: removalTarget() }
 				: {}),
 			toolCallBinding: call.binding,
+			worktreeActorId: "u",
 			...(typeof input.file_path === "string"
 				? {
 						executionBackend: localBackend,
@@ -180,6 +205,9 @@ async function settle(promise: Promise<{ behavior: string }>) {
 
 beforeEach(async () => {
 	cleanDb(sqlite);
+	eligible = true;
+	prepare.mockClear();
+	executionPolicyEngine.invalidate("n");
 	cwd = await mkdtemp(join(tmpdir(), "nf-team-permission-"));
 	worktree = join(cwd, ".worktrees", "item");
 	elsewhere = join(cwd, ".worktrees", "other");
@@ -187,6 +215,7 @@ beforeEach(async () => {
 	await mkdir(elsewhere, { recursive: true });
 });
 afterEach(async () => {
+	for (const pending of pendingPermissions.values()) pending.cleanup();
 	cleanDb(sqlite);
 	await rm(cwd, { recursive: true, force: true });
 });
@@ -220,7 +249,69 @@ describe("decision table", () => {
 			...extra,
 		});
 
-	test("cleanup always asks a person; hard deny where nobody can approve", () => {
+	test.each(["Team", "RemoveWorktree"])(
+		"%s needs both a concrete safe plan and exact authority",
+		(name) => {
+			const input = name === "Team" ? cleanup : { path: worktree };
+			const options = { worktreeRemovalPlan: plan() };
+			const full = (path: string) => ({
+				...options,
+				whitelistDirs: [{ path, enabled: true, accessLevel: "full" as const }],
+			});
+			expect(decision(name, input, "bypassPermissions", options)).toBe("allow");
+			expect(decision(name, { ...input, force: true }, "bypassPermissions", options)).toBe("ask");
+			expect(
+				decision(name, input, "bypassPermissions", {
+					worktreeRemovalPlan: { ...plan(), autoEligible: false },
+				}),
+			).toBe("ask");
+			expect(
+				decision(
+					name,
+					{ ...input, worktreeRemovalPlan: plan(), autoEligible: true },
+					"bypassPermissions",
+				),
+			).toBe("ask");
+			expect(
+				decision(name, input, "bypassPermissions", {
+					worktreeRemovalPlan: { ...plan(), digest: "" },
+				}),
+			).toBe("deny");
+			for (const mode of ["default", "acceptEdits", "dontAsk"]) {
+				const unmatched = mode === "dontAsk" ? "deny" : "ask";
+				expect(decision(name, input, mode, options)).toBe(unmatched);
+				expect(decision(name, input, mode, full(worktree))).toBe("allow");
+				expect(decision(name, input, mode, full(join(cwd, ".worktrees")))).toBe("allow");
+				expect(decision(name, input, mode, full(cwd))).toBe(unmatched);
+				expect(decision(name, input, mode, full(elsewhere))).toBe(unmatched);
+				expect(
+					decision(name, input, mode, {
+						...options,
+						whitelistDirs: [{ path: worktree, enabled: true, accessLevel: "readWrite" }],
+					}),
+				).toBe(unmatched);
+			}
+			for (const mode of ["bypassPermissions", "default", "readOnly", "dontAsk"]) {
+				expect(
+					decision(name, input, mode, {
+						...full(worktree),
+						blacklistDirs: [
+							{ path: join(worktree, "blocked"), enabled: true, denyLevel: "denyWrite" },
+						],
+					}),
+				).toBe("deny");
+				expect(
+					decision(name, input, mode, { ...full(worktree), planMode: true, relaxedPlan: true }),
+				).toBe("deny");
+				expect(decision(name, input, mode, { ...full(worktree), reviewReadOnlyBash: true })).toBe(
+					"deny",
+				);
+			}
+			expect(decision(name, input, "readOnly", full(worktree))).toBe("deny");
+			expect(decision(name, input, "bogus", full(worktree))).toBe("deny");
+		},
+	);
+	test("cleanup without a plan never receives an automatic grant", () => {
 		for (const mode of ["default", "acceptEdits", "bypassPermissions"])
 			expect(decision("Team", cleanup, mode)).toBe("ask");
 		for (const mode of ["readOnly", "dontAsk"]) {
@@ -431,16 +522,75 @@ describe("through handlePermission", () => {
 		expect(JSON.stringify(result)).toContain("person's approval");
 	});
 
-	test("bypassPermissions still waits for a person on cleanup", async () => {
+	test("bypass auto-authorizes safe plans but never a forced or unverified cleanup", async () => {
 		await team("bypassPermissions");
-		expect(await settle(decide("Team", cleanup))).toBe("pending");
+		expect((await decide("Team", cleanup)).behavior).toBe("allow");
+		expect((await decide("RemoveWorktree", { path: worktree })).behavior).toBe("allow");
+		expect((await decide("RemoveWorktree", { path: worktree }, OAUTH)).behavior).toBe("deny");
+		expect(prepare).toHaveBeenCalledTimes(2);
+		expect(
+			await settle(decide("Team", { ...cleanup, force: true, confirmedLoss: { digest } })),
+		).toBe("pending");
+		eligible = false;
+		expect(await settle(decide("RemoveWorktree", { path: worktree }))).toBe("pending");
 	});
 
-	test("RemoveWorktree asks in bypass mode and refuses OAuth self-approval", async () => {
+	test("hard failures block before planning, including a local-only blacklist under a team item's actual path", async () => {
 		await team("bypassPermissions");
-		const input = { path: worktree };
-		expect((await decide("RemoveWorktree", input, OAUTH)).behavior).toBe("deny");
-		expect(await settle(decide("RemoveWorktree", input))).toBe("pending");
+		const alias = join(cwd, "alias");
+		await symlink(worktree, alias, "dir");
+		sqlite.run(
+			`INSERT INTO narrator_blacklist_dirs (id,narrator_id,path,deny_level,target_kind,created_at) VALUES ('bl','n',?,'denyWrite','host',?)`,
+			[join(alias, "private"), NOW],
+		);
+		for (const result of [
+			await decide("Team", { ...cleanup, path: elsewhere }),
+			await decide("RemoveWorktree", { path: worktree }),
+		]) {
+			expect(result.behavior).toBe("deny");
+			expect(JSON.stringify(result)).toContain("Blacklisted");
+		}
+		liveItem();
+		expect((await decide("Team", cleanup)).behavior).toBe("deny");
+		expect(prepare).not.toHaveBeenCalled();
+	});
+
+	test("a finished item still holds its project's exclusive paths during removal", async () => {
+		await team("bypassPermissions");
+		sqlite.run("UPDATE projects SET chapter_settings=? WHERE id='p'", [
+			JSON.stringify({ teams: { exclusivePaths: ["private/**"] } }),
+		]);
+		for (const result of [
+			await decide("Team", cleanup),
+			await decide("RemoveWorktree", { path: worktree }),
+		]) {
+			expect(result.behavior).toBe("deny");
+			expect(JSON.stringify(result)).toContain("nobody holds its lock");
+		}
+		expect(prepare).not.toHaveBeenCalled();
+	});
+	test("planning errors and restart recovery cannot become prompts, grants or reflections", async () => {
+		await team("bypassPermissions");
+		prepare.mockRejectedValueOnce(new Error("Git inventory incomplete"));
+		const blocked = await decide("Team", cleanup);
+		expect(blocked).toMatchObject({ behavior: "deny" });
+		expect(JSON.stringify(blocked)).toContain("Git inventory incomplete");
+		const call = await persistedCall("Team", cleanup);
+		const opts = { toolCallBinding: call.binding, worktreeActorId: "u" };
+		bindPermissionRecovery(opts, { id: call.callId, status: "pending" });
+		const restored = await handlePermission(
+			"n",
+			new AbortController().signal,
+			"Team",
+			cleanup,
+			call.toolUseId,
+			cwd,
+			"en",
+			undefined,
+			opts,
+		);
+		expect(restored.behavior).toBe("deny");
+		expect(prepare).toHaveBeenCalledTimes(1);
 	});
 	test("bypassPermissions: delegating into the team's worktree starts no danger reflection", async () => {
 		await team("bypassPermissions");
@@ -544,6 +694,170 @@ describe("through handlePermission", () => {
 		expect(teamWorktreePathsForNarrator("n").sort()).toEqual([worktree, elsewhere].sort());
 	});
 
+	test.each(["Team", "RemoveWorktree"])(
+		"executeTool passes only a fresh final ticket and a live fence to %s",
+		async (name) => {
+			await team("bypassPermissions");
+			const { executeTool } = await import("../../lib/agent/tool-executor");
+			const { toolRegistry } = await import("../../lib/agent/tool-registry");
+			const tool = toolRegistry.get(name);
+			if (!tool) throw new Error(`Missing tool: ${name}`);
+			const input = name === "Team" ? cleanup : { path: worktree };
+			const call = await persistedCall(name, input);
+			const signal = new AbortController().signal;
+			let invoked = false;
+			toolRegistry.register({
+				...tool,
+				execute: async (_input, ctx) => {
+					invoked = true;
+					expect(ctx.worktreeRemovalAuthorization).toMatchObject({
+						mode: "auto",
+						path: worktree,
+						digest,
+					});
+					if (!ctx.assertFinalExecutionPermission) throw new Error("Missing permission fence");
+					ctx.assertFinalExecutionPermission();
+					sqlite.run("UPDATE narrators SET permission_mode='readOnly' WHERE id='n'");
+					expect(() => ctx.assertFinalExecutionPermission?.()).toThrow("authorization changed");
+					return { output: "verified" };
+				},
+			});
+			try {
+				const result = await executeTool(
+					{ name, input, toolUseId: call.toolUseId },
+					{
+						narratorId: "n",
+						userId: "u",
+						cwd,
+						signal,
+						conversationId: generateId(),
+						model: "test:model",
+						provider: "test",
+						workspaceContext: {
+							revision: 0,
+							deviceId: "local",
+							cwd,
+							contextKey: "context",
+							pathFlavor: process.platform === "win32" ? "windows" : "posix",
+							git: { workspaceKey: "ws", repositoryKey: "repo", rootPath: cwd },
+							capabilities: { switchDirectory: true },
+						},
+						requireToolCallBinding: true,
+						isToolLoaded: () => true,
+						permissionHandler: (toolName, args, id, opts) =>
+							handlePermission("n", signal, toolName, args, id, cwd, "en", undefined, opts),
+						onExecutionTargetResolved: (id, target, binding) =>
+							persistence.updateToolCallExecutionTarget("n", id, target, binding),
+						onExecutionPlanResolved: (id, plan, binding) =>
+							persistence.updateToolCallExecutionPlan("n", id, plan, binding),
+						onToolExecutionStarting: (id, binding, start) =>
+							persistence.claimToolCallExecution("n", id, binding, start),
+					},
+					{ toolCallBinding: call.binding },
+				);
+				expect(result.output).toBe("verified");
+				expect(invoked).toBe(true);
+			} finally {
+				toolRegistry.register(tool);
+			}
+		},
+	);
+
+	async function requestCleanup() {
+		const call = await persistedCall("Team", cleanup);
+		const signal = new AbortController().signal;
+		const approval = handlePermission(
+			"n",
+			signal,
+			"Team",
+			cleanup,
+			call.toolUseId,
+			cwd,
+			"en",
+			undefined,
+			{
+				toolCallBinding: call.binding,
+				worktreeActorId: "u",
+			},
+		);
+		const check = async (copy = false) => {
+			const approvedPermission = await approval;
+			if (approvedPermission.behavior !== "allow")
+				throw new Error(JSON.stringify(approvedPermission));
+			const authorize = buildFinalToolStartAuthorization({
+				narratorId: "n",
+				cwd,
+				userId: "u",
+				signal,
+			});
+			return authorize({
+				toolUse: { toolUseId: call.toolUseId, name: "Team", input: cleanup },
+				effectiveInput: cleanup,
+				binding: call.binding,
+				approvedPermission: copy ? { ...approvedPermission } : approvedPermission,
+			});
+		};
+		return { ...call, approval, check };
+	}
+
+	test("manual authorization remains manual after a policy change; it cannot be forged, cloned or reused", async () => {
+		await team("default");
+		const call = await requestCleanup();
+		expect(await settle(call.approval)).toBe("pending");
+		expect(pendingPermissions.has(call.callId)).toBe(true);
+		expect(await resolvePermission(call.callId, "allow", { decidedBy: "reflection" })).toBe(false);
+		expect(await resolvePermission(call.callId, "allow", { userId: "another" })).toBe(false);
+		sqlite.run("UPDATE narrators SET permission_mode='bypassPermissions' WHERE id='n'");
+		expect(reprocessAllPendingPermissions("n")).toBe(0);
+		expect(await resolvePermission(call.callId, "allow", { userId: "u" })).toBe(true);
+		expect(String(await call.check(true).catch((error) => error))).toContain("fresh authorization");
+		const ticket = await call.check();
+		expect(ticket.worktreeRemovalAuthorization).toMatchObject({
+			mode: "user",
+			path: worktree,
+			digest,
+		});
+		expect(String(await call.check().catch((error) => error))).toContain("fresh authorization");
+		ticket.assertStillCurrent();
+		const assertTeamTarget = ticket.worktreeRemovalAuthorization?.assertTeamTarget;
+		if (!assertTeamTarget) throw new Error("Missing team target fence");
+		assertTeamTarget();
+		sqlite.run("UPDATE team_work_items SET updated_at='changed' WHERE id='item'");
+		expect(assertTeamTarget).toThrow("worktree changed");
+		sqlite.run("UPDATE narrators SET permission_mode='readOnly' WHERE id='n'");
+		expect(() => ticket.assertStillCurrent()).toThrow("authorization changed");
+	});
+	test("adding an exclusive path after start invalidates even a previously empty lock guard", async () => {
+		await team("bypassPermissions");
+		const ticket = await (await requestCleanup()).check();
+		ticket.assertStillCurrent();
+		sqlite.run("UPDATE projects SET chapter_settings=? WHERE id='p'", [
+			JSON.stringify({ teams: { exclusivePaths: ["private/**"] } }),
+		]);
+		const { invalidateExclusivePathProjects } = await import("../teams/team-path-lock-guard");
+		invalidateExclusivePathProjects();
+		expect(() => ticket.assertStillCurrent()).toThrow("exclusive path");
+	});
+	test("a host-only full grant enables dontAsk but removing that grant stops the call", async () => {
+		await team("dontAsk");
+		sqlite.run(
+			`INSERT INTO narrator_whitelist_dirs (id,narrator_id,path,access_level,target_kind,created_at) VALUES ('wl','n',?,'full','host',?)`,
+			[worktree, NOW],
+		);
+		const call = await requestCleanup();
+		expect((await call.approval).behavior).toBe("allow");
+		sqlite.run("DELETE FROM narrator_whitelist_dirs WHERE id='wl'");
+		expect(String(await call.check().catch((error) => error))).toContain("no longer authorizes");
+	});
+	test("the automatic cleanup fence rejects a replacement work item even at the same path", async () => {
+		await team("bypassPermissions");
+		const call = await requestCleanup();
+		expect((await call.approval).behavior).toBe("allow");
+		sqlite.run(
+			"UPDATE narrator_worktree_resources SET ownership_revision = ownership_revision + 1 WHERE id='wt'",
+		);
+		expect(String(await call.check().catch((error) => error))).toContain("registration changed");
+	});
 	test("RemoveWorktree cannot use a cached or reflected permission at the final fence", async () => {
 		await team("bypassPermissions");
 		const input = { path: worktree };
@@ -575,11 +889,12 @@ describe("through handlePermission", () => {
 				executionTarget: removalTarget(),
 				cwd,
 			});
-			if (decidedBy === "user") expect(await check).toBeDefined();
-			else await expect(check).rejects.toThrow("RemoveWorktree requires a person's approval");
+			expect(String(await check.catch((error) => error))).toContain(
+				"RemoveWorktree requires fresh authorization",
+			);
 		}
 	});
-	test("the final start gate accepts a cleanup only on a person's recorded approval", async () => {
+	test("a stored cleanup approval alone is not a fresh plan-bound grant", async () => {
 		await team("bypassPermissions");
 		for (const decidedBy of ["reflection", "auto", "user"] as const) {
 			const call = await persistedCall("Team", cleanup);
@@ -595,9 +910,9 @@ describe("through handlePermission", () => {
 				binding: call.binding,
 				cwd,
 			});
-			// Settle natively before expect to avoid Bun's reused-Worker .resolves stall.
-			if (decidedBy === "user") expect(await check).toBeDefined();
-			else await expect(check).rejects.toThrow("Team cleanup requires a person's approval");
+			expect(String(await check.catch((error) => error))).toContain(
+				"Team cleanup requires fresh authorization",
+			);
 		}
 		// Other actions keep their automatic approval.
 		const call = await persistedCall("Team", { action: "checkin", minutes: 50 });

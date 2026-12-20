@@ -8,6 +8,8 @@ import type { WorkspaceContext } from "@shared/workspace-context";
 import { z } from "zod/v4";
 import type { NarratorPrincipal } from "../../../services/narrator-acl";
 import type { NarratorWorktreeService } from "../../../services/narrator-worktree-service";
+import { agentRemovalRefusal } from "../../../services/worktree-removal-decision";
+import { automaticRemovalEligible } from "../../../services/worktree-removal-plan";
 import { AppError } from "../../errors";
 import {
 	worktreeCreateSchema,
@@ -274,7 +276,7 @@ export function createAgentWorktreeTools<Principal>(
 			name: "RemoveWorktree",
 			parameters: removeWorktreeParameters,
 			description:
-				"Inspect (preview:true) or retire one explicitly requested clean, registered local Git worktree. Use the exact absolute path from ListWorktrees. Actual removal requires a person's approval every time. Keeps the branch but deletes ignored files and relocates inactive dependents. Switch out of the target first. Never force, batch, or bypass a blocker via shell.",
+				"Inspect (preview:true) or retire one explicitly requested clean, registered local Git worktree. Use the exact absolute path from ListWorktrees. Only eligible clean worktrees may be removed under an explicit full grant or bypass mode. Other allowed removals need approval. Preview is not authorization. Keeps the branch but deletes ignored files and relocates inactive dependents. Switch out of the target first. Never force, batch, or bypass a blocker via shell.",
 		},
 	];
 	return definitions.map(({ name, parameters, description }): ToolDefinition => ({
@@ -357,9 +359,10 @@ export function createAgentWorktreeTools<Principal>(
 						return { output: removalPreview(plan) };
 					}
 					const assertPermission = ctx.assertFinalExecutionPermission;
-					if (!assertPermission)
+					const authority = ctx.worktreeRemovalAuthorization;
+					if (!assertPermission || !authority || authority.path !== path || !authority.digest)
 						throw new AppError(
-							"Removal requires a human-approved tool attempt.",
+							"Removal requires a current, plan-bound authorization.",
 							403,
 							"WORKTREE_APPROVAL_REQUIRED",
 						);
@@ -367,13 +370,13 @@ export function createAgentWorktreeTools<Principal>(
 					const result = await service.remove(
 						principal,
 						ctx.narratorId,
-						{ ...request, expectedRevision: workspace.revision },
+						{ ...request, planDigest: authority.digest, expectedRevision: workspace.revision },
 						ctx.signal,
 						(plan) => {
 							const refusal = agentRemovalRefusal(plan);
 							if (refusal) throw refusal;
-							assertPermission();
 						},
+						{ ...authority, kind: "standalone", assertCurrent: assertPermission },
 					);
 					return { isError: result.outcome === "failed", output: JSON.stringify(result) };
 				}
@@ -499,7 +502,13 @@ function removalPreview(plan: WorktreeRemovalPlan): string {
 	const { worktree, inventory, blockers, confirmations, dependents } = plan;
 	return JSON.stringify({
 		preview: true,
-		worktree,
+		worktree: { ...worktree, ignoredSamples: undefined },
+		decision: refusal
+			? "blocked"
+			: automaticRemovalEligible(plan, "standalone")
+				? "policy"
+				: "approval",
+		recovery: plan.recovery,
 		inventory,
 		confirmations,
 		dependents: dependents.map(({ kind, status, running }) => ({ kind, status, running })),
@@ -507,53 +516,8 @@ function removalPreview(plan: WorktreeRemovalPlan): string {
 		canRemove: !refusal,
 		nextAction:
 			refusal?.message ??
-			"Check ignored files before requesting removal with this exact path. The branch will be kept.",
+			"Use this exact path for removal. Permission is checked again at execution. The branch will be kept.",
 	});
-}
-/** The tool can only narrow the UI's policy. Rechecked on the service's locked plan. */
-function agentRemovalRefusal(plan: WorktreeRemovalPlan): AppError | undefined {
-	const { worktree, inventory } = plan;
-	const blocker = plan.blockers[0];
-	if (blocker)
-		return new AppError(
-			`Removal blocked (${blocker.code}); inspect the worktree dialog.`,
-			409,
-			blocker.code,
-		);
-	if (worktree.unfinishedTeamItem)
-		return new AppError(
-			"An unfinished team work item owns this checkout. Finish or cancel it before using Team cleanup.",
-			409,
-			"TEAM_WORK_ITEM_NOT_FINISHED",
-		);
-	if (plan.confirmations.includes("force"))
-		return new AppError(
-			"Save uncommitted files or unreachable commits before removal.",
-			409,
-			"WORKTREE_REMOVAL_FORCE_REQUIRED",
-		);
-	if (
-		!worktree.registered ||
-		worktree.state !== "ready" ||
-		worktree.mode === "rows" ||
-		plan.confirmations.length
-	)
-		return new AppError(
-			"Only a ready, registered Git worktree can be retired here. Inspect this entry in the worktree dialog.",
-			409,
-			"WORKTREE_REMOVAL_REVIEW_REQUIRED",
-		);
-	if (
-		inventory.backgroundTasks ||
-		inventory.terminals ||
-		inventory.browserSessions ||
-		plan.dependents.some((d) => d.kind === "self")
-	)
-		return new AppError(
-			"Switch out of the checkout and close its running tasks, terminals and browsers before removal.",
-			409,
-			"WORKTREE_REMOVAL_BUSY",
-		);
 }
 /** Whether the requested switch happened, and why not when it did not. */
 interface WorktreeSwitchOutcome {

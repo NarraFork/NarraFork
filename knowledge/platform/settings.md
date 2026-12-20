@@ -73,7 +73,7 @@ keywords:
   - MODEL_PROTOCOL_CHANGED
   - modelProtocolOverrides
 status: draft
-verified_at: 77e2e5f99f9ad8f62b79342dfa3f82aaafc34f87
+verified_at: 35cd5a437df8c884a8c5db52e22b644d70d1998d
 ---
 # 设置与数据目录
 
@@ -120,6 +120,7 @@ verified_at: 77e2e5f99f9ad8f62b79342dfa3f82aaafc34f87
 - `server/lib/settings/types.ts`：`NarraForkSettings` 类型。
 - `server/lib/narrafork-home.ts`：数据目录解析。
 
+- 运维配置 `workspace.worktreeDisposableFiles` 仅从服务端设置文件读取（不开放 API 修改），默认无豁免。按 Git `repositoryKey` 指定最多 1024 个确切的 Git 相对文件名组成的数组，例如 `dist/report.js`；不接受通配或目录授权。它只影响工作树删除时的忽略项确认，`.env`、数据库、附件等敏感项仍不能自动丢弃。
 ## 改它时
 - 改轻投影：`frontend/lib/api/settings.test.ts`、`tests/server/routes/user-preferences.test.ts` 与 `useUserPreferencesChangeSync.test.tsx` 覆盖预算、源头白名单、单 Spec JSON 点读/原位写、身份切换与 UI/detail 分离；不得用瘦缓存默认值回写未加载字段。runtime/model 的三态/不路由测试见[模型目录](../agent/model-catalog/catalog.md)。
 - 新增设置项：`settings/types.ts`（类型）、`settings/defaults.ts`（默认值 + `SETTING_DOCS` 文档，`settings-docs.test.ts` 要求每个可编辑叶子都有文档，缺了会失败）、`routes/settings.ts` 的 `updateSettingsSchema`（管理员可写才加）、`useInstanceSettings` 与对应设置页；废弃旧键放进 `stripObsoleteSettingsKeys`。

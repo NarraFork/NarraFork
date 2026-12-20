@@ -35,7 +35,7 @@ keywords:
   - team awareness
   - chapterSettings
 status: draft
-verified_at: 4ebfd1d72f520bbc80c27eaa653098d1cde0c7b8
+verified_at: 1f5ef6a8b3d73b7dfb23d3e6561ce3e0231bc841
 ---
 # 重叠与独占路径（写时锁）
 
@@ -87,8 +87,8 @@ verified_at: 4ebfd1d72f520bbc80c27eaa653098d1cde0c7b8
   2. 纯内存：写目标的各级尾段（它相对任一根的路径必是其尾段）能否碰到某项目的 glob。碰不到就返回，不读 worktree 列表也不读锁。例外：整目录写（`rm -r`、`mv`、递归下载等 subtree 目标）可能包住某个根（仓库或 worktree 本身或其祖先），这类写总会读所有独占路径项目的 worktree 根；包住某根即碰到该项目全部独占路径。
   3. 只对可能碰到的项目读 worktree 根（realpath 缓存）、取最长根、读被碰到的 glob 的锁行；有别人持有时再沿写入者 `parent` 链向上读（`narratorsWritingAs`：subagent 才继续，遇到团队成员——挂在工作项上的 worker，`isTeamWorker`，按 worker 索引读——就停，遇到持有者不停（两个祖先可能持有重叠的锁，如协调者持 `src/**`、辅助子代理持 `src/generated/**`），最多 `HOLDER_CHAIN_DEPTH`=8 层、每层两次索引读）。
 - 持有者派出的辅助子代理（explore/general 等，不是工作项 worker）视同持有者；worker 永远只按自己的身份判断：协调者持锁时 worker 被拒（带 Send 提示），worker 持锁时它自己的辅助子代理可写。事后违规检查只看工人本身是否持有。
-- 目标（`pathLockWriteTargets`）：Write、Edit、NotebookEdit、StructSed、Browser 截图的 `file_path`；TransferFile 下载的 `localPath`（递归时整个目录）；`RemoveWorktree` 的删除目标按整个子树检查（只读预检除外）；Bash 见下。远程设备与规格上下文的路径不算。
-- 路径根是项目仓库加它的 worktree（`narrator_worktree_resources` 的本地项目范围记录与团队未完成项的 worktree），取最长的根，按仓库相对路径（不区分大小写的平台上转小写）用 `pathTouchesGlob` 匹配。
+- 目标（`pathLockWriteTargets`）：Write、Edit、NotebookEdit、StructSed、Browser 截图的 `file_path`；TransferFile 下载的 `localPath`（递归时整个目录）；`RemoveWorktree` 与 `Team cleanup` 对整个删除子树检查（只读预览除外），后者通过服务端工作项得到本地规范路径，不读工具传来的路径；Bash 见下。远程设备与规格上下文的路径不算。
+- 路径根是项目仓库加它的 worktree（`narrator_worktree_resources` 的本地项目范围记录与团队未完成项的 worktree；退役时也包括已结束但尚未撤销登记的项，不依赖上一次缓存的项目清单），取最长的根，按仓库相对路径（不区分大小写的平台上转小写）用 `pathTouchesGlob` 匹配。
 - 结果按持有者分支：
   - 写入者自己，或它链上（到第一个团队成员为止）的祖先持有：放行（继续正常判定）。
   - 同团队成员持有、Send 可达：拒绝，带持有者别名与 id 和一行现成的 `Send({ id, message })`；不通知协调者。
@@ -96,7 +96,7 @@ verified_at: 4ebfd1d72f520bbc80c27eaa653098d1cde0c7b8
   - 别的团队持有（或写入者不在团队里）：拒绝，改写进交付说明或汇报。
   - 无人持有：拒绝，请协调者 `lock.assign`。
 - 读不到状态时：第 3 段任一读取失败，且写目标可能落在独占路径下 → 拒绝，提示稍后重试（`unavailable`）；碰不到任何独占路径的写照常放行。项目清单从未读成功（无上次清单）时，所有代理写入都拒绝并提示重试。
-- 执行前复核再预取一次；复核失败（读不到）同样拒绝。复核通过后 `assertStillCurrent` 在工具体开始前同步重读被碰到的锁行（`teamPathLockGuardCurrent`），持有者变了就拒绝，缩小判定与执行之间的窗口。
+- 执行前复核再预取一次；复核失败（读不到）同样拒绝。复核通过后 `assertStillCurrent` 在工具体开始前同步重读被碰到的锁行（`teamPathLockGuardCurrent`），持有者变了就拒绝，缩小判定与执行之间的窗口。工作树退役还会检查项目独占路径清单是否被设置变更作废，并在退役锁内复核，即使取票时没有独占路径也一样。
 - 人的文件操作与回退不经过它（`file-write-queue.ts`、`revert-transaction-service.ts` 不引用）。
 
 Bash：

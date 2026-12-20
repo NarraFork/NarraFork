@@ -10,6 +10,7 @@ anchors:
   - server/services/__tests__/git-workspace-consistency.local.test.ts
   - server/services/__tests__/git-workspace-consistency.executor.integration.ts
   - server/services/git-workspace.ts
+  - server/services/git-workspace.test.ts
   - server/services/git-workspace-access.ts
   - server/services/git-workspace-access-scan.ts
   - server/services/git-workspace-path-policy.ts
@@ -24,6 +25,7 @@ anchors:
   - server/services/workspace-change-source.test.ts
   - server/services/git-workspace-access-scan.test.ts
   - frontend/lib/api/git.ts
+  - frontend/lib/api/workspace-context.test.ts
   - frontend/lib/git-workspace-subscription.ts
   - server/services/narrator-git-summary.ts
   - shared/git-workspace-events.ts
@@ -45,7 +47,7 @@ keywords:
   - 改动归属
   - file_attributions
 status: draft
-verified_at: 448adb44c6917a96056800ac7af514274eb7ecc3
+verified_at: da2604d8e2a993753c7b7a03068030c24f56ac4a
 ---
 # 工作区归属与监听
 
@@ -55,6 +57,7 @@ verified_at: 448adb44c6917a96056800ac7af514274eb7ecc3
 - 工作区由叙述者解析，不信任客户端路径：`resolveNarratorGitTarget` 取叙述者的 cwd 与设备。远程设备取 `workspaceDirectories` 中该设备记录的目录（旧行回退其 `workspaceContext`），没有记录时才用设备 `defaultCwd`；本地用会话 cwd。随后探测 `rev-parse`（超时 10s、输出 32KB），得到 `GitWorkspaceState`（ready / not_git / missing_directory / git_unavailable / access_denied / device_offline / unsupported），并以 `sha256(设备, 根路径)` 算出 `workspaceKey` / `repositoryKey`。裸仓库一律 unsupported（`git-workspace.ts:probeLocalGitWorkspace`）。
 - 请求带的 `workspaceKey` 与当前解析结果不符就报 409 `GIT_WORKSPACE_CHANGED`（`assertGitWorkspaceKey`）；`cachedDiscovery` 仅用于展示类读取，写操作始终走未缓存探测。
 - 访问判定 `authorizeGitTargetForPrincipal`：总预算 30s，工作区解析后的项目与路径检查再限 5s（`GitAccessScan`，超时报 503 `GIT_WORKSPACE_ACCESS_CHECK_UNAVAILABLE`，即失败关闭）。依次检查叙述者 ACL、上下文项目、远程设备授权、OAuth 运行时策略、执行策略对 cwd/根/仓库路径的读写（`gitPathPolicyAllows`，整树操作不能跳过被禁子目录），并对本地后端拒绝 NarraFork 数据目录与 .ssh/.aws/.gnupg/.kube 等密钥路径。
+- 工作树退役预检、删除和恢复专用 `authorizeGitWorktreeRemovalForPrincipal`：在会话和仓库的写授权之外，还按目标规范路径复核设备、权限、保护目录和相关项目。仅当 cwd 或检出根因子目录白名单而非黑名单被拒时，才可用精确目标的 `full` 或主树 `.worktrees` 的 `full`（仅直接子项），并返回 `removalOnlyPath` 交退役服务核实同仓 Git 清单和 ready 登记。仅对账已开始的退役时可用未决日志中同路径同仓的 ready 登记快照，不扩展新删除权限；一般 Git、列表、创建和 Git 元数据路径均不享此例外。见 `git-workspace.test.ts` 的 `single-worktree retirement authorization`。
 - 非管理员还要过「相关项目」检查：路径祖先或其子孙登记为别人的项目时，必须对该项目有读权限，写权限取交集；被拒绝时目标被抹掉路径和键，只剩 `access_denied`（`redactDeniedTarget`）。`capabilities.write` 为假时写请求直接 403。
 - 改动归属：`collectGitAttributionScopes` 从 `file_attributions` 按设备和工作区路径前缀取候选 cwd（最多 64 个候选、32 个范围），逐个重新探测确认仍属同一工作树（预算 5s，探测结果缓存 30s、256 项），超限则 `truncated`。`redactGitModificationView` 把调用者读不了的叙述者替换为未知角色并去掉工具调用线索，而不是丢弃这些改动。
 - 监听池 `GitWorkspaceWatchPool` 按「设备:workspaceKey」去重，有订阅才探测，最多 128 项、并发探测 4。每 3s 取一次指纹（worktree/index/refs/head/stash）；本地用 `git status`、`rev-parse HEAD`、`stash list`、`diff --cached`，每条命令超时 5s、输出 128KB；输出超限或工作树含目录项时标记 uncertain，worktree 不确定时降到 30s 一次；旧版远程设备无 watch 能力时同样 ≥30s。失败按 2 的幂次退避，上限 60s。
@@ -67,6 +70,8 @@ verified_at: 448adb44c6917a96056800ac7af514274eb7ecc3
 - WebSocket 帧（`shared/git-workspace-events.ts`）：客户端发 `git_workspace_subscribe`/`git_workspace_unsubscribe`/`git_workspace_refresh`；服务端回 `git_workspace_subscribed`、`git_workspace_snapshot`、`git_workspace_changed`、`git_workspace_staging_observation`、`git_workspace_staging_lists_changed`、`git_workspace_error`。视图分 summary 与 details，只有 details 才带文件列表与逐文件行统计。
 - 叙述者头部的 Git 摘要走 `GET /:id/git/summary`（`narrator-git-summary.ts:getNarratorGitSummary`）：只做授权后的发现（15 秒上限），不扫状态与 diff；拒绝时返回 `access_denied` 的占位工作区，其他异常返回 null 让前端重试；若发现期间 `workspaceRevision` 已变则返回 null，避免用新事实标注旧详情。
 - 前端 `lib/git-workspace-subscription.ts:GitWorkspaceSubscriptions`：每个 QueryClient 一个观察者，同一工作区的事实共享、授权不共享；授权状态 waiting/authorized/paused/refresh_required/denied/workspace_changed；事实缓存键由 `gitFactKey`/`gitSnapshotKey` 生成，summary 与 details 分开；`lib/api/git.ts` 是 HTTP 客户端与 `gitTargetKey`。
+
+- `frontend/lib/api/git.ts:reconcileNarratorWorktreeRemoval` 将 `workspaceKey`、原路径和 `expectedRevision` 发往 `POST /narrators/:id/git/worktrees/removal/reconcile`。这是单独的登记核验操作，不复用创建回执、不重试删除；`frontend/lib/api/workspace-context.test.ts` 核对 URL 与请求体。退役流程见 [会话 worktree](worktrees.md)。
 
 ## 从哪读起
 - `git-workspace.ts:resolveNarratorGitTarget`；`git-workspace-access.ts:authorizeGitTargetWithinBudget`。

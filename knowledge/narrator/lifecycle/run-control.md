@@ -44,7 +44,7 @@ keywords:
   - archivedWithNarratorId
   - narrator:status_changed
 status: draft
-verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
+verified_at: 9789f07839015dd3f00fb98cb5b2e410d19d5876
 ---
 # 运行与停止
 
@@ -66,6 +66,7 @@ verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
 - 墓碑之后对所有读者都不存在：ACL（`canReadNarrator`/`canWriteNarrator`/`judgeNarratorAccessBatch`，管理员也拒绝）、列表谓词 `narratorReadableWhere`（管理员只剩墓碑过滤）、原始 SQL 可读片段、搜索范围、`getById`/`getColumns`/`getByHandle`/`listNamed`。所以不能再打开、分叉、订阅或收消息。
 - 历史由 `narrator-purge.ts` 在后台删：每个事务最多 250 行且超过 50ms 即停（至少推进一步），之后暂停 3 倍耗时；顺序为：继承其 ref 的活会话先物化（`materializeChildrenOf`）→ 自己的 ref → 自己的 `api_requests` → 自己拥有的消息（还有别人读的移交给读者，优先活会话，工具行一起移、不带执行权；没人读的连工具行、块一起删）→ 其余子表 → 最后一个小事务删行。子会话先清；每步都只处理剩下的行，所以重启后从启动扫描（`recoverNarratorPurge`）和每 10 分钟的重扫接着做。测试里不自动跑，用 `drainNarratorPurge`。
 - 控制：叙述者对另一叙述者的 stop / steer / archive 必须持有目标登记的 controller 授权，且调用方上限允许编排、未到最大委派深度、其执行用户当前对目标有写权限（用户行经读 Worker `worker-required` 读取，读失败则调用报错、不放行）；用户正接管（run hold）时 stop/archive 被拒（`narrator-control.ts:authorizeAgentControl`）。人通过 HTTP 的操作走普通写 ACL，不经此处。
+- 归档不改变会话的工作目录，也不释放它对目录的保护。[删除工作树](../../git/worktrees.md)会按依赖会话的 ID、目录和工作区修订核对，实际迁出后才能撤销登记。
 - 归档：`narrator-archive.ts:transitionNarratorArchiveGroup` 对父会话和满足条件的“顺带提问”子会话（`isAskInPassing`，最多 200 个，超出报错）成组切换 `archived` / `idle`。先做运行时取消（`prepareNarratorArchive`），再在单个事务内改状态，仅提交后才发 `narrator:status_changed` 和 WS `status_change`；归档子会话记 `archivedWithNarratorId`，只有它们会随父会话一起恢复。恢复提交后 `reconcileRestoredSubagentAlias` 只给真正的团队成员登记空闲别名（主会话分叉有 parent 也不写），已占用的名字留给当前的活成员，同一笔写入更新它拥有的 agent 任务别名。
 - 上游会话重置：`narrator-session-state.ts:resetActiveUpstreamSession` 是压缩、计划压缩、撤回/回退、清除上下文的汇合点；它先遗忘该叙述者的缓存前缀锚点（叙述者不活跃也执行），再给活跃会话置下次请求开新上游会话，见[缓存前缀分叉](../../agent/cached-prefix-fork.md)。
 - 所属项目、权限等不在此展开，见各自节点。

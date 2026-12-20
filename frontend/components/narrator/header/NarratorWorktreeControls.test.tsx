@@ -93,8 +93,13 @@ class FakeApiError extends Error {
 		super(message);
 	}
 }
+const recoverRegistration = mock(async (_id: string, _input: unknown) => ({
+	outcome: "finalized",
+}));
+let deleteAllowed = false;
 mock.module("@frontend/lib/api", () => ({
 	api: {
+		reconcileNarratorWorktreeRemoval: recoverRegistration,
 		prepareNarratorWorktree: prepare,
 		createNarratorWorktree: create,
 		reconcileNarratorWorktree: reconcile,
@@ -124,7 +129,7 @@ mock.module("@tanstack/react-query", () => ({
 		return {
 			data: {
 				pages: [
-					{ entries: listEntries, capabilities: { create: true } },
+					{ entries: listEntries, capabilities: { create: true, delete: deleteAllowed } },
 					...extraPages.map((entries) => ({ entries })),
 				],
 			},
@@ -342,6 +347,8 @@ async function submit() {
 beforeEach(async () => {
 	activeContext = context;
 	transitioning = false;
+	deleteAllowed = false;
+	recoverRegistration.mockClear();
 	listEntries = [];
 	extraPages = [];
 	nextPageError = null;
@@ -373,6 +380,27 @@ afterAll(() => {
 		if (value) Object.defineProperty(globalThis, key, value);
 		else Reflect.deleteProperty(globalThis, key);
 	}
+});
+
+test("recovery by path is available only with delete capability, even for an empty Git list", async () => {
+	await click("worktree.switch");
+	expect(container.textContent).not.toContain("worktree.removeReconcileByPath");
+	deleteAllowed = true;
+	await act(async () => {
+		root.render(<NarratorWorktreeControls narratorId="n" />);
+	});
+	expect(container.textContent).toContain("worktree.removeReconcileByPath");
+	expect(recoverRegistration).not.toHaveBeenCalled();
+	await input("worktree.removeReconcilePath", "/repo/.worktrees/old checkout");
+	await click("worktree.removeReconcile");
+	expect(recoverRegistration).toHaveBeenCalledWith("n", {
+		path: "/repo/.worktrees/old checkout",
+		workspaceKey: "wk",
+		expectedRevision: 2,
+	});
+	expect(container.textContent).toContain("worktree.removeFinalized");
+	expect(reconcile).not.toHaveBeenCalled();
+	expect(container.textContent).not.toContain("worktree.removeConfirm");
 });
 
 test("switch dialog sends debounced search/sort to the server and closes after switching", async () => {

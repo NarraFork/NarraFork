@@ -43,7 +43,7 @@ keywords:
   - MAX_IMPORT_BYTES
   - 4 GB
 status: draft
-verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
+verified_at: 9789f07839015dd3f00fb98cb5b2e410d19d5876
 ---
 # 数据导入导出
 
@@ -51,6 +51,7 @@ verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
 
 ## 关键规则
 - 选择粒度是 `requests / sessions / providers` 三类（`TransferSelection`，`data-portability.ts:ALL_DATA_KINDS`）。ZIP 含 `snapshot.db`、`providers.json`、`manifest.json`；只选 providers 时不建快照。
+- `narrator_worktree_retirements` 与 `narrator_worktree_resources` 只保护本机检出，不在 `SNAPSHOT_TABLES`、`applyImport` 的合并列表或 `clearData` 的清空列表里。清会话会删除工作项，但不能因此释放未决退役对路径的保护；旧关联已经丢失时，恢复必须报告冲突，不能凭原 ID 认领新资源。
 - 导出的表固定写在 `server/db/snapshot-protocol.ts:SNAPSHOT_TABLES`：requests=`api_requests`；sessions=`narrators`、`narrator_context_blobs`、`narrator_messages`、`narrator_message_refs`、`narrator_tool_calls`、`narrator_questions`（仅下述待答投影）、`narrator_blocks`、`narrator_text_snapshots`、`recent_tab_archive_marks`、`folder_git_identity_bindings`、`narrator_communication_nodes`、`narrator_communication_peers`、`agent_message_tasks`。新表不会自动进入，必须手工加。`narrator_tool_outputs` 故意不进快照：账本没有结果列，快照生成器给快照的 `narrator_tool_calls` 加回 `output_json` 列并填上旁表结果（`snapshot-builder-worker.ts:fillArchiveToolOutputs`，只选别的类别时也加空列），归档格式不变，旧版也能导入；`clearData` 先删旁表再删账本。导入时 `copyTable` 按列交集拷账本（结果列不在其中），再由 `copyImportedToolOutputs` 把本次新增调用（rowid 高于导入前）的归档结果写进旁表；本机已有的调用保留自己的结果。
 - `copyOpenForms` 在快照读事务中仅带走本人普通主会话未决定的 GenUI 定义、关联 ID、责任版本和创建时间；不带执行主体、提交标识或问卷事件。核实真实调用、执行人和回合，排除定时运行；已在本机受限恢复的表单可再次备份。管理员 ZIP 仍包含原始聊天历史（包括已写入会话的答复），不是脱敏导出。
 - `restoreOpenForms` 仅在 SQLite 本地引用后端，且当前管理员、原受派人、会话所有者 ID 相同时恢复。会话、调用、消息、引用均须本次新增，成功回执、工具参数和内置定义须一致。重新校验提问权限，分配新责任版本并禁止跨会话 Recall；不投递或唤醒。旧包、覆盖、错账号只导入历史。待答投影超过 256 行或定义共超过 1 MiB 时整包仅保留历史并记录警告。

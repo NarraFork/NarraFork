@@ -1059,6 +1059,8 @@ export interface NarraForkSettings {
 		 * `chapters.treeSnapshotsEnabled`; still migrated on load.
 		 */
 		treeSnapshotsEnabled: boolean;
+		/** Operator-only. Repository key → exact disposable Git-relative paths. No request or repository overrides. */
+		worktreeDisposableFiles?: Record<string, string[]>;
 		/**
 		 * Local terminals and background commands run in sessions of the local
 		 * executor (they outlive NarraFork restarts and executor upgrades) when it is

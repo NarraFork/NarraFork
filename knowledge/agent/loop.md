@@ -58,7 +58,7 @@ keywords:
   - 首 token 超时
   - tool-output 截断
 status: draft
-verified_at: d42df3d140b7e52ac9e879c7f18086b4be3b63a3
+verified_at: 1f5ef6a8b3d73b7dfb23d3e6561ce3e0231bc841
 ---
 # Agent Loop
 
@@ -75,7 +75,7 @@ verified_at: d42df3d140b7e52ac9e879c7f18086b4be3b63a3
 - Turn 身份：每次 `agentLoop` 入口生成一个 `turnId`（或沿用 `config.turnId`），`rootTurnId` 缺省等于它，并写回 config；同一调用的重试、工具后续请求与 `runReflectionLoop` 的嵌套循环复用这两个值。每个 `ChatParams` 还透传 `config.codexLineage`。
 - 恢复工具调用不经过 `agentLoop` 入口：`executePersistedToolAfterReflections` 在 reflection 或 Agent 委派之前，先为 recovered config 确定 `turnId`（沿用或新生成）与 `rootTurnId`（config → `codexLineage.rootTurnId` → 本次 turnId），因此恢复 reflection 复用恢复 turn，嵌套委派仍保留原根 turn。
 - 工具执行器把宿主配置中的 `scheduledTaskId`、`turnId` / `rootTurnId` 传给 `ToolContext`；这些值不来自模型参数，也不替代权限判断（`tool-executor.ts:executeToolUntraced`）。
-- 权限请求在循环内串行化（`permissionTail`），避免并发的权限弹窗和危险反思互相竞争；返回 `dangerReflection` 的结果会进入 `resolveDangerReflectionDecision`。
+- 权限请求在循环内串行化（`permissionTail`），避免并发的权限弹窗和危险反思互相竞争；返回 `dangerReflection` 的结果会进入 `resolveDangerReflectionDecision`。其余结果原样传递，不要复制或重新构造：工作树删除的授权凭证绑定在原始 `allow` 对象上。
 - `runReflectionLoop` 以嵌套 `agentLoop` 跑危险操作、计划和任务反思，`maxTurns` 被钳在 1–2，复用父请求历史、系统提示和完整工具声明以保持缓存前缀。反思工具的执行白名单独立于声明。`dangerReflectionGate` 仅在危险反思带请求号及确切的两个决策工具时生成宿主标记，供 [Responses 适配器](providers/adapters.md) 在请求末尾声明门状态；该标记不写回父会话。门的提问只能作为最后一条 `role: "user"` 输入追加（换个位置就破坏前缀），所以提示词必须自己声明“这条输入由运行时注入、不是用户消息”，否则对齐较强的模型会把门当成普通聊天内容而拒绝决策。反思里调用其他工具一律被 `tool-executor.ts` 拒绝，拒绝文案要求它停止核实、直接用决策工具做本轮决定。
 - 反思读到的行：父请求的行（`requestRows`），后接发起被审调用的那一步助手回复（`gateRows` → `loop-transcript.ts:withGatedStep`）。循环要等一步的工具都跑完才把这一步写进 transcript，所以没有这一步时审查者看不到它被要求审的调用，会以“会话里没有发起记录”为由拒绝。这一步里已出结果的调用带真实结果，被审的调用与尚未结束的调用带占位结果（`gatedCallPlaceholder`），每个 tool_use 都有回应，反思提示词才能作为下一条输入。重启恢复路径（`executePersistedToolAfterReflections`）用宿主从数据库重建的历史：那一步在其中，但被审的调用仍是未结束状态，未结束的调用不会投影给模型，所以先在副本上用同一个占位结果把它结掉（`loop-transcript.ts:withOpenCallSettled`），已结束的调用不动。
 - 普通危险反思最多两轮，第二轮统一附带同一请求号的纠错提醒；权限规则申请限一轮。`parseDangerReflectionTextFallback` 仅在无工具的完整答复结束时解析，随内部 `done` 传给观察者，不从诊断文本或中间轮次取授权。无有效决策时 `resolveDangerReflectionDecision` 按检查失败拒绝执行，用户接管除外。

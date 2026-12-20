@@ -469,7 +469,8 @@ export function InlinePermission({
 					c="dimmed"
 					mb={4}
 					style={
-						permission.toolName === "RemoveWorktree"
+						permission.toolName === "RemoveWorktree" ||
+						(permission.toolName === "Team" && permission.inputJson?.action === "cleanup")
 							? { whiteSpace: "pre-wrap", overflowWrap: "anywhere" }
 							: undefined
 					}

@@ -1,6 +1,6 @@
 {
-  "id": "74624f47-6da3-4f6c-82e9-6813f61c41a4",
-  "prevId": "17b7717a-26dc-4932-a37c-37b840a2a865",
+  "id": "4498b707-98ee-471a-9cef-63f5a4826166",
+  "prevId": "74624f47-6da3-4f6c-82e9-6813f61c41a4",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -15442,6 +15442,140 @@
         "ck_worktree_resource_config_bytes": {
           "name": "ck_worktree_resource_config_bytes",
           "value": "\"container_config\" is null or octet_length(\"container_config\") <= 16384"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.narrator_worktree_retirements": {
+      "name": "narrator_worktree_retirements",
+      "schema": "",
+      "columns": {
+        "operation_id": {
+          "name": "operation_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "device_id": {
+          "name": "device_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "worktree_path": {
+          "name": "worktree_path",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "repository_key": {
+          "name": "repository_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "scope_project_id": {
+          "name": "scope_project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "phase": {
+          "name": "phase",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "evidence": {
+          "name": "evidence",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "recovery_json": {
+          "name": "recovery_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "uq_worktree_retirement_path": {
+          "name": "uq_worktree_retirement_path",
+          "columns": [
+            {
+              "expression": "device_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "worktree_path",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_worktree_retirement_project": {
+          "name": "idx_worktree_retirement_project",
+          "columns": [
+            {
+              "expression": "scope_project_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_worktree_retirement_repository": {
+          "name": "idx_worktree_retirement_repository",
+          "columns": [
+            {
+              "expression": "device_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "repository_key",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "ck_worktree_retirement_phase": {
+          "name": "ck_worktree_retirement_phase",
+          "value": "\"phase\" in ('prepared', 'dispatching', 'git_removed')"
+        },
+        "ck_worktree_retirement_bytes": {
+          "name": "ck_worktree_retirement_bytes",
+          "value": "octet_length(\"recovery_json\") + octet_length(\"evidence\") <= 262144"
         }
       },
       "isRLSEnabled": false
