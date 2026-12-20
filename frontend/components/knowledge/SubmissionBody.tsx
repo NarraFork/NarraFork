@@ -7,7 +7,7 @@
  * Standalone: a full preview of the new entry. When the server cannot produce a patch,
  * show the permitted versions as plain text without recomputing a diff in the browser.
  */
-import { Group, Paper, SegmentedControl, Stack, Text } from "@mantine/core";
+import { Box, Group, Paper, SegmentedControl, Stack, Text } from "@mantine/core";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { KnowledgeSubmissionDetail } from "../../lib/api";
@@ -71,7 +71,12 @@ export function SubmissionBody({ submission }: { submission: SubmissionContent }
 									: "requestDiffUnavailable",
 							)}
 						</Text>
-						<pre
+						<Box
+							component="pre"
+							key={active}
+							role="region"
+							aria-label={t(rawLabels[active])}
+							tabIndex={0}
 							style={{
 								maxHeight: 520,
 								overflow: "auto",
@@ -80,7 +85,7 @@ export function SubmissionBody({ submission }: { submission: SubmissionContent }
 							}}
 						>
 							{(active === "preview" ? submission.proposedContent : baseline) || t("noContent")}
-						</pre>
+						</Box>
 					</>
 				) : active === "preview" ? (
 					submission.proposedContent ? (
