@@ -610,7 +610,7 @@ test("a display diff finishing at its deadline is rejected, not published", asyn
 	await act({ action: "init" });
 	const listId = await active();
 	const search = spyOn(Bun.diff, "hunks");
-	// Advance the clock on IPC delivery, without firing the real watchdog.
+	// The per-file deadline starts after ready. Advance only on the preview response.
 	let now = 0;
 	const clock = spyOn(performance, "now").mockImplementation(() => now);
 	const start = WorkerHandle.subprocess;
@@ -620,7 +620,7 @@ test("a display diff finishing at its deadline is rejected, not published", asyn
 			{
 				...options,
 				ipc(reply, child) {
-					now = 500;
+					if (reply !== "ready") now = 500;
 					options?.ipc?.(reply, child);
 				},
 			},
@@ -632,6 +632,7 @@ test("a display diff finishing at its deadline is rejected, not published", asyn
 		await expect(kernel.diff(listId, { path: "f" })).rejects.toMatchObject({
 			code: "GIT_STAGING_LIMIT",
 		});
+		expect(now).toBe(500);
 		expect(search).not.toHaveBeenCalled();
 	} finally {
 		search.mockRestore();
