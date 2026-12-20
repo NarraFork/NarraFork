@@ -27,7 +27,7 @@ keywords:
   - dropAllReasoning
   - codexModelProvider
 status: draft
-verified_at: f5e0925f443a80354323c3a69397b34fe38a1267
+verified_at: 40e1fe3d91fc184f831b9311ed713190d0fce3ae
 ---
 # 会话导入导出
 
@@ -40,6 +40,7 @@ verified_at: f5e0925f443a80354323c3a69397b34fe38a1267
 - GenUI 工具历史（含异步表单）在 CLI 会话交换中只用公开静态提示，不迁移可执行源码和工具回执，保留已清除的占位语义。检查原始工具名与映射标记，按调用关联结果，不能让孤立结果落到另一张卡。其他工具的输出通过 `toolOutputJson` 从 `narrator_tool_outputs` 旁表读取，导入时用 `writeToolOutputSync` 与调用行同事务写入。与管理员 ZIP 的原始历史迁移不是同一条路径。
 - Claude Code 和 Codex 导出中的独立表单答复、明确结束保留用户轮次，只给静态提示。识别原生标记或消息索引；旧包还可精确匹配同一转录中已读到的成功、未清除、≤8 KiB 的 GenUI 创建回执 ID。跨页保留 ID，子会话分开；不按 `form` 字段或正文猜测，保留已清除和编辑占位。
 - 导入落库（`import.ts`）：直接插入行而不走 `narratorPersistence` 的流式写入辅助（避免成百上千次广播），新建一个 standalone 叙述者并带 `imported` trait；每 200 条消息或 4 MiB 一个事务并让出事件循环；单个工具输出 > 512 KiB、单块 > 1 MiB 截断并标 `[truncated on import]`；压缩落成 `role:"system"` 的 compact 标记（引用 `isCompact=1`）；子代理落成 `type:"subagent"` 叙述者，挂在父 Agent 调用的 `tool_use` 下。导入的工具调用记为历史而非执行（`executionIdentityVersion: 0`、`executionAttempt: 0`），没有文件变更证据，回退与归因把它们当未追踪的旧行；唯一例外是拥有子代理的 Agent 调用须是已验证的 attempt-1 行。没有消息报 422 `SESSION_IMPORT_EMPTY`。
+- `insertRows` 按每批实际保留的消息和工具输入、输出，在写事务前计算字符统计；`finalizeNarrator` 同步记录最后一份摘要的字符数。压缩后占用估算因此能计入保留的导入历史，不必重新加载原始正文或图片。
 - 导入预算：单文件解压后 ≤ 64 MiB，一次导入所有文件合计 ≤ 128 MiB（共享 `DecodeBudget`，防压缩炸弹），单行 > 8 MiB 跳过并告警，子代理文件 ≤ 200；解码按 8ms 时间片让出事件循环；zstd 解压输出以剩余预算封顶（`jsonl.ts`、`scan.ts`）。每个用户同时只能有一个导入，否则 429 `SESSION_IMPORT_BUSY`；上传超限 413 `SESSION_TOO_LARGE`；PostgreSQL 后端整体拒绝，503 `POSTGRES_UNSUPPORTED`（在读请求体之前）。
 - 导出（`export.ts`）：经 `iterateNarratorTranscript` 只读分页读取（懒分叉历史不物化）；可恢复会话不能是节选，所以整份转录有硬上限 `SESSION_EXPORT_MAX_CHARS` = 32 MiB，超过就失败而不是产出中间缺一段的文件；工具输出按调用截到 512 KiB 并记 `truncated_output` 告警；子代理最多 200 个，图片最多 200 张、单张 ≤ 20 MiB；没有对话或没有工作目录都报错。
 - 写出（`sinks.ts`）：每个文件都新建、从不覆盖，中途失败会删掉本次已创建的文件，避免 CLI 列出缺子线程的会话；目标工作目录不存在照写但告警 `target_cwd_missing`；Codex 的共享索引只在支持原子追加的文件系统上追加，否则告警 `session_index_skipped`；路径全部由导出器算出，不接受客户端给的目的路径。

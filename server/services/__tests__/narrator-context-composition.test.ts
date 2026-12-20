@@ -125,6 +125,72 @@ test("a request pin stays put after later messages arrive", async () => {
 	expect(shown.segments.some((segment) => segment.chars === 50)).toBe(false);
 });
 
+test("compact calibration keeps each request's token/character pair and counts the live tail", async () => {
+	const startedAt = "2026-10-05T00:00:00Z";
+	await service.storeFinalUsage("n", {
+		requestId: "measured",
+		startedAt,
+		source: "usage",
+		percentage: 50,
+		contextWindow: 1000,
+		occupiedTokens: 500,
+		inputCharacters: { totalChars: 2000, systemChars: 50, toolsChars: 20 },
+		composition: null,
+	});
+	database.run("UPDATE narrators SET context_summary_chars=15 WHERE id='n'");
+	message("old", 1, [{ category: "user", chars: 100 }]);
+	await service.freezeForRequest(
+		"n",
+		{ totalChars: 3000, systemChars: 51, toolsChars: 22 },
+		"next",
+		startedAt,
+		15,
+	);
+	const basis = await service.compactBasis("n");
+	expect(basis).toEqual({
+		tokensPerChar: 0.25,
+		systemChars: 36,
+		toolsChars: 22,
+	});
+	message("boundary", 2, [], "system");
+	database.run("UPDATE narrator_message_refs SET is_compact=1 WHERE message_id='boundary'");
+	database.run("UPDATE narrators SET context_summary_chars=17 WHERE id='n'");
+	message("new", 3, [{ category: "user", chars: 70 }]);
+	expect((await service.get("n")).totalChars).toBe(173);
+	expect(await service.liveCharacters("n")).toMatchObject({ summaryChars: 17, historyChars: 70 });
+	await service.flushUsage("n");
+	expect((await service.compactBasis("n")).tokensPerChar).toBeUndefined();
+});
+
+test("a multimodal prompt is not a measure of token density for retained text", async () => {
+	await service.storeFinalUsage("n", {
+		requestId: "with-image",
+		startedAt: "2026-10-05T00:00:00Z",
+		source: "usage",
+		percentage: 50,
+		contextWindow: 20_000,
+		occupiedTokens: 10_000,
+		inputCharacters: { totalChars: 20_000, systemChars: 1000, toolsChars: 200, hasMedia: true },
+		composition: null,
+	});
+	expect(await service.compactBasis("n")).toEqual({
+		tokensPerChar: undefined,
+		systemChars: 1000,
+		toolsChars: 200,
+	});
+});
+
+test("never publishes a partial compact estimate when history exceeds the viewer limit", async () => {
+	for (let i = 0; i < 17; i++) {
+		message(
+			`m${i}`,
+			i,
+			Array.from({ length: 256 }, () => ({ category: "user", chars: 1 })),
+		);
+	}
+	expect(await service.liveCharacters("n")).toBeNull();
+});
+
 test("request pin retains tool attribution after flush, without leaking payloads or changing totals", async () => {
 	const { countInputCharacters } = await import("../../lib/agent/input-characters");
 	const counts = await countInputCharacters(

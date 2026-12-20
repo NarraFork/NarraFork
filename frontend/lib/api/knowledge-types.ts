@@ -380,8 +380,10 @@ export interface KnowledgeSubmissionHistoryItem {
 
 /** `GET /submissions/:id`: the request page's whole payload. */
 export interface KnowledgeSubmissionDetail extends KnowledgeSubmission {
-	/** Unified diff base → proposed. */
-	diff: string;
+	/** Unified diff base → proposed. Null means unavailable, not an empty change. */
+	diff: string | null;
+	/** Only present when the diff could not be generated. */
+	diffUnavailable?: string;
 	/** The fork point the proposal was made against ("" for standalone). */
 	baseContent: string;
 	/** Current main; null for standalone or when the caller cannot read the entry. */
