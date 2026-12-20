@@ -64,6 +64,7 @@ export interface ComputeLayoutOptions {
 	isExpanded?: (key: string) => boolean | undefined;
 	/** Reader opted out of the body preview; distinct from opening the card. */
 	isTextExpanded?: AdapterContext["isTextExpanded"];
+	reasoningStepRange?: AdapterContext["reasoningStepRange"];
 	isLodUserOverride?: (key: string) => boolean;
 	showEarlier?: (key: string) => boolean;
 	expandedRows?: (key: string) => readonly number[];
@@ -182,6 +183,7 @@ export function computePretextVListLayout(
 		lod: opts.lod,
 		isExpanded: opts.isExpanded,
 		isTextExpanded: opts.isTextExpanded,
+		reasoningStepRange: opts.reasoningStepRange,
 		isLodUserOverride: opts.isLodUserOverride,
 		showEarlier: opts.showEarlier,
 		expandedRows: opts.expandedRows,

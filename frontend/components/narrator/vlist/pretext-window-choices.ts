@@ -1,12 +1,22 @@
 import { messageBody } from "@shared/narrator-blocks/message-blocks";
+import { usesStructuredReasoning } from "@shared/pretext-layout/reasoning-segments";
 import { STREAMING_MESSAGE_ID } from "@shared/pretext-layout/streaming-live-blocks";
 import type { MessageSegmentationCache, RenderSegment } from "../message/message-segments";
 import { isNestedRow } from "../message/nested-rows";
 import type { ContentBlock, NarratorMsg } from "../narrator-panel-types";
-import { isRoundHeadMessage } from "../trace/render-units";
+import {
+	type ActivityInput,
+	type ActivityReasoningInput,
+	isRoundHeadMessage,
+} from "../trace/render-units";
 import type { BuildPretextDocumentLayoutOptions } from "./pretext-document-layout";
 import type { BuiltPretextLayoutManifest } from "./pretext-layout-manifest";
-import { isConnectableCardSpec, type PublishedCardFrame } from "./segment-adapter";
+import {
+	type AdapterContentBlock,
+	isConnectableCardSpec,
+	type PublishedCardFrame,
+	restoredReasoningSteps,
+} from "./segment-adapter";
 import { chipKeyOf, TEAM_TOOL_NAME } from "./team-conversation-transform";
 import { isSpecTasksToolCall } from "./vlist-spec-tasks-pin";
 
@@ -21,6 +31,10 @@ interface BlockChoice {
 	occurrence: number;
 	pinned?: boolean;
 	keepTeamCard?: boolean;
+	/** Visible rows kept in a warm trace's leading 'earlier' control. */
+	visibleSuffix?: number;
+	/** Original body preference and step range, not a copy of the run text. */
+	restoredSteps?: { count: number; offset: number; runId?: string };
 }
 
 interface WindowChoices {
@@ -145,6 +159,9 @@ function captureWindow(
 				id,
 				ledgerId: block.tcId,
 				occurrence,
+				// Full-text choices are reader-owned and survive LOD changes. Only
+				// the visual cut and publication batches are reselected.
+				restoredSteps: prior?.restoredSteps,
 				batch: options.isolateRestoredRows ? restoredBatch-- : next.batch,
 			};
 			choices.push(choice);
@@ -168,10 +185,68 @@ export function prepareWindowChoices(
 	if (!owner) return undefined;
 	const previous = committed.get(owner);
 	const next = captureWindow(messages, options, previous);
+	const restoring =
+		!!options.isolateRestoredRows && (!previous || previous.narratorId !== next.narratorId);
 	return {
 		frames: next.frames.size ? next.frames : undefined,
 		recent: next.recent,
 		finished: next.finished,
+		restoring,
+		// The logical grouper already removed invisible text and separated
+		// auxiliary rows, cards and answers. Never infer runs from raw adjacency.
+		captureReasoningRuns(items: readonly ActivityInput[]) {
+			if (!restoring) return;
+			for (let end = items.length; end > 0; ) {
+				const last = items[end - 1];
+				if (last.kind !== "reasoning" || !last.stableKeyOffset) {
+					end--;
+					continue;
+				}
+				const first = end - 1 - last.stableKeyOffset;
+				const choices = next.blocks.get(last.msg.id);
+				// stableKeyOffset is the offset within this grouper-owned run.
+				const run = items.slice(first, end) as ActivityReasoningInput[];
+				end = first;
+				if (!choices) continue;
+				const head = choices[run[0].blockIndex];
+				if (!head) continue;
+				const owners = usesStructuredReasoning(last.msg.model)
+					? restoredReasoningSteps(run.map((item) => item.block as unknown as AdapterContentBlock))
+							.owners
+					: undefined;
+				let offset = 0;
+				for (const [i, item] of run.entries()) {
+					const choice = choices[item.blockIndex];
+					choice.batch = head.batch;
+					if (!owners) continue;
+					const start = offset;
+					while (owners[offset] === i) offset++;
+					choice.restoredSteps = { count: offset - start, offset: start, runId: head.id };
+				}
+			}
+		},
+		// Only the hidden prefix shares a fold control. The visible blocks retain
+		// their own batches, so inserting B between A and C cannot resize either.
+		shareFold(items: readonly { msg: NarratorMsg; blockIndex: number }[], visibleSuffix?: number) {
+			if (!restoring) return;
+			const first = items[0];
+			const prefix = next.blocks.get(first.msg.id)?.[first.blockIndex];
+			if (!prefix) return;
+			let remaining = visibleSuffix;
+			for (let i = items.length - 1; i >= 0; i--) {
+				const item = items[i];
+				const choice = next.blocks.get(item.msg.id)?.[item.blockIndex];
+				if (!choice) continue;
+				choice.batch = prefix.batch;
+				if (remaining == null) continue;
+				choice.visibleSuffix = Math.min(remaining, choice.restoredSteps?.count ?? remaining);
+				remaining -= choice.visibleSuffix;
+			}
+		},
+		visibleSuffix: (messageId: string, index: number) =>
+			next.blocks.get(messageId)?.[index]?.visibleSuffix,
+		restoredSteps: (messageId: string, index: number) =>
+			next.blocks.get(messageId)?.[index]?.restoredSteps,
 		layoutBatch: (messageId: string, index: number) =>
 			next.blocks.get(messageId)?.[index]?.batch ?? (messageId === STREAMING_MESSAGE_ID ? -1 : 0),
 		occurrence: (messageId: string, index: number) =>

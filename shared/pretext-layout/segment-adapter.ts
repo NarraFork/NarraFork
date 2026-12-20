@@ -656,6 +656,15 @@ export type AdapterActivityInput =
 			stableKeyBase?: string;
 			/** This block's offset inside its run (rows of one run share the base). */
 			stableKeyOffset?: number;
+			/** A warm frame may own only some of a joined run's steps. */
+			restoredSteps?: {
+				rows: ReasoningSegment[];
+				offset: number;
+				lastBlockIndex: number;
+				stepCount: number;
+				startsWithProse: boolean;
+				translatedRunText: string | null;
+			};
 	  }
 	| {
 			kind: "tool";
@@ -892,6 +901,8 @@ export type AdapterRenderUnit =
 			sourceMessages: AdapterMessage[];
 			/** The L1 fold of one finished round; absent on every other unit. */
 			roundFold?: AdapterRoundFold;
+			/** A restored earlier-toggle owns only its prefix, not the following independent rows. */
+			visibleSuffix?: number;
 	  }
 	/**
 	 * A ready-made element supplied by an opt-in host transform (the team page's chips and
@@ -969,7 +980,7 @@ export interface ElementSpec {
 	 * part of `data`/`opts`: height- and cache-neutral.
 	 */
 	lifecycleId?: string;
-	/** Body-only aliases for folded reasoning rows. Never replaces visual/selection identities. */
+	/** Body-only aliases shared by folded and standalone steps, not visual identities. */
 	textBodyPreferences?: Readonly<Record<string, TextBodyPreference>>;
 }
 
@@ -1018,6 +1029,28 @@ function adapterTextExpanded(
 	return ctx.isTextExpanded?.(textExpansionStateKey(specKey, lifecycleId), bodyKey) ?? false;
 }
 
+/** The durable full-body address survives a repaired gap and a new LOD.
+ * A new leading paragraph belongs to the repaired run, not the old one. */
+function reasoningBodyAlias(
+	ctx: AdapterContext,
+	messageId: string | undefined,
+	first: number,
+	last: number,
+	stepCount: number,
+	startsWithProse: boolean,
+	lifecycleId?: string,
+) {
+	if (!messageId || !lifecycleId || !ctx.reasoningStepRange) return;
+	const start = ctx.reasoningStepRange(messageId, first);
+	if (!start?.runId || `blk:${start.runId}` === lifecycleId) return;
+	const end = ctx.reasoningStepRange(messageId, last);
+	if (end?.runId !== start.runId) return;
+	const extra = stepCount - (end.offset + end.count - start.offset);
+	if (extra !== 0 && !(extra === 1 && startsWithProse)) return;
+	const specKey = textExpansionStateKey("", `blk:${start.runId}`);
+	return (step: number): TextBodyPreference | undefined =>
+		step < extra ? undefined : { specKey, bodyKey: `seg${start.offset + step - extra}` };
+}
 export interface AdapterContext {
 	lod: RenderLod;
 	/** Explicit opt-in; absent/false preserves the historical projection. */
@@ -1029,6 +1062,10 @@ export interface AdapterContext {
 	isExpanded?: (key: string) => boolean | undefined;
 	/** Full body expansion; separate from the surrounding card's fold. */
 	isTextExpanded?: (specKey: string, bodyKey?: string) => boolean;
+	reasoningStepRange?: (
+		messageId: string,
+		blockIndex: number,
+	) => { count: number; offset: number; runId?: string } | undefined;
 	/** L3 / L4 explicit click override, separate from normal opened state. */
 	isLodUserOverride?: (key: string) => boolean;
 	showEarlier?: (key: string) => boolean;
@@ -2406,12 +2443,32 @@ function adaptMessage(
 			// A run is identified by its FIRST block, the same block the fold's
 			// `activityUnitKey` and `reasoningRowIdentity` anchor on.
 			if (hasStructuredReasoning(parsed)) {
+				const alias = reasoningBodyAlias(
+					ctx,
+					msg.id,
+					bi,
+					runIndices[runIndices.length - 1],
+					parsed.length,
+					parsed[0]?.title == null,
+					lifecycleId,
+				);
+				const preferences: Record<string, TextBodyPreference> = {};
+				const textExpandedKeys = parsed.flatMap((_, index) => {
+					const bodyKey = `seg${index}`;
+					const owner = alias?.(index);
+					if (owner) preferences[bodyKey] = owner;
+					const expanded = owner
+						? ctx.isTextExpanded?.(owner.specKey, owner.bodyKey)
+						: adapterTextExpanded(ctx, key, bodyKey, lifecycleId);
+					return expanded ? [bodyKey] : [];
+				});
 				specs.push({
 					kind: "reasoning-steps",
 					key,
 					...directTranslation,
 					...(stepEvidence.length ? { reasoningTranslationEvidence: stepEvidence } : {}),
 					...(lifecycleId ? { lifecycleId } : {}),
+					...(alias ? { textBodyPreferences: preferences } : {}),
 					data: reasoningStepsData(
 						parsed,
 						streaming,
@@ -2439,9 +2496,7 @@ function adaptMessage(
 					opts: {
 						showEarlier: ctx.showEarlier?.(key) ?? false,
 						expandedIndices: ctx.expandedRows?.(key) ?? [],
-						textExpandedKeys: parsed.flatMap((_, index) =>
-							adapterTextExpanded(ctx, key, `seg${index}`, lifecycleId) ? [`seg${index}`] : [],
-						),
+						textExpandedKeys,
 					},
 				});
 			} else {
@@ -6103,7 +6158,11 @@ function adaptActivityItems(
 				.map((entry) => entry.block)
 				.filter((b): b is AdapterContentBlock => !!b);
 			const text = canonicalReasoningRunText(runBlocks);
-			const translatedRunText = canonicalReasoningRunTranslation(runBlocks);
+			// A restored slice already contains the joined parse. Refeeding its
+			// continuation blocks here would parse them again under a different run key.
+			const translatedRunText = item.restoredSteps
+				? item.restoredSteps.translatedRunText
+				: canonicalReasoningRunTranslation(runBlocks);
 			// The LIVE row is re-adapted on every stream delta (that is the cost of
 			// folding live content into the trace — see render-units.ts), and the plain
 			// parser is O(len), so a long reasoning stream would be O(len²) over the
@@ -6124,28 +6183,40 @@ function adaptActivityItems(
 			// `liveTail`, and the row keeps its key across the hand-off — so the instant
 			// the turn persists the SAME row gains its chevron.
 			const isLiveParse = isStreamingReasoningItem(item);
-			const parsed: ReasoningSegment[] = !usesStructuredReasoning(item.msg?.model)
-				? [
-						{
-							title: null,
-							body: isLiveParse ? text.slice(0, TITLE_MAX_CHARS) : text,
-							isEmpty: text.length === 0,
-						},
-					]
-				: isLiveParse
-					? parseStreamingReasoningTitles(`${traceKey}|${reasoningRowKeyBase(item)}`, text)
-					: (ctx.resolveReasoningSegments ?? parseReasoningSegments)(text);
+			const parsed: ReasoningSegment[] =
+				item.restoredSteps?.rows ??
+				(!usesStructuredReasoning(item.msg?.model)
+					? [
+							{
+								title: null,
+								body: isLiveParse ? text.slice(0, TITLE_MAX_CHARS) : text,
+								isEmpty: text.length === 0,
+							},
+						]
+					: isLiveParse
+						? parseStreamingReasoningTitles(`${traceKey}|${reasoningRowKeyBase(item)}`, text)
+						: (ctx.resolveReasoningSegments ?? parseReasoningSegments)(text));
 			const rows =
 				parsed.length > 0
 					? parsed
 					: [{ title: null, body: text, isEmpty: text.trim().length === 0 }];
 			reasoningCount += rows.length;
 			const identity = reasoningRowIdentity(item);
-			const keyBase = reasoningRowKeyBase(item);
-			// Match the high-LOD run's FIRST block and seg ordinal, not the trace's
-			// lifecycle: one trace may contain several independent reasoning runs.
+			const keyBase = item.restoredSteps ? "r-restored" : reasoningRowKeyBase(item);
+			const restored = item.restoredSteps;
 			const bodyLifecycleId = contentBlockLifecycleId(item.block);
-			const structuredBody = hasStructuredReasoning(parsed);
+			const structuredBody = restored != null || hasStructuredReasoning(parsed);
+			const alias = structuredBody
+				? reasoningBodyAlias(
+						ctx,
+						item.msg?.id,
+						item.blockIndex ?? 0,
+						restored?.lastBlockIndex ?? runItems[runItems.length - 1].blockIndex ?? 0,
+						restored?.stepCount ?? rows.length,
+						restored?.startsWithProse ?? rows[0]?.title == null,
+						bodyLifecycleId,
+					)
+				: undefined;
 			// Visual live state is per BLOCK, not per message: a reasoning run that the
 			// answer text or a tool call already followed is finished, and must settle
 			// immediately rather than shimmer until the turn persists.
@@ -6160,11 +6231,15 @@ function adaptActivityItems(
 			// thing the tail exists to look past. The end of `text` is the end of the
 			// last step, i.e. the newest characters.
 			const liveTail = streaming ? resolveReasoningLiveTail(text) : null;
-			for (const [index, row] of rows.entries()) {
-				const isLast = index === rows.length - 1;
-				const rowKey = `${keyBase}-step-${index}`;
+			for (const [localIndex, row] of rows.entries()) {
+				const index = localIndex + (item.restoredSteps?.offset ?? 0);
+				const isLast = localIndex === rows.length - 1;
+				// Expansion belongs to the frame, not the joined run. After a
+				// repair the right fragment is itself a new run starting at 0.
+				// Only cross-LOD identities below use the canonical step index.
+				const rowKey = `${keyBase}-step-${localIndex}`;
 				if (bodyLifecycleId) {
-					textBodyPreferences[rowKey] = {
+					textBodyPreferences[rowKey] = alias?.(index) ?? {
 						specKey: textExpansionStateKey(traceKey, bodyLifecycleId),
 						bodyKey: structuredBody ? `seg${index}` : undefined,
 					};
@@ -6337,6 +6412,86 @@ function isRecentActivityUnit(items: AdapterActivityInput[], ctx: AdapterContext
  */
 export const ADAPTER_ACTIVITY_MAX_VISIBLE = 10;
 
+function foldsActivityByDefault(
+	items: AdapterActivityInput[],
+	ctx: AdapterContext,
+	roundFold?: AdapterRoundFold,
+): boolean {
+	return ctx.lod === 1 && (roundFold !== undefined || !isRecentActivityUnit(items, ctx));
+}
+
+export function restoredReasoningSteps(blocks: readonly AdapterContentBlock[]) {
+	// Use the joined parser, including placeholders and title-only steps.
+	// A block starting with continuation prose may own no step at all.
+	const ends: number[] = [];
+	let offset = 0;
+	for (const block of blocks) {
+		const length = (block.thinking ?? block.text ?? "").length;
+		if (length) offset += (offset ? 2 : 0) + length;
+		ends.push(offset);
+	}
+	const owners: number[] = [];
+	let owner = 0;
+	const steps = parseReasoningSegments(canonicalReasoningRunText(blocks), undefined, (start) => {
+		while (owner < ends.length - 1 && start >= ends[owner]) owner++;
+		owners.push(owner);
+	});
+	return {
+		steps,
+		owners,
+		get translatedRunText() {
+			return canonicalReasoningRunTranslation(blocks);
+		},
+	};
+}
+
+/** Select the cold-open fold before isolating restored neighbours. Look at
+ * at most the visible suffix, without adapting hidden tools, their payloads
+ * or permission forms twice. Transient overrides apply only at render time. */
+export function restoredActivityFold(
+	items: AdapterActivityInput[],
+	ctx: AdapterContext,
+	roundFold?: AdapterRoundFold,
+): { end: number; visibleSuffix?: number } | undefined {
+	if (foldsActivityByDefault(items, ctx, roundFold)) return { end: items.length };
+	let remaining = ADAPTER_ACTIVITY_MAX_VISIBLE;
+	let end = items.length;
+	while (end > 0) {
+		if (!remaining) return { end, visibleSuffix: 0 };
+		const item = items[end - 1];
+		if (item.kind !== "reasoning") {
+			remaining--;
+			end--;
+			continue;
+		}
+		// A run's first block emits all its steps. Keep a crossing run in
+		// the control, with exactly the remaining visible slots.
+		const start = end - 1 - (item.stableKeyOffset ?? 0);
+		let rows = 1;
+		if (usesStructuredReasoning(item.msg?.model)) {
+			const first = items[start];
+			const range = ctx.reasoningStepRange;
+			const left = first.msg?.id && range?.(first.msg.id, first.blockIndex ?? 0);
+			const right = item.msg?.id && range?.(item.msg.id, item.blockIndex ?? 0);
+			if (left && right && left.runId === right.runId) {
+				rows = right.offset + right.count - left.offset || 1;
+			} else {
+				const blocks: AdapterContentBlock[] = [];
+				for (let i = start; i < end; i++) {
+					const part = items[i];
+					if (part.kind === "reasoning" && part.block) blocks.push(part.block);
+				}
+				rows =
+					(ctx.resolveReasoningSegments ?? parseReasoningSegments)(
+						canonicalReasoningRunText(blocks),
+					).length || 1;
+			}
+		}
+		if (rows > remaining) return { end, visibleSuffix: remaining };
+		remaining -= rows;
+		end = start;
+	}
+}
 /** Adapt a cross-segment activity unit. The input is typed so source order and
  * message ownership survive the fold, including L4 recency and stable toggles. */
 export function adaptActivityUnit(
@@ -6344,20 +6499,24 @@ export function adaptActivityUnit(
 	key: string,
 	ctx: AdapterContext,
 	roundFold?: AdapterRoundFold,
+	visibleSuffix?: number,
 ): ElementSpec {
 	const activity = adaptActivityItems(items, ctx, key);
-	// A row drilled open for a live permission form must be ON SCREEN, or the request
-	// the narrator is blocked on has no visible controls at all: neither behind the L1
-	// header fold nor in the hidden "earlier" range of a long trace. Both overrides
-	// last only as long as the request does, and neither touches the reader's stored
-	// fold state.
-	const hasPinnedRow = activity.pinnedRowIndices.length > 0;
-	const firstVisibleIndex = Math.max(0, activity.traceItems.length - ADAPTER_ACTIVITY_MAX_VISIBLE);
-	const pinnedRowHidden = activity.pinnedRowIndices.some((index) => index < firstVisibleIndex);
+	const firstVisibleIndex = Math.max(
+		0,
+		activity.traceItems.length - (visibleSuffix ?? ADAPTER_ACTIVITY_MAX_VISIBLE),
+	);
 	const hasOpenedRow = ctx.compactAuxiliaryContent === true && activity.expandedIndices.length > 0;
-	const openedRowHidden =
-		ctx.compactAuxiliaryContent === true &&
-		activity.expandedIndices.some((index) => index < firstVisibleIndex);
+	// Neither a pending permission nor a reader-opened auxiliary row may
+	// disappear behind the default fold or its earlier-toggle.
+	const collapsed =
+		!activity.pinnedRowIndices.length &&
+		!hasOpenedRow &&
+		foldsActivityByDefault(items, ctx, roundFold);
+	const showEarlier =
+		activity.pinnedRowIndices.some((index) => index < firstVisibleIndex) ||
+		(hasOpenedRow && activity.expandedIndices.some((index) => index < firstVisibleIndex)) ||
+		(ctx.showEarlier?.(key) ?? false);
 	const auxiliaryCount = items.filter((item) => item.kind === "auxiliary").length;
 	const failureCount = activity.traceItems.filter(
 		(row) => row.status != null && ["fail", "error", "failed"].includes(row.status),
@@ -6403,13 +6562,10 @@ export function adaptActivityUnit(
 		opts: {
 			// L1 folds history behind the header but keeps the current run's rows on
 			// screen, so live activity stays readable at the simplest level.
-			collapsed:
-				ctx.lod === 1 &&
-				!hasPinnedRow &&
-				!hasOpenedRow &&
-				(roundFold !== undefined || !isRecentActivityUnit(items, ctx)),
+			collapsed,
+			...(visibleSuffix != null ? { visibleSuffix } : {}),
 			itemsOpened: ctx.isExpanded?.(key) ?? false,
-			showEarlier: pinnedRowHidden || openedRowHidden || (ctx.showEarlier?.(key) ?? false),
+			showEarlier,
 			// Derived while the rows were emitted, never resolved a second time — see
 			// adaptActivityItems on why a stored index cannot survive a live run.
 			expandedIndices: activity.expandedIndices,
@@ -6511,7 +6667,7 @@ export function adaptRenderUnits(
 		previousBatch = batch;
 		const unitFirstIndex = out.length;
 		if (unit.kind === "activity") {
-			out.push(adaptActivityUnit(unit.items, unit.key, ctx, unit.roundFold));
+			out.push(adaptActivityUnit(unit.items, unit.key, ctx, unit.roundFold, unit.visibleSuffix));
 			previousCard = undefined;
 		} else if (unit.kind === "element") {
 			out.push(unit.spec);
