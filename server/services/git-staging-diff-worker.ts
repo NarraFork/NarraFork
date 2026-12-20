@@ -42,16 +42,18 @@ process.on("message", ({ id, command, payload }: DiffRequest) => {
 		const value = Reflect.apply(commands[command], undefined, args);
 		response = { id, payload: encodeDiff(value) };
 	} catch (error) {
-		response = {
-			id,
-			code:
-				error instanceof GitStagingKernelError
-					? error.code
-					: error instanceof TextOwnershipError
-						? "GIT_STAGING_UNAVAILABLE"
-						: "GIT_STAGING_WORKER_UNAVAILABLE",
-			message: (error instanceof Error ? error.message : String(error)).slice(0, 2048),
-		};
+		const message = (error instanceof Error ? error.message : String(error)).slice(0, 2048);
+		response =
+			error instanceof TextOwnershipError
+				? { id, ownershipCode: error.code, message }
+				: {
+						id,
+						code:
+							error instanceof GitStagingKernelError
+								? error.code
+								: "GIT_STAGING_WORKER_UNAVAILABLE",
+						message,
+					};
 	}
 	process.send?.(response);
 });

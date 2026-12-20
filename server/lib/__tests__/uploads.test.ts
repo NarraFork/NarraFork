@@ -533,7 +533,7 @@ describe("uploads helpers", () => {
 			const body = new FormData();
 			body.append(
 				"images",
-				new File([fileBytes(pngHeader(16, 16))], "image.jpg", { type: "image/png" }),
+				new File([fileBytes(pngHeader(16, 16))], "image.jpg", { type: "image/jpeg" }),
 			);
 			const parsed = await new Request("http://localhost", { method: "POST", body }).formData();
 			const file = parsed.get("images") as File;

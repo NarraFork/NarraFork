@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import * as compiled from "../../lib/compiled-worker";
 import { WorkerHandle } from "../../lib/worker-runtime/lifecycle";
+import { TextOwnershipError } from "../git-changelist-ownership";
 import { GitStagingDiffProcess } from "../git-staging-diff-process";
 import { closeGitStagingWorkers, executeGitStagingWork } from "../git-staging-lists-service";
 import { observeStagingChildren } from "../git-staging-process";
@@ -86,6 +87,19 @@ test("a lazy CPU child handles every gap and file, preserving UTF-16 and line en
 		[events[0][0], true],
 		[events[0][0], false],
 	]);
+});
+
+test("a child ownership budget failure retains its error class and code across IPC", async () => {
+	const assertIsolated = watchCaller();
+	const child = new GitStagingDiffProcess();
+	try {
+		const result = child.run("create", { ...input, limits: { timeoutMs: 0 } });
+		await expect(result).rejects.toBeInstanceOf(TextOwnershipError);
+		await expect(result).rejects.toMatchObject({ code: "diffBudgetExceeded" });
+		assertIsolated();
+	} finally {
+		await child.close();
+	}
 });
 
 test("slow startup does not spend the first diff budget or receive work before ready", async () => {

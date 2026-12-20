@@ -7,7 +7,12 @@
 import { afterAll, afterEach, describe, expect, spyOn, test } from "bun:test";
 import { MantineProvider } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	defaultScheduler,
+	notifyManager,
+	QueryClient,
+	QueryClientProvider,
+} from "@tanstack/react-query";
 import { createInstance } from "i18next";
 import { parseHTML } from "linkedom";
 import { act } from "react";
@@ -31,6 +36,7 @@ const originals = keys.map(
 	(key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const,
 );
 afterAll(() => {
+	notifyManager.setScheduler(defaultScheduler);
 	for (const [key, descriptor] of originals) {
 		if (descriptor) Object.defineProperty(globalThis, key, descriptor);
 		else Reflect.deleteProperty(globalThis, key);
@@ -70,8 +76,10 @@ async function mount(
 	});
 	const i18n = await i18nFor(lng);
 	const root = createRoot(window.document.getElementById("root") as unknown as Element);
-	// The project as read: 合并 shows only to people who may write to it.
+	// Deliver mutation notifications within async act, before linkedom is torn down.
+	notifyManager.setScheduler(queueMicrotask);
 	const client = new QueryClient();
+	// The project as read: 合并 shows only to people who may write to it.
 	client.setQueryData(["projects", "p"], { id: "p", canWrite });
 	act(() => {
 		root.render(

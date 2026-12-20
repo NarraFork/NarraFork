@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { GIT_STAGING_LIMITS } from "../../shared/git-staging-lists";
 import { isCompiledRuntime } from "../lib/runtime-target";
 import { WorkerHandle } from "../lib/worker-runtime/lifecycle";
-import { TEXT_DIFF_TIMEOUT_MS } from "./git-changelist-ownership";
+import { TEXT_DIFF_TIMEOUT_MS, TextOwnershipError } from "./git-changelist-ownership";
 import type { DiffCommands } from "./git-staging-diff-worker";
 import { GitStagingKernelError, reportStagingChild } from "./git-staging-process";
 
@@ -14,6 +14,7 @@ export interface DiffRequest {
 }
 export type DiffResponse =
 	| { id: number; payload: Buffer }
+	| { id: number; ownershipCode: TextOwnershipError["code"]; message: string }
 	| { id: number; code: string; message: string };
 
 // One in-flight file: a 64 MiB ownership snapshot plus its commit mapping and new text.
@@ -130,6 +131,8 @@ export class GitStagingDiffProcess {
 				handle.resource.send({ id, command, payload } satisfies DiffRequest);
 			});
 			if (performance.now() >= deadline) throw timeout();
+			if ("ownershipCode" in reply)
+				throw new TextOwnershipError(reply.ownershipCode, reply.message);
 			if ("code" in reply) throw new GitStagingKernelError(reply.code, reply.message);
 			const value = decodeDiff(reply.payload);
 			if (command === "preview" ? typeof value !== "string" : !value || typeof value !== "object")
@@ -140,7 +143,8 @@ export class GitStagingDiffProcess {
 			return value as ReturnType<DiffCommands[K]>;
 		} catch (error) {
 			await this.close();
-			if (error instanceof GitStagingKernelError) throw error;
+			if (error instanceof GitStagingKernelError || error instanceof TextOwnershipError)
+				throw error;
 			throw unavailable(error instanceof Error ? error.message : String(error));
 		} finally {
 			this.pending = undefined;
