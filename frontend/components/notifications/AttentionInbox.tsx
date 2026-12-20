@@ -444,8 +444,8 @@ export default function AttentionInbox({ onClose, active, backRef }: Props) {
 				<div hidden={!!round}>
 					<Stack gap={4} mt="md">
 						<Divider />
-						<QuestionLifecycleGroup filter="pending" compact />
-						<QuestionLifecycleGroup filter="history" compact />
+						<QuestionLifecycleGroup filter="pending" />
+						<QuestionLifecycleGroup filter="history" />
 					</Stack>
 				</div>
 			</div>

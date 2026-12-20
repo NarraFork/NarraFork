@@ -13,6 +13,7 @@ import { useEffect } from "react";
 import { api } from "../lib/api";
 import { ApiError } from "../lib/api/client";
 import { narratorWSManager } from "../lib/narrator-ws-manager";
+import { asyncQuestionsQueryKey, globalQuestionsQueryKey } from "./useAsyncQuestions";
 
 export const humanAttentionQueryKey = ["human-attention"] as const;
 export const humanAttentionListKey = [...humanAttentionQueryKey, "list"] as const;
@@ -71,9 +72,9 @@ function retainListener(client: QueryClient) {
 }
 
 /** Summaries only. A next cursor means the displayed count is a lower bound. */
-export function useHumanAttention(enabled = true) {
+export function useHumanAttention() {
 	const client = useQueryClient();
-	useEffect(() => (enabled ? retainListener(client) : undefined), [client, enabled]);
+	useEffect(() => retainListener(client), [client]);
 	return useInfiniteQuery({
 		queryKey: humanAttentionListKey,
 		queryFn: ({ pageParam, signal }) =>
@@ -83,28 +84,26 @@ export function useHumanAttention(enabled = true) {
 			),
 		initialPageParam: null as string | null,
 		getNextPageParam: (page) => page.nextCursor ?? undefined,
-		enabled,
 		staleTime: 30_000,
 		retry: false,
 	});
 }
 
-export function useHumanAttentionDetail(id: string, enabled = true) {
+export function useHumanAttentionDetail(id: string) {
 	const client = useQueryClient();
 	const query = useQuery({
 		queryKey: humanAttentionDetailKey(id),
 		queryFn: ({ signal }) => api.getHumanAttentionDetail(id, signal),
-		enabled,
 		staleTime: 0,
 		gcTime: 30_000,
 		retry: false,
 	});
 	useEffect(() => {
 		// Never invalidate this failed detail again: that would create a 404 refetch loop.
-		if (enabled && isAttentionGone(query.error)) {
+		if (isAttentionGone(query.error)) {
 			void client.invalidateQueries({ queryKey: humanAttentionListKey });
 		}
-	}, [client, enabled, query.error]);
+	}, [client, query.error]);
 	return query;
 }
 
@@ -114,34 +113,16 @@ export function loadedHumanAttentionItems(pages: readonly HumanAttentionPage[] =
 	return [...byId.values()].sort((a, b) => Number(b.blocking) - Number(a.blocking));
 }
 
-export function groupHumanAttentionByScope<
-	T extends {
-		narratorId: string;
-		parentNarratorId?: string | null;
-		rootNarratorId?: string | null;
-	},
->(items: readonly T[], currentNarratorId?: string): { current: T[]; others: T[] } {
-	const current: T[] = [];
-	const others: T[] = [];
-	for (const item of items) {
-		const isCurrent =
-			currentNarratorId &&
-			[item.narratorId, item.parentNarratorId, item.rootNarratorId].includes(currentNarratorId);
-		(isCurrent ? current : others).push(item);
-	}
-	return { current, others };
-}
-
 /** Success AND failure reconcile the authority; never optimistically remove a decision. */
 export function invalidateHumanAttentionDecision(client: QueryClient, item: HumanAttentionItem) {
 	const ids = new Set([item.narratorId, item.parentNarratorId, item.rootNarratorId]);
 	return Promise.all([
 		client.invalidateQueries({ queryKey: humanAttentionQueryKey }),
-		client.invalidateQueries({ queryKey: ["async-questions", "all"], exact: true }),
+		client.invalidateQueries({ queryKey: globalQuestionsQueryKey }),
 		...[...ids]
 			.filter((id): id is string => !!id)
 			.flatMap((id) => [
-				client.invalidateQueries({ queryKey: ["async-questions", id], exact: true }),
+				client.invalidateQueries({ queryKey: asyncQuestionsQueryKey(id) }),
 				client.invalidateQueries({ queryKey: ["permissions", id] }),
 				client.invalidateQueries({ queryKey: ["narrators", id] }),
 			]),

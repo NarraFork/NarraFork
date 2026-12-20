@@ -289,6 +289,16 @@ test("a stale version, a competing answer and a withdrawn form never advance the
 		await submit();
 		expect(document.querySelector("[data-frame]")).toBeNull();
 		expect(events.every((event) => typeof event === "boolean")).toBe(true);
+		if ("submissionId" in different) {
+			expect(document.querySelector("[role=status]")?.textContent).toBe(
+				"genUi.request.answeredElsewhere",
+			);
+			await invalidate();
+			expect(document.querySelector("[role=status]")?.textContent).toBe(
+				"genUi.request.answeredElsewhere",
+			);
+			expect(events).not.toContain("answered");
+		}
 		await act(async () => root.render(null));
 	}
 });

@@ -22,6 +22,7 @@ import {
 interface RequestState {
 	detail?: GenUiRequestDetail;
 	busy: boolean;
+	answeredElsewhere?: boolean;
 	error?: "unavailable" | "loadFailed" | "invalid" | "formFailed";
 }
 
@@ -117,6 +118,15 @@ class RequestSession {
 	}
 
 	private publish(state: RequestState, saved?: Decision) {
+		// An authoritative answer can belong to a competing window. Keep that distinction
+		// across focus/WS refreshes of this receipt, not across a rewind.
+		const { detail } = state;
+		if (detail?.status === "answered" && detail.submissionId && !saved) {
+			state.answeredElsewhere = this.attempt
+				? detail.submissionId !== this.attempt.submissionId
+				: this.state.answeredElsewhere &&
+					detail.answerMessageId === this.state.detail?.answerMessageId;
+		}
 		if (state.detail?.status !== "open") this.attempt = undefined;
 		this.state = state;
 		for (const listener of this.listeners) listener(state, saved);

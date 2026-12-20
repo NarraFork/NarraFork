@@ -12,6 +12,8 @@ anchors:
   - server/services/__tests__/narrator-question-service.test.ts
   - server/services/__tests__/async-question-startup-recovery.test.ts
   - frontend/hooks/useAsyncQuestions.ts
+  - frontend/hooks/useAsyncQuestions.test.ts
+  - frontend/lib/api/narrators.ts#getGlobalQuestionPage
   - frontend/lib/ask-in-passing-events.ts
   - server/lib/agent/question-model-input.ts
   - server/lib/agent/strip-plan-body.ts
@@ -47,7 +49,7 @@ keywords:
   - .narrafork/plans
   - Question 工具
 status: draft
-verified_at: 469a73619ec52591c2e6cf2bbff413f2b7524948
+verified_at: a1394ffa86b936ae82ff0e55f459091026935775
 ---
 # 提问与计划模式
 
@@ -76,7 +78,7 @@ Agent 向人提问有两档：同步（阻塞等待）和异步（不停工，�
 - 按需计划反思：反思门没触发、计划已挂在审批卡上时，卡片上的「计划反思」按钮（`POST /permissions/:requestId/reflect-plan`）或把计划反思开关显式置为开，都可对挂起的非 outline `ExitPlanMode` 再跑一次审查，通过后以 `decidedBy: "reflection"` 自动批准（含 `confirm_compact`），要修改则按拒绝带反馈退回；无法判定则仍归人。审查不写人的待批行，运行器只在内存里（`pending-plan-reflection.ts`），重启后恢复出的请求没有按钮。完整规则见 [反思门](../security/tool-permissions/reflection.md)。
 - 模型侧瘦身：文件型 `ExitPlanMode` 的计划全文在重建的模型历史中被短引用句替换，`isModelPlanReference` 等判断前后端共用，卡片遇到引用句要回退显示权威计划正文（`lib/agent/strip-plan-body.ts`、`shared/plan-reference.ts`）；AskUserQuestion 输入/回执投影给模型时只保留作者字段（`lib/agent/question-model-input.ts`）。
 - 历史回退时的提问对账：回退/删除消息时按固定行程序删除对应提问事件、必要时把提问置为 withdrawn（原因 `Question creation was removed from history.`），并取消指向被删消息的缓冲收件；单次最多处理 2048 个提问、4 MiB（`narrator-question-history.ts`，由 `narrator-messages.ts` 与 `revert-history-commit.ts` 调用）。
-- 异步提问路由：`/api/narrators/questions`、`/questions/all`（跨会话收件箱）、`/:id/questions`、`/:id/questions/:questionId` 及 `supplement` / `answer` / `dismiss` / `ignore`；前端 `useAsyncQuestions` 同时刷新会话内表单与全局收件箱，“顺带提问”事件走 `lib/ask-in-passing-events.ts`（start / resolved / deleted）。
+- 全局待答项走 `/api/narrators/human-attention`，通知中心按需展开的待处理答复和问题历史走分页的 `/api/narrators/questions`。`/questions/all` 只保留服务端兼容，不再由前端另取一份。会话问卷仍走 `/:id/questions`、`/:id/questions/:questionId` 及 `supplement` / `answer` / `dismiss` / `ignore`。`useAsyncQuestions` 同时刷新会话内表单与全局列表，“顺带提问”事件走 `lib/ask-in-passing-events.ts`（start / resolved / deleted）。
 
 ## 从哪读起
 - `server/lib/agent/tools/ask-user-question.ts`：同步/异步/撤回三种入口。
