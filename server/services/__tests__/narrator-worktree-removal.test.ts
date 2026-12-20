@@ -374,9 +374,9 @@ describe("RemoveWorktree agent tool", () => {
 			if (args[1][0] !== "ls-files") return original(...args);
 			const stream = args[6];
 			if (!stream) throw new Error("The index must be streamed");
-			for (let i = 0; i < 100; i++) expect(stream.onChunk(regular)).not.toBe(false);
-			stream.onChunk(link.subarray(0, 3));
-			if (!incomplete) stream.onChunk(link.subarray(3));
+			for (let i = 0; i < 100; i++) expect(await stream.onChunk(regular)).not.toBe(false);
+			await stream.onChunk(link.subarray(0, 3));
+			if (!incomplete) await stream.onChunk(link.subarray(3));
 			return { exitCode: 0, stdout: "", stderr: "" };
 		};
 		expect((await invoke(true)).canRemove).toBe(true);
@@ -1510,6 +1510,45 @@ describe("registered checkout retirement with real SQLite claims", () => {
 		expect(ownerState()).toEqual({ state: "ready" });
 		expect(calls).toEqual([]);
 	});
+	for (const stage of ["before submit", "after detaching the owner"]) {
+		test(`overwriting the same ignored file ${stage} invalidates the loss confirmation`, async () => {
+			const path = join(worktreePath, "notes.local");
+			await writeFile(join(source, ".git", "info", "exclude"), "*.local\n");
+			await writeFile(path, "old");
+			const plan = await preview();
+			expect(plan.confirmations).toEqual(["ignored"]);
+			const change = () => writeFile(path, "new");
+			if (stage === "before submit") await change();
+			else {
+				const base = ports.retirement;
+				if (!base) throw new Error("Missing retirement ports");
+				service = new NarratorWorktreeService({
+					...ports,
+					retirement: {
+						...base,
+						async releaseRegistration(input) {
+							const snapshot = await base.releaseRegistration(input);
+							await change();
+							return snapshot;
+						},
+					},
+				});
+			}
+			const result = await service
+				.remove(
+					"actor",
+					"narrator",
+					{ ...request(), acknowledgeIgnored: true, planDigest: plan.digest },
+					signal(),
+				)
+				.catch((error: unknown) => error);
+			expect(result).toMatchObject({ code: "WORKTREE_REMOVAL_CHANGED" });
+			expect(await Bun.file(path).text()).toBe("new");
+			expect(ownerState()).toEqual({ state: "ready" });
+			expect(pending()).toBeNull();
+			expect(calls).toEqual([]);
+		});
+	}
 	test("same count with different ignored paths invalidates a confirmation", async () => {
 		await writeFile(join(source, ".git", "info", "exclude"), "*.local\n");
 		await writeFile(join(worktreePath, "a.local"), "keep");

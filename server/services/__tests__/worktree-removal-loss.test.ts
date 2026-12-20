@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
+import fs, { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanGitEnv, GIT_NO_EXEC_CONFIG, gitConfigEnv } from "../../lib/git-exec-hardening";
@@ -62,7 +62,7 @@ describe("worktree removal loss in a real linked checkout", () => {
 			join(checkout, ".gitignore"),
 			".env*\n.narrafork/\nignored/\ndist/\nnode_modules/\n",
 		);
-		for (const file of ["a", "b"]) await writeFile(join(checkout, file), "base\n");
+		for (const file of ["a", "b", "c"]) await writeFile(join(checkout, file), "base\n");
 		await git("add", ".");
 		await commit();
 		await git("worktree", "add", "-b", "feature", join(root, "checkout"));
@@ -115,6 +115,40 @@ describe("worktree removal loss in a real linked checkout", () => {
 		});
 	});
 
+	test("same-length overwrites invalidate consent with identical Git status, including ignored and hidden files", async () => {
+		await git("update-index", "--assume-unchanged", "a");
+		await git("update-index", "--skip-worktree", "b");
+		const files = [".env.local", "untracked", "a", "b", "c"];
+		for (const name of files) {
+			const path = join(checkout, name);
+			await writeFile(path, "first");
+			// Also deterministic on filesystems with coarse timestamps.
+			await fs.utimes(path, 1_700_000_000, 1_700_000_000);
+		}
+		const status = () => git("status", "--porcelain=v1", "-z", "-uall", "--ignored=traditional");
+		const initial = await status();
+		let before = await audit();
+		expect(before).toMatchObject({ dirtyFileCount: 2, hiddenFileCount: 2, ignoredFileCount: 1 });
+		for (const name of files) {
+			await writeFile(join(checkout, name), "other");
+			expect(await status()).toBe(initial);
+			const next = await audit();
+			expect(next.lossDigest).not.toBe(before.lossDigest);
+			expect({ ...next, lossDigest: before.lossDigest }).toEqual(before);
+			before = next;
+		}
+		expect(await audit()).toEqual(before);
+	});
+
+	test("rename source and explicit deletions are not missing version failures", async () => {
+		await git("mv", "a", "renamed");
+		await rm(join(checkout, "b"));
+		await git("rm", "c");
+		const changes = await audit();
+		expect(changes.dirtyFileCount).toBe(3);
+		expect(await audit()).toEqual(changes);
+	});
+
 	test("counts a rename once, and binds equal counts to paths and statuses including unsampled ignored entries", async () => {
 		await git("mv", "a", "renamed");
 		await writeFile(join(checkout, "b"), "edited\n");
@@ -157,14 +191,23 @@ function fixture(index: string, status: string, chunkBytes?: number): WorktreeLo
 		if (!stream) throw new Error("Expected bounded stdout stream");
 		const data = Buffer.from(command === "ls-files" ? index : status);
 		for (let i = 0; i < data.length; i += chunkBytes ?? data.length)
-			stream.onChunk(data.subarray(i, i + (chunkBytes ?? data.length)));
+			await stream.onChunk(data.subarray(i, i + (chunkBytes ?? data.length)));
 		return ok;
 	};
 }
 
 describe("streamed evidence", () => {
+	beforeEach(async () => {
+		await mkdir(checkout);
+	});
 	test("NUL framing is independent of UTF-8 boundaries, newlines and rename source prefixes", async () => {
-		const status = `R  new\nfile\0!! old\0!! 资料/私密\n档案\0!! ${"x".repeat(300)}\0`;
+		const long = `${"x".repeat(150)}/${"y".repeat(150)}`;
+		const name = process.platform === "win32" ? "new-file" : "new\nfile";
+		const nested = process.platform === "win32" ? "资料/私密-档案" : "资料/私密\n档案";
+		await mkdir(join(checkout, "资料"));
+		await mkdir(join(checkout, "x".repeat(150)));
+		for (const path of [name, nested, long]) await writeFile(join(checkout, path), "version");
+		const status = `R  ${name}\0!! old\0!! ${nested}\0!! ${long}\0`;
 		const oneByte = await auditWorktreeRemovalLoss(checkout, signal(), fixture(normal, status, 1));
 		expect(oneByte).toEqual(
 			await auditWorktreeRemovalLoss(checkout, signal(), fixture(normal, status)),
@@ -177,6 +220,8 @@ describe("streamed evidence", () => {
 
 	test("only explicitly trusted outputs are disposable; credentials stay protected even if listed", async () => {
 		const trusted = new Set(["bundle.js", "deps/.ssh/id_ed25519", "credentials.json"]);
+		await mkdir(join(checkout, "deps/.ssh"), { recursive: true });
+		for (const path of trusted) await writeFile(join(checkout, path), "version");
 		const inspect = (status: string) =>
 			auditWorktreeRemovalLoss(checkout, signal(), fixture(normal, status), trusted);
 		expect((await inspect("!! bundle.js\0")).ignoredFileCount).toBe(0);
@@ -185,7 +230,137 @@ describe("streamed evidence", () => {
 		);
 	});
 
+	test("missing version evidence is never clean, even for an exact trusted name", async () => {
+		for (const [index, status] of [
+			[normal, "!! bundle.js\0"],
+			[normal, "?? missing\0"],
+			[normal, " M a\0"],
+			[normal.replace(/^H/, "h"), ""],
+			[normal.replace(/^H/, "S"), ""],
+		]) {
+			await expect(
+				auditWorktreeRemovalLoss(
+					checkout,
+					signal(),
+					fixture(index, status),
+					new Set(["bundle.js"]),
+				),
+			).rejects.toThrow("Cannot verify discarded file");
+		}
+		await mkdir(join(checkout, "bundle.js"));
+		await expect(
+			auditWorktreeRemovalLoss(
+				checkout,
+				signal(),
+				fixture(normal, "!! bundle.js/\0"),
+				new Set(["bundle.js"]),
+			),
+		).rejects.toThrow("Cannot verify discarded file");
+	});
+
+	test("a directory link cannot redirect a trusted artifact outside the checkout", async () => {
+		const outside = join(root, "outside");
+		await mkdir(outside);
+		await writeFile(join(outside, "bundle.js"), "user data");
+		await symlink(
+			outside,
+			join(checkout, "dist"),
+			process.platform === "win32" ? "junction" : "dir",
+		);
+		await expect(
+			auditWorktreeRemovalLoss(
+				checkout,
+				signal(),
+				fixture(normal, "!! dist/bundle.js\0"),
+				new Set(["dist/bundle.js"]),
+			),
+		).rejects.toThrow();
+	});
+
+	test.skipIf(process.platform === "win32")(
+		"link versions do not follow targets or inherit trusted-file exemptions",
+		async () => {
+			const outside = join(root, "outside");
+			await writeFile(outside, "user data");
+			await symlink(outside, join(checkout, "bundle.js"));
+			const inspect = () =>
+				auditWorktreeRemovalLoss(
+					checkout,
+					signal(),
+					fixture(normal, "!! bundle.js\0"),
+					new Set(["bundle.js"]),
+				);
+			const original = await inspect();
+			expect(original.ignoredFileCount).toBe(1);
+			await rm(outside);
+			expect(await inspect()).toEqual(original);
+		},
+	);
+
+	test.skipIf(process.platform !== "linux")(
+		"rejects even same-device bind mounts before asking Git to walk a directory",
+		async () => {
+			const path = join(root, "mountinfo");
+			const target = `${checkout}/nested mount`.replaceAll(" ", "\\040");
+			await writeFile(
+				path,
+				`1 0 8:1 / / rw - ext4 /dev/test rw\n2 1 8:1 /data ${target} rw - ext4 /dev/test rw\n`,
+			);
+			const original = fs.open;
+			const mock = spyOn(fs, "open").mockImplementation(((file, flags) =>
+				original(file === "/proc/self/mountinfo" ? path : file, flags)) as typeof fs.open);
+			let reads = 0;
+			try {
+				await expect(
+					auditWorktreeRemovalLoss(checkout, signal(), async () => {
+						reads++;
+						return ok;
+					}),
+				).rejects.toThrow("nested mount");
+				expect(reads).toBe(0);
+			} finally {
+				mock.mockRestore();
+			}
+		},
+	);
+
+	test("version reads are backpressured and reject incomplete metadata and device changes", async () => {
+		await writeFile(join(checkout, "bundle.js"), "data");
+		const original = fs.lstat;
+		let active = 0;
+		let peak = 0;
+		let fault: "dev" | "mtimeNs" | undefined;
+		const mock = spyOn(fs, "lstat").mockImplementation((async (
+			...args: Parameters<typeof fs.lstat>
+		) => {
+			peak = Math.max(peak, ++active);
+			try {
+				const info = await original(...args);
+				if (fault && info?.isFile())
+					Object.defineProperty(info, fault, { value: fault === "dev" ? -1n : undefined });
+				return info;
+			} finally {
+				active--;
+			}
+		}) as typeof fs.lstat);
+		const inspect = () =>
+			auditWorktreeRemovalLoss(checkout, signal(), fixture(normal, "!! bundle.js\0".repeat(256)));
+		try {
+			expect((await inspect()).ignoredFileCount).toBe(256);
+			expect(peak).toBeGreaterThan(1);
+			expect(peak).toBeLessThanOrEqual(32);
+			fault = "dev";
+			await expect(inspect()).rejects.toThrow("Cannot verify discarded file");
+			fault = "mtimeNs";
+			await expect(inspect()).rejects.toThrow("Missing discarded file version");
+		} finally {
+			mock.mockRestore();
+		}
+	});
+
 	test("large ordinary streams consume one shared byte budget and retain only a bounded summary", async () => {
+		await mkdir(join(checkout, "ignored"));
+		await writeFile(join(checkout, "ignored/unreviewed-output"), "version");
 		const index = normal.repeat(10_000);
 		const status = "!! ignored/unreviewed-output\0".repeat(20_000);
 		const read = fixture(index, status, 32768);
@@ -242,15 +417,14 @@ describe("streamed evidence", () => {
 	});
 
 	test("the ten-second deadline aborts even a reader that does not settle", async () => {
-		const original = globalThis.setTimeout;
-		const timer = spyOn(globalThis, "setTimeout").mockImplementation(((
-			fn: () => void,
-			ms: number,
-		) => original(fn, ms === 10_000 ? 1 : ms)) as typeof setTimeout);
+		const timer = spyOn(globalThis, "setTimeout");
 		try {
 			let child: AbortSignal | undefined;
 			const pending = auditWorktreeRemovalLoss(checkout, signal(), (_, probe) => {
 				child = probe;
+				const expire = timer.mock.calls.find(([, ms]) => ms === 10_000)?.[0];
+				if (typeof expire !== "function") throw new Error("Missing audit timer");
+				expire();
 				return new Promise(() => {});
 			});
 			await expect(pending).rejects.toThrow("timed out");
@@ -264,12 +438,15 @@ describe("streamed evidence", () => {
 		const controller = new AbortController();
 		let calls = 0;
 		let child: AbortSignal | undefined;
+		const started = Promise.withResolvers<void>();
 		const stuck: WorktreeLossGitRunner = (_, probe) => {
 			calls++;
 			child = probe;
+			started.resolve();
 			return new Promise(() => {});
 		};
 		const pending = auditWorktreeRemovalLoss(checkout, controller.signal, stuck);
+		await started.promise;
 		controller.abort(new Error("cancelled by user"));
 		await expect(pending).rejects.toThrow("cancelled by user");
 		expect(child?.aborted).toBe(true);

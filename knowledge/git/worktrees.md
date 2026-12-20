@@ -46,7 +46,7 @@ keywords:
   - 叙事线遗留
   - worktree 删除
 status: draft
-verified_at: 1f5ef6a8b3d73b7dfb23d3e6561ce3e0231bc841
+verified_at: da2604d8e2a993753c7b7a03068030c24f56ac4a
 ---
 # 会话 worktree
 
@@ -62,9 +62,10 @@ verified_at: 1f5ef6a8b3d73b7dfb23d3e6561ce3e0231bc841
 - 删除只有一条通道：`NarratorWorktreeService.remove` → `applyGuardedRemoval` 里的 `git worktree remove`，在整个 `server/` 非测试代码中没有其他调用点。先 `removal/plan` 预检，列出阻塞项（主工作区、已锁定、有容器或卷快照在用、依赖会话在运行、依赖无处迁移、依赖枚举无界等，错误码形如 `WORKTREE_REMOVAL_*`）。
 - 保护声明是 `narrators.cwd` / `workspace_context.cwd`，不是状态：归档的会话仍占着目录，所以移除时要把它们迁到别处（`relocate`）；终端先于所有者行关闭（`onDelete: restrict`），后台任务先取消并确认停止才动 git（`narrator-worktree-retirement.ts` 文件头）。
 - 终端预检与 `terminal-service.ts:cleanupForWorktree` 使用同一套分页扫描：只计本机的登记及目录内终端，排除同路径远程终端；复核数量变化就拒绝。终端从本机启动到登记受 workspace admission 保护，不能在预留后抢占目录。
-- `worktree-removal-loss.ts` 流式核查 Git 索引与状态，未提交、忽略项和隐藏索引项分开计数；后两项需要单独确认。游离提交仍按真实历史计数。计划摘要绑定仓库、路径、工作区版本、登记世代、依赖、关联数据和 Git 路径/状态证据，不是授权令牌。清单截断或无法证明目录状态时不进入仅撤记录模式。
+- `worktree-removal-loss.ts` 流式核查 Git 索引与状态，未提交、忽略项和隐藏索引项分开计数；后两项需要单独确认。游离提交仍按真实历史计数。计划摘要绑定仓库、路径、工作区版本、登记世代、依赖、关联数据、Git 路径/状态以及待丢弃文件的版本信息（设备、inode、模式、大小和纳秒级修改与状态变更时间）；同路径原地改写也会使确认失效。审计逐批等待文件元数据，不读取文件正文。摘要不是授权令牌。清单截断或无法证明目录状态时不进入仅撤记录模式。
 - 预检、锁内与最终保护检查共用路径语义：对核实过的独立 Git 工作树，严格祖先会话不占用；同目录、子目录、别名、其他登记及回执仍受保护。仅首次检查能排除本登记和逐个匹配的待迁移会话，最终保护仅排除同次退役记录与自己的创建回执。通用资源的双向重叠规则不变。
 - 撤登记事务把关联数据写进 `narrator_worktree_retirements`（prepared → dispatching → git_removed）。确定未分发或可证明原检出完整时恢复原登记、端口、布局和工作项关联；证据冲突或收尾失败保留记录。`POST removal/reconcile` 在同仓锁内逐条核验恢复或补齐收尾，不会重新执行删除。历史 unknown 需创建回执、主体、当前分支及历史验证；`GetWorktreeOperation` 仍只对账创建。
+- 对账时，精确 `full` 规则可依据同一设备、同仓、同路径的原 `ready` 登记快照完成恢复或收尾，不要求已撤销的实时登记仍在。`prepared` 证明 Git 没有启动，只复核检出身份，保留中断后的编辑；`dispatching` 仍需严格核对损失证据；`git_removed` 只能补收尾。下一次删除必须重新预检。
 - 删除授权摘要随创建请求、归属修订、Git 检出身份、工作区与损失变化失效，旧 HTTP 请求缺摘要不执行有副作用的操作。普通自动清理还需本次会话、操作者和当前分支与创建回执一致。团队项使用独立版本绑定；隔离项的取消、锁释放、事件和退役记录的最终清理在同一事务提交。
 - 既不在 git 列表、也没有登记过的路径，只有位于 `<仓库根>/.worktrees/` 下才能进入删除流程，否则 `WORKTREE_REMOVAL_UNKNOWN_PATH`（`narrator-worktree-service.ts` 约 1360–1380 行）。叙事线时代遗留在 `.worktrees/` 下的目录没有记录；任何自动清理逻辑都不应删除它们，状态/树快照也把 `.worktrees` 排除在外（`worktree-tree-snapshot.ts:WORKTREES_DIR_NAME`）。本节后半「不应自动清理」来自项目约定，代码里只确认了删除必须由显式请求触发。
 - 需要隔离的 git 命令都带加固配置，见 [外部进程加固](../security/hardening.md)；`hardenedConfig` 对除 `worktree add` 外的命令生效。本机 git 未确认支持 `GIT_NO_LAZY_FETCH` 时，部分克隆或配了 promisor 的仓库在任何读对象命令（含 `worktree add`）之前被拒，`GIT_TOO_OLD_FOR_PARTIAL_CLONE`：创建在 `prepare`/校验分支阶段就失败，不分发、不登记资源、不留目录或分支（登记后、`worktree add` spawn 前才出现的 promisor 也按未分发处理）；删除预检对 git 列出的 worktree（含 prune）以阻塞项 `GIT_TOO_OLD_FOR_PARTIAL_CLONE` 拒绝；对账查不清时 unknown 结果带这个错误码；列表照常（提交时间为空）。提示文案同时覆盖「git 太旧：升级后重启 NarraFork（unsupported 结论按进程缓存）」与「探测没结论：退避后自动重试」两种情况。前端按错误码显示 `errors.json` 的译文（`worktree-flow.ts` 的 `errorCode`、`WorktreeRemovalDialog` 回落到 `errors` 命名空间）。
