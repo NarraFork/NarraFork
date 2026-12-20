@@ -4,7 +4,7 @@
  * 三个决定，全部抽出来单测，因为它们错起来都是**静默的**：
  *   1. 轨道窗口（只露 N 根，跟着当前轮滚）—— 错了就是「往上翻到更早的轮却没有横条」；
  *   2. 悬停指针 → 第几轮（横条之间有间隙，按最近的算）—— 错了就是「点到的不是看着的那轮」；
- *   3. 摘要卡顶边（中线对准横条，到屏幕边缘夹住）—— 错了就是卡片飞出视口。
+ *   3. 摘要卡顶边（按卡内锚点对齐，到屏幕边缘夹住）—— 错了就是卡片飞出视口。
  *
  * 与 Vantaloom 的同名模块对应，但少一级高亮判据（见 {@link resolveActiveRoundIndex}
  * 的注释）。
@@ -83,19 +83,17 @@ export function nearestTickIndex(tickCenters: readonly number[], y: number): num
 }
 
 /**
- * 摘要卡的顶边（视口坐标）：让卡片中线对准 `anchorY`，再夹进 `[minTop, maxBottom]`。
- * 夹住之后中间那一轮仍是指着的那一轮（只是卡片不再严格居中）。
+ * 把距卡顶 `anchorOffset` 的位置对准 `anchorY`，再夹进可见范围。
+ * 鼠标传原话首行中心的偏移；触屏上下都放不下时仍按整卡居中。
  */
 export function pickerCardTop(
 	anchorY: number,
 	cardHeight: number,
 	minTop: number,
 	maxBottom: number,
+	anchorOffset = cardHeight / 2,
 ): number {
-	const top = anchorY - cardHeight / 2;
-	const maxTop = maxBottom - cardHeight;
-	if (maxTop < minTop) return minTop;
-	return clamp(top, minTop, maxTop);
+	return clamp(anchorY - anchorOffset, minTop, maxBottom - cardHeight);
 }
 
 /** 触屏拖动时，摘要卡和手指之间留的空（px）。 */
