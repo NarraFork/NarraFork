@@ -523,7 +523,8 @@ export function getSummary(
 		const filePath = (input as Record<string, unknown>)._streamingFilePath as string | undefined;
 		const chars = Number((input as Record<string, unknown>)._streamingChars) || 0;
 		if (fields && (toolName === "Agent" || toolName === "Task")) {
-			const parts = [fields.subagent_type, fields.description].filter(Boolean);
+			if (fields.update) return `update: ${short(fields.update, 80)}`;
+			const parts = [fields.template || fields.subagent_type, fields.description].filter(Boolean);
 			if (parts.length > 0) return parts.join(": ");
 		}
 		if (toolName === "Edit") {
@@ -640,9 +641,11 @@ export function getSummary(
 			return taskId ? `Check ${taskId}` : "Check task output";
 		}
 		case "agent": {
+			const update = extractField(input, "update");
+			if (update) return `update: ${short(update, 80)}`;
 			const parts = [
-				extractField(input, "subagent_type"),
-				extractField(input, "description"),
+				extractField(input, "template") || extractField(input, "subagent_type"),
+				extractField(input, "description") || short(extractField(input, "task") || "", 80),
 			].filter(Boolean);
 			return parts.length > 0 ? parts.join(": ") : toolName;
 		}

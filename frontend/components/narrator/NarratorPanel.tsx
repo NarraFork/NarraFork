@@ -259,6 +259,10 @@ import { useWorkspaceDock } from "./workspace/workspace-dock";
 
 /* ── Shared menu-item renderers (desktop NativeSelect + mobile ActionIcon share these) ── */
 
+const AgentCapabilitiesModal = REMOTE_BUILD
+	? RemoteUnsupported
+	: lazy(() => import("./header/AgentCapabilitiesModal"));
+
 const SaveDumpModal = REMOTE_BUILD
 	? RemoteUnsupported
 	: lazy(() => import("./SaveDumpModal").then((m) => ({ default: m.SaveDumpModal })));
@@ -1307,6 +1311,8 @@ function NarratorPanelBody({
 		[narratorId, handleCompactError, setCompactSummaryModalTarget],
 	);
 
+	const [capabilitiesTarget, setCapabilitiesTarget] = useState<string | null>(null);
+	const showAgentCapabilities = !REMOTE_BUILD && !isWorkspacePreview && isSubagent;
 	const [archiveConfirmOpened, { open: openArchiveConfirm, close: closeArchiveConfirm }] =
 		useDisclosure(false);
 	const [internalDetailsOpened, { toggle: toggleInternalDetails, close: closeInternalDetails }] =
@@ -3131,6 +3137,9 @@ function NarratorPanelBody({
 								{!isWorkspacePreview && (
 									<HeaderToolbar
 										onOpenSavedRecordings={() => setSaveDumpOpened(true)}
+										onOpenAgentCapabilities={
+											showAgentCapabilities ? () => setCapabilitiesTarget(narratorId) : undefined
+										}
 										narratorId={narratorId}
 										controller={toolbarController}
 										inlineControls={toolbarInlineControls}
@@ -3196,6 +3205,15 @@ function NarratorPanelBody({
 						</Stack>
 					</Modal>
 
+					{showAgentCapabilities && capabilitiesTarget === narratorId && (
+						<Suspense fallback={null}>
+							<AgentCapabilitiesModal
+								narratorId={narratorId}
+								canWrite={canOpenTerminals === true && !teamProjectReadOnly}
+								onClose={() => setCapabilitiesTarget(null)}
+							/>
+						</Suspense>
+					)}
 					{saveDumpOpened && (
 						<Suspense fallback={null}>
 							<SaveDumpModal

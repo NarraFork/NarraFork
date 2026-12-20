@@ -74,6 +74,8 @@ export interface RuntimeHistoryOptions {
 	toolLoading?: {
 		managed: ReadonlySet<string>;
 		current: Iterable<string>;
+		/** Explicitly granted built-ins are load requests even on non-additive protocols. */
+		grantedBuiltins?: readonly string[];
 		/** The request's already-materialized registry candidates; never re-read the registry. */
 		candidates?: readonly ToolDefinition[];
 		/** Captured with candidates before any asynchronous work. */

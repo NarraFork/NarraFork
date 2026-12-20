@@ -4,6 +4,7 @@ import type {
 	PendingPermission,
 } from "@frontend/types/narrator";
 import type { UsageHistoryStats } from "@frontend/types/usage-history";
+import type { AgentCapabilityPatch, AgentCapabilityView } from "@shared/agent-capabilities";
 import type { PendingAgentMessagesPage } from "@shared/agent-inbox";
 import type { AgentMessageTaskPage } from "@shared/agent-message-tasks";
 import type { AskInPassingSessionsResponse } from "@shared/ask-in-passing-sessions";
@@ -1856,6 +1857,15 @@ export const narratorsApi = {
 	undoBrokenModelMigration: () =>
 		request<{ restored: number; skipped: number }>("/narrators/broken-models/undo", {
 			method: "POST",
+		}),
+	getAgentCapabilities: (id: string, signal?: AbortSignal) =>
+		request<AgentCapabilityView>(`/narrators/${encodeURIComponent(id)}/agent-capabilities`, {
+			signal,
+		}),
+	updateAgentCapabilities: (id: string, patch: AgentCapabilityPatch) =>
+		request<AgentCapabilityView>(`/narrators/${encodeURIComponent(id)}/agent-capabilities`, {
+			method: "PATCH",
+			body: JSON.stringify(patch),
 		}),
 	getCustomTraits: (id: string) => request<NarratorCustomTraits>(`/narrators/${id}/custom-traits`),
 	updateSubagentModelRestriction: (id: string, pools: SubagentModelPools) =>
