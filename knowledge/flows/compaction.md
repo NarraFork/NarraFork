@@ -28,7 +28,7 @@ keywords:
   - 主模型压缩
   - generatePrimaryModelCompactSummary
 status: draft
-verified_at: 40e1fe3d91fc184f831b9311ed713190d0fce3ae
+verified_at: 77e2e5f99f9ad8f62b79342dfa3f82aaafc34f87
 ---
 # 一次上下文压缩
 
@@ -51,7 +51,7 @@ verified_at: 40e1fe3d91fc184f831b9311ed713190d0fce3ae
    - 带边界时，边界之前的尾部消息进 `<recent_messages_after_cached_prefix>` 被总结，边界及之后进 `<kept_verbatim_after_compaction>` 并要求不重复总结（与 `getMessagesBefore` 一致：边界消息本身保留）；边界不在历史里或前缀已越过边界则回退。
    - 已知用量和窗口时，扣除锚点输入、后缀及 512 token 余量；剩余不足 2048 时回退，否则按剩余、16384 和原输出限制三者最小值请求。缺少估算时仍尝试发送；超长错误、校验错误、不可重试错误立即回退，可重试错误最多 `PRIMARY_COMPACT_MAX_ATTEMPTS`（2）次，预算独立，不占 `compactMaxRetries`；停滞直接中止本次请求以便回退。用户换模则放弃主模型路径。
    - 回退或未启用：`narratorContext.generateCompactSummary` 用摘要模型（`settings.agent.summaryModel` 或调用方指定）读"上次压缩以来"的模型历史。两条路的流式输出都由 watchdog 监控；超时或停滞判失败。
-   - 两条路在摘要请求前都保存会话用量基准。`captureCompactBasis` 配对同一纯文本请求的实测输入 token 和字符数；主模型路径还可返回摘要正文 token，不把思考算入摘要。压缩后按会话当前模型的窗口计算百分比，不沿用请求快照中的旧窗口。
+   - 两条路在摘要请求前都保存会话用量基准。`captureCompactBasis` 配对同一纯文本请求的实测输入 token 和字符数；主模型路径还可返回摘要正文 token，不把思考算入摘要。压缩后按会话当前模型的窗口计算百分比，不沿用请求快照中的旧窗口。未固定的模型池按可用候选查代表窗口，不推进均衡轮询。
 7. 分支，成功：在叙述者的变更准入内 `finalizeCompactingMessage` 一个事务里把该引用置 `isCompact = 1`，经 `writeNarratorContextBlobsSync` 把摘要写进侧表 `narrator_context_blobs`（见[表结构](../data/schema.md)），清 `apiConversationId` 与上下文用量快照；随后重置上游会话、标记"历史压缩待应用"，广播 `message_updated`（带压缩后占用估算）与 `compact_done`。标记与摘要状态冲突时报 `COMPACT_FINALIZE_CONFLICT`。
    - 压缩后占用按[上下文构成](../narrator/context.md)的实时数字统计重算：常驻系统提示、工具定义、新摘要及保留历史（包括后台压缩期间新增的消息）。不能拿仍在运行的旧请求的冻结分段或摘要请求自己的占用百分比当结果。区段压缩同样在隐藏原文、写入区段摘要后测量。
 8. 分支，失败 / 取消 / 超时：标记被定为 failed（带原因）或还原，广播 `compact_failed`，`contextSummary` 不变。
