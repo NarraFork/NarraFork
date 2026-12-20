@@ -246,6 +246,8 @@ async function click(label: string, within: ParentNode = document) {
 	await settle();
 }
 async function openDrawer(onClose = () => {}) {
+	// Do not race the first lazy module load against the pending-list query.
+	await import("../notifications/AttentionInbox");
 	await render(<NotificationCenterDrawer opened initialTab="attention" onClose={onClose} />);
 }
 async function openProject(name = navEn.attention.other) {
@@ -518,9 +520,20 @@ describe("assigned GenUI requests", () => {
 			const [sent, setSent] = useState(false);
 			if (props.pendingOnly)
 				return sent ? (
-					<button type="button" onClick={() => props.onDecided?.("dismissed")}>
-						Late receipt
-					</button>
+					<>
+						<button type="button" onClick={() => props.onDecided?.("dismissed")}>
+							Late receipt
+						</button>
+						<button
+							type="button"
+							onClick={() => {
+								props.onAnsweredElsewhere?.();
+								props.onBusyChange?.(false);
+							}}
+						>
+							Competing receipt
+						</button>
+					</>
 				) : null;
 			return (
 				<div data-request-card="">
@@ -605,7 +618,7 @@ describe("assigned GenUI requests", () => {
 		expect(document.querySelector("[data-request-card]")).toBeNull();
 	});
 
-	test("a WS removal hides the form immediately but does not mistake it for a receipt", async () => {
+	async function removeDuringSubmission() {
 		listPage.items.push(form);
 		details.set(form.id, { item: form });
 		await openProject();
@@ -619,6 +632,23 @@ describe("assigned GenUI requests", () => {
 		expect(document.querySelector("[data-request-card]")).toBeNull();
 		expect(document.body.textContent).not.toContain("owner-form");
 		expect(document.body.textContent).not.toContain(navEn.attention.end);
+	}
+
+	test("a competing receipt after live removal shows only the unsaved notice, without advancing", async () => {
+		await removeDuringSubmission();
+		await click("Competing receipt");
+		expect(document.body.textContent).toContain(narratorEn.genUi.request.answeredElsewhere);
+		expect(document.body.textContent).not.toContain(navEn.attention.changed);
+		expect(document.body.textContent).not.toContain("owner-form");
+		expect(document.querySelector("[data-request-card]")).toBeNull();
+		await click(navEn.attention.next);
+		expect(document.body.textContent).toContain("Handled: 0 · For later: 0");
+		await click(navEn.attention.previous);
+		expect(document.body.textContent).toContain(narratorEn.genUi.request.answeredElsewhere);
+	});
+
+	test("a WS removal hides the form immediately but does not mistake it for a receipt", async () => {
+		await removeDuringSubmission();
 		await click("Late receipt");
 		expect(document.body.textContent).toContain("Handled: 1 · For later: 0");
 		await click(navEn.attention.previous);

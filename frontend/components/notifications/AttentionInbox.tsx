@@ -224,7 +224,8 @@ export default function AttentionInbox({ onClose, active, backRef }: Props) {
 		}) ?? [];
 	const result = id ? round?.outcomes.get(id) : undefined;
 	const receipt = result?.state === "decided" ? result : null;
-	const canPostpone = !!current && !receipt;
+	const answeredElsewhere = result?.state === "answeredElsewhere";
+	const canPostpone = !!current && !receipt && !answeredElsewhere;
 	const known = useMemo(() => new Set(round?.ids), [round?.ids]);
 	const more = round && selected?.items.some((row) => !known.has(row.id));
 	const created =
@@ -366,8 +367,10 @@ export default function AttentionInbox({ onClose, active, backRef }: Props) {
 											: t("attention.receipt")}
 								</Text>
 							</Paper>
-						) : !card ? (
-							<Alert color="yellow">{t("attention.changed")}</Alert>
+						) : !card || answeredElsewhere ? (
+							<Alert color="yellow">
+								{answeredElsewhere ? n("genUi.request.answeredElsewhere") : t("attention.changed")}
+							</Alert>
 						) : (
 							<Paper
 								withBorder
@@ -398,6 +401,13 @@ export default function AttentionInbox({ onClose, active, backRef }: Props) {
 									item={card}
 									awaitingFormReceipt={!!pendingForm}
 									onDecided={(decision) => finish({ state: "decided", kind: card.kind, decision })}
+									onAnsweredElsewhere={() => {
+										// The pending row can already be gone. Retain only the outcome until Next.
+										const outcomes = new Map(round.outcomes).set(id, {
+											state: "answeredElsewhere",
+										});
+										setRound((now) => (now === round ? { ...round, outcomes } : now));
+									}}
 									onBusyChange={(value) =>
 										setSending((old) =>
 											value ? { id, form: formReceiptTarget(card) } : old?.id === id ? null : old,
@@ -432,7 +442,10 @@ export default function AttentionInbox({ onClose, active, backRef }: Props) {
 									leftSection={canPostpone && <IconClockPause size={15} />}
 									onClick={() => {
 										if (receipt) setRound({ ...round, cursor: round.cursor + 1 });
-										else finish({ state: current ? "later" : "unavailable" });
+										else
+											finish(
+												answeredElsewhere ? result : { state: current ? "later" : "unavailable" },
+											);
 									}}
 								>
 									{t(canPostpone ? "attention.later" : "attention.next")}

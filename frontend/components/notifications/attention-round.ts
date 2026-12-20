@@ -62,7 +62,7 @@ export function attentionProjects(
 
 export type Outcome =
 	| { state: "decided"; kind: HumanAttentionItem["kind"]; decision?: HumanAttentionDecision }
-	| { state: "later" | "unavailable" };
+	| { state: "later" | "unavailable" | "answeredElsewhere" };
 
 /** Freeze order, not authority. Never keep a copy of reviewed inputs or private project titles. */
 export interface AttentionRound {

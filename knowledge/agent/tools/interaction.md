@@ -43,7 +43,7 @@ keywords:
   - parent 选择器
   - send_await
 status: draft
-verified_at: f5e0925f443a80354323c3a69397b34fe38a1267
+verified_at: 8c3cd755be0f7cdde23ad3934b786d912b22a04e
 ---
 # 与人交互的工具
 
@@ -61,7 +61,7 @@ verified_at: f5e0925f443a80354323c3a69397b34fe38a1267
 - 文件卡的项目组件库与源码取自同一个根。签名对应旧工作区时，`preview.ts` 随该次预览返回验签、核对过内容哈希的 `kit.bundle`，不放入编译缓存；`preview-loader.ts` 校验大小和哈希匹配，不去当前工作区取替代品。普通预览仍按需请求当前 kit。
 - `GenUICard` 可在会话侧栏或[独立窗口](../../frontend/panels.md)打开。同一页面的内联卡和展开视图同步绑定值；文件应用只恢复主动交给 `genUI.persist` 的草稿。`preview-target.ts` 按登录身份、代次、会话和可见调用区分草稿，新窗口不复制原页面的草稿。
 - 新的内置表单走 `GenUI({action:"request",title,context,source,size?})`：`request-definition.ts` 严格解析内置控件、绑定及提交按钮，拒绝未知字段、超限、重复、选项不匹配及非 submit 动作。不接受文件、项目 kit、wait。`input-request.ts` 核对提问权限、真实执行行与当前主体，冻结定义并立即返回 requestId 和状态，**不是答案**。独立工作可继续，答复由[异步问题链路](../../narrator/questions-plan.md)送达。同一调用重放返回原 ID 和当前状态；以 `Question` 查询、撤回或确认处理，不要重复发问。
-- 答复以服务端确认的提交 ID 为准。回执丢失时只重读状态。如果另一个提交已经答完，当前页面显示本次提交未生效，不推进处理数；同一回执刷新后仍保留提示，回退重开不沿用。双页并发与丢失回执由 `gen-ui-input-request.test.ts` 覆盖。
+- 答复以服务端确认的提交 ID 为准。回执丢失时只重读状态。如果另一个提交已经答完，当前页面显示本次提交未生效，在解除提交锁前单独通知收件箱，不推进处理数；同一回执刷新后仍保留提示，回退重开不沿用。双页并发与丢失回执由 `gen-ui-input-request.test.ts` 覆盖。
 - 答复属于共享会话，但在匿名分享、Markdown/JSON 和 CLI 导出中与工具卡一样静态化。`gen-ui/receipt.ts` 识别结构标记、答复或事件消息索引及旧档的精确请求 ID，不依赖标题、字段名或用户正文。管理员原始备份另见[数据迁移](../../data/portability.md)。
 - 兼容的 `render({wait:true})` 仍在内存等候。提交和明确结束共用登录代次、会话、`toolUseId`、`toolCallId` 的在途和已答判定。缺行 ID 返回 400 而非 409，避免旧页面将回答改发聊天。项目组件包和文件应用都须先经宿主确认实际回答。收起不作答，失败不转聊天。
 

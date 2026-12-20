@@ -38,7 +38,7 @@ const detail: GenUiRequestDetail = {
 const gesture = { value: "untrusted", message: "", fields: { name: "Ada" } };
 const requests: { url: string; signal: AbortSignal; token: string | null }[] = [];
 const answers: GenUiRequestSubmission[] = [];
-const events: (boolean | "answered" | "dismissed")[] = [];
+const events: (boolean | "answered" | "dismissed" | "conflict")[] = [];
 let root: ReturnType<typeof setupGenUiDom>;
 let read: () => Response | Promise<Response>;
 let post: (answer: GenUiRequestSubmission) => Response | Promise<Response>;
@@ -301,6 +301,20 @@ test("a stale version, a competing answer and a withdrawn form never advance the
 		}
 		await act(async () => root.render(null));
 	}
+});
+
+test("a hidden inbox card reports a competing receipt before unlocking, never as saved", async () => {
+	const gate = Promise.withResolvers<Response>();
+	const props = { onAnsweredElsewhere: () => events.push("conflict") };
+	await mount(props);
+	post = () => gate.promise;
+	await submit();
+	await mount({ ...props, pendingOnly: true });
+	read = () => Response.json({ ...resolved(answers[0]), submissionId: "other" });
+	await act(async () => gate.resolve(new Response(null, { status: 409 })));
+	await invalidate();
+	expect(events).toEqual([true, "conflict", false]);
+	expect(document.body.textContent).not.toContain(detail.context);
 });
 
 test("switching requests and credentials detaches pending gestures and late receipts immediately", async () => {

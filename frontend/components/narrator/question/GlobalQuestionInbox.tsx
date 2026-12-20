@@ -215,14 +215,12 @@ interface DecisionCardProps {
 	item: HumanAttentionItem;
 	awaitingFormReceipt?: boolean;
 	onDecided: (result?: HumanAttentionDecision) => void;
+	onAnsweredElsewhere?: () => void;
 	onBusyChange: (busy: boolean) => void;
 }
 
 /** Optional for the same forms used outside the single-card flow. */
-export interface AttentionDecisionEvents {
-	awaitingFormReceipt?: boolean;
-	onDecided: DecisionCardProps["onDecided"];
-	onBusyChange: DecisionCardProps["onBusyChange"];
+export interface AttentionDecisionEvents extends Omit<DecisionCardProps, "item"> {
 	/** For independent outline endpoints that do not invalidate the inbox themselves. */
 	refresh: () => void;
 	/** Only the outline plan feedback and pending reason lack their own draft store. */
@@ -233,6 +231,7 @@ export interface AttentionDecisionEvents {
 export function HumanAttentionDecisionCard({
 	item,
 	onDecided,
+	onAnsweredElsewhere,
 	onBusyChange,
 	awaitingFormReceipt,
 }: DecisionCardProps) {
@@ -240,6 +239,7 @@ export function HumanAttentionDecisionCard({
 	const draftKey = `attention:${item.id}`;
 	const attention: AttentionDecisionEvents = {
 		awaitingFormReceipt,
+		onAnsweredElsewhere,
 		onBusyChange,
 		refresh: () => void invalidateHumanAttentionDecision(client, item),
 		onDecided: (result) => {
@@ -857,6 +857,7 @@ function HumanAttentionForm({
 							toolUseId={item.toolUseId}
 							pendingOnly={!visible}
 							onBusyChange={attention.onBusyChange}
+							onAnsweredElsewhere={attention.onAnsweredElsewhere}
 							onDecided={(status) => {
 								attention.onDecided(status);
 								void invalidateHumanAttentionDecision(client, item);

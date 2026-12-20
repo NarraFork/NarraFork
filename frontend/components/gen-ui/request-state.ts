@@ -29,6 +29,7 @@ interface RequestState {
 type Decision = GenUiRequestReceipt["status"];
 export interface RequestCallbacks {
 	onDecided?: (status: Decision) => void;
+	onAnsweredElsewhere?: () => void;
 	onBusyChange?: (busy: boolean) => void;
 	onStatusChange?: (status: GenUiRequestDetail["status"]) => void;
 }
@@ -265,6 +266,7 @@ export function useRequestState(
 			setState(next);
 			try {
 				if (saved) latest.current.onDecided?.(saved);
+				else if (busy && next.answeredElsewhere) latest.current.onAnsweredElsewhere?.();
 			} finally {
 				if (busy !== next.busy) {
 					busy = next.busy;
