@@ -540,6 +540,13 @@ export function normalizeAutoModelValueForSave<T extends string | null | undefin
 /** Round-robin counter for balanced aggregation routing. */
 const aggRoundRobin = new Map<string, number>();
 
+/** Shared eligibility only: inspecting a window must not consume a balanced turn. */
+function eligibleAggregationModels(agg: ModelAggregation): string[] {
+	const candidates = agg.models.filter((model) => !isModelProviderDisabled(model));
+	const available = candidates.filter((model) => !isKnownUnavailableNugConcreteModel(model));
+	return available.length > 0 ? available : candidates;
+}
+
 /**
  * Resolve an aggregation to a concrete model value.
  * @param aggId - The aggregation ID
@@ -548,12 +555,9 @@ const aggRoundRobin = new Map<string, number>();
  */
 export function resolveAggregation(aggId: string, stickyProvider?: string): string | null {
 	const agg = getAggregation(aggId);
-	if (!agg || agg.models.length === 0) return null;
-
-	const candidates = agg.models.filter((model) => !isModelProviderDisabled(model));
-	if (candidates.length === 0) return null;
-	const available = candidates.filter((model) => !isKnownUnavailableNugConcreteModel(model));
-	const pool = available.length > 0 ? available : candidates;
+	if (!agg) return null;
+	const pool = eligibleAggregationModels(agg);
+	if (pool.length === 0) return null;
 
 	if (agg.routingMode === "balanced") {
 		// Balanced: the member order sets the round-robin starting sequence, and the
@@ -1255,7 +1259,7 @@ export function resolveProvider(model?: string): string {
  * Resolve a meta-model reference (follow-default sentinel or aggregation value)
  * to a representative concrete "provider:model" for capability/context-window
  * lookups. Unlike `resolveEffectiveModel`/`resolveAggregation`, this is side
- * effect free: balanced aggregations resolve to their first member instead of
+ * effect free: balanced aggregations resolve to their first eligible member instead of
  * advancing the round-robin counter, since lookups must not perturb routing.
  * Concrete or unknown values pass through unchanged.
  */
@@ -1283,9 +1287,9 @@ function resolveMetaModelForLookup(model: string, seen = new Set<string>()): str
 
 	if (agg.pinnedModel) return resolveMetaModelForLookup(agg.pinnedModel, seen);
 
-	const first = getAggregation(agg.aggId)?.models[0];
-	if (!first) return raw;
-	return resolveMetaModelForLookup(first, seen);
+	const group = getAggregation(agg.aggId);
+	const first = group && eligibleAggregationModels(group)[0];
+	return resolveMetaModelForLookup(first ?? FOLLOW_DEFAULT_MODEL, seen);
 }
 
 /**
@@ -1372,7 +1376,8 @@ export function resolveModelContextWindow(
 	// matches nothing and silently falls back to the default context window (wrong tier for
 	// large-context models). Resolution here is side-effect free: it does not
 	// advance balanced-aggregation round-robin state.
-	const reconstructed = provider ? `${provider}:${model}` : model;
+	const reconstructed =
+		provider && !model.startsWith(`${provider}:`) ? `${provider}:${model}` : model;
 	const metaRef = isMetaModelReference(reconstructed)
 		? reconstructed
 		: isMetaModelReference(model)

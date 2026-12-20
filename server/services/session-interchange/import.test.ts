@@ -28,6 +28,10 @@ import * as inbox from "../agent-runtime/inbox";
 import { compileDelegationPolicy, withDelegationDepth } from "../agent-runtime/policy";
 import { getCommunicationTopology } from "../narrator-communication/reader";
 import { mutateCommunication } from "../narrator-communication/service";
+import {
+	getLiveContextCharacters,
+	getNarratorContextComposition,
+} from "../narrator-context-composition";
 import { narratorService } from "../narrator-service";
 import { readSpecFile, writeSpecFile } from "../spec-vfs-service";
 import { toolCallRowColumns } from "../tool-call-output";
@@ -317,6 +321,16 @@ describe("importInterchangeSession", () => {
 			.map((b) => b.id);
 		expect(blockIds).toEqual([byName.get("Bash")?.toolUseId, byName.get("Read")?.toolUseId]);
 		for (const id of blockIds) expect(id).toMatch(/^toolu_nfimp_[A-Za-z0-9_-]+$/);
+
+		// The numeric projection counts tool bodies once, but not the image or signature.
+		const { totals } = await getNarratorContextComposition(result.narratorId);
+		expect(totals.filter(({ chars }) => chars > 0)).toEqual([
+			{ category: "user", chars: "look at this".length },
+			{ category: "assistant", chars: "checking".length + "done".length },
+			{ category: "reasoning", chars: "thinking".length },
+			{ category: "toolCall", chars: '{"command":"ls"}'.length + '{"file_path":"x"}'.length },
+			{ category: "toolResult", chars: '"a.txt"'.length + '"ENOENT"'.length },
+		]);
 	});
 
 	test("the imported history builds a provider request with every call answered", async () => {
@@ -412,6 +426,10 @@ describe("importInterchangeSession", () => {
 		expect(refs[2]?.isCompact).toBe(1);
 		const narrator = await narratorService.getById(result.narratorId);
 		expect(narrator.contextSummary).toBe("SUMMARY OF EARLIER WORK");
+		expect(await getLiveContextCharacters(result.narratorId)).toMatchObject({
+			summaryChars: "SUMMARY OF EARLIER WORK".length,
+			historyChars: "new question".length + "new answer".length,
+		});
 
 		const history = await narratorService.getModelHistorySinceLastCompact(result.narratorId);
 		const text = JSON.stringify(history);
