@@ -113,6 +113,8 @@ export interface PreparedPermissionRuleRequest {
 	automatic: boolean;
 	rule: ExecutionPermissionRule;
 	contextRevision: string;
+	/** Bounded policy sources of this exact proposal, for routing live revocations only. */
+	inheritedNarratorIds: readonly string[];
 }
 export class PermissionRuleRequestError extends AppError {
 	constructor(message: string) {
@@ -188,6 +190,7 @@ async function liveRevision(
 	const policy = executionPolicyRepository.loadNow(identity.narratorId);
 	return {
 		narrator,
+		inheritedNarratorIds: policy.inheritedNarratorIds ?? [identity.narratorId],
 		revision: hash({
 			narrator,
 			target: executionTargetContextKey(current),
@@ -321,7 +324,15 @@ export async function preparePermissionRuleRequest(
 			"Request identity reused with a different proposal or context",
 		);
 	}
-	return { requestId, proposalHash, input, automatic, rule, contextRevision: state.revision };
+	return {
+		requestId,
+		proposalHash,
+		input,
+		automatic,
+		rule,
+		contextRevision: state.revision,
+		inheritedNarratorIds: state.inheritedNarratorIds,
+	};
 }
 
 /** Confirm is a candidate only. No receipt exists until the loop completes normally. */
@@ -450,6 +461,8 @@ export interface PermissionRuleRequestTerminal {
 	attempt: number;
 	status: "failed" | "cancelled";
 	reason: string;
+	/** The live approval gate owns the pending call; executor cleanup owns only the audit. */
+	closePendingTool?: boolean;
 }
 
 /** Exact-attempt terminal CAS. Does not invent a decision source or rewrite applied receipts. */
@@ -468,7 +481,7 @@ export function terminatePermissionRuleRequest(terminal: PermissionRuleRequestTe
 			.get();
 		// A delayed completion belonging to an older attempt must not finish a retry.
 		if (!call || call.attempt !== terminal.attempt) return false;
-		return (
+		const changed =
 			tx
 				.update(permissionRuleRequests)
 				.set({
@@ -485,8 +498,21 @@ export function terminatePermissionRuleRequest(terminal: PermissionRuleRequestTe
 					),
 				)
 				.returning({ id: permissionRuleRequests.id })
-				.all().length === 1
-		);
+				.all().length === 1;
+		if (changed && terminal.closePendingTool) {
+			tx.update(narratorToolCalls)
+				.set({ status: "fail", errorMessage: terminal.reason.slice(0, 1000) })
+				.where(
+					and(
+						eq(narratorToolCalls.id, terminal.toolCallId),
+						eq(narratorToolCalls.narratorId, terminal.narratorId),
+						eq(narratorToolCalls.executionAttempt, terminal.attempt),
+						eq(narratorToolCalls.status, "pending"),
+					),
+				)
+				.run();
+		}
+		return changed;
 	});
 }
 
