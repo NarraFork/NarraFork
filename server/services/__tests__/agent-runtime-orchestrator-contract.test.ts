@@ -2461,6 +2461,63 @@ describe("real shared orchestrator profile contract", () => {
 		expect(h.calls[0].config.toolFilter?.(write)).toBe(false);
 	});
 
+	test.each([
+		"replace_tools",
+		"custom_injection",
+	] as const)("%s: the same pass gains and loses delegated tools without /load", async (strategy) => {
+		const setTools = (write: boolean) => {
+			const traits = withRuntimePolicyTrait([], {
+				version: 1,
+				delegationDepth: 1,
+				tools: write ? ["Read", "Write", "Agent", "Terminal", "Browser"] : ["Read"],
+				deny: write ? [] : ["spawnAgent"],
+				readOnly: !write,
+				readOnlyGitShell: !write,
+			});
+			db.update(narrators).set({ traits }).where(eq(narrators.id, "contract-child")).run();
+		};
+		setTools(false);
+		const h = fixture(profiles[1], [
+			async ({ config }) => {
+				if (!config.rebuildRequestHistory) throw new Error("Missing prefix refresh");
+				const names = ["Agent", "Terminal", "Browser", "Write"];
+				expect(config.toolLoading?.strategy).toBe(strategy);
+				for (const name of names) expect(config.toolLoading?.current.has(name)).toBe(false);
+				setTools(true);
+				const granted = await config.rebuildRequestHistory();
+				expect(config.reviewReadOnlyBash).toBe(false);
+				expect(config.runtimePolicy?.capabilities.spawnAgent).toBe(true);
+				for (const name of names) {
+					expect(granted.toolLoading?.current.has(name)).toBe(true);
+					expect(
+						strategy === "replace_tools"
+							? granted.toolLoading?.baseToolNames
+							: granted.toolLoading?.loaded,
+					).toContain(name);
+				}
+				setTools(false);
+				const narrowed = await config.rebuildRequestHistory();
+				expect(config.reviewReadOnlyBash).toBe(true);
+				expect(config.runtimePolicy?.capabilities.spawnAgent).toBe(false);
+				// Revocation updates availability, not already published schemas.
+				expect(narrowed.toolLoading?.epochMarkerId).toBe(granted.toolLoading?.epochMarkerId);
+				for (const name of names) {
+					expect(narrowed.toolLoading?.current.has(name)).toBe(false);
+					expect(narrowed.toolCandidates?.some((tool) => tool.name === name)).toBe(false);
+				}
+				return finished;
+			},
+		]);
+		if (strategy === "custom_injection")
+			adapter.toolLoadingTarget = () => ({ protocol: "completions-compatible" });
+		try {
+			expect((await h.run()).hasError).toBe(false);
+			expect(h.calls).toHaveLength(1);
+		} finally {
+			delete adapter.toolLoadingTarget;
+		}
+	});
+
 	test("explicit capability ceiling does not hide auto or resident MCP tools", async () => {
 		const { toolRegistry } = await import("../../lib/agent/tool-registry");
 		const original = settings.mcpServers;

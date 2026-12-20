@@ -1,3 +1,4 @@
+import type { AgentCapabilityChanges } from "@shared/agent-capabilities";
 import { FOLLOW_PARENT_MODEL, type SubagentModelInheritance } from "@shared/model-inheritance";
 import { type WorkspacePathFlavor, withDeviceDirectory } from "@shared/workspace-directories";
 import { resolveOptionalExecutionTimeout } from "../lib/agent/execution-timeout";
@@ -93,6 +94,9 @@ export interface RunSubagentInput {
 	rootTurnId?: string;
 	toolUseId: string;
 	subagentType: string;
+	/** An omitted preset keeps the default model pool but inherits the delegable tools. */
+	inheritCapabilities?: boolean;
+	capabilities?: AgentCapabilityChanges;
 	prompt?: string;
 	task?: string;
 	/**
@@ -191,6 +195,7 @@ async function launch(input: RunSubagentInput): Promise<string> {
 		template: subagentType,
 		customDefinition: customDef,
 		outlineSession: parent.taskBackend === "outline",
+		inheritCapabilities: input.inheritCapabilities,
 	});
 	const parentTraits = await resolveEffectiveTraits({
 		narratorTraits: parent.traits,
@@ -260,6 +265,7 @@ async function launch(input: RunSubagentInput): Promise<string> {
 			model: choice.storedModel,
 			reasoningEffort: effort,
 			runtimePolicy,
+			capabilities: input.capabilities,
 		});
 		const id = subagent.id;
 		unstartedId = id;

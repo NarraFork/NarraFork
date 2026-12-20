@@ -113,6 +113,8 @@ export interface ToolFinalStartAuthorizationContext extends ToolExecutionLifecyc
 
 /** Async policy preparation followed by a synchronous fence at the actual call boundary. */
 export interface ToolFinalStartAuthorizationTicket {
+	/** The admitted call's ceiling, which may have changed since the model request. */
+	readonly runtimePolicy?: RuntimePolicy;
 	assertStillCurrent: () => void;
 }
 
@@ -156,7 +158,7 @@ export interface ToolContext {
 	skillScopeKey?: string;
 	/** Skills blocked by narrator custom traits. `all` blocks every skill. */
 	blockedSkills?: { all: boolean; names: string[] } | null;
-	/** Server-resolved capability ceiling, copied from AgentConfig, never tool input. */
+	/** Server-resolved ceiling from final authorization or AgentConfig, never tool input. */
 	runtimePolicy?: RuntimePolicy;
 	/** Copied from `AgentConfig.bot`: a bot's own loop stays free for the conversation. */
 	bot?: boolean;

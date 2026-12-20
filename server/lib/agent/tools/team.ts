@@ -348,8 +348,8 @@ async function run(input: TeamInput, ctx: ToolContext): Promise<ToolResult> {
 						? `It starts from the branch of "${stackedOn.title}" (${stackedOn.id})${view.dependsOn.includes(stackedOn.id) ? ", which is in its dependsOn: when that item merges, the note tells you to move this item's base to where it merged" : ""}. `
 						: "") +
 					(view.blockedBy.length > 0
-						? 'It waits for the items in blockedBy to merge; you get a note when a merge leaves it waiting for nothing (a cancelled one is no longer waited for, but a cancel sends no note): then, for a dependency merged into the same base as this item, delegate it with Agent({ workdir: item.worktree, subagent_type: "worker", prompt }), the prompt starting with: bring the base in with a merge commit in the worktree (git merge --no-ff <base>; for an origin/<branch> base, git fetch origin first), never a rebase (the note says when a dependency merged into another base, which its own base does not bring in). Nothing stops you from starting it earlier.'
-						: 'Delegate it with Agent({ workdir: item.worktree, subagent_type: "worker", prompt }); no approval is needed for this directory.'),
+						? "It waits for the items in blockedBy to merge; you get a note when a merge leaves it waiting for nothing (a cancelled one is no longer waited for, but a cancel sends no note): then, for a dependency merged into the same base as this item, delegate it with Agent({ workdir: item.worktree, task }), the task starting with: bring the base in with a merge commit in the worktree (git merge --no-ff <base>; for an origin/<branch> base, git fetch origin first), never a rebase (the note says when a dependency merged into another base, which its own base does not bring in). Nothing stops you from starting it earlier."
+						: "Delegate it with Agent({ workdir: item.worktree, task }); no approval is needed for this directory."),
 			});
 		}
 		case "work.update": {

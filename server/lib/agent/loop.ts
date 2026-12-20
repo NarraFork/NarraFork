@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { isReadOnlyAgentLaunch } from "@shared/agent-capabilities";
 import type { ContextCharCache } from "@shared/context-composition";
 import type { ContextInputCharacters, ContextUsageSnapshot } from "@shared/context-usage";
 import { GEN_UI_STREAM_FIELDS } from "@shared/gen-ui-tool-policy";
@@ -232,8 +233,16 @@ const TOOL_FIELD_CONFIG: Record<string, { short: string[]; large: string[] }> = 
 	Glob: { short: ["pattern", "path"], large: [] },
 	Read: { short: ["file_path", "offset", "limit"], large: [] },
 	Agent: {
-		short: ["description", "subagent_type", "model", "reasoning_effort"],
-		large: ["prompt"],
+		short: [
+			"description",
+			"template",
+			"subagent_type",
+			"update",
+			"readOnly",
+			"model",
+			"reasoning_effort",
+		],
+		large: ["prompt", "task"],
 	},
 	Task: { short: ["description", "subagent_type", "model", "reasoning_effort"], large: ["prompt"] },
 	Watch: { short: ["type", "id", "pattern", "timeout", "start_at"], large: [] },
@@ -642,8 +651,6 @@ const RELAXED_PLAN_READ_ONLY_TOOLS = new Set([
 	"ExitPlanMode",
 ]);
 
-const RELAXED_PLAN_READ_ONLY_SUBAGENTS = new Set(["explore", "plan"]);
-
 /**
  * Is this tool use the model WRITING ITS PLAN, rather than starting implementation?
  *
@@ -707,11 +714,7 @@ export async function shouldInjectRelaxedPlanToolReminder(
 	if (isTaskStateMaintenanceToolUse(tu)) return false;
 	if (isPlanAuthoringToolUse(tu, config)) return false;
 
-	if (tu.name === "Agent" || tu.name === "Task") {
-		const subagentType =
-			typeof tu.input.subagent_type === "string" ? tu.input.subagent_type : undefined;
-		return !subagentType || !RELAXED_PLAN_READ_ONLY_SUBAGENTS.has(subagentType);
-	}
+	if (tu.name === "Agent" || tu.name === "Task") return !isReadOnlyAgentLaunch(tu.input);
 
 	if (isBashToolName(tu.name)) {
 		const command = typeof tu.input.command === "string" ? tu.input.command : "";
