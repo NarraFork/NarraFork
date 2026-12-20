@@ -117,6 +117,7 @@ import {
 	ReasoningTranslationVisibilityContext,
 	useReasoningTranslationVisibility,
 } from "./reasoning-translation-visibility";
+import { GenUiRequestLayoutContext } from "./render/RenderToolCall";
 import { resolveRenderExtra } from "./render-registry";
 import type { RoundRailLabels } from "./round-rail/RoundRail";
 import { RoundRail } from "./round-rail/RoundRail";
@@ -1818,6 +1819,20 @@ export const PretextExactMessageList = memo(
 					!!resolvePending(toolUseId, toolCallId),
 				[resolvePending],
 			);
+			// A request's body height is known, not measured. Keep only its display state
+			// in this list; the authorized card owns the answer and can reopen after a rewind.
+			const [closedGenUiRequests, setClosedGenUiRequests] = useState<ReadonlySet<string>>(
+				() => new Set(),
+			);
+			const reportGenUiRequest = useCallback((id: string, closed: boolean) => {
+				setClosedGenUiRequests((current) => {
+					if (current.has(id) === closed) return current;
+					const next = new Set(current);
+					if (closed) next.add(id);
+					else next.delete(id);
+					return next;
+				});
+			}, []);
 			// The paginated async inbox feeds render slots only. Its arrival must not
 			// invalidate the document or change a historical question's fold/group.
 			// ⚠️ The pinned latest-tasks card is NOT resolved here.
@@ -2237,6 +2252,7 @@ export const PretextExactMessageList = memo(
 				canOfferModelTest: errorNotice.canOfferModelTest,
 				resolveSubagentRecentSummary: resolveExactSubagentRecentSummary,
 				resolveRecentMessageIds,
+				closedGenUiRequests,
 				resolveHasPendingPermission,
 				resolvePermissionFormPrediction,
 				resolvePendingPlan,
@@ -2382,6 +2398,7 @@ export const PretextExactMessageList = memo(
 				togglesCacheRef.current.clear();
 				reflectionTakeOverCacheRef.current.clear();
 				heightOverrideWidthsRef.current.clear();
+				setClosedGenUiRequests((prev) => (prev.size ? new Set() : prev));
 				mermaidViewMemoryRef.current?.clear();
 				resizeDirtyKeysRef.current.clear();
 				// Closing rows are released by `MotionOp.onDone`, which only runs for
@@ -5914,9 +5931,11 @@ export const PretextExactMessageList = memo(
 								<ReasoningTranslationVisibilityContext.Provider value={translationVisibility}>
 									<MermaidViewMemoryContext.Provider value={mermaidViewMemory}>
 										<HistoryDetailContext.Provider value={historyDetail.open}>
-											<VListInteractionAdmissionContext.Provider value={interactionAdmission}>
-												{windowRowElements}
-											</VListInteractionAdmissionContext.Provider>
+											<GenUiRequestLayoutContext value={reportGenUiRequest}>
+												<VListInteractionAdmissionContext.Provider value={interactionAdmission}>
+													{windowRowElements}
+												</VListInteractionAdmissionContext.Provider>
+											</GenUiRequestLayoutContext>
 										</HistoryDetailContext.Provider>
 									</MermaidViewMemoryContext.Provider>
 								</ReasoningTranslationVisibilityContext.Provider>

@@ -9,6 +9,7 @@ import { I18nextProvider } from "react-i18next";
 import { userPreferencesQueryKey } from "../../hooks/useUserPreferences";
 import { confirmAuthUser, getAuthSnapshot } from "../../lib/api/client";
 import { appearanceStore } from "../../lib/appearance-preference-store";
+import { fileReference } from "../gen-ui/test-fixtures";
 import type { NarratorPanelProps } from "../narrator/narrator-panel-types";
 import type { PluginUiSessionContext } from "../plugins/PluginUiSurfaceContext";
 import { RuntimeContext, type RuntimeContextValue } from "../plugins/plugin-ui-runtime-context";
@@ -24,7 +25,11 @@ const navigate = mock(() => {});
 const close = mock(() => {});
 const recent = mock(() => {});
 const router = await import("@tanstack/react-router");
-mock.module("@tanstack/react-router", () => ({ ...router, useNavigate: () => navigate }));
+mock.module("@tanstack/react-router", () => ({
+	...router,
+	useNavigate: () => navigate,
+	useRouter: () => null,
+}));
 const recentTabs = await import("../../hooks/useRecentTabs");
 mock.module("../../hooks/useRecentTabs", () => ({ ...recentTabs, addSubagentRecentTab: recent }));
 mock.module("../../lib/narrator-ws-manager", () => ({
@@ -141,6 +146,7 @@ beforeEach(() => {
 		window,
 		document: window.document,
 		navigator: window.navigator,
+		HTMLElement: window.HTMLElement,
 		Event: window.Event,
 		IS_REACT_ACT_ENVIRONMENT: true,
 	})) {
@@ -217,6 +223,49 @@ const plugin: PluginDockPanelParams = {
 	panelInstanceId: "i1",
 	binding: { kind: "focus-current-narrator", narratorId: "n1" },
 };
+
+test("a UI preview window authorizes the visible fork row, then asks for its current files by ID", async () => {
+	const descriptor = {
+		panelType: "ui-preview",
+		narratorId: "fork",
+		toolUseId: fileReference.toolUseId,
+		toolCallId: "visible/copy",
+	} as const;
+	const urls: string[] = [];
+	const previous = globalThis.fetch;
+	globalThis.fetch = (async (url) => {
+		urls.push(String(url));
+		if (String(url).includes("/tool-calls/")) {
+			return Response.json({
+				id: descriptor.toolCallId,
+				narratorId: "author",
+				toolUseId: descriptor.toolUseId,
+				toolName: "GenUI",
+				status: "success",
+				executionOriginToolCallId: fileReference.toolCallId,
+				inputJson: { action: "show", path: fileReference.directory },
+				outputJson: { _metadata: { genUi: fileReference } },
+			});
+		}
+		return Response.json({ error: "Files inaccessible" }, { status: 403 });
+	}) as typeof fetch;
+	try {
+		await render(<StandalonePanelWindow descriptor={descriptor} />);
+		await waitForElement("[data-preview-surface]");
+		expect(urls).toEqual([
+			"/api/narrators/fork/tool-calls/tool%2F1?toolCallId=visible%2Fcopy",
+			"/api/narrators/fork/gen-ui/preview/tool%2F1?toolCallId=visible%2Fcopy",
+		]);
+		expect(container.textContent).toContain("Files inaccessible");
+		expect(container.querySelector("iframe, [data-preview-window]")).toBeNull();
+		await act(async () => {
+			container.querySelector<HTMLElement>("[data-preview-close]")?.click();
+		});
+		expect(close).toHaveBeenCalledTimes(1);
+	} finally {
+		globalThis.fetch = previous;
+	}
+});
 
 describe("standalone file loading consent", () => {
 	test("blocks the editor until consent, persists only this window URL and restores on reload", async () => {

@@ -27,6 +27,7 @@
  * yielded between them, and the whole import is bounded by the caller's input limit.
  */
 
+import { GEN_UI_PUBLIC_SUMMARY, isGenUiToolName } from "@shared/gen-ui-public";
 import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
 import {
 	type InterchangeAssistantMessage,
@@ -39,7 +40,10 @@ import {
 	WarningCollector,
 	withFreshToolUseIds,
 } from "@shared/session-interchange/model";
-import { NARRAFORK_AGENT_TOOL } from "@shared/session-interchange/tool-mapping";
+import {
+	NARRAFORK_AGENT_TOOL,
+	ORIGINAL_TOOL_NAME_KEY,
+} from "@shared/session-interchange/tool-mapping";
 import { and, eq, sql } from "drizzle-orm";
 import { db } from "../../db";
 import {
@@ -239,10 +243,25 @@ interface BuildContext {
 	subagentToolUseIds: Set<string>;
 }
 
+type ThreadResults = Map<string, InterchangeToolResultMessage | "private-ui">;
+
 async function buildRows(messages: InterchangeMessage[], ctx: BuildContext): Promise<Insertable[]> {
-	const results = new Map<string, InterchangeToolResultMessage>();
+	const results: ThreadResults = new Map();
 	for (const message of messages) {
-		if (message.role === "tool_result") results.set(message.toolUseId, message);
+		if (message.role === "tool_result" && results.get(message.toolUseId) !== "private-ui") {
+			results.set(message.toolUseId, message);
+		} else if (message.role === "assistant") {
+			// A foreign transcript can reuse an id or place the result before the call.
+			// Never attach a GenUI receipt to another call. Codex also restores tagged names.
+			for (const block of message.blocks) {
+				if (
+					block.type === "tool_use" &&
+					(isGenUiToolName(block.name) || isGenUiToolName(block.input[ORIGINAL_TOOL_NAME_KEY]))
+				) {
+					results.set(block.id, "private-ui");
+				}
+			}
+		}
 	}
 	const rows: Insertable[] = [];
 	for (const message of messages) {
@@ -298,7 +317,7 @@ async function buildRows(messages: InterchangeMessage[], ctx: BuildContext): Pro
 function assistantRow(
 	message: InterchangeAssistantMessage,
 	base: { id: string; narratorId: string; parentToolUseId: string | null; createdAt: string },
-	results: Map<string, InterchangeToolResultMessage>,
+	results: ThreadResults,
 	ctx: BuildContext,
 ): Insertable {
 	const content: Array<Record<string, unknown>> = [];
@@ -324,9 +343,14 @@ function assistantRow(
 					: {}),
 			});
 		} else {
+			const result = results.get(block.id);
+			if (result === "private-ui") {
+				// Do not create a replayable block, tool row or result from an external UI.
+				content.push({ type: "text", text: GEN_UI_PUBLIC_SUMMARY });
+				continue;
+			}
 			const input = clampInput(block.input, ctx.warnings);
 			content.push({ type: "tool_use", id: block.id, name: block.name, input });
-			const result = results.get(block.id);
 			const callRowId = generateId();
 			if (ctx.subagentToolUseIds.has(block.id)) ctx.agentCallRowIds.set(block.id, callRowId);
 			const output = result

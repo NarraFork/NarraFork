@@ -24,6 +24,7 @@ import en from "../../locales/en/projects.json";
 import zh from "../../locales/zh-CN/projects.json";
 
 mock.module("@tanstack/react-router", () => ({
+	useRouter: () => null,
 	Link: ({
 		to,
 		params,

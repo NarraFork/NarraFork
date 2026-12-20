@@ -1,3 +1,4 @@
+import { PreviewHost } from "@frontend/components/gen-ui/PreviewHost";
 import { useMobileViewport } from "@frontend/hooks/useMobileViewport";
 import { REMOTE_BUILD } from "@frontend/lib/build-target";
 import { formatCompactNumber } from "@frontend/lib/compact-number";
@@ -3870,7 +3871,11 @@ function NarratorPanelBody({
 	);
 	return (
 		<AgentReferenceOpenerContext.Provider value={handleVlistViewSubagentSession}>
-			<OutlineOpenerProvider value={outlineOpener}>{body}</OutlineOpenerProvider>
+			<OutlineOpenerProvider value={outlineOpener}>
+				<PreviewHost narratorId={narratorId} enabled={!isWorkspacePreview}>
+					{body}
+				</PreviewHost>
+			</OutlineOpenerProvider>
 		</AgentReferenceOpenerContext.Provider>
 	);
 }

@@ -84,6 +84,42 @@ function textMessage(id: string, role: string, text: string): NarratorMsg {
 	) as unknown as NarratorMsg;
 }
 
+it("reserves only a compact receipt for a finished GenUI request and restores its form on rewind", () => {
+	const input = { action: "request", size: "lg" };
+	const message = rowWithElements({ ...toolMessage(), toolCalls: [] }, [
+		{
+			type: "tool_use",
+			id: "use",
+			tcId: "row",
+			name: "GenUI",
+			status: "success",
+			input,
+			outputJson: { _metadata: { genUiRequest: { version: 1, requestId: "req" } } },
+		},
+	]) as unknown as NarratorMsg;
+	const renderUnits = groupRenderUnits(
+		segmentMessages([message]),
+		false,
+	) as unknown as AdapterRenderUnit[];
+	const height = (...ids: string[]) =>
+		buildPretextLayoutManifest({
+			layoutRevision: "ui",
+			documentRevision: 1,
+			lod: 5,
+			widthBucket: "600",
+			renderUnits,
+			contentWidth: 600,
+			viewportHeight: 720,
+			isExpanded: () => true,
+			closedGenUiRequests: new Set(ids),
+			resolveSource: () => ({ firstSeq: 1, lastSeq: 1, sourceMessageIds: [message.id] }),
+		}).items.find((item) => item.spec.kind === "tool-call")?.measured.height;
+	const open = height();
+	expect(open).toBeGreaterThan(580);
+	expect(height("other")).toBe(open);
+	expect(height("req")).toBe(Number(open) - 580 + 88);
+	expect(height()).toBe(open);
+});
 describe("subagent cards default to folded at L1 and expanded at L2–L5", () => {
 	it.each([
 		1, 2, 3, 4, 5,
@@ -309,7 +345,7 @@ describe("adapter × real segmentMessages", () => {
 		const toolRun = segments.find((s) => s.kind === "tool-run");
 		expect(toolRun).toBeDefined();
 		if (toolRun?.kind !== "tool-run") return;
-		const tc = toolRun.items[0]!.tc as Record<string, unknown>;
+		const tc = toolRun.items[0]?.tc as Record<string, unknown>;
 		// Ground truth: ToolCallData has toolName/status/inputJson, and NO summary.
 		expect(tc.toolName).toBe("Read");
 		expect(tc.status).toBe("completed");

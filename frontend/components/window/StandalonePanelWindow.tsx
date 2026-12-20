@@ -43,6 +43,9 @@ import {
 	pluginPanelWindowHostContext,
 } from "./panel-window";
 
+const PreviewWindow = lazy(() =>
+	import("../gen-ui/PreviewWindow").then((m) => ({ default: m.PreviewWindow })),
+);
 const NarratorPanel = lazyWithRetry(() =>
 	import("../narrator/NarratorPanel").then((m) => ({ default: m.NarratorPanel })),
 );
@@ -122,6 +125,9 @@ const closeWindow = () => window.close();
 /** The narrator whose title should name this window, per descriptor kind. */
 function narratorIdOf(d: PanelWindowDescriptor): string | undefined {
 	switch (d.panelType) {
+		case "ui-preview":
+			// No extra narrator query or cached session title before authorizing this tool row.
+			return undefined;
 		case "chat":
 			return d.narratorId;
 		case "subagent":
@@ -175,6 +181,8 @@ function PanelContent({ descriptor }: { descriptor: PanelWindowDescriptor }) {
 		[navigate],
 	);
 	switch (descriptor.panelType) {
+		case "ui-preview":
+			return <PreviewWindow descriptor={descriptor} />;
 		case "chat":
 			return <ChatWindow narratorId={descriptor.narratorId} />;
 		case "subagent":

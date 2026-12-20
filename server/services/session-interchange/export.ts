@@ -19,6 +19,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { outputToText } from "@shared/agent-protocol/tool-output";
 import { parseCompactMessageBlock } from "@shared/compact-message";
+import { GEN_UI_PUBLIC_SUMMARY, GEN_UI_TOOL_NAME, isGenUiToolName } from "@shared/gen-ui-public";
 import { clearedToolOutputSql, isHistoryProtectedContent } from "@shared/narrator-blocks/retention";
 import { modelTextFromContentBlocks } from "@shared/native-injection";
 import {
@@ -47,6 +48,7 @@ import {
 	type InterchangeWarning,
 	WarningCollector,
 } from "@shared/session-interchange/model";
+import { ORIGINAL_TOOL_NAME_KEY } from "@shared/session-interchange/tool-mapping";
 import { isClearedToolOutput } from "@shared/storage-retention";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { db, sqlite } from "../../db";
@@ -115,7 +117,10 @@ export interface SessionExportResult {
 
 // ── Reading ────────────────────────────────────────────────────────────────
 
-const CLEARED_SESSION_TOOL_SQL = sql.raw(clearedToolOutputSql("narrator_tool_calls"));
+const CLEARED_SESSION_TOOL_SQL = sql
+	.raw(clearedToolOutputSql("narrator_tool_calls"))
+	.mapWith(Boolean);
+const GEN_UI_SESSION_TOOL_SQL = eq(narratorToolCalls.toolName, GEN_UI_TOOL_NAME);
 
 /** The message columns the conversion reads; never the large or derived ones. */
 const MESSAGE_COLUMNS = {
@@ -137,6 +142,7 @@ type ToolRow = Pick<
 	| "toolName"
 	| "inputJson"
 	| "outputJson"
+	| "outputCleared"
 	| "status"
 	| "errorMessage"
 	| "completedAt"
@@ -308,23 +314,33 @@ function assistantMessages(
 	ctx: ReadContext,
 ): InterchangeMessage[] {
 	const finished = new Map<string, ToolRow>();
+	const privateIds = new Set<string>();
 	for (const tool of tools) {
+		if (isGenUiToolName(tool.toolName)) privateIds.add(tool.toolUseId);
 		if (tool.status === "success" || tool.status === "fail") finished.set(tool.toolUseId, tool);
 	}
 	const blocks: InterchangeAssistantBlock[] = [];
 	const emitted = new Set<string>();
 	let chars = 0;
 
-	const pushTool = (tool: ToolRow) => {
-		emitted.add(tool.toolUseId);
-		if (isClearedToolOutput(tool.outputJson)) {
+	const pushText = (text: string) => {
+		blocks.push({ type: "text", text });
+		chars += text.length;
+	};
+	const pushTool = (id: string) => {
+		if (emitted.has(id)) return;
+		emitted.add(id);
+		const tool = finished.get(id);
+		if (tool && (tool.outputCleared || isClearedToolOutput(tool.outputJson))) {
 			// Replace the whole call/result pair: an empty Write/Edit is not replayable.
-			const text = `[Tool details cleared: ${tool.toolName}]`;
-			blocks.push({ type: "text", text });
-			chars += text.length;
-			return;
+			return pushText(`[Tool details cleared: ${tool.toolName}]`);
 		}
+		// Even an incomplete card needs a placeholder: contentText may mirror its payload.
+		if (privateIds.has(id)) return pushText(GEN_UI_PUBLIC_SUMMARY);
+		if (!tool) return;
 		const input = parseInput(tool.inputJson);
+		// A legacy import can carry the name Codex would restore on re-export.
+		if (isGenUiToolName(input[ORIGINAL_TOOL_NAME_KEY])) return pushText(GEN_UI_PUBLIC_SUMMARY);
 		chars += JSON.stringify(input).length;
 		const subagentRef = ctx.subagentByToolUseId.get(tool.toolUseId);
 		blocks.push({
@@ -336,10 +352,16 @@ function assistantMessages(
 		});
 	};
 
-	for (const block of blocksOf(row.contentJson)) {
+	const content = blocksOf(row.contentJson);
+	// A streamed call can have a block but no ledger row yet, or vice versa.
+	for (const block of content) {
+		if (block.type === "tool_use" && isGenUiToolName(block.name) && typeof block.id === "string") {
+			privateIds.add(block.id);
+		}
+	}
+	for (const block of content) {
 		if (block.type === "text" && typeof block.text === "string" && block.text.trim()) {
-			blocks.push({ type: "text", text: block.text });
-			chars += block.text.length;
+			pushText(block.text);
 		} else if (block.type === "reasoning" && typeof block.text === "string" && block.text.trim()) {
 			const signature = block.providerMetadata?.anthropic?.signature;
 			blocks.push({
@@ -374,15 +396,17 @@ function assistantMessages(
 		} else if (block.type === "redacted_thinking") {
 			// Encrypted by the upstream that produced it; no other CLI can use it.
 			ctx.warnings.add("dropped_reasoning", "redacted_thinking");
-		} else if (block.type === "tool_use" && typeof block.id === "string") {
-			const tool = finished.get(block.id);
-			if (tool && !emitted.has(block.id)) pushTool(tool);
+		} else if (block.type === "tool_use") {
+			if (typeof block.id === "string") pushTool(block.id);
+			else if (isGenUiToolName(block.name)) pushText(GEN_UI_PUBLIC_SUMMARY);
 		}
 	}
-	for (const tool of finished.values()) if (!emitted.has(tool.toolUseId)) pushTool(tool);
+	for (const id of finished.keys()) pushTool(id);
+	for (const id of privateIds) pushTool(id);
 	if (blocks.length === 0 && row.contentText?.trim()) {
-		blocks.push({ type: "text", text: row.contentText });
-		chars += row.contentText.length;
+		// Never replay an unidentifiable result as assistant prose via its search index.
+		if (content.some((b) => b.type === "tool_result")) ctx.warnings.add("orphan_tool_result");
+		else pushText(row.contentText);
 	}
 	if (blocks.length === 0) return [];
 
@@ -424,13 +448,18 @@ async function loadTools(messageIds: string[]): Promise<Map<string, ToolRow[]>> 
 			messageId: narratorToolCalls.messageId,
 			toolUseId: narratorToolCalls.toolUseId,
 			toolName: narratorToolCalls.toolName,
-			inputJson:
-				sql`CASE WHEN ${CLEARED_SESSION_TOOL_SQL} THEN NULL ELSE ${narratorToolCalls.inputJson} END`.mapWith(
-					narratorToolCalls.inputJson,
+			// GenUI needs only its identity and retention state, not source, receipts or errors.
+			inputJson: sql`CASE WHEN ${GEN_UI_SESSION_TOOL_SQL} OR ${CLEARED_SESSION_TOOL_SQL}
+				THEN NULL ELSE ${narratorToolCalls.inputJson} END`.mapWith(narratorToolCalls.inputJson),
+			outputCleared: CLEARED_SESSION_TOOL_SQL,
+			// The outer CASE does not inherit toolOutputJson's Drizzle decoder.
+			outputJson:
+				sql`CASE WHEN ${GEN_UI_SESSION_TOOL_SQL} THEN NULL ELSE ${toolOutputJson} END`.mapWith(
+					(value: string): unknown => JSON.parse(value),
 				),
-			outputJson: toolOutputJson,
 			status: narratorToolCalls.status,
-			errorMessage: narratorToolCalls.errorMessage,
+			errorMessage: sql<string | null>`CASE WHEN ${GEN_UI_SESSION_TOOL_SQL}
+				THEN NULL ELSE ${narratorToolCalls.errorMessage} END`,
 			completedAt: narratorToolCalls.completedAt,
 			createdAt: narratorToolCalls.createdAt,
 		})

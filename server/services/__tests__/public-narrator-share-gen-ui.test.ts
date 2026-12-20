@@ -123,6 +123,27 @@ describe("GenUI anonymous read boundary", () => {
 			.get();
 		expect(JSON.stringify(original)).toContain(secret);
 	});
+	test("an async request in shared history never exposes its input, context or receipt", async () => {
+		const f = await fixture();
+		db.update(narratorToolCalls)
+			.set({ inputJson: { action: "request", title: secret, context: secret, source: secret } })
+			.where(eq(narratorToolCalls.id, f.toolCallId))
+			.run();
+		setStoredToolOutput(
+			sqlite,
+			f.toolCallId,
+			JSON.stringify({
+				_text: secret,
+				_metadata: { genUiRequest: { version: 1, requestId: "private-request-key" } },
+			}),
+		);
+		const response = await f.get("/pretext-document");
+		expect(response.status).toBe(200);
+		const body = await response.json();
+		assertStatic(body);
+		expect(JSON.stringify(body)).not.toContain("private-request-key");
+		expect(JSON.stringify(body)).not.toContain("genUiRequest");
+	});
 
 	test("detail and historical source refuse before loading UI bodies", async () => {
 		const f = await fixture();

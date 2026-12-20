@@ -412,6 +412,7 @@ function productionEffectBefore(marker: string): string {
 
 it("bounds production row caches through repeated mounts/trims and narrator switches", () => {
 	const ref = () => ({ current: new Map<string, unknown>() });
+	let closedRequests: ReadonlySet<string> = new Set(["previous-request"]);
 	const state = {
 		unknownHeightReporterCacheRef: ref(),
 		togglesCacheRef: ref(),
@@ -427,6 +428,9 @@ it("bounds production row caches through repeated mounts/trims and narrator swit
 		loadedTopNarratorRef: { current: "previous-narrator" as string | null },
 		setMessageRevision: () => {},
 		setClosingRows: () => {},
+		setClosedGenUiRequests(update: (previous: ReadonlySet<string>) => ReadonlySet<string>) {
+			closedRequests = update(closedRequests);
+		},
 		narratorId: "next-narrator",
 	};
 	const runtime = {
@@ -470,6 +474,7 @@ it("bounds production row caches through repeated mounts/trims and narrator swit
 	}
 	state.mermaidViewMemoryRef.current.set("diagram", { mode: "actual" });
 	reset(runtime, state, []);
+	expect(closedRequests.size).toBe(0);
 	expect(state.mermaidViewMemoryRef.current.size).toBe(0);
 	expect(state.textReadingDetachedRef.current).toBe(false);
 	expect(state.loadedTopNarratorRef.current).toBeNull();

@@ -85,6 +85,9 @@ export function assertReferenceWorkspace(
 			409,
 		);
 }
+/** Only an in-flight render carries this fence. The persisted v1 parser never accepts it. */
+export type PreviewReference = GenUiFileReference & { liveRevision?: number };
+
 export interface SourceFile {
 	path: string;
 	bytes: Uint8Array;

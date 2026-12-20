@@ -523,7 +523,7 @@ describe("real schema parity", () => {
 		expect(validateCoverage(source, target)).toEqual([]);
 	});
 
-	test("covers 157 tables and 2013 columns", () => {
+	test("covers 157 tables and 2016 columns", () => {
 		expect(target.tables.length).toBe(157);
 		// 1714 SQLite-derived columns include disk_outcome and the two editor recovery columns,
 		// plus the three PG-only insert_seq identity columns.
@@ -596,9 +596,9 @@ describe("real schema parity", () => {
 		// The counters move adds narrator_runtime next_seq, message_version and message_count (3),
 		// and retiring them drops the same three columns from narrators.
 		// Contract v7 drops narrators.model_history_revision (1): the runtime row carries it alone.
-		// The tool results split adds narrator_tool_outputs (2); narrator_tool_calls.output_json stays
-		// (legacyOutputJson in TypeScript) until results have moved.
-		expect(target.tables.reduce((count, table) => count + table.columns.length, 0)).toBe(2013);
+		// Moving results adds narrator_tool_outputs (2) and drops narrator_tool_calls.output_json (1).
+		// GenUI adds assignee, assignment version and submission ID to narrator_questions (3).
+		expect(target.tables.reduce((count, table) => count + table.columns.length, 0)).toBe(2016);
 		expect(
 			target.tables
 				.find((table) => table.name === "user_recent_tabs")
@@ -760,7 +760,15 @@ describe("real schema parity", () => {
 				.find((table) => table.name === "narrator_questions")
 				?.columns.map((column) => column.property),
 		).toEqual(
-			expect.arrayContaining(["context", "resolutionJson", "withdrawReason", "summaryJson"]),
+			expect.arrayContaining([
+				"context",
+				"resolutionJson",
+				"withdrawReason",
+				"summaryJson",
+				"assignedUserId",
+				"assignmentVersion",
+				"submissionId",
+			]),
 		);
 		expect(
 			target.tables

@@ -16,6 +16,14 @@ test("inspection enforces offline CSP even for a project kit", () => {
 	expect(normal).toContain("worker-src blob:");
 });
 
+test("input requests are never allowed to execute project kits or applications", () => {
+	const source = { runtimeJs: "", runtimeCss: "" };
+	const request = { mode: "markup", request: true } as const;
+	expect(createPreviewShell(source, theme, "failed", request)).toContain("connect-src 'none'");
+	expect(() => createPreviewShell(source, theme, "failed", { ...request, kit: true })).toThrow();
+	expect(() => createPreviewShell(source, theme, "failed", { request: true })).toThrow();
+});
+
 /** Exercise the emitted bootstrap, holding commits and animation frames explicitly. */
 function harness(inspection = false, markup = false) {
 	const messages: PreviewShellEvent[] = [];
