@@ -195,6 +195,7 @@ describeLanguage("c_sharp", () => {
 			`namespace App {
 	public class Widget {
 		public int Run(int a) { return a; }
+		public string Name { get; set; }
 		private int field = 1;
 	}
 }
@@ -203,7 +204,8 @@ describeLanguage("c_sharp", () => {
 		const names = nodes.map((n) => n.name);
 		expect(names).toContain("App");
 		expect(names).toContain("Widget");
-		expect(names).toContain("Run");
+		expect(nodes.find((node) => node.name === "Run")?.signature).toBe("(int a) int");
+		expect(nodes.find((node) => node.name === "Name")?.signature).toBe("string");
 	});
 });
 
