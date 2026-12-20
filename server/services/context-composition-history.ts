@@ -136,6 +136,8 @@ export interface ContextHistoryEntry {
 export type TopLevelPlacement = { topLevelToolUseId: OwnTurnPlacement };
 type Options = TopLevelPlacement & {
 	check: () => void;
+	/** Optional compact-only check of empty projections, at most one batch of IDs. */
+	checkEmptyStats?: (messageIds: string[]) => Promise<void>;
 	messageIds?: readonly string[];
 	afterSeq?: number;
 };
@@ -286,12 +288,12 @@ async function* streamMessageTools(
 async function projectRow(
 	query: ContextQuery,
 	row: HistoryRow,
+	metadata: ContextSegment[],
 	tools: Map<string, NumericTool> | undefined,
 	fallback: boolean,
 	slice: ReturnType<typeof timeSlice>,
 	check: () => void,
 ): Promise<ContextSegment[]> {
-	const metadata = readContextSegments(row.stats);
 	const segments: ContextSegment[] = [];
 	if (row.role === "system") {
 		for (const segment of metadata) {
@@ -408,16 +410,34 @@ export async function* readContextHistoryEntries(
 		const active = rows.filter(
 			(row) => row.seq > boundary && visible(row, placement) && row.role !== "system",
 		);
+		const emptyStats: string[] = [];
 		const tools = await readBatchTools(query, active, slice, check);
 		for (const row of rows) {
-			const segments =
-				row.seq > boundary && visible(row, placement)
-					? await projectRow(query, row, tools?.get(row.id), tools === null, slice, check)
-					: [];
+			let segments: ContextSegment[] = [];
+			if (row.seq > boundary && visible(row, placement)) {
+				const metadata = readContextSegments(row.stats);
+				// The index gives unmeasured imports and truly empty messages the same projection.
+				if (
+					options.checkEmptyStats &&
+					!metadata.length &&
+					(row.role === "user" || row.role === "assistant")
+				)
+					emptyStats.push(row.id);
+				segments = await projectRow(
+					query,
+					row,
+					metadata,
+					tools?.get(row.id),
+					tools === null,
+					slice,
+					check,
+				);
+			}
 			yield { messageId: row.id, seq: row.seq, segments };
 			const pending = slice();
 			if (pending) await pending;
 		}
+		if (emptyStats.length) await options.checkEmptyStats?.(emptyStats);
 		if (rows.length) seq = rows[rows.length - 1].seq;
 		targetOffset += CONTEXT_COMPOSITION_LIMITS.batch;
 	}

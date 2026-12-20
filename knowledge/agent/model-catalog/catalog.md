@@ -59,7 +59,7 @@ keywords:
   - 输入模态
   - 推理档位
 status: draft
-verified_at: 54bbc14992bbb4b653a9fbcb94b96a3edbaf782f
+verified_at: 35cd5a437df8c884a8c5db52e22b644d70d1998d
 ---
 # 模型目录
 
@@ -70,6 +70,7 @@ verified_at: 54bbc14992bbb4b653a9fbcb94b96a3edbaf782f
 - 弱匹配（前缀等）只借用允许的字段，模型级覆盖不对弱匹配生效（`resolveModelCard` 的 `borrowable`、`wide`）。
 - 完整模型值到查询的映射在 `model-catalog/index.ts:queryForModel`：按连接前缀剥出上游模型 ID；codex/anthropic/openai/gemini 前缀同时是目录的渠道键；NUG 连接用网关缓存的渠道与模型卡作为发现元数据，无缓存的旧网关退回不透明的上游 ID；`registerListingWindows` 为无网关元数据通道的提供商（如 Gemini）补输入窗口。发现的元数据先过 `validateRawMetadata`，非法的丢弃并只警告一次。
 - 基线是二进制内置的 `shared/model-catalog/dist/catalog.json`（`source.ts:decodeBundledCatalog`，进程内解码一次）。状态文件在 `~/.narrafork/model-catalog/`：`catalog.json`、`pending.json`、`status.json`、`overrides.json`，写入走临时文件再 rename，权限 0600。存储的目录无法解码时回退内置并记入 `lastError`。
+- `settings/provider.ts:resolveMetaModelForLookup` 查询未固定成员的聚合窗口时取路由候选中的首个可用成员，跳过禁用来源，不推进均衡轮询。没有候选时尝试默认模型；循环引用由 `seen` 截断。代表窗口用于估算，并不表示已经观察到一次真实执行。
 - 内置的 `gpt-6.3-astra` 通用卡与 `gpt-6.3-astra@codex` 渠道卡有不同的上下文窗口，Codex 渠道按渠道卡解析，不能直接套用通用卡的上限。
 - 更新：`checkModelCatalogUpdate` 取分支 revision（带 ETag，上限 1MB），目录版本变了才下载归档（上限 16MB，15s 超时，禁止重定向）；`autoUpdate` 默认 true，开启直接激活，否则存 `pending` 等 `applyModelCatalogUpdate`；`restoreBuiltinModelCatalog` 删除下载文件回到内置。`settings/index.ts` 在非测试环境、且只在服务主线程启动 `startModelCatalogDailyCheck`（函数自身也拒绝在 Worker 线程启动）：每小时检查，距上次检查满 24 小时才真正请求。
 - `POST /api/model-catalog/models` 批量描述最多 1000 个模型；`editor: true` 只接受一个非空、最长 1024 字符的值，缓存键独立。编辑时另给出跳过两层本地覆盖的来源基线 `automatic`、声明的限制 `limits`、允许切换的 `protocols`。只有目录精确或别名命中时才可编辑通用参数并获得不含渠道与发现值的 `modelAutomatic`。基线计算不替换请求快照中的生效卡。
