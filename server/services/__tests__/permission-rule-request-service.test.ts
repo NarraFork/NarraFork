@@ -847,6 +847,69 @@ describe("delegated permission rule revocation", () => {
 			updateAgentCapabilities(id, null, { capabilities: { write: "deny" } });
 		return { source, child, revoke, id: child.binding.toolCallId };
 	}
+	test("an unchanged proposal retains its original pending entry and human decision", async () => {
+		const identity = await seed();
+		const id = identity.binding.toolCallId;
+		const running = start(identity, proposal);
+		await waitForManual(id);
+		const entry = pendingPermissions.get(id);
+		expect(permission.reprocessAllPendingPermissions(identity.narratorId)).toBe(0);
+		expect(pendingPermissions.get(id)).toBe(entry);
+		expect(await permission.resolvePermission(id, "allow", { userId: "human" })).toBe(true);
+		expect((await running).behavior).toBe("allow");
+	});
+
+	test("a local trait edit invalidates the pending proposal even when the tool stays visible", async () => {
+		const { child, id } = await setup(false);
+		const running = start(child, proposal);
+		await waitForManual(id);
+		const { updateAgentCapabilities } = await import("../agent-capabilities");
+		await updateAgentCapabilities(child.narratorId, null, { locks: { terminal: true } });
+		expect(pendingPermissions.has(id)).toBe(false);
+		expect((await running).behavior).toBe("deny");
+		expect(count()).toBe(0);
+	});
+
+	for (const change of ["bypass", "inherited rule", "late approval"] as const) {
+		test(`cancel stale proposal on ${change} without attributing a human decision`, async () => {
+			const source = await seed();
+			const child = await customDelegate(source.narratorId, 1);
+			const id = child.binding.toolCallId;
+			const running = start(child, proposal);
+			await waitForManual(id);
+			if (change === "inherited rule") {
+				await permissionRuleService.createNarratorRule(source.narratorId, {
+					ruleType: "commandBlacklist",
+					value: { pattern: "pwd", selector: { kind: "host" } },
+				});
+				permission.reprocessAllPendingPermissions(source.narratorId);
+			} else {
+				await db
+					.update(schema.narrators)
+					.set({ permissionMode: change === "bypass" ? "bypassPermissions" : "dontAsk" })
+					.where(eq(schema.narrators.id, source.narratorId));
+				// A proposal belongs to its own session. An unrelated mode edit must not close it.
+				permission.reprocessAllPendingPermissions(source.narratorId);
+				expect(pendingPermissions.has(id)).toBe(true);
+				await db
+					.update(schema.narrators)
+					.set({ permissionMode: change === "bypass" ? "bypassPermissions" : "dontAsk" })
+					.where(eq(schema.narrators.id, child.narratorId));
+				if (change === "bypass") permission.reprocessAllPendingPermissions(child.narratorId);
+			}
+			if (change !== "late approval") expect(pendingPermissions.has(id)).toBe(false);
+			expect(await permission.resolvePermission(id, "allow", { userId: "human" })).toBe(false);
+			expect((await running).behavior).toBe("deny");
+			expect(
+				db
+					.select()
+					.from(schema.permissionRuleRequests)
+					.where(eq(schema.permissionRuleRequests.toolCallId, id))
+					.get(),
+			).toMatchObject({ status: "cancelled", approvalUserId: null, approvalSource: null });
+			expect(count()).toBe(change === "inherited rule" ? 1 : 0);
+		});
+	}
 	function expectCancelled(id: string) {
 		expect(pendingPermissions.has(id)).toBe(false);
 		expect(pendingDangerReflections.has(id)).toBe(false);

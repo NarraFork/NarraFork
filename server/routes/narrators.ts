@@ -438,6 +438,7 @@ import {
 	disarmQuestionReflection,
 	getQuestionReflectionDeadline,
 	isPendingPlanReflectionAvailable,
+	recheckPendingRuleRequests,
 	reflectPendingAskUserQuestion,
 	reflectPendingExitPlanMode,
 	resolveDecisionNarratorId,
@@ -5998,6 +5999,8 @@ narratorRoutes.patch("/:id/permission-mode", async (c) => {
 			});
 		}
 		reprocessAllPendingPermissions(id);
+	} else {
+		recheckPendingRuleRequests(id);
 	}
 
 	return c.json({ ok: true });

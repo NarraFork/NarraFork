@@ -177,6 +177,20 @@ async function loadIdentity(narratorId: string) {
 function loadIdentityInTransaction(narratorId: string, tx: Pick<typeof db, "select">) {
 	return validateIdentity(identityQuery(narratorId, tx).get());
 }
+/** The same bounded comparison at approval, invalidation, and final commit. The target
+ * is the execution identity frozen for the proposal, not a new device selection. */
+export function permissionRuleContextRevisionNow(
+	narratorId: string,
+	context: ExecutionTargetContext,
+	store: Pick<typeof db, "select"> = db,
+): string {
+	return hash({
+		narrator: loadIdentityInTransaction(narratorId, store),
+		target: executionTargetContextKey(context),
+		policy: executionPolicyRevision(executionPolicyRepository.loadNow(narratorId, store)),
+		settingsRevision: getSettingsRevision(),
+	});
+}
 async function liveRevision(
 	identity: PermissionRuleRequestIdentity,
 	context: ExecutionTargetContext,
@@ -848,12 +862,7 @@ async function consumeBoundPermissionRuleRequest(
 		assertMutablePolicy(
 			resolveNarratorRuntimePolicyNow(identity.narratorId, identity.actingUserId ?? null, tx),
 		);
-		const commitRevision = hash({
-			narrator: loadIdentityInTransaction(identity.narratorId, tx),
-			target: executionTargetContextKey(context),
-			policy: executionPolicyRevision(executionPolicyRepository.loadNow(identity.narratorId, tx)),
-			settingsRevision: getSettingsRevision(),
-		});
+		const commitRevision = permissionRuleContextRevisionNow(identity.narratorId, context, tx);
 		if (commitRevision !== row.contextRevision)
 			throw new PermissionRuleRequestError("Authorization context changed before commit");
 		const table = {

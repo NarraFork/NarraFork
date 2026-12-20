@@ -169,7 +169,9 @@ export async function updateAgentCapabilities(
 		const next = withDelegationDepth(editDelegationPolicy(own.policy, patch), depth);
 		const traits = replaceRuntimePolicyAt(row.traits, own.index, next);
 		const { updateActiveLoadedTools } = await import("./narrator-session");
-		const { reprocessPendingAgentPermissions } = await import("./narrator-permission");
+		const { reprocessPendingAgentPermissions, recheckPendingRuleRequests } = await import(
+			"./narrator-permission"
+		);
 		const enabled = await withDbRetry(async () =>
 			db.transaction(
 				(tx) => {
@@ -252,6 +254,8 @@ export async function updateAgentCapabilities(
 		}
 		if (AGENT_CAPABILITY_KEYS.some((key) => patch.capabilities?.[key] === "deny"))
 			reprocessPendingAgentPermissions(id, own.policy, next);
+		// The proposal revision includes its own narrator traits, even for a lock-only edit.
+		recheckPendingRuleRequests(id);
 		broadcastToNarrator(id, {
 			type: "custom_traits_changed",
 			narratorId: id,

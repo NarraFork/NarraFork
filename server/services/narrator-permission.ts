@@ -223,6 +223,7 @@ import {
 	failPermissionRuleRequest,
 	PERMISSION_RULE_REQUEST_TTL_MS,
 	type PermissionRuleReflectionCompletion,
+	permissionRuleContextRevisionNow,
 	preparePermissionRuleRequest,
 	recordPermissionRuleRequestDecision,
 	terminatePermissionRuleRequest,
@@ -243,6 +244,7 @@ interface PermissionRuleRequestPause {
 	automatic: boolean;
 	settling: boolean;
 	inheritedNarratorIds: readonly string[];
+	isCurrent: () => boolean;
 	cancel: (reason: string) => Promise<void>;
 }
 const permissionRuleRequestPauses = new Map<string, PermissionRuleRequestPause>();
@@ -7638,6 +7640,8 @@ async function handlePermissionRuleRequest(args: {
 			automatic: prepared.automatic,
 			settling: false,
 			inheritedNarratorIds: prepared.inheritedNarratorIds,
+			isCurrent: () =>
+				permissionRuleContextRevisionNow(narratorId, context) === prepared.contextRevision,
 			cancel,
 		};
 		permissionRuleRequestPauses.set(id, state);
@@ -7700,6 +7704,7 @@ async function handlePermissionRuleRequest(args: {
 		rethrowPermissionReadFailure(error);
 		return decision;
 	}
+	if (!state.settling && permissionRuleRequestPauses.get(id) === state) checkRulePause(state);
 	if (permissionRuleRequestPauses.get(id) !== state || state.settling) {
 		// Revocation won while the waiting status was being persisted.
 		if (!signal.aborted) await narratorService.updateStatus(narratorId, "working").catch(() => {});
@@ -7759,6 +7764,7 @@ export async function completePermissionRuleRequestReflection(
 	const state = permissionRuleRequestPauses.get(requestId);
 	const pause = pendingDangerReflections.get(requestId);
 	if (!state?.automatic || !pause || state.settling) return false;
+	if (!checkRulePause(state)) return false;
 	state.settling = true;
 	let approved = false;
 	try {
@@ -7924,6 +7930,8 @@ export async function resolvePermission(
 			deferAsync
 		)
 			return false;
+		// A click can arrive before a queued policy-change notification.
+		if (decision === "allow" && !checkRulePause(state)) return false;
 		state.settling = true;
 		let approved = false;
 		try {
@@ -8992,9 +9000,37 @@ async function settleRevokedPermissions(revoked: [string, PendingToolApproval][]
 	}
 }
 
+/** Cancel only the invalidated proposal. Do not renew its TTL or convert it into a generic approval. */
+function checkRulePause(state: PermissionRuleRequestPause): boolean {
+	if (state.settling) return false;
+	try {
+		if (state.isCurrent()) return true;
+	} catch (error) {
+		logger.warn("Could not validate pending permission rule", {
+			requestId: state.requestId,
+			error: String(error),
+		});
+	}
+	void state.cancel("Permission rule approval context changed. Submit a new request.");
+	return false;
+}
+
+export function recheckPendingRuleRequests(narratorId: string): void {
+	// One source can have many descendants. Check one bounded revision per turn;
+	// a decision racing the queue performs the same check synchronously.
+	const affected = [...permissionRuleRequestPauses].filter(([, state]) =>
+		state.inheritedNarratorIds.includes(narratorId),
+	);
+	const checkNext = (index: number) => {
+		const [id, state] = affected[index];
+		if (permissionRuleRequestPauses.get(id) === state) checkRulePause(state);
+		if (index + 1 < affected.length) setImmediate(checkNext, index + 1);
+	};
+	if (affected.length) checkNext(0);
+}
+
 export function reprocessAllPendingPermissions(narratorId: string): number {
-	// A mode/rule change cannot replace a dedicated human receipt with a generic
-	// approval or restart its TTL. Capability revocation has its own cancellation above.
+	recheckPendingRuleRequests(narratorId);
 	const toReprocess = [...pendingPermissions.entries()].filter(
 		([id, pending]) =>
 			!permissionRuleRequestPauses.has(id) &&
