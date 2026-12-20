@@ -688,6 +688,33 @@ async function updateDraft(
 	return knowledgeReadStore.getPersonalEntryById(draftId, readOptions);
 }
 
+/** Only an optional display patch may be unavailable. Explicit diffs and merges stay strict. */
+export async function knowledgeDiffPreview(
+	patch: Promise<string | { unified: string }>,
+	signal?: AbortSignal,
+) {
+	let result: Awaited<typeof patch>;
+	try {
+		result = await patch;
+	} catch (error) {
+		// Abort reasons are caller-controlled and may themselves look like worker errors.
+		signal?.throwIfAborted();
+		if (error instanceof AppError) {
+			switch (error.code) {
+				case "KNOWLEDGE_DIFF_LIMIT":
+				case "DIFF_WORKER_UNAVAILABLE":
+				case "DIFF_WORKER_BUSY":
+				case "DIFF_WORKER_TIMEOUT":
+				case "DIFF_COMPUTATION_FAILED":
+					return { diff: null, diffUnavailable: error.code } as const;
+			}
+		}
+		throw error;
+	}
+	signal?.throwIfAborted();
+	return { diff: typeof result === "string" ? result : result.unified };
+}
+
 /**
  * Unified diff for a draft.
  *
@@ -1865,7 +1892,15 @@ async function loadViewableSubmission(
 	if (sub.submitterUserId !== principal.userId && !authority.ok) {
 		throw new NotFoundError("Knowledge submission", submissionId);
 	}
-	return { sub, caps, authority };
+	const baseContent = await baseContentOf(sub.baseRevisionId, readOptions);
+	const preview = await knowledgeDiffPreview(
+		runDiffTask(
+			{ kind: "knowledge-patch", base: baseContent, proposed: sub.proposedContent },
+			readOptions,
+		),
+		readOptions.signal,
+	);
+	return { sub, caps, authority, baseContent, preview };
 }
 
 async function getSubmission(
@@ -1873,13 +1908,8 @@ async function getSubmission(
 	submissionId: string,
 	readOptions: KnowledgeReadOptions = {},
 ) {
-	const { sub } = await loadViewableSubmission(principal, submissionId, readOptions);
-	const baseContent = await baseContentOf(sub.baseRevisionId, readOptions);
-	const unified = await runDiffTask(
-		{ kind: "knowledge-patch", base: baseContent, proposed: sub.proposedContent },
-		readOptions,
-	);
-	return { ...sub, diff: unified };
+	const { sub, preview } = await loadViewableSubmission(principal, submissionId, readOptions);
+	return { ...sub, ...preview };
 }
 
 /** Bounded per-draft request history shown on the request page (rounds of one proposal). */
@@ -1910,22 +1940,17 @@ async function usernamesById(
  *  - `entryTitle` / `currentMainContent` / drift need `canRead` on the target entry (a reviewer
  *    by review tag, or a submitter who lost access, does not automatically read main);
  *  - `collectionName` needs `canReadCollection`;
- *  - `baseContent` is the fork point the proposal was diffed against — already derivable from
- *    `proposedContent` + `diff`, so it reveals nothing new.
+ *  - `baseContent` is the proposal's fork point, available to the same viewers as its patch
+ *    even when the optional preview could not be computed.
  */
 async function getSubmissionForViewer(
 	principal: Principal,
 	submissionId: string,
 	readOptions: KnowledgeReadOptions = {},
 ) {
-	const { sub, caps, authority } = await loadViewableSubmission(
+	const { sub, caps, authority, baseContent, preview } = await loadViewableSubmission(
 		principal,
 		submissionId,
-		readOptions,
-	);
-	const baseContent = await baseContentOf(sub.baseRevisionId, readOptions);
-	const diff = await runDiffTask(
-		{ kind: "knowledge-patch", base: baseContent, proposed: sub.proposedContent },
 		readOptions,
 	);
 
@@ -2005,7 +2030,7 @@ async function getSubmissionForViewer(
 
 	return {
 		...sub,
-		diff,
+		...preview,
 		baseContent,
 		currentMainContent: entry && entryReadable ? (entry.currentContent ?? "") : null,
 		entryTitle: entry && entryReadable ? entry.title : null,
