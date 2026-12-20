@@ -524,24 +524,35 @@ const chrome = process.env.BROWSER_EXECUTABLE ?? process.env.NF_TEST_CHROMIUM_PA
 						page.waitForResponse(
 							(r) => r.request().method() === method && r.url().endsWith(`/requests/${requestId}`),
 						);
+					// A focus refresh before the submit may be aborted. Only observe the
+					// reconciliation GET after the POST response, not that earlier request.
+					const posted = reply("POST");
 					const [post, check] = await Promise.all([
-						reply("POST"),
-						reply("GET"),
+						posted,
+						posted.then(() => reply("GET")),
 						frame.click("button"),
 					]);
 					const sent = JSON.parse(post.request().postData() ?? "{}");
 					expect(sent.fields).toEqual({ note });
-					const saved = await check.json();
-					expect(saved.status).toBe("answered");
-					const won = saved.submissionId === sent.submissionId;
+					expect(check.status()).toBe(200);
+					// Chrome may release the network body as soon as the card unmounts.
+					// Compare the actual submitted ID with the winner recorded in SQLite.
+					const saved = db
+						.select({
+							status: narratorQuestions.status,
+							submissionId: narratorQuestions.submissionId,
+						})
+						.from(narratorQuestions)
+						.where(eq(narratorQuestions.id, requestId))
+						.get();
+					expect(saved?.status).toBe("answered");
+					const won = saved?.submissionId === sent.submissionId;
 					expect(post.status()).toBe(won ? 502 : 409);
 					if (won) await page.waitForFunction(() => document.body.innerText.includes("Handled: 1"));
 					else {
-						const status = await page.waitForSelector("[data-attention-id] [role=status]", {
-							visible: true,
-						});
-						expect(await status?.evaluate((el) => el.textContent)).toBe(
-							"Already answered. Your submission was not saved.",
+						// The round now owns the notice after the private form has disappeared.
+						await page.waitForFunction(() =>
+							document.body.innerText.includes("Already answered. Your submission was not saved."),
 						);
 						expect(await page.evaluate(() => document.body.innerText)).not.toContain("Handled: 1");
 					}
