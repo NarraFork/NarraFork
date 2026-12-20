@@ -435,6 +435,15 @@ export function classifyRunOutcome(input: ClassifyInput): FileStatus {
 	if (!input.reportExists || input.report === null) {
 		return input.exitCode === 0 ? "no-tests" : "crash";
 	}
+	// Bun 1.5 emits a synthetic, unlocated failure for errors outside a test (e.g. at import).
+	// Keep its diagnostics, but don't confuse it with a real failing test of the same name.
+	if (
+		input.report.testcases.some(
+			(t) =>
+				t.status === "fail" && t.name === "(unhandled error)" && t.line === null && !t.classname,
+		)
+	)
+		return "crash";
 	if (input.report.failed > 0) return "fail";
 	if ((input.report.declared?.failures ?? 0) > 0) return "fail";
 	if (input.exitCode !== 0) return "crash";
