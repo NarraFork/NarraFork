@@ -3,6 +3,7 @@ import type { GenUiFileReference } from "@shared/gen-ui-files";
 import { Hono } from "hono";
 import { insertToolCalls } from "../../../tests/tool-output";
 import { AppError } from "../../lib/errors";
+import { answerGenUiForm, waitForGenUiForm } from "../../services/gen-ui/form-wait";
 import { createGenUiRoutes, type GenUiRouteDependencies } from "../gen-ui";
 
 const reference: GenUiFileReference = {
@@ -16,17 +17,21 @@ const reference: GenUiFileReference = {
 	entry: "App.tsx",
 	title: "demo-id",
 };
+const settled = {
+	id: "call",
+	toolName: "GenUI",
+	toolUseId: "use",
+	narratorId: "n",
+	status: "success",
+	outputJson: { _metadata: { genUi: reference } },
+};
 function fixture(overrides: Partial<GenUiRouteDependencies> = {}) {
 	const seen: unknown[][] = [];
 	const deps: GenUiRouteDependencies = {
 		authorize: async () => "actor",
 		tool: async (...args) => {
 			seen.push(args);
-			return {
-				id: "call",
-				toolName: "GenUI",
-				outputJson: { _metadata: { genUi: reference } },
-			};
+			return settled;
 		},
 		preview: async (...args) => {
 			seen.push(args.slice(0, 3));
@@ -44,14 +49,11 @@ function fixture(overrides: Partial<GenUiRouteDependencies> = {}) {
 			approve: async () => ({ status: { state: "builtin", components: [] }, request: null }),
 			dismiss: async () => ({ dismissed: true }),
 		},
-		answerForm: (...args) => {
-			seen.push(args);
-			return args[1] === "waiting";
-		},
 		liveReference: async (options) => {
 			seen.push([options]);
 			return { ...reference, toolCallId: options.toolCallId, directory: options.appPath };
 		},
+		answerForm: answerGenUiForm,
 		...overrides,
 	};
 	return { app: createGenUiRoutes(deps), seen };
@@ -94,7 +96,7 @@ describe("GenUI file preview route", () => {
 		},
 		{ id: "call", toolName: "GenUI", outputJson: "forged text" },
 	])("rejects mismatched or non-UI persisted records", async (tool) => {
-		const { app, seen } = fixture({ tool: async () => tool });
+		const { app, seen } = fixture({ tool: async () => ({ ...settled, ...tool }) });
 		expect((await app.request(url)).status).toBe(404);
 		expect(seen).toEqual([]);
 	});
@@ -102,8 +104,8 @@ describe("GenUI file preview route", () => {
 		for (const origin of ["call", "unrelated", null]) {
 			const { app, seen } = fixture({
 				tool: async () => ({
+					...settled,
 					id: "copy",
-					toolName: "GenUI",
 					executionOriginToolCallId: origin,
 					outputJson: { _metadata: { genUi: reference } },
 				}),
@@ -116,32 +118,77 @@ describe("GenUI file preview route", () => {
 			else expect(seen).toEqual([]);
 		}
 	});
-	test("form answers reach only a waiting call, as plain checked data", async () => {
-		const { app, seen } = fixture();
-		const post = (toolUseId: string, body: unknown) =>
-			app.request(`/n/gen-ui/form/${toolUseId}`, {
+	test("only live executions can resolve an app from their own device and working directory", async () => {
+		const live = {
+			...settled,
+			status: "running",
+			inputJson: { action: "render", path: "app" },
+			outputJson: null,
+			executionDeviceId: "local",
+			executionCwd: "/work",
+		};
+		const { app, seen } = fixture({ tool: async () => live });
+		expect((await app.request(url)).status).toBe(200);
+		expect(seen[0]).toEqual([
+			{
+				narratorId: "n",
+				toolUseId: "use",
+				toolCallId: "call",
+				appPath: "app",
+				executionDeviceId: "local",
+				executionCwd: "/work",
+			},
+		]);
+		for (const patch of [
+			{ status: "success" },
+			{ status: "fail" },
+			{ completedAt: "done" },
+			{ executionOriginToolCallId: "origin" },
+			{ narratorId: "other" },
+			{ toolUseId: "other" },
+			{ executionCwd: null },
+			{ executionDeviceId: null },
+		]) {
+			const rejected = fixture({ tool: async () => ({ ...live, ...patch }) });
+			expect((await rejected.app.request(url)).status).toBe(404);
+			expect(rejected.seen).toEqual([]);
+		}
+	});
+	test("unversioned clients never receive the chat-fallback 409 and cannot settle a bound wait", async () => {
+		const { app } = fixture();
+		const post = (query: string, body: unknown) =>
+			app.request(`/n/gen-ui/form/waiting${query}`, {
 				method: "POST",
 				headers: { "content-type": "application/json" },
 				body: JSON.stringify(body),
 			});
 		const fields = { size: "L", count: 3, agree: true, tags: ["a", "b"], none: null };
-		expect((await post("waiting", { status: "submitted", message: "Go", fields })).status).toBe(
-			200,
-		);
-		expect((await post("waiting", { status: "closed" })).status).toBe(200);
-		expect((await post("done", { status: "closed" })).status).toBe(409);
+		const signal = AbortSignal.timeout(3000);
+		const wait = (toolCallId: string) =>
+			waitForGenUiForm({ narratorId: "n", toolUseId: "waiting", toolCallId, signal });
+		const waiting = wait("row-1");
+		const answer = { status: "submitted", message: "Go", fields } as const;
+		for (const query of [
+			"",
+			"?toolCallId=",
+			"?toolCallId=a&toolCallId=b",
+			`?toolCallId=${"a".repeat(201)}`,
+		])
+			expect((await post(query, answer)).status).toBe(400);
+		const row = "?toolCallId=row-1";
 		for (const bad of [
 			{ status: "submitted", message: "Go", fields: { "a b": 1 } },
 			{ status: "submitted", message: "Go", fields: { a: { nested: 1 } } },
 			{ status: "submitted", fields: {} },
 			{ status: "maybe" },
 		])
-			expect((await post("waiting", bad)).status).toBe(400);
-		expect(seen).toEqual([
-			["n", "waiting", { status: "submitted", message: "Go", fields }],
-			["n", "waiting", { status: "closed" }],
-			["n", "done", { status: "closed" }],
-		]);
+			expect((await post(row, bad)).status).toBe(400);
+		expect((await post(row, answer)).status).toBe(200);
+		expect(await waiting).toEqual(answer);
+		const next = wait("row-2");
+		expect((await post(row, { status: "closed" })).status).toBe(409);
+		expect((await post("?toolCallId=row-2", { status: "closed" })).status).toBe(200);
+		expect(await next).toEqual({ status: "closed" });
 	});
 	test("form answers check access first", async () => {
 		const { app, seen } = fixture({
@@ -292,11 +339,7 @@ describe("GenUI file preview route", () => {
 		app.route(
 			"/",
 			createGenUiRoutes({
-				tool: async () => ({
-					id: "call",
-					toolName: "GenUI",
-					outputJson: { _metadata: { genUi: reference } },
-				}),
+				tool: async () => ({ ...settled, narratorId: "ui-public" }),
 				preview: async () => ({
 					js: "",
 					css: "",

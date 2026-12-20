@@ -115,6 +115,7 @@ export interface ComputeLayoutOptions {
 	 * its card expanded and folds into the measure cache key. */
 	resolveHasPendingPermission?: (toolUseId: string | undefined) => boolean;
 	resolveQuestionStatus?: (toolUseId: string | undefined) => string | undefined;
+	closedGenUiRequests?: ReadonlySet<string>;
 	/** First-frame layout of a live InlinePermission form (see AdapterContext). */
 	resolvePermissionFormPrediction?: (toolUseId: string | undefined) => unknown;
 	/** Painted height of that form once mounted (see AdapterContext). */
@@ -201,6 +202,7 @@ export function computePretextVListLayout(
 		canOfferModelTest: opts.canOfferModelTest,
 		resolveHasPendingPermission: opts.resolveHasPendingPermission,
 		resolveQuestionStatus: opts.resolveQuestionStatus,
+		closedGenUiRequests: opts.closedGenUiRequests,
 		resolvePermissionFormPrediction: opts.resolvePermissionFormPrediction,
 		resolvePermissionFormHeight: opts.resolvePermissionFormHeight,
 		resolveLatestSpecTasksToolUseId: opts.resolveLatestSpecTasksToolUseId,

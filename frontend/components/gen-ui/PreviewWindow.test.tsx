@@ -1,0 +1,231 @@
+import { afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { clearToken, confirmAuthUser, getAuthSnapshot, setToken } from "@frontend/lib/api/client";
+import { GEN_UI_PUBLIC_SUMMARY, GEN_UI_PUBLIC_SUMMARY_CODE } from "@shared/gen-ui-public";
+import { clearedToolOutput } from "@shared/storage-retention";
+import { act } from "react";
+import type { PreviewTarget } from "./preview-target";
+import { setupGenUiDom } from "./test-dom";
+import { fileReference } from "./test-fixtures";
+
+const surfaces: PreviewTarget[] = [];
+mock.module("./PreviewSurface", () => ({
+	PreviewSurface({ target, standalone }: { target: PreviewTarget; standalone: boolean }) {
+		surfaces.push(target);
+		return <div data-surface={standalone}>{target.title}</div>;
+	},
+}));
+const { PreviewWindow } = await import("./PreviewWindow");
+const descriptor = {
+	panelType: "ui-preview",
+	narratorId: "n1",
+	toolUseId: fileReference.toolUseId,
+	toolCallId: fileReference.toolCallId,
+} as const;
+const { narratorId, toolUseId, toolCallId } = descriptor;
+const input = { action: "render", source: "<Text>Private</Text>" };
+const detail = {
+	id: toolCallId,
+	narratorId,
+	toolUseId,
+	toolName: "GenUI",
+	status: "success",
+	inputJson: input,
+	outputJson: { _metadata: { genUiInline: { version: 1, kit: "project" } } },
+};
+const form = {
+	...detail,
+	status: "running",
+	inputJson: { ...input, wait: true },
+	outputJson: null,
+};
+const requests: { url: string; signal: AbortSignal; authorization: string | null }[] = [];
+let respond: () => Promise<Response>;
+let root: ReturnType<typeof setupGenUiDom>;
+
+beforeEach(() => {
+	respond = async () => Response.json(detail);
+	requests.length = 0;
+	surfaces.length = 0;
+	root = setupGenUiDom("reader-token", (url, init) => {
+		requests.push({
+			url,
+			signal: init.signal as AbortSignal,
+			authorization: new Headers(init.headers).get("Authorization"),
+		});
+		return respond();
+	});
+});
+
+afterEach(() => root.dispose());
+
+async function open(id: string = toolCallId) {
+	await act(async () => {
+		root.render(<PreviewWindow descriptor={{ ...descriptor, toolCallId: id }} />);
+	});
+}
+
+test("reload authorizes with this window's login and reconstructs inline content in the requested narrator", async () => {
+	respond = async () => Response.json({ ...detail, narratorId: "fork-author" });
+	await open();
+	expect(requests).toHaveLength(1);
+	expect(requests[0].url).toBe("/api/narrators/n1/tool-calls/tool%2F1?toolCallId=call%2F1");
+	expect(requests[0].authorization).toBe("Bearer reader-token");
+	expect(document.querySelector('[data-surface="true"]')).not.toBeNull();
+	expect(surfaces.at(-1)).toMatchObject({
+		narratorId,
+		toolUseId,
+		toolCallId,
+		kind: "inline",
+		live: false,
+		title: "genUi.title",
+		source: input.source,
+		runtime: "project",
+	});
+	// A re-render is not a new window. An actual reload must not reuse cached content.
+	await open();
+	expect(requests).toHaveLength(1);
+	await act(async () => root.render(null));
+	await open();
+	expect(requests).toHaveLength(2);
+});
+
+test("a durable request reopens by reference, never from the tool's source or a fork", async () => {
+	const request = {
+		...detail,
+		inputJson: { ...input, action: "request" },
+		outputJson: { _metadata: { genUiRequest: { version: 1, requestId: "req" } } },
+	};
+	respond = async () => Response.json(request);
+	await open();
+	expect(surfaces.at(-1)).toMatchObject({
+		kind: "request",
+		requestId: "req",
+		narratorId,
+		toolUseId,
+		toolCallId,
+	});
+	expect(surfaces.at(-1)).not.toHaveProperty("source");
+	for (const [id, override] of Object.entries({
+		fork: { narratorId: "other" },
+		copied: { executionOriginToolCallId: toolCallId },
+		running: { status: "running" },
+		noId: { outputJson: {} },
+	})) {
+		respond = async () => Response.json({ ...request, ...override, id });
+		await open(id);
+		expect(document.querySelector("[data-surface]")).toBeNull();
+	}
+});
+
+test("a running local form keeps the form endpoint for both markup and path", async () => {
+	respond = async () => Response.json(form);
+	await open();
+	expect(surfaces.at(-1)).toMatchObject({ kind: "inline", live: false, formToolUseId: toolUseId });
+	respond = async () =>
+		Response.json({
+			...form,
+			id: "app",
+			inputJson: { action: "render", wait: true, path: fileReference.directory, title: "App" },
+		});
+	await open("app");
+	expect(surfaces.at(-1)).toMatchObject({
+		kind: "file",
+		title: "App",
+		formToolUseId: toolUseId,
+		file: { toolUseId, toolCallId: "app" },
+	});
+});
+
+test("a completed form never mounts a preview that could send the response as chat", async () => {
+	respond = async () => Response.json({ ...form, status: "success" });
+	await open();
+	expect(surfaces).toHaveLength(0);
+	expect(document.querySelector('[role="alert"]')?.textContent).toBe("genUi.formEnded");
+	expect(document.querySelector("button")).toBeNull();
+});
+
+test("wrong, hidden, stale and failed rows never reach the preview surface", async () => {
+	const file = {
+		...detail,
+		inputJson: { action: "show", path: "unused" },
+		outputJson: { _metadata: { genUi: fileReference } },
+	};
+	for (const row of [
+		{ ...detail, id: undefined, toolCallId },
+		{ ...detail, id: "wrong" },
+		{ ...detail, toolUseId: "wrong" },
+		{ ...detail, narratorId: undefined },
+		{ ...detail, toolName: "Read" },
+		{ ...detail, status: "pending" },
+		{ ...detail, status: "completed" },
+		{ ...detail, errorMessage: "failed" },
+		{ ...detail, isError: true },
+		{ ...detail, publicSummary: GEN_UI_PUBLIC_SUMMARY_CODE },
+		{ ...detail, outputJson: { text: GEN_UI_PUBLIC_SUMMARY } },
+		{ ...detail, outputCleared: true },
+		{ ...detail, outputJson: clearedToolOutput("then") },
+		{ ...form, narratorId: "fork-author" },
+		{ ...form, executionOriginToolCallId: "clone" },
+		{ ...file, status: "fail" },
+		{ ...file, inputJson: { ...file.inputJson, wait: true } },
+		{ ...file, inputJson: { action: "inspect" } },
+		{ ...file, outputJson: null, _metadata: file.outputJson._metadata },
+		{ ...file, outputJson: { _metadata: { genUi: { ...fileReference, toolCallId: "wrong" } } } },
+		{ ...file, outputJson: { _metadata: { genUi: { ...fileReference, toolUseId: "wrong" } } } },
+	]) {
+		respond = async () => Response.json(row);
+		await open();
+		expect(document.querySelector('[role="alert"]')?.textContent).toBe("genUi.unavailable");
+		await act(async () => root.render(null));
+	}
+	expect(surfaces).toHaveLength(0);
+});
+
+test("retry reauthorizes the same exact row without displaying server errors", async () => {
+	respond = async () => Response.json({ error: "confidential" }, { status: 403 });
+	await open();
+	expect(document.body.textContent).not.toContain("confidential");
+	expect(surfaces).toHaveLength(0);
+	respond = async () => Response.json(detail);
+	await act(async () => {
+		document.querySelector("button")?.click();
+	});
+	expect(requests.map(({ url }) => url)).toEqual([requests[0].url, requests[0].url]);
+	expect(surfaces.at(-1)?.kind).toBe("inline");
+});
+
+test("descriptor navigation cancels the old read and ignores a late result", async () => {
+	const pending = Promise.withResolvers<Response>();
+	respond = () => pending.promise;
+	await open();
+	respond = async () => Response.json({ ...detail, id: "next" });
+	await open("next");
+	expect(requests[0].signal.aborted).toBe(true);
+	await act(async () => pending.resolve(Response.json(detail)));
+	expect(surfaces.map((target) => target.toolCallId)).toEqual(["next"]);
+});
+
+test("session changes abort in-flight detail and discard a late response", async () => {
+	const pending = Promise.withResolvers<Response>();
+	respond = () => pending.promise;
+	await open();
+	expect(requests[0].signal.aborted).toBe(false);
+	await act(async () => {
+		confirmAuthUser(setToken("other-token"), "other");
+	});
+	expect(requests[0].signal.aborted).toBe(true);
+	await act(async () => pending.resolve(Response.json(detail)));
+	expect(requests).toHaveLength(1);
+	expect(surfaces).toHaveLength(0);
+});
+
+test("only a confirmed session can mount a preview; logout removes it immediately", async () => {
+	const generation = setToken("new-token");
+	await open();
+	expect(requests).toHaveLength(0);
+	await act(async () => confirmAuthUser(generation, "current"));
+	expect(document.querySelector("[data-surface]")).not.toBeNull();
+	await act(async () => clearToken());
+	expect(document.querySelector("[data-surface]")).toBeNull();
+	expect(getAuthSnapshot().hasToken).toBe(false);
+});

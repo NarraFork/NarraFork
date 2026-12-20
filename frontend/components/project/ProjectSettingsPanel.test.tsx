@@ -17,6 +17,7 @@ mock.module("react-i18next", () => ({
 	}),
 }));
 mock.module("@tanstack/react-router", () => ({
+	useRouter: () => null,
 	Link: ({
 		to,
 		params,

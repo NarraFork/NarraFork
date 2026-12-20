@@ -6,6 +6,7 @@
  * parsed back by the same readers the importer uses.
  */
 import { beforeAll, describe, expect, test } from "bun:test";
+import { GEN_UI_PUBLIC_SUMMARY } from "@shared/gen-ui-public";
 import { parseClaudeCodeSession } from "@shared/session-interchange/claude-code/parse";
 import { parseCodexSession } from "@shared/session-interchange/codex/parse";
 import type { InterchangeSession } from "@shared/session-interchange/model";
@@ -125,7 +126,8 @@ async function importFixture(tag: string) {
 
 async function importRetentionFixture(tag: string) {
 	const base = fixture(tag);
-	const oldTools = ["Write", "Edit", "StructSed", "GenUI"];
+	// The importer now flattens GenUI; seed the legacy ledger directly after import.
+	const oldTools = ["Write", "Edit", "StructSed", "LegacyUI"];
 	return importInterchangeSession(
 		{
 			...base,
@@ -262,6 +264,117 @@ describe("narratorToInterchange", () => {
 });
 
 describe("exportNarratorSession", () => {
+	test("GenUI is static in both CLI files, even for incomplete and child calls", async () => {
+		const imported = await importFixture(`private-ui-${TAG}`);
+		const childId = imported.subagentIds[0] ?? "";
+		const placeholder = { type: "text", text: GEN_UI_PUBLIC_SUMMARY } as const;
+		const input = { action: "request", source: "private-ui-source" };
+		// Seed stored calls directly: the CLI importer must not create interactive cards.
+		const [main, orphan] = await db
+			.select()
+			.from(narratorMessages)
+			.where(eq(narratorMessages.narratorId, imported.narratorId))
+			.orderBy(narratorMessages.createdAt)
+			.offset(1)
+			.limit(2);
+		const [child] = await db
+			.select()
+			.from(narratorMessages)
+			.where(eq(narratorMessages.narratorId, childId))
+			.orderBy(narratorMessages.createdAt)
+			.offset(1)
+			.limit(1);
+		if (!main || !orphan || !child) throw new Error("Missing fixture messages");
+		const form = { type: "tool_use", name: "GenUI", id: `form-${TAG}`, input };
+		await db
+			.update(narratorMessages)
+			.set({
+				contentJson: [form, ...(main.contentJson as unknown[])],
+				contentText: "private-ui-fallback",
+			})
+			.where(eq(narratorMessages.id, main.id));
+		await db
+			.update(narratorMessages)
+			.set({
+				contentJson: [{ ...form, id: `orphan-${TAG}` }],
+				contentText: "private-ui-orphan-fallback",
+			})
+			.where(eq(narratorMessages.id, orphan.id));
+		await db
+			.update(narratorMessages)
+			.set({
+				contentJson: [],
+				contentText: "private-ui-child-fallback",
+			})
+			.where(eq(narratorMessages.id, child.id));
+		const call = {
+			id: `ui-call-${TAG}`,
+			narratorId: main.narratorId,
+			messageId: main.id,
+			toolUseId: form.id,
+			toolName: "GenUI",
+			status: "success" as const,
+			inputJson: input,
+			createdAt: main.createdAt,
+		};
+		await db.insert(narratorToolCalls).values([
+			call,
+			{
+				...call,
+				id: `ui-legacy-${TAG}`,
+				toolName: "Other",
+				toolUseId: `ui-legacy-use-${TAG}`,
+				inputJson: { ...input, _originalToolName: "GenUI" },
+				status: "fail",
+				errorMessage: "private-ui-error",
+			},
+			{
+				...call,
+				id: `ui-child-${TAG}`,
+				narratorId: childId,
+				messageId: child.id,
+				toolUseId: `ui-child-use-${TAG}`,
+				status: "running",
+				inputJson: { ...input, action: "render" },
+			},
+		]);
+		setStoredToolOutput(sqlite, call.id, JSON.stringify({ _text: "private-ui-receipt" }));
+
+		const session = await narratorToInterchange(imported.narratorId);
+		const assistant = session.messages[1];
+		expect(assistant?.role === "assistant" && assistant.blocks[0]).toEqual(placeholder);
+		expect(session.messages.at(-1)).toMatchObject({ role: "assistant", blocks: [placeholder] });
+		expect(session.subagents[0]?.messages.at(-1)).toMatchObject({
+			role: "assistant",
+			blocks: [placeholder],
+		});
+		expect(
+			session.messages.filter((message) => message.role === "tool_result").map((m) => m.output),
+		).toEqual(["a.txt\nb.txt", "found two files"]);
+		expect(JSON.stringify(session)).not.toContain("private-ui-");
+		for (const format of ["claude-code", "codex"] as const) {
+			const result = await exportNarratorSession(imported.narratorId, { format });
+			const content = result.files.map((file) => file.content).join("\n");
+			expect(content).toContain(GEN_UI_PUBLIC_SUMMARY);
+			expect(content).not.toContain("private-ui-");
+			expect(content).not.toContain("GenUI");
+			expect(content).toContain("running ls");
+		}
+
+		// Even if only a result survives, its denormalized content is not assistant prose.
+		await db
+			.update(narratorMessages)
+			.set({
+				contentJson: [
+					{ type: "tool_result", tool_use_id: "missing", content: "private-ui-receipt" },
+				],
+			})
+			.where(eq(narratorMessages.id, orphan.id));
+		const orphaned = await narratorToInterchange(imported.narratorId);
+		expect(JSON.stringify(orphaned.messages)).not.toContain("private-ui-");
+		expect(orphaned.warnings).toContainEqual({ kind: "orphan_tool_result", count: 1 });
+	});
+
 	test("cleared tool pairs export as text without their retained replay input", async () => {
 		const imported = await importRetentionFixture(`cleared-${TAG}`);
 		const tools = await db
@@ -273,6 +386,7 @@ describe("exportNarratorSession", () => {
 			await db
 				.update(narratorToolCalls)
 				.set({
+					toolName: tool.toolName === "LegacyUI" ? "GenUI" : tool.toolName,
 					inputJson: {
 						file_path: "/private/retained-session-secret",
 						content: "retained-session-secret",
@@ -299,7 +413,7 @@ describe("exportNarratorSession", () => {
 			.update(narratorMessages)
 			.set({
 				contentJson: (oldMessage?.contentJson as Array<{ name?: string }>).filter(
-					(block) => block.name !== "GenUI",
+					(block) => block.name !== "LegacyUI",
 				),
 			})
 			.where(eq(narratorMessages.id, oldMessage?.id ?? ""));

@@ -819,6 +819,7 @@ const DIALECT_INVENTORY: Readonly<Record<string, readonly string[]>> = {
 		"rowid",
 		"indexHint",
 	],
+	"server/services/human-attention-service.ts": ["json1"],
 	"server/services/narrator-question-service.ts": ["rowid", "json1"],
 	"server/services/tool-input-stream-source.ts": ["handle"],
 	"server/lib/db-worker/tool-detail-query.ts": ["driver"],

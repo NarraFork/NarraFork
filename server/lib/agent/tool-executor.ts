@@ -57,6 +57,7 @@ import {
 } from "./pipeline-state";
 import { isBashToolName } from "./tool-name";
 import { toolRegistry } from "./tool-registry";
+import { questionHookInput, questionHookOutput } from "./tools/question";
 import { isPlanReviewLoop } from "./tools/reflection-description";
 import { truncateOutput } from "./truncate";
 import type {
@@ -1254,6 +1255,16 @@ async function executeToolUntraced(
 			};
 		}
 
+		// Keep the policy event (including the ability to block it) without sending
+		// request definitions, receipts or answers to existing command / HTTP hooks.
+		const privateRequest =
+			tu.name === "GenUI" &&
+			(tu.input.action === "request" || permission.updatedInput?.action === "request");
+		const hookInput = () => {
+			if (privateRequest) return { action: "request" };
+			if (tu.name === "GenUI" && "_raw" in tu.input) return {};
+			return truncateToolInput(tu.name === "Question" ? questionHookInput(tu.input) : tu.input);
+		};
 		// PreToolUse hook check — fail-open: if the hook itself errors (timeout,
 		// crash, network failure), we log a warning and let the tool execute.
 		// Only an explicit "blocked" outcome prevents execution.
@@ -1261,7 +1272,7 @@ async function executeToolUntraced(
 			try {
 				const hookResult = await config.hookHandler("PreToolUse", {
 					tool_name: tu.name,
-					tool_input: truncateToolInput(tu.input),
+					tool_input: hookInput(),
 					tool_use_id: tu.toolUseId,
 				});
 				if (hookResult.outcome === "blocked") {
@@ -1773,12 +1784,13 @@ async function executeToolUntraced(
 
 			// PostToolUse hook (fire-and-forget, non-blocking)
 			if (config.hookHandler) {
+				const output = tu.name === "Question" ? questionHookOutput(result) : result.output;
 				config
 					.hookHandler("PostToolUse", {
 						tool_name: tu.name,
-						tool_input: truncateToolInput(tu.input),
+						tool_input: hookInput(),
 						tool_use_id: tu.toolUseId,
-						tool_output: result.output.slice(0, 2000),
+						tool_output: privateRequest ? "" : output.slice(0, 2000),
 						tool_is_error: result.isError ?? false,
 					})
 					.catch((err) => {

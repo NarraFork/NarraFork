@@ -27,7 +27,7 @@ keywords:
   - dropAllReasoning
   - codexModelProvider
 status: draft
-verified_at: 6540fc6844ef3e1dfffe6d9d1833382535f33789
+verified_at: 469a73619ec52591c2e6cf2bbff413f2b7524948
 ---
 # 会话导入导出
 
@@ -37,6 +37,7 @@ verified_at: 6540fc6844ef3e1dfffe6d9d1833382535f33789
 - 中间表示 `shared/session-interchange/model.ts` 是纯数据（无 IO、无数据库类型）：消息角色 user / assistant / tool_result / compact，块类型 text / image / reasoning / tool_use；推理签名只记来源（`provider`、`officialAnthropic`），能否回放由目的端决定——只有官方 Anthropic API 签发的签名才会被写进 Claude Code 会话，中转/网关签发的签名会被官方 API 以 400 拒绝（`export.ts` 判定来源，`dropAllReasoning` 可整体丢弃推理）。
 - 格式解析与序列化：`shared/session-interchange/claude-code/{parse,serialize,paths}.ts`、`codex/{parse,serialize,paths}.ts`；导入时第一批行判格式（Codex 以 `session_meta` / `response_item` / `event_msg` 开头，Claude Code 带 `uuid` / `sessionId`）（`routes/session-interchange.ts:sniffFormat`）。
 - 工具名映射（`tool-mapping.ts`）：Claude Code 旧名 `Task` 改写为 `Agent`，Codex 的工具改写为 NarraFork 同义工具；原名保存在输入的 `_originalToolName` 键里供界面与再导出使用；没有对应的保留原名。
+- GenUI 工具历史（含异步表单）在 CLI 会话交换中只用公开静态提示，不迁移可执行源码和工具回执，保留已清除的占位语义。检查原始工具名与映射标记，按调用关联结果，不能让孤立结果落到另一张卡。其他工具的输出通过 `toolOutputJson` 从 `narrator_tool_outputs` 旁表读取，导入时用 `writeToolOutputSync` 与调用行同事务写入。与管理员 ZIP 的原始历史迁移不是同一条路径。
 - 导入落库（`import.ts`）：直接插入行而不走 `narratorPersistence` 的流式写入辅助（避免成百上千次广播），新建一个 standalone 叙述者并带 `imported` trait；每 200 条消息或 4 MiB 一个事务并让出事件循环；单个工具输出 > 512 KiB、单块 > 1 MiB 截断并标 `[truncated on import]`；压缩落成 `role:"system"` 的 compact 标记（引用 `isCompact=1`）；子代理落成 `type:"subagent"` 叙述者，挂在父 Agent 调用的 `tool_use` 下。导入的工具调用记为历史而非执行（`executionIdentityVersion: 0`、`executionAttempt: 0`），没有文件变更证据，回退与归因把它们当未追踪的旧行；唯一例外是拥有子代理的 Agent 调用须是已验证的 attempt-1 行。没有消息报 422 `SESSION_IMPORT_EMPTY`。
 - 导入预算：单文件解压后 ≤ 64 MiB，一次导入所有文件合计 ≤ 128 MiB（共享 `DecodeBudget`，防压缩炸弹），单行 > 8 MiB 跳过并告警，子代理文件 ≤ 200；解码按 8ms 时间片让出事件循环；zstd 解压输出以剩余预算封顶（`jsonl.ts`、`scan.ts`）。每个用户同时只能有一个导入，否则 429 `SESSION_IMPORT_BUSY`；上传超限 413 `SESSION_TOO_LARGE`；PostgreSQL 后端整体拒绝，503 `POSTGRES_UNSUPPORTED`（在读请求体之前）。
 - 导出（`export.ts`）：经 `iterateNarratorTranscript` 只读分页读取（懒分叉历史不物化）；可恢复会话不能是节选，所以整份转录有硬上限 `SESSION_EXPORT_MAX_CHARS` = 32 MiB，超过就失败而不是产出中间缺一段的文件；工具输出按调用截到 512 KiB 并记 `truncated_output` 告警；子代理最多 200 个，图片最多 200 张、单张 ≤ 20 MiB；没有对话或没有工作目录都报错。

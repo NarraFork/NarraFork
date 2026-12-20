@@ -6,10 +6,16 @@ import {
 	type HumanAttentionPage,
 } from "@shared/human-attention";
 import { outlinePlanSubmissionOf } from "@shared/outline-plan-submission";
-import { and, eq, type SQLWrapper, sql } from "drizzle-orm";
+import { and, eq, inArray, type SQLWrapper, sql } from "drizzle-orm";
 import { db } from "../db";
-import { narratorQuestions, narrators, narratorToolCalls } from "../db/schema";
-import { readDbAll, readQueryFirst } from "../db/worker-read";
+import {
+	narratorQuestions,
+	narrators,
+	narratorToolCalls,
+	projects,
+	projectTeams,
+} from "../db/schema";
+import { readDbAll, readQuery, readQueryFirst } from "../db/worker-read";
 import {
 	getTaskReflectionAwaitingUser,
 	iterateTaskReflectionsAwaitingUser,
@@ -22,6 +28,7 @@ import {
 } from "../lib/tool-execution-target-projection";
 import { canWriteNarrator, type NarratorPrincipal, narratorReadableWhere } from "./narrator-acl";
 import { isPendingPlanReflectionAvailable } from "./narrator-permission";
+import { narratorProjectIdColumn } from "./narrator-project";
 import {
 	type AsyncQuestionRecord,
 	getBoundedOpenAsyncQuestion,
@@ -29,8 +36,9 @@ import {
 	listAwaitedAsyncQuestionIds,
 } from "./narrator-question-service";
 import { pendingDangerReflections, pendingPermissions } from "./narrator-session-state";
-import { teamIdOfNarrator } from "./teams/team-membership";
+import { projectReadableWhere, resolveProjectGate } from "./project-acl";
 
+const QUESTION_HEADER_CHARS = 120;
 const SUMMARY_CHARS = 240;
 const TITLE_CHARS = 160;
 const CANDIDATE_BUDGET = 400;
@@ -112,10 +120,34 @@ function parseId(
 	return outline ? { source: "outline", requestId: outline[1] as string } : null;
 }
 
-/** The person's outline rows (questions, changes to confirm, the digest), sorted by id. */
-async function outlineItems(principal: NarratorPrincipal): Promise<HumanAttentionItem[]> {
+const projectColumns = {
+	projectId: projects.id,
+	projectName: sql<string | null>`substr(${projects.name}, 1, ${TITLE_CHARS})`,
+};
+
+// A readable session (notably a subagent's root ACL) does not imply project access.
+const readableProject = (principal: NarratorPrincipal) =>
+	and(eq(projects.id, narratorProjectIdColumn), projectReadableWhere(principal));
+
+/** Outline owns the decision and its permissions. Only enrich visible source sessions. */
+async function outlineItems(principal: NarratorPrincipal, signal?: AbortSignal) {
 	const { listOutlineAttention } = await import("./outline/inbox");
-	return await listOutlineAttention(principal);
+	const items = await listOutlineAttention(principal);
+	// Hidden sources and the combined digest have no narrator ID. One bounded batch,
+	// not a permission lookup per outline row.
+	const ids = [...new Set(items.map((item) => item.narratorId).filter(Boolean))];
+	if (!ids.length) return items;
+	const rows = await readQuery(
+		db
+			.select({ narratorId: narrators.id, ...projectColumns })
+			.from(narrators)
+			.innerJoin(projects, readableProject(principal))
+			.where(and(inArray(narrators.id, ids), narratorReadableWhere(principal)))
+			.limit(ids.length),
+		{ executionPolicy: "worker-required", signal, maxRows: ids.length },
+	);
+	const bySession = new Map(rows.map(({ narratorId, ...project }) => [narratorId, project]));
+	return items.map((item) => ({ ...item, ...bySession.get(item.narratorId) }));
 }
 
 const narratorColumns = {
@@ -124,20 +156,32 @@ const narratorColumns = {
 	parentNarratorId: narrators.parentNarratorId,
 	aclRootNarratorId: narrators.aclRootNarratorId,
 	contextProjectId: narrators.contextProjectId,
+	...projectColumns,
+	// Team membership and the coordinator's drive gate are independent of display grouping.
+	coordinatorProjectId: projectTeams.projectId,
+	teamWorker: sql<number>`${narrators.type} = 'subagent' and exists (
+		select 1 from ${projectTeams} root_team where root_team.narrator_id = ${narrators.aclRootNarratorId}
+	)`,
 	type: narrators.type,
 	ownerUserId: narrators.ownerUserId,
 	visibility: narrators.visibility,
 	writeAudience: narrators.writeAudience,
 };
 
-async function loadNarrator(narratorId: string, principal: NarratorPrincipal) {
+async function loadNarrator(
+	narratorId: string,
+	principal: NarratorPrincipal,
+	signal?: AbortSignal,
+) {
 	return readQueryFirst(
 		db
 			.select(narratorColumns)
 			.from(narrators)
+			.leftJoin(projects, readableProject(principal))
+			.leftJoin(projectTeams, eq(projectTeams.narratorId, narrators.id))
 			.where(and(eq(narrators.id, narratorId), narratorReadableWhere(principal)))
 			.limit(1),
-		{ executionPolicy: "worker-required" },
+		{ executionPolicy: "worker-required", signal },
 	);
 }
 
@@ -162,12 +206,18 @@ function requestContext(principal: NarratorPrincipal, signal?: AbortSignal) {
 			let cached = narratorsById.get(id);
 			if (!cached) {
 				cached = (async () => {
-					const row = await loadNarrator(id, principal);
+					const row = await loadNarrator(id, principal, signal);
 					if (!row) return null;
-					const canAct = await canWriteNarrator(row, principal);
+					const canWrite = await canWriteNarrator(row, principal, { signal });
 					// A call of a team tree waits for a member (M1): an onlooker of the team, who
 					// cannot act on it, does not get it in their attention list (or its count).
-					if (!canAct && teamIdOfNarrator(row.id)) return null;
+					if (!canWrite && (row.coordinatorProjectId !== null || row.teamWorker)) return null;
+					// Match canDriveTeamCoordinator, using the team's own project from the Worker
+					// lookup, never the optional display project or a subagent's ACL root.
+					const canAct =
+						canWrite &&
+						(row.coordinatorProjectId === null ||
+							(await resolveProjectGate(row.coordinatorProjectId, principal, { signal })).write);
 					return { row, canAct };
 				})();
 				narratorsById.set(id, cached);
@@ -183,6 +233,8 @@ function baseItem(owner: VisibleNarrator) {
 	return {
 		narratorId: owner.row.id,
 		narratorTitle: owner.row.title,
+		projectId: owner.row.projectId,
+		projectName: owner.row.projectName,
 		parentNarratorId: owner.row.type === "subagent" ? owner.row.parentNarratorId : null,
 		rootNarratorId: owner.row.type === "subagent" ? owner.row.aclRootNarratorId : null,
 		canAct: owner.canAct,
@@ -311,6 +363,13 @@ const toolColumns = {
 	>`substr(${narratorToolCalls.permissionDecisionReason}, 1, ${SUMMARY_CHARS})`,
 };
 
+/** Only the first short header of the live form. Never enumerate questions or load input_json. */
+function blockingQuestionHeader(input: Record<string, unknown>): string | null {
+	const questions = input.questions;
+	const header = Array.isArray(questions) ? questions[0]?.header : undefined;
+	return typeof header === "string" ? header.slice(0, QUESTION_HEADER_CHARS).trim() || null : null;
+}
+
 async function permissionItem(requestId: string, context: RequestContext) {
 	const live = livePermission(requestId);
 	if (!live) return null;
@@ -340,6 +399,7 @@ async function permissionItem(requestId: string, context: RequestContext) {
 				plan.counts.text + plan.counts.task + plan.counts.moved
 			} −${plan.counts.removed}`.slice(0, SUMMARY_CHARS)
 		: null;
+	const heading = live.kind === "blocking_question" ? blockingQuestionHeader(live.input) : null;
 	const item: HumanAttentionItem = {
 		...baseItem(owner),
 		id: `permission:${requestId}`,
@@ -350,26 +410,46 @@ async function permissionItem(requestId: string, context: RequestContext) {
 		kind: live.kind,
 		createdAt: row.createdAt,
 		blocking: true,
-		// Only stored context belongs here; generic labels are localized by the client.
-		summary: planSummary ?? row.summary ?? "",
+		// Generic labels are localized by the client.
+		summary: heading ?? planSummary ?? row.summary ?? "",
 	};
 	return { item, live, owner };
 }
 
-type QuestionSummary = { id: string; narratorId: string; toolCallId: string; createdAt: string };
+type QuestionSummary = Pick<
+	typeof narratorQuestions.$inferSelect,
+	"id" | "narratorId" | "toolCallId" | "toolUseId" | "origin" | "createdAt"
+> & { header: string | null };
 const questionColumns = {
 	id: narratorQuestions.id,
 	narratorId: narratorQuestions.narratorId,
 	toolCallId: narratorQuestions.toolCallId,
+	toolUseId: narratorQuestions.toolUseId,
+	origin: narratorQuestions.origin,
 	createdAt: narratorQuestions.createdAt,
+	// Match listQuestionSummaries' 16 KiB projection budget. No fallback to the form:
+	// legacy, malformed and oversized summaries use the client's generic label.
+	header: sql<string | null>`case
+		when length(cast(${narratorQuestions.summaryJson} as blob)) > 16384 then null
+		when not json_valid(${narratorQuestions.summaryJson}) then null
+		when json_type(${narratorQuestions.summaryJson}, '$[0].header') = 'text'
+			then substr(json_extract(${narratorQuestions.summaryJson}, '$[0].header'), 1, ${QUESTION_HEADER_CHARS})
+	end`,
 };
+
+/** Assignment is independent of the narrator ACL, even for administrators. Filter before LIMIT. */
+function questionAssignmentWhere(principal: NarratorPrincipal) {
+	return sql`(${narratorQuestions.origin} <> 'input_request' or
+		(${narratorQuestions.assignedUserId} = ${principal.userId} and ${narrators.status} <> 'archived' and ${narrators.deletedAt} is null))`;
+}
 
 async function questionItem(
 	row: QuestionSummary,
 	context: RequestContext,
 ): Promise<HumanAttentionItem | null> {
 	const owner = await context.narrator(row.narratorId);
-	if (!owner) return null;
+	const form = row.origin === "input_request";
+	if (!owner || (form && !owner.canAct)) return null;
 	const blocking = isAsyncQuestionAwaited(row.id);
 	return {
 		...baseItem(owner),
@@ -378,22 +458,29 @@ async function questionItem(
 		source: "question",
 		requestId: row.id,
 		toolCallId: row.toolCallId,
-		toolName: "AskUserQuestion",
+		...(form ? { toolName: "GenUI", toolUseId: row.toolUseId } : { toolName: "AskUserQuestion" }),
 		createdAt: row.createdAt,
 		blocking,
-		// Do not put English-only interface copy into a locale-independent projection.
-		summary: "",
+		summary: row.header?.trim() ?? "",
 	};
 }
 
-async function readQuestionSummary(id: string) {
+async function readQuestionSummary(id: string, principal: NarratorPrincipal, signal?: AbortSignal) {
 	return readQueryFirst(
 		db
 			.select(questionColumns)
 			.from(narratorQuestions)
-			.where(and(eq(narratorQuestions.id, id), eq(narratorQuestions.status, "open")))
+			.innerJoin(narrators, eq(narrators.id, narratorQuestions.narratorId))
+			.where(
+				and(
+					eq(narratorQuestions.id, id),
+					eq(narratorQuestions.status, "open"),
+					questionAssignmentWhere(principal),
+					narratorReadableWhere(principal),
+				),
+			)
 			.limit(1),
-		{ executionPolicy: "worker-required" },
+		{ executionPolicy: "worker-required", signal },
 	);
 }
 
@@ -408,10 +495,13 @@ function questionPageQuery(
 	limit: number,
 ) {
 	return sql`select ${narratorQuestions.id} as id, ${narratorQuestions.narratorId} as narratorId,
-		${narratorQuestions.toolCallId} as toolCallId, ${narratorQuestions.createdAt} as createdAt
+		${narratorQuestions.toolCallId} as toolCallId, ${narratorQuestions.createdAt} as createdAt,
+		${narratorQuestions.toolUseId} as toolUseId, ${narratorQuestions.origin} as origin,
+		${questionColumns.header} as header
 		from ${narrators} cross join ${narratorQuestions} indexed by idx_narrator_questions_narrator_status
 		where ${narratorQuestions.narratorId} = ${narrators.id}
 			and ${narratorQuestions.status} = 'open'
+			and ${questionAssignmentWhere(principal)}
 			and ${narrators.id} >= ${cursor.narratorId}
 			and (${narrators.id} > ${cursor.narratorId} or ${narratorQuestions.id} > ${cursor.questionId})
 			and ${narratorReadableWhere(principal) ?? sql`1`}
@@ -461,7 +551,7 @@ export async function listHumanAttentionForPrincipal(
 				if (parsed.source === "permission") {
 					item = (await permissionItem(parsed.requestId, context))?.item ?? null;
 				} else {
-					const row = await readQuestionSummary(parsed.requestId);
+					const row = await readQuestionSummary(parsed.requestId, principal, options.signal);
 					item = row && isAsyncQuestionAwaited(row.id) ? await questionItem(row, context) : null;
 				}
 				if (item) entries.push({ item, cursor });
@@ -472,7 +562,7 @@ export async function listHumanAttentionForPrincipal(
 		if (cursor.phase === "outline") {
 			// Bounded reads of the outline (`outline/inbox.ts`), between live gates and async questions.
 			const after = cursor.after;
-			for (const item of await outlineItems(principal)) {
+			for (const item of await outlineItems(principal, options.signal)) {
 				context.check();
 				if (item.id <= after) continue;
 				checked++;
@@ -489,7 +579,7 @@ export async function listHumanAttentionForPrincipal(
 			const rows: QuestionSummary[] = await readDbAll<QuestionSummary>(
 				db,
 				questionPageQuery(principal, cursor, take),
-				{ executionPolicy: "worker-required" },
+				{ executionPolicy: "worker-required", signal: options.signal },
 			);
 			for (const row of rows) {
 				context.check();
@@ -684,7 +774,7 @@ async function permissionDetail(
 		parentToolUseId: owner.row.type === "subagent" ? (live.parentToolUseId ?? null) : null,
 		subagentNarratorId: owner.row.type === "subagent" ? item.narratorId : null,
 		inputJson: live.input,
-		decisionReason: row.decisionReason ?? item.summary,
+		decisionReason: row.decisionReason ?? (item.kind === "blocking_question" ? "" : item.summary),
 		suggestions,
 		executionDeviceId: frozen?.deviceId ?? row.executionDeviceId,
 		executionCwd: frozen?.cwd ?? row.executionCwd,
@@ -729,17 +819,24 @@ export async function getHumanAttentionForPrincipal(
 		}
 		if (parsed.source === "outline") {
 			// The row only: its questions, diff or digest are read from the outline API.
-			const item = (await outlineItems(principal)).find((i) => i.id === attentionId);
+			const item = (await outlineItems(principal, options.signal)).find(
+				(i) => i.id === attentionId,
+			);
 			if (!item) throw new NotFoundError("Human attention", attentionId);
 			return { item };
 		}
-		const row = await readQuestionSummary(parsed.requestId);
+		const row = await readQuestionSummary(parsed.requestId, principal, options.signal);
 		const item = row ? await questionItem(row, context) : null;
 		if (!item) throw new NotFoundError("Human attention", attentionId);
 		context.check();
+		// The form card loads its frozen definition from the protected GenUI endpoint.
+		if (item.toolName === "GenUI") return { item };
 		const { record, tooLarge } = await getBoundedOpenAsyncQuestion(
 			parsed.requestId,
 			HUMAN_ATTENTION_DETAIL_MAX_BYTES,
+			"open",
+			item.narratorId,
+			{ signal: options.signal },
 		);
 		if (tooLarge) return { item, tooLarge: true };
 		if (!record) throw new NotFoundError("Human attention", attentionId);
