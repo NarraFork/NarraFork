@@ -645,7 +645,7 @@ export async function resolveSubagentTargets(input: ResolveTargetsInput): Promis
 export async function resolveAgentLifecycleTarget(
 	callerNarratorId: string,
 	selector: string,
-	action: "archive" | "unarchive",
+	action: "archive" | "unarchive" | "update",
 ): Promise<string> {
 	const trimmed = selector.trim();
 	const byId = await narratorService.getById(trimmed).catch(() => null);

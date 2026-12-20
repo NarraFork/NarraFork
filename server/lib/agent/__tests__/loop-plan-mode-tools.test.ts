@@ -6,7 +6,7 @@
 import { afterAll, describe, expect, mock, test } from "bun:test";
 import { z } from "zod/v4";
 import type { ProviderAdapter } from "../provider";
-import { toolRegistry } from "../tool-registry";
+import { resolveToolJsonSchema, toolRegistry } from "../tool-registry";
 import type { AgentConfig, AgentEvent } from "../types";
 
 /** Not in PLAN_MODE_ALLOWED_TOOLS, so plan mode must enforce its execution gate without changing the description. */
@@ -32,10 +32,11 @@ const testProvider: ProviderAdapter = {
 				description: typeof tool.description === "string" ? tool.description : "",
 			})),
 		);
-		const formatted = tools.map(({ name, description, parameters }) => ({
-			name,
-			description,
-			parameters: z.toJSONSchema(parameters),
+		// Match providers: advertise the accepted input, never the result of a Zod transform.
+		const formatted = tools.map((tool) => ({
+			name: tool.name,
+			description: tool.description,
+			parameters: resolveToolJsonSchema(tool),
 		}));
 		// Logical tool inputs count each declaration, not the transport array punctuation.
 		formattedToolCharacters.push(
