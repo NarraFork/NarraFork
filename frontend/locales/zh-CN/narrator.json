@@ -2724,6 +2724,27 @@
 			"executionSpan": "执行跨度（含未单独计量的等待）{{duration}}"
 		}
 	},
+	"agentCapabilities": {
+		"title": "子代理能力",
+		"hint": "“继承”沿用上级会话的权限。“允许”不能突破上级或系统限制。锁定后，只有用户能修改该项。",
+		"readOnlyHint": "禁止写入后，子代理不能使用终端或继续委派。浏览器如已启用，也只能查看。",
+		"viewerHint": "需要本会话的写入权限才能修改能力。",
+		"write": "写入",
+		"terminal": "终端",
+		"browser": "浏览器",
+		"delegate": "创建子代理",
+		"inherit": "继承",
+		"allow": "允许",
+		"deny": "禁止",
+		"lock": "锁定",
+		"lockLabel": "锁定设置：{{name}}",
+		"enabled": "当前可用",
+		"disabled": "当前不可用",
+		"viewOnly": "当前仅查看",
+		"loadError": "无法加载子代理能力",
+		"saveError": "无法保存子代理能力",
+		"saved": "已保存"
+	},
 	"toolbar": {
 		"more": "更多工具",
 		"sectionVisible": "显示在标题栏",
