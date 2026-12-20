@@ -87,6 +87,25 @@ jobs:
           bun-version: 1.4.5
       - name: Install dependencies
         run: bun install --frozen-lockfile
+      # Historical release targets may require pinned assets in the shared Vite artifact.
+      - name: Prepare declared release frontend assets
+        if: ${{ inputs.checkout-ref != '' }}
+        run: |
+          bun --eval '
+            import { execFileSync } from "node:child_process";
+            import { lstatSync } from "node:fs";
+            const { scripts = {} } = await Bun.file("package.json").json();
+            for (const [key, command] of Object.entries(scripts)) {
+              const name = /^prepare:([a-z0-9_-]+)$/.exec(key)?.[1];
+              if (!name) continue;
+              const script = `scripts/prepare-${name}-assets.ts`;
+              if (command !== `bun ${script}`) continue;
+              const pin = `vendor/${name}/version.json`;
+              if (!lstatSync(pin, { throwIfNoEntry: false })?.isFile()) continue;
+              if (!lstatSync(script).isFile()) throw new Error(`Expected a regular file: ${script}`);
+              execFileSync(process.execPath, [script], { stdio: "inherit", timeout: 300_000 });
+            }
+          '
       # Vite generates the route tree; a clean checkout must build before typecheck.
       - name: Build frontend
         run: bun run build

@@ -228,7 +228,9 @@ describe("generic CI workflow", () => {
 							? expression("failure() || cancelled()")
 							: isDeclaredRemoteAsset
 								? expression("hashFiles('shared/remote-access/frontend-capability.json') != ''")
-								: undefined,
+								: id === "build" && valueStep.name === "Prepare declared release frontend assets"
+									? expression("inputs.checkout-ref != ''")
+									: undefined,
 				);
 				if (valueStep.uses) {
 					expect(valueStep.uses).toMatch(/^[\w-]+\/[\w-]+@[a-f0-9]{40}$/);
@@ -497,6 +499,41 @@ describe("generic CI workflow", () => {
 		]) {
 			expect(command("static-checks", run).if).toBeUndefined();
 		}
+	});
+
+	test("only release checkouts prepare pinned target assets before Vite and fail on script errors", () => {
+		const steps = job("build").steps;
+		const prepare = step(
+			"build",
+			(value) => value.name === "Prepare declared release frontend assets",
+		);
+		expect(prepare.if).toBe(expression("inputs.checkout-ref != ''"));
+		expect(steps.indexOf(prepare)).toBeGreaterThan(
+			steps.indexOf(command("build", "bun install --frozen-lockfile")),
+		);
+		expect(steps.indexOf(prepare)).toBeLessThan(steps.indexOf(command("build", "bun run build")));
+
+		const root = mkdtempSync(join(tmpdir(), "ci-release-assets-"));
+		roots.push(root);
+		const run = (scripts?: Record<string, string>) => {
+			writeFileSync(join(root, "package.json"), JSON.stringify({ scripts }));
+			return shell(prepare.run ?? "", {}, root);
+		};
+		const script = "scripts/prepare-demo_ui-2-assets.ts";
+		const declared = { "prepare:demo_ui-2": `bun ${script}` };
+		mkdirSync(join(root, "scripts"));
+		writeFileSync(join(root, script), 'console.log("prepared");');
+		const skipped = { status: 0, stdout: "" };
+		expect(run(declared)).toMatchObject(skipped);
+		mkdirSync(join(root, "vendor/demo_ui-2"), { recursive: true });
+		writeFileSync(join(root, "vendor/demo_ui-2/version.json"), "{}");
+		expect(run()).toMatchObject(skipped);
+		expect(run({ "prepare:demo_ui-2": `bun ${script} && exit 7` })).toMatchObject(skipped);
+		expect(run(declared)).toMatchObject({ status: 0, stdout: "prepared\n" });
+		writeFileSync(join(root, script), 'console.error("asset failure"); process.exit(23);');
+		const failed = run(declared);
+		expect(failed.status).toBeGreaterThan(0);
+		expect(failed.stderr).toContain("asset failure");
 	});
 
 	test("generates the route tree before typecheck and hands a non-nested frontend artifact to tests", () => {
