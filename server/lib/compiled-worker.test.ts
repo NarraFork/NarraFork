@@ -489,20 +489,25 @@ await compileRuntimeBundle({ ...JSON.parse(process.argv[2]), modules: new Map() 
 			if (index === 0) {
 				expect(result.ok, JSON.stringify(result)).toBe(true);
 				if (!result.specifier) throw new Error("Compiled probe returned no worker entry");
-				// Both current recipes preserve the common server/ root on this real entry graph.
+				// Both small graphs use the common server/ root, not the full app's repo root.
+				expect(result.specifier).toContain("/root/services/git-untracked-line-worker.js");
 				expect(result.specifier).toBe(result.specifiers[0]);
+				expect(result.attemptsBeforeCache).toBe(1);
+				const entry = String(workerEntryFromSpecifier(result.specifier));
 				expect(result.message).toEqual({
 					value: { complete: true, files: [], readFiles: 0, readBytes: 0 },
 				});
 				expect(result.posts.filter((post) => post.action !== "ping")).toEqual([
-					{ entry: result.specifier, action: "read" },
+					{ entry, action: "read" },
 				]);
-				expect(result.attempts.slice(result.attemptsBeforeCache)).toEqual([result.specifier]);
+				expect(result.attempts).toEqual([entry, entry]);
 			} else {
 				expect(result.ok).toBe(false);
 				expect(result.error).toContain("No worker entry loaded");
 				expect(result.elapsedMs).toBeLessThan(3_000);
-				expect(result.attempts).toEqual(result.specifiers);
+				expect(result.attempts).toEqual(
+					result.specifiers.map((specifier) => String(workerEntryFromSpecifier(specifier))),
+				);
 				expect(result.posts.every((post) => post.action === "ping")).toBe(true);
 			}
 		}
