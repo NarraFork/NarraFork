@@ -122,7 +122,7 @@ function eventPointer(event: Event): { x: number; y: number } | null {
 }
 
 export function useRecentTabsDrag(options: UseRecentTabsDragOptions) {
-	const { scope, tabs, folderOptions, containerRef } = options;
+	const { scope, tabs, folderOptions } = options;
 	const targetId = useId();
 	const dropTaskRef = useRef<Promise<void> | null>(null);
 	const [draggingId, setDraggingId] = useState<string | null>(null);
@@ -155,8 +155,8 @@ export function useRecentTabsDrag(options: UseRecentTabsDragOptions) {
 	const clickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const mountedRef = useRef(true);
 	const indicatorFrameRef = useRef<number | null>(null);
-	/** Removes the release watchdog armed by onDragStart. */
-	const releaseWatchRef = useRef<(() => void) | null>(null);
+	/** Removes the active sensor's listeners and release watchdog. */
+	const stopWatchingRef = useRef<(() => void) | null>(null);
 	const sensors = useSensors(
 		useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),
 		useSensor(TouchSensor, { activationConstraint: { delay: 300, tolerance: 5 } }),
@@ -238,8 +238,8 @@ export function useRecentTabsDrag(options: UseRecentTabsDragOptions) {
 			cancelAnimationFrame(indicatorFrameRef.current);
 			indicatorFrameRef.current = null;
 		}
-		releaseWatchRef.current?.();
-		releaseWatchRef.current = null;
+		stopWatchingRef.current?.();
+		stopWatchingRef.current = null;
 		activeRef.current = null;
 		sourceIdentityRef.current = null;
 		draggingRef.current = false;
@@ -277,33 +277,6 @@ export function useRecentTabsDrag(options: UseRecentTabsDragOptions) {
 	}, [model, onDragCancel, scheduleIndicator]);
 
 	useEffect(() => {
-		if (!draggingId) return;
-		const doc = containerRef.current?.ownerDocument ?? document;
-		const capture = (event: Event) => {
-			const pointer = eventPointer(event);
-			if (!pointer || !activeRef.current) return;
-			capturedRef.current = true;
-			pointerRef.current = pointer;
-			if (ownedRef.current && getPanelDrag() === ownedRef.current) {
-				moveDrag(pointer.x, pointer.y);
-				ownedRef.current = getPanelDrag();
-			}
-			scheduleIndicator();
-		};
-		for (const event of ["mousemove", "mouseup", "touchmove", "touchend"])
-			doc.addEventListener(event, capture, true);
-		// Auto-scroll emits scroll events even while the pointer is stationary.
-		doc.addEventListener("scroll", scheduleIndicator, true);
-		doc.defaultView?.addEventListener("resize", scheduleIndicator);
-		scheduleIndicator();
-		return () => {
-			for (const event of ["mousemove", "mouseup", "touchmove", "touchend"])
-				doc.removeEventListener(event, capture, true);
-			doc.removeEventListener("scroll", scheduleIndicator, true);
-			doc.defaultView?.removeEventListener("resize", scheduleIndicator);
-		};
-	}, [draggingId, containerRef, scheduleIndicator]);
-	useEffect(() => {
 		mountedRef.current = true;
 		return () => {
 			mountedRef.current = false;
@@ -322,35 +295,60 @@ export function useRecentTabsDrag(options: UseRecentTabsDragOptions) {
 	 * previews on the page) and nothing ever ends it until another drag runs. After any
 	 * release, give @dnd-kit's own handler a tick; if it never came, cancel.
 	 */
-	const armReleaseWatch = useCallback(() => {
-		releaseWatchRef.current?.();
-		const doc = optionsRef.current.containerRef.current?.ownerDocument ?? document;
-		const win = doc.defaultView;
-		let timer: ReturnType<typeof setTimeout> | null = null;
-		const check = () => {
-			if (timer !== null) return;
-			timer = setTimeout(() => {
-				timer = null;
-				if (activeRef.current) onDragCancelRef.current();
-			}, 0);
-		};
-		// A move with no button held means the release happened where we could not see it.
-		const onMove = (event: Event) => {
-			if ((event as MouseEvent).buttons === 0) check();
-		};
-		// Same events @dnd-kit's mouse/touch sensors end on; pointer events are left out because
-		// they fire before those, and touch may emit pointercancel while a drag is still live.
-		const releases = ["mouseup", "touchend", "touchcancel"];
-		for (const name of releases) doc.addEventListener(name, check, true);
-		doc.addEventListener("mousemove", onMove, true);
-		win?.addEventListener("blur", check);
-		releaseWatchRef.current = () => {
-			if (timer !== null) clearTimeout(timer);
-			for (const name of releases) doc.removeEventListener(name, check, true);
-			doc.removeEventListener("mousemove", onMove, true);
-			win?.removeEventListener("blur", check);
-		};
-	}, []);
+	const watchDrag = useCallback(
+		(activator: Event) => {
+			stopWatchingRef.current?.();
+			const doc = optionsRef.current.containerRef.current?.ownerDocument ?? document;
+			const win = doc.defaultView;
+			let timer: ReturnType<typeof setTimeout> | null = null;
+			const check = () => {
+				if (timer !== null) return;
+				timer = setTimeout(() => {
+					timer = null;
+					if (activeRef.current) onDragCancelRef.current();
+				}, 0);
+			};
+			// Long press may also produce compatibility mouse events. Only the initiating
+			// sensor may update the drop point or signal release, even on hybrid devices.
+			const touch = activator.type === "touchstart";
+			const move = touch ? "touchmove" : "mousemove";
+			const end = touch ? "touchend" : "mouseup";
+			const capture = (event: Event) => {
+				if (
+					event.type === end ||
+					(event.type === "mousemove" && (event as MouseEvent).buttons === 0)
+				)
+					check();
+				const pointer = eventPointer(event);
+				if (!pointer || !activeRef.current) return;
+				capturedRef.current = true;
+				pointerRef.current = pointer;
+				if (ownedRef.current && getPanelDrag() === ownedRef.current) {
+					moveDrag(pointer.x, pointer.y);
+					ownedRef.current = getPanelDrag();
+				}
+				scheduleIndicator();
+			};
+			doc.addEventListener(move, capture, true);
+			doc.addEventListener(end, capture, true);
+			// A pointercancel can occur while the touch sensor is still live.
+			if (touch) doc.addEventListener("touchcancel", check, true);
+			// Auto-scroll can change the target while the pointer is stationary.
+			doc.addEventListener("scroll", scheduleIndicator, true);
+			win?.addEventListener("resize", scheduleIndicator);
+			win?.addEventListener("blur", check);
+			stopWatchingRef.current = () => {
+				if (timer !== null) clearTimeout(timer);
+				doc.removeEventListener(move, capture, true);
+				doc.removeEventListener(end, capture, true);
+				if (touch) doc.removeEventListener("touchcancel", check, true);
+				doc.removeEventListener("scroll", scheduleIndicator, true);
+				win?.removeEventListener("resize", scheduleIndicator);
+				win?.removeEventListener("blur", check);
+			};
+		},
+		[scheduleIndicator],
+	);
 	const onDragStart = useCallback(
 		(event: DragStartEvent) => {
 			if (pendingRef.current || activeRef.current || !isRecentTabsScopeCurrent(scope)) return;
@@ -371,10 +369,10 @@ export function useRecentTabsDrag(options: UseRecentTabsDragOptions) {
 				startDragManual(narratorId, tab.title, pointer.x, pointer.y, "narrator");
 				ownedRef.current = getPanelDrag();
 			}
-			armReleaseWatch();
+			watchDrag(event.activatorEvent);
 			updateIndicator();
 		},
-		[armReleaseWatch, scope, updateIndicator],
+		[watchDrag, scope, updateIndicator],
 	);
 	const updatePointer = useCallback((event: DragMoveEvent | DragEndEvent) => {
 		if (!activeRef.current) return;

@@ -1417,6 +1417,10 @@ function ScopedRecentTabList({
 							// `clip`, not `hidden`: `hidden` would make this box a scroll container.
 							overflow: "clip",
 							position: "relative",
+							// Reserve long press for sorting, not native selection or the iOS callout.
+							WebkitTouchCallout: "none",
+							WebkitUserSelect: "none",
+							userSelect: "none",
 							...(topLevelCount === 0 && filter === "narrator" ? { minHeight: 44 } : {}),
 						}}
 					>
