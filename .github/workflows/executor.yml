@@ -304,7 +304,7 @@ jobs:
         run: bun install --cwd vscode-extension --frozen-lockfile
 
       - name: Check TypeScript
-        run: bunx tsgo --noEmit
+        run: bun check --no-script
 
       - name: Check changed integration files
         run: >-

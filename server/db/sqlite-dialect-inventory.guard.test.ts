@@ -6,8 +6,8 @@
  * Every SQLite-specific thing in the codebase is a place the second dialect will have to
  * diverge. The problem is that these dependencies are INVISIBLE to every other check in the
  * pipeline: `PRAGMA busy_timeout`, `json_extract(...)`, `narrator_messages_fts MATCH ?` and
- * `INSERT OR REPLACE` are all just strings inside `sql\`\`` templates. tsgo type-checks them
- * (they are opaque template text), Biome formats them, and the tests pass — because the tests
+ * `INSERT OR REPLACE` are all just strings inside `sql\`\`` templates. They pass type checking
+ * (they are opaque template text), Bun fmt formats them, and the tests pass — because the tests
  * run against SQLite. So a new `json_each(...)` added six months into the migration lands with
  * no signal at all, and the divergence surface silently grows while everyone believes it is
  * being tracked.
@@ -1055,7 +1055,7 @@ describe("SQLite dialect inventory guard", () => {
 			throw new Error(
 				"Unregistered SQLite-only dependencies found in production code.\n\n" +
 					"Phase 0 of the dual-database work tracks this surface deliberately: nothing else in " +
-					"the pipeline can see it, because SQL inside `sql``` templates is opaque to tsgo and " +
+					"the pipeline can see it, because SQL templates are opaque to the type checker and " +
 					"the tests run on SQLite.\n\n" +
 					"Either use a portable construct, or add the capability to DIALECT_INVENTORY in " +
 					"server/db/sqlite-dialect-inventory.guard.test.ts (and to SQLITE_ONLY_MODULES if the " +

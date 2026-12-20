@@ -99,7 +99,7 @@ jobs:
         run: bun install --cwd vscode-extension --frozen-lockfile
 
       - name: Check TypeScript
-        run: bunx tsgo --noEmit
+        run: bun check --no-script
 
       - name: Verify Windows scratch volumes
         if: runner.os == 'Windows'

@@ -109,7 +109,6 @@
 		"@types/react-dom": "^19.3.0",
 		"@types/sanitize-html": "^2.16.2",
 		"@types/ws": "^8.18.2",
-		"@typescript/native-preview": "^7.0.0-dev.20260421.1",
 		"@vitejs/plugin-react": "^6.3.1",
 		"better-sqlite3": "^12.9.0",
 		"drizzle-kit": "^0.31.10",
@@ -164,7 +163,7 @@
 		"smoke:dock": "bun scripts/smoke-narrator-dock.ts",
 		"smoke:dock:visual": "bun scripts/visualize-dock-drag.ts",
 		"benchmark:narrator-history": "bun server/scripts/benchmark-narrator-history.ts",
-		"typecheck": "tsgo --noEmit",
+		"typecheck": "bun check --no-script",
 		"test:watch": "bun test --isolate --watch",
 		"build:builtin-plugins": "bun scripts/generate-builtin-plugins.ts"
 	},

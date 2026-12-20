@@ -3,7 +3,7 @@
  *
  * `frontend/public/robots.txt` is the source, but what actually ships is
  * `dist/frontend/robots.txt` (Vite copies `public/` to the output root). Neither
- * `tsgo` nor the build would notice if that copy stopped happening — the app keeps
+ * type checking nor the build would notice if that copy stopped happening — the app keeps
  * working, it just quietly becomes crawlable — so both halves are asserted here.
  *
  * The built-artifact check is skipped when `dist/frontend` has not been built, so a

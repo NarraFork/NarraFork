@@ -115,7 +115,7 @@ jobs:
       - name: Install VS Code extension type dependencies
         run: bun install --cwd vscode-extension --frozen-lockfile
       - name: Check TypeScript
-        run: bunx tsgo --noEmit
+        run: bun check --no-script
       # Historical target checkouts without a declaration must never execute a newer script.
       - name: Build declared remote frontend
         if: ${{ hashFiles('shared/remote-access/frontend-capability.json') != '' }}

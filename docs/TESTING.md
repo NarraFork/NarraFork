@@ -49,7 +49,7 @@ expect(failed).toMatchObject({ code: "..." });
 
 代价是**这些路径对 TypeScript 和打包器完全不可见**——它们只是字符串。移动或重命名文件时：
 
-- `bun run build` 和 `bunx tsgo --noEmit` 都会通过，因为业务 import 已修好；
+- `bun run build` 和 `bun run typecheck` 都会通过，因为业务 import 已修好；
 - 而守卫测试在文件顶层 `readFileSync` 直接抛 ENOENT，**整个测试文件挂掉**。
 
 后果不对称：这类守卫的唯一职责就是"防止某个不变量被悄悄改掉"，它自己失效等于保险丝被拔掉，且过程无声。`--isolate` 对此无效。
@@ -178,7 +178,7 @@ taskset -c 0-3 bun test --isolate --only-failures --shard=3/4 --parallel=2 \
 
 ### 从干净检出验证
 
-依次执行冻结安装、资产检查、Biome、i18n、前端构建、扩展子项目冻结安装、`bunx tsgo --noEmit`、测试 preload 守卫和全仓隔离测试。不要从个人工作区复制 `node_modules`、`dist`、`routeTree.gen.ts`、迁移软链接或设置文件补齐缺失项。
+依次执行冻结安装、资产检查、Biome、i18n、前端构建、扩展子项目冻结安装、`bun run typecheck`、测试 preload 守卫和全仓隔离测试。不要从个人工作区复制 `node_modules`、`dist`、`routeTree.gen.ts`、迁移软链接或设置文件补齐缺失项。
 
 在绝对路径包含 `.worktrees` 的本地 worktree 中，Biome 的 `!**/.worktrees` 排除可能使根目录检查处理 0 文件，不能把它当作通过。本地验证可使用临时配置，仅移除该路径排除并关闭 VCS 忽略，保留全部代码检查规则和其余排除；必须核对实际处理文件数大于零。正式 CI 的普通 checkout 使用原配置。
 

@@ -112,7 +112,7 @@ jobs:
         run: bun install --cwd vscode-extension --frozen-lockfile
 
       - name: Check TypeScript
-        run: bunx tsgo --noEmit
+        run: bun check --no-script
 
       - name: Install and verify pinned Chrome
         run: bun scripts/install-ci-chrome.ts

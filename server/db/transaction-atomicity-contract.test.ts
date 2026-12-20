@@ -430,7 +430,7 @@ describe("async business entry point over a synchronous atomic section", () => {
  * Source-level enforcement of rule 2.
  *
  * Nothing else in the pipeline can catch this. `db.transaction(async (tx) => …)` type-checks
- * (Drizzle's overloads accept it), Biome formats it, and tests pass — because the writes DO
+ * (Drizzle's overloads accept it), Bun fmt formats it, and tests pass — because the writes DO
  * land, just without atomicity. The damage only appears later, as orphaned rows after an
  * unrelated failure. So the shape has to be rejected at authoring time.
  */
@@ -1009,7 +1009,7 @@ function classifyDeferredCall(
  * ⚠️ AN EARLIER VERSION OF THIS FILE CLAIMED THE TYPE SYSTEM CLOSED THAT HOLE — that
  * `(tx: Q) => T` "cannot accept an async function because tsgo rejects it". THAT CLAIM IS FALSE,
  * and `type-level-claims.probe.ts` next to this file compiles the counterexamples under `strict`
- * with both `tsc` and `tsgo`, both exiting 0:
+ * with `bun check --no-script`:
  *
  *   - `(tx: Q) => T` is GENERIC. Passing an async callback simply infers `T = Promise<…>`. There
  *     is nothing to reject; the annotation constrains the parameter's shape, not its asyncness.
@@ -1672,8 +1672,8 @@ describe("gate: no async SQLite atomic sections in production code", () => {
 
 	it("the false type-level claim stays disproven by a compiled counterexample", () => {
 		// The correction this test guards is a claim ABOUT THE COMPILER, so prose is not enough:
-		// `type-level-claims.probe.ts` is compiled by `tsgo --noEmit` with the rest of the repo and
-		// passes, which is what proves an async callback reaches a `=> T` / `=> void` transaction
+		// `type-level-claims.probe.ts` passes the root `bun check --no-script` gate, which
+		// proves an async callback reaches a `=> T` / `=> void` transaction
 		// parameter without complaint. If that file were deleted or emptied, the gate's reasoning
 		// would revert to an unverified assertion, so its presence and content are pinned here.
 		const probe = readFileSync(join(REPO_ROOT, "server/db/type-level-claims.probe.ts"), "utf8");

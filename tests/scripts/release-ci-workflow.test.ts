@@ -111,7 +111,7 @@ describe("remote frontend release wiring", () => {
 			true,
 		);
 		expect(build?.run).toContain(`--output=${directory}`);
-		const typecheckIndex = steps.findIndex((step) => step.run === "bunx tsgo --noEmit");
+		const typecheckIndex = steps.findIndex((step) => step.run === "bun check --no-script");
 		expect(typecheckIndex).toBeGreaterThanOrEqual(0);
 		for (const [index, step] of steps.entries()) {
 			if (step.uses?.startsWith("actions/upload-artifact@"))
