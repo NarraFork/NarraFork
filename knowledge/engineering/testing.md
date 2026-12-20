@@ -49,13 +49,14 @@ keywords:
   - narrafork-test-
   - HTMLElement.prototype
 status: draft
-verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
+verified_at: 9789f07839015dd3f00fb98cb5b2e410d19d5876
 ---
 # 测试
 
 测试用 `bun:test`，文件与源码并排（`*.test.ts(x)`），跨模块的放 `tests/`（`tests/frontend`、`tests/server`、`tests/shared`、`tests/scripts`、`tests/db`、`tests/remote-access`）。
 
 ## 关键规则
+- 复用 CI 只有收到发布目标的完整 `checkout-ref` 才在构建前检查目标自身的静态资源声明。普通 PR 和分支构建不执行此步骤。历史目标必须同时声明同名准备命令、脚本与版本清单，脚本失败则停止；不复用其他版本的资源。
 - 数据库回归脚本 `classifyRunOutcome` 将 Bun 1.5 在导入失败等情况下生成的无行号、无类名的 `(unhandled error)` 失败项记为 `crash`，保留诊断；同名但有位置的真实测试仍计作 `fail`。
 - `bun run test` = `bun test --isolate`（`package.json`）；`test:fast` 不隔离。CI 一律带 `--isolate`。`bunfig.toml` 用 `[test].preload = ["./tests/preload.ts"]` 加载测试隔离夹具；文件之间的隔离由 CLI 参数控制。`bunfig.toml`（根目录）不设 `[install].registry`，`vscode-extension/` 没有 bunfig：Dependabot 在仓库检出里跑 `bun install`，提交进来的镜像会被写进 `bun.lock`。本地要用 npmmirror 放 `~/.bunfig.toml` 或 `BUN_CONFIG_REGISTRY`；镜像生效时改依赖会把每条都写成镜像 tarball URL，改依赖时临时用 `BUN_CONFIG_REGISTRY=https://registry.npmjs.org`。`ci-workflow.test.ts` 断言两处都没有提交 registry、`bun.lock` 不含 npmmirror/npmjs tarball URL。单文件通过、混跑失败时先加 `--isolate` 复跑（`docs/TESTING.md` 称原因是共享模块级原型被测试改写；这一因果未核实，仓库内确有多处测试改 `HTMLElement.prototype`）。
 - `tests/preload.ts` 在每个测试进程里：创建临时 HOME/`NARRAFORK_HOME`（`narrafork-test-*`），拒绝指向真实 `~/.narrafork`，设置 `NARRAFORK_TEST=1`，从预迁移的 SQLite 模板播种数据库（`tests/sqlite-template.ts`），并在 `beforeEach/afterEach` 里把 `settings` 单例恢复到预载快照；预载时关掉 `requestEvidence.ringEnabled` 和 `workspace.localExecutor`（后者免得建本地终端的测试拉起真的本机执行器进程），需要的测试自己打开。`tests/preload-isolation.test.ts` 校验这件事，CI 先单独跑它。

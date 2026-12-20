@@ -6,6 +6,10 @@ anchors:
   - frontend/components/dockview/
   - frontend/components/terminal/
   - frontend/components/narrator/dock/
+  - frontend/components/narrator/panels/layout-envelope.ts
+  - frontend/components/narrator/panels/layout-envelope.test.ts
+  - frontend/components/narrator/panels/panel-kind.ts
+  - frontend/hooks/narrator-toolbar-layout.test.ts
   - frontend/components/narrator/workspace/
   - frontend/components/narrator/communication/CommunicationTopologyPanel.tsx
   - frontend/components/narrator/communication/Topology.module.css
@@ -47,7 +51,7 @@ keywords:
   - 拖放分区
   - swapPanels
 status: draft
-verified_at: 469a73619ec52591c2e6cf2bbff413f2b7524948
+verified_at: 35cd5a437df8c884a8c5db52e22b644d70d1998d
 ---
 # 面板与布局
 
@@ -60,6 +64,7 @@ verified_at: 469a73619ec52591c2e6cf2bbff413f2b7524948
 - 关闭标签的批量动作在 `dockview/tab-close.ts:getTabCloseTargets`：表面的主角面板永远不被关闭（连左右批量也不含它）。哪些组件是主角由 `DockviewSurface` 的 `closeProtected` 决定，经 `SurfaceTab.tsx:DockviewCloseProtectedContext` 传给标签菜单；默认 `DEFAULT_CLOSE_PROTECTED` 只有 `chat`，大纲页传 `OUTLINE_PAGE_CLOSE_PROTECTED`（页面主面板 `outline-main`，否则「全部关闭」会关掉页面本身、存下的布局随之回到默认）。`all`/`auxiliary` 还保留 `narrator` 面板，`auxiliary` 同时保留 `subagent`。
 - 单会话 dock：`narrator/dock/NarratorDock.tsx` 防抖 400ms 保存；布局只存本机 localStorage，键 `narrafork_ndock_<narratorId>_<desktop|mobile>`，桌面与移动各一份（`narrator-dock-layout.ts:saveNarratorDockLayout`），信封带 `lastOpenedAt`；启动时 `cleanupStaleNarratorDockLayouts` 清除超过 30 天、或解析失败的条目，时间戳缺失的保留。
 - 团队面板（只在协调者自己的会话页，`TeamSessionProvider` 之下）：`team-attention`、`team-work`、`team-activity` 是单例（`ndock-team-*`，在 `NARRATOR_TOOL_PANEL_TYPES` 里，所以 `openToolPanel`/`toggleToolPanel`/`openToolTypes` 直接可用；不在 `NARRATOR_TOOLBAR_IDS` 里，入口是徽标弹层），`team-item` 多实例（`ndock-team-item-<itemId>`，`openTeamItemPanel`）。位置由纯函数 `panels/tool-placement.ts:resolveTeamPanelPlacement` 决定：工作/动态互为标签，有等你处理时放它下面（高度 60%）；等你处理放在工作（或动态、工作项）组上方、高度 40%，打开时带 `fitHeight` 的会在卡片读完后按内容高度收一次（`fitTeamAttentionHeight`，下限 96px，上限 40%），然后去掉参数；工作项：已有工作项面板时作为它的标签，表面宽 ≥1100 且有聊天时在聊天右侧开新列（宽 32%，夹在 360–640px），否则作为工作/动态组的标签；都没有时走一般规则。`openTeamPanels` 按工作 → 动态（不激活）→ 等你处理的顺序打开，得到默认列。`NarratorDock` 的 `team` 为真且没有保存的布局时铺默认列，`teamOpenRequest`（`?team=open`）时也铺，处理一次后回调路由去掉参数；`team` 变假时（解散）`closeTeamPanels`。恢复布局时非团队会话经 `layout-envelope.ts:removeTeamPanels` 去掉 `team-*` 面板（其余面板位置不变）；工作项的一次性 `revising`/`revisingRequestId`（卡片上的「要求修改」打开抽屉并展开文本框；P6a 前叫 `returning`，从不保存）在保存前去掉，`itemId` 保留。测试 `panels/team-placement.test.ts`、`narrator-dock-layout.test.ts`、`teams/team-dock.browser.test.ts`。
+- 读入旧布局时，`panels/layout-envelope.ts` 按当前组件表识别失效面板；工作区还要检查 `narrator-tool` 包装里的 `toolType`。只裁掉失效项，保留其他面板的排列，不靠重置整个布局移除旧工具。
 - 工作区 dock：布局信封 `WORKSPACE_LAYOUT_VERSION = 2`，含 dockview 序列化布局与 `director` 状态（`grid|director`、主面板、主比例，范围 0.55–0.85，默认 0.72，`director-constants.ts:normalizeDirectorPrimaryRatio`）。存储位置、版本号与 409 规则在服务端，见 [工作区布局](../narrator/workspaces.md)。客户端侧：`DockviewWorkspace.tsx` 防抖 500ms 调 `saveWorkspaceLayout(id, layout, expectedRevision)`；遇 409 取回 `currentRevision` 只重试一次，再冲突则放弃本次保存。
 - 成员与位置分离（服务端规则见 [工作区布局](../narrator/workspaces.md)）：客户端用 `workspace-panel-set.ts:reconcileLayoutWithPanels` 裁掉非成员条目、把布局没放置的成员追加进去。新增/关闭/拖入面板必须写成员行，`workspace-membership-wiring.guard.test.ts` 扫源码守这条。
 - 终端面板（`terminal/`）：`NarratorTerminal` 管一个叙述者的多个终端（标签 + `TerminalGrid` 的 single/split-h/split-v/triple/quad 布局，换布局时按需创建终端），视图状态经 `useTerminalViewState` 乐观更新后防抖写服务端；`WorkspaceTerminalPanel` 是工作区里带头部的包装；`TerminalPanel` 才是 xterm 实例。
@@ -83,16 +88,6 @@ verified_at: 469a73619ec52591c2e6cf2bbff413f2b7524948
 - `frontend/components/narrator/workspace/`：`DockviewWorkspace.tsx`（保存与成员同步）、`dockview-layout.ts`（信封解析）、`DirectorLayout.tsx`。
 - `frontend/components/terminal/TerminalPanel.tsx`。
 
-## draw.io 画布面板
-
-`narrator/drawio/` 里的面板与 Browser 面板形态不同：Browser 显示的是截图流，drawio 里是**同源 iframe 的真实编辑器**（`${assetUrl("drawio/index.html")}?embed=1&proto=json&configure=1`），所以「用户手改」靠 draw.io 的 embed postMessage 协议做双向同步，而不是模拟输入。
-
-- 纯逻辑在 `narrator/drawio/drawio-session-sync.ts`（消息编解码、revision 对账、dirty/重载判定），组件只接线；`drawio-session-sync.test.ts` 覆盖这些分支。
-- 协议：挂载 `GET …/drawio-sessions/:sid` 记 `localRevision` → `init` 后发 `load(autosave:1)` → 用户改动触发 `autosave`（600ms 去抖）→ `POST …/state {baseRevision}`；**200** 更新 revision，**409** 放弃本地那份、重载服务端并提示冲突。WS `drawio_session_changed`（`updatedBy !== "user"`）在无 pending 编辑时重载并提示改动数量（高亮是纯 UI，绝不写进 XML）。选中变化 `PATCH …/selection`（800ms 去抖，失败静默）。
-- iframe 的 URL 必须由 `lib/base-path.ts` 的 `assetUrl()` 派生——`import.meta.env.BASE_URL` 是 `"./"`，两级路由或反代前缀下会解析错。编辑器资源在 `frontend/public/drawio/`，构建期由 `bun run prepare:drawio` 提取（见 [draw.io 画布工具](../agent/tools/drawio.md)）；资源缺失时面板给出可操作指引并降级，不留白 iframe。
-- 文案 key 集中在 `narrator/drawio/drawio-embed.ts` 的 `DRAWIO_I18N`（namespace `narrator`），供面板、版本菜单与工具栏共用。
-- 工具栏徽标 `drawioSessions` 与 `browserSessions` 同构：服务端去抖 100ms 广播 `drawio_session_count` → `hooks/useNarratorWS.ts` 转成 `onDrawioSessionCount` → `useNarratorPanelWS.ts` 的状态 → `NarratorPanel.tsx` 的 `toolbarBadgeCounts`。工具卡复用 `tool-call/tool-display.ts` 的 `browser` 类别（同为「动作 + 小主体」形态）。
-
 ## 改它时
 - 加一种 dock 面板：在 `narrator/dock/dock-panel-types.ts` 登记类型，`dock/panels.tsx`（单会话）与 `workspace/panels.tsx`（工作区）各补组件表；要能弹出独立窗口还要让 `window/panel-window.ts` 的描述符与 `StandalonePanelWindow` 认得它。工作区里新增、关闭、拖入面板必须写成员行，`workspace/workspace-membership-wiring.guard.test.ts` 扫源码，漏写会失败。
 - 改 dock 的 WCO 让位：`dockview/dock-wco.test.ts`（linkedom，不用浏览器）、`dock-wco.browser.test.ts`（真实 dockview）与 `lib/wco-pages.browser.test.ts`（真实大纲页路由），后两个跑在真实 Chromium 里（`NF_TEST_CHROMIUM_PATH`）；`wco.css` 里 `.dv-groupview[data-nf-wco-below-controls]` 的规则被 `dock-wco.test.ts` 读源码断言。
@@ -101,7 +96,6 @@ verified_at: 469a73619ec52591c2e6cf2bbff413f2b7524948
 
 ## 相关
 - [会话界面](narrator-ui/index.md)：面板内部的消息列表与输入框。
-- [draw.io 画布工具](../agent/tools/drawio.md)：画布面板背后的工具、会话与渲染管线。
 - [数据获取与实时同步](data-flow.md)：叙述者 WebSocket；终端用另一条连接。
 - [插件界面宿主](plugin-host.md)：`plugin` 面板。
 - [工作区](../narrator/workspaces.md)、[终端运行时](../platform/terminal.md)：服务端一侧。

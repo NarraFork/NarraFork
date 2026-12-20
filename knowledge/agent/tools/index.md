@@ -31,7 +31,7 @@ keywords:
   - 工具名规则
   - tool-load-markers
 status: draft
-verified_at: cdbcd23a7edfbf90c3b767cfe202fbfcecfac000
+verified_at: 35cd5a437df8c884a8c5db52e22b644d70d1998d
 ---
 # 工具体系
 
@@ -61,7 +61,6 @@ verified_at: cdbcd23a7edfbf90c3b767cfe202fbfcecfac000
 - [文件工具](file-tools.md)：Read / Write / Edit / Glob / Grep / 结构化编辑。
 - [命令与终端工具](shell.md)：Bash、后台任务、Watch、Stop、Terminal 工具（Await 已退役）。
 - [浏览器与网页](web.md)：Browser、WebFetch、WebSearch。
-- [draw.io 画布工具](drawio.md)：Drawio、共享画布、版本恢复、离线编辑器资源与无头截图。
 - [与人交互的工具](interaction.md)：Notification、Send、ShareFile、GenUI。
 - [流程与协作工具](workflow.md)：计划模式、定时任务、技能、知识包、团队、worktree 与设备切换、回忆、生图。
 - [管理工具](admin.md)：让会话管理 NarraFork 自身的工具：各类 *Admin、插件安装、引导设置。

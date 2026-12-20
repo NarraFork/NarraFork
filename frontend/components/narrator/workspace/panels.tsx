@@ -24,7 +24,6 @@ import {
 	BrowserDockPanel as BrowserToolAdapter,
 	CommunicationDockPanel as CommunicationToolAdapter,
 	DetailsDockPanel as DetailsToolAdapter,
-	DrawioDockPanel as DrawioToolAdapter,
 	FileDockPanel as FileViewerAdapter,
 	FileTreeDockPanel as FileTreeToolAdapter,
 	GitDockPanel as GitToolAdapter,
@@ -228,9 +227,6 @@ function NarratorToolDockPanel(props: IDockviewPanelProps<NarratorToolPanelParam
 			break;
 		case "browser":
 			inner = <BrowserToolAdapter {...toolProps} />;
-			break;
-		case "drawio":
-			inner = <DrawioToolAdapter {...toolProps} />;
 			break;
 		case "tasks":
 			inner = <TasksToolAdapter {...toolProps} />;

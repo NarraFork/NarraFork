@@ -137,6 +137,32 @@ describe("resolveOptionalToolState", () => {
 });
 
 describe("resolveOptionalToolState — routine modes", () => {
+	test("stale routine and session entries cannot revive a retired tool or mask other loads", async () => {
+		const projectId = await createProjectWithToolMode("retired_tool", "resident");
+		const narratorId = await createNarratorInProject(projectId);
+		await db
+			.update(narrators)
+			.set({ enabledTools: ["RetiredTool", "Terminal"] })
+			.where(eq(narrators.id, narratorId));
+
+		const previous = settings.routines;
+		try {
+			settings.routines = {
+				enabledRoutines: ["retired_tool", "browser"],
+				disabledRoutines: [],
+				toolModes: { retired_tool: "resident" },
+			};
+			expect(await resolveOptionalToolState(narratorId, "RetiredTool")).toEqual({
+				state: "unknown_tool",
+				globallyEnabled: false,
+			});
+			expect((await resolveOptionalToolState(narratorId, "Browser")).mode).toBe("resident");
+			expect((await resolveOptionalToolState(narratorId, "Terminal")).state).toBe("loaded");
+		} finally {
+			settings.routines = previous;
+		}
+	});
+
 	test("a globally resident tool is loaded without any per-narrator state", async () => {
 		const narrator = await createStandaloneNarrator();
 		createdNarrators.push(narrator.id);

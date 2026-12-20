@@ -28,7 +28,7 @@ keywords:
   - 主模型压缩
   - generatePrimaryModelCompactSummary
 status: draft
-verified_at: 77e2e5f99f9ad8f62b79342dfa3f82aaafc34f87
+verified_at: 35cd5a437df8c884a8c5db52e22b644d70d1998d
 ---
 # 一次上下文压缩
 
