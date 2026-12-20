@@ -15,6 +15,13 @@ import {
 	refreshPretextDocumentWindow,
 } from "./pretext-document-loader";
 import { PretextLayoutCoordinator } from "./pretext-layout-coordinator";
+import { resolveTextExpansionPreference } from "./segment-adapter";
+import {
+	createVListInteractionState,
+	isVListTextExpanded,
+	resetVListInteractionStateForLod,
+	setVListTextExpanded,
+} from "./vlist-interaction-state";
 import { patchToolCallFields, patchToolLiveOutput } from "./vlist-live-patch";
 
 beforeAll(() => {
@@ -1083,6 +1090,88 @@ describe("verified history window", () => {
 					co.cancel();
 				}
 			});
+		}
+		for (const tailLength of [2, 8]) {
+			for (const when of ["before", "after"] as const) {
+				test(`L${lod}: full text selected ${when} repair survives zoom and can be closed from either LOD (tail ${tailLength})`, async () => {
+					const n = `restore-zoom-${lod}-${when}-${tailLength}`;
+					const msg = { ...text("thought", 0), model: "gpt-5" };
+					const left = { type: "reasoning", id: "r1", text: "**first**\n\na\n\n**second**\n\nb" };
+					const right = {
+						type: "reasoning",
+						id: "r2",
+						text: `${when === "before" ? "continued\n\n" : ""}**third**\n\n${"long body ".repeat(500)}`,
+					};
+					const card = {
+						...messageBody(tool("between", 0))[0],
+						name: "Read",
+						inputJson: { file_path: "spec://tasks.json" },
+					};
+					const tail = Array.from({ length: tailLength }, (_, i) => tool(`next-${i}`, i + 1));
+					const { source } = fixture(
+						[rowWithElements(msg, [left, right]) as TreeMessage, ...tail],
+						[rowWithElements(msg, [left, card, right]) as TreeMessage, ...tail],
+					);
+					let state = createVListInteractionState(lod);
+					const build = () => ({
+						...mobile,
+						lod: state.lod,
+						expandedRows: () => [0, 1, 2],
+						isRowExpanded: () => true,
+						isTextExpanded: (key: string, bodyKey?: string) =>
+							isVListTextExpanded(state, key, bodyKey),
+					});
+					const cold = new PretextLayoutCoordinator();
+					await cold.load(n, build(), source);
+					cold.reset();
+					const co = new PretextLayoutCoordinator();
+					const third = () => {
+						for (const { spec, measured } of co.getSnapshot().items ?? []) {
+							if (spec.kind !== "activity-trace" && spec.kind !== "reasoning-steps") continue;
+							const row = (measured as MeasuredCollapsibleTrace).rows.find(
+								(r) => r.title === "third",
+							);
+							if (row) return { spec, row };
+						}
+						throw new Error("missing third step");
+					};
+					const toggle = () => {
+						const { spec, row } = third();
+						const owner = resolveTextExpansionPreference(spec, row.key);
+						state = setVListTextExpanded(
+							state,
+							spec.key,
+							!isVListTextExpanded(state, owner.specKey, owner.bodyKey),
+							row.key,
+							owner.specKey,
+							owner.bodyKey ?? null,
+						);
+						co.rebuild(build());
+					};
+					const check = (level: 1 | 2 | 5, expected: boolean) => {
+						state = resetVListInteractionStateForLod(state, level);
+						co.rebuild(build());
+						expect(third().row.body?.textPreview?.expanded, `L${level}`).toBe(expected);
+					};
+					try {
+						expect(co.restore(n, build(), source)).toBe(true);
+						if (when === "before") toggle();
+						expect(await co.historyRecovery("ready", view)).toBe(true);
+						if (when === "after") toggle();
+						check(lod, true);
+						check(5, true);
+						toggle();
+						check(lod, false);
+						check(5, false);
+						toggle();
+						check(lod, true);
+						toggle();
+						check(5, false);
+					} finally {
+						co.cancel();
+					}
+				});
+			}
 		}
 		test(`L${lod}: newly published single-line activity keeps the same pitch across batches`, async () => {
 			const co = new PretextLayoutCoordinator();

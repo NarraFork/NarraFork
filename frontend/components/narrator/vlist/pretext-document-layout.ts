@@ -438,7 +438,11 @@ function planRestoredFolds(
 	choices: NonNullable<ReturnType<typeof prepareWindowChoices>>,
 	options: BuildPretextDocumentLayoutOptions,
 ) {
-	const context = { ...options, recentMessageIds: choices.recent };
+	const context = {
+		...options,
+		recentMessageIds: choices.recent,
+		reasoningStepRange: choices.restoredSteps,
+	};
 	for (const unit of units) {
 		if (unit.kind !== "activity" || unit.items.length < 2) continue;
 		const fold = restoredActivityFold(
@@ -446,7 +450,7 @@ function planRestoredFolds(
 			context,
 			unit.roundFold,
 		);
-		if (fold) choices.shareFold(unit.items.slice(0, fold.end), fold.visibleSuffix, fold.stepCounts);
+		if (fold) choices.shareFold(unit.items.slice(0, fold.end), fold.visibleSuffix);
 	}
 }
 
@@ -482,15 +486,15 @@ function appendRestoredStepFrames(
 		end: number,
 		visibleSuffix: number,
 		prefix: boolean,
-		bodyOffset?: number,
 	) => {
 		const head = {
 			...first,
 			restoredSteps: {
 				rows: steps.slice(offset, end),
 				offset,
-				bodyOffset,
-				runId: original.runId,
+				lastBlockIndex: unit.items[unit.items.length - 1].blockIndex,
+				stepCount: steps.length,
+				startsWithProse: steps[0].title == null,
 				translatedRunText: end === steps.length ? translatedRunText : null,
 			},
 		};
@@ -513,7 +517,6 @@ function appendRestoredStepFrames(
 		const owner = unit.items[start + i];
 		const anchor = i === 0 && !slots[i] ? unit.items[0] : owner;
 		const key = activityUnitKey(unit, index, choices.occurrence, anchor);
-		const range = choices.restoredSteps(owner.msg.id, owner.blockIndex);
 		// A leading continuation, previously part of the left step's body,
 		// becomes a new standalone row. It must not take the old frame's
 		// expansion key or add a toggle/height to that frame.
@@ -521,7 +524,7 @@ function appendRestoredStepFrames(
 			emit(`activity-continuation:${key}`, 0, 1, 1, false);
 			offset = 1;
 		}
-		if (end > offset) emit(key, offset, end, slots[i], offset === 0, range?.offset);
+		if (end > offset) emit(key, offset, end, slots[i], offset === 0);
 		offset = end;
 	}
 	return true;
@@ -747,6 +750,7 @@ export function buildPretextDocumentLayout(
 		documentRevision,
 		recentMessageIds,
 		resolveLatestSpecTasksToolUseId: () => pinById,
+		reasoningStepRange: choices?.restoredSteps,
 		renderUnits: adapterUnits,
 		resolveSource,
 	});

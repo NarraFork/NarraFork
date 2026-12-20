@@ -660,8 +660,9 @@ export type AdapterActivityInput =
 			restoredSteps?: {
 				rows: ReasoningSegment[];
 				offset: number;
-				bodyOffset?: number;
-				runId?: string;
+				lastBlockIndex: number;
+				stepCount: number;
+				startsWithProse: boolean;
 				translatedRunText: string | null;
 			};
 	  }
@@ -979,7 +980,7 @@ export interface ElementSpec {
 	 * part of `data`/`opts`: height- and cache-neutral.
 	 */
 	lifecycleId?: string;
-	/** Body-only aliases for folded reasoning rows. Never replaces visual/selection identities. */
+	/** Body-only aliases shared by folded and standalone steps, not visual identities. */
 	textBodyPreferences?: Readonly<Record<string, TextBodyPreference>>;
 }
 
@@ -1028,6 +1029,28 @@ function adapterTextExpanded(
 	return ctx.isTextExpanded?.(textExpansionStateKey(specKey, lifecycleId), bodyKey) ?? false;
 }
 
+/** The durable full-body address survives a repaired gap and a new LOD.
+ * A new leading paragraph belongs to the repaired run, not the old one. */
+function reasoningBodyAlias(
+	ctx: AdapterContext,
+	messageId: string | undefined,
+	first: number,
+	last: number,
+	stepCount: number,
+	startsWithProse: boolean,
+	lifecycleId?: string,
+) {
+	if (!messageId || !lifecycleId || !ctx.reasoningStepRange) return;
+	const start = ctx.reasoningStepRange(messageId, first);
+	if (!start?.runId || `blk:${start.runId}` === lifecycleId) return;
+	const end = ctx.reasoningStepRange(messageId, last);
+	if (end?.runId !== start.runId) return;
+	const extra = stepCount - (end.offset + end.count - start.offset);
+	if (extra !== 0 && !(extra === 1 && startsWithProse)) return;
+	const specKey = textExpansionStateKey("", `blk:${start.runId}`);
+	return (step: number): TextBodyPreference | undefined =>
+		step < extra ? undefined : { specKey, bodyKey: `seg${start.offset + step - extra}` };
+}
 export interface AdapterContext {
 	lod: RenderLod;
 	/** Explicit opt-in; absent/false preserves the historical projection. */
@@ -1039,6 +1062,10 @@ export interface AdapterContext {
 	isExpanded?: (key: string) => boolean | undefined;
 	/** Full body expansion; separate from the surrounding card's fold. */
 	isTextExpanded?: (specKey: string, bodyKey?: string) => boolean;
+	reasoningStepRange?: (
+		messageId: string,
+		blockIndex: number,
+	) => { count: number; offset: number; runId?: string } | undefined;
 	/** L3 / L4 explicit click override, separate from normal opened state. */
 	isLodUserOverride?: (key: string) => boolean;
 	showEarlier?: (key: string) => boolean;
@@ -2416,12 +2443,32 @@ function adaptMessage(
 			// A run is identified by its FIRST block, the same block the fold's
 			// `activityUnitKey` and `reasoningRowIdentity` anchor on.
 			if (hasStructuredReasoning(parsed)) {
+				const alias = reasoningBodyAlias(
+					ctx,
+					msg.id,
+					bi,
+					runIndices[runIndices.length - 1],
+					parsed.length,
+					parsed[0]?.title == null,
+					lifecycleId,
+				);
+				const preferences: Record<string, TextBodyPreference> = {};
+				const textExpandedKeys = parsed.flatMap((_, index) => {
+					const bodyKey = `seg${index}`;
+					const owner = alias?.(index);
+					if (owner) preferences[bodyKey] = owner;
+					const expanded = owner
+						? ctx.isTextExpanded?.(owner.specKey, owner.bodyKey)
+						: adapterTextExpanded(ctx, key, bodyKey, lifecycleId);
+					return expanded ? [bodyKey] : [];
+				});
 				specs.push({
 					kind: "reasoning-steps",
 					key,
 					...directTranslation,
 					...(stepEvidence.length ? { reasoningTranslationEvidence: stepEvidence } : {}),
 					...(lifecycleId ? { lifecycleId } : {}),
+					...(alias ? { textBodyPreferences: preferences } : {}),
 					data: reasoningStepsData(
 						parsed,
 						streaming,
@@ -2449,9 +2496,7 @@ function adaptMessage(
 					opts: {
 						showEarlier: ctx.showEarlier?.(key) ?? false,
 						expandedIndices: ctx.expandedRows?.(key) ?? [],
-						textExpandedKeys: parsed.flatMap((_, index) =>
-							adapterTextExpanded(ctx, key, `seg${index}`, lifecycleId) ? [`seg${index}`] : [],
-						),
+						textExpandedKeys,
 					},
 				});
 			} else {
@@ -6158,17 +6203,20 @@ function adaptActivityItems(
 			reasoningCount += rows.length;
 			const identity = reasoningRowIdentity(item);
 			const keyBase = item.restoredSteps ? "r-restored" : reasoningRowKeyBase(item);
-			// Match the high-LOD run's FIRST block and seg ordinal, not the trace's
-			// lifecycle: one trace may contain several independent reasoning runs.
-			// A card inserted into a warm run changes its morph coordinates but
-			// not the full-body preference the reader already selected.
 			const restored = item.restoredSteps;
-			const bodyLifecycleId = restored
-				? restored.bodyOffset != null && restored.runId
-					? `blk:${restored.runId}`
-					: undefined
-				: contentBlockLifecycleId(item.block);
+			const bodyLifecycleId = contentBlockLifecycleId(item.block);
 			const structuredBody = restored != null || hasStructuredReasoning(parsed);
+			const alias = structuredBody
+				? reasoningBodyAlias(
+						ctx,
+						item.msg?.id,
+						item.blockIndex ?? 0,
+						restored?.lastBlockIndex ?? runItems[runItems.length - 1].blockIndex ?? 0,
+						restored?.stepCount ?? rows.length,
+						restored?.startsWithProse ?? rows[0]?.title == null,
+						bodyLifecycleId,
+					)
+				: undefined;
 			// Visual live state is per BLOCK, not per message: a reasoning run that the
 			// answer text or a tool call already followed is finished, and must settle
 			// immediately rather than shimmer until the turn persists.
@@ -6191,9 +6239,9 @@ function adaptActivityItems(
 				// Only cross-LOD identities below use the canonical step index.
 				const rowKey = `${keyBase}-step-${localIndex}`;
 				if (bodyLifecycleId) {
-					textBodyPreferences[rowKey] = {
+					textBodyPreferences[rowKey] = alias?.(index) ?? {
 						specKey: textExpansionStateKey(traceKey, bodyLifecycleId),
-						bodyKey: structuredBody ? `seg${localIndex + (restored?.bodyOffset ?? 0)}` : undefined,
+						bodyKey: structuredBody ? `seg${index}` : undefined,
 					};
 				}
 				// A step with real content gets an expandable markdown body, so the reader
@@ -6404,7 +6452,7 @@ export function restoredActivityFold(
 	items: AdapterActivityInput[],
 	ctx: AdapterContext,
 	roundFold?: AdapterRoundFold,
-): { end: number; visibleSuffix?: number; stepCounts?: readonly number[] } | undefined {
+): { end: number; visibleSuffix?: number } | undefined {
 	if (foldsActivityByDefault(items, ctx, roundFold)) return { end: items.length };
 	let remaining = ADAPTER_ACTIVITY_MAX_VISIBLE;
 	let end = items.length;
@@ -6421,22 +6469,22 @@ export function restoredActivityFold(
 		const start = end - 1 - (item.stableKeyOffset ?? 0);
 		let rows = 1;
 		if (usesStructuredReasoning(item.msg?.model)) {
-			const blocks: AdapterContentBlock[] = [];
-			for (let i = start; i < end; i++) {
-				const part = items[i];
-				if (part.kind === "reasoning" && part.block) blocks.push(part.block);
-			}
-			if (blocks.length > 1) {
-				const { steps, owners } = restoredReasoningSteps(blocks);
-				rows = steps.length || 1;
-				if (rows > remaining) {
-					const stepCounts = blocks.map(() => 0);
-					for (const owner of owners) stepCounts[owner]++;
-					return { end, visibleSuffix: remaining, stepCounts };
-				}
+			const first = items[start];
+			const range = ctx.reasoningStepRange;
+			const left = first.msg?.id && range?.(first.msg.id, first.blockIndex ?? 0);
+			const right = item.msg?.id && range?.(item.msg.id, item.blockIndex ?? 0);
+			if (left && right && left.runId === right.runId) {
+				rows = right.offset + right.count - left.offset || 1;
 			} else {
-				const text = canonicalReasoningRunText(blocks);
-				rows = (ctx.resolveReasoningSegments ?? parseReasoningSegments)(text).length || 1;
+				const blocks: AdapterContentBlock[] = [];
+				for (let i = start; i < end; i++) {
+					const part = items[i];
+					if (part.kind === "reasoning" && part.block) blocks.push(part.block);
+				}
+				rows =
+					(ctx.resolveReasoningSegments ?? parseReasoningSegments)(
+						canonicalReasoningRunText(blocks),
+					).length || 1;
 			}
 		}
 		if (rows > remaining) return { end, visibleSuffix: remaining };

@@ -1,5 +1,8 @@
 import { messageBody } from "@shared/narrator-blocks/message-blocks";
-import { isReasoningBlock } from "@shared/pretext-layout/reasoning-segments";
+import {
+	isReasoningBlock,
+	usesStructuredReasoning,
+} from "@shared/pretext-layout/reasoning-segments";
 import { STREAMING_MESSAGE_ID } from "@shared/pretext-layout/streaming-live-blocks";
 import type { MessageSegmentationCache, RenderSegment } from "../message/message-segments";
 import { isNestedRow } from "../message/nested-rows";
@@ -7,7 +10,12 @@ import type { ContentBlock, NarratorMsg } from "../narrator-panel-types";
 import { isRoundHeadMessage } from "../trace/render-units";
 import type { BuildPretextDocumentLayoutOptions } from "./pretext-document-layout";
 import type { BuiltPretextLayoutManifest } from "./pretext-layout-manifest";
-import { isConnectableCardSpec, type PublishedCardFrame } from "./segment-adapter";
+import {
+	type AdapterContentBlock,
+	isConnectableCardSpec,
+	type PublishedCardFrame,
+	restoredReasoningSteps,
+} from "./segment-adapter";
 import { chipKeyOf, TEAM_TOOL_NAME } from "./team-conversation-transform";
 import { isSpecTasksToolCall } from "./vlist-spec-tasks-pin";
 
@@ -110,7 +118,8 @@ function captureWindow(
 		const choices: BlockChoice[] = [];
 		next.blocks.set(msg.id, choices);
 		let moved: Map<string, BlockChoice[]> | undefined;
-		for (const [i, block] of messageBody(msg).entries()) {
+		const blocks = messageBody(msg);
+		for (const [i, block] of blocks.entries()) {
 			const { type, id } = block;
 			let prior = old?.[i];
 			if (!moved && prior && old && !matches(prior, block)) {
@@ -150,6 +159,9 @@ function captureWindow(
 				id,
 				ledgerId: block.tcId,
 				occurrence,
+				// Full-text choices are reader-owned and survive LOD changes. Only
+				// the visual cut and publication batches are reselected.
+				restoredSteps: prior?.restoredSteps,
 				batch: options.isolateRestoredRows ? restoredBatch-- : next.batch,
 			};
 			// Both levels parse a contiguous reasoning run as one source. Splitting
@@ -165,6 +177,31 @@ function captureWindow(
 				choice.batch = choices[i - 1].batch;
 			}
 			choices.push(choice);
+		}
+		if (options.isolateRestoredRows && !old && usesStructuredReasoning(msg.model)) {
+			// Full-text preferences are independent of whether the ten-row
+			// cutoff lands in this run. Capture the original source coordinates
+			// once for every multi-block run, including short ones and L3+.
+			for (let first = 0; first < blocks.length; first++) {
+				if (!isReasoningBlock(blocks[first])) continue;
+				let end = first + 1;
+				while (end < blocks.length && isReasoningBlock(blocks[end])) end++;
+				if (end === first + 1) continue;
+				const { owners } = restoredReasoningSteps(
+					blocks.slice(first, end) as unknown as AdapterContentBlock[],
+				);
+				let offset = 0;
+				for (let i = first; i < end; i++) {
+					const start = offset;
+					while (owners[offset] === i - first) offset++;
+					choices[i].restoredSteps = {
+						count: offset - start,
+						offset: start,
+						runId: choices[first].id,
+					};
+				}
+				first = end - 1;
+			}
 		}
 	}
 	if (options.lod === 1) {
@@ -194,35 +231,20 @@ export function prepareWindowChoices(
 		restoring,
 		// Only the hidden prefix shares a fold control. The visible blocks retain
 		// their own batches, so inserting B between A and C cannot resize either.
-		shareFold(
-			items: readonly { msg: NarratorMsg; blockIndex: number }[],
-			visibleSuffix?: number,
-			stepCounts?: readonly number[],
-		) {
+		shareFold(items: readonly { msg: NarratorMsg; blockIndex: number }[], visibleSuffix?: number) {
 			if (!restoring) return;
 			const first = items[0];
 			const prefix = next.blocks.get(first.msg.id)?.[first.blockIndex];
 			if (!prefix) return;
-			const start = items.length - (stepCounts?.length ?? 0);
-			const head = items[start];
-			const runId = head && next.blocks.get(head.msg.id)?.[head.blockIndex]?.id;
-			const hidden = stepCounts
-				? stepCounts.reduce((sum, n) => sum + n, 0) - (visibleSuffix ?? 0)
-				: 0;
-			let offset = 0;
-			for (const [i, item] of items.entries()) {
+			let remaining = visibleSuffix;
+			for (let i = items.length - 1; i >= 0; i--) {
+				const item = items[i];
 				const choice = next.blocks.get(item.msg.id)?.[item.blockIndex];
 				if (!choice) continue;
 				choice.batch = prefix.batch;
-				if (visibleSuffix == null) continue;
-				const count = stepCounts?.[i - start];
-				if (count == null) {
-					choice.visibleSuffix = i === items.length - 1 ? visibleSuffix : 0;
-					continue;
-				}
-				choice.restoredSteps = { count, offset, runId };
-				choice.visibleSuffix = Math.max(0, offset + count - Math.max(offset, hidden));
-				offset += count;
+				if (remaining == null) continue;
+				choice.visibleSuffix = Math.min(remaining, choice.restoredSteps?.count ?? remaining);
+				remaining -= choice.visibleSuffix;
 			}
 		},
 		visibleSuffix: (messageId: string, index: number) =>
