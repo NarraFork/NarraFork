@@ -51,6 +51,8 @@ import { saveSettings, settings } from "@server/lib/settings";
 import type { NarraForkSettings } from "@server/lib/settings/types";
 import { createGroupAllocator } from "@server/lib/sourcing/allocate-group";
 import type { ServiceTemplateId } from "@server/lib/sourcing/templates";
+import { createExportZip } from "@server/services/data-export-zip";
+import { MAX_SMALL_ENTRY_BYTES } from "@server/services/data-export-zip-protocol";
 import {
 	openProviderTransferItems,
 	SEALED_KEYS_ENTRY,
@@ -95,7 +97,6 @@ import {
 	MAX_SNAPSHOT_LABEL,
 	MAX_SNAPSHOT_UNCOMPRESSED_BYTES,
 } from "@shared/storage-transfer";
-import archiver from "archiver";
 import { activeDatabaseBackend, db, sqlite } from "../db";
 import {
 	backfillNarratorAliasSelectors,
@@ -196,8 +197,6 @@ const EOCD_SIGNATURE = Buffer.from([0x50, 0x4b, 0x05, 0x06]);
 const CENTRAL_HEADER_SIGNATURE = 0x02014b50;
 /** 中央目录本身的上限：条目再多也不该到这个量级，超过即视为构造异常。 */
 const MAX_ZIP_DIRECTORY_BYTES = 16 * 1024 * 1024;
-/** manifest / providers 这类小条目允许整份读的上限。 */
-const MAX_SMALL_ENTRY_BYTES = 16 * 1024 * 1024;
 
 /** 读满缓冲区：`FileHandle.read` 与 write 一样可能只返回一部分字节。 */
 async function readFully(handle: FileHandle, buffer: Buffer, position: number): Promise<void> {
@@ -433,100 +432,73 @@ export function redeemExportTicket(
  */
 export async function exportData(
 	selection: TransferSelection = ALL_DATA_KINDS,
-	options: { passphrase?: string } = {},
-): Promise<{ zipPath: string; counts: ExportCounts }> {
-	const dir = await mkdtemp(join(tmpdir(), "narrafork-export-"));
-	const snapshotPath = join(dir, "snapshot.db");
-	const zipPath = join(dir, "narrafork-export.zip");
-	const output = createWriteStream(zipPath);
-	const archive = archiver("zip", { zlib: { level: 1 } });
-	// 只导出供应商时不建快照：供应商配置在 settings.json 里。快照会把
-	// 与选择无关的会话和请求历史一起带走。
-	const needsSnapshot = selection.requests || selection.sessions;
-	try {
-		if (needsSnapshot) {
-			// 只把导入需要的表复制进快照，且整段 O(数据量) 的工作放在子进程里，
-			// 不让 INSERT…SELECT / VACUUM 占住服务器的单一线程。
-			// Sessions read the main database first and the prefix snapshot store after it;
-			// no collection may reclaim content between the two reads.
-			const releaseCollection = selection.sessions
-				? await (await import("./narrator-prefix-snapshots")).holdPrefixSnapshotCollection()
-				: undefined;
-			try {
-				await buildSnapshotInSubprocess({
-					sourcePath: getDbPath(),
-					outputPath: snapshotPath,
-					requests: selection.requests,
-					sessions: selection.sessions,
-				});
-			} finally {
-				releaseCollection?.();
+	options: { passphrase?: string; signal?: AbortSignal } = {},
+) {
+	return createExportZip(
+		async (snapshotPath, signal) => {
+			// 只导出供应商时不建快照，以免带走与选择无关的会话和请求历史。
+			const needsSnapshot = selection.requests || selection.sessions;
+			if (needsSnapshot) {
+				// 只把导入需要的表复制进快照，且整段 O(数据量) 的工作放在子进程里，
+				// 不让 INSERT…SELECT / VACUUM 占住服务器的单一线程。
+				// Sessions read the main database first and the prefix snapshot store after it;
+				// no collection may reclaim content between the two reads.
+				const releaseCollection = selection.sessions
+					? await (await import("./narrator-prefix-snapshots")).holdPrefixSnapshotCollection()
+					: undefined;
+				try {
+					await buildSnapshotInSubprocess({
+						sourcePath: getDbPath(),
+						outputPath: snapshotPath,
+						requests: selection.requests,
+						sessions: selection.sessions,
+						signal,
+					});
+				} finally {
+					releaseCollection?.();
+				}
 			}
-		}
 
-		const collected = selection.providers
-			? collectProviders(settings)
-			: ({} as Partial<Record<ProviderKey, unknown>>);
-		// Keys leave providers.json and travel sealed. Sealing (async scrypt) is done before
-		// archiving starts, so a failure leaves no half-written ZIP.
-		const sealedKeys =
-			selection.providers && options.passphrase
-				? await sealProviderTransferItems(
-						(await import("@server/lib/credential-transfer/kinds")).collectProviderTransferItems(
-							collected,
-						),
-						options.passphrase,
-					)
-				: null;
-		const providers = selection.providers ? withoutKeys(collected) : collected;
-		// 计数从快照读，与实际导出的内容一致；没有快照时这两类必然是 0。
-		const counts: ExportCounts = {
-			requests: needsSnapshot ? countRowsIn(snapshotPath, "api_requests") : 0,
-			sessions: needsSnapshot ? countRowsIn(snapshotPath, "narrators") : 0,
-			providers: countProviders(providers),
-		};
+			const collected = selection.providers
+				? collectProviders(settings)
+				: ({} as Partial<Record<ProviderKey, unknown>>);
+			// Keys leave providers.json and travel sealed. Sealing (async scrypt) is done before
+			// archiving starts, so a failure leaves no half-written ZIP.
+			const sealedKeys =
+				selection.providers && options.passphrase
+					? await sealProviderTransferItems(
+							(await import("@server/lib/credential-transfer/kinds")).collectProviderTransferItems(
+								collected,
+							),
+							options.passphrase,
+						)
+					: null;
+			const providers = selection.providers ? withoutKeys(collected) : collected;
+			// 计数从快照读，与实际导出的内容一致；没有快照时这两类必然是 0。
+			const counts: ExportCounts = {
+				requests: needsSnapshot ? countRowsIn(snapshotPath, "api_requests") : 0,
+				sessions: needsSnapshot ? countRowsIn(snapshotPath, "narrators") : 0,
+				providers: countProviders(providers),
+			};
 
-		const done = new Promise<void>((resolve, reject) => {
-			output.on("close", () => resolve());
-			output.on("error", reject);
-			archive.on("error", reject);
-		});
-		archive.pipe(output);
-		if (needsSnapshot) archive.file(snapshotPath, { name: "snapshot.db" });
-		archive.append(JSON.stringify(providers, null, 2), {
-			name: "providers.json",
-		});
-		if (sealedKeys) archive.append(sealedKeys, { name: SEALED_KEYS_ENTRY });
-		// Only an archive with sealed keys is version 2: an older instance cannot read them and
-		// must refuse it, while archives without providers stay importable there.
-		archive.append(
-			JSON.stringify(
-				{
-					version: sealedKeys ? SEALED_KEYS_EXPORT_VERSION : PLAIN_EXPORT_VERSION,
-					exportedAt: new Date().toISOString(),
-					counts,
-				},
-				null,
-				2,
-			),
-			{ name: "manifest.json" },
-		);
-		await archive.finalize();
-		await done;
-		// 快照本体已进 ZIP，无需保留
-		void rm(snapshotPath, { force: true }).catch(() => {});
-		return { zipPath, counts };
-	} catch (error) {
-		// 失败不留半成品：先断开输出流（Windows 上文件否则仍被占用），再整份清掉临时目录。
-		try {
-			archive.abort();
-		} catch {
-			// 已结束的归档 abort 会抛错
-		}
-		output.destroy();
-		await rm(dir, { recursive: true, force: true }).catch(() => {});
-		throw error;
-	}
+			return {
+				snapshot: needsSnapshot,
+				providers: JSON.stringify(providers, null, 2),
+				sealedKeys,
+				counts,
+				manifest: JSON.stringify(
+					{
+						version: sealedKeys ? SEALED_KEYS_EXPORT_VERSION : PLAIN_EXPORT_VERSION,
+						exportedAt: new Date().toISOString(),
+						counts,
+					},
+					null,
+					2,
+				),
+			};
+		},
+		{ signal: options.signal },
+	);
 }
 
 function collectProviders(source: NarraForkSettings): Partial<Record<ProviderKey, unknown>> {

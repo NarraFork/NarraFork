@@ -46,7 +46,7 @@ keywords:
   - /api/health
   - 503 Retry-After
 status: draft
-verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
+verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
 ---
 # HTTP 路由与 WebSocket
 
@@ -54,6 +54,7 @@ verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
 
 ## 关键规则
 - 分发入口 `server/http-dispatcher.ts` 的闭包在 `lifecycle.run(...)` 中执行每个请求（`http-request-lifecycle.ts` 负责关闭时的请求计数与排空）；`/ws` 路径上的已知读库故障被转成 503 + `Retry-After`，不让 Bun 抛未处理拒绝。
+- 数据导出：`beginStorageExport` 只在管理员鉴权并读完请求体或成功兑票后，才对原始请求关闭 Bun 空闲计时。排队、打包和下载各有自己的时限（[数据导入导出](../data/portability.md)）。
 - 普通请求体上限：`limitOrdinaryRequestBody` 对非 GET/HEAD/OPTIONS 请求，声明长度超过 `MAX_ORDINARY_BODY_BYTES`（128 MiB，`shared/storage-transfer.ts`）直接 413，未声明则流式计数；存储导入上传和流式附件上传例外（`http-dispatcher.ts`）。
 - 客户端 IP 在 Bun 边界解析：只有对端在 `settings.auth.trustedProxyCidrs`（缺省回环地址）内才信任转发头（`resolveClientIp`）。
 - 路由注册在 `server/app.ts`：一个资源组一个 `new Hono()` 文件，经 `app.route("/api/xxx", ...)` 挂载（`server/routes/`，约一百多个文件）。顺序有意义：公开路由（`/api/auth`、`/api/oauth`、`/api/external/v1`、`/api/public/narrator-shares` 等）在前；之后 `app.use("/api/*", requireSessionAuth)`，其后的所有普通路由只接受第一方会话令牌，OAuth 访问令牌只能走显式挂载的外部路由。

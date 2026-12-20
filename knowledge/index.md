@@ -29,7 +29,7 @@ NarraFork 是一个自托管的 AI 编程协作工作台：用 Bun 运行一个�
 
 ## 进程与目录地图
 
-**进程。** 主进程是 `server/index.ts`：同一个可执行文件按参数分流——普通情况 `runServer()` 起 HTTP/WebSocket 服务（`server/serve.ts`）；Windows 编译版双击进入图形化管理器（`server/manager/`，管理器再以 `--serve` 拉起服务子进程）；还有若干只读/隔离子进程模式（数据库完整性探测、WAL 应急检查点、导出快照构建、文件变更物理审计、文件监听 worker、插件运行时 worker）。开发时 `bun run dev:all`（`server/dev-all.ts`）再起一个 Vite 进程（前端 41221，后端 7778）。独立于主进程的还有更新服务器 `update-server/`（自带 `Bun.serve`）和 Go 执行器（`executor/`，本机作为本地执行器由服务端拉起，远程设备上独立安装）。
+**进程。** 主进程是 `server/index.ts`：同一个可执行文件按参数分流——普通情况 `runServer()` 起 HTTP/WebSocket 服务（`server/serve.ts`）；Windows 编译版双击进入图形化管理器（`server/manager/`，管理器再以 `--serve` 拉起服务子进程）；还有若干只读/隔离子进程模式（数据库完整性探测、WAL 应急检查点、导出快照构建与限核 ZIP 打包、文件变更物理审计、文件监听 worker、插件运行时 worker）。开发时 `bun run dev:all`（`server/dev-all.ts`）再起一个 Vite 进程（前端 41221，后端 7778）。独立于主进程的还有更新服务器 `update-server/`（自带 `Bun.serve`）和 Go 执行器（`executor/`，本机作为本地执行器由服务端拉起，远程设备上独立安装）。
 
 **目录。**
 - `server/`：后端。`routes/`（Hono 路由）、`services/`（业务）、`lib/agent/`（Agent Loop、提供商、工具、执行后端）、`db/`（schema、迁移、FTS、PG）、`websocket/`、`terminal/`、`gateway/`（IM 网关）、`manager/`、`builtin-plugins/`、`scripts/`。
