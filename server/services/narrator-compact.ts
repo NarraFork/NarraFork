@@ -50,6 +50,7 @@ import { compactEpochRecord } from "./narrator-epochs";
 import {
 	type CompactEstimateOptions,
 	estimateNarratorBuildHistoryTokens,
+	readCompactBasis,
 } from "./narrator-history-token-estimate";
 import { narratorService } from "./narrator-service";
 import type { CompactLock, CompactLockResult, CompactMode } from "./narrator-session-state";
@@ -1074,8 +1075,18 @@ export async function refreshCompactContextPercentAfter(
 		}
 		// The editor waits on this response, so keep the re-measure short: past a few seconds
 		// the stale-looking percentage is worth less than the save returning promptly.
+		const deadline = Date.now() + 5_000;
+		const [marker] = await readQuery(
+			db.query.narratorMessages.findMany({
+				columns: { turnUsageJson: true },
+				where: and(eq(narratorMessages.id, messageId), eq(narratorMessages.narratorId, narratorId)),
+				limit: 1,
+			}),
+			{ executionPolicy: "worker-required", deadlineAt: deadline, maxRows: 1 },
+		);
 		const estimate = await estimateNarratorBuildHistoryTokens(narratorId, locale, {
-			deadline: Date.now() + 5_000,
+			deadline,
+			basis: readCompactBasis(marker?.turnUsageJson),
 		});
 		if (estimate?.contextPercent == null) {
 			logger.warn("Compact context occupancy unavailable after summary edit", {
@@ -1542,7 +1553,6 @@ async function doRunCustomCompact({
 		// The next request may start while the summary is generated. Capture the
 		// triggering request's calibration now, but measure the retained tail at finalize.
 		const basis = await captureCompactBasis(narratorId);
-		if (basis && primaryAnchor) basis.contextWindow ??= primaryAnchor.contextWindow;
 		// Record what this compact is about to change. The marker is already live, so the
 		// estimate never delays the "compacting" UI, but it lands before the summary request
 		// so a finalize can never race it. Callers that already know the occupancy (an

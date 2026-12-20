@@ -108,6 +108,7 @@ beforeEach(() => {
 				narratorId,
 				role,
 				contentText: text,
+				contextCharsJson: { segments: [{ category: role, chars: text.length }] },
 				contentJson: [{ type: "text", text }],
 				createdAt: now,
 			})
@@ -160,7 +161,7 @@ describe("runCustomCompact with the cached primary-model prefix", () => {
 			};
 		};
 		sqlite.run("UPDATE narrator_messages SET context_chars_json=? WHERE id='m-4'", [
-			JSON.stringify({ segments: [{ category: "assistant", chars: 196 }] }),
+			JSON.stringify({ segments: [{ category: "assistant", chars: 190 }] }),
 		]);
 		await noteNarratorContextUsage(narratorId, {
 			requestId: "active-request",
@@ -175,7 +176,7 @@ describe("runCustomCompact with the cached primary-model prefix", () => {
 		try {
 			await runCustomCompact(narratorId, "en", "m-3", { appendHint: "ok" });
 			// (300 system + 100 tools + 196 kept + 4 hint incl. separator) × 0.5 + (400 − 300).
-			expect((await compactedMarker()).contextPercentAfter).toBe(4);
+			expect((await compactedMarker()).contextPercentAfter).toBe((400 / 200_000) * 100);
 		} finally {
 			await flushNarratorContextUsage(narratorId);
 		}

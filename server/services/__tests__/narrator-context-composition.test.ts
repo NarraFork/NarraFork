@@ -149,7 +149,6 @@ test("compact calibration keeps each request's token/character pair and counts t
 	const basis = await service.compactBasis("n");
 	expect(basis).toEqual({
 		tokensPerChar: 0.25,
-		contextWindow: 1000,
 		systemChars: 36,
 		toolsChars: 22,
 	});
@@ -161,6 +160,24 @@ test("compact calibration keeps each request's token/character pair and counts t
 	expect(await service.liveCharacters("n")).toMatchObject({ summaryChars: 17, historyChars: 70 });
 	await service.flushUsage("n");
 	expect((await service.compactBasis("n")).tokensPerChar).toBeUndefined();
+});
+
+test("a multimodal prompt is not a measure of token density for retained text", async () => {
+	await service.storeFinalUsage("n", {
+		requestId: "with-image",
+		startedAt: "2026-10-05T00:00:00Z",
+		source: "usage",
+		percentage: 50,
+		contextWindow: 20_000,
+		occupiedTokens: 10_000,
+		inputCharacters: { totalChars: 20_000, systemChars: 1000, toolsChars: 200, hasMedia: true },
+		composition: null,
+	});
+	expect(await service.compactBasis("n")).toEqual({
+		tokensPerChar: undefined,
+		systemChars: 1000,
+		toolsChars: 200,
+	});
 });
 
 test("never publishes a partial compact estimate when history exceeds the viewer limit", async () => {

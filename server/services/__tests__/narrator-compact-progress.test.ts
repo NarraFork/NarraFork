@@ -327,6 +327,7 @@ describe("compact context occupancy bookkeeping", () => {
 			.values({
 				id: narratorId,
 				type: "primary",
+				model,
 				inheritMode: "fresh",
 				createdAt: now,
 				updatedAt: now,
@@ -442,7 +443,73 @@ describe("compact context occupancy bookkeeping", () => {
 			contextPercent: 77,
 		});
 		await runSegmentCompact(narratorId, "en", ["m-occupancy"]);
-		expect(broadcasts.find((event) => event.type === "compact_done")?.contextPercentAfter).toBe(2);
+		expect(broadcasts.find((event) => event.type === "compact_done")?.contextPercentAfter).toBe(
+			0.1,
+		);
+	});
+
+	test("summary edits keep the original measured ratio without carrying over an obsolete window", async () => {
+		const { storeNarratorContextUsage } = await import("../narrator-context-composition");
+		const { FOLLOW_DEFAULT_MODEL, getSettingsRevision } = await import("../../lib/settings");
+		const { recordNarratorRuntimeModel } = await import("../narrator-session-state");
+		const previous = settings.agent.defaultModel;
+		try {
+			sqlite.run("UPDATE narrators SET model=? WHERE id=?", [FOLLOW_DEFAULT_MODEL, narratorId]);
+			settings.agent.defaultModel = model;
+			recordNarratorRuntimeModel(
+				narratorId,
+				FOLLOW_DEFAULT_MODEL,
+				"external",
+				"old",
+				"external:old",
+				getSettingsRevision() - 1,
+			);
+			await storeNarratorContextUsage(narratorId, {
+				requestId: "old-default",
+				startedAt: new Date().toISOString(),
+				source: "usage",
+				percentage: 20,
+				contextWindow: 10_000,
+				occupiedTokens: 2_000,
+				inputCharacters: { totalChars: 10_000, systemChars: 1000, toolsChars: 1000 },
+				composition: null,
+			});
+			spyOn(narratorContext, "generateCompactSummary").mockResolvedValue({
+				summary: "s".repeat(3000),
+			});
+			await runCustomCompact(narratorId, "en");
+			const marker = db
+				.select()
+				.from(narratorMessages)
+				.where(eq(narratorMessages.role, "system"))
+				.get();
+			expect(marker?.turnUsageJson).toMatchObject({ prompt_tokens: 1000, context_window: 200_000 });
+			const messageId = marker?.id ?? "";
+			for (const size of [2500, 2000]) {
+				await narratorService.updateCompactSummary(narratorId, messageId, "s".repeat(size));
+				const percent = await refreshCompactContextPercentAfter(narratorId, messageId, "en");
+				expect(percent).toBeCloseTo((((size + 2000) * 0.2) / 200_000) * 100);
+			}
+		} finally {
+			settings.agent.defaultModel = previous;
+		}
+	});
+
+	test("a legacy imported turn without counts is not measured as an empty turn", async () => {
+		sqlite.run("UPDATE narrators SET context_tools_chars=500 WHERE id=?", [narratorId]);
+		sqlite.run(
+			"UPDATE narrator_messages SET origin_label='Imported', context_chars_json=NULL WHERE id='m-occupancy'",
+		);
+		const error = await historyTokens
+			.estimateNarratorBuildHistoryTokens(narratorId, "en")
+			.catch((error: Error) => error.message);
+		expect(error).toContain("Missing character counts");
+		sqlite.run(
+			`UPDATE narrator_messages SET context_chars_json='{"segments":[]}' WHERE id='m-occupancy'`,
+		);
+		expect(
+			(await historyTokens.estimateNarratorBuildHistoryTokens(narratorId, "en"))?.promptTokens,
+		).toBe(150);
 	});
 
 	test("records the narrator's own occupancy on both ends of a manual compact", async () => {

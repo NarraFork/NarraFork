@@ -98,10 +98,12 @@ export function createContextCharacterServiceFromQuery(query: ContextQuery) {
 		id: string,
 		placement: OwnTurnPlacement,
 		signal?: AbortSignal,
+		checkEmptyStats?: (messageIds: string[]) => Promise<void>,
 	): Promise<{ segments: ContextSegment[]; truncated: boolean }> {
 		const segments: ContextSegment[] = [];
 		for await (const entry of readContextHistoryEntries(query, id, {
 			topLevelToolUseId: placement,
+			checkEmptyStats,
 			check: () => {
 				if (signal?.aborted) throw new DOMException("Context composition cancelled", "AbortError");
 			},
@@ -338,14 +340,17 @@ export function createContextCharacterServiceFromQuery(query: ContextQuery) {
 			// count with the previous request's tokens.
 			const held = unwritten.get(id);
 			const stored = parseContextSnapshot(meta.usage);
-			const measuredRatio = (snapshot?: ContextUsageSnapshot | null) =>
-				snapshot?.source === "usage" && snapshot.occupiedTokens && snapshot.inputCharacters
-					? snapshot.occupiedTokens / snapshot.inputCharacters.totalChars
-					: undefined;
+			const request = held?.source === "usage" ? held : stored;
 			const input = held?.inputCharacters ?? stored?.inputCharacters;
 			return {
-				tokensPerChar: measuredRatio(held) ?? measuredRatio(stored),
-				contextWindow: held?.contextWindow ?? stored?.contextWindow ?? undefined,
+				// Media costs are included in prompt tokens but not in text length.
+				tokensPerChar:
+					request?.source === "usage" &&
+					request.occupiedTokens &&
+					request.inputCharacters &&
+					!request.inputCharacters.hasMedia
+						? request.occupiedTokens / request.inputCharacters.totalChars
+						: undefined,
 				// The request's system count includes the OLD summary. Runtime columns
 				// already separate it; keep only the fixed part for older/missing columns.
 				systemChars: input ? Math.max(0, input.systemChars - meta.summaryChars) : 0,
@@ -353,11 +358,15 @@ export function createContextCharacterServiceFromQuery(query: ContextQuery) {
 			};
 		},
 		/** The viewer's live projection, never the pin of a still-running pre-compact request. */
-		async liveCharacters(id: string, signal?: AbortSignal) {
+		async liveCharacters(
+			id: string,
+			signal?: AbortSignal,
+			checkEmptyStats?: (messageIds: string[]) => Promise<void>,
+		) {
 			signal?.throwIfAborted();
 			const meta = await metadata(id);
 			if (!meta) throw new NotFoundError("Narrator", id);
-			const history = await historySegments(id, placementOf(meta), signal);
+			const history = await historySegments(id, placementOf(meta), signal, checkEmptyStats);
 			signal?.throwIfAborted();
 			if (history.truncated) return null;
 			return {
@@ -515,8 +524,12 @@ export async function captureCompactBasis(narratorId: string) {
 	}
 }
 
-export async function getLiveContextCharacters(narratorId: string, signal?: AbortSignal) {
-	return (await currentService()).liveCharacters(narratorId, signal);
+export async function getLiveContextCharacters(
+	narratorId: string,
+	signal?: AbortSignal,
+	checkEmptyStats?: (messageIds: string[]) => Promise<void>,
+) {
+	return (await currentService()).liveCharacters(narratorId, signal, checkEmptyStats);
 }
 
 export async function getNarratorContextComposition(

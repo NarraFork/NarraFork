@@ -11,6 +11,8 @@ export interface ContextInputCharacters {
 	totalChars: number;
 	systemChars: number;
 	toolsChars: number;
+	/** Native media may contribute prompt tokens but never contributes to totalChars. */
+	hasMedia?: boolean;
 	/** Transient final-request classification; snapshots retain only its paginated pin. */
 	compositionSegments?: ContextSegment[] | null;
 }
@@ -129,7 +131,8 @@ function characterCount(value: unknown): value is number {
 	return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
-function readInputCharacters(value: unknown): ContextInputCharacters | null {
+/** Allowlist only the fields retained in a snapshot, never transient segments or bodies. */
+export function readInputCharacters(value: unknown): ContextInputCharacters | null {
 	const input = record(value);
 	if (
 		!input ||
@@ -139,10 +142,12 @@ function readInputCharacters(value: unknown): ContextInputCharacters | null {
 	)
 		return null;
 	if (input.systemChars + input.toolsChars > input.totalChars) return null;
+	const hasMedia = input.hasMedia;
 	return {
 		totalChars: input.totalChars,
 		systemChars: input.systemChars,
 		toolsChars: input.toolsChars,
+		...(typeof hasMedia === "boolean" && { hasMedia }),
 	};
 }
 
@@ -220,7 +225,7 @@ function readComposition(value: unknown): ContextCharCache | null {
 	};
 }
 
-/** Bounded, allowlisted numeric metadata only; unknown body fields are never propagated. */
+/** Bounded, allowlisted metadata only; unknown body fields are never propagated. */
 export function parseContextUsageSnapshot(value: unknown): ContextUsageSnapshot | null {
 	if (typeof value === "string") {
 		if (
