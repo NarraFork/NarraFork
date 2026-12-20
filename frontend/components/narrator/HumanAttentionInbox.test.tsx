@@ -1211,8 +1211,7 @@ describe("human attention decisions", () => {
 		if (!permission) throw new Error("Missing cleanup request");
 		const reason = `Remove /repo/.worktrees/${"x".repeat(100)} release  #1\nRelocate 2 conversations.`;
 		permission.decisionReason = reason;
-		await openDrawer();
-		await click("Review decision", row(cleanup.id));
+		await openProject();
 		const reasons = [...row(cleanup.id).querySelectorAll<HTMLElement>("fieldset [style]")];
 		expect(
 			reasons.some(
