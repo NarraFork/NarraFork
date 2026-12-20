@@ -369,6 +369,7 @@ import {
 import { gitService } from "../services/git-service";
 import { getStatusSummaryCached } from "../services/git-status-cache";
 import {
+	decideHumanAttentionForPrincipal,
 	getHumanAttentionForPrincipal,
 	listHumanAttentionForPrincipal,
 } from "../services/human-attention-service";
@@ -2377,7 +2378,7 @@ narratorRoutes.get("/questions", async (c) => {
 	);
 });
 
-/** The unified inbox is a projection; all decisions keep their existing guarded endpoints. */
+/** The unified inbox is a projection; the original UI keeps its existing guarded endpoints. */
 narratorRoutes.get("/human-attention", async (c) => {
 	const parsed = humanAttentionListQuerySchema.safeParse(c.req.query());
 	if (!parsed.success) throw new ValidationError(parsed.error.message);
@@ -2398,6 +2399,54 @@ narratorRoutes.get("/human-attention/:attentionId", async (c) => {
 		}),
 	);
 });
+
+/** Connector decisions are conditional, never aliases for the generic permission routes. */
+narratorRoutes.post(
+	"/human-attention/:attentionId/decide",
+	async (c, next) => {
+		// Count the actual stream even when Content-Length is absent or incorrect.
+		const headers = new Headers(c.req.raw.headers);
+		headers.delete("content-length");
+		c.req.raw = new Request(c.req.raw, { headers });
+		return bodyLimit({
+			maxSize: 1_024,
+			onError: (ctx) =>
+				ctx.json(
+					{ code: "HUMAN_ATTENTION_DECISION_TOO_LARGE", error: "Decision exceeds the byte limit" },
+					413,
+				),
+		})(c, next);
+	},
+	async (c) => {
+		c.header("Cache-Control", "no-store");
+		const body = await c.req.json().catch((error: unknown) => {
+			// Keep the body-limit 413 and cancellation distinct from malformed JSON.
+			if (!(error instanceof SyntaxError)) throw error;
+			throw new ValidationError("Expected a JSON conditional decision");
+		});
+		let target: Awaited<ReturnType<typeof readDecisionTarget>> = null;
+		const result = await decideHumanAttentionForPrincipal(
+			narratorPrincipalOf(c),
+			c.req.param("attentionId"),
+			body,
+			{
+				signal: c.req.raw.signal,
+				assertPermissionAllowed: async (requestId) => {
+					const prepared = await prepareDecision(c, requestId);
+					target = prepared.target;
+				},
+			},
+		);
+		if (target)
+			recordTeamPersonDecision({
+				requestId: result.attentionId.slice("permission:".length),
+				target,
+				userId: c.get("user").sub,
+				decision: "allow",
+			});
+		return c.json(result);
+	},
+);
 
 // Slash menu for a composer with no session yet (dashboard): user commands and the
 // skills visible from the directory the session would be created in.

@@ -86,6 +86,8 @@ import {
 	type PlanStructureNode,
 	planStructureIssues,
 } from "@shared/outline-plan-structure";
+import { attentionDecisionConflict } from "../human-attention-decision";
+import { conditionalOutlineStore, type OutlineDecisionCondition } from "./conditional-decision";
 import { withOutlineLiveBarrier } from "./live-barrier";
 import {
 	OUTLINE_LIMITS,
@@ -751,11 +753,18 @@ export async function decideOutlinePlan(args: {
 	locale: Locale;
 	store?: OutlineStore;
 	now?: () => Date;
+	/** Connector only: approve an unchanged submission as a draft, including one's own edits. */
+	condition?: OutlineDecisionCondition;
 }): Promise<OutlinePlanDecision> {
-	const store = args.store ?? outlineStore;
-	const first = await store.getBlock(args.rootId);
+	const baseStore = args.store ?? outlineStore;
+	const first = await baseStore.getBlock(args.rootId);
 	if (!first || first.deleted || first.taskJson?.plan?.by !== args.session)
 		throw new OutlinePlanError("the plan was not found", "OUTLINE_PLAN_NOT_FOUND");
+	const store = args.condition
+		? conditionalOutlineStore(baseStore, first.spaceId, args.condition)
+		: baseStore;
+	if (args.condition && (args.action !== "draft" || args.decider.kind !== "human"))
+		throw attentionDecisionConflict();
 	if (args.action === "lock" && args.decider.kind !== "human")
 		throw new OutlinePlanError("only a person locks a plan", "OUTLINE_PLAN_INVALID");
 	if (args.delegate && args.delegate === args.session)
@@ -769,6 +778,14 @@ export async function decideOutlinePlan(args: {
 		const plan = block?.taskJson?.plan;
 		if (!block || block.deleted || !space || !plan || plan.by !== args.session)
 			throw new OutlinePlanError("the plan was not found", "OUTLINE_PLAN_NOT_FOUND");
+		if (
+			args.condition &&
+			(plan.state !== "planning" ||
+				plan.round + 1 !== args.round ||
+				block.taskJson?.lock ||
+				args.seenSeq !== args.condition.nextSeq - 1)
+		)
+			throw attentionDecisionConflict();
 		const root = await rootOf(store, space, block, block.content);
 		const before = block.taskJson as OutlineTaskJson;
 		const none = { result: null, noteAddress: null, noteId: null, root, before };
@@ -865,7 +882,12 @@ export async function decideOutlinePlan(args: {
 							? `plan ${root.address} locked and approved (version ${args.round})`
 							: `plan ${root.address} approved as a draft (version ${args.round})`,
 			},
-			{ store, kind: "plan", ...(args.now ? { now: args.now } : {}) },
+			{
+				store,
+				kind: "plan",
+				...(args.condition ? { maxAttempts: 1 } : {}),
+				...(args.now ? { now: args.now } : {}),
+			},
 		);
 		const note = args.action === "return" && feedback ? result.results[0] : undefined;
 		return {

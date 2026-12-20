@@ -28,9 +28,16 @@
  */
 import { AppError, NotFoundError } from "@server/lib/errors";
 import { eventBus } from "@server/lib/event-bus";
+import type { HumanAttentionQuickDecision } from "@shared/human-attention";
 import { titleOf } from "@shared/outline";
+import {
+	attentionDecisionConflict,
+	HUMAN_ATTENTION_QUICK_PENDING_OPS,
+	pendingQuickDecision,
+} from "../human-attention-decision";
 import { readDisplayNames } from "./access-reads";
 import { type AgentMerge, type AgentReplace, mergeAgentReplaces } from "./agent-merge";
+import { conditionalOutlineStore, type OutlineDecisionCondition } from "./conditional-decision";
 import { OutlineWriteError } from "./errors";
 import { contentLinks, type ExtractedLink } from "./links";
 import { withOutlineLiveBarrier } from "./live-barrier";
@@ -660,6 +667,117 @@ async function rebase(
 	return { ops: kept, canonical };
 }
 
+/** Private counter guards accompany generated metadata, never the inbox's public payload. */
+export interface OutlinePendingQuickSnapshot {
+	quickDecision: HumanAttentionQuickDecision;
+	nextSeq: number;
+	rev: number;
+}
+
+/** One bounded metadata batch per space, no proposal bodies or per-row full-content reads. */
+export async function readPendingQuickSnapshots(
+	userId: string,
+	entries: readonly { row: OutlinePendingHead; space: OutlineSpaceRow }[],
+	store: OutlineStore = outlineStore,
+): Promise<Map<string, OutlinePendingQuickSnapshot>> {
+	const out = new Map<string, OutlinePendingQuickSnapshot>();
+	const groups = new Map<string, { space: OutlineSpaceRow; rows: OutlinePendingHead[] }>();
+	let budget = 2_048;
+	for (const { row, space } of entries) {
+		if (
+			row.status !== "open" ||
+			!row.rootBlockId ||
+			!Number.isSafeInteger(row.rev) ||
+			row.opCount < 1 ||
+			row.opCount > HUMAN_ATTENTION_QUICK_PENDING_OPS ||
+			Object.keys(row.baseJson).length > 256 ||
+			row.blockIdsJson.length > 256
+		)
+			continue;
+		const group = groups.get(space.id) ?? { space, rows: [] };
+		group.rows.push(row);
+		groups.set(space.id, group);
+	}
+	for (const { space, rows } of groups.values()) {
+		const ids = [
+			...new Set(rows.flatMap((row) => [row.rootBlockId as string, ...Object.keys(row.baseJson)])),
+		];
+		if (ids.length > 512 || ids.length > budget) continue;
+		budget -= ids.length;
+		const metas = new Map(
+			(await store.getBlockMetas(space.id, { ids })).map((row) => [row.id, row]),
+		);
+		const current = await store.getSpace(space.id);
+		if (!current || current.nextSeq !== space.nextSeq) continue;
+		for (const row of rows) {
+			const root = metas.get(row.rootBlockId as string);
+			const lock = root?.taskJson?.lock;
+			if (
+				!root ||
+				root.deleted ||
+				lock?.by.kind !== "human" ||
+				lock.by.id !== userId ||
+				Object.entries(row.baseJson).some(([id, seq]) => {
+					const meta = metas.get(id);
+					return !meta || meta.deleted || meta.versionSeq !== seq;
+				})
+			)
+				continue;
+			out.set(row.id, {
+				quickDecision: pendingQuickDecision(row, userId, root.versionSeq),
+				nextSeq: current.nextSeq,
+				rev: row.rev,
+			});
+		}
+	}
+	return out;
+}
+
+/** The Connector never uses the ordinary three-way merge, including a proposer's own edits. */
+async function assertUnmergedPending(store: OutlineStore, row: OutlinePendingRow): Promise<void> {
+	const expected = new Map(Object.entries(row.baseJson));
+	const expect = (id: string, seq: number) => {
+		if (!Number.isSafeInteger(seq) || (expected.has(id) && expected.get(id) !== seq))
+			throw attentionDecisionConflict();
+		expected.set(id, seq);
+		if (expected.size > 512) throw attentionDecisionConflict();
+	};
+	for (const op of pendingOps(row)) {
+		if (op.op === "insert" || !("id" in op.block)) continue;
+		const seq = opBase(op) ?? row.baseJson[op.block.id];
+		if (seq !== undefined) expect(op.block.id, seq);
+	}
+	for (const subtree of Object.values(row.subtreeJson))
+		for (const [id, seq] of Object.entries(subtree)) expect(id, seq);
+	if (expected.size > 512 || row.opCount > HUMAN_ATTENTION_QUICK_PENDING_OPS)
+		throw attentionDecisionConflict();
+	const metas = new Map(
+		(await store.getBlockMetas(row.spaceId, { ids: [...expected.keys()] })).map((m) => [m.id, m]),
+	);
+	for (const [id, seq] of expected) {
+		const meta = metas.get(id);
+		if (!meta || meta.deleted || meta.versionSeq !== seq) throw attentionDecisionConflict();
+	}
+	let budget = 512;
+	for (const [rootId, subtree] of Object.entries(row.subtreeJson)) {
+		const seen = new Set<string>(Object.hasOwn(subtree, rootId) ? [rootId] : []);
+		let parents = [rootId];
+		for (let depth = 0; parents.length; depth++) {
+			if (depth > 64 || budget < 1) throw attentionDecisionConflict();
+			const children = await store.listChildMetas(row.spaceId, parents, budget + 1);
+			budget -= children.length;
+			if (budget < 0) throw attentionDecisionConflict();
+			for (const child of children) {
+				if (subtree[child.id] !== child.versionSeq || seen.has(child.id))
+					throw attentionDecisionConflict();
+				seen.add(child.id);
+			}
+			parents = children.map((child) => child.id);
+		}
+		if (seen.size !== Object.keys(subtree).length) throw attentionDecisionConflict();
+	}
+}
+
 /**
  * Who a change is the proposal of: the root of the session that proposed it (decision 7: a
  * session and its subagents propose as one), or the actor itself when it is not a session's.
@@ -684,9 +802,17 @@ export async function confirmOutlinePending(args: {
 	by: OutlinePendingActor;
 	store?: OutlineStore;
 	now?: () => Date;
+	/** Connector only: never adopt an appended proposal or merge a later content version. */
+	condition?: OutlineDecisionCondition & { rev: number };
 }): Promise<OutlineConfirmResult> {
-	const store = args.store ?? outlineStore;
-	const first = await openRow(store, args.pendingId);
+	const baseStore = args.store ?? outlineStore;
+	const first = await openRow(baseStore, args.pendingId);
+	const store = args.condition
+		? conditionalOutlineStore(baseStore, first.spaceId, args.condition, {
+				id: args.pendingId,
+				rev: args.condition.rev,
+			})
+		: baseStore;
 	const label = outlinePendingLabel(first.id);
 	return await withOutlineLiveBarrier(first.spaceId, async () => {
 		// Behind the barrier: what people typed is committed, and nothing lands meanwhile.
@@ -699,6 +825,11 @@ export async function confirmOutlinePending(args: {
 				OUTLINE_PENDING_TEXT.notDecider(label),
 				"OUTLINE_PENDING_NOT_DECIDER",
 			);
+		if (args.condition) {
+			if (args.by.kind !== "human" || row.rev !== args.condition.rev)
+				throw attentionDecisionConflict();
+			await assertUnmergedPending(store, row);
+		}
 		const { ops, canonical } = await rebase(store, row);
 		// The session proposed it (decision 7), whichever of its narrators proposed last: the
 		// commit is its root's (review R3-N-b), with the message and tool call only when the root
@@ -724,6 +855,7 @@ export async function confirmOutlinePending(args: {
 					canonical,
 					confirm: { pendingId: row.id, expectRev: row.rev, decidedBy: actorRef(args.by) },
 					confirmPageIds: [row.pageId],
+					...(args.condition ? { maxAttempts: 1 } : {}),
 					...(args.now ? { now: args.now } : {}),
 				},
 			);

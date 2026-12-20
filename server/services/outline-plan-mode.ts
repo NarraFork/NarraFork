@@ -76,8 +76,10 @@ import {
 	getOutlinePlanReviewPrompt,
 	type Locale,
 } from "../lib/prompt-i18n";
+import { attentionDecisionConflict } from "./human-attention-decision";
 import { canWriteSpace, narratorUsersWith, type OutlinePrincipal } from "./outline/access";
 import { readNarrator } from "./outline/access-reads";
+import { conditionalOutlineStore } from "./outline/conditional-decision";
 import { isOutlineEnabled } from "./outline/feature";
 import {
 	OUTLINE_PLAN_LIMITS,
@@ -724,6 +726,8 @@ export async function decideOutlinePlanRequest(args: {
 	body: OutlinePlanDecisionRequest;
 	/** Re-checks the person may still decide, just before the plan is written (Teams M1). */
 	assertStillAllowed?: () => Promise<void>;
+	/** Connector only: no return, lock, reset, feedback, or alternate content. */
+	condition?: { nextSeq: number; assertCurrent: () => void };
 }): Promise<{ commit: { id: string; seq: number } | null }> {
 	const { pendingPermissions } = await import("./narrator-session-state");
 	const pending = pendingPermissions.get(args.requestId);
@@ -734,6 +738,16 @@ export async function decideOutlinePlanRequest(args: {
 	const narratorId = pending.narratorId;
 	const locale = pending.locale ?? "en";
 	const { body, principal } = args;
+	if (
+		args.condition &&
+		(body.action !== "draft" ||
+			body.compactAfter ||
+			body.feedback ||
+			body.delegate ||
+			body.seenSeq !== submission.seq ||
+			args.condition.nextSeq !== submission.seq + 1)
+	)
+		throw attentionDecisionConflict();
 	if (body.action === "lock") {
 		const space = await outlineStore.getSpace(submission.root.spaceId);
 		if (!space || !(await canWriteSpace(principal, space)))
@@ -754,6 +768,7 @@ export async function decideOutlinePlanRequest(args: {
 	const { resolvePermission } = await import("./narrator-permission");
 	const feedback = body.feedback?.trim() || null;
 	await args.assertStillAllowed?.();
+	args.condition?.assertCurrent();
 	let decision: Awaited<ReturnType<typeof decideOutlinePlan>>;
 	try {
 		decision = await decideOutlinePlan({
@@ -766,6 +781,17 @@ export async function decideOutlinePlanRequest(args: {
 			delegate: body.action === "lock" ? (body.delegate ?? null) : null,
 			seenSeq: body.seenSeq,
 			locale,
+			...(args.condition
+				? {
+						condition: {
+							nextSeq: args.condition.nextSeq,
+							assertStillAllowed: async () => {
+								await args.assertStillAllowed?.();
+								args.condition?.assertCurrent();
+							},
+						},
+					}
+				: {}),
 		});
 	} catch (error) {
 		// The plan is gone (deleted, its checkbox taken away, moved off; review round 1 N1): a
@@ -797,7 +823,7 @@ export async function decideOutlinePlanRequest(args: {
 	// Since the version submitted, while a review ran too (review round 1 S1).
 	let edits = "";
 	const decidedAt = decision.result?.commit?.seq;
-	if (decision.effective !== "return" || body.action === "return")
+	if (!args.condition && (decision.effective !== "return" || body.action === "return"))
 		edits = await editsSinceSubmitted(narratorId, submission, decidedAt ? decidedAt - 1 : null);
 	// The request was gone when this decision was to be resolved (review round 1 S1). The plan is
 	// put back only when the request was not approved meanwhile (review round 2 N2): someone else's
@@ -805,10 +831,22 @@ export async function decideOutlinePlanRequest(args: {
 	const undo = async () => {
 		const elsewhere = await howDecidedElsewhere(args.requestId);
 		if (elsewhere === "allowed") throw decidedElsewhere(args.requestId);
+		let undoStore = outlineStore;
+		if (args.condition) {
+			const commit = decision.result?.commit;
+			const current = await outlineStore.getBlock(submission.root.blockId);
+			const space = await outlineStore.getSpace(submission.root.spaceId);
+			// A failed Connector resolution must not reset a newer decision/edit from another
+			// client. Compensate only our exact commit, with a second atomic counter guard.
+			if (!commit || current?.versionSeq !== commit.seq || space?.nextSeq !== commit.seq + 1)
+				throw notWaiting(args.requestId);
+			undoStore = conditionalOutlineStore(outlineStore, space.id, { nextSeq: space.nextSeq });
+		}
 		await undoOutlinePlanDecision({
 			session: narratorId,
 			decision,
 			responsibleUserId: principal.userId,
+			...(args.condition ? { store: undoStore } : {}),
 		}).catch((error) => {
 			logger.error("A plan decision whose request was gone could not be taken back", {
 				narratorId,
@@ -836,8 +874,16 @@ export async function decideOutlinePlanRequest(args: {
 		return { commit: decision.result?.commit ?? null };
 	}
 	// What the plan is now, not what was asked (S2: a lock asked of a draft written before).
-	const after = await outlineStore.getBlock(submission.root.blockId);
+	const after = args.condition ? null : await outlineStore.getBlock(submission.root.blockId);
 	const lock = after?.taskJson?.lock ?? null;
+	if (args.condition) {
+		try {
+			await args.assertStillAllowed?.();
+			args.condition.assertCurrent();
+		} catch {
+			await undo();
+		}
+	}
 	const record: OutlinePlanDecisionRecord = {
 		rootId: submission.root.blockId,
 		action: lock ? "lock" : "draft",

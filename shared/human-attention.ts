@@ -38,6 +38,34 @@ export interface HumanAttentionOutlineRef {
 	sessionHidden: boolean;
 }
 
+export const HUMAN_ATTENTION_DECISION_VERBS = [
+	"confirmOutline",
+	"approvePlan",
+	"executeDraft",
+] as const;
+
+export type HumanAttentionDecisionVerb = (typeof HUMAN_ATTENTION_DECISION_VERBS)[number];
+
+/** A conditional decision on exactly this person's current, bounded snapshot. */
+export interface HumanAttentionQuickDecision {
+	verb: HumanAttentionDecisionVerb;
+	/** Opaque, lowercase SHA-256; not an ordinary permission or a reusable approval. */
+	revision: string;
+	/** Notification-safe, generated metadata only; never plan text, titles, or paths. */
+	summary: string;
+}
+
+export interface HumanAttentionDecisionRequest {
+	verb: HumanAttentionDecisionVerb;
+	revision: string;
+	operationId: string;
+}
+
+export interface HumanAttentionDecisionResponse extends HumanAttentionDecisionRequest {
+	ok: true;
+	attentionId: string;
+}
+
 /** List rows never carry full tool inputs, plans, or question forms. */
 export interface HumanAttentionItem {
 	/** Source-prefixed identity, so a question and a permission cannot collide. */
@@ -64,6 +92,8 @@ export interface HumanAttentionItem {
 	/** Read visibility does not imply permission to answer or approve. */
 	canAct: boolean;
 	summary: string;
+	/** Only present when this person can decide a version-bound snapshot safely. */
+	quickDecision?: HumanAttentionQuickDecision;
 	/** Outline items only. */
 	outline?: HumanAttentionOutlineRef;
 }

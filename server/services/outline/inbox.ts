@@ -17,6 +17,7 @@
  * write it. A session is named (id and title) only to people who may read it (P2 PR 6's rule);
  * others see a placeholder. Every read is indexed and bounded.
  */
+import { logger } from "@server/lib/logger";
 import type { HumanAttentionItem } from "@shared/human-attention";
 import type { OutlineDigestItem, OutlineDigestResponse } from "@shared/outline-api";
 import { canReadSpace, canWriteSpace, narratorVisibility, type OutlinePrincipal } from "./access";
@@ -24,10 +25,10 @@ import { readDisplayNames } from "./access-reads";
 import { listUnreadOutlineDigests } from "./digest-view";
 import { isOutlineEnabled } from "./feature";
 import { outlinePendingLabel } from "./model";
-import { withCurrentDeciders } from "./pending";
+import { readPendingQuickSnapshots, withCurrentDeciders } from "./pending";
 import { listQuestionGroupsForUser } from "./questions";
 import { outlineStore } from "./store";
-import type { OutlineSpaceRow, OutlineStore } from "./store/port";
+import type { OutlinePendingHead, OutlineSpaceRow, OutlineStore } from "./store/port";
 
 export const OUTLINE_INBOX_LIMITS = {
 	/** Open changes a person decides one read takes. */
@@ -121,6 +122,7 @@ export async function listOutlineAttention(
 		});
 	}
 
+	const quickEntries: { row: OutlinePendingHead; space: OutlineSpaceRow }[] = [];
 	for (const row of pending) {
 		// Who decides it now: the lock as it is (a change of delegate since does not move it).
 		const by = row.deciderJson.by;
@@ -129,6 +131,7 @@ export async function listOutlineAttention(
 		if (!a) continue;
 		const proposer = row.requesterSession ?? "";
 		const shown = proposer !== "" && (await visible(proposer));
+		if (a.write) quickEntries.push({ row, space: a.space });
 		items.push({
 			...base,
 			id: `outline:p:${row.id}`,
@@ -150,6 +153,20 @@ export async function listOutlineAttention(
 				sessionHidden: proposer !== "" && !shown,
 			},
 		});
+	}
+
+	if (quickEntries.length) {
+		try {
+			const quick = await readPendingQuickSnapshots(principal.userId, quickEntries, store);
+			for (const item of items) {
+				const id = item.outline?.pendingId;
+				const snapshot = id ? quick.get(id) : undefined;
+				if (snapshot) item.quickDecision = snapshot.quickDecision;
+			}
+		} catch (error) {
+			// An optional action must never turn a readable inbox into a failed request.
+			logger.warn("Outline quick decisions unavailable", { error: String(error) });
+		}
 	}
 
 	const digest = await readOutlineDigest(principal, { store });

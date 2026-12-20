@@ -2,8 +2,10 @@ import {
 	HUMAN_ATTENTION_DEFAULT_PAGE_SIZE,
 	HUMAN_ATTENTION_DETAIL_MAX_BYTES,
 	HUMAN_ATTENTION_MAX_PAGE_SIZE,
+	type HumanAttentionDecisionResponse,
 	type HumanAttentionItem,
 	type HumanAttentionPage,
+	type HumanAttentionQuickDecision,
 } from "@shared/human-attention";
 import { outlinePlanSubmissionOf } from "@shared/outline-plan-submission";
 import { and, eq, inArray, type SQLWrapper, sql } from "drizzle-orm";
@@ -20,12 +22,18 @@ import {
 	getTaskReflectionAwaitingUser,
 	iterateTaskReflectionsAwaitingUser,
 } from "../lib/agent/tools/task-reflection";
-import { NotFoundError, ValidationError } from "../lib/errors";
+import { AppError, NotFoundError, ValidationError } from "../lib/errors";
 import { logger } from "../lib/logger";
 import {
 	type ApiExecutionTarget,
 	toolCallWithExecutionTargets,
 } from "../lib/tool-execution-target-projection";
+import {
+	attentionDecisionConflict,
+	humanAttentionDecisionSchema,
+	permissionQuickDecision,
+	withAttentionDecision,
+} from "./human-attention-decision";
 import { canWriteNarrator, type NarratorPrincipal, narratorReadableWhere } from "./narrator-acl";
 import { isPendingPlanReflectionAvailable } from "./narrator-permission";
 import { narratorProjectIdColumn } from "./narrator-project";
@@ -35,7 +43,12 @@ import {
 	isAsyncQuestionAwaited,
 	listAwaitedAsyncQuestionIds,
 } from "./narrator-question-service";
-import { pendingDangerReflections, pendingPermissions } from "./narrator-session-state";
+import {
+	type PendingPermission,
+	pendingDangerReflections,
+	pendingPermissions,
+} from "./narrator-session-state";
+import type { OutlineBlockMeta } from "./outline/store/port";
 import { projectReadableWhere, resolveProjectGate } from "./project-acl";
 
 const QUESTION_HEADER_CHARS = 120;
@@ -416,6 +429,89 @@ async function permissionItem(requestId: string, context: RequestContext) {
 	return { item, live, owner };
 }
 
+interface PermissionQuickSnapshot {
+	pending: PendingPermission;
+	quickDecision: HumanAttentionQuickDecision;
+	outline?: { nextSeq: number; root: OutlineBlockMeta };
+}
+
+/** Only bounded root metadata is added: one batch per space, never plan/file reads. */
+async function readPermissionQuickSnapshots(
+	items: readonly HumanAttentionItem[],
+	principal: NarratorPrincipal,
+	signal?: AbortSignal,
+): Promise<Map<string, PermissionQuickSnapshot>> {
+	const out = new Map<string, PermissionQuickSnapshot>();
+	const groups = new Map<
+		string,
+		{ item: HumanAttentionItem; pending: PendingPermission; rootId: string }[]
+	>();
+	for (const item of items) {
+		if (item.source !== "permission" || item.kind !== "plan_approval" || !item.canAct) continue;
+		const pending = pendingPermissions.get(item.requestId);
+		if (!pending || pending.narratorId !== item.narratorId || pending.toolName !== item.toolName)
+			continue;
+		const quick = permissionQuickDecision(item, pending, principal.userId);
+		if (quick) {
+			out.set(item.id, { pending, quickDecision: quick });
+			continue;
+		}
+		const plan = outlinePlanSubmissionOf(pending.input);
+		if (
+			!plan ||
+			plan.root.blockId.length > 200 ||
+			plan.root.spaceId.length > 200 ||
+			pending.planReflectionRunning
+		)
+			continue;
+		if (!groups.has(plan.root.spaceId) && groups.size >= 16) continue;
+		const group = groups.get(plan.root.spaceId) ?? [];
+		group.push({ item, pending, rootId: plan.root.blockId });
+		groups.set(plan.root.spaceId, group);
+	}
+	if (groups.size) {
+		const { isOutlineEnabled } = await import("./outline/feature");
+		if (!isOutlineEnabled()) return out;
+		const { outlineStore: store } = await import("./outline/store");
+		for (const [spaceId, group] of groups) {
+			signal?.throwIfAborted();
+			const ids = [...new Set(group.map((entry) => entry.rootId))];
+			const metas = new Map(
+				(await store.getBlockMetas(spaceId, { ids })).map((row) => [row.id, row]),
+			);
+			const space = await store.getSpace(spaceId);
+			if (!space) continue;
+			for (const { item, pending, rootId } of group) {
+				if (pendingPermissions.get(item.requestId) !== pending) continue;
+				const root = metas.get(rootId);
+				if (!root) continue;
+				const outline = { nextSeq: space.nextSeq, root };
+				const quick = permissionQuickDecision(item, pending, principal.userId, outline);
+				if (quick) out.set(item.id, { pending, quickDecision: quick, outline });
+			}
+		}
+	}
+	return out;
+}
+
+async function addPermissionQuickDecisions(
+	items: readonly HumanAttentionItem[],
+	principal: NarratorPrincipal,
+	signal?: AbortSignal,
+): Promise<void> {
+	try {
+		const snapshots = await readPermissionQuickSnapshots(items, principal, signal);
+		for (const item of items) {
+			const snapshot = snapshots.get(item.id);
+			if (snapshot && pendingPermissions.get(item.requestId) === snapshot.pending)
+				item.quickDecision = snapshot.quickDecision;
+		}
+	} catch (error) {
+		signal?.throwIfAborted();
+		logger.warn("Plan quick decisions unavailable", { error: String(error) });
+	}
+}
+
 type QuestionSummary = Pick<
 	typeof narratorQuestions.$inferSelect,
 	"id" | "narratorId" | "toolCallId" | "toolUseId" | "origin" | "createdAt"
@@ -529,11 +625,13 @@ export async function listHumanAttentionForPrincipal(
 	context.check();
 	const entries: { item: HumanAttentionItem; cursor: Cursor }[] = [];
 	let checked = 0;
-	const finish = (more: boolean): HumanAttentionPage => {
+	const finish = async (more: boolean): Promise<HumanAttentionPage> => {
 		const page = entries.slice(0, limit);
 		const resume = entries.length > limit ? page.at(-1)?.cursor : cursor;
+		const items = page.map((entry) => entry.item);
+		await addPermissionQuickDecisions(items, principal, options.signal);
 		return {
-			items: page.map((entry) => entry.item),
+			items,
 			nextCursor: more && resume ? encodeCursor(resume) : null,
 		};
 	};
@@ -542,7 +640,7 @@ export async function listHumanAttentionForPrincipal(
 			const ids = liveIdsAfter(cursor.after);
 			for (const id of ids) {
 				context.check();
-				if (checked >= CANDIDATE_BUDGET || context.expired()) return finish(true);
+				if (checked >= CANDIDATE_BUDGET || context.expired()) return await finish(true);
 				checked++;
 				cursor = { v: 1, phase: "live", after: id };
 				const parsed = parseId(id);
@@ -555,7 +653,7 @@ export async function listHumanAttentionForPrincipal(
 					item = row && isAsyncQuestionAwaited(row.id) ? await questionItem(row, context) : null;
 				}
 				if (item) entries.push({ item, cursor });
-				if (entries.length > limit) return finish(true);
+				if (entries.length > limit) return await finish(true);
 			}
 			cursor = { v: 1, phase: "outline", after: "" };
 		}
@@ -568,13 +666,13 @@ export async function listHumanAttentionForPrincipal(
 				checked++;
 				cursor = { v: 1, phase: "outline", after: item.id };
 				entries.push({ item, cursor });
-				if (entries.length > limit) return finish(true);
+				if (entries.length > limit) return await finish(true);
 			}
 			cursor = { v: 1, phase: "questions", narratorId: "", questionId: "" };
 		}
 		while (true) {
 			context.check();
-			if (checked >= CANDIDATE_BUDGET || context.expired()) return finish(true);
+			if (checked >= CANDIDATE_BUDGET || context.expired()) return await finish(true);
 			const take = Math.min(CANDIDATE_BUDGET - checked, limit + 1 - entries.length);
 			const rows: QuestionSummary[] = await readDbAll<QuestionSummary>(
 				db,
@@ -588,9 +686,9 @@ export async function listHumanAttentionForPrincipal(
 				if (isAsyncQuestionAwaited(row.id)) continue;
 				const item = await questionItem(row, context);
 				if (item) entries.push({ item, cursor });
-				if (entries.length > limit) return finish(true);
+				if (entries.length > limit) return await finish(true);
 			}
-			if (rows.length < take) return finish(false);
+			if (rows.length < take) return await finish(false);
 		}
 	} finally {
 		const elapsedMs = performance.now() - context.started;
@@ -815,7 +913,10 @@ export async function getHumanAttentionForPrincipal(
 			const found = await permissionItem(parsed.requestId, context);
 			if (!found) throw new NotFoundError("Human attention", attentionId);
 			context.check();
-			return await permissionDetail(found.item, found.live, found.owner);
+			await addPermissionQuickDecisions([found.item], principal, options.signal);
+			const detail = await permissionDetail(found.item, found.live, found.owner);
+			if (detail.tooLarge) delete detail.item.quickDecision;
+			return detail;
 		}
 		if (parsed.source === "outline") {
 			// The row only: its questions, diff or digest are read from the outline API.
@@ -846,4 +947,150 @@ export async function getHumanAttentionForPrincipal(
 		if (elapsedMs > 250)
 			logger.warn("Slow human attention detail", { elapsedMs: Math.round(elapsedMs) });
 	}
+}
+
+/**
+ * Connector-only conditional decisions. No generic permission/reflection resolver, no file
+ * re-read, no alternate plan, no reset/lock, and no implicit restart recovery.
+ */
+export async function decideHumanAttentionForPrincipal(
+	principal: NarratorPrincipal,
+	attentionId: string,
+	body: unknown,
+	options: {
+		signal?: AbortSignal;
+		/** HTTP uses the same owning-narrator/team gate and audit path as the original routes. */
+		assertPermissionAllowed?: (requestId: string) => Promise<void>;
+	} = {},
+): Promise<HumanAttentionDecisionResponse> {
+	const parsedBody = humanAttentionDecisionSchema.safeParse(body);
+	if (!parsedBody.success) throw new ValidationError(parsedBody.error.message);
+	const decision = parsedBody.data;
+	return await withAttentionDecision(attentionId, async () => {
+		options.signal?.throwIfAborted();
+		const parsedId = parseId(attentionId);
+		if (!parsedId) throw attentionDecisionConflict();
+		try {
+			if (parsedId.source === "permission") {
+				const context = requestContext(principal, options.signal);
+				const found = await permissionItem(parsedId.requestId, context);
+				if (!found) throw attentionDecisionConflict();
+				if (!found.item.canAct) throw new AppError("You cannot decide this item", 403, "FORBIDDEN");
+				const snapshot = (
+					await readPermissionQuickSnapshots([found.item], principal, options.signal)
+				).get(attentionId);
+				if (
+					!snapshot ||
+					snapshot.quickDecision.verb !== decision.verb ||
+					snapshot.quickDecision.revision !== decision.revision
+				)
+					throw attentionDecisionConflict();
+				const assertAllowed = async () => {
+					options.signal?.throwIfAborted();
+					if (options.assertPermissionAllowed) {
+						await options.assertPermissionAllowed(parsedId.requestId);
+					} else {
+						const current = await requestContext(principal, options.signal).narrator(
+							found.item.narratorId,
+						);
+						if (!current?.canAct)
+							throw new AppError("You cannot decide this item", 403, "FORBIDDEN");
+					}
+				};
+				const assertCurrent = () => {
+					options.signal?.throwIfAborted();
+					const pending = pendingPermissions.get(parsedId.requestId);
+					const current =
+						pending &&
+						permissionQuickDecision(found.item, pending, principal.userId, snapshot.outline);
+					if (
+						pending !== snapshot.pending ||
+						!current ||
+						current.verb !== decision.verb ||
+						current.revision !== decision.revision
+					)
+						throw attentionDecisionConflict();
+				};
+				if (decision.verb === "approvePlan") {
+					// Load the resolver before the last awaited gate. Its live-entry claim/cleanup
+					// is synchronous, so another endpoint cannot approve the same wait twice.
+					const { resolvePermission } = await import("./narrator-permission");
+					await assertAllowed();
+					assertCurrent();
+					const resolved = await resolvePermission(parsedId.requestId, "allow", {
+						userId: principal.userId,
+						decidedBy: "user",
+					});
+					if (!resolved) throw attentionDecisionConflict();
+				} else if (decision.verb === "executeDraft" && snapshot.outline) {
+					const { decideOutlinePlanRequest } = await import("./outline-plan-mode");
+					const submission = outlinePlanSubmissionOf(snapshot.pending.input);
+					if (!submission) throw attentionDecisionConflict();
+					await decideOutlinePlanRequest({
+						requestId: parsedId.requestId,
+						principal,
+						body: { action: "draft", seenSeq: submission.seq },
+						assertStillAllowed: assertAllowed,
+						condition: { nextSeq: snapshot.outline.nextSeq, assertCurrent },
+					});
+				} else {
+					throw attentionDecisionConflict();
+				}
+			} else if (
+				parsedId.source === "outline" &&
+				parsedId.requestId.startsWith("p:") &&
+				decision.verb === "confirmOutline"
+			) {
+				const { isOutlineEnabled } = await import("./outline/feature");
+				const { canReadSpace, canWriteSpace } = await import("./outline/access");
+				const { confirmOutlinePending, readPendingQuickSnapshots } = await import(
+					"./outline/pending"
+				);
+				const { outlineStore: store } = await import("./outline/store");
+				if (!isOutlineEnabled()) throw attentionDecisionConflict();
+				const pendingId = parsedId.requestId.slice(2);
+				// Only bounded heads assigned to this person, not a body read before its ACL.
+				const row = (await store.listOpenPendingForDecider(principal.userId, 100)).find(
+					(row) => row.id === pendingId,
+				);
+				if (!row) throw attentionDecisionConflict();
+				const space = await store.getSpace(row.spaceId);
+				if (!space || !(await canReadSpace(principal, space))) throw attentionDecisionConflict();
+				if (!(await canWriteSpace(principal, space)))
+					throw new AppError("You cannot decide this item", 403, "FORBIDDEN");
+				const snapshot = (
+					await readPendingQuickSnapshots(principal.userId, [{ row, space }], store)
+				).get(row.id);
+				if (!snapshot || snapshot.quickDecision.revision !== decision.revision)
+					throw attentionDecisionConflict();
+				await confirmOutlinePending({
+					pendingId,
+					by: { kind: "human", userId: principal.userId },
+					store,
+					condition: {
+						nextSeq: snapshot.nextSeq,
+						rev: snapshot.rev,
+						assertStillAllowed: async () => {
+							options.signal?.throwIfAborted();
+							const current = await store.getSpace(row.spaceId);
+							if (!isOutlineEnabled() || !current || !(await canWriteSpace(principal, current)))
+								throw new AppError("You cannot decide this item", 403, "FORBIDDEN");
+						},
+					},
+				});
+			} else {
+				throw attentionDecisionConflict();
+			}
+		} catch (error) {
+			// A changed/disappeared target must not turn into a generic permission or recovery.
+			if (error instanceof AppError && error.statusCode === 404) throw attentionDecisionConflict();
+			throw error;
+		}
+		logger.info("Human attention conditional decision completed", {
+			userId: principal.userId,
+			attentionId,
+			...decision,
+		});
+		return { ok: true, attentionId, ...decision };
+	});
 }
