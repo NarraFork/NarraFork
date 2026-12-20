@@ -86,26 +86,41 @@ describe("canonical independent main mirror", () => {
 		test(`${transport} overall deadline cancels binary download without further requests`, async () => {
 			const f = mirrorFixture(true);
 			const relay = relayFixture();
+			// Expire only the overall deadline, after disk checks and download admission. A real
+			// 40 ms timer can fire during setup on a busy runner and never test in-flight cancellation.
+			const totalTimeoutMs = 40;
+			const deadline = new AbortController();
+			const expired = new DOMException("The operation timed out.", "TimeoutError");
+			const timeout = AbortSignal.timeout.bind(AbortSignal);
+			const timer = spyOn(AbortSignal, "timeout").mockImplementation((ms) =>
+				ms === totalTimeoutMs ? deadline.signal : timeout(ms),
+			);
 			let downloads = 0;
+			let downloadSignal: AbortSignal | undefined;
 			const downloadAsset = async ({ signal }: { signal?: AbortSignal }) => {
 				downloads++;
+				downloadSignal = signal;
 				return new Promise<void>((_, reject) => {
 					if (signal?.aborted) return reject(signal.reason);
 					signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+					queueMicrotask(() => deadline.abort(expired));
 				});
 			};
 			try {
-				await mirrorPublishedGitHubRelease({
-					...options(f),
-					transport,
-					downloadAsset,
-					totalTimeoutMs: 40,
-					uploadConcurrency: 1,
-					relay: relay.options,
-				});
-				throw new Error("must cancel");
-			} catch (error) {
-				expect((error as IndependentMirrorError).receipt.failureCode).toBe("CANCELLED");
+				await expect(
+					mirrorPublishedGitHubRelease({
+						...options(f),
+						transport,
+						downloadAsset,
+						totalTimeoutMs,
+						uploadConcurrency: 1,
+						relay: relay.options,
+					}),
+				).rejects.toMatchObject({ receipt: { failureCode: "CANCELLED" } });
+				expect(timer).toHaveBeenCalledWith(totalTimeoutMs);
+				expect(downloadSignal?.reason).toBe(expired);
+			} finally {
+				timer.mockRestore();
 			}
 			expect(downloads).toBe(1);
 			expect(relay.dav.requests).toHaveLength(0);
