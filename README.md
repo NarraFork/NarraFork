@@ -143,10 +143,10 @@ bun run dev:all
 常用检查：
 
 ```sh
-# 代码风格与静态检查
-bunx @biomejs/biome check .
+# 全仓 lint 和格式检查；用 bun run format 格式化全仓，或用 bun fmt <文件> 格式化单个文件
+bun run check
 
-# TypeScript 类型检查
+# TypeScript 类型检查（原生命令：bun check --no-script）
 bun run typecheck
 
 # 隔离运行测试

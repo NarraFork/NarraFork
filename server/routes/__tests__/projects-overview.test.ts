@@ -290,7 +290,9 @@ describe("sessions", () => {
 		const shown = titles(page.body);
 		expect(shown.slice(0, 3).sort()).toEqual(["private-owner", "running-member", "waiting-owner"]);
 		expect(shown.slice(3)).toEqual(["recent-owner"]);
-		expect(page.body.items.slice(0, 3).every((row: { group: string }) => row.group === "running"));
+		expect(
+			page.body.items.slice(0, 3).every((row: { group: string }) => row.group === "running"),
+		).toBe(true);
 		expect(page.body.items[3].group).toBe("recent");
 		for (const absent of ["Release team", "worker", "archived", "old-member", "elsewhere"])
 			expect(shown).not.toContain(absent);

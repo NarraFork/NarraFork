@@ -232,7 +232,7 @@ describe("dual-license drift detection compares whole identifiers", () => {
 		// Unchanged behaviour, pinned so the tokenizing fix cannot quietly promote a
 		// dev-only untidiness into a release blocker.
 		const problems: LicenseProblem[] = [];
-		resolveSelectedLicense("@biomejs/biome", "MIT-0 OR Apache-2.0", problems, "development");
+		resolveSelectedLicense("type-fest", "MIT-0 OR CC0-1.0", problems, "development");
 		expect(problems.map((problem) => problem.severity)).toEqual(["warn"]);
 	});
 });

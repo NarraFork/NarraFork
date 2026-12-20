@@ -38,9 +38,9 @@ NarraFork 把 AI 会话、开发工具和团队协作放在一个自托管平台
 | `bun run db:check:pg` | 检查PG迁移谱系及原生Drizzle当前基线 |
 | `bun run db:baseline:pg` | 将旧PG多快照结构收敛为单基线（不是SQL squash） |
 | `bun run db:resume:pg` | 按摘要校验恢复未完成的PG元数据发布 |
-| `bunx @biomejs/biome check .` | Biome 代码检查 + 格式检查（白名单命令，无需用户批准） |
+| `bun run check` | Bun 全仓 lint + 格式检查 |
 | `bun run typecheck` | Bun 原生 TypeScript 类型检查（`bun check --no-script`） |
-| `bunx @biomejs/biome check --write <file>` | Biome 格式化（白名单命令，建议单文件执行） |
+| `bun run format` | 格式化全仓；只处理单个文件用 `bun fmt <file>` |
 | `bun test <路径>` | 运行测试。手动跑子集请加 `--isolate`；判断"是否有回归"必须以 `--isolate` 结果为准（原因见 docs/TESTING.md） |
 
 **开发需要两个进程：** `bun run dev`（后端）和 `bun run dev:frontend`（前端）。也可用 `bun run dev:all` 一条命令同时启动两者（自动处理跨平台信号转发）。
@@ -100,14 +100,14 @@ NarraFork 把 AI 会话、开发工具和团队协作放在一个自托管平台
 
 ## 技术栈
 
-- **运行时：** Bun（≥ 1.2），所有脚本通过 `bun run`/`bunx` 执行
+- **运行时：** Bun（使用 `package.json` 中 `packageManager` 固定的版本），所有脚本通过 `bun run`/`bunx` 执行
 - **禁止使用 `npx`** — 可能解析到错误或缺失的包，始终使用 `bunx` 代替
 - **npm 镜像不进仓库** — `bunfig.toml` 不设 registry（Dependabot 会读它）。本地镜像放 `~/.bunfig.toml` 或 `BUN_CONFIG_REGISTRY`；增删/升级依赖时用 `BUN_CONFIG_REGISTRY=https://registry.npmjs.org bun install …`，否则 `bun.lock` 会写入镜像 tarball URL 被 CI 拒绝
 - **后端：** Hono v4 运行于 Bun.serve()，SQLite 通过 `bun:sqlite`，Drizzle ORM
 - **前端：** React 19 + Mantine v9（暗色主题，indigo 主色），TanStack Router（基于文件），TanStack React Query，@xyflow/react（图可视化），xterm.js（终端），react-i18next（国际化）
 - **AI：** 自定义 Agent Loop 架构（`server/lib/agent/`），支持多提供商：Anthropic API、OpenAI API、Gemini、Codex、NUG（统一网关）；MCP 集成通过 `@modelcontextprotocol/sdk`
 - **校验：** Zod v4
-- **代码规范：** Biome v2（tab 缩进，100 字符行宽，推荐规则集）
+- **代码规范：** Bun lint 与 Bun fmt（tab 缩进，100 字符行宽）
 - **外部依赖：** git、可选 podman（容器）
 
 ## 架构
@@ -178,7 +178,7 @@ frontend/
 
 ## 代码风格
 
-- **Biome** 强制格式化和代码检查 — 优先使用 `bunx @biomejs/biome check .`（白名单命令，无需用户批准）而非 `bun run check`
+- **代码检查** — `bun run check` 对全仓执行 `bun lint --quiet .` 和 `bun fmt --check .`。`bun run format` 格式化全仓，单文件用 `bun fmt <file>`。
 - **TypeScript 类型检查** — 使用 `bun run typecheck` 或 `bun check --no-script`。不要用裸 `bun check` 做类型检查，它优先运行项目同名脚本。
 - 使用 **tab** 缩进，最大行宽 **100** 字符
 - 路径别名：`@server/*` → `./server/*`，`@frontend/*` → `./frontend/*`

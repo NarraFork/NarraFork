@@ -7,7 +7,7 @@
  * a reason). Without the check, a token layer decays one inline `style={{ color: "#..." }}`
  * at a time, and the decay is invisible in review because each individual change looks fine.
  *
- * Run with `bun scripts/check-style-tokens.ts`. Wired into CI next to `biome check`.
+ * Run with `bun scripts/check-style-tokens.ts`. Wired into CI next to `bun run check`.
  *
  * Two deliberate escapes:
  * - `var(--x, #fallback)` is allowed. Those fallbacks only apply when the variable is

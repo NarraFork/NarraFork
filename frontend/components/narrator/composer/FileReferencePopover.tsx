@@ -141,9 +141,8 @@ export function FileReferencePopover({
 
 	useEffect(() => {
 		if (REMOTE_BUILD) return;
-		listRef.current
-			?.querySelectorAll("[data-file-reference-item]")
-			[index]?.scrollIntoView?.({ block: "nearest" });
+		const items = listRef.current?.querySelectorAll("[data-file-reference-item]");
+		items?.[index]?.scrollIntoView?.({ block: "nearest" });
 	}, [index]);
 
 	useEffect(() => {

@@ -251,12 +251,12 @@ export function getCategoryColor(cat: ToolCategory): ToolDisplayColor {
 		// does, and the glyph disambiguates.
 		case "transfer":
 			return "blue";
+		// Same indigo: these fetch information from another session / auxiliary model
+		// rather than mutating files or talking to the user. Send/ask's blue stays
+		// with the communication pair.
 		case "taskOutput":
 		case "await":
 		case "watch":
-		// Same indigo: both fetch information from another session / auxiliary model
-		// rather than mutating files or talking to the user. Send/ask's blue stays
-		// with the communication pair.
 		case "contextAsk":
 			return "indigo";
 		case "agent":

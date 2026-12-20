@@ -143,10 +143,10 @@ This command runs migrations and starts both the backend and frontend developmen
 Common checks:
 
 ```sh
-# Code style and static checks
-bunx @biomejs/biome check .
+# Lint and check formatting across the repo; use bun run format for all files or bun fmt <file> for one
+bun run check
 
-# TypeScript type checking
+# Type checking (native command: bun check --no-script)
 bun run typecheck
 
 # Run tests in isolation

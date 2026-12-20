@@ -292,7 +292,7 @@ ACL 管理端点（设 pack 自身的 level/controlledTags）仿 knowledge 的 `
 8. `cleanupStalePacks()` 注册到 main.ts；叙述者清理钩子接 `cleanupNarrator`；`database-cleanup-service.ts` 加 `knowledge_pack_activations` 表。
 9. 设置项 `settings.knowledge.packMaxSizeMb`（默认 100）+ `packActivateRequiresPermission`（默认 true）。
 10. 测试：ACL 过滤、zip-slip 防护、幂等激活、whitelist 注册/移除、三处清理。
-11. 验证：`bunx @biomejs/biome check --write` + `bunx tsgo --noEmit` + `bun test` 相关用例。
+11. 验证：`bun run format` + `bun run check` + `bun run typecheck` + `bun test --isolate` 相关用例。
 
 ### Phase 2 — 前端（后续，不在本次范围）
 - 知识库管理页新增 "Packs" 区：列表/上传/编辑/关联 entry/删除/下载（Mantine + TanStack Query）。
