@@ -26,14 +26,11 @@ function formatBytes(bytes: number): string {
 	return `${val.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
 }
 
-/**
- * Grammar install manager for the StructView tool.
- *
- * Grammars are not bundled (they are megabytes each), so this page is the only way
- * one gets installed — StructView deliberately never downloads during a tool call.
- * Until a language's grammar is here, its structural results come from text
- * heuristics.
- */
+type GrammarOperation =
+	| { action: "download" | "remove"; id: string }
+	| { action: "update"; id: string; current: number };
+
+/** StructView never downloads missing grammars during a tool call. */
 export function StructuralGrammarsSection() {
 	const { t } = useTranslation("settings");
 	const confirm = useConfirmDialog();
@@ -41,8 +38,10 @@ export function StructuralGrammarsSection() {
 	const [excluded, setExcluded] = useState<Array<{ id: string; reason: string }>>([]);
 	const [cacheBytes, setCacheBytes] = useState(0);
 	const [loading, setLoading] = useState(true);
-	const [busyLang, setBusyLang] = useState<string | null>(null);
+	const [operation, setOperation] = useState<GrammarOperation | null>(null);
 	const [error, setError] = useState<string | null>(null);
+	const busy = loading || operation !== null;
+	const updates = (grammars ?? []).filter((g) => g.installed && !g.builtin && g.digestMismatch);
 
 	const load = useCallback(async () => {
 		setLoading(true);
@@ -63,9 +62,47 @@ export function StructuralGrammarsSection() {
 		void load();
 	}, [load]);
 
+	const handleUpdateAll = async () => {
+		if (busy || updates.length === 0) return;
+		const failures: string[] = [];
+		try {
+			for (const [index, grammar] of updates.entries()) {
+				setOperation({ action: "update", id: grammar.id, current: index + 1 });
+				try {
+					await api.downloadGrammar(grammar.id);
+				} catch (err) {
+					failures.push(`${grammar.label}: ${err instanceof Error ? err.message : String(err)}`);
+				}
+			}
+			await load();
+			if (failures.length) {
+				notifications.show({
+					color: "red",
+					autoClose: false,
+					title: t("grammarsUpdateFailed", {
+						updated: updates.length - failures.length,
+						count: failures.length,
+					}),
+					message: (
+						<Text size="sm" mah="30vh" style={{ overflow: "auto", whiteSpace: "pre-line" }}>
+							{failures.join("\n")}
+						</Text>
+					),
+				});
+			} else {
+				notifications.show({
+					color: "green",
+					message: t("grammarsUpdated", { count: updates.length }),
+				});
+			}
+		} finally {
+			setOperation(null);
+		}
+	};
+
 	const handleDownload = async (grammar: GrammarStatus) => {
-		if (busyLang) return;
-		setBusyLang(grammar.id);
+		if (busy) return;
+		setOperation({ action: "download", id: grammar.id });
 		try {
 			await api.downloadGrammar(grammar.id);
 			notifications.show({
@@ -82,21 +119,21 @@ export function StructuralGrammarsSection() {
 						: t("grammarsDownloadFailed", { label: grammar.label }),
 			});
 		} finally {
-			setBusyLang(null);
+			setOperation(null);
 		}
 	};
 
 	const handleRemove = async (grammar: GrammarStatus) => {
-		if (busyLang) return;
-		const ok = await confirm({
-			title: t("grammarsRemoveConfirmTitle"),
-			message: t("grammarsRemoveConfirmMessage", { label: grammar.label }),
-			confirmLabel: t("grammarsRemove"),
-			confirmColor: "red",
-		});
-		if (!ok) return;
-		setBusyLang(grammar.id);
+		if (busy) return;
+		setOperation({ action: "remove", id: grammar.id });
 		try {
+			const ok = await confirm({
+				title: t("grammarsRemoveConfirmTitle"),
+				message: t("grammarsRemoveConfirmMessage", { label: grammar.label }),
+				confirmLabel: t("grammarsRemove"),
+				confirmColor: "red",
+			});
+			if (!ok) return;
 			await api.removeGrammar(grammar.id);
 			await load();
 		} catch (err) {
@@ -105,7 +142,7 @@ export function StructuralGrammarsSection() {
 				message: err instanceof Error && err.message ? err.message : t("grammarsRemoveFailed"),
 			});
 		} finally {
-			setBusyLang(null);
+			setOperation(null);
 		}
 	};
 
@@ -126,15 +163,31 @@ export function StructuralGrammarsSection() {
 					<Text size="sm" fw={600}>
 						{t("grammarsCacheUsage", { size: formatBytes(cacheBytes) })}
 					</Text>
-					<Button
-						size="xs"
-						variant="light"
-						leftSection={<IconRefresh size={14} />}
-						onClick={() => void load()}
-						loading={loading}
-					>
-						{t("grammarsRefresh")}
-					</Button>
+					<Group gap="xs">
+						{updates.length > 0 && (
+							<Button
+								size="xs"
+								leftSection={<IconDownload size={14} />}
+								onClick={() => void handleUpdateAll()}
+								disabled={busy}
+								aria-live="polite"
+							>
+								{operation?.action === "update"
+									? t("grammarsUpdating", { current: operation.current, total: updates.length })
+									: t("grammarsUpdateAll", { count: updates.length })}
+							</Button>
+						)}
+						<Button
+							size="xs"
+							variant="light"
+							leftSection={<IconRefresh size={14} />}
+							onClick={() => void load()}
+							loading={loading}
+							disabled={busy}
+						>
+							{t("grammarsRefresh")}
+						</Button>
+					</Group>
 				</Group>
 
 				{loading && !grammars ? (
@@ -178,7 +231,8 @@ export function StructuralGrammarsSection() {
 													<Table.Td>
 														<Text size="sm">{grammar.label}</Text>
 														<Text size="xs" c="dimmed">
-															{grammar.id} · v{grammar.version}
+															{grammar.id}
+															{!grammar.builtin && ` · v${grammar.version}`}
 														</Text>
 														{grammar.note && (
 															<Text size="xs" c="yellow.6" mt={2}>
@@ -235,8 +289,10 @@ export function StructuralGrammarsSection() {
 																		size="xs"
 																		variant="light"
 																		leftSection={<IconDownload size={14} />}
-																		loading={busyLang === grammar.id}
-																		disabled={busyLang !== null && busyLang !== grammar.id}
+																		loading={
+																			operation?.id === grammar.id && operation.action !== "remove"
+																		}
+																		disabled={busy}
 																		onClick={() => void handleDownload(grammar)}
 																	>
 																		{grammar.digestMismatch
@@ -250,8 +306,10 @@ export function StructuralGrammarsSection() {
 																	variant="subtle"
 																	color="red"
 																	leftSection={<IconTrash size={14} />}
-																	loading={busyLang === grammar.id}
-																	disabled={busyLang !== null && busyLang !== grammar.id}
+																	loading={
+																		operation?.id === grammar.id && operation.action === "remove"
+																	}
+																	disabled={busy}
 																	onClick={() => void handleRemove(grammar)}
 																>
 																	{t("grammarsRemove")}

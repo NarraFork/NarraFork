@@ -16,6 +16,7 @@ anchors:
   - server/lib/agent/structural/
   - server/services/file-change-runtime.ts
   - frontend/components/settings/StructuralGrammarsSection.tsx
+  - frontend/components/settings/StructuralGrammarsSection.test.tsx
   - server/lib/agent/tools/encoding-core.ts
   - server/lib/agent/tools/encoding.ts
   - server/lib/agent/tools/file-diff-stats.ts
@@ -41,7 +42,7 @@ keywords:
   - 结构化编辑
   - line-endings
 status: draft
-verified_at: d154cdfbc846d697f536b157d71b9e7faccdf145
+verified_at: ef7119b4990dba91499109618835515ccd59f467
 ---
 # 文件工具
 
@@ -67,13 +68,14 @@ verified_at: d154cdfbc846d697f536b157d71b9e7faccdf145
 - 编码：默认按 UTF-8 读；`settings.agent.legacyEncoding` 打开时检测编码（GBK、Shift_JIS 等，置信度阈值 70）并按原编码写回（`tools/encoding.ts`，不依赖设置的字符集原语在 `encoding-core.ts`，编辑器文档工作线程只用后者）。
 - 行数统计：Write/Edit 结果附带的 `+N -N` 由服务端算（`tools/file-diff-stats.ts`），因为客户端只拿到被截断的前缀；算不出时返回 null 且两个键都省略，`{added:0, removed:0}` 只表示确实没改任何行；整文件统计有 64000 字符上限。
 - `server/lib/vfs-grep.ts`：对内存文件列表的极简 grep，供 `spec://` 虚拟路径用（JS 正则、三种输出模式、路径前缀与简单 glob、分页；不支持上下文行、文件类型过滤和编码检测，这些只在 ripgrep 路径）。
-- 语法包管理：StructView 从不在工具调用中下载 tree-sitter 语法，设置页 `StructuralGrammarsSection.tsx` 是唯一安装入口，对应 `/api/grammars`（`routes/grammars.ts`：列出、`POST /:lang/download`、`DELETE /:lang`）。
+- 语法包管理：StructView 从不在工具调用中下载 tree-sitter 语法，设置页 `StructuralGrammarsSection.tsx` 是唯一安装入口，对应 `/api/grammars`（`routes/grammars.ts`：列出、`POST /:lang/download`、`DELETE /:lang`）。「全部更新」只逐个重下已安装且大小不匹配的非内置语法。`grammar-store.ts` 对 `tree-sitter-wasm` 的下载逐个核对大小与 SHA-256，经 Worker 试解析后原子替换，成功后路由使解析器缓存失效。
 - `server/services/file-read-snapshots.ts` 只是对 `lib/db-worker/file-read-snapshots` 里编辑器/回退读取快照类型的再导出。
 
 ## 改它时
 - 加一个文件工具：参数 schema 套 `withDeviceParam`，通过 `getToolBackend` 取后端，写盘走 `file-change-runtime.ts:executeLocalFileChange` 与 `file-write-queue.ts`（不要自己写盘），并在写后调用 `trackFileChange` 记录归因；工具要加进 `tools/index.ts`，并按 [工具体系](index.md) 的清单同步权限分类与并行规则。
 - 改 Edit 的替换器链顺序要保证「不唯一就换下一个、都不唯一才报多个匹配」，跑 `edit` 相关用例与 `write-serialization.test.ts`；改 Read 的上限同步工具描述（以代码常量为准）。
 - 改结构解析：新语言要经 `structural/` 的提供者注册（tree-sitter 在前、启发式兜底），语法包按需下载；`struct-view-*.test.ts`、`struct-sed*.test.ts` 与 `structural/__tests__/` 覆盖。
+- 升级 `web-tree-sitter` 或 `tree-sitter-wasm`：ABI 匹配不代表 WASM 链接格式兼容。更新测试中的版本组合前，用 `NARRAFORK_TEST_GRAMMAR_DOWNLOADS=1 bun test --isolate server/lib/agent/structural/__tests__/grammar-store.test.ts` 验证每种下载语法，不能只测内置 Bash。
 - Write/Edit 返回的行数统计必须保持「未知即省略」，别用 0 代替。
 - 编码相关改动跑 `tools/__tests__/encoding.test.ts`、`line-endings.test.ts`；Glob 对平台密钥目录拒绝枚举的规则不要放宽。
 

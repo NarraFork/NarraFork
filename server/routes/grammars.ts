@@ -1,8 +1,8 @@
 /**
  * Grammar management for structural parsing (`/api/grammars`).
  *
- * tree-sitter grammars are downloaded on demand rather than bundled (each is
- * 0.2–2.4 MB), so installing one is an explicit user action on the settings page —
+ * Non-builtin grammars are downloaded on demand rather than bundled.
+ * Installing one is an explicit user action on the settings page —
  * never something a tool call triggers behind the model's back.
  *
  * Any authenticated user may install or remove grammars: the cache is a shared
