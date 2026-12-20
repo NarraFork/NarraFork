@@ -976,86 +976,114 @@ describe("verified history window", () => {
 				co.cancel();
 			}
 		});
-		test(`L${lod}: a repaired card between reasoning blocks preserves visible steps on both sides`, async () => {
-			const n = `restore-split-steps-${lod}`;
-			const build = { ...mobile, lod };
-			const msg = { ...text("thought", 0), model: "gpt-5" };
-			const left = { type: "reasoning", id: "r1", text: "**first**\n\na\n\n**second**\n\nb" };
-			const right = { type: "reasoning", id: "r2", text: "**third**\n\nc" };
-			const card = {
-				...messageBody(tool("between", 0))[0],
-				name: "Read",
-				inputJson: { file_path: "spec://tasks.json" },
-			};
-			const tail = Array.from({ length: 8 }, (_, i) => tool(`after-${i}`, i + 1));
-			const { source } = fixture(
-				[rowWithElements(msg, [left, right]) as TreeMessage, ...tail],
-				[rowWithElements(msg, [left, card, right]) as TreeMessage, ...tail],
-			);
-			const cold = new PretextLayoutCoordinator();
-			await cold.load(n, build, source);
-			const rows = (co: PretextLayoutCoordinator) =>
-				co.getSnapshot().items?.flatMap(({ spec, measured }) => {
-					if (spec.kind !== "activity-trace") return [spec.key];
-					const t = measured as MeasuredCollapsibleTrace;
-					return [
-						...(t.toggle ? [`earlier:${t.toggle.hiddenCount}`] : []),
-						...t.rows.map((r) => r.title),
-					];
-				});
-			const expected = rows(cold);
-			expect(expected?.slice(0, 3)).toEqual(["earlier:1", "second", "third"]);
-			cold.reset();
-			const co = new PretextLayoutCoordinator();
-			const frames = () =>
-				new Map(co.getSnapshot().items?.map((it) => [it.spec.key, it.measured.height]));
-			try {
-				expect(co.restore(n, build, source)).toBe(true);
-				expect(rows(co)).toEqual(expected);
-				// The reader can already have opened the last step when repair arrives.
-				const third = co
-					.getSnapshot()
-					.items?.find((it) =>
-						(it.measured as MeasuredCollapsibleTrace).rows.some((r) => r.title === "third"),
-					);
-				const rowKey = (third?.measured as MeasuredCollapsibleTrace).rows.find(
-					(r) => r.title === "third",
-				)?.key;
-				const opened = {
-					...build,
-					isRowExpanded: (key: string, row: string) => key === third?.spec.key && row === rowKey,
+		for (const variant of ["plain", "prior run", "continuation", "both"] as const) {
+			test(`L${lod}: a repaired card between reasoning blocks preserves visible steps (${variant})`, async () => {
+				const n = `restore-split-steps-${lod}-${variant}`;
+				const prior = variant === "prior run" || variant === "both";
+				const continued = variant === "continuation" || variant === "both";
+				const prefix = prior
+					? [
+							{ type: "reasoning", id: "previous", text: "**previous**\n\nintro" },
+							messageBody(tool("prior", 0))[0],
+						]
+					: [];
+				const toggle = `earlier:${prior ? 3 : 1}`;
+				const build = { ...mobile, lod };
+				const msg = { ...text("thought", 0), model: "gpt-5" };
+				const left = { type: "reasoning", id: "r1", text: "**first**\n\na\n\n**second**\n\nb" };
+				const right = {
+					type: "reasoning",
+					id: "r2",
+					text: `${continued ? "continued\n\n" : ""}**third**\n\n${"long text ".repeat(200)}`,
+					translatedText: "translation of third",
 				};
-				const expanded = () =>
-					co
-						.getSnapshot()
-						.items?.flatMap((it) =>
+				const card = {
+					...messageBody(tool("between", 0))[0],
+					name: "Read",
+					inputJson: { file_path: "spec://tasks.json" },
+				};
+				const tail = Array.from({ length: 8 }, (_, i) => tool(`after-${i}`, i + 1));
+				const { source } = fixture(
+					[rowWithElements(msg, [...prefix, left, right]) as TreeMessage, ...tail],
+					[rowWithElements(msg, [...prefix, left, card, right]) as TreeMessage, ...tail],
+				);
+				const cold = new PretextLayoutCoordinator();
+				await cold.load(n, build, source);
+				const rows = (co: PretextLayoutCoordinator) =>
+					co.getSnapshot().items?.flatMap(({ spec, measured }) => {
+						if (spec.kind !== "activity-trace") return [spec.key];
+						const t = measured as MeasuredCollapsibleTrace;
+						return [
+							...(t.toggle ? [`earlier:${t.toggle.hiddenCount}`] : []),
+							...t.rows.map((r) => r.title),
+						];
+					});
+				const expected = rows(cold);
+				expect(expected?.slice(0, 3)).toEqual([toggle, "second", "third"]);
+				cold.reset();
+				const co = new PretextLayoutCoordinator();
+				const frames = () =>
+					new Map(co.getSnapshot().items?.map((it) => [it.spec.key, it.measured.height]));
+				try {
+					expect(co.restore(n, build, source)).toBe(true);
+					expect(rows(co)).toEqual(expected);
+					co.rebuild({ ...build, showEarlier: () => true });
+					expect(rows(co)?.filter((title) => title === "third")).toEqual(["third"]);
+					co.rebuild(build);
+					// The reader can already have opened the last step when repair arrives.
+					const steps = () =>
+						co.getSnapshot().items?.flatMap((it) =>
 							it.spec.kind === "activity-trace"
-								? (it.measured as MeasuredCollapsibleTrace).rows
-										.filter((r) => r.expanded)
-										.map((r) => r.title)
+								? (it.measured as MeasuredCollapsibleTrace).rows.map((row) => ({
+										row,
+										spec: it.spec,
+									}))
 								: [],
-						);
-				co.rebuild(opened);
-				expect(expanded()).toEqual(["third"]);
-				const original = frames();
-				expect(await co.historyRecovery("ready", view)).toBe(true);
-				expect(rows(co)?.slice(0, 4)).toEqual(["earlier:1", "second", "tool-between", "third"]);
-				expect(rows(co)?.filter((row) => row !== "tool-between")).toEqual(expected);
-				expect(expanded()).toEqual(["third"]);
-				const repaired = frames();
-				for (const [key, height] of original) expect(repaired.get(key)).toBe(height);
-				co.rebuild({ ...build, showEarlier: () => true });
-				expect(rows(co)?.slice(0, 5)).toEqual([
-					"earlier:1",
-					"first",
-					"second",
-					"tool-between",
-					"third",
-				]);
-			} finally {
-				co.cancel();
-			}
-		});
+						) ?? [];
+					const third = steps().find(({ row }) => row.title === "third");
+					if (!third) throw new Error("missing visible third step");
+					const rowKey = third.row.key;
+					const preference = third.spec.textBodyPreferences?.[rowKey];
+					expect(preference).toEqual({ specKey: "text-lifecycle:blk:r1", bodyKey: "seg2" });
+					expect(
+						steps()
+							.filter(({ row }) => row.translatedRunText)
+							.map(({ row }) => row.title),
+					).toEqual(["third"]);
+					expect(third.row.translatedRunText).toContain("translation of third");
+					const opened = {
+						...build,
+						isRowExpanded: (key: string, row: string) => key === third.spec.key && row === rowKey,
+						isTextExpanded: (key: string, bodyKey?: string) =>
+							key === preference?.specKey && bodyKey === preference.bodyKey,
+					};
+					const expanded = () =>
+						steps()
+							.filter(({ row }) => row.expanded)
+							.map(({ row }) => [row.title, row.body?.textPreview?.expanded]);
+					co.rebuild(opened);
+					expect(expanded()).toEqual([["third", true]]);
+					const original = frames();
+					expect(await co.historyRecovery("ready", view)).toBe(true);
+					const inserted = ["tool-between", ...(continued ? ["continued"] : [])];
+					expect(expanded()).toEqual([["third", true]]);
+					expect(rows(co)).toEqual([toggle, "second", ...inserted, ...(expected?.slice(2) ?? [])]);
+					const repaired = frames();
+					for (const [key, height] of original) expect(repaired.get(key)).toBe(height);
+					co.rebuild({ ...build, showEarlier: () => true });
+					expect(rows(co)?.slice(0, 4 + inserted.length + (prior ? 2 : 0))).toEqual([
+						toggle,
+						...(prior ? ["previous", "Bash · prior"] : []),
+						"first",
+						"second",
+						...inserted,
+						"third",
+					]);
+				} finally {
+					co.cancel();
+				}
+			});
+		}
 		test(`L${lod}: newly published single-line activity keeps the same pitch across batches`, async () => {
 			const co = new PretextLayoutCoordinator();
 			const a = tool("a", 0),

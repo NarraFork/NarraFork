@@ -446,7 +446,7 @@ function planRestoredFolds(
 			context,
 			unit.roundFold,
 		);
-		if (fold) choices.shareFold(unit.items.slice(0, fold.end), fold.visibleSuffix, fold.stepOwners);
+		if (fold) choices.shareFold(unit.items.slice(0, fold.end), fold.visibleSuffix, fold.stepCounts);
 	}
 }
 
@@ -457,7 +457,7 @@ function appendRestoredStepFrames(
 	out: AdapterRenderUnit[],
 	unit: Extract<RenderUnit, { kind: "activity" }>,
 	index: number,
-	occurrence: NonNullable<ReturnType<typeof prepareWindowChoices>>["occurrence"],
+	choices: NonNullable<ReturnType<typeof prepareWindowChoices>>,
 	start: number,
 	slots: number[],
 ) {
@@ -468,10 +468,40 @@ function appendRestoredStepFrames(
 			(item): item is Extract<AdapterActivityInput, { kind: "reasoning" }> =>
 				item.kind === "reasoning",
 		);
-	const { steps, owners } = restoredReasoningSteps(
+	const { steps, owners, translatedRunText } = restoredReasoningSteps(
 		run.flatMap((item) => (item.block ? [item.block] : [])),
 	);
+	if (!steps.length) return false;
 	const first = run[0];
+	const source = unit.items[start];
+	const original = choices.restoredSteps(source.msg.id, source.blockIndex);
+	if (!original) return false;
+	const emit = (
+		key: string,
+		offset: number,
+		end: number,
+		visibleSuffix: number,
+		prefix: boolean,
+		bodyOffset?: number,
+	) => {
+		const head = {
+			...first,
+			restoredSteps: {
+				rows: steps.slice(offset, end),
+				offset,
+				bodyOffset,
+				runId: original.runId,
+				translatedRunText: end === steps.length ? translatedRunText : null,
+			},
+		};
+		out.push({
+			kind: "activity",
+			key,
+			items: prefix ? [...inputs.slice(0, start), head] : [head],
+			sourceMessages: (prefix ? unit.sourceMessages : [source.msg]) as unknown as AdapterMessage[],
+			visibleSuffix,
+		});
+	};
 	let offset = 0;
 	for (let i = 0; i < slots.length; i++) {
 		if (i && !slots[i]) continue;
@@ -480,27 +510,21 @@ function appendRestoredStepFrames(
 		let end = offset;
 		while (end < steps.length && owners[end] < next) end++;
 		if (end === offset) continue;
-		const head = {
-			...first,
-			// Each frame after the prefix starts its own first local run.
-			...(offset ? { stableKeyBase: "run0" } : {}),
-			restoredSteps: { rows: steps.slice(offset, end), offset, last: end === steps.length },
-		};
-		out.push({
-			kind: "activity",
-			key: activityUnitKey(unit, index, occurrence, unit.items[start + i]),
-			items: [
-				...(offset ? [] : inputs.slice(0, start)),
-				head,
-				...(head.restoredSteps.last ? run.slice(1) : []),
-			],
-			sourceMessages: (offset
-				? [unit.items[start].msg]
-				: unit.sourceMessages) as unknown as AdapterMessage[],
-			visibleSuffix: slots[i],
-		});
+		const owner = unit.items[start + i];
+		const anchor = i === 0 && !slots[i] ? unit.items[0] : owner;
+		const key = activityUnitKey(unit, index, choices.occurrence, anchor);
+		const range = choices.restoredSteps(owner.msg.id, owner.blockIndex);
+		// A leading continuation, previously part of the left step's body,
+		// becomes a new standalone row. It must not take the old frame's
+		// expansion key or add a toggle/height to that frame.
+		if (!i && !start && slots[i] && owners[original.count] === 0 && steps[0].title == null) {
+			emit(`activity-continuation:${key}`, 0, 1, 1, false);
+			offset = 1;
+		}
+		if (end > offset) emit(key, offset, end, slots[i], offset === 0, range?.offset);
 		offset = end;
 	}
+	return true;
 }
 export function buildPretextDocumentLayout(
 	messages: readonly NarratorMsg[],
@@ -559,14 +583,21 @@ export function buildPretextDocumentLayout(
 		}
 		const last = unit.items[unit.items.length - 1];
 		const visibleSuffix = choices?.visibleSuffix(last.msg.id, last.blockIndex);
-		if (choices && visibleSuffix != null && last.kind === "reasoning" && last.stableKeyOffset) {
-			const start = unit.items.length - 1 - last.stableKeyOffset;
-			const run = unit.items.slice(start);
-			const slots = run.map((item) => choices.visibleSuffix(item.msg.id, item.blockIndex) ?? 0);
-			if (slots.some(Boolean)) {
-				appendRestoredStepFrames(groupedUnits, unit, index, choices.occurrence, start, slots);
+		if (
+			choices &&
+			visibleSuffix != null &&
+			last.kind === "reasoning" &&
+			choices.restoredSteps(last.msg.id, last.blockIndex) != null
+		) {
+			const start = unit.items.length - 1 - (last.stableKeyOffset ?? 0);
+			const slots = unit.items
+				.slice(start)
+				.map((item) => choices.visibleSuffix(item.msg.id, item.blockIndex) ?? 0);
+			if (
+				slots.some(Boolean) &&
+				appendRestoredStepFrames(groupedUnits, unit, index, choices, start, slots)
+			)
 				continue;
-			}
 		}
 		groupedUnits.push({
 			kind: "activity",

@@ -657,7 +657,13 @@ export type AdapterActivityInput =
 			/** This block's offset inside its run (rows of one run share the base). */
 			stableKeyOffset?: number;
 			/** A warm frame may own only some of a joined run's steps. */
-			restoredSteps?: { rows: ReasoningSegment[]; offset: number; last: boolean };
+			restoredSteps?: {
+				rows: ReasoningSegment[];
+				offset: number;
+				bodyOffset?: number;
+				runId?: string;
+				translatedRunText: string | null;
+			};
 	  }
 	| {
 			kind: "tool";
@@ -6107,8 +6113,11 @@ function adaptActivityItems(
 				.map((entry) => entry.block)
 				.filter((b): b is AdapterContentBlock => !!b);
 			const text = canonicalReasoningRunText(runBlocks);
-			const translatedRunText =
-				item.restoredSteps?.last === false ? null : canonicalReasoningRunTranslation(runBlocks);
+			// A restored slice already contains the joined parse. Refeeding its
+			// continuation blocks here would parse them again under a different run key.
+			const translatedRunText = item.restoredSteps
+				? item.restoredSteps.translatedRunText
+				: canonicalReasoningRunTranslation(runBlocks);
 			// The LIVE row is re-adapted on every stream delta (that is the cost of
 			// folding live content into the trace — see render-units.ts), and the plain
 			// parser is O(len), so a long reasoning stream would be O(len²) over the
@@ -6148,11 +6157,18 @@ function adaptActivityItems(
 					: [{ title: null, body: text, isEmpty: text.trim().length === 0 }];
 			reasoningCount += rows.length;
 			const identity = reasoningRowIdentity(item);
-			const keyBase = reasoningRowKeyBase(item);
+			const keyBase = item.restoredSteps ? "r-restored" : reasoningRowKeyBase(item);
 			// Match the high-LOD run's FIRST block and seg ordinal, not the trace's
 			// lifecycle: one trace may contain several independent reasoning runs.
-			const bodyLifecycleId = contentBlockLifecycleId(item.block);
-			const structuredBody = hasStructuredReasoning(parsed);
+			// A card inserted into a warm run changes its morph coordinates but
+			// not the full-body preference the reader already selected.
+			const restored = item.restoredSteps;
+			const bodyLifecycleId = restored
+				? restored.bodyOffset != null && restored.runId
+					? `blk:${restored.runId}`
+					: undefined
+				: contentBlockLifecycleId(item.block);
+			const structuredBody = restored != null || hasStructuredReasoning(parsed);
 			// Visual live state is per BLOCK, not per message: a reasoning run that the
 			// answer text or a tool call already followed is finished, and must settle
 			// immediately rather than shimmer until the turn persists.
@@ -6177,7 +6193,7 @@ function adaptActivityItems(
 				if (bodyLifecycleId) {
 					textBodyPreferences[rowKey] = {
 						specKey: textExpansionStateKey(traceKey, bodyLifecycleId),
-						bodyKey: structuredBody ? `seg${index}` : undefined,
+						bodyKey: structuredBody ? `seg${localIndex + (restored?.bodyOffset ?? 0)}` : undefined,
 					};
 				}
 				// A step with real content gets an expandable markdown body, so the reader
@@ -6372,8 +6388,15 @@ export function restoredReasoningSteps(blocks: readonly AdapterContentBlock[]) {
 		while (owner < ends.length - 1 && start >= ends[owner]) owner++;
 		owners.push(owner);
 	});
-	return { steps, owners };
+	return {
+		steps,
+		owners,
+		get translatedRunText() {
+			return canonicalReasoningRunTranslation(blocks);
+		},
+	};
 }
+
 /** Select the cold-open fold before isolating restored neighbours. Look at
  * at most the visible suffix, without adapting hidden tools, their payloads
  * or permission forms twice. Transient overrides apply only at render time. */
@@ -6381,7 +6404,7 @@ export function restoredActivityFold(
 	items: AdapterActivityInput[],
 	ctx: AdapterContext,
 	roundFold?: AdapterRoundFold,
-): { end: number; visibleSuffix?: number; stepOwners?: readonly number[] } | undefined {
+): { end: number; visibleSuffix?: number; stepCounts?: readonly number[] } | undefined {
 	if (foldsActivityByDefault(items, ctx, roundFold)) return { end: items.length };
 	let remaining = ADAPTER_ACTIVITY_MAX_VISIBLE;
 	let end = items.length;
@@ -6406,12 +6429,11 @@ export function restoredActivityFold(
 			if (blocks.length > 1) {
 				const { steps, owners } = restoredReasoningSteps(blocks);
 				rows = steps.length || 1;
-				if (rows > remaining)
-					return {
-						end,
-						visibleSuffix: remaining,
-						stepOwners: owners.slice(-remaining).map((i) => start + i),
-					};
+				if (rows > remaining) {
+					const stepCounts = blocks.map(() => 0);
+					for (const owner of owners) stepCounts[owner]++;
+					return { end, visibleSuffix: remaining, stepCounts };
+				}
 			} else {
 				const text = canonicalReasoningRunText(blocks);
 				rows = (ctx.resolveReasoningSegments ?? parseReasoningSegments)(text).length || 1;

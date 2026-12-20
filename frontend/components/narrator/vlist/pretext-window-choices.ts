@@ -24,6 +24,8 @@ interface BlockChoice {
 	keepTeamCard?: boolean;
 	/** Visible rows kept in a warm trace's leading 'earlier' control. */
 	visibleSuffix?: number;
+	/** Original body preference and step range, not a copy of the run text. */
+	restoredSteps?: { count: number; offset: number; runId?: string };
 }
 
 interface WindowChoices {
@@ -195,29 +197,38 @@ export function prepareWindowChoices(
 		shareFold(
 			items: readonly { msg: NarratorMsg; blockIndex: number }[],
 			visibleSuffix?: number,
-			stepOwners?: readonly number[],
+			stepCounts?: readonly number[],
 		) {
 			if (!restoring) return;
 			const first = items[0];
 			const prefix = next.blocks.get(first.msg.id)?.[first.blockIndex];
 			if (!prefix) return;
-			for (const [index, item] of items.entries()) {
+			const start = items.length - (stepCounts?.length ?? 0);
+			const head = items[start];
+			const runId = head && next.blocks.get(head.msg.id)?.[head.blockIndex]?.id;
+			const hidden = stepCounts
+				? stepCounts.reduce((sum, n) => sum + n, 0) - (visibleSuffix ?? 0)
+				: 0;
+			let offset = 0;
+			for (const [i, item] of items.entries()) {
 				const choice = next.blocks.get(item.msg.id)?.[item.blockIndex];
 				if (!choice) continue;
 				choice.batch = prefix.batch;
-				// A missing card can split a reasoning run at any block. Remember
-				// the visible steps per source, never the joined text or prior window.
-				choice.visibleSuffix = visibleSuffix == null ? undefined : 0;
-				if (!stepOwners && index === items.length - 1) choice.visibleSuffix = visibleSuffix;
-			}
-			for (const index of stepOwners ?? []) {
-				const item = items[index];
-				const choice = next.blocks.get(item.msg.id)?.[item.blockIndex];
-				if (choice) choice.visibleSuffix = (choice.visibleSuffix ?? 0) + 1;
+				if (visibleSuffix == null) continue;
+				const count = stepCounts?.[i - start];
+				if (count == null) {
+					choice.visibleSuffix = i === items.length - 1 ? visibleSuffix : 0;
+					continue;
+				}
+				choice.restoredSteps = { count, offset, runId };
+				choice.visibleSuffix = Math.max(0, offset + count - Math.max(offset, hidden));
+				offset += count;
 			}
 		},
 		visibleSuffix: (messageId: string, index: number) =>
 			next.blocks.get(messageId)?.[index]?.visibleSuffix,
+		restoredSteps: (messageId: string, index: number) =>
+			next.blocks.get(messageId)?.[index]?.restoredSteps,
 		layoutBatch: (messageId: string, index: number) =>
 			next.blocks.get(messageId)?.[index]?.batch ?? (messageId === STREAMING_MESSAGE_ID ? -1 : 0),
 		occurrence: (messageId: string, index: number) =>
