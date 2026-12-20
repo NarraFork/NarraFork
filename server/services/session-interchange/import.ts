@@ -52,6 +52,11 @@ import {
 	narrators,
 	narratorToolCalls,
 } from "../../db/schema";
+import {
+	measureMessageCharacters,
+	measureSerializedCharacters,
+	measureSummaryCharacters,
+} from "../../lib/context-characters";
 import { AppError } from "../../lib/errors";
 import { generateId } from "../../lib/id";
 import { logger } from "../../lib/logger";
@@ -427,6 +432,18 @@ async function insertRows(
 ): Promise<void> {
 	for (const batch of batches(rows)) {
 		signal?.throwIfAborted();
+		// Measure the final, clamped payloads in bounded batches before taking the write lock.
+		for (const { message, toolCalls } of batch) {
+			message.contextCharsJson = measureMessageCharacters(
+				message.role,
+				message.contentJson,
+				message.contentText,
+			);
+			for (const call of toolCalls) {
+				call.inputChars = measureSerializedCharacters(call.inputJson);
+				call.outputChars = measureSerializedCharacters(call.outputJson);
+			}
+		}
 		dbTransactionWithSeqFloor(narratorId, (tx) => {
 			for (const row of batch) {
 				tx.insert(narratorMessages).values(row.message).run();
@@ -466,6 +483,7 @@ function finalizeNarrator(narratorId: string, rows: Insertable[]): void {
 		writeRuntimeCountersSync(tx, narratorId, [exactly("message_count", refs?.n ?? 0)]);
 		tx.update(narrators)
 			.set({
+				contextSummaryChars: measureSummaryCharacters(summary),
 				lastMessageAt: last,
 				updatedAt: new Date().toISOString(),
 			})

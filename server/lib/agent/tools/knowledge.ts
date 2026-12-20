@@ -1,7 +1,10 @@
 import { z } from "zod/v4";
 import type { Principal } from "../../../services/knowledge-acl";
 import { knowledgeAcl } from "../../../services/knowledge-acl";
-import { knowledgeBranchService } from "../../../services/knowledge-branch-service";
+import {
+	knowledgeBranchService,
+	knowledgeDiffPreview,
+} from "../../../services/knowledge-branch-service";
 import { knowledgeService } from "../../../services/knowledge-service";
 import { ForbiddenError, NotFoundError } from "../../errors";
 import { logger } from "../../logger";
@@ -160,7 +163,7 @@ function knowledgeReadLogId(value: string): string {
 export const knowledgeReadTool: ToolDefinition = {
 	name: "KnowledgeRead",
 	description:
-		"Read knowledge by exactly one of entryId (global entry) or personalEntryId (your personal entry from KnowledgeSearch/KnowledgeLibrary, including unpublished standalone entries). Publication is never required for personal reads. personalEntryId returns that exact personal version and cannot be combined with useDraft:false. By default, if YOU have an active personal version of the entry that is up to date with main, its content is returned (your working copy). If your personal version has DRIFTED behind the latest main, the current global version is returned instead, with a diff and a hint to rebase via KnowledgeEdit. Pass useDraft:false to always read the committed global version. Access is checked against the current user's clearance and tags; entries you cannot access return as not found.",
+		"Read knowledge by exactly one of entryId (global entry) or personalEntryId (your personal entry from KnowledgeSearch/KnowledgeLibrary, including unpublished standalone entries). Publication is never required for personal reads. personalEntryId returns that exact personal version and cannot be combined with useDraft:false. By default, if YOU have an active personal version of the entry that is up to date with main, its content is returned (your working copy). If your personal version has DRIFTED behind the latest main, the current global version is returned instead, with a hint to rebase via KnowledgeEdit and a diff when available. Pass useDraft:false to always read the committed global version. Access is checked against the current user's clearance and tags; entries you cannot access return as not found.",
 	parameters: z.object({
 		entryId: z
 			.string()
@@ -270,33 +273,47 @@ export const knowledgeReadTool: ToolDefinition = {
 			let isDraft = false;
 			let drifted = false;
 			let versionsBehind = 0;
+			let diffUnavailable: string | undefined;
 			if (useDraft !== false && principal.userId) {
 				stage = "draft_drift";
-				const drift = await knowledgeBranchService.getDraftDrift(principal, entryId);
+				const drift = await knowledgeBranchService.getDraftDrift(principal, entryId, {
+					signal: ctx.signal,
+				});
 				if (drift.hasDraft) {
 					if (drift.drifted) {
 						// Show main; surface the personal version as a diff + rebase hint.
 						drifted = true;
 						versionsBehind = drift.versionsBehind;
 						stage = "draft_diff";
-						const diff = await knowledgeBranchService.getDraftDiff(
-							principal,
-							drift.draftId,
-							{ against: "current" },
-							{ signal: ctx.signal },
+						const preview = await knowledgeDiffPreview(
+							knowledgeBranchService.getDraftDiff(
+								principal,
+								drift.draftId,
+								{ against: "current" },
+								{ signal: ctx.signal },
+							),
+							ctx.signal,
 						);
-						// Cap the diff independently so a huge delta can't blow up the context.
-						const cappedDiff =
-							diff.unified.length > KNOWLEDGE_READ_MAX_CHARS
-								? `${diff.unified.slice(0, KNOWLEDGE_READ_MAX_CHARS)}\n…[diff truncated]`
-								: diff.unified;
 						banner =
 							`\n> ⚠️ You have a personal version of this entry, but the global main has advanced since it was created` +
 							`${versionsBehind > 0 ? ` (${versionsBehind} revision${versionsBehind === 1 ? "" : "s"} ahead)` : ""}.` +
-							` Showing the CURRENT main version below. Your personal version is shown as a diff against main.` +
-							` Next step: rebase it onto main via KnowledgeEdit (action "rebase"), then review the merged result.` +
-							`\n>\n> Diff (main → your personal version):\n\`\`\`diff\n${cappedDiff}\n\`\`\``;
-						body = mainBody;
+							` Showing the CURRENT main version below.`;
+						const rebaseHint = ` Rebase your personal version onto main via KnowledgeEdit (action "rebase"), then review the merged result.`;
+						if (preview.diff === null) {
+							diffUnavailable = preview.diffUnavailable;
+							banner +=
+								diffUnavailable === "KNOWLEDGE_DIFF_LIMIT"
+									? " Diff unavailable: the change is too large to compare. Split it before rebasing."
+									: " Diff unavailable: the comparison failed. Try again later.";
+							banner += rebaseHint;
+						} else {
+							// Cap the diff independently so a huge delta can't blow up the context.
+							const cappedDiff =
+								preview.diff.length > KNOWLEDGE_READ_MAX_CHARS
+									? `${preview.diff.slice(0, KNOWLEDGE_READ_MAX_CHARS)}\n…[diff truncated]`
+									: preview.diff;
+							banner += `${rebaseHint}\n>\n> Diff (main → your personal version):\n\`\`\`diff\n${cappedDiff}\n\`\`\``;
+						}
 					} else {
 						// Not drifted → keep shadowing the personal version (the intended working-copy view).
 						stage = "draft";
@@ -324,10 +341,12 @@ export const knowledgeReadTool: ToolDefinition = {
 					keywords,
 					isDraft,
 					truncated,
-					drift: { drifted, versionsBehind },
+					drift: { drifted, versionsBehind, ...(diffUnavailable ? { diffUnavailable } : {}) },
 				},
 			};
 		} catch (err) {
+			ctx.signal.throwIfAborted();
+			if (err instanceof DOMException && err.name === "AbortError") throw err;
 			// Deliberately does NOT distinguish "no such id" from "no permission": telling the caller
 			// which one it is leaks the existence of entries they may not see.
 			if (err instanceof NotFoundError || err instanceof ForbiddenError) {

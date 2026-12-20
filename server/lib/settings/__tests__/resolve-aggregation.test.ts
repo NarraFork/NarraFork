@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
 	DEFAULTS,
+	getModelContextWindow,
 	purgeStaleAgentModelRefs,
 	resolveAggregation,
 	resolveEffectiveModel,
@@ -88,6 +89,32 @@ describe("resolveAggregation", () => {
 		if (settings.agent) settings.agent.disabledProviders = ["provA"];
 
 		expect(resolveAggregation(AGG_ID, "provA")).toBe("provB:model");
+	});
+
+	test("window lookup skips disabled members without consuming a balanced turn", () => {
+		const id = "compact-window-balanced";
+		const ref = `__agg__:${id}`;
+		settings.agent.modelAggregations = [
+			{
+				id,
+				name: "Window",
+				routingMode: "balanced",
+				models: ["first:old-model", "anthropic:claude-haiku-4-5", "third:other-model"],
+			},
+		];
+		const before = getModelContextWindow(ref, "__agg__");
+		settings.agent.disabledProviders = ["first"];
+		const expected = getModelContextWindow("claude-haiku-4-5", "anthropic");
+		expect(before).not.toBe(expected);
+		expect(getModelContextWindow(ref, "__agg__")).toBe(expected);
+		expect(resolveAggregation(id)).toBe("anthropic:claude-haiku-4-5");
+		expect(getModelContextWindow(id, "__agg__")).toBe(expected);
+		expect(resolveAggregation(id)).toBe("third:other-model");
+		settings.agent.disabledProviders = ["first", "anthropic", "third"];
+		settings.agent.defaultModel = "anthropic-alt:claude-haiku-4-5";
+		expect(getModelContextWindow(ref, "__agg__")).toBe(
+			getModelContextWindow("claude-haiku-4-5", "anthropic-alt"),
+		);
 	});
 
 	test("balanced mode keeps a session pinned via sticky provider", () => {
