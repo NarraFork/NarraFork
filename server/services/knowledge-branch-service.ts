@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { applyPatch, createPatch, structuredPatch } from "diff";
 import { eq } from "drizzle-orm";
 import { activeDatabaseBackend, db } from "../db";
 import {
@@ -9,6 +8,7 @@ import {
 	knowledgeSubmissions,
 } from "../db/schema";
 import { readQuery, readQueryFirst } from "../db/worker-read";
+import { runDiffTask } from "../lib/diff-worker/client";
 import { AppError, NotFoundError, ValidationError } from "../lib/errors";
 import { eventBus } from "../lib/event-bus";
 import { generateId } from "../lib/id";
@@ -709,22 +709,24 @@ async function getDraftDiff(
 ) {
 	const draft = await loadOwnDraft(principal, draftId, readOptions);
 	const against = opts.against ?? "current";
-	let oldContent: string;
-	let oldLabel: string;
-	if (against === "current") {
-		oldContent = await currentMainContentOf(draft.entryId, readOptions);
-		oldLabel = "current";
-	} else {
-		oldContent = await baseContentOf(draft.baseRevisionId, readOptions);
-		oldLabel = "base";
-	}
-	const patch = structuredPatch("entry", "entry", oldContent, draft.content, oldLabel, "draft");
+	const oldContent =
+		against === "current"
+			? await currentMainContentOf(draft.entryId, readOptions)
+			: await baseContentOf(draft.baseRevisionId, readOptions);
 	return {
 		draftId,
 		against,
 		baseRevisionId: draft.baseRevisionId,
-		hunks: patch.hunks,
-		unified: createPatch("entry", oldContent, draft.content, oldLabel, "draft"),
+		...(await runDiffTask(
+			{
+				kind: "knowledge-diff",
+				base: oldContent,
+				proposed: draft.content,
+				oldLabel: against,
+				newLabel: "draft",
+			},
+			readOptions,
+		)),
 	};
 }
 
@@ -902,18 +904,13 @@ async function rebaseDraft(
 	const currentMain = entry.currentContent ?? "";
 	const proposed = draft.content;
 
-	let merged: string | false;
-	if (strategy === "theirs") {
-		// Take main verbatim: the author's delta is intentionally dropped, so there is
-		// nothing to merge and no conflict is possible.
-		merged = currentMain;
-	} else if (baseContent === currentMain) {
-		merged = proposed;
-	} else {
-		// Three-way merge: re-apply the author's delta (base→proposed) onto current main.
-		const patch = createPatch("entry", baseContent, proposed, "base", "proposed");
-		merged = applyPatch(currentMain, patch);
-	}
+	const merged =
+		strategy === "theirs"
+			? currentMain
+			: await runDiffTask(
+					{ kind: "knowledge-merge", base: baseContent, proposed, currentMain },
+					readOptions,
+				);
 
 	if (merged === false) {
 		// Conflict: do not touch the draft; surface three-way content for manual redo.
@@ -1388,14 +1385,10 @@ async function approveAndMerge(
 	const currentMain = entry.currentContent ?? "";
 	const proposed = sub.proposedContent;
 
-	// Fast path: main hasn't moved since the draft's base → proposed becomes new main directly.
-	let merged: string | false;
-	if (baseContent === currentMain) {
-		merged = proposed;
-	} else {
-		const patch = createPatch("entry", baseContent, proposed, "base", "proposed");
-		merged = applyPatch(currentMain, patch);
-	}
+	const merged = await runDiffTask(
+		{ kind: "knowledge-merge", base: baseContent, proposed, currentMain },
+		readOptions,
+	);
 
 	if (merged === false) {
 		// Conflict: cannot auto-merge. Mark and surface three-way content for manual resolve.
@@ -1882,7 +1875,10 @@ async function getSubmission(
 ) {
 	const { sub } = await loadViewableSubmission(principal, submissionId, readOptions);
 	const baseContent = await baseContentOf(sub.baseRevisionId, readOptions);
-	const unified = createPatch("entry", baseContent, sub.proposedContent, "base", "proposed");
+	const unified = await runDiffTask(
+		{ kind: "knowledge-patch", base: baseContent, proposed: sub.proposedContent },
+		readOptions,
+	);
 	return { ...sub, diff: unified };
 }
 
@@ -1928,7 +1924,10 @@ async function getSubmissionForViewer(
 		readOptions,
 	);
 	const baseContent = await baseContentOf(sub.baseRevisionId, readOptions);
-	const diff = createPatch("entry", baseContent, sub.proposedContent, "base", "proposed");
+	const diff = await runDiffTask(
+		{ kind: "knowledge-patch", base: baseContent, proposed: sub.proposedContent },
+		readOptions,
+	);
 
 	// Target rows: reuse what the authority check loaded; a submitter without authority still
 	// needs them for the (separately gated) display fields.

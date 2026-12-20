@@ -279,9 +279,12 @@ export const knowledgeReadTool: ToolDefinition = {
 						drifted = true;
 						versionsBehind = drift.versionsBehind;
 						stage = "draft_diff";
-						const diff = await knowledgeBranchService.getDraftDiff(principal, drift.draftId, {
-							against: "current",
-						});
+						const diff = await knowledgeBranchService.getDraftDiff(
+							principal,
+							drift.draftId,
+							{ against: "current" },
+							{ signal: ctx.signal },
+						);
 						// Cap the diff independently so a huge delta can't blow up the context.
 						const cappedDiff =
 							diff.unified.length > KNOWLEDGE_READ_MAX_CHARS

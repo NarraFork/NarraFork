@@ -2285,6 +2285,7 @@ async function performGracefulShutdown(
 				),
 				import("./lib/share-preview-html").then((owner) => owner.closeSharePreviewHtmlWorkers()),
 				import("./lib/agent/request-json").then((owner) => owner.closeRequestJsonWorkers()),
+				import("./lib/diff-worker/client").then((owner) => owner.closeDiffWorkers()),
 				import("./lib/agent/structural/worker-client").then((owner) =>
 					owner.closeStructuralWorkers(),
 				),

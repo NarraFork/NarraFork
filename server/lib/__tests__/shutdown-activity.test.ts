@@ -341,6 +341,9 @@ describe("main shutdown wiring without booting the server", () => {
 		expect(gitStep).toContain("owner.closeGitCurrentBaselineWorkers()");
 		expect(gitStep).toContain("owner.closeGitLineStatsWorkers()");
 		expect(gitStep).toContain("owner.closeGitStagingWorkers()");
+		expect(shutdown.slice(position("computeWorkers.close"), git)).toContain(
+			"owner.closeDiffWorkers()",
+		);
 		expect(gitStep).toContain("35_000");
 		const historical = position("toolInputHistoryWorkers.close");
 		expect(position("modelHistoryWorkers.close")).toBeLessThan(historical);

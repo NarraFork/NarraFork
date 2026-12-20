@@ -7,8 +7,13 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import { changeLineStats, diffHunks, diffMetadata } from "../struct-sed/apply";
-import { DIFF_CONTEXT_LINES, MAX_DIFF_HUNK_LINES, MAX_DIFF_HUNKS } from "../struct-sed/commands";
+import {
+	DIFF_CONTEXT_LINES,
+	MAX_DIFF_EDIT_LENGTH,
+	MAX_DIFF_HUNK_LINES,
+	MAX_DIFF_HUNKS,
+} from "../struct-sed/commands";
+import { changeLineStats, diffHunks, diffMetadata } from "../struct-sed/diff";
 
 function numbered(count: number, prefix = "l"): string[] {
 	return Array.from({ length: count }, (_, i) => `${prefix}${i + 1}`);
@@ -17,6 +22,27 @@ function numbered(count: number, prefix = "l"): string[] {
 describe("diffHunks", () => {
 	test("identical texts produce no diff", () => {
 		expect(diffHunks("a\nb", "a\nb")).toBeNull();
+	});
+
+	test("empty lines, CRLF and final line breaks stay part of the card text", () => {
+		for (const [oldText, newText] of [
+			["", "\n"],
+			["first\n", "first"],
+			["first\r\n\r\nlast", "first\r\nlast"],
+			["α\nβ", "α\n\nβ"],
+		]) {
+			expect(diffHunks(oldText, newText)?.hunks).toEqual([
+				{ oldText, newText, oldStart: 1, newStart: 1 },
+			]);
+		}
+	});
+
+	test("edits separated by a dense block of empty lines keep both original positions", () => {
+		const gap = "\n".repeat(200_000);
+		const result = diffHunks(`a${gap}b`, `A${gap}B`);
+		expect(result?.hunks).toHaveLength(2);
+		expect(result?.hunks[1].oldStart).toBe(gap.length + 1 - DIFF_CONTEXT_LINES);
+		expect(result?.hunks[1].newText).toBe(`${"\n".repeat(DIFF_CONTEXT_LINES)}B`);
 	});
 
 	test("one edit is one hunk with context on both sides", () => {
@@ -81,6 +107,18 @@ describe("diffHunks", () => {
 		const hunk = diffHunks(before.join("\n"), after.join("\n"))?.hunks[0];
 		expect(hunk?.truncated).toBe(true);
 		expect(hunk?.oldText.split("\n")).toHaveLength(MAX_DIFF_HUNK_LINES);
+	});
+
+	test("an over-budget rewrite keeps a single truncated span, not partial hunks", () => {
+		const side = (prefix: string) =>
+			["head", ...numbered(MAX_DIFF_EDIT_LENGTH, prefix), ...numbered(30), `${prefix}end`].join(
+				"\n",
+			);
+		const result = diffHunks(side("before"), side("after"));
+		expect(result?.hunks).toHaveLength(1);
+		expect(result?.hunks[0]).toMatchObject({ truncated: true, oldStart: 1, newStart: 1 });
+		expect(result?.hunks[0].oldText).toContain("head\nbefore1");
+		expect(result?.hunks[0].newText).toContain("head\nafter1");
 	});
 
 	test("an edit at the very start or end clamps its context to the file", () => {

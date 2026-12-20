@@ -47,6 +47,8 @@ anchors:
   - shared/pretext-layout/text-document.ts
   - shared/pretext-layout/text-preview.ts
   - shared/pretext-layout/tool-detail.ts
+  - shared/pretext-layout/tool-detail.test.ts
+  - frontend/components/narrator/vlist/segment-adapter.test.ts
   - shared/pretext-layout/tool-io-projection.ts
   - shared/pretext-layout/turn-usage.ts
   - shared/pretext-layout/typography-css.ts
@@ -102,6 +104,7 @@ verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
 - 图片、媒体、数学：`image-fit.ts` 只用上传时持久化的像素尺寸算盒子；`media-attachment-layout.ts` 固定音视频高度（音频 54+24、视频 200+24）；`katex-geometry.ts` 用 KaTeX 的布局树（不触 DOM）算公式盒子，`math-delimiters.ts` 决定哪些文本算公式（`$..$`、`$$..$$`、`\(..\)`、`\[..\]`）。
 - `math`、`katex`、`latex` 围栏也要被首屏预扫描识别。浏览器在静态页有界等待公式运行时和常用字体；冷态先展示的公式沿用首个槽位，运行时就绪仅在框内补绘，过宽或过高可滚动，不用 DOM 改写行高。测量缓存区分冷态槽与可精确测量的公式。
 - 服务端也在用的部分：`diff-core.ts`（`MAX_DIFF_LINES`=500、`MAX_DIFF_INPUT_CHARS`=240000、从 `bounded-diff.ts` 重导出的 `MAX_WORD_DIFF_CHARS`=4000，`countDiffLineStats` 由[服务端差异 Worker](../platform/workers.md)用于文件工具行数统计）、`text-document.ts`（`TEXT_DOCUMENT_PAGE_CHARS`=8 KiB、`TEXT_DOCUMENT_PACKET_BYTES`=64 KiB，流式工具输入的引用与区间）、`tool-io-projection.ts`（`TOOL_IO_BUDGETS`：叶子 8 KiB、`plan` 类 Markdown 32 KiB、总量 256 KiB、深度 8、数组与对象键各 200；没有字段需要截断时返回原引用）、`reasoning-segments.ts`、`reflection.ts`、`parse-unified-diff.ts`。
+- `segment-adapter.ts:toolDiffStatsFields` 为独立卡片和折叠行读取统计；流式输入不显示。Write、Edit、StructSed 的 `+N -N` 只取结果元数据里成对的有限非负 `linesAdded`、`linesRemoved`（`tool-detail.ts:resolveFileDiffStats`）。旧记录缺值、Worker 未能测量时都省略，不能从输入重算：即使 Edit 入参完整，也不含实际匹配文本和替换次数。详情的差异预览与头部统计相互独立。
 - 工具详情补全时保留首次展示投影的几何约束（含嵌入轨迹的卡片），完整数据只更新对应内容和查看器；不能因完整文本实际较短而收缩已提交的截断外框。
 - `protocol.ts` 定义了布局清单分块传输的消息类型与上限（每块 512 条、总计 50000 条、每块 512 KiB），但在 `server/`、`frontend/` 里没有找到使用它的代码，只能视为预留（未核实）。
 

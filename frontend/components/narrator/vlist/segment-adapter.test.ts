@@ -1,5 +1,7 @@
 import { beforeAll, describe, expect, it } from "bun:test";
+import { encodeToolOutput } from "@shared/agent-protocol/tool-output";
 import { messageBody, rowWithElements } from "@shared/narrator-blocks/message-blocks";
+import { projectToolIO, TOOL_IO_BUDGETS } from "@shared/pretext-layout/tool-io-projection";
 import { segmentMessages } from "../message/message-segments";
 import type { NarratorMsg } from "../narrator-panel-types";
 import { installCanvasStub } from "./measure/test-canvas-stub";
@@ -3983,9 +3985,7 @@ describe("adaptSegment — tool-call header summary", () => {
 // ─────────────────────────────────────────────────────────────────────────────
 // `+N -N` line counts on a tool card / folded row.
 //
-// The adapter is where the figure is RESOLVED (metadata vs. a local Edit diff) and
-// where the streaming suppression lives. Both matter: a figure derived mid-stream
-// races upward and settles on a different number, which reads as a bug.
+// Only settled tool metadata can supply this figure, never the input diff.
 // ─────────────────────────────────────────────────────────────────────────────
 describe("adaptSegment — tool-call `+N -N` line counts", () => {
 	const FILE_CTX: AdapterContext = { lod: 5, resolveToolCategory: () => "file" };
@@ -3994,7 +3994,7 @@ describe("adaptSegment — tool-call `+N -N` line counts", () => {
 		toolName: string,
 		inputJson: unknown,
 		over: Record<string, unknown> = {},
-	): AdapterSegment {
+	): Extract<AdapterSegment, { kind: "tool-run" }> {
 		return {
 			kind: "tool-run",
 			sourceMessages: [],
@@ -4024,13 +4024,57 @@ describe("adaptSegment — tool-call `+N -N` line counts", () => {
 		expect(statsOf(seg)).toEqual({ added: 240, removed: 0 });
 	});
 
-	it("falls back to a local diff for a complete Edit input", () => {
-		const seg = fileSeg("Edit", {
-			file_path: "/a.ts",
-			old_string: "a\nb\nc",
-			new_string: "a\nB\nc",
+	it("keeps missing counts unknown on cards and folded rows after output projection", async () => {
+		const { adaptActivityUnit } = await import("./segment-adapter");
+		const edit = { file_path: "/a.ts", old_string: "one", new_string: "two", replace_all: true };
+		const applied = { diskOutcome: "applied", startLine: 1 };
+		const long = "x".repeat(TOOL_IO_BUDGETS.leaf + 1);
+		for (const [name, input, metadata] of [
+			["Edit", edit, { ...applied, historyStatus: "disabled" }],
+			["Edit", edit, { ...applied, fileChangeEvidence: { grade: "legacy_unverified" } }],
+			["Edit", { ...edit, file_path: "spec://a.ts" }, { specPath: "a.ts", startLine: 1 }],
+			["Edit", { ...edit, old_string: "" }, applied],
+			["Edit", { ...edit, replace_all: false }, undefined],
+			["Edit", { ...edit, new_string: long }, undefined],
+			["Edit", { ...edit, old_string: long }, undefined],
+			["Write", { file_path: "/a.ts", content: "one\ntwo" }, applied],
+			["StructSed", { command: "delete", address: "1,2" }, applied],
+		] as const) {
+			const options = { leafBudget: TOOL_IO_BUDGETS.broadcastLeaf };
+			const outputJson = projectToolIO(encodeToolOutput(long, { metadata }), options);
+			const seg = fileSeg(name, projectToolIO(input, options), { outputJson });
+			const card = adaptSegment(seg, FILE_CTX)[0]!;
+			expect(card.data).toMatchObject({ toolName: name });
+			expect(card.data).not.toHaveProperty("diffStats");
+			const trace = adaptActivityUnit([{ kind: "tool", ...seg.items[0]! }], "act", {
+				...FILE_CTX,
+				lod: 2,
+			});
+			const [row] = (trace.data as { items: unknown[] }).items;
+			expect(row).toMatchObject({ toolName: name });
+			expect(row).not.toHaveProperty("diffStats");
+		}
+	});
+
+	it("preserves a measured replace_all count when the projected text is truncated", async () => {
+		const { adaptActivityUnit } = await import("./segment-adapter");
+		const metadata = { linesAdded: 2, linesRemoved: 2 };
+		const outputJson = projectToolIO(encodeToolOutput("x".repeat(9_000), { metadata }), {
+			leafBudget: TOOL_IO_BUDGETS.leaf,
 		});
-		expect(statsOf(seg)).toEqual({ added: 1, removed: 1 });
+		expect(outputJson).toMatchObject({ _text: { _truncated: true }, _metadata: metadata });
+		const seg = fileSeg(
+			"Edit",
+			{ old_string: "one", new_string: "two", replace_all: true },
+			{ outputJson },
+		);
+		const expected = { added: 2, removed: 2 };
+		expect(statsOf(seg)).toEqual(expected);
+		const trace = adaptActivityUnit([{ kind: "tool", ...seg.items[0]! }], "act", {
+			...FILE_CTX,
+			lod: 2,
+		});
+		expect((trace.data as { items: unknown[] }).items[0]).toMatchObject({ diffStats: expected });
 	});
 
 	it("omits the field for a Write with no metadata (no baseline to diff against)", () => {
@@ -4044,11 +4088,8 @@ describe("adaptSegment — tool-call `+N -N` line counts", () => {
 		expect(statsOf(fileSeg("Bash", { command: "ls" }), bashCtx)).toBeUndefined();
 	});
 
-	/**
-	 * While the input streams, `old_string`/`new_string` are still arriving, so any
-	 * figure would change with every chunk. It appears once the call settles.
-	 */
-	it("suppresses the figure while the input is still streaming", () => {
+	it("suppresses explicit metadata until the streaming input settles", () => {
+		const _metadata = { linesAdded: 2, linesRemoved: 3 };
 		// Streaming-ness is carried by the `_streamingChars` MARKER, not by the status:
 		// a partially-arrived input has it, and the persisted payload that replaces it
 		// does not. So the marker is what must gate the figure.
@@ -4058,16 +4099,11 @@ describe("adaptSegment — tool-call `+N -N` line counts", () => {
 			new_string: "a\nB\nc",
 			_streamingChars: 42,
 		};
-		expect(statsOf(fileSeg("Edit", partial, { status: "streaming" }))).toBeUndefined();
-		// Even a marker on an otherwise-terminal row suppresses it: the input is still
-		// the in-flight one, so its counts are provisional.
-		expect(statsOf(fileSeg("Edit", partial, { status: "success" }))).toBeUndefined();
-		// The settled payload — same edit, marker gone — does carry the figure.
+		expect(statsOf(fileSeg("Edit", partial, { status: "streaming", _metadata }))).toBeUndefined();
+		// Even on a terminal row the marker suppresses the figure until the input settles.
+		expect(statsOf(fileSeg("Edit", partial, { _metadata }))).toBeUndefined();
 		const { _streamingChars: _drop, ...settled } = partial;
-		expect(statsOf(fileSeg("Edit", settled, { status: "success" }))).toEqual({
-			added: 1,
-			removed: 1,
-		});
+		expect(statsOf(fileSeg("Edit", settled, { _metadata }))).toEqual({ added: 2, removed: 3 });
 	});
 });
 

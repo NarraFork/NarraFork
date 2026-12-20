@@ -131,6 +131,7 @@ export const knowledgeReviewTool: ToolDefinition = {
 					const result = await knowledgeBranchService.getSubmission(
 						principal,
 						a.submissionId as string,
+						{ signal: ctx.signal },
 					);
 					return {
 						...jsonOut("Submission detail", result),
@@ -157,6 +158,7 @@ export const knowledgeReviewTool: ToolDefinition = {
 						principal,
 						a.submissionId as string,
 						parsed.data,
+						{ signal: ctx.signal },
 					);
 					return {
 						...jsonOut(`Review: ${action}`, result),

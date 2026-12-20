@@ -4,6 +4,12 @@ title: Worker 隔离
 summary: 哪些工作放 Worker/子进程，Worker 故障时不得回退主线程的规则。
 anchors:
   - server/lib/worker-runtime/
+  - server/lib/diff-worker/client.ts
+  - server/lib/diff-worker/compute.ts
+  - server/lib/diff-worker/protocol.ts
+  - server/lib/diff-worker/worker.ts
+  - server/lib/diff-worker/client.test.ts
+  - server/lib/diff-worker/worker.compiled.test.ts
   - server/lib/db-worker/pool.ts
   - server/lib/db-worker/scheduling.ts
   - server/lib/db-worker/read-scope.ts
@@ -45,7 +51,7 @@ keywords:
   - inlineFallback
   - Worker 隔离不可降级
 status: draft
-verified_at: 362366a43d835ef9d6e21eeda4e8bb716c82e41e
+verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
 ---
 # Worker 隔离
 
@@ -70,6 +76,7 @@ verified_at: 362366a43d835ef9d6e21eeda4e8bb716c82e41e
 - SQLite 手动完整性检查使用单独的只读子进程。扫描本身不设截止时间，按任务 ID 取消或关服时才要求提前退出，必须确认退出后才能接新任务；输出超限则中止并报告无法判断。见[实例锁、完整性与重启恢复](instance-recovery.md)。
 - 守卫测试 `tests/worker-main-thread-fallback.guard.test.ts` 用 AST 扫描 `server/frontend/shared/scripts` 等目录（跳过测试文件）：已退役的 `inlineFallback` 等标识不得回到生产代码；Worker 客户端不得 import 或调用重活实现；ORM Worker 错误路径不得执行原查询；大纲 Worker 的 catch 里不得调用 `inlineValues`；脑图冷缓存只用占位而不在 UI 线程测量；Monaco 在暴露编辑器服务前装上严格失败边界；并检查 CLAUDE.md 里该规则的措辞仍在。
 - Recall 的 PG 原始 TEXT 正文/工具 JSON 使用 `db-worker/recall-pg-projection-client.ts` 隔离投影，不在服务线程解析大 JSON，也不通过 jsonb 转换丢失 codec 可保存的转义字符。准入限制并发 2、排队 0，先准入再读有界源；取消/超时若 SQL 尚未结束，配额持续保留到 SQL settle 与 Worker exit 都确认，故障不在主线程重算。该读路径不改变现有 PG 写入/生成列表达式的字符约束。 SQLite 侧 Recall 的会话、原文、工具页、`recallToolCallList` 与 `recallOverview` 都是 `domain-protocol.ts` 登记的 worker-required 领域读（入参在协议里逐字段校验）；PG 侧凡是带 `recall_summary_input` 的查询（会话工具摘要、`list_tool_calls`、overview 的提问/提交锚点）都经该投影 Worker 解析工具输入。
+- 服务端共用差异池（`lib/diff-worker/client.ts`）：[知识库](../kb/knowledge-base.md)的展示与合并、[StructSed、Write/Edit](../agent/tools/file-tools.md) 与文件写入行数统计使用同一惰性 `WorkerPool`。并发 2，排队最多 16 项、32 MiB（UTF-16 估计加固定开销），单任务文本最多 400 万字符，回复 JSON 最多 16 MiB；空闲 30 秒回收。排队、启动与计算共用最长 5 秒的截止时间；取消或超时先通知调用方并请求停线程，实际退出前仍占名额，不能再借出。`diffWorkerStats()` 给出池状态与上次完成任务的分段耗时。`NARRAFORK_DISABLE_DIFF_WORKER=1` 禁用新任务；创建、启动、计算或协议失败不在主线程重算。`main.ts` 关服时关闭准入、终止任务并等退出。
 - 其他使用 `WorkerPool` 的地方：gen-ui 编译、git 行统计、大纲文本编辑、编辑器文档任务、前缀快照、历史重写、token 重算等（`grep WorkerPool server`）。
 - 其他隔离形态：只读完整性探测与快照构建用独立子进程，在 `server/index.ts` 中于 `./main` 之前分流；启动状态页用 Worker 线程。
 - 发送附件的稳定 SHA256 由 `attachment-digest-worker.ts` 计算，客户端限制并发、排队、字节、超时和取消；上传 stage 保存摘要以便已消费后的提交对账。Worker 创建、就绪、执行、退出、禁用或超时失败均明确失败，不在 HTTP 主线程重算；入口也登记到编译清单并有真实编译产物测试。
