@@ -221,6 +221,11 @@ export async function parseGitChangelistCli(args: readonly string[]): Promise<Gi
 
 export async function runGitChangelistCli(argv: readonly string[] = process.argv): Promise<number> {
 	try {
+		// The compiled executable re-enters here, before any server or database startup.
+		if (argv.length === 4 && argv[3] === "--internal-diff-worker" && process.send) {
+			await import("./git-staging-diff-worker");
+			return 0;
+		}
 		const request = await parseGitChangelistCli(argv.slice(3));
 		const result = await executeGitStagingWork(request);
 		process.stdout.write(`${JSON.stringify({ ok: true, result })}\n`);

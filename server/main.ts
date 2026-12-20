@@ -2285,6 +2285,7 @@ async function performGracefulShutdown(
 				),
 				import("./lib/share-preview-html").then((owner) => owner.closeSharePreviewHtmlWorkers()),
 				import("./lib/agent/request-json").then((owner) => owner.closeRequestJsonWorkers()),
+				import("./lib/diff-worker/client").then((owner) => owner.closeDiffWorkers()),
 				import("./lib/agent/structural/worker-client").then((owner) =>
 					owner.closeStructuralWorkers(),
 				),
@@ -2309,6 +2310,9 @@ async function performGracefulShutdown(
 						owner.closeGitCurrentBaselineWorkers(),
 					),
 					import("./services/git-line-stats").then((owner) => owner.closeGitLineStatsWorkers()),
+					import("./services/git-staging-lists-service").then((owner) =>
+						owner.closeGitStagingWorkers(),
+					),
 				]);
 				const failures = results.flatMap((result) =>
 					result.status === "rejected" ? [result.reason] : [],

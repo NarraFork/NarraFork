@@ -372,7 +372,7 @@ export const knowledgeEditTool: ToolDefinition = {
 				case "save":
 					return await editSave(principal, a);
 				case "rebase":
-					return await editRebase(principal, a);
+					return await editRebase(principal, a, ctx.signal);
 				case "publish":
 					return await editPublish(principal, a);
 				case "my_submissions":
@@ -495,10 +495,14 @@ async function editSave(principal: Principal, a: Record<string, unknown>): Promi
 	};
 }
 
-async function editRebase(principal: Principal, a: Record<string, unknown>): Promise<ToolResult> {
+async function editRebase(
+	principal: Principal,
+	a: Record<string, unknown>,
+	signal: AbortSignal,
+): Promise<ToolResult> {
 	const draftId = (a.personalEntryId as string) || (await resolveLinkedDraftId(principal, a));
 	if (!draftId) return deny("rebase requires 'personalEntryId' or 'entryId'.");
-	const res = await knowledgeBranchService.rebaseDraft(principal, draftId);
+	const res = await knowledgeBranchService.rebaseDraft(principal, draftId, {}, { signal });
 	if (res.ok) {
 		return {
 			output: res.rebased

@@ -1,11 +1,11 @@
 import { expect, spyOn, test } from "bun:test";
-import { createTwoFilesPatch } from "diff";
 import {
 	type GitStagingDiff,
 	type GitStagingUnit,
 	GIT_STAGING_LIMITS as LIMITS,
 } from "../../../shared/git-staging-lists";
 import { parseUnifiedDiff } from "../../../shared/pretext-layout/parse-unified-diff";
+import { formatUnifiedPatch } from "../../lib/unified-patch";
 import {
 	materializeTextOwnership,
 	splitOwnershipLines,
@@ -87,9 +87,8 @@ function fixture(
 			needsReview: false,
 		}));
 	const selectedText = materializeTextOwnership(ownership, { groupIds: ["selected"] });
-	const diff = createTwoFilesPatch("f", "f", baseText, selectedText, "HEAD", "selected", {
-		context: 3,
-	});
+	const hunks = Bun.diff.hunks(baseText, selectedText, { context: 3 });
+	const diff = formatUnifiedPatch(hunks, "f", "f", "HEAD", "selected");
 	return { ownership, units, selectedText, diff, listId: "selected" };
 }
 
@@ -174,6 +173,23 @@ for (const edit of [
 		);
 		expect(mappings[0].rows.every((line) => line.type !== "context")).toBe(true);
 	});
+
+test("headers preserve names, structural-only previews and zero-length hunk coordinates", () => {
+	const path = "资料/a b.txt";
+	const empty = formatUnifiedPatch([], path, path, "HEAD", "selected");
+	expect(empty).toBe(
+		`Index: ${path}\n${"=".repeat(67)}\n--- ${path}\tHEAD\n+++ ${path}\tselected\n`,
+	);
+	const renamed = 'b\t"file"\n@@ -2 +2 @@';
+	const created = formatUnifiedPatch(Bun.diff.hunks("", "新"), path, renamed, "HEAD", "selected");
+	expect(created).not.toContain("Index:");
+	expect(created).toContain("@@ -0,0 +1,1 @@\n+新\n\\ No newline at end of file\n");
+	expect(Bun.diff.parsePatch(created)).toMatchObject([
+		{ oldFileName: path, newFileName: renamed, oldHeader: "HEAD", newHeader: "selected" },
+	]);
+	expect(Bun.diff.applyPatch("", created)).toBe("新");
+	expect(fixture("x\n", [{ start: 0, end: 1, insert: "" }]).diff).toContain("@@ -1,1 +0,0 @@");
+});
 
 test("empty-side hunks preserve line indexes for complete text creation and deletion", () => {
 	for (const input of [

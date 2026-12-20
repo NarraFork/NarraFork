@@ -221,7 +221,7 @@ export function projectGitStagingUnitDiff(input: {
 		if (prefix !== "-" && !matches(selectedText, selected, newLine)) return [];
 		let projection: Projection | undefined;
 		if (prefix === "-") {
-			// createTwoFilesPatch emits removals before additions, as does the shared
+			// Bun.diff emits removals before additions, as does the shared
 			// parser's buffer flush. Reject other ordering instead of guessing rows.
 			if (sawAdded) return [];
 			while (removedAt < removed.length && removed[removedAt].oldEnd <= oldLine) removedAt++;

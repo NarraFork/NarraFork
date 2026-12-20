@@ -44,6 +44,7 @@ export const COMPILED_WORKER_ENTRIES = [
 	"lib/agent/request-json-worker.ts",
 	"lib/agent/structural/worker-entry.ts",
 	"lib/agent/image-generation-response-worker.ts",
+	"lib/diff-worker/worker.ts",
 	"lib/document-preview/worker.ts",
 	"lib/modeltrace/worker.ts",
 	"lib/model-options-worker.ts",

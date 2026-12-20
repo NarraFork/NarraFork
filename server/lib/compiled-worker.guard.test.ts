@@ -164,6 +164,7 @@ const entryOwners: Record<(typeof COMPILED_WORKER_ENTRIES)[number], readonly str
 	"lib/agent/request-json-worker.ts": ["lib/agent/request-json.ts"],
 	"lib/agent/structural/worker-entry.ts": ["lib/agent/structural/worker-client.ts"],
 	"lib/agent/image-generation-response-worker.ts": ["lib/agent/image-generation-response.ts"],
+	"lib/diff-worker/worker.ts": ["lib/diff-worker/client.ts"],
 	"lib/document-preview/worker.ts": ["lib/document-preview/client.ts"],
 	"lib/modeltrace/worker.ts": ["lib/modeltrace/worker-client.ts"],
 	"lib/model-options-worker.ts": ["lib/model-options.ts"],
@@ -264,6 +265,10 @@ test("all registered entry, trusted-eval and process families have explicit comm
 			expect(/\beval:\s*true/.test(text), `${kind}: trusted eval`).toBe(true);
 		else expect(text.includes("URL.createObjectURL"), `${kind}: trusted Blob`).toBe(true);
 	}
+	// The staging diff process is a child of an admitted staging worker, not a second queue.
+	const staging = ownerText(["services/git-staging-diff-process.ts"]);
+	expect(staging).toContain("WorkerHandle.subprocess");
+	expect(staging).not.toContain("Bun.spawn(");
 	const bootstrap = ownerText(["lib/agent/programmatic/bootstrap.ts"]);
 	expect(bootstrap).toContain("WorkerHandle.toString()");
 	for (const { kind, owner, marker } of processOwners) {

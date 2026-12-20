@@ -63,6 +63,7 @@ const { KnowledgeEditor, isKnowledgeEditorSaveShortcut, knowledgeEditorViews } =
 	"./KnowledgeEditor"
 );
 const { SubmissionStatusBadge, SUBMISSION_STATUS_COLOR } = await import("../SubmissionStatusBadge");
+const { SubmissionBody } = await import("../SubmissionBody");
 
 class TestResizeObserver {
 	observe() {}
@@ -289,6 +290,77 @@ describe("KnowledgeEditor", () => {
 		await render(<KnowledgeEditor value="x" onChange={() => {}} />);
 		expect(q("input[type='radio'][value='diff']")).toBeNull();
 		expect(q("input[type='radio'][value='preview']")).not.toBeNull();
+	});
+});
+
+describe("SubmissionBody", () => {
+	test("the raw scroll region follows the selected version and resets when access changes", async () => {
+		const content = {
+			entryId: "entry",
+			currentMainContent: "restricted main text",
+			baseContent: "base\n".repeat(100),
+			proposedContent: "proposal\n".repeat(100),
+			diff: null,
+			diffUnavailable: "KNOWLEDGE_DIFF_LIMIT",
+		};
+		await render(<SubmissionBody submission={content} />);
+		const region = () => document.querySelector<HTMLPreElement>("pre[role='region']");
+		const proposal = region();
+		if (!proposal) throw new Error("missing raw scroll region");
+		expect(proposal.getAttribute("tabindex")).toBe("0");
+		expect(proposal.getAttribute("aria-label")).toBe(knowledgeLocale.conflictYours);
+		expect(pressKey(proposal, { key: "PageDown" }).defaultPrevented).toBe(false);
+		await pickView("base");
+		expect(region()?.getAttribute("aria-label")).toBe(knowledgeLocale.conflictBase);
+		// linkedom has no scrolling layout. Each version gets a fresh native scrollport.
+		expect(region()).not.toBe(proposal);
+		await pickView("main");
+		expect(region()?.getAttribute("aria-label")).toBe(knowledgeLocale.conflictTheirs);
+		expect(region()?.textContent).toBe(content.currentMainContent);
+		await render(<SubmissionBody submission={{ ...content, currentMainContent: null }} />);
+		expect(region()?.getAttribute("aria-label")).toBe(knowledgeLocale.conflictYours);
+		expect(q("input[value='main']")).toBeNull();
+		expect(document.body.textContent).not.toContain(content.currentMainContent);
+		expect(document.body.textContent).not.toContain(knowledgeLocale.conflictTheirs);
+	});
+
+	test("unavailable comparisons show only authorized raw text and never mount a local diff", async () => {
+		const content = {
+			entryId: "entry",
+			currentMainContent: null,
+			baseContent: "base",
+			proposedContent: "# proposal\n<unsafe>",
+			diff: null,
+			diffUnavailable: "KNOWLEDGE_DIFF_LIMIT",
+		};
+		await render(
+			<SubmissionBody
+				submission={{
+					...content,
+					currentMainContent: "main",
+					diff: "patch",
+					diffUnavailable: undefined,
+				}}
+			/>,
+		);
+		expect(q("[data-testid='diff']")?.getAttribute("data-old")).toBe("main");
+		await render(<SubmissionBody submission={content} />);
+		expect(q("[role='status']")?.textContent).toBe(knowledgeLocale.requestDiffLimit);
+		expect(q("pre")?.textContent).toBe(content.proposedContent);
+		expect(q("input[value='main']")).toBeNull();
+		expect(q("[data-testid='diff']")).toBeNull();
+		await pickView("base");
+		expect(q("pre")?.textContent).toBe(content.baseContent);
+		expect(q("[data-testid='diff']")).toBeNull();
+
+		await render(
+			<SubmissionBody
+				submission={{ ...content, entryId: null, diffUnavailable: "DIFF_WORKER_BUSY" }}
+			/>,
+		);
+		expect(q("[role='status']")?.textContent).toBe(knowledgeLocale.requestDiffUnavailable);
+		expect(q("pre")?.textContent).toBe(content.proposedContent);
+		expect(q("input[type='radio']")).toBeNull();
 	});
 });
 

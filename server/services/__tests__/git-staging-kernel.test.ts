@@ -24,6 +24,7 @@ import {
 	GIT_STAGING_LIMITS as LIMITS,
 } from "../../../shared/git-staging-lists";
 import { parseUnifiedDiff } from "../../../shared/pretext-layout/parse-unified-diff";
+import { WorkerHandle } from "../../lib/worker-runtime/lifecycle";
 import * as observer from "../git-changelist-observer";
 import {
 	CHANGELIST_APPLICATION_ID,
@@ -156,9 +157,9 @@ async function legacyObservation(listId: string, publicFlags = true) {
 		store.close();
 	}
 }
-beforeEach(async () => {
+async function initFixture(...initArgs: string[]) {
 	root = await mkdtemp(join(tmpdir(), "nf-dynamic-changelists-"));
-	await git("init", "--quiet", "--initial-branch=main");
+	await git("init", "--quiet", "--initial-branch=main", ...initArgs);
 	await git("config", "user.name", "Fixture");
 	await git("config", "user.email", "fixture@example.test");
 	await git("config", "commit.gpgSign", "false");
@@ -168,7 +169,8 @@ beforeEach(async () => {
 	await git("add", "--", "f", "a", "b");
 	await git("commit", "--quiet", "-m", "Base");
 	kernel = new IndependentGitStagingKernel(root, "workspace");
-});
+}
+beforeEach(() => initFixture());
 afterEach(async () => {
 	for (const restore of restores.splice(0).reverse()) restore();
 	await rm(root, { recursive: true, force: true });
@@ -496,7 +498,11 @@ test("earlier insertions owned by another group preserve later unit versions and
 });
 
 test("grouped commits support reftable branches and detached HEAD", async () => {
-	await git("refs", "migrate", "--ref-format=reftable");
+	// Git 2.47 supports reftable but cannot migrate a repository with existing reflogs.
+	// Exercise the storage format directly, not the host Git's migration support.
+	extras.push(root);
+	await initFixture("--ref-format=reftable");
+	expect(await git("rev-parse", "--show-ref-format")).toBe("reftable");
 	await file("a", "selected\n");
 	await act({ action: "init" });
 	const a = await active();
@@ -597,6 +603,41 @@ test("preview maps selected coordinates after other-group insertions and deletio
 	]);
 	expect(preview.diff).not.toContain("foreign");
 	expect(preview.diff).toContain(" context1");
+});
+
+test("a display diff finishing at its deadline is rejected, not published", async () => {
+	await file("f", "FIRST\ncontext1\ncontext2\nLAST\n");
+	await act({ action: "init" });
+	const listId = await active();
+	const search = spyOn(Bun.diff, "hunks");
+	// The per-file deadline starts after ready. Advance only on the preview response.
+	let now = 0;
+	const clock = spyOn(performance, "now").mockImplementation(() => now);
+	const start = WorkerHandle.subprocess;
+	const delayed: typeof start = (command, options, stop) =>
+		start(
+			command,
+			{
+				...options,
+				ipc(reply, child) {
+					if (reply !== "ready") now = 500;
+					options?.ipc?.(reply, child);
+				},
+			},
+			stop,
+		);
+	const factory = spyOn(WorkerHandle, "subprocess").mockImplementation(delayed);
+	restores.push(() => factory.mockRestore());
+	try {
+		await expect(kernel.diff(listId, { path: "f" })).rejects.toMatchObject({
+			code: "GIT_STAGING_LIMIT",
+		});
+		expect(now).toBe(500);
+		expect(search).not.toHaveBeenCalled();
+	} finally {
+		search.mockRestore();
+		clock.mockRestore();
+	}
 });
 
 test("merged-hunk mappings move explicit units without changing HEAD, worktree or index", async () => {
@@ -1362,6 +1403,33 @@ test("selective A then B commits preserve remaining same-file ownership and unto
 	expect(await git("show", "HEAD:f")).toBe("FIRST\ncontext1\ncontext2\nLAST");
 	expect(await git("diff", "--cached", "--name-only")).toBe("");
 	expect((await kernel.files(b)).files).toEqual([]);
+});
+
+test("a blocked post-commit diff retains the receipt and recovers without repeating Git commit", async () => {
+	await file("f", "FIRST\ncontext1\ncontext2\nLAST\n");
+	await act({ action: "init" });
+	const fromListId = await active(),
+		toListId = await create();
+	const units = (await kernel.diff(fromListId, { path: "f" })).units;
+	await act({ action: "move", fromListId, toListId, unitIds: [units[1].id] });
+	const start = WorkerHandle.subprocess;
+	const block: typeof start = (_command, options, stop) =>
+		start(
+			[process.execPath, "--eval", 'process.on("message", () => Bun.sleepSync(10000))'],
+			options,
+			stop,
+		);
+	const child = spyOn(WorkerHandle, "subprocess").mockImplementation(block);
+	const result = await commit(fromListId).finally(() => child.mockRestore());
+	expect(result.outcome).toBe("partial");
+	expect(result.operationId).toBeDefined();
+	expect(result.commitOid).toBe(await git("rev-parse", "HEAD"));
+	expect(await git("show", "HEAD:f")).toBe("FIRST\ncontext1\ncontext2\nlast");
+	await expect(lstat(join(root, ".git", "index.lock"))).rejects.toMatchObject({ code: "ENOENT" });
+	const recovered = await act({ action: "recover", operationId: result.operationId as string });
+	expect(recovered).toMatchObject({ outcome: "applied", commitOid: result.commitOid });
+	expect(await git("rev-parse", "HEAD")).toBe(result.commitOid as string);
+	expect((await kernel.diff(toListId, { path: "f" })).diff).toContain("+LAST");
 });
 
 test("commit rejects working content changed since the published observation without silently syncing", async () => {

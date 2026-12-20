@@ -25,7 +25,7 @@ import {
 	looksBinary,
 	normalizeLineEndings,
 } from "../lib/agent/tools/encoding";
-import { wholeFileLineStats } from "../lib/agent/tools/file-diff-stats";
+import { requestFileLineStats } from "../lib/agent/tools/file-diff-stats-worker";
 import { getClientIp, isLocalMachineAddress } from "../lib/client-ip";
 import { buildAttachmentDisposition } from "../lib/content-disposition";
 import { requestDocumentAsset, requestDocumentPreview } from "../lib/document-preview/client";
@@ -1249,7 +1249,7 @@ fsRoutes.post("/write", async (c) => {
 				if (!allowed.physicalPath || !localBackend.paths.equals(allowed.physicalPath, target))
 					throw new WriteRefusedError("Authorized file path changed during save");
 			},
-			construct: (before) => {
+			construct: async (before) => {
 				// The one real before drives optimistic locking, EOL/encoding and evidence.
 				// ENOENT alone means absent; permission/IO failures never reach construction.
 				let previousContent: string | null = null;
@@ -1291,9 +1291,10 @@ fsRoutes.post("/write", async (c) => {
 				return {
 					nextBytes,
 					result: { hash: sha256Hex(persistedContent), bytesWritten: nextBytes.byteLength },
-					lineStats: wholeFileLineStats(
-						previousContent === null ? null : normalizeLineEndings(previousContent),
-						normalizeLineEndings(persistedContent),
+					lineStats: await requestFileLineStats(
+						previousContent,
+						persistedContent,
+						c.req.raw.signal,
 					),
 				};
 			},

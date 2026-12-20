@@ -46,7 +46,6 @@
 		"chardet": "^2.2.0",
 		"croner": "^10.0.1",
 		"dayjs": "^1.11.23",
-		"diff": "^8.0.4",
 		"discord.js": "^14.28.1",
 		"dockview-react": "^8.11.1",
 		"drizzle-orm": "^0.45.4",
@@ -172,6 +171,7 @@
 		"tree-sitter-bash"
 	],
 	"overrides": {
+		"diff": "file:./frontend/build/router-log-diff",
 		"katex": "0.18.2",
 		"prosemirror-view": "1.42.3",
 		"undici": "6.29.1"
