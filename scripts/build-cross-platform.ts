@@ -76,7 +76,9 @@ process.env.NF_BUILD_ALPHA_FRONTEND = alphaFrontend ? "1" : "0";
 console.log(
 	`Backend build profile: ${BUILD_PROFILE.name}; version: ${VERSION}; strict validation: ${releaseCi}`,
 );
-console.log(`Backend compile flags: ${BUILD_PROFILE.compileArgs.join(" ")}`);
+console.log(
+	`Backend compile flags: ${compiledBuildArguments(BUILD_PROFILE.compileArgs).join(" ")}`,
+);
 let commitHash = "";
 try {
 	commitHash = execSync(
@@ -321,8 +323,7 @@ for (const platform of selectedPlatforms) {
 		...Object.entries(runtimeBuildDefines(RUNTIME_BUILD_ID, false)).map(
 			([name, value]) => `--define=${name}=${value}`,
 		),
-		...compiledBuildArguments().filter((argument) => argument !== "--minify"),
-		...BUILD_PROFILE.compileArgs,
+		...compiledBuildArguments(BUILD_PROFILE.compileArgs),
 		"--target",
 		platform.target,
 		// Windows：面板自带 UI，编译产物不该再弹控制台；图标由
