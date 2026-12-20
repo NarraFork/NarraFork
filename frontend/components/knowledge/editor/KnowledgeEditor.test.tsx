@@ -293,6 +293,36 @@ describe("KnowledgeEditor", () => {
 });
 
 describe("SubmissionBody", () => {
+	test("the raw scroll region follows the selected version and resets when access changes", async () => {
+		const content = {
+			entryId: "entry",
+			currentMainContent: "restricted main text",
+			baseContent: "base\n".repeat(100),
+			proposedContent: "proposal\n".repeat(100),
+			diff: null,
+			diffUnavailable: "KNOWLEDGE_DIFF_LIMIT",
+		};
+		await render(<SubmissionBody submission={content} />);
+		const region = () => document.querySelector<HTMLPreElement>("pre[role='region']");
+		const proposal = region();
+		if (!proposal) throw new Error("missing raw scroll region");
+		expect(proposal.getAttribute("tabindex")).toBe("0");
+		expect(proposal.getAttribute("aria-label")).toBe(knowledgeLocale.conflictYours);
+		expect(pressKey(proposal, { key: "PageDown" }).defaultPrevented).toBe(false);
+		await pickView("base");
+		expect(region()?.getAttribute("aria-label")).toBe(knowledgeLocale.conflictBase);
+		// linkedom has no scrolling layout. Each version gets a fresh native scrollport.
+		expect(region()).not.toBe(proposal);
+		await pickView("main");
+		expect(region()?.getAttribute("aria-label")).toBe(knowledgeLocale.conflictTheirs);
+		expect(region()?.textContent).toBe(content.currentMainContent);
+		await render(<SubmissionBody submission={{ ...content, currentMainContent: null }} />);
+		expect(region()?.getAttribute("aria-label")).toBe(knowledgeLocale.conflictYours);
+		expect(q("input[value='main']")).toBeNull();
+		expect(document.body.textContent).not.toContain(content.currentMainContent);
+		expect(document.body.textContent).not.toContain(knowledgeLocale.conflictTheirs);
+	});
+
 	test("unavailable comparisons show only authorized raw text and never mount a local diff", async () => {
 		const content = {
 			entryId: "entry",
