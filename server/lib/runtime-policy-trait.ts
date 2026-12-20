@@ -8,6 +8,7 @@
  * implementation, review, ...) are compiled into this trait when a narrator is
  * created; nothing at run time asks what template a narrator came from.
  */
+import { AGENT_CAPABILITY_KEYS } from "@shared/agent-capabilities";
 import { z } from "zod";
 import { parseTraits } from "./narrator-utils";
 
@@ -36,6 +37,13 @@ const toolNames = z.array(z.string().min(1).max(256)).max(512);
 /** One declared ceiling. Omitted fields mean "no additional narrowing". */
 const runtimePolicyTraitSchema = z.strictObject({
 	version: z.literal(1),
+	/** Editor metadata on the delegation declaration only. Actual limits remain in tools/deny. */
+	agent: z
+		.strictObject({
+			capabilities: z.record(z.enum(AGENT_CAPABILITY_KEYS), z.enum(["inherit", "allow", "deny"])),
+			locked: z.array(z.enum(AGENT_CAPABILITY_KEYS)).max(AGENT_CAPABILITY_KEYS.length),
+		})
+		.optional(),
 	/** Built-in tool allowlist. Omitted = every built-in tool. */
 	tools: toolNames.optional(),
 	/** MCP visibility ceiling. Omitted = non-denied MCP tools. */
@@ -109,6 +117,20 @@ export function hasRuntimePolicyTrait(traits: unknown): boolean {
 export function appendRuntimePolicyTrait(traits: unknown, policy: RuntimePolicyTrait): string[] {
 	parseRuntimePolicyTraits(traits); // Never preserve an unreadable ceiling as an ignored declaration.
 	return [...parseTraits(traits), encode(policy)];
+}
+
+/** Keep independent declarations (including frozen former sources) and all unrelated traits. */
+export function replaceRuntimePolicyAt(
+	traits: unknown,
+	index: number,
+	policy: RuntimePolicyTrait,
+): string[] {
+	let current = 0;
+	const entries = parseTraits(traits).map((entry) =>
+		entry.startsWith(RUNTIME_POLICY_TRAIT_PREFIX) && current++ === index ? encode(policy) : entry,
+	);
+	if (index === current) entries.push(encode(policy));
+	return entries;
 }
 
 /** Store exactly one ceiling on a layer (replacing any previous one). */

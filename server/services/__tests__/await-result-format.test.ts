@@ -646,7 +646,9 @@ describe("background agent task lifecycle", () => {
 
 		const waiting = backgroundTaskService.waitForCompletion(taskId, 5_000);
 		await backgroundTaskService.recoverStaleTasksAfterRestart();
-		await expect(waiting).resolves.toMatchObject({
+		// The post-subscription recheck can still be waiting for a DB Worker. Let the
+		// normal event loop deliver it instead of entering Bun's nested `.resolves` loop.
+		expect(await waiting).toMatchObject({
 			status: "failed",
 			terminalResultReceived: true,
 			output: "Execution outcome unknown after restart; the command was not rerun.",

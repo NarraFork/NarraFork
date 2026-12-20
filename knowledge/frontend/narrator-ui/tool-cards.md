@@ -40,7 +40,7 @@ keywords:
   - LeakedToolCallModal
   - DiffView
 status: draft
-verified_at: 8c3cd755be0f7cdde23ad3934b786d912b22a04e
+verified_at: 598eeb35a9b384e85052cf443ce302d9cb6de71b
 ---
 # 工具卡片
 
@@ -50,6 +50,7 @@ verified_at: 8c3cd755be0f7cdde23ad3934b786d912b22a04e
 - `RemoveWorktree` 的摘要和全局审批收件箱共用 `worktreeRemovalLabel`，仅 `preview:true` 显示预检。卡片详情用独立的等宽行显示目标路径，审批说明允许长路径换行，不用当前会话 cwd 代替删除目标。
 - 消息里的持久 GenUI 表单只在成功的 `request` 返回宿主请求 ID 后挂载 `gen-ui/GenUiRequestCard`。消息、独窗和通知单卡都按账号、会话和工具行校验受保护详情；答案不能回退到普通聊天。内置沙箱只收绑定值和 submit，收起预览不等于跳过。网络结果不明时按原提交 ID 查回执，不自动重发。待办先消失时保留的回执监听器也区分本人成功与其他窗口已答，不把冲突当作完成。
 - 分类（`tool-call/tool-display.ts:getCategory`）把工具名/输入映射到 `ToolCategory`（read、file、bash、search、structure、structureEdit、webSearch、webFetch、tasks、agent、await、watch、send、ask、plan、pipeline、terminal、share、transfer、recall、skill、browser、knowledge、outline、schedule、contextAsk、workspace、generic 等）；`Shell`/`Execute` 是 `Bash` 的旧别名；`getSummary` 产出折叠行摘要。协调者的 `Team` 调用在 `getSummary` 里单独处理（`teamToolSummary`）：动作名取 `@shared/team-tool-actions` 的表（`narrator:teamTool.*`，经 `useVListLabels` 的 `teamTool_*` 注入，与团队模式的芯片同一张表，且必须等于动态里同一动作的事件文案，`team-conversation.test.ts` 核对两种语言；`work.update` 可改依赖或基线（P3a），记两种事件之一，所以表里不对应事件、文案是中性的「更新工作项」），后接所指：`work.create` 的标题、按项动作的 item id、评审结论、自检的分钟数、决定的正文、`lock.assign`/`lock.release` 的路径（指定时再加 `→ 持有者`）；被截断的输入从 `preview` 读动作。不再显示 `Team · Team`。
+- `Agent` 摘要优先读可选的 `template`，兼容历史 `subagent_type`；只给 `task` 也能显示任务摘要，`update` 显示被调整的目标，不作新会话启动回执。
 - 默认展开（`measure-tool-call.ts:computeDefaultOpen`）：
   - 有待决权限、或状态 `pending`：展开。
   - 流式中：只有 `file` 类展开。
