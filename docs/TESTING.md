@@ -13,6 +13,23 @@
 - `bunfig.toml` 不支持 `isolate` 键，只能通过 CLI 传入；`--parallel` 隐含 `--isolate`，不要与 `--no-isolate` 并用。
 - 隔离不是万能：它救不了"文件路径写错"这类问题（见下方"源码文本守卫"）。
 
+## 按文件清单复跑（Bun 1.5）
+
+少量已知文件直接用 `bun test --isolate ./tests/preload-isolation.test.ts`。要让开发者或 Agent 复用同一批测试，或清单太长放不进命令行时，把路径逐行写进 UTF-8 文本文件，例如：
+
+```text
+tests/preload-isolation.test.ts
+frontend/components/narrator/scroll/ContentScrollbars.test.tsx
+```
+
+在仓库根执行 `bun scripts/test-files.ts "清单路径.txt"`。清单本身可放在仓库外，最大 512 KiB。每行相对于仓库根，支持 LF、CRLF、`/` 和 `\`，路径带空格也不加引号。只列 `frontend/`、`scripts/`、`server/`、`shared/`、`tests/` 下实际存在的 `*.test.ts` 或 `*.test.tsx`；不要写目录、通配符、注释或符号链接。
+
+**不要用旧版 Bun 直接跑 `--files-from`**：1.4.3 会忽略该参数并发现全部测试。1.5.0 原生 `bun test --isolate --files-from=...` 接受目录和普通源码，混入缺失文件时仍可能通过。脚本先检查 Bun 版本并校验整份清单，忽略空行、去重；版本低于 1.5.0、空清单或无效条目均以 2 退出，不运行任何测试。通过后才把独立临时副本交给上述原生命令，结束时清理副本并返回 Bun 的退出码。它不替代 CI 的全量发现与分片。
+
+### DOM 环境
+
+保留默认的 `--environment=node`：`tests/preload.ts` 负责隔离 HOME、数据库和设置，不安装 DOM。现有 linkedom 测试自行创建窗口、安装和还原全局对象。Bun 不支持 `--environment=linkedom`，`jsdom` 与 `happy-dom` 需要另装对应包，不能代替已有夹具。检查真实布局、滚动或输入时仍用 `*.browser.test.ts(x)` 和 Chromium（配置 `NF_TEST_CHROMIUM_PATH`）。
+
 ## 复用的 Worker 与 `expect(promise).rejects`
 
 Bun 1.5 的 `.rejects` / `.resolves` 匹配器返回 Promise。测试中要 `await expect(promise).rejects.toThrow(...)` 或返回整个断言，让测试等待断言完成，尤其不要在断言完成前清理夹具。

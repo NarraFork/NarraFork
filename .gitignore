@@ -45,6 +45,7 @@ analyze2/
 *.heapsnapshot
 script/
 scripts/*
+!scripts/test-files.ts
 !scripts/check-style-tokens.ts
 !scripts/summarize-ci-tests.py
 !scripts/ci-native-diagnostics.ts
