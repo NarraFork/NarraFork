@@ -234,6 +234,20 @@ test("empty budgets stay editable and both scopes keep drafts until one explicit
 	expect(events).toEqual(["model", "connection", "back"]);
 });
 
+test("budget-only edits retain a saved default outside the inherited tiers", async () => {
+	info.connectionOverride = { defaultReasoningLevel: "low" };
+	info.modelOverride = { reasoningLevels: ["medium", "high"], canDisableReasoning: false };
+	await render();
+	expect(document.body.textContent).toContain("Saved: Low (using Medium)");
+	await typeBudget("contextWindow", "64");
+	await click(editor.advanced);
+	await toggle("model");
+	await typeBudget("maxOutputTokens", "8");
+	await toggle("connection");
+	await click(catalog.save);
+	expect(requests[1]?.fields).toEqual({ contextWindow: 64_000, defaultReasoningLevel: "low" });
+});
+
 test("a model-wide change drops an unavailable default from the source draft before saving", async () => {
 	await render();
 	await chooseDefault("low");

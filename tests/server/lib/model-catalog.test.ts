@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import type { ModelOverride } from "@shared/model-catalog/override";
 import { Hono } from "hono";
 import {
 	applyModelCatalogUpdate,
@@ -212,6 +213,53 @@ describe("overrides", () => {
 			reasoningLevels: [],
 		});
 		expect(resolveDefaultReasoningEffort("openai", connection)).toBe("none");
+	});
+
+	test("loading a legacy off default keeps independent limits and prices, but new writes reject it", () => {
+		const fields: ModelOverride = {
+			contextWindow: 64_000,
+			maxOutputTokens: 8_000,
+			prices: { input: "2", output: "6" },
+			reasoningLevels: ["none", "high"],
+			canDisableReasoning: false,
+		};
+		const legacy = { ...fields, defaultReasoningLevel: "none" };
+		const model = "gpt-5.5";
+		const connection = `codex:${model}`;
+		const restore = replaceModelOverridesForTests({
+			models: { [model]: legacy },
+			connections: { [connection]: legacy },
+		});
+		try {
+			expect(getModelOverride("model", model)).toEqual(fields);
+			expect(getModelOverride("connection", connection)).toEqual(fields);
+			expect(profile(connection).reasoning.canDisable).toBe(false);
+			expect(() => setModelOverride("connection", connection, legacy)).toThrow(
+				"cannot be turned off",
+			);
+			expect(getModelOverride("connection", connection)).toEqual(fields);
+		} finally {
+			restore();
+		}
+	});
+
+	test("unrelated edits retain an inherited-out-of-range preference without allowing a new invalid default", () => {
+		const model = "gpt-5.5";
+		const connection = `codex:${model}`;
+		local.agent.defaultReasoningEffort = "max";
+		setModelOverride("model", model, { reasoningLevels: ["low", "medium", "high"] });
+		setModelOverride("connection", connection, { defaultReasoningLevel: "low" });
+		setModelOverride("model", model, { reasoningLevels: ["medium", "high"] });
+		expect(resolveDefaultReasoningEffort("codex", connection)).toBe("medium");
+		const fields: ModelOverride = { defaultReasoningLevel: "low", contextWindow: 64000 };
+		setModelOverride("connection", connection, fields);
+		expect(getModelOverride("connection", connection)).toEqual(fields);
+		expect(resolveDefaultReasoningEffort("codex", connection)).toBe("medium");
+		expect(() =>
+			setModelOverride("connection", connection, { defaultReasoningLevel: "max" }),
+		).toThrow("not one this model offers");
+		setModelOverride("model", model, { reasoningLevels: ["low", "medium", "high"] });
+		expect(resolveDefaultReasoningEffort("codex", connection)).toBe("low");
 	});
 
 	test("saving validates only the edited override, with the field that failed", () => {

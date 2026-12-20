@@ -228,7 +228,9 @@ function Details({
 								{sources.map((s, index) => {
 									const info = descriptions[index]?.data;
 									const fields = info?.effective;
-									const tiers = fields?.reasoningLevels?.value;
+									const tiers = fields?.reasoningLevels?.value.filter(
+										(level) => level !== "none" || fields.canDisableReasoning?.value !== false,
+									);
 									const price = fields?.prices?.value;
 									const facts = [
 										fields?.contextWindow &&

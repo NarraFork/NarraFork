@@ -158,7 +158,13 @@ function parseOverrideMap(value: unknown, label: string): Map<string, ModelOverr
 	if (!value || typeof value !== "object") return map;
 	for (const [key, raw] of Object.entries(value)) {
 		try {
-			const override = normalizeOverride(raw);
+			// Older editors accepted "none" even with an explicit off restriction. Repair
+			// only that preference on read; new writes still pass through strict validation.
+			const override = normalizeOverride(
+				raw?.defaultReasoningLevel === "none" && raw.canDisableReasoning === false
+					? { ...raw, defaultReasoningLevel: undefined }
+					: raw,
+			);
 			if (key.trim() && !isEmptyOverride(override)) map.set(key.trim(), override);
 		} catch (error) {
 			logger.warn("Dropped an unreadable model override", {
@@ -783,9 +789,19 @@ export function setModelOverride(
 		throw new OverrideValidationError("key", "Expected a provider:model value");
 	const override = input === null ? undefined : normalizeOverride(input);
 	const level = override?.defaultReasoningLevel;
+	// Inherited tiers can change independently. A budget/price edit must not rewrite
+	// a stored preference that is only temporarily clamped on the effective card.
+	const previous = getModelOverride(scope, target);
+	const retainingPreference =
+		previous &&
+		override &&
+		level === previous.defaultReasoningLevel &&
+		override.canDisableReasoning === previous.canDisableReasoning &&
+		override.reasoningLevels?.join() === previous.reasoningLevels?.join();
 	if (
 		override &&
 		level &&
+		!retainingPreference &&
 		(level === "none" ? override.canDisableReasoning === undefined : !override.reasoningLevels)
 	) {
 		const inherited =

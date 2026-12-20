@@ -198,6 +198,7 @@
 			"noEffort": "No reasoning effort parameter will be sent. The effort menu will be hidden in sessions.",
 			"defaultEffort": "Default reasoning effort",
 			"followGlobal": "Follow global default ({{level}})",
+			"retained": "Saved: {{desired}} (using {{actual}})",
 			"followModel": "Follow model default ({{level}})",
 			"fallback": "The default ({{desired}}) is unavailable. Using {{actual}} instead.",
 			"advanced": "Advanced compatibility and pricing",

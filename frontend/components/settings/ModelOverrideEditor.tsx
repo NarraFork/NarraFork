@@ -328,8 +328,16 @@ function Editor({
 	const inherited =
 		scope === "model" ? (info?.modelAutomatic ?? {}) : info ? inheritedFields(info, wide) : {};
 	const change = (next: OverrideDraft) => {
-		const updated = { ...drafts, [scope]: withAvailableDefault(next, inherited) };
-		if (scope === "model" && info && drafts.connection) {
+		// Only a change to the selectable tiers can invalidate a pending choice. A saved
+		// default may legitimately be outside today's inherited tiers; preserve that intent.
+		const tiersChanged =
+			next.reasoningLevels !== draft.reasoningLevels ||
+			next.canDisableReasoning !== draft.canDisableReasoning;
+		const updated = {
+			...drafts,
+			[scope]: tiersChanged ? withAvailableDefault(next, inherited) : next,
+		};
+		if (tiersChanged && scope === "model" && info && drafts.connection) {
 			updated.connection = withAvailableDefault(drafts.connection, inheritedFields(info, next));
 		}
 		setDrafts(updated);

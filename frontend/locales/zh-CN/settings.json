@@ -198,6 +198,7 @@
 			"noEffort": "不发送思考强度参数，会话中隐藏强度菜单。",
 			"defaultEffort": "默认思考强度",
 			"followGlobal": "跟随全局（{{level}}）",
+			"retained": "已保存「{{desired}}」，当前使用「{{actual}}」",
 			"followModel": "跟随模型通用设置（{{level}}）",
 			"fallback": "默认的「{{desired}}」不可用，将使用「{{actual}}」。",
 			"advanced": "高级兼容性与价格",

@@ -110,7 +110,7 @@ export function ModelOverrideBasics({
 	const choices = choicesFor(draft, inherited);
 	const manual = draft.reasoningLevels !== undefined || draft.canDisableReasoning !== undefined;
 	const selected = localReasoningEffort(draft.defaultReasoningLevel, "local-connection");
-	const current = selected && choices.includes(selected) ? selected : "";
+	const retained = selected && !choices.includes(selected) ? selected : undefined;
 	const modelDefault = localReasoningEffort(inherited.defaultReasoningLevel, "local-model");
 	const desired = modelDefault ?? (settings?.agent.defaultReasoningEffort || "max");
 	const resolved = displayReasoningEffort(
@@ -221,9 +221,21 @@ export function ModelOverrideBasics({
 										{ level: label(resolved) },
 									),
 								},
+								...(retained
+									? [
+											{
+												value: retained,
+												disabled: true,
+												label: t("catalog.editor.retained", {
+													desired: label(retained),
+													actual: label(displayReasoningEffort(retained, choices)),
+												}),
+											},
+										]
+									: []),
 								...choices.map((level) => ({ value: level, label: label(level) })),
 							]}
-							value={current}
+							value={selected ?? ""}
 							onChange={(event) =>
 								onChange({
 									...draft,
@@ -233,7 +245,7 @@ export function ModelOverrideBasics({
 								})
 							}
 						/>
-						{!current && resolved !== desired && (
+						{!selected && resolved !== desired && (
 							<Text size="xs" c="dimmed">
 								{t("catalog.editor.fallback", { desired: label(desired), actual: label(resolved) })}
 							</Text>

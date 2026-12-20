@@ -59,7 +59,7 @@ keywords:
   - 输入模态
   - 推理档位
 status: draft
-verified_at: cdbcd23a7edfbf90c3b767cfe202fbfcecfac000
+verified_at: 4aa3f7d6cce86ee6acec4626c7674229b5513bb6
 ---
 # 模型目录
 
@@ -74,6 +74,8 @@ verified_at: cdbcd23a7edfbf90c3b767cfe202fbfcecfac000
 - 更新：`checkModelCatalogUpdate` 取分支 revision（带 ETag，上限 1MB），目录版本变了才下载归档（上限 16MB，15s 超时，禁止重定向）；`autoUpdate` 默认 true，开启直接激活，否则存 `pending` 等 `applyModelCatalogUpdate`；`restoreBuiltinModelCatalog` 删除下载文件回到内置。`settings/index.ts` 在非测试环境、且只在服务主线程启动 `startModelCatalogDailyCheck`（函数自身也拒绝在 Worker 线程启动）：每小时检查，距上次检查满 24 小时才真正请求。
 - `POST /api/model-catalog/models` 批量描述最多 1000 个模型；`editor: true` 只接受一个非空、最长 1024 字符的值，缓存键独立。编辑时另给出跳过两层本地覆盖的来源基线 `automatic`、声明的限制 `limits`、允许切换的 `protocols`。只有目录精确或别名命中时才可编辑通用参数并获得不含渠道与发现值的 `modelAutomatic`。基线计算不替换请求快照中的生效卡。
 - `setModelOverride(scope, key, input)`：`model` 用目录模型 ID，`connection` 用完整 `provider:model`，传 `null` 清除该层。默认强度须符合本层或继承来的档位；`none` 由能否关闭单独决定，兼容旧列表里的 `none`。
+- `parseOverrideMap` 读取旧覆盖时，若 `defaultReasoningLevel: none` 与 `canDisableReasoning: false` 冲突，仅去掉默认值，保留禁用开关、预算和价格等字段；新写入仍拒绝这种冲突。
+- 已存默认值因继承的档位变化而暂不可选时，编辑器区分已保存值和实际使用值。仅修改预算、价格等无关字段时，前后端保留原有偏好；修改强度选项或新增默认时仍校验档位。
 - 合并后的档位不再支持原默认值时（`resolveModelCard`）：
   - 本地默认且仍有可识别的非关闭档位：只在当前卡上就近取值，距离相同取较高档，保留默认值来源，不改写已存覆盖。
   - 目录或上游默认，或没有可回落的档位：移除该默认值及其来源标记。
