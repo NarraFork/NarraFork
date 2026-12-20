@@ -296,6 +296,7 @@ type ResolvedSubagentLabels = Required<Omit<SubagentLabels, "timing" | "statusMa
 
 interface RenderSubagentProps {
 	measured: MeasuredSubagent;
+	sharedFrame?: boolean;
 	/** Description line text (collapsed truncate / expanded wrap). */
 	description: string;
 	/** Agent-type badge label. */
@@ -653,7 +654,7 @@ export function RenderSubagent(props: RenderSubagentProps) {
 				<div
 					style={{
 						height: measured.dividerHeight,
-						background: "var(--mantine-color-default-border)",
+						background: props.sharedFrame ? "transparent" : "var(--mantine-color-default-border)",
 					}}
 				/>
 			) : null}
@@ -675,6 +676,9 @@ export function RenderSubagent(props: RenderSubagentProps) {
 					hasPermission || measured.selfPermissionBlockHeight > 0 || measured.pendingBlockHeight > 0
 						? cssColor("yellow", 6)
 						: undefined,
+				...(props.sharedFrame
+					? { background: "transparent", borderColor: "transparent", borderRadius: 0 }
+					: {}),
 			}}
 		>
 			{inner}
