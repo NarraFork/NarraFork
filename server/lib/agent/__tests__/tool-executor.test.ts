@@ -2441,12 +2441,35 @@ describe("relaxed plan reminder classifier", () => {
 				relaxedPlanConfig,
 			),
 		).resolves.toBe(false);
-		await expect(
-			shouldInjectRelaxedPlanToolReminder(
-				{ toolUseId: "tu-agent", name: "Agent", input: { subagent_type: "explore" } },
-				relaxedPlanConfig,
-			),
-		).resolves.toBe(false);
+		for (const input of [
+			{ subagent_type: "explore" },
+			{ template: "plan" },
+			{ task: "inspect", readOnly: true },
+			{ task: "inspect", capabilities: { write: false } },
+			{ task: "inspect", deny: ["Write"] },
+		]) {
+			await expect(
+				shouldInjectRelaxedPlanToolReminder(
+					{ toolUseId: "tu-agent", name: "Agent", input },
+					relaxedPlanConfig,
+				),
+			).resolves.toBe(false);
+		}
+	});
+
+	test("does not mistake capability updates or writable agents for read-only launches", async () => {
+		for (const input of [
+			{ update: "frontend", readOnly: true },
+			{ task: "code" },
+			{ task: "code", template: "explore", capabilities: { write: true } },
+		]) {
+			await expect(
+				shouldInjectRelaxedPlanToolReminder(
+					{ toolUseId: "tu-agent", name: "Agent", input },
+					relaxedPlanConfig,
+				),
+			).resolves.toBe(true);
+		}
 	});
 
 	test("ignores writes to the plan file itself", async () => {

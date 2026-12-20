@@ -1850,6 +1850,22 @@ describe("adaptSegment — subagent card enrichment (height-safe field passthrou
 		expect(data.description).toBe("look at flaky test");
 	});
 
+	it("labels template and update calls even when no description or prompt was supplied", () => {
+		const launch = subagentData({
+			toolName: "Agent",
+			status: "success",
+			inputJson: { template: "frontend", task: "Investigate the failure" },
+		});
+		expect(launch.agentType).toBe("frontend");
+		expect(launch.description).toBe("Investigate the failure");
+		const update = subagentData({
+			toolName: "Agent",
+			status: "success",
+			inputJson: { update: "frontend", readOnly: true },
+		});
+		expect(update.description).toBe("update: frontend");
+	});
+
 	it("derives description from prompt when no explicit description", () => {
 		const data = subagentData({
 			toolName: "Task",

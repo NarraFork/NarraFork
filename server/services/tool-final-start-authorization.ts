@@ -175,8 +175,10 @@ export function buildFinalToolStartAuthorization(
 				{ userId: actorId, isAdmin: actorBefore.isAdmin },
 				"write",
 			);
-		const [{ recheckFinalToolExecutionPermission }, { resolveNarratorCapabilities }] =
-			await Promise.all([import("./narrator-permission"), import("./trait-layer-service")]);
+		const [
+			{ recheckFinalToolExecutionPermission },
+			{ resolveNarratorCapabilities, resolveNarratorRuntimePolicyNow },
+		] = await Promise.all([import("./narrator-permission"), import("./trait-layer-service")]);
 		const { policy: runtimePolicy, traits } = await resolveNarratorCapabilities(
 			config.narratorId,
 			actorId ?? null,
@@ -225,10 +227,17 @@ export function buildFinalToolStartAuthorization(
 			actorAuthorizationSnapshot(config.narratorId, actorId).revision !== actorBefore.revision
 		)
 			throw new Error("Actor ACL changed during final policy preparation");
+		const ceiling = JSON.stringify(runtimePolicy);
 		return {
+			runtimePolicy,
 			assertStillCurrent() {
 				config.signal.throwIfAborted();
 				policyFence.assertStillCurrent();
+				// The permission fence captures this narrator's row, not the whole source chain.
+				// A delegator may narrow it during Worker reads or in a tool_executing observer.
+				const current = resolveNarratorRuntimePolicyNow(config.narratorId, actorId ?? null, db);
+				if (JSON.stringify(current) !== ceiling)
+					throw new Error("Runtime capability ceiling changed before the tool body started");
 				if (
 					actorId &&
 					actorBefore &&
