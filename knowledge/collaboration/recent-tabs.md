@@ -33,6 +33,7 @@ anchors:
   - frontend/components/nav/useRecentTabExternalDrop.ts
   - frontend/components/nav/useRecentTabsDrag.ts
   - frontend/components/nav/recent-tabs-composer-drop.browser-fixture.tsx
+  - frontend/components/nav/recent-tabs-composer-drop.browser.test.ts
   - frontend/components/nav/useRowSwipe.tsx
   - frontend/hooks/recent-tab-folders.ts
   - frontend/hooks/recent-tabs-utils.ts
@@ -69,7 +70,7 @@ keywords:
   - pendingApprovalCount
   - project_id
 status: draft
-verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
+verified_at: d42df3d140b7e52ac9e879c7f18086b4be3b63a3
 ---
 # 最近标签页
 
@@ -118,6 +119,7 @@ verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
 - 协调者的会话标签和团队标签可能并排、同名：会话标签保持原样（它的 `represented_narrator_id` 决定通知收件人，不能去掉或合并），行标题后加一个暗色「协调者」小字（`RecentTabs.tsx:RecentTabTitle`，判定 `recent-tabs-utils.ts:isCoordinatorSessionTab` = `narrator` 类型且运行时补丁的 `teamSession` 为真；团队里只有协调者是 primary），悬停卡片多一行说明。`teamSession` 列入 `RECENT_TAB_RUNTIME_KEYS`，列表重取时沿用，标签不闪。
 - `RecentTabMenu.tsx:RecentTabPinDivider` 是置顶与未置顶之间的分隔线：右端在悬停（触屏常显）时显示「+」和（有可清空标签时）清空空闲会话按钮。「+」一直挂载在 DOM 与 Tab 顺序里，隐藏时只有 `opacity: 0` 与 `pointer-events: none`：分隔线悬停、触屏或键盘焦点（`onFocus`/`onBlur`）都会让它显现，Tab 到它后回车即可打开。「+」调用 `RecentTabs.tsx:handleNewNarrator`，以空目标（`setNewNarratorTarget({})`）打开新建会话弹窗，弹窗沿用默认工作目录，创建后走 `handleNewNarratorHereCreated` 加标签并跳到新会话；清空走 `clearTabs("inactive_narrators", activeTabKey)`。
 - `frontend/components/nav/RecentTabs.tsx` 是侧栏主体；拖拽模型 `recent-tab-drag-model.ts`/`recent-tab-drop-target.ts`/`useRecentTabsDrag.ts`，外部拖入 `useRecentTabExternalDrop.ts`，键盘导航 `recent-tab-keyboard-nav.ts`，触摸滑动 `useRowSwipe.tsx`（右滑关闭、左滑开菜单）。
+- 触屏长按 300 毫秒启动排序，直接上下滑仍可滚动。拖动位置和松手检测只监听发起拖动的输入类型；长按期间混入的 `mousemove`（无按键）或 `mouseup` 不能移动落点或提前取消触摸拖动。`recent-tabs-composer-drop.browser.test.ts` 用真实标签行覆盖长按、点击和滚动。
 - 文件夹只有折叠/展开两种显示，是每台设备的状态，存 localStorage，不上服务器（`useFolderDisplay.ts`，缺省展开）。旧的「预览前 N 个」已去掉：`folderPreviewCount` 列和 PATCH 的 `previewCount` 只为兼容旧数据保留，前端不再读写。
 - 建文件夹有两条路：把会话拖到另一个松散会话上（合并），或会话菜单「移到文件夹…」（选已有文件夹，或 `POST /recent-tabs/folders` 不带 `sourceKey` 建单成员文件夹）。新建后弹出命名框，默认名取成员共同目录名（`defaultFolderTitle`）。关闭超过 3 个成员的文件夹先确认。
 - 侧栏在会话完成/等待时触发浏览器声音与 PWA 通知；服务器标记了 `backgroundWorkActive` 的 done 转换保持静默，权限等待始终通知（`recent-tabs-logic.ts:isBackgroundWorkSilencedStatus`，`recent-tabs-silence.test.ts`）。
