@@ -3,6 +3,7 @@ import { realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { isReadOnlyAgentLaunch } from "@shared/agent-capabilities";
 import { isParentSelector } from "@shared/communication-tool";
 import { matchCustomDangerRule } from "@shared/custom-danger-rules";
 import { isGenUiReadAction } from "@shared/gen-ui-tool-policy";
@@ -128,11 +129,16 @@ import {
 } from "../lib/plan-file-path";
 import { isInsidePath, normalizePathForOS, pathsEqual, resolvePath } from "../lib/platform-path";
 import { getToolMessage, getToolMessageWithParams, type Locale } from "../lib/prompt-i18n";
+import type { RuntimePolicyTrait } from "../lib/runtime-policy-trait";
 import { isTeamMember, type RuntimeSourceRow, teamRootOf } from "../lib/runtime-source";
 import { narraforkDir, settings } from "../lib/settings";
 import { assertToolSpecPaths, toolSpecPathError } from "../lib/spec-uri";
 import { broadcastToNarrator } from "../websocket/narrator-ws";
-import { isBrowserReadAction, type RuntimePolicy } from "./agent-runtime/policy";
+import {
+	isBrowserReadAction,
+	type RuntimePolicy,
+	resolveRuntimePolicy,
+} from "./agent-runtime/policy";
 import {
 	type NarratorSurfaceReadBudget,
 	narratorSurfaceReadOptions,
@@ -153,7 +159,10 @@ import {
 	type TeamPathLockGuard,
 	teamPathLockGuardCurrent,
 } from "./teams/team-path-lock-guard";
-import { resolveNarratorRuntimePolicy } from "./trait-layer-service";
+import {
+	resolveNarratorRuntimePolicy,
+	resolveNarratorRuntimePolicyNow,
+} from "./trait-layer-service";
 
 export {
 	normalizeDangerReflectionLevel,
@@ -216,6 +225,7 @@ import {
 	failPermissionRuleRequest,
 	PERMISSION_RULE_REQUEST_TTL_MS,
 	type PermissionRuleReflectionCompletion,
+	permissionRuleContextRevisionNow,
 	preparePermissionRuleRequest,
 	recordPermissionRuleRequestDecision,
 	terminatePermissionRuleRequest,
@@ -231,19 +241,29 @@ import {
 } from "./subagent-alias";
 
 // An exact tool-call attempt owns this receipt. Never use the generic danger cache.
-const permissionRuleRequestPauses = new Map<
-	string,
-	{ requestId: string; automatic: boolean; settling: boolean }
->();
+interface PermissionRuleRequestPause {
+	requestId: string;
+	automatic: boolean;
+	settling: boolean;
+	inheritedNarratorIds: readonly string[];
+	isCurrent: () => boolean;
+	cancel: (reason: string) => Promise<void>;
+}
+const permissionRuleRequestPauses = new Map<string, PermissionRuleRequestPause>();
+
+type PendingToolApproval = PendingPermission | PendingDangerReflection;
 
 // Preserve the original execution receipt and ACL ceiling while the SAME prompt is reprocessed.
 const pendingPermissionContexts = new WeakMap<
-	PendingPermission,
+	PendingToolApproval,
 	{
 		options?: PermissionHandlerOptions;
 		runtimeConstraint?: RuntimePermissionConstraint;
 		reviewReadOnlyBash: boolean;
 		removalReceipt?: RemovalReceipt;
+		inheritedNarratorIds?: readonly string[];
+		/** A change to the strict shell ceiling can revoke a call without removing Bash. */
+		blockedByStrictShell: boolean;
 	}
 >();
 
@@ -495,6 +515,29 @@ function getShellScopePaths(
 	return [...paths];
 }
 
+function allowedByStrictShell(
+	cwd: string,
+	input: Record<string, unknown>,
+	analysis: BashAnalysis | undefined,
+	context: ExecutionTargetContext | null | undefined,
+	deviceId: string | undefined,
+): boolean {
+	return (
+		typeof input.command === "string" &&
+		input.run_in_background !== true &&
+		typeof input.stop !== "string" &&
+		input.await == null &&
+		(deviceId === undefined || deviceId === LOCAL_DEVICE_ID) &&
+		!!analysis &&
+		isReviewReadOnlyBashAnalysis(analysis) &&
+		getShellScopePaths(cwd, input, analysis, context).every(
+			(path) =>
+				isInsideDecisionWorktree(cwd, path, context) ||
+				isInsideDecisionTruncateDir(cwd, path, context),
+		)
+	);
+}
+
 function getToolPolicyPaths(
 	toolName: string,
 	input: Record<string, unknown>,
@@ -541,8 +584,7 @@ function resolveWhitelistDecision(
 		if (typeof workdir !== "string" || !workdir) return null;
 		const resolvedWorkdir = resolveDecisionPath(cwd, workdir, context);
 		if (decisionPaths(context).equals(resolvedWorkdir, decisionCwd(cwd, context))) return null;
-		const operation =
-			input.subagent_type === "explore" || input.subagent_type === "plan" ? "read" : "full";
+		const operation = isReadOnlyAgentLaunch(input) ? "read" : "full";
 		return compiledPolicy.evaluatePath({ path: resolvedWorkdir, operation }).decision === "allow"
 			? "allow"
 			: null;
@@ -856,8 +898,7 @@ function resolveReviewBoundaryDeny(
 			return "Inherited review boundary cannot verify shell path identity";
 		}
 	}
-	if (toolName === "Agent" && (input.subagent_type === "explore" || input.subagent_type === "plan"))
-		return null;
+	if (toolName === "Agent" && isReadOnlyAgentLaunch(input)) return null;
 	if (
 		toolName === "Browser" &&
 		(input.action !== "screenshot" || typeof input.file_path !== "string")
@@ -1242,27 +1283,8 @@ export function resolvePermissionDecision(
 	// after command/path blacklists, but before command whitelists, bypassPermissions,
 	// and ordinary Bash read-only shortcuts.
 	if (reviewReadOnlyBash && isBashToolName(toolName)) {
-		const isControlOperation =
-			typeof input.command !== "string" ||
-			input.run_in_background === true ||
-			typeof input.stop === "string" ||
-			input.await != null;
 		const deviceId = executionContext?.target.deviceId ?? executionTarget?.deviceId;
-		const externalPaths = getShellScopePaths(cwd, input, bashAnalysis, context).filter(
-			(path) =>
-				!isInsideDecisionWorktree(cwd, path, context) &&
-				!isInsideDecisionTruncateDir(cwd, path, context),
-		);
-		if (
-			isControlOperation ||
-			(deviceId !== undefined && deviceId !== LOCAL_DEVICE_ID) ||
-			externalPaths.length > 0 ||
-			!bashAnalysis ||
-			!isReviewReadOnlyBashAnalysis(bashAnalysis)
-		) {
-			return "deny";
-		}
-		return "allow";
+		return allowedByStrictShell(cwd, input, bashAnalysis, context, deviceId) ? "allow" : "deny";
 	}
 
 	// Review-tier `.git` writes sit above allowlists, acceptEdits and bypassPermissions so
@@ -1402,7 +1424,7 @@ export function resolvePermissionDecision(
 				!paths.equals(resolvedWorkdir, normalizedCwd));
 
 		if (effectiveMode === "readOnly") {
-			if (input.subagent_type !== "explore" && input.subagent_type !== "plan") return "deny";
+			if (!isReadOnlyAgentLaunch(input)) return "deny";
 			if (isOutsideCwd) return "ask";
 			return "allow";
 		}
@@ -1570,7 +1592,7 @@ function resolveBlacklistDecision(
 
 	const operation =
 		toolName === "Agent"
-			? input.subagent_type === "explore" || input.subagent_type === "plan"
+			? isReadOnlyAgentLaunch(input)
 				? "read"
 				: "full"
 			: isBashToolName(toolName)
@@ -1667,7 +1689,7 @@ const READ_ONLY_TOOLS = [
  * direction, so they must stay identical.
  *
  * Per-call classification is the established shape in this file, not a new idea: the blacklist
- * decision below already splits `Agent` by `subagent_type` and Bash by its parsed command.
+ * decision below already splits `Agent` by requested capabilities and Bash by its parsed command.
  */
 function isReadOnlyCall(toolName: string, input: Record<string, unknown>): boolean {
 	if (READ_ONLY_TOOLS.includes(toolName)) return true;
@@ -3900,7 +3922,7 @@ function classifyToolDanger(
 	}
 
 	if (toolName === "Agent") {
-		if (input.subagent_type === "explore" || input.subagent_type === "plan") return null;
+		if (isReadOnlyAgentLaunch(input)) return null;
 		const workdir = typeof input.workdir === "string" ? input.workdir : "";
 		if (workdir) {
 			const resolvedWorkdir = resolveDecisionPath(cwd, workdir, executionContext);
@@ -3920,7 +3942,7 @@ function classifyToolDanger(
 					],
 					[
 						"Use the inherited working directory when possible.",
-						"Use an explore/plan subagent for read-only investigation first.",
+						"Use readOnly: true for read-only investigation first.",
 					],
 					[`Requested workdir: ${resolvedWorkdir}`],
 				);
@@ -6475,6 +6497,21 @@ export async function handlePermission(
 	);
 	// A nested subagent's requests also reach its ACL root's page (see nested-subagent-routing).
 	if (narrator) rememberNestedSubagentRoot({ id: narratorId, ...narrator });
+	// A queued call or a reprocessed approval can outlive the model request that produced it.
+	// Do not ask a person to approve a revoked tool. The final start gate still checks again.
+	if (narrator?.type === "subagent") {
+		const ceiling = await resolveNarratorRuntimePolicy(
+			narratorId,
+			activeNarrators.get(narratorId)?._currentUserId ?? null,
+		);
+		if (!isRuntimeToolNameAllowed(ceiling, toolName)) {
+			return {
+				behavior: "deny",
+				message: `Tool outside the current capability ceiling: ${toolName}`,
+			};
+		}
+		reviewReadOnlyBash ||= ceiling.readOnlyGitShell;
+	}
 	const permMode = runtimeConstraint?.permissionMode ?? narrator?.permissionMode ?? "default";
 	// OAuth runtime constraints are hard ceilings and never inherit relaxed-plan expansion.
 	const isRelaxedPlan = runtimeConstraint
@@ -7068,6 +7105,24 @@ export async function handlePermission(
 			decision = "deny";
 		}
 	}
+	const rememberApprovalContext = (pending: PendingToolApproval) => {
+		pendingPermissionContexts.set(pending, {
+			options,
+			runtimeConstraint,
+			reviewReadOnlyBash,
+			removalReceipt,
+			inheritedNarratorIds: compiledPolicy.inheritedNarratorIds,
+			blockedByStrictShell:
+				isBashToolName(toolName) &&
+				!allowedByStrictShell(
+					cwd,
+					effectiveInput,
+					bashAnalysis,
+					executionContext,
+					initialExecutionTarget?.deviceId,
+				),
+		});
+	};
 	const startDangerReflectionPause = async (
 		danger: DangerInfo,
 		fingerprint: string,
@@ -7172,7 +7227,7 @@ export async function handlePermission(
 				if (pendingDangerReflections.delete(requestId)) notifyHumanAttentionChanged();
 			};
 			signal.addEventListener("abort", onAbort, { once: true });
-			pendingDangerReflections.set(requestId, {
+			const pending: PendingDangerReflection = {
 				narratorId,
 				requestId,
 				toolCallId: requestId,
@@ -7187,7 +7242,9 @@ export async function handlePermission(
 				planModeSoftDeny: opts.planModeSoftDeny,
 				resolve,
 				cleanup,
-			});
+			};
+			rememberApprovalContext(pending);
+			pendingDangerReflections.set(requestId, pending);
 			notifyHumanAttentionChanged();
 		});
 		broadcastReflectionFrame(
@@ -7702,12 +7759,7 @@ export async function handlePermission(
 				narrator?.questionReflectionOverride,
 			);
 		}
-		pendingPermissionContexts.set(pendingEntry, {
-			options,
-			runtimeConstraint,
-			reviewReadOnlyBash,
-			removalReceipt,
-		});
+		rememberApprovalContext(pendingEntry);
 		pendingPermissions.set(toolCallId, pendingEntry);
 		// Unlike permission_request (above), this fires after the registry and countdown exist.
 		notifyHumanAttentionChanged();
@@ -7719,6 +7771,14 @@ export async function handlePermission(
 		// a restart checkpoint see neither an in-flight tool nor a recoverable request.
 		options?.onAwaitingUserDecision?.();
 	});
+}
+
+function mayRequestRule(policy: RuntimePolicy): boolean {
+	return (
+		!policy.tools.readOnly &&
+		!policy.readOnlyGitShell &&
+		isRuntimeToolNameAllowed(policy, "RequestPermissionRule")
+	);
 }
 
 async function handlePermissionRuleRequest(args: {
@@ -7746,16 +7806,12 @@ async function handlePermissionRuleRequest(args: {
 	} = args;
 	const binding = options.toolCallBinding;
 	if (!binding) return { behavior: "deny", message: "Missing exact rule-request tool binding" };
+	const actingUserId = activeNarrators.get(narratorId)?._currentUserId ?? null;
 	let prepared: Awaited<ReturnType<typeof preparePermissionRuleRequest>>;
 	try {
 		signal.throwIfAborted();
 		prepared = await preparePermissionRuleRequest(
-			{
-				narratorId,
-				toolUseId,
-				binding,
-				actingUserId: activeNarrators.get(narratorId)?._currentUserId ?? null,
-			},
+			{ narratorId, toolUseId, binding, actingUserId },
 			args.input,
 			context,
 		);
@@ -7812,44 +7868,85 @@ async function handlePermissionRuleRequest(args: {
 		failPermissionRuleRequest(prepared.requestId, String(error));
 		return { behavior: "deny", message: "Permission rule request persistence failed" };
 	}
-	let cleanup = () => {};
+	let announced = false;
+	let state!: PermissionRuleRequestPause;
 	const decision = new Promise<PermissionResult>((resolve) => {
-		const abort = () => {
-			pendingDangerReflections.get(id)?.reflectionAbortController?.abort();
+		const cancel = async (reason: string) => {
+			if (state.settling || permissionRuleRequestPauses.get(id) !== state) return;
+			state.settling = true;
+			const reflection = pendingDangerReflections.get(id);
+			cleanup();
+			reflection?.reflectionAbortController?.abort();
 			try {
 				terminatePermissionRuleRequest({
 					narratorId,
 					toolCallId: binding.toolCallId,
 					attempt: binding.attempt,
 					status: "cancelled",
-					reason: signal.aborted
-						? "Permission rule request aborted"
-						: "Permission rule request timed out",
+					reason,
+					closePendingTool: true,
 				});
-			} catch {}
-			cleanup();
-			resolve({ behavior: "deny", message: "Permission rule request cancelled or timed out" });
+				if (announced && reflection) {
+					broadcastReflectionFrame(reflection, {
+						type: "danger_reflection_resolved",
+						requestId: id,
+						toolUseId,
+						decision: "deny",
+						reason,
+					});
+				} else if (announced) {
+					broadcastPermissionFrame(narratorId, wsTarget, {
+						type: "permission_resolved",
+						narratorId: wsTarget,
+						requestId: id,
+						toolUseId,
+						decision: "deny",
+						feedbackText: reason,
+						...routing,
+					});
+				}
+			} catch (error) {
+				logger.error("Failed to finalize permission rule cancellation", {
+					narratorId,
+					id,
+					error: String(error),
+				});
+			} finally {
+				if (announced && !signal.aborted)
+					await narratorService.updateStatus(narratorId, "working").catch(() => {});
+				resolve({ behavior: "deny", message: reason });
+			}
 		};
+		const abort = () =>
+			void cancel(
+				signal.aborted ? "Permission rule request aborted" : "Permission rule request timed out",
+			);
 		const timer = setTimeout(abort, PERMISSION_RULE_REQUEST_TTL_MS);
-		cleanup = () => {
+		const cleanup = () => {
 			clearTimeout(timer);
 			signal.removeEventListener("abort", abort);
-			if (pendingPermissions.delete(id))
+			if (permissionRuleRequestPauses.get(id) !== state) return;
+			permissionRuleRequestPauses.delete(id);
+			pendingDangerReflections.delete(id);
+			if (pendingPermissions.delete(id) && announced)
 				eventBus.emit({
 					type: "narrator:attention_resolved",
 					narratorId,
 					reason: "waiting_permission",
 				});
-			pendingDangerReflections.delete(id);
-			permissionRuleRequestPauses.delete(id);
 			notifyHumanAttentionChanged();
 		};
 		signal.addEventListener("abort", abort, { once: true });
-		permissionRuleRequestPauses.set(id, {
+		state = {
 			requestId: prepared.requestId,
 			automatic: prepared.automatic,
 			settling: false,
-		});
+			inheritedNarratorIds: prepared.inheritedNarratorIds,
+			isCurrent: () =>
+				permissionRuleContextRevisionNow(narratorId, context) === prepared.contextRevision,
+			cancel,
+		};
+		permissionRuleRequestPauses.set(id, state);
 		if (prepared.automatic) {
 			pendingDangerReflections.set(id, {
 				narratorId,
@@ -7886,11 +7983,36 @@ async function handlePermissionRuleRequest(args: {
 		if (signal.aborted) abort();
 	});
 	if (signal.aborted) return decision;
-	await narratorService.updateStatus(
-		narratorId,
-		"waiting",
-		prepared.automatic ? { substatus: ["reflecting"] } : undefined,
-	);
+	try {
+		// Preparation and canonical input persistence both await. A source edit before
+		// registration had no pause to notify, so close that gap before announcing one.
+		const current = resolveNarratorRuntimePolicyNow(narratorId, actingUserId, db);
+		if (!mayRequestRule(current)) {
+			await state.cancel("Tool outside the current capability ceiling: RequestPermissionRule");
+			return decision;
+		}
+		await narratorService.updateStatus(
+			narratorId,
+			"waiting",
+			prepared.automatic ? { substatus: ["reflecting"] } : undefined,
+		);
+	} catch (error) {
+		logger.error("Could not open permission rule approval", {
+			narratorId,
+			id,
+			error: String(error),
+		});
+		await state.cancel("Could not open permission rule approval. Retry the request.");
+		rethrowPermissionReadFailure(error);
+		return decision;
+	}
+	if (!state.settling && permissionRuleRequestPauses.get(id) === state) checkRulePause(state);
+	if (permissionRuleRequestPauses.get(id) !== state || state.settling) {
+		// Revocation won while the waiting status was being persisted.
+		if (!signal.aborted) await narratorService.updateStatus(narratorId, "working").catch(() => {});
+		return decision;
+	}
+	announced = true;
 	notifyHumanAttentionChanged();
 	if (prepared.automatic) {
 		broadcastReflectionFrame(
@@ -7944,6 +8066,7 @@ export async function completePermissionRuleRequestReflection(
 	const state = permissionRuleRequestPauses.get(requestId);
 	const pause = pendingDangerReflections.get(requestId);
 	if (!state?.automatic || !pause || state.settling) return false;
+	if (!checkRulePause(state)) return false;
 	state.settling = true;
 	let approved = false;
 	try {
@@ -8123,6 +8246,8 @@ export async function resolvePermission(
 			deferAsync
 		)
 			return false;
+		// A click can arrive before a queued policy-change notification.
+		if (decision === "allow" && !checkRulePause(state)) return false;
 		state.settling = true;
 		let approved = false;
 		try {
@@ -9118,13 +9243,121 @@ async function failReprocessedPendingPermission(
 	pending.resolve({ behavior: "deny", message });
 }
 
+function* pendingToolApprovals(): Generator<[string, PendingToolApproval]> {
+	yield* pendingPermissions;
+	yield* pendingDangerReflections;
+}
+
+/**
+ * A capability edit can only cancel a wait, never turn a human approval into an allow.
+ * Look at the actual source chain of each open call, not the parent or WS audience.
+ * Both ordinary decisions and rule proposals already loaded a bounded, verified chain.
+ */
+export function reprocessPendingAgentPermissions(
+	narratorId: string,
+	before: RuntimePolicyTrait,
+	after: RuntimePolicyTrait,
+): number {
+	const previous = resolveRuntimePolicy([before]);
+	const current = resolveRuntimePolicy([after]);
+	const revoked: [string, PendingToolApproval][] = [];
+	for (const [requestId, pending] of pendingToolApprovals()) {
+		const rule = permissionRuleRequestPauses.get(requestId);
+		if (rule) {
+			if (
+				!rule.settling &&
+				rule.inheritedNarratorIds.includes(narratorId) &&
+				mayRequestRule(previous) &&
+				!mayRequestRule(current)
+			)
+				revoked.push([requestId, pending]);
+			continue;
+		}
+		const context = pendingPermissionContexts.get(pending);
+		if (!context?.inheritedNarratorIds?.includes(narratorId)) continue;
+		const { toolName, input } = pending;
+		const nameRevoked =
+			!isRuntimeToolNameAllowed(current, toolName) && isRuntimeToolNameAllowed(previous, toolName);
+		// Some tools remain visible in read-only mode but lose individual actions.
+		const actionRevoked =
+			!previous.readOnlyGitShell &&
+			current.readOnlyGitShell &&
+			(context.blockedByStrictShell ||
+				toolName === "Stop" ||
+				(toolName === "Browser" && !isBrowserReadAction(input)) ||
+				(toolName === "GenUI" && !isGenUiReadAction(input.action)));
+		if (nameRevoked || actionRevoked) revoked.push([requestId, pending]);
+	}
+	// Bound the number of simultaneous status writes. A person or abort may have won
+	// during a preceding write; never decide a replacement wait with the same id.
+	void settleRevokedPermissions(revoked);
+	return revoked.length;
+}
+
+async function settleRevokedPermissions(revoked: [string, PendingToolApproval][]) {
+	for (const [requestId, pending] of revoked) {
+		const live = "danger" in pending ? pendingDangerReflections : pendingPermissions;
+		if (live.get(requestId) !== pending) continue;
+		const reason = `Tool outside the current capability ceiling: ${pending.toolName}`;
+		try {
+			const rule = permissionRuleRequestPauses.get(requestId);
+			if (rule) {
+				// Both manual and strict-reflection proposals use their own attempt-bound
+				// cancellation, never a fabricated user decision or an automatic approval.
+				await rule.cancel(reason);
+			} else if ("danger" in pending) {
+				pending.reflectionAbortController?.abort();
+				await cancelDangerReflection(requestId, reason, "auto");
+			} else {
+				await resolvePermission(requestId, "deny", { decidedBy: "auto", denyMessage: reason });
+			}
+		} catch (error) {
+			logger.error("Failed to release a revoked agent approval", {
+				narratorId: pending.narratorId,
+				requestId,
+				error: String(error),
+			});
+		}
+	}
+}
+
+/** Cancel only the invalidated proposal. Do not renew its TTL or convert it into a generic approval. */
+function checkRulePause(state: PermissionRuleRequestPause): boolean {
+	if (state.settling) return false;
+	try {
+		if (state.isCurrent()) return true;
+	} catch (error) {
+		logger.warn("Could not validate pending permission rule", {
+			requestId: state.requestId,
+			error: String(error),
+		});
+	}
+	void state.cancel("Permission rule approval context changed. Submit a new request.");
+	return false;
+}
+
+export function recheckPendingRuleRequests(narratorId: string): void {
+	// One source can have many descendants. Check one bounded revision per turn;
+	// a decision racing the queue performs the same check synchronously.
+	const affected = [...permissionRuleRequestPauses].filter(([, state]) =>
+		state.inheritedNarratorIds.includes(narratorId),
+	);
+	const checkNext = (index: number) => {
+		const [id, state] = affected[index];
+		if (permissionRuleRequestPauses.get(id) === state) checkRulePause(state);
+		if (index + 1 < affected.length) setImmediate(checkNext, index + 1);
+	};
+	if (affected.length) checkNext(0);
+}
+
 export function reprocessAllPendingPermissions(narratorId: string): number {
-	// Never upgrade a pending removal into an automatic grant, or silently substitute a new
-	// plan behind the same request id. The final gate still enforces a tightened policy.
+	recheckPendingRuleRequests(narratorId);
+	// Never substitute a different plan or grant while a removal is awaiting approval.
 	const toReprocess = [...pendingPermissions.entries()].filter(
-		([, pending]) =>
-			(pending.narratorId === narratorId || pending.broadcastTargetId === narratorId) &&
-			!worktreeDeletion(pending.toolName, pending.input),
+		([id, pending]) =>
+			!permissionRuleRequestPauses.has(id) &&
+			!worktreeDeletion(pending.toolName, pending.input) &&
+			(pending.narratorId === narratorId || pending.broadcastTargetId === narratorId),
 	);
 
 	for (const [requestId, pending] of toReprocess) {

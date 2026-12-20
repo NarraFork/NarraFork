@@ -24,6 +24,7 @@ const sessionTables = [
 	"narrator_messages",
 	"narrator_message_refs",
 	"narrator_tool_calls",
+	"narrator_questions",
 	"narrator_blocks",
 	"narrator_text_snapshots",
 	"recent_tab_archive_marks",

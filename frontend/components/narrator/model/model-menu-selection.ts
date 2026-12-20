@@ -1,4 +1,5 @@
 import type { MenuProps } from "@mantine/core";
+import type { RuntimeModelSummary } from "@shared/model-runtime";
 import {
 	buildAggModelValue,
 	FOLLOW_DEFAULT_MODEL,
@@ -8,15 +9,22 @@ import {
 	type ModelOption,
 	parseAggModelValue,
 } from "../../../lib/constants";
+import { groupSelectableModels } from "../../../lib/model-groups";
+import { modelProviderPrefix } from "../../../lib/model-search";
 
-/**
- * Provider prefix of a concrete `provider:model` value, for the small secondary
- * line under the Default/Summary rows. Those rows sit under a role header
- * ("Default" / "Summary") rather than a provider group, so the model name alone
- * does not say who serves it. Lives with the shared model search rules, which
- * match those rows by the same prefix.
- */
-export { modelProviderPrefix } from "../../../lib/model-search";
+export { modelProviderPrefix };
+
+/** A configured pin is editable before the first turn, but it isn't usage history. */
+export function modelMenuRuntime(
+	currentModel: string | null | undefined,
+	summary?: Pick<RuntimeModelSummary, "selection" | "state" | "concreteValue">,
+): { concrete?: string; observedModel?: string } {
+	if (!summary || summary.selection.value !== (currentModel?.trim() || FOLLOW_DEFAULT_MODEL))
+		return {};
+	const concrete = summary.concreteValue;
+	if (summary.state === "not-observed" || !concrete || !modelProviderPrefix(concrete)) return {};
+	return summary.state === "observed" ? { concrete, observedModel: concrete } : { concrete };
+}
 
 /**
  * Whether a model-menu entry may be written into the instance-wide default or
@@ -163,6 +171,7 @@ export function applyModelMenuMaxHeight(floating: HTMLElement, availableHeight: 
  * even though the other side of the trigger is free.
  */
 export const MODEL_MENU_POSITIONING = {
+	width: "min(362px, calc(100vw - 16px))",
 	preventPositionChangeWhenVisible: false,
 	middlewares: {
 		flip: true,
@@ -174,7 +183,7 @@ export const MODEL_MENU_POSITIONING = {
 			},
 		},
 	},
-} satisfies Pick<MenuProps, "preventPositionChangeWhenVisible" | "middlewares">;
+} satisfies Pick<MenuProps, "width" | "preventPositionChangeWhenVisible" | "middlewares">;
 
 /**
  * Touch devices open the virtual keyboard on focus, which on Android happens even
@@ -237,12 +246,10 @@ export function formatReferencePrice(perMillion: number | undefined): string | n
 	return `$${perMillion.toFixed(digits)}`;
 }
 
-/**
- * Why "auto" uses its current source, in the order routing ranks them: unavailable sources go
- * last, subscriptions come first, then the lowest reference price.
- */
+/** A prediction, never evidence that this session actually used a source. */
 export function autoChoiceReason(
 	sources: ReadonlyArray<{
+		value?: string;
 		provider: string;
 		available: boolean;
 		subscription: boolean;
@@ -250,11 +257,13 @@ export function autoChoiceReason(
 	}>,
 	providerLabels: Record<string, string>,
 	t: (key: string, options?: Record<string, unknown>) => string,
-): string | null {
-	const choice = sources.find((source) => source.available) ?? sources[0];
-	if (!choice) return null;
+	observedModel?: string,
+): string {
+	const previous = observedModel && sources.find((s) => s.available && s.value === observedModel);
+	const choice = previous || sources.find((source) => source.available);
+	if (!choice) return t("autoReasonNoneAvailable");
 	const provider = providerLabels[choice.provider] ?? choice.provider;
-	if (!choice.available) return t("autoReasonNoneAvailable", { provider });
+	if (previous) return t("autoReasonPrevious", { provider });
 	if (choice.subscription) return t("autoReasonSubscription", { provider });
 	// "Cheapest" only when it was compared on price with another pay-per-use source.
 	const priced = sources.filter(
@@ -268,28 +277,16 @@ export function autoChoiceReason(
 	);
 }
 
-/**
- * Group the picker's options: auto models by vendor family, everything else by service.
- *
- * Every service keeps all of its models, including those an auto row also lists as a
- * source. The two never share one list: the model view shows only auto rows (through
- * ModelSourceBrowser) and the provider view shows only service groups, so dropping a
- * covered model from its service would remove it from the provider view altogether, and
- * a service whose every model is in the catalog would vanish from the picker.
- */
+/** Auto sources stay reachable from their logical model, never twice in the list. */
 export function groupModelOptions(options: readonly ModelOption[]): Map<string, ModelOption[]> {
 	const groups = new Map<string, ModelOption[]>();
-	const push = (key: string, option: ModelOption) => {
+	for (const option of groupSelectableModels(options)) {
+		const key = option.autoSources
+			? `${AUTO_FAMILY_GROUP_PREFIX}${option.family ?? ""}`
+			: (option.provider ?? "unknown");
 		const list = groups.get(key);
 		if (list) list.push(option);
 		else groups.set(key, [option]);
-	};
-	for (const option of options) {
-		if (option.autoSources) {
-			push(`${AUTO_FAMILY_GROUP_PREFIX}${option.family ?? ""}`, option);
-			continue;
-		}
-		push(option.provider ?? "unknown", option);
 	}
 	return groups;
 }

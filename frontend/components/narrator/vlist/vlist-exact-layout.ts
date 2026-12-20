@@ -77,6 +77,7 @@ export function resolveRowHitHeight(
 
 export function isFramedRunItem(item: VListItem | undefined): boolean {
 	if (!item || !isConnectableCardSpec(item.spec)) return false;
+	if (item.spec.cardRun) return true;
 	const m = item.measured as { inRun?: boolean; borderHeight?: number };
 	if (item.spec.kind === "subagent-card") return m.borderHeight === 0;
 	return m.inRun === true;
@@ -88,14 +89,14 @@ export function isConnectedCardBoundary(
 	next: VListItem | undefined,
 ): boolean {
 	if (!isFramedRunItem(current) || !isFramedRunItem(next)) return false;
+	if (current?.spec.cardRun) return current.spec.cardRun === "joined";
 	return current?.spec.opts?.isLast !== true;
 }
 
 /**
- * Maximal consecutive runs of frameless in-run tool/subagent cards. A new run
- * needs at least two members. An already published run can be split by a late
- * team event or a window trim: its last surviving member keeps the same external
- * frame rather than gaining a height- and width-affecting internal border.
+ * Use the visual run, including cards whose measured box still reserves
+ * a standalone border or no trailing divider. An isolated published
+ * frameless card keeps its external outline after a trim or a late event.
  */
 export function computeToolRunFrames(
 	items: readonly (VListItem | undefined)[],
@@ -112,7 +113,7 @@ export function computeToolRunFrames(
 			// across the very rebuild the fold transition has to diff. The first member's
 			// spec key survives a fold (only the toggled element's own key can change),
 			// which is exactly the pairing the FLIP needs.
-			if (j > i || items[i]?.spec.publishedInRun)
+			if (j > i || items[i]?.spec.cardRun)
 				runs.push({ key: `run:${items[i]?.spec.key ?? i}`, start: i, end: j });
 			i = j + 1;
 		} else {

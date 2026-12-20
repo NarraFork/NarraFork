@@ -47,7 +47,7 @@ keywords:
   - side-car
   - InjectionCadence
 status: draft
-verified_at: 1f5ef6a8b3d73b7dfb23d3e6561ce3e0231bc841
+verified_at: 35cd5a437df8c884a8c5db52e22b644d70d1998d
 ---
 # 提示词与注入
 
@@ -78,6 +78,7 @@ verified_at: 1f5ef6a8b3d73b7dfb23d3e6561ce3e0231bc841
 - 发送者显示名冻结：`collectSenderContext` 记录首次见到的人类显示名（JSON 映射），`projectFrozenSenders` 只改展示用户名，不改来源行、身份、角色和 origin（`lib/agent/sender-context.ts`、`sender-projection.ts`）。
 - 当前输入归属：`sender-projection.ts:findCurrentSenderMessage` 从末尾找最后一条顶层 `user` 行，跳过 `sys`/`disp`/`system` 和宿主写的非回合行（重建工具声明通知，`continue-tail.ts:isNonTurnHostRow`）；`agent-runtime/history.ts:projectCurrentInput` 拿它和本次输入文本对上就算已持久化，不再作为单独的 system 输入重发。重试保留通知在被重试消息之后，若不跳过，原提示会在历史里一次、又作为当前输入再发一次（`project-teams-upgrade.test.ts` 断言重试后的模型输入里提示只出现一次、通知仍在）。
 - 注入块的结构：持久化为自包含的原生块，`modelText` 为模型文本、`body` 为结构化展示体，旧行可能带相邻文本块并经 `normalizeLegacyInjectionBlock` 归一（`shared/native-injection.ts`）；`shared/sidecar-body.ts:renderSideCarBodyToText` 决定结构化体怎样拼成文本，文案由 `lib/sidecar-templates.ts:getSideCarModelTemplates(locale)` 提供。`teamStatus` 体（团队状态的计数，≤200 字节）只给前端画折叠行，`renderSideCarBodyToText` 返回空串，模型看到的仍是同一行的 `modelText`（见[协调者](../collaboration/teams/coordinator.md)）。
+- GenUI 表单答复的 `body.origin` 只标记来源，不进入模型文案。导出或分享时应替换整条答复，不能只移除 `body` 而留下 `modelText`、旧相邻文本或 `contentText`。
 - 循环自发的侧车提示源 `output_rule_retry`（body 为 `notice`，params `{keyword}`；模型文案键 `sidecar.noticeOutputRuleRetry`，前端标题键 `noticeOutputRuleRetry`）在模型回复命中输出重试规则时由 `loop.ts` 经 `queueLoopNotice` + `deliverInjectionRow` 投递，并在重试请求前进入当前输入或重建历史（见 [Agent Loop](../agent/loop.md)）。
 - 提示词库：每条一个 markdown 文件 `~/.narrafork/prompt-library/<id>.md`，正文上限 `MAX_PROMPT_CHARS` = 10000（与 `createNarratorSchema.systemPrompt` 上限对齐）、名称 ≤ 100、描述 ≤ 500；路由 `/api/prompt-library`（列表、`POST /summarize` 无状态摘要、`/:id` 读写删，只要求登录）与 `/api/prompt-optimize/draft`（无会话时的提示词优化）；前端 `usePromptLibrary` 共用查询键 `["prompt-library"]`。
 - 团队协调者提示词说明：清理已结束的工作项用 `Team({ action: "cleanup", item })`，保留分支；授权充分且空闲无损时可直接清理，强制清理一律由本人确认损失，拒绝后不得用 shell 绕开。隔离任务只在仍是初始检出、无改动且安全检查通过时自动收尾。见[工作项](../collaboration/teams/work-items.md)。

@@ -294,8 +294,6 @@ async function renderSection(
 								onChanged={async () => {}}
 								onDeleted={() => {}}
 								hiddenModels={new Set()}
-								modelProtocols={{}}
-								onModelProtocolChange={() => {}}
 								onToggleHidden={() => {}}
 							/>
 						</ConfirmDialogContext.Provider>

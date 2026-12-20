@@ -1750,6 +1750,8 @@ async function executeToolUntraced(
 				if (finalTicket?.worktreeRemovalAuthorization) {
 					ctx.worktreeRemovalAuthorization = finalTicket.worktreeRemovalAuthorization;
 				}
+				// Keep this invocation's authority local: parallel calls can start under different ceilings.
+				if (finalTicket?.runtimePolicy) ctx.runtimePolicy = finalTicket.runtimePolicy;
 				ctx.assertFinalExecutionPermission = () => {
 					config.signal.throwIfAborted();
 					config.assertWorkspaceCurrent?.();

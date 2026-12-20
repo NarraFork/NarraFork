@@ -6,7 +6,9 @@
  */
 import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { timeOfUsePriceGroups } from "@shared/model-catalog/card";
+import type { ModelOverride } from "@shared/model-catalog/override";
 import { PRICE_FIELDS, PRICE_KEYS, type ReasoningLevel } from "@shared/model-catalog/override";
+import type { ModelProfile } from "@shared/model-catalog/profile";
 import type {
 	EffectiveFields,
 	FieldOrigin,
@@ -15,12 +17,20 @@ import type {
 } from "@shared/model-catalog/schema/api";
 import type { FieldSource } from "@shared/model-catalog/schema/catalog";
 import { parseModelId } from "@shared/model-id";
-import { resolveModelContextWindow } from "../settings";
+import { isCodexReasoningRoute } from "@shared/reasoning-effort-support";
+import { switchableModelProtocols } from "../agent/switchable-protocols";
+import {
+	getOpenaiProviderConfig,
+	resolveModelContextWindow,
+	resolveModelProtocol,
+} from "../settings";
 import {
 	catalogModelName,
 	getEffectiveModelProfile,
 	getModelOverride,
 	getModelOverridesRevision,
+	getPresetModelProfile,
+	queryForModel,
 } from "./index";
 
 export const MAX_DESCRIBED_MODELS = 1000;
@@ -51,14 +61,38 @@ const WINDOW_ORIGIN: Record<string, FieldOrigin> = {
 	fallback: "default",
 };
 
-export function describeModel(model: string): ModelDescription {
+function baseline(profile: ModelProfile): ModelOverride {
+	const { contextWindow, maxOutputTokens, reasoning } = profile;
+	return {
+		...(typeof contextWindow === "number" && { contextWindow }),
+		...(typeof maxOutputTokens === "number" && { maxOutputTokens }),
+		...(reasoning.supported === false || reasoning.mode === "fixed"
+			? { reasoningLevels: [] }
+			: reasoning.levels && { reasoningLevels: reasoning.levels as ReasoningLevel[] }),
+		...(reasoning.supported === false
+			? { canDisableReasoning: false }
+			: typeof reasoning.canDisable === "boolean" && { canDisableReasoning: reasoning.canDisable }),
+	};
+}
+
+/** Only an open editor needs pre-override values, not each list row. */
+export function describeModel(model: string, editor = false): ModelDescription {
 	const value = model.trim();
-	const profile = getEffectiveModelProfile(value);
+	const { provider, model: bare } = parseModelId(value);
+	const codex =
+		editor &&
+		!!provider &&
+		isCodexReasoningRoute(
+			provider,
+			getOpenaiProviderConfig(provider)?.apiMode === "codex",
+			queryForModel(value).query.providerKey === "codex" ? "codex" : undefined,
+			resolveModelProtocol(provider, value),
+		);
+	const profile = getEffectiveModelProfile(value, { codex });
 	const { card } = profile;
 	const source = (...keys: string[]) =>
 		origin(keys.map((key) => card.provenance[key]).find((entry) => entry !== undefined));
 	const effective: EffectiveFields = {};
-	const { provider, model: bare } = parseModelId(value);
 	const window = resolveModelContextWindow(bare, provider ?? "");
 	effective.contextWindow = {
 		value: window.contextWindow,
@@ -115,8 +149,30 @@ export function describeModel(model: string): ModelDescription {
 	const modelOverride =
 		card.modelId && strong ? getModelOverride("model", card.modelId) : undefined;
 	const connectionOverride = getModelOverride("connection", value);
+	const defaults: Pick<ModelDescription, "automatic" | "modelAutomatic" | "limits" | "protocols"> =
+		{};
+	if (editor) {
+		const automatic = getEffectiveModelProfile(value, { automatic: true, codex });
+		defaults.automatic = {
+			...baseline(automatic),
+			contextWindow: resolveModelContextWindow(bare, provider ?? "", { automatic: true })
+				.contextWindow,
+		};
+		if (card.modelId && strong)
+			defaults.modelAutomatic = baseline(getPresetModelProfile(card.modelId));
+		const { maxInputTokens, totalContextTokens, maxOutputTokens } = automatic.card.view.limits;
+		const limits = [maxInputTokens, totalContextTokens].filter(
+			(n): n is number => typeof n === "number",
+		);
+		defaults.limits = {
+			...(limits.length && { contextWindow: Math.min(...limits) }),
+			...(typeof maxOutputTokens === "number" && { maxOutputTokens }),
+		};
+		defaults.protocols = provider ? switchableModelProtocols(provider, value) : [];
+	}
 	return {
 		model: value,
+		...defaults,
 		...(card.modelId ? { catalogModelId: card.modelId } : {}),
 		...(card.modelId && catalogModelName(card.modelId)
 			? { catalogName: catalogModelName(card.modelId) }

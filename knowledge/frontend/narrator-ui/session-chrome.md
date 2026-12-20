@@ -49,6 +49,9 @@ keywords:
   - 工具栏溢出
   - worktree
   - 模型选择
+  - 模型详情
+  - ModelPriceModal
+  - ModelSourceBrowser
   - 额度指示
   - 子代理模型池
   - 后台任务
@@ -62,13 +65,14 @@ keywords:
   - 导入会话
   - 访问权限
 status: draft
-verified_at: 1f5ef6a8b3d73b7dfb23d3e6561ce3e0231bc841
+verified_at: 35cd5a437df8c884a8c5db52e22b644d70d1998d
 ---
 # 会话外框
 
 围绕聊天区的一切：头部/工具栏、状态与模型控件、侧面板（文件、详情、Spec、终端、Git、浏览器、时间线、任务、搜索、外观…）如何在 dock 或工作区里摆放，以及压缩、上下文占用、会话导入导出等对话框。聊天区本身见[消息列表](message-list.md)，输入区见[输入框与交互](composer.md)。
 
 ## 关键规则
+- [子代理](../../agent/subagents.md)会话的「更多工具」打开 `AgentCapabilitiesModal`：按需读取写入、终端、浏览器和委派能力。每项分开显示有效状态、继承/允许/禁止和用户锁；只读用户只能查看。保存只发变化项，`custom_traits_changed` 失效刷新不覆盖正在编辑的字段。
 - 面板种类统一在 `panels/panel-kind.ts:PanelKind`：chat、terminal、details、spec、git、browser、tasks、communication、search、userchat、appearance、timeline、filetree、subagent、file、knowledge、outline、webview、plugin、mock。`ResourcePanelKind` 是工具栏控制的单例资源面板，排除 chat/subagent/file/knowledge/outline/webview/plugin（file、subagent 多实例，每路径/每子会话一个）。
 - 单叙述者 dock 布局存 localStorage（`dock/narrator-dock-layout.ts`），key 为 `narrafork_ndock_<narratorId>_<desktop|mobile>`，桌面与手机各一份；启动时清理 30 天未打开或格式损坏的布局（`narrator-dock-storage-cleanup.ts`，时间未知的保留）。恢复时分支：
   - 没有 chat 面板，或 chat 面板的 narratorId 与当前不符：丢弃并重建默认布局（只含不可关闭的 chat）。
@@ -99,8 +103,9 @@ verified_at: 1f5ef6a8b3d73b7dfb23d3e6561ce3e0231bc841
 - 时间线（`timeline/useNarratorTimeline.ts`）：回合分页 50；实时回合最快 2500ms 轮询、最慢 15000ms；跟随兜底轮询 30000ms，主要靠 WS 的状态变更。
 - Spec 面板展示模式 `source | split | rich`（`spec/spec-editor-mode.ts`）；`rich` 是 Tiptap 所见即所得，会重新序列化整份文档，因此只对能无损载入的 markdown 提供；标签排布保存串行，一次只发一个请求且总发最新排布（`spec-tab-save.ts`）。
 - 会话导入（`session-interchange/ImportSessionModal.tsx`）三种来源：浏览器上传（任何人）、服务器 `~/.claude`/`~/.codex` 扫描（仅管理员，否则隐藏）、在线设备扫描；UI 只隐藏服务端会拒绝的选项，服务端会重复校验。
-- 普通会话的模型状态栏/测试/思考强度只用 runtime 设置与当前 `modelSummary`，不为一个模型主动读取完整目录/card。`useModelMenuCatalog` 只在模型菜单打开时启用 `useAllModels` 和供应商余额读取，提供来源浏览器、auto 来源子菜单和分组搜索；关闭后可复用目录缓存，触发器无需额外读取目录来显示当前选中模型。NUG 额度只请求实际显示的 provider；未观察 auto 不虚构 provider 额度，选项协议见[来源组与模型列表](../../agent/model-catalog/sourcing.md)。
-- 模型菜单的搜索框与模型/供应商视图切换位于 `data-model-menu-header` 顶栏，sticky top 为 0 且有不透明背景，随外层列表滚动保持可见。`centerModelMenuSelection` 只滚动下拉容器，扣除顶栏高度，把选中项置于顶栏下方的可视区域中央；搜索与目录刷新不重新居中。
+- 状态栏和思考强度用 runtime 设置与当前 `modelSummary`；`useModelMenuCatalog` 只在打开菜单时启用 `useAllModels` 和供应商余额读取，关闭后触发器可复用缓存。NUG 只查实际显示的 provider；未观察的 auto 不虚构额度或「上次使用」。
+- `ModelMenuItems` 用一个[分组列表](../../agent/model-catalog/sourcing.md)，不切换模型/供应商视图。点击可用的 auto 主行选自动路由；行尾来源按钮只进入 `ModelSourceBrowser`，选具体一行才固定来源。不可用项仍可查看详情。`data-model-menu-header` 固定搜索框或返回按钮，返回恢复搜索词与滚动位置；`centerModelMenuSelection` 扣除顶栏高度，只在打开时居中，不因搜索或目录刷新重置。
+- 详情按钮关闭下拉菜单，由外层挂载 `ModelPriceModal`，比较来源、查看参数与[计费详情](../../agent/model-catalog/catalog.md)。切换详情中的来源只改临时选择；确认使用才调用宿主的 `onUseModel`。
 - `ModelPickerMenu` 与状态栏桌面触发器通过 `modelMenuTriggerLabel` 统一保留提供商前缀、聚合标识与 auto 名称，避免重复前缀和暴露 `auto:` 内部前缀。聚合成员选择显示为聚合根；默认/摘要/父会话跟随值仍使用翻译标签。手机状态栏不从带提供商前缀的桌面标签取首字母。
 - Spec 标签布局按当前 narrator 单独 GET，不随 UI prefs 下载全部历史 map；独立 token/user/narrator key，30 秒 stale/60 秒 GC，写入前取消旧读。串行 saver 只持有已加载布局，写中读取或旧 epoch 不盖过新手势；PATCH 用服务端 json_set 合并（`spec/useSpecTabLayout.ts`、`useSpecTabLayout.test.tsx`）。
 - 访问面板（`details/NarratorAccessPanel.tsx`）：可见范围（private/project/everyone）与可写范围（始终是可见范围的子集）两级，被限制的选项置灰而不是隐藏，另有逐人读/写授权。

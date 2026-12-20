@@ -15,6 +15,7 @@ import { ERROR_CATALOG } from "@shared/error-catalog";
 import { modelProfile } from "@shared/model-catalog/profile";
 import { parseModelId } from "@shared/model-id";
 import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
+import { localReasoningEffort, type ReasoningEffort } from "@shared/reasoning-effort";
 import { selectTokenDanceProtocol } from "@shared/tokendance";
 import { getCodexManager } from "../codex-manager";
 import { resolveCommandCodeToken } from "../commandcode-manager";
@@ -539,6 +540,13 @@ export function normalizeAutoModelValueForSave<T extends string | null | undefin
 /** Round-robin counter for balanced aggregation routing. */
 const aggRoundRobin = new Map<string, number>();
 
+/** Shared eligibility only: inspecting a window must not consume a balanced turn. */
+function eligibleAggregationModels(agg: ModelAggregation): string[] {
+	const candidates = agg.models.filter((model) => !isModelProviderDisabled(model));
+	const available = candidates.filter((model) => !isKnownUnavailableNugConcreteModel(model));
+	return available.length > 0 ? available : candidates;
+}
+
 /**
  * Resolve an aggregation to a concrete model value.
  * @param aggId - The aggregation ID
@@ -547,12 +555,9 @@ const aggRoundRobin = new Map<string, number>();
  */
 export function resolveAggregation(aggId: string, stickyProvider?: string): string | null {
 	const agg = getAggregation(aggId);
-	if (!agg || agg.models.length === 0) return null;
-
-	const candidates = agg.models.filter((model) => !isModelProviderDisabled(model));
-	if (candidates.length === 0) return null;
-	const available = candidates.filter((model) => !isKnownUnavailableNugConcreteModel(model));
-	const pool = available.length > 0 ? available : candidates;
+	if (!agg) return null;
+	const pool = eligibleAggregationModels(agg);
+	if (pool.length === 0) return null;
 
 	if (agg.routingMode === "balanced") {
 		// Balanced: the member order sets the round-robin starting sequence, and the
@@ -1031,19 +1036,17 @@ export function isGeminiProvider(prefix?: string): boolean {
 	return !!getGeminiProviderConfig(prefix);
 }
 
-/**
- * The single global default reasoning effort. Applies to every model; each
- * provider clamps it down to the model's supported tiers at request time.
- * Per-provider default fields (codex/anthropic/customApi) are no longer
- * consumed — the global `agent.defaultReasoningEffort` is the sole source.
- *
- * The `provider`/`model` params are kept for call-site compatibility but
- * intentionally unused.
- */
-export function resolveDefaultReasoningEffort(
-	_provider?: string,
-	_model?: string,
-): "none" | "low" | "medium" | "high" | "xhigh" | "max" | undefined {
+/** Resolve after routing. Adapters clamp the desired tier against this source at request time. */
+export function resolveDefaultReasoningEffort(provider?: string, model?: string): ReasoningEffort {
+	if (model) {
+		const value = provider && !model.includes(":") ? `${provider}:${model}` : model;
+		const { card, reasoning } = getEffectiveModelProfile(value);
+		const local = localReasoningEffort(
+			reasoning.defaultLevel,
+			card.provenance.default_reasoning_effort?.layer,
+		);
+		if (local) return local;
+	}
 	return s().agent.defaultReasoningEffort ?? "max";
 }
 
@@ -1256,7 +1259,7 @@ export function resolveProvider(model?: string): string {
  * Resolve a meta-model reference (follow-default sentinel or aggregation value)
  * to a representative concrete "provider:model" for capability/context-window
  * lookups. Unlike `resolveEffectiveModel`/`resolveAggregation`, this is side
- * effect free: balanced aggregations resolve to their first member instead of
+ * effect free: balanced aggregations resolve to their first eligible member instead of
  * advancing the round-robin counter, since lookups must not perturb routing.
  * Concrete or unknown values pass through unchanged.
  */
@@ -1284,9 +1287,9 @@ function resolveMetaModelForLookup(model: string, seen = new Set<string>()): str
 
 	if (agg.pinnedModel) return resolveMetaModelForLookup(agg.pinnedModel, seen);
 
-	const first = getAggregation(agg.aggId)?.models[0];
-	if (!first) return raw;
-	return resolveMetaModelForLookup(first, seen);
+	const group = getAggregation(agg.aggId);
+	const first = group && eligibleAggregationModels(group)[0];
+	return resolveMetaModelForLookup(first ?? FOLLOW_DEFAULT_MODEL, seen);
 }
 
 /**
@@ -1367,8 +1370,8 @@ export interface ModelContextWindowResolution {
 export function resolveModelContextWindow(
 	model: string,
 	provider: string,
-	/** `own: false` skips the provider entry's own window: what clearing it would leave. */
-	options: { own?: boolean } = {},
+	/** `own: false` skips this binding. `automatic` skips both local scopes. */
+	options: { own?: boolean; automatic?: boolean } = {},
 ): ModelContextWindowResolution {
 	// Defensive: callers may pass a meta-model reference instead of a concrete
 	// model — either the follow-default sentinel or an aggregation value. When an
@@ -1378,7 +1381,8 @@ export function resolveModelContextWindow(
 	// matches nothing and silently falls back to the default context window (wrong tier for
 	// large-context models). Resolution here is side-effect free: it does not
 	// advance balanced-aggregation round-robin state.
-	const reconstructed = provider ? `${provider}:${model}` : model;
+	const reconstructed =
+		provider && !model.startsWith(`${provider}:`) ? `${provider}:${model}` : model;
 	const metaRef = isMetaModelReference(reconstructed)
 		? reconstructed
 		: isMetaModelReference(model)

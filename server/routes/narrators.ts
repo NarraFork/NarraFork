@@ -271,6 +271,7 @@ import {
 	updateWhitelistCmdSchema,
 	updateWhitelistDirSchema,
 } from "../lib/validators";
+import { agentCapabilityPatchSchema } from "../lib/validators/agent-capabilities";
 import {
 	applyRevertPlanSchema,
 	blockIdsSchema,
@@ -437,6 +438,7 @@ import {
 	disarmQuestionReflection,
 	getQuestionReflectionDeadline,
 	isPendingPlanReflectionAvailable,
+	recheckPendingRuleRequests,
 	reflectPendingAskUserQuestion,
 	reflectPendingExitPlanMode,
 	resolveDecisionNarratorId,
@@ -2860,6 +2862,19 @@ async function updateNarratorTraits(
 	});
 	return traits;
 }
+
+narratorRoutes.get("/:id/agent-capabilities", async (c) => {
+	const { getAgentCapabilities } = await import("../services/agent-capabilities");
+	return c.json(await getAgentCapabilities(c.req.param("id"), c.get("user").sub));
+});
+
+narratorRoutes.patch("/:id/agent-capabilities", bodyLimit({ maxSize: 4096 }), async (c) => {
+	const parsed = agentCapabilityPatchSchema.safeParse(await c.req.json().catch(() => null));
+	if (!parsed.success) throw new ValidationError(parsed.error.issues[0].message);
+	const patch = parsed.data;
+	const { updateAgentCapabilities } = await import("../services/agent-capabilities");
+	return c.json(await updateAgentCapabilities(c.req.param("id"), c.get("user").sub, patch));
+});
 
 narratorRoutes.get("/:id/custom-traits", async (c) => {
 	const id = c.req.param("id");
@@ -5984,6 +5999,8 @@ narratorRoutes.patch("/:id/permission-mode", async (c) => {
 			});
 		}
 		reprocessAllPendingPermissions(id);
+	} else {
+		recheckPendingRuleRequests(id);
 	}
 
 	return c.json({ ok: true });

@@ -92,7 +92,7 @@ export function GenUiRequestCard(props: GenUiRequestCardProps) {
 function AuthorizedRequest({ auth, ...props }: GenUiRequestCardProps & { auth: AuthSnapshot }) {
 	const { t } = useTranslation("narrator");
 	const [owner] = useState(auth);
-	const { detail, busy, error, reload, submit } = useRequestState(
+	const { detail, busy, answeredElsewhere, error, reload, submit } = useRequestState(
 		props,
 		owner === auth ? owner : null,
 	);
@@ -109,7 +109,9 @@ function AuthorizedRequest({ auth, ...props }: GenUiRequestCardProps & { auth: A
 	if (detail && detail.status !== "open")
 		return (
 			<Text size="sm" p="xs" role="status">
-				{t(`genUi.request.${detail.status}`)}
+				{t(
+					answeredElsewhere ? "genUi.request.answeredElsewhere" : `genUi.request.${detail.status}`,
+				)}
 			</Text>
 		);
 	const draftKey =

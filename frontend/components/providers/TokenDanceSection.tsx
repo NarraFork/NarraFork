@@ -241,6 +241,9 @@ export function TokenDanceSection({
 				models={connection.models.map((model) => ({
 					value: `tokendance:${model.id}`,
 					label: model.name || model.id,
+					provider: "tokendance",
+					bareModel: model.id,
+					contextWindow: model.context_length,
 				}))}
 			/>
 		</Stack>

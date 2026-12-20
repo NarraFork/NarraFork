@@ -93,8 +93,6 @@ test("Command Code keeps usage-summary and model-management controls alongside p
 			value={{ apiKey: "", disabled: false }}
 			onChange={() => {}}
 			onToggleDisabled={() => {}}
-			modelProtocols={{}}
-			onModelProtocolChange={() => {}}
 		/>,
 		qc,
 	);

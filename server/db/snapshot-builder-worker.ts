@@ -16,6 +16,7 @@ import {
 	DB_SNAPSHOT_KINDS_ENV,
 	DB_SNAPSHOT_OUTPUT_ENV,
 	DB_SNAPSHOT_SOURCE_ENV,
+	PORTABLE_OPEN_FORM_SQL,
 	SNAPSHOT_TABLES,
 	type SnapshotBuildResult,
 } from "./snapshot-protocol";
@@ -93,6 +94,7 @@ function dropDeletedSessions(out: Database): void {
 		`DELETE FROM main.narrator_message_refs WHERE narrator_id ${inDropped} OR message_id ${inDroppedMessages}`,
 		`DELETE FROM main.narrator_blocks WHERE message_id ${inDroppedMessages}`,
 		`DELETE FROM main.narrator_tool_calls WHERE narrator_id ${inDropped} OR message_id ${inDroppedMessages}`,
+		`DELETE FROM main.narrator_questions WHERE narrator_id ${inDropped}`,
 		`DELETE FROM main.narrator_messages WHERE id ${inDroppedMessages}`,
 		`DELETE FROM main.agent_message_tasks WHERE sender_id ${inDropped} OR recipient_id ${inDropped}`,
 		`DELETE FROM main.narrator_communication_nodes WHERE narrator_id ${inDropped}`,
@@ -253,6 +255,39 @@ function fillArchiveCounters(out: Database): void {
 	}
 }
 
+/** Keep only open, personally assigned forms. Runs inside the same read snapshot as the
+ * tool ledger. The turns table itself is not portable, so exclude scheduled origins here. */
+function copyOpenForms(out: Database): void {
+	// A source predating assignments cannot establish ownership.
+	const columns = out.query("PRAGMA src.table_info(narrator_questions)").all() as {
+		name: string;
+	}[];
+	if (!columns.some(({ name }) => name === "assigned_user_id")) return;
+	out.run(`INSERT INTO main.narrator_questions
+		(id, narrator_id, tool_call_id, tool_use_id, origin, status, assigned_user_id, assignment_version, questions_json, created_at)
+		SELECT q.id, q.narrator_id, q.tool_call_id, q.tool_use_id, q.origin, q.status,
+		       q.assigned_user_id, q.assignment_version, q.questions_json, q.created_at
+		FROM src.narrator_questions q
+		JOIN src.narrators n ON n.id = q.narrator_id
+		JOIN src.narrator_tool_calls c ON c.id = q.tool_call_id AND c.narrator_id = n.id
+		JOIN src.narrator_messages m ON m.id = c.message_id AND m.narrator_id = n.id
+		LEFT JOIN src.narrator_turns t ON t.id = m.turn_id AND t.narrator_id = n.id
+		WHERE ${PORTABLE_OPEN_FORM_SQL}
+		  AND n.oauth_policy_snapshot_json IS NULL AND NOT EXISTS (
+		    SELECT 1 FROM src.integration_resource_bindings b WHERE b.resource_type = 'narrator'
+		      AND b.resource_id = n.id AND b.source_type <> 'first_party')
+		  AND NOT EXISTS (SELECT 1 FROM src.narrator_question_events e WHERE e.question_id = q.id)
+		  AND CASE WHEN json_valid(q.execution_principal_json) THEN
+		    json_extract(q.execution_principal_json, '$.version') = 1
+		    AND json_extract(q.execution_principal_json, '$.userId') = q.assigned_user_id
+		    AND json_type(q.execution_principal_json, '$.scheduledTaskId') IS NULL
+		    AND (t.id IS NOT NULL OR (
+		      json_extract(q.execution_principal_json, '$.restoredFromArchive') = 1
+		      AND json_extract(q.execution_principal_json, '$.crossRecallRestricted') = 1)) END
+		  AND (t.usage_json IS NULL OR CASE WHEN json_valid(t.usage_json) THEN
+		    json_type(t.usage_json, '$.$scheduledRun') IS NULL END)`);
+}
+
 function build(): SnapshotBuildResult {
 	const source = process.env[DB_SNAPSHOT_SOURCE_ENV]?.trim();
 	const output = process.env[DB_SNAPSHOT_OUTPUT_ENV]?.trim();
@@ -280,6 +315,10 @@ function build(): SnapshotBuildResult {
 			out.transaction(() => {
 				captureTombstones(out as Database);
 				for (const table of copied) {
+					if (table === "narrator_questions") {
+						copyOpenForms(out as Database);
+						continue;
+					}
 					out?.run(`INSERT INTO main.${table} SELECT * FROM src.${table}`);
 					if (table === "narrator_tool_calls") fillArchiveToolOutputs(out as Database);
 				}

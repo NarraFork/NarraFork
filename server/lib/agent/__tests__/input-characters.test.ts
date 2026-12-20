@@ -282,6 +282,7 @@ describe("complete logical input characters", () => {
 			authorization: "secret",
 		});
 		expect(result).toEqual({
+			hasMedia: true,
 			systemChars: 4,
 			toolsChars: JSON.stringify(tool).length,
 			totalChars:
@@ -319,6 +320,7 @@ describe("complete logical input characters", () => {
 				client_metadata: { secret: "ignored" },
 			}),
 		).toEqual({
+			hasMedia: true,
 			systemChars: 3,
 			toolsChars: 0,
 			totalChars:
@@ -345,6 +347,7 @@ describe("complete logical input characters", () => {
 				],
 			}),
 		).toEqual({
+			hasMedia: true,
 			systemChars: 3,
 			toolsChars: 0,
 			totalChars: 7 + JSON.stringify(call).length + JSON.stringify(response).length,
@@ -379,8 +382,59 @@ describe("complete logical input characters", () => {
 			],
 		});
 		expect(counts).toEqual({
+			hasMedia: true,
 			totalChars:
 				JSON.stringify({ name: "tool", id: "call-1", response }).length + "attachment text".length,
+			systemChars: 0,
+			toolsChars: 0,
+		});
+	});
+
+	test("native media is marked from protocol fields without reading the payload or adding segments", async () => {
+		const media = (field: string, type?: string) =>
+			Object.defineProperty(type ? { type } : {}, field, {
+				enumerable: true,
+				get() {
+					throw new Error("must not read native media");
+				},
+			});
+		const text = { type: "text", text: "read" };
+		for (const body of [
+			{ messages: [{ role: "user", content: [text, media("source", "image")] }] },
+			{ messages: [{ role: "user", content: [text, media("input_audio", "input_audio")] }] },
+			{ messages: [{ role: "user", content: [text, media("video_url", "video_url")] }] },
+			{
+				input: [
+					{
+						role: "user",
+						content: [{ type: "input_text", text: "read" }, media("video_url", "input_video")],
+					},
+				],
+			},
+			{ input: [{ type: "user_input", content: [text, media("data", "audio")] }] },
+			{ input: [{ type: "user_input", content: [text, media("uri", "video")] }] },
+			{ contents: [{ role: "user", parts: [{ text: "read" }, media("inlineData")] }] },
+			{ contents: [{ role: "user", parts: [{ text: "read" }, media("fileData")] }] },
+		]) {
+			expect(await countInputCharacters(body, undefined, { includeComposition: true })).toEqual({
+				hasMedia: true,
+				totalChars: 4,
+				systemChars: 0,
+				toolsChars: 0,
+				compositionSegments: [{ category: "user", chars: 4 }],
+			});
+		}
+	});
+
+	test("media-shaped user JSON and text are not native media", async () => {
+		const response = { name: "Read", response: { type: "image", inlineData: "user data" } };
+		const text = "[image #1: photo.png]";
+		expect(
+			await countInputCharacters({
+				contents: [{ role: "user", parts: [{ text }, { functionResponse: response }] }],
+			}),
+		).toEqual({
+			totalChars: text.length + JSON.stringify(response).length,
 			systemChars: 0,
 			toolsChars: 0,
 		});
@@ -547,6 +601,7 @@ describe("complete logical input characters", () => {
 				{ type: "refusal", refusal: "no" },
 			],
 		});
+		expect(result?.hasMedia).toBe(true);
 		expect(result?.totalChars).toBe("raw reasoningpromptno".length + JSON.stringify(action).length);
 	});
 
@@ -619,6 +674,7 @@ describe("complete logical input characters", () => {
 			],
 		});
 		expect(result).toEqual({
+			hasMedia: true,
 			systemChars: 6,
 			toolsChars: 0,
 			totalChars:

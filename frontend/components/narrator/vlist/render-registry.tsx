@@ -373,13 +373,20 @@ export function renderElement(
 			return (
 				<RenderMedia
 					measured={m}
+					sharedFrame={extra.sharedFrame === true}
 					resolveImageSrc={extra.resolveImageSrc as never}
 					generating={extra.generating as boolean | undefined}
 					narratorId={extra.narratorId as string | undefined}
 				/>
 			);
 		case "web-search":
-			return <RenderWebSearch measured={m} isSearching={(extra.isSearching as boolean) ?? false} />;
+			return (
+				<RenderWebSearch
+					measured={m}
+					sharedFrame={extra.sharedFrame === true}
+					isSearching={(extra.isSearching as boolean) ?? false}
+				/>
+			);
 		case "system-simple":
 			return (
 				<RenderSystemSimple
@@ -471,6 +478,7 @@ export function renderElement(
 			return (
 				<RenderToolCall
 					measured={m}
+					sharedFrame={extra.sharedFrame === true}
 					labels={extra.labels as never}
 					narratorId={extra.narratorId as string | undefined}
 					onToggle={extra.onToggle as (() => void) | undefined}
@@ -565,6 +573,7 @@ export function renderElement(
 			return (
 				<RenderSubagent
 					measured={m}
+					sharedFrame={extra.sharedFrame === true}
 					description={(extra.description as string) ?? ""}
 					agentType={extra.agentType as string | undefined}
 					isBackground={extra.isBackground as boolean | undefined}

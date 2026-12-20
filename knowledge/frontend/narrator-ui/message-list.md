@@ -107,8 +107,9 @@ verified_at: cdbcd23a7edfbf90c3b767cfe202fbfcecfac000
 - 尾部摘要（`vlist/vlist-tail-meta.ts:buildTailMeta`，供重试/继续按钮与状态栏）从末尾往前找最后一条真实消息，跳过流式占位、错误卡、隐藏 epoch 标记，以及宿主写的非回合行（团队升级/解散说明、重建工具声明通知，`continue-tail.ts:isNonTurnHostRow`，见[中断与恢复](../../narrator/recovery.md)）。
 - 零 DOM 测量：`vlist/zero-dom-measure.guard.test.ts` 扫 `measure/*`、`registry.ts`、`vlist-pipeline.ts`、`vlist-tail-meta.ts`、`vlist-live-patch.ts` 等纯路径文件，禁止 `getBoundingClientRect`/`offsetHeight`/`ResizeObserver`/`getComputedStyle`；布局内核在 `shared/pretext-layout/`，由其 `shared-core.guard.test.ts` 枚举扫描。例外：读者主动切换 Mermaid 实际尺寸、行内编辑的受控反馈（不允许异步公式、工具和表单把高度回写到行）、滚动容器外壳、`VListHarness.tsx`（开发期校准）。
 - 已提交行的高度只在用户操作后才变：`vlist-stable-height.guard.test.ts`（截断详情按完整上限预留高度、详情抓取要显式请求；反思通知不得渲染后再测量）。
-- 窗口级选择（`pretext-window-choices.ts`）：首次一同展示的块可分组；追加、前插、重验不能重新选择旧块的最近段、结束轮、任务板固定、卡片边框、团队芯片或重试序号。按当前会话和 LOD 管理，不以首行存储归属划界（可能是 fork 祖先）。不保留历史正文链。读者显式切换 LOD 重选默认项；按时间新插入的团队事件是新增行，不靠改高旧行显示。
+- 窗口级选择（`pretext-window-choices.ts`）：首次一同展示的块可分组；追加、前插、重验不能重新选择旧块的最近段、结束轮、任务板固定、卡片测量时预留的边框和分隔线尺寸、团队芯片或重试序号。按当前会话和 LOD 管理，不以首行存储归属划界（可能是 fork 祖先）。不保留历史正文链。读者显式切换 LOD 重选默认项；按时间新插入的团队事件是新增行，不靠改高旧行显示。
 - 同步批次边界不代表视觉分段。`pretext-layout-manifest.ts` 把连续活动轨迹间距设为 0，整段首尾才各加一次 `TRACE_OUTER_PADDING_Y`，不把段间距或卡片留白重复算在低 LOD 每行上。追加、补块和宽度预览都不能靠改写相邻旧行高度消除空隙。
+- 带框工具、子代理、原生搜索和图片生成按 `spec.cardRun` 共享外框，跨实时追加、补块、重验批次也能拼接。`vlist-exact-layout.ts` 让清单间距与共享边框使用同一边界；`ExactRow.tsx` 只在有下一张相连卡时覆盖一条 1px 分隔线。卡片保留原来占位的边框和分隔线，改为透明，不改内宽、不重挂表单。正文、用户消息、辅助轨迹和团队事件仍可断开拼框。
 - `vlist-tool-occurrence.ts` 用消息、块、账本主键及执行尝试约束实时补丁；不能把未命中的块降级成按工具 ID 全匹配。`committed-tool-frame.ts` 按已提交的同一次终态调用复用详情视口，不复用旧正文。单卡和轨迹中的卡使用同一规则。旧式 `mergeCatchUpWindow` 整包校验后一次发布；原生列表不靠这一批 WS 消息恢复历史。
 - Write 完成事件可能先于输入封口。实时流与快照都接收服务端文档描述符，按调用、文档和 epoch 匹配后只补齐缺失的封口，不倒退终态或覆盖权限编辑过的正文。旧尝试在导入文档前即被拒绝。
 - 异步推理翻译沿用原文分步和外框，普通正文在框内滚动，分步译文从末步查看整段。子代理活动、导航、嵌套代理与结果只更新内部滚动内容。全局测量缓存以修订摘要筛候选，命中时还要逐项比较不可变原文，连折叠态字符串也要算进保留预算。验证应比较行高与邻行起点，不能只比较滚动锚点。
@@ -139,7 +140,7 @@ verified_at: cdbcd23a7edfbf90c3b767cfe202fbfcecfac000
   - 工具完成、反思裁决、权限决策等生命周期事件不重载，走 `vlist-live-patch.ts` 原地补丁；补丁层拒绝终态回退成非终态（`vlist-live-events.ts` 头注释，防重连重放把完成卡片翻回转圈）。
   - 反思卡片的 `failed`（未完成检查）和 `cancelled`（明确拒绝）由 `reflectionResolvedStatus` 分开；`useVListLabels.ts:reflectionTitleLabels` 须同时提供 `Failed` 和 `Cancelled` 标题给测量与渲染。
 - canonical 窗口重验与纯几何重排分离（`pretext-layout-coordinator.ts`）：宽度/字体/头部等 rebuild 通过保留窗口读取来 retarget commit generation，不中止并重发相同 locate/page 链；完成时取最新 buildOptions、viewport 与 anchor。loadOlder/真实结构变更、强制 reload、会话/来源/授权变化仍取消旧数据读取；401/403 清无权缓存。`setSuspended` 取消 transport/older/refresh，但保留 loaded input 与滚动锚点。
-- 原生列表（未传 `dataSource`）才接 `fetchManifest` 与 `onHistoryRecovery`。初订和重连等[本订阅的流式快照](../data-flow.md)后再核对历史，不能把布局版本、最新 WS 消息或暖缓存当成已读到尾的证明。暖恢复先画旧窗口。L1/L2 按冷开规则预选已结束轮与“显示更早”入口，仅共享折叠控制的前缀；五档都按冷开时的可见分组记录推理范围，空白文本等未显示的块不切断推理。跨折叠切口的可见步骤按来源块持有独立外框；补回卡片使续写正文独立成行时，正文另用新框，原步骤沿用首绘时的行展开键。切换 LOD 可以重选折叠与边框，但必须保留原始推理步骤范围，使补回前后点选的完整正文偏好在高低档可双向开关。可见工具逐块隔离，在推理块之间补回工具不能隐藏之前已显示的步骤或改变原有工具行高度。带框卡片首绘仍按视觉邻接共享外框，后续保留首次选择。
+- 原生列表（未传 `dataSource`）才接 `fetchManifest` 与 `onHistoryRecovery`。初订和重连等[本订阅的流式快照](../data-flow.md)后再核对历史，不能把布局版本、最新 WS 消息或暖缓存当成已读到尾的证明。暖恢复先画旧窗口。L1/L2 按冷开规则预选已结束轮与“显示更早”入口，仅共享折叠控制的前缀；五档都按冷开时的可见分组记录推理范围，空白文本等未显示的块不切断推理。跨折叠切口的可见步骤按来源块持有独立外框；补回卡片使续写正文独立成行时，正文另用新框，原步骤沿用首绘时的行展开键。切换 LOD 可以重选折叠与边框，但必须保留原始推理步骤范围，使补回前后点选的完整正文偏好在高低档可双向开关。可见工具逐块隔离，在推理块之间补回工具不能隐藏之前已显示的步骤或改变原有工具行高度。带框卡片首绘后冻结的是尺寸，视觉连接随相邻卡片更新。
 - 已贴底、有更早页且整个窗口不超过单页上限时，先重读同大小的最新尾页。仍贴底且页内包含旧首行或已覆盖全部历史，直接以这份已授权的连续页替换；否则继续按清单核验，不拼接两段历史。
 - `pretext-window-recovery.ts:resolveRecoveryBounds` 根据已加载范围定位边界，`reconcileHistoryWindow` 按该范围核验。仍有更新页（`hasNext`）的窗口以原末行定位为上界；已加载到尾部的窗口取[清单](../../narrator/messages/refs-paging.md)首读的 `throughSeq`，不追随后续追加。按实际 `seq` 续读，不能假设序号连续。缺口超过行数预算时，贴底窗口取新的连续尾页，上滚窗口只发布已核对的连续部分，保留 `hasNext`，不拼接断开的两段。超过分页、字节或时限预算，下一轮改读有界尾页或当前阅读锚点附近的切片。
 - 清单标记可复用后，还要求原 REST 对象只含一个已封口的具名纯文本块，消息 ID、`seq`、正文与状态修订、`windowDisplayKey` 都匹配。旧末行、带嵌套行的消息、工具行、占位行或实时补丁替换过的对象等都从展示页重读，相邻缺口合并请求。

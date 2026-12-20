@@ -11,7 +11,7 @@ import {
 } from "../../search/native";
 import { executeSearch } from "../../search/router";
 import { customSearchChannelId } from "../../search/settings";
-import { settings } from "../../settings";
+import { resolveDefaultReasoningEffort, settings } from "../../settings";
 import { AnthropicProvider, getAnthropicEffectiveContextWindow } from "../anthropic-provider";
 import { CodexProvider } from "../codex-provider";
 import { GeminiInteractionsProvider } from "../gemini-interactions-provider";
@@ -197,6 +197,75 @@ describe("metadata policy", () => {
 });
 
 describe("actual provider request bodies", () => {
+	test("switching sources re-evaluates the local default and clamps explicit intent independently", async () => {
+		const alternate = "openai:opaque";
+		restoreOverrides = replaceModelOverridesForTests({
+			connections: {
+				[model]: { reasoningLevels: ["low", "high"], defaultReasoningLevel: "low" },
+				[alternate]: { reasoningLevels: ["medium", "max"], defaultReasoningLevel: "max" },
+			},
+		});
+		const provider = new OpenAIProvider({ ...config, apiMode: "responses" });
+		for (const [value, expectedDefault, expectedOverride] of [
+			[model, "low", "high"],
+			[alternate, "max", "medium"],
+		] as const) {
+			const reasoningEffort = resolveDefaultReasoningEffort(undefined, value);
+			expect(
+				(await captureChat(provider, { model: value, reasoningEffort })).reasoning.effort,
+			).toBe(expectedDefault);
+			expect(
+				(await captureChat(provider, { model: value, reasoningEffort: "medium" })).reasoning.effort,
+			).toBe(expectedOverride);
+		}
+	});
+
+	test("empty local choices suppress effort on every transport even when the session requested off", async () => {
+		restoreOverrides = replaceModelOverridesForTests({
+			connections: { [model]: { reasoningLevels: [], canDisableReasoning: false } },
+		});
+		for (const provider of [
+			new OpenAIProvider({ ...config, apiMode: "codex", codexWebSocket: false }),
+			new OpenAIProvider({ ...config, apiMode: "responses" }),
+			new OpenAIProvider({ ...config, apiMode: "completions" }),
+			new AnthropicProvider(config),
+			new GeminiProvider(config),
+			new GeminiInteractionsProvider(config),
+		]) {
+			const body = await captureChat(provider, { reasoningEffort: "none" });
+			expect(body.reasoning).toBeUndefined();
+			expect(body.reasoning_effort).toBeUndefined();
+			expect(body.thinking).toBeUndefined();
+			expect(body.output_config?.effort).toBeUndefined();
+			expect(body.generationConfig?.thinkingConfig).toBeUndefined();
+			expect(body.generation_config?.thinking_level).toBeUndefined();
+		}
+	});
+
+	test("a discovered default is not a user preference on a Codex request", async () => {
+		const original = settings.agent.defaultReasoningEffort;
+		try {
+			settings.agent.defaultReasoningEffort = "high";
+			const provider = new OpenAIProvider({ ...config, apiMode: "codex", codexWebSocket: false });
+			expect((await captureChat(provider)).reasoning.effort).toBe("high");
+		} finally {
+			settings.agent.defaultReasoningEffort = original;
+		}
+	});
+
+	test("an off-only local default disables thinking without inventing an enabled tier", async () => {
+		restoreOverrides = replaceModelOverridesForTests({
+			connections: {
+				[model]: { reasoningLevels: [], canDisableReasoning: true, defaultReasoningLevel: "none" },
+			},
+		});
+		const provider = new OpenAIProvider({ ...config, apiMode: "codex", codexWebSocket: false });
+		expect((await captureChat(provider)).reasoning.effort).toBe("none");
+		expect(
+			(await captureChat(provider, { reasoningEffort: "high" })).reasoning?.effort,
+		).toBeUndefined();
+	});
+
 	test.each([
 		"gpt-6.2-sol",
 		"gpt-6.2-astra",

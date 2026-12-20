@@ -27,7 +27,7 @@ keywords:
   - 浏览器授权
   - codex-websocket
 status: draft
-verified_at: 9c453ef2cd49ca687794a908931b2c02225c94d2
+verified_at: cdbcd23a7edfbf90c3b767cfe202fbfcecfac000
 ---
 # Codex
 
@@ -51,7 +51,7 @@ Codex 是内置来源之一（`provider.ts` 的 codex 来源），适配器为 `
 - Turn 与 reflection：每次 `agentLoop` 只生成一个 `turnId`，重试、后续请求和 in-turn reflection 复用；reflection 不新建 turn、不标 subagent。`executePersistedToolAfterReflections` 也在 reflection 前确定恢复 turn/root。busy reflection 的 ephemeral WS 仍隔离本地 response chain，不改变线上身份。HTTP/NUG 保持 `store:false`、完整 history、无 `previous_response_id`；内置 WS 仍按原严格前缀规则续链。
 - 错误归类与额度故障转移的外层重试错误 `CodexRebuildHistoryRetryError` 在 `codex-errors.ts`；换账号的选择在 [凭证池与存储](../credentials.md)。
 - 图片生成失败：错误形状在 `shared/codex-image-generation-error.ts`，服务端修复动作在 `services/codex-image-generation-fix.ts`。
-- 前端：`CodexSection` 是设置区块，浏览器授权的状态机在 `codex-browser-auth-state.ts`。
+- 前端：`CodexSection` 的模型页签用[供应商共用列表](settings-ui.md)合并内置与手动模型，按 `codex:<id>` 打开详情或测试；浏览器授权的状态机在 `codex-browser-auth-state.ts`。
 - 模型在 `auto:` 路由里属于订阅制来源，见 [模型目录与来源](../model-catalog/sourcing.md)。
 
 ## 从哪读起

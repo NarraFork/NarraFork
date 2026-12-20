@@ -2410,6 +2410,8 @@ export function RenderToolBody({
 // ─────────────────────────────────────────────────────────────────────────────
 export interface RenderToolCallProps {
 	measured: MeasuredToolCall;
+	/** ExactRow paints the separator and the list owns the outer border. */
+	sharedFrame?: boolean;
 	labels?: ToolCallLabels;
 	/** Category-icon override (the real icon set lives outside vlist/). */
 	icon?: ComponentType<IconProps>;
@@ -2577,6 +2579,7 @@ function useToolCardShimmerClass(
 
 export function RenderToolCall({
 	measured,
+	sharedFrame,
 	labels,
 	icon,
 	narratorId,
@@ -2756,18 +2759,25 @@ export function RenderToolCall({
 				<Box p="xs" className={shimmerClass} style={{ boxSizing: "border-box" }}>
 					{body}
 				</Box>
-				{!isLast ? <Divider color="var(--mantine-color-default-border)" size={1} /> : null}
+				{!isLast ? (
+					<Divider
+						color={sharedFrame ? "transparent" : "var(--mantine-color-default-border)"}
+						size={1}
+					/>
+				) : null}
 			</Box>
 		);
 	}
 
-	// Standalone: bordered Paper.
+	// Keep the same Paper and the measured border widths when a new neighbour
+	// joins. Swapping it for a Box would remount a live form and change wrapping.
 	return (
 		<Paper
 			// The drill morph fades this element's BORDER COLOUR (a folded row has no border,
 			// so it has to arrive and leave rather than travel). Marked rather than found by
 			// tag so the fade cannot silently retarget if the card's markup changes.
-			data-nf-card-surface
+			// A shared surface has no border for the LOD driver to fade or clear.
+			data-nf-card-surface={sharedFrame ? undefined : true}
 			{...quoteSource}
 			withBorder={hasBorder}
 			radius="sm"
@@ -2777,6 +2787,9 @@ export function RenderToolCall({
 				backgroundColor: "color-mix(in srgb, var(--mantine-color-body) 50%, transparent)",
 				boxSizing: "border-box",
 				...(borderColor ? { borderColor } : {}),
+				...(sharedFrame
+					? { backgroundColor: "transparent", borderColor: "transparent", borderRadius: 0 }
+					: {}),
 			}}
 		>
 			{body}

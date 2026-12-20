@@ -2,8 +2,7 @@
  * 逐模型协议选择器。
  *
  * 协议是模型级的全局覆盖（`settings.agent.modelProtocols`，键为带前缀的完整模型 ID），
- * 与 catalog 的模型资料无关。设置页的模型行与「编辑此连接覆盖」对话框共用这一个组件，
- * 以保证两处选项、文案与「跟随默认」的语义完全一致。
+ * 与 catalog 的模型资料无关。模型详情统一使用下面的选项、文案与「跟随默认」语义。
  */
 
 import { type MantineSize, Select } from "@mantine/core";
@@ -18,7 +17,7 @@ export const MODEL_PROTOCOL_OPTIONS = [
 	"gemini-compatible",
 ] as const satisfies readonly CustomApiProtocol[];
 
-/** Command Code 没有 Gemini 端点，模型行不提供这一项。 */
+/** Command Code 没有 Gemini 端点，模型详情不提供这一项。 */
 export const COMMAND_CODE_PROTOCOL_OPTIONS = [
 	"anthropic-messages",
 	"openai-responses",

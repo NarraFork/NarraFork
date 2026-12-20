@@ -182,7 +182,7 @@ export function buildFinalToolStartAuthorization(
 		const actorId = config.userId ?? runtime?.userId;
 		const [
 			{ recheckFinalToolExecutionPermission, worktreeDeletion },
-			{ resolveNarratorCapabilities },
+			{ resolveNarratorCapabilities, resolveNarratorRuntimePolicyNow },
 		] = await Promise.all([import("./narrator-permission"), import("./trait-layer-service")]);
 		const removal = !!worktreeDeletion(context.toolUse.name, context.effectiveInput);
 		const actorBefore = actorId
@@ -246,11 +246,18 @@ export function buildFinalToolStartAuthorization(
 				actorBefore.revision
 		)
 			throw new Error("Actor ACL changed during final policy preparation");
+		const ceiling = JSON.stringify(runtimePolicy);
 		return {
 			worktreeRemovalAuthorization: policyFence.worktreeRemovalAuthorization,
+			runtimePolicy,
 			assertStillCurrent() {
 				config.signal.throwIfAborted();
 				policyFence.assertStillCurrent();
+				// The permission fence captures this narrator's row, not the whole source chain.
+				// A delegator may narrow it during Worker reads or in a tool_executing observer.
+				const current = resolveNarratorRuntimePolicyNow(config.narratorId, actorId ?? null, db);
+				if (JSON.stringify(current) !== ceiling)
+					throw new Error("Runtime capability ceiling changed before the tool body started");
 				if (
 					actorId &&
 					actorBefore &&

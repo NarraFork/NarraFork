@@ -1181,7 +1181,6 @@ export function CompactSummaryModal({
 									opened={retryModelMenuOpened}
 									onChange={setRetryModelMenuOpened}
 									position="bottom-start"
-									width={280}
 									withinPortal
 									{...MODEL_MENU_POSITIONING}
 									zIndex={1100}

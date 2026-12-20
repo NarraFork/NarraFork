@@ -308,6 +308,21 @@ if (process.env[CHILD_ENV] !== "1") {
 			expect(creationInputs[0].reasoningEffort).toBeUndefined();
 		});
 
+		test("a source default follows the selected model without persisting an override", async () => {
+			const { replaceModelOverridesForTests } = await import("../../lib/model-catalog");
+			const restore = replaceModelOverridesForTests({
+				connections: {
+					[MODEL]: { reasoningLevels: ["medium", "high"], defaultReasoningLevel: "medium" },
+				},
+			});
+			try {
+				await seedParent();
+				await assertChain(await run(), null, "medium");
+			} finally {
+				restore();
+			}
+		});
+
 		for (const mapState of ["missing", "empty", "unmatched"] as const) {
 			test(`${mapState} effort map follows global default without persisting it`, async () => {
 				await seedParent();

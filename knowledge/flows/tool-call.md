@@ -29,7 +29,7 @@ keywords:
   - 审批卡片
   - PreToolUse
 status: draft
-verified_at: 1f5ef6a8b3d73b7dfb23d3e6561ce3e0231bc841
+verified_at: 35cd5a437df8c884a8c5db52e22b644d70d1998d
 ---
 # 一次工具调用
 
@@ -48,6 +48,7 @@ verified_at: 1f5ef6a8b3d73b7dfb23d3e6561ce3e0231bc841
 10. 执行：先跑 `PreToolUse` 钩子（失败不阻断，`blocked` 才拒绝），再按 `tool.parameters` 校验审批后的 `effectiveInput`。失败直接返回 `tool.formatValidationError(error, input)`（工具自定的有界反馈；`input` 只用来挑固定文字，例如 `Team` 对已删的 `work.sync`/`decision` 给出改用什么，不回显输入）或 `Invalid parameters: …`，不执行；通过后进入最终准入（`acquireFinalToolExecution`，`tool_executing` 事件表示真正开始）→ `tool.execute(effectiveInput, ctx)`；文件与命令类工具经执行后端在本机或远程设备上做 IO，远程目标不可用时报错而不回退本机。`PostToolUse` 钩子异步触发，不阻塞。执行器从宿主配置把定时来源及 `turnId` / `rootTurnId` 传给 `ctx`，不从 tool_use 输入读取；`Agent` 把后两者作为父/根 turn 交给 `runSubagent`，[Recall](../agent/tools/workflow.md) 用定时来源在既有工具审批外检查实时数据权限。
 - 执行前复核：`buildFinalToolStartAuthorization` 重查实际调用人的权限、运行时能力上限和本次审批。`recheckFinalToolExecutionPermission` 用同一份策略快照编译和判定；`tool_executing` 回调后、调用工具主体前，执行器同步调用 `assertStillCurrent()` 再验证，防止等待期间的撤权被旧批准覆盖。
 - `RemoveWorktree`（实际删除）和 `Team cleanup` 在第 6 步先检查硬边界，再对服务端的具体计划判定自动授权或等待本人批准。第 10 步只把通过复核的 `worktreeRemovalAuthorization` 和同步 `assertFinalExecutionPermission` 传给工具，退役服务在仓库锁内对照计划摘要并再次复核；预览、复制的结果和恢复的旧批准都不能授权删除。见[审批流程](../security/tool-permissions/flow.md)。
+- 子会话待批重判也会检查当前能力。最终准入票据携带本次获准的 `runtimePolicy`，执行器仅更新这次调用的 `ctx`；`assertStillCurrent()` 同步核对整条策略来源链，审批或准备期间被撤权的调用不能凭旧上下文启动。
 - 对 `GenUI` 的 `request`，通用 Pre/PostToolUse 只给动作名而不传表单，Pre 仍可拦截；Post 不转发创建回执。`Question` 结果在工具内部按结构去除表单、回答和备注后才交给通用钩子，不影响给模型的正文。请求创建与后续答复是两次动作，工具返回不代表用户已答。
 - [危险反思](../security/tool-permissions/reflection.md) 无有效决策时，`cancelDangerReflection` 同样阻止执行，但以 `failed: true` 区别于明确拒绝；`useNarratorWS` 把该帧还原成 `failed`，而非 `cancelled`。
 11. 结果整理：输出超限由 `truncateOutput` 截断（工具自己已截断的原样放行），对所有会话相同（协调者也一样，P5 删了它的结果加注）；得到 `ToolExecResult`（输出、`isError`、`durationMs`）。

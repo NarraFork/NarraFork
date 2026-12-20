@@ -37,7 +37,7 @@ keywords:
   - db 句柄
   - bun:sqlite
 status: draft
-verified_at: 1f5ef6a8b3d73b7dfb23d3e6561ce3e0231bc841
+verified_at: 35cd5a437df8c884a8c5db52e22b644d70d1998d
 ---
 # 表结构与 Drizzle
 
@@ -45,7 +45,7 @@ SQLite 表结构的唯一来源是 `server/db/schema.ts`（Drizzle `sqliteTable`
 
 ## 关键规则
 - 主键是文本：多数表 `id: text("id").primaryKey()`，值来自 `server/lib/id.ts:generateId`（nanoid，默认 21 字符）；`generateShortId` 默认 8 字符。部分关联表用复合主键（`primaryKey({ columns: [...] })`）。
-- `narrator_questions` 按 origin 区分普通问卷与 `input_request`。新表单有 `assigned_user_id`、`assignment_version`（默认 1）、`submission_id`，原工具调用唯一索引仍负责防重放。保留既有数据迁移范围：用户 ZIP 不复制待答状态、提交凭据或执行主体，导入的历史工具行不授予答复权限；清理调用时按外键级联。
+- `narrator_questions` 按 origin 区分普通问卷与 `input_request`。新表单有 `assigned_user_id`、`assignment_version`（默认 1）、`submission_id`，原工具调用唯一索引仍负责防重放。[管理员 ZIP](portability.md) 只对本次新增的本人普通会话按已核实的待答定义重建责任关系，不复制执行凭据，也不凭历史工具 ID 恢复。清理调用时按外键级联。
 - FTS5 虚拟表不在 Drizzle schema 里，由 `fts.ts` 单独管理；`drizzle.config.ts` 用 `tablesFilter: ["!*_fts*"]` 把它们排除出迁移生成。
 - 可写主库连接只能经 `connection.ts:openDatabase` 打开：设置 WAL、`synchronous=NORMAL`、`foreign_keys=ON`、`busy_timeout=250`（刻意很短，锁冲突交给应用层重试）、`wal_autocheckpoint=1000`、`journal_size_limit=64 MiB`（生产主连接随后由 WAL 检查点线程改成 0，见[主线程性能规则](../platform/main-thread.md)），并在测试进程里拒绝打开真实 `~/.narrafork` 库（主库和旁边的前缀快照文件都算，`assertNotRealDatabaseInTests`）。
 - 服务进程之外写主库的运维工具（`db/migrate.ts`、`server/scripts/repair-plugin-authority.ts`）经 `db/offline-connection.ts:openOfflineDatabase` 打开：先拿数据目录的实例锁（`lib/instance-lock.ts:acquireInstanceLock`，与服务启动时同一把），活着的服务持锁时抛 `LiveServiceHoldsDatabaseError` 拒绝写，写的期间服务也起不来，进程退出时释放；陈旧锁照服务启动的规则清掉，`NARRAFORK_FORCE_UNLOCK=1` 可强行接管。`server/scripts/approve-all.ts` 是运行中服务的 HTTP 客户端，不拿锁，它每轮只经 `openDatabase` 写一条短期 `auth_sessions` 行并立即关闭连接。

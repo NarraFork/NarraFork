@@ -12,6 +12,7 @@ import {
 	executorRouteSettingsSchema,
 	mergeExecutorRouteSettings,
 } from "@shared/executor-routes";
+import { parseModelId } from "@shared/model-id";
 import {
 	noProxyRulesSchema,
 	proxyOverrideSchema,
@@ -32,6 +33,7 @@ import { agentGenerateWithMetaResolved } from "../lib/agent";
 import { serializeDiagnosticError } from "../lib/agent/diagnostic-fetch";
 import { listProviderReadiness, resolveProviderAndModel } from "../lib/agent/provider";
 import { type CapturedRequest, createUrlCapture } from "../lib/agent/request-url-tracker";
+import { switchableModelProtocols } from "../lib/agent/switchable-protocols";
 import { maskAuthSettings, maskSecret } from "../lib/auth-settings";
 import { normalizeBrandingSettings } from "../lib/branding";
 import { isValidTrustedProxyCidr } from "../lib/client-ip";
@@ -95,6 +97,7 @@ import {
 import { buildRuntimeSettings } from "../lib/settings/runtime";
 import { isSensitiveHeaderName } from "../lib/settings/search-header-secrets";
 import { isLegacyTokenDancePrefixAllowed } from "../lib/settings/tokendance-prefix";
+import { MODEL_PROTOCOLS } from "../lib/settings/types";
 import { updateSourceSettingsSchema } from "../lib/settings/update-source";
 import { settingsUpdateLock } from "../lib/settings/write-lock";
 import { mergeSpeechSettingsPatch, redactSpeechSettings } from "../lib/speech-settings";
@@ -443,6 +446,14 @@ export const updateSettingsSchema = z
 	.object({
 		// Optional request precondition, never a persisted setting.
 		expectedUpdateSettingsKey: z.string().max(2048).optional(),
+		// One concrete binding, applied under settingsUpdateLock without rewriting other rows.
+		modelProtocolChange: z
+			.object({
+				model: z.string().trim().min(3).max(1024),
+				protocol: z.enum(MODEL_PROTOCOLS).nullable(),
+				expected: z.enum(MODEL_PROTOCOLS).nullable(),
+			})
+			.optional(),
 		secrets: z.object({ encrypt: z.boolean().optional() }).optional(),
 		server: z
 			.object({
@@ -1686,7 +1697,38 @@ settingsRoutes.patch("/", requireAdmin, async (c) => {
 		}
 
 		const current = structuredClone(settings);
-		const { expectedUpdateSettingsKey, ...validated } = parsed.data;
+		const { expectedUpdateSettingsKey, modelProtocolChange, ...validated } = parsed.data;
+		if (modelProtocolChange) {
+			const { model, protocol, expected } = modelProtocolChange;
+			const { provider, model: bare } = parseModelId(model);
+			if (
+				!provider ||
+				!bare.trim() ||
+				validated.agent?.modelProtocols ||
+				validated.agent?.modelProtocolOverrides
+			)
+				throw new ValidationError("Expected a single provider:model protocol change");
+			const agent = current.agent;
+			const previous =
+				agent.modelProtocolOverrides?.[model] ?? agent.modelProtocols?.[model] ?? null;
+			if (previous !== expected)
+				return c.json(
+					{
+						error: "Model protocol changed. Reopen model settings and try again.",
+						code: "MODEL_PROTOCOL_CHANGED",
+					},
+					409,
+				);
+			if (protocol !== null && !switchableModelProtocols(provider, model).includes(protocol))
+				throw new ValidationError("Unsupported protocol for this model");
+			// Migrate just the binding being edited. Clearing it must not expose a hidden legacy value.
+			delete agent.modelProtocolOverrides?.[model];
+			if (protocol === null) delete agent.modelProtocols?.[model];
+			else {
+				agent.modelProtocols ??= {};
+				agent.modelProtocols[model] = protocol;
+			}
+		}
 		// Check inside the same lock as the save; a preceding GET cannot prevent races.
 		if (
 			expectedUpdateSettingsKey !== undefined &&

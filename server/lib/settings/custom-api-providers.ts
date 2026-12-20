@@ -462,6 +462,29 @@ export function migrateProviderPrefixReferences(
 		);
 	}
 
+	// Both old and new protocol preferences use concrete bindings. Validate across both
+	// maps before moving either, otherwise a renamed source can silently inherit a stale key.
+	const protocolOwners = new Map<string, string>();
+	const migratedProtocols: Pick<
+		NarraForkSettings["agent"],
+		"modelProtocols" | "modelProtocolOverrides"
+	> = {};
+	for (const key of ["modelProtocols", "modelProtocolOverrides"] as const) {
+		const stored = settings.agent[key];
+		if (!stored) continue;
+		migratedProtocols[key] = Object.fromEntries(
+			Object.entries(stored).map(([source, protocol]) => {
+				const target = renameConnection(source);
+				const owner = protocolOwners.get(target);
+				if (owner && owner !== source)
+					throw new ValidationError(
+						`Provider prefix migration would overwrite model protocol for "${target}"`,
+					);
+				protocolOwners.set(target, source);
+				return [target, protocol];
+			}),
+		);
+	}
 	const migratedCustomModels: typeof settings.agent.customModels = [];
 	const customModelSources = new Map<string, { source: string; serialized: string }>();
 	for (const model of settings.agent.customModels ?? []) {
@@ -516,6 +539,8 @@ export function migrateProviderPrefixReferences(
 
 	const before = JSON.stringify({
 		defaultModel: settings.agent.defaultModel,
+		modelProtocols: settings.agent.modelProtocols,
+		modelProtocolOverrides: settings.agent.modelProtocolOverrides,
 		summaryModel: settings.agent.summaryModel,
 		translationModel: settings.agent.translationModel,
 		promptOptimizeModel: settings.agent.promptOptimizeModel,
@@ -532,6 +557,7 @@ export function migrateProviderPrefixReferences(
 	});
 
 	const connectionsMoved = rewriteConnectionOverrides(renameConnection);
+	Object.assign(settings.agent, migratedProtocols);
 	settings.agent.defaultModel = rewriteModelReference(settings.agent.defaultModel, prefixMap);
 	settings.agent.summaryModel = rewriteModelReference(settings.agent.summaryModel, prefixMap);
 	settings.agent.translationModel = rewriteModelReference(
@@ -586,6 +612,8 @@ export function migrateProviderPrefixReferences(
 
 	const after = JSON.stringify({
 		defaultModel: settings.agent.defaultModel,
+		modelProtocols: settings.agent.modelProtocols,
+		modelProtocolOverrides: settings.agent.modelProtocolOverrides,
 		summaryModel: settings.agent.summaryModel,
 		translationModel: settings.agent.translationModel,
 		promptOptimizeModel: settings.agent.promptOptimizeModel,
