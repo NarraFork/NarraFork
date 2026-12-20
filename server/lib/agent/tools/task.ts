@@ -63,7 +63,8 @@ function filterSubagentModels(models: string[]): string[] {
 }
 
 const MODEL_PARAM_BASE =
-	"Override the model for this subagent. Without an explicit model, a configured allowed model pool selects its first available entry and pins the child independently. Without a pool, a template's model preference pins the child; otherwise it follows the parent narrator's current model, including later switches when resumed or before the next model request. Explicit models must also be allowed by the pool. " +
+	"Override the model for this subagent. Without a template, model selection uses worker for a new or queued team work item and general otherwise. If no worker pool is configured, general applies. " +
+	"Without an explicit model, a configured allowed model pool selects its first available entry and pins the child independently. Without a pool, a template's model preference pins the child; otherwise it follows the parent narrator's current model, including later switches when resumed or before the next model request. Explicit models must also be allowed by the pool. " +
 	"`<provider>:<model>` pins that provider; `auto:<model>` lets NarraFork choose any available provider that serves the model and automatically fail over if a provider becomes unavailable — prefer `auto:<model>` when available unless you specifically need to pin a provider.";
 
 /** Dynamic prompt context only; never used to construct tool definitions. */
@@ -109,7 +110,7 @@ export function buildSubagentModelContext(
 
 	// At least one type is restricted: describe the allowed pool per type instead of
 	// dumping every visible model (which would be misleading).
-	let note = `${MODEL_PARAM_BASE}\n\nModel pools by template (general when omitted). Allowed models — ${restrictedParts.join("; ")}. Models outside the matching pool will be ignored.`;
+	let note = `${MODEL_PARAM_BASE}\n\nModel pools by template. Allowed models — ${restrictedParts.join("; ")}. Models outside the matching pool will be ignored.`;
 	if (unrestrictedTypes.length > 0) {
 		note += ` For ${unrestrictedTypes.join(", ")} (not restricted), any available model may be used: ${getAvailableModelsList()}.`;
 	}
@@ -494,7 +495,6 @@ async function launchSession(
 		teamId: string;
 		id: string;
 		branch: string | null;
-		created: boolean;
 		/** A new item's start: base, commit and its time. */
 		startedFrom?: string;
 	} | null = null;
@@ -563,7 +563,6 @@ async function launchSession(
 					teamId,
 					id: item.id,
 					branch: item.branchName,
-					created: true,
 					startedFrom: `${item.start.from} at ${item.start.commit.slice(0, 12)}${
 						item.start.committedAt ? ` (committed ${item.start.committedAt})` : ""
 					}${
@@ -589,7 +588,7 @@ async function launchSession(
 				// Dependencies (`dependsOn`) are reminders only: an item starts whatever they are.
 				// The worker runs in the worktree as recorded, so later path checks match it.
 				resolvedWorkdir = worktreePathOf(item) ?? resolvedWorkdir;
-				workItem = { teamId, id: item.id, branch: item.branchName, created: false };
+				workItem = { teamId, id: item.id, branch: item.branchName };
 			}
 		}
 	}
@@ -625,8 +624,8 @@ async function launchSession(
 			...(ctx.rootTurnId ? { rootTurnId: ctx.rootTurnId } : {}),
 			toolUseId,
 			toolCallBinding,
-			// Preserve the historical model pool key without applying a template by default.
-			subagentType: template ?? (workItem?.created ? "worker" : "general"),
+			// Both new and queued items use the worker pool, not the worker capability preset.
+			subagentType: template ?? (workItem ? "worker" : "general"),
 			inheritCapabilities: template === undefined,
 			capabilities: raw.capabilities,
 			prompt,

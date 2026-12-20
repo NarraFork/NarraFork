@@ -253,20 +253,24 @@ describe("Agent with a team work item", () => {
 		expect(plain.item.branch).toMatch(/^team\/work-[a-f0-9]{8}$/);
 	});
 
-	test("a workdir that is a queued item's worktree attaches the subagent to it", async () => {
-		const queued = await items.createWorkItem({
-			coordinatorId: LEAD,
-			title: "Later",
-			actor: { kind: "agent", id: LEAD },
-			principal: { userId: "p3a-user", isAdmin: false },
-			signal: new AbortController().signal,
-		});
-		const path = items.worktreePathOf(queued) ?? "";
-		await agentTool.execute({ workdir: path, task: "go" }, ctx());
+	test.each([
+		{ args: {}, pool: "worker", inherit: true },
+		{ args: { template: "general" }, pool: "general", inherit: false },
+	])("a queued item's workdir selects the worker pool unless given a template (%j)", async ({
+		args,
+		pool,
+		inherit,
+	}) => {
+		const { teamTool } = await import("../team");
+		const { item } = JSON.parse(
+			(await teamTool.execute({ action: "work.create", title: "Later" }, ctx())).output,
+		);
+		const result = await agentTool.execute({ workdir: item.worktree, task: "go", ...args }, ctx());
+		expect(result.isError).toBeFalsy();
 		expect(runCalls[0]).toMatchObject({
-			cwd: path,
-			subagentType: "general",
-			inheritCapabilities: true,
+			cwd: item.worktree,
+			subagentType: pool,
+			inheritCapabilities: inherit,
 		});
 		expect(only()).toMatchObject({ state: "in_progress", workerNarratorId: "p3a-worker-1" });
 	});

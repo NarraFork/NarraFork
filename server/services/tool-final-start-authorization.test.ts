@@ -22,11 +22,19 @@ import type { AgentConfig, AgentToolUse, ToolCallBinding } from "../lib/agent/ty
 import { generateId } from "../lib/id";
 import { withRuntimePolicyTrait } from "../lib/runtime-policy-trait";
 import { getSettingsRevision, saveSettings, settings } from "../lib/settings";
+import { updateAgentCapabilities } from "./agent-capabilities";
+import { compileDelegationPolicy } from "./agent-runtime/policy";
 import { executionPolicyEngine } from "./execution-policy/engine";
 import { executionPolicyRepository } from "./execution-policy/repository";
 import { materializeLegacyDelegations } from "./legacy-delegation-materializer";
-import { handlePermission, reprocessAllPendingPermissions } from "./narrator-permission";
+import {
+	handlePermission,
+	reprocessAllPendingPermissions,
+	resolvePermission,
+} from "./narrator-permission";
 import { narratorPersistence } from "./narrator-persistence";
+import { narratorService } from "./narrator-service";
+import { pendingPermissions } from "./narrator-session-state";
 import { permissionPolicyChanges, permissionRuleService } from "./permission-rule-service";
 import {
 	buildFinalToolStartAuthorization,
@@ -102,11 +110,11 @@ async function actor(kind: "primary" | "subagent") {
 	return id;
 }
 async function fixture(
-	kind: "primary" | "subagent",
+	kind: "primary" | "subagent" | { narratorId: string },
 	toolName: "Write" | "Bash" | "Read" | "WebFetch",
 	explicitGuard = true,
 ) {
-	const id = await actor(kind),
+	const id = typeof kind === "string" ? await actor(kind) : kind.narratorId,
 		messageId = generateId(),
 		callId = generateId(),
 		toolUseId = generateId();
@@ -423,27 +431,71 @@ describe("real final-start policy after snapshot/slot waits", () => {
 			read.mockRestore();
 		}
 	});
+	async function startPending(f: Awaited<ReturnType<typeof fixture>>) {
+		await db.update(narrators).set({ permissionMode: "default" }).where(eq(narrators.id, f.id));
+		const waiting = Promise.withResolvers<void>();
+		const check = f.config.permissionHandler;
+		f.config.permissionHandler = (name, args, useId, options) =>
+			check(name, args, useId, {
+				...options,
+				onAwaitingUserDecision() {
+					options?.onAwaitingUserDecision?.();
+					waiting.resolve();
+				},
+			});
+		const running = executeTool(f.tu, f.config, { toolCallBinding: f.binding });
+		await Promise.race([
+			waiting.promise,
+			running.then((result) => {
+				throw new Error(`Expected pending approval, got ${result.output}`);
+			}),
+		]);
+		return { ...f, running, pending: pendingPermissions.get(f.callId) };
+	}
+	async function delegate(parentNarratorId: string) {
+		const row = await narratorService.createSubagent({
+			subagentOriginKind: "standalone",
+			parentNarratorId,
+			subagentType: "general",
+			cwd,
+			runtimePolicy: compileDelegationPolicy({ template: "general", inheritCapabilities: true }),
+		});
+		actorIds.push(row.id);
+		return row.id;
+	}
 	for (const tool of ["Write", "Bash"] as const) {
+		test(`a source revocation releases only the affected second-level ${tool} approval`, async () => {
+			const source = await delegate(parentId);
+			const nested = await delegate(source);
+			const child = await startPending(await fixture({ narratorId: nested }, tool));
+			const peer = await startPending(await fixture("subagent", tool));
+			try {
+				expect(child.pending?.broadcastTargetId).toBe(nested);
+				expect(peer.pending).toBeDefined();
+				await updateAgentCapabilities(source, owner, { capabilities: { browser: "deny" } });
+				expect(pendingPermissions.get(child.callId)).toBe(child.pending);
+				await updateAgentCapabilities(source, owner, { capabilities: { write: "deny" } });
+				expect(pendingPermissions.has(child.callId)).toBe(false);
+				expect((await child.running).isError).toBe(true);
+				expect(pendingPermissions.get(peer.callId)).toBe(peer.pending);
+				expect(
+					db.query.narratorToolCalls
+						.findFirst({ where: eq(narratorToolCalls.id, child.callId) })
+						.sync(),
+				).toMatchObject({ status: "fail", permissionDecidedBy: "auto" });
+				expect(await missing(child.output)).toBe(true);
+				expect(writeSpy).not.toHaveBeenCalled();
+				expect(execSpy).not.toHaveBeenCalled();
+			} finally {
+				for (const f of [child, peer]) {
+					if (pendingPermissions.has(f.callId)) await resolvePermission(f.callId, "deny");
+					await f.running;
+				}
+			}
+		});
 		test(`reprocessing an open ${tool} approval under a new read-only ceiling releases it without execution`, async () => {
-			const f = await fixture("subagent", tool);
-			await db.update(narrators).set({ permissionMode: "default" }).where(eq(narrators.id, f.id));
-			const waiting = Promise.withResolvers<void>();
-			const check = f.config.permissionHandler;
-			f.config.permissionHandler = (name, args, useId, options) =>
-				check(name, args, useId, {
-					...options,
-					onAwaitingUserDecision() {
-						options?.onAwaitingUserDecision?.();
-						waiting.resolve();
-					},
-				});
-			const running = executeTool(f.tu, f.config, { toolCallBinding: f.binding });
-			await Promise.race([
-				waiting.promise,
-				running.then((result) => {
-					throw new Error(`Expected pending approval, got ${result.output}`);
-				}),
-			]);
+			const f = await startPending(await fixture("subagent", tool));
+			const { running } = f;
 			makeReadOnly(f.id);
 			expect(reprocessAllPendingPermissions(f.id)).toBe(1);
 			expect((await running).isError).toBe(true);

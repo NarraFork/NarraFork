@@ -17,6 +17,7 @@ import { resolvePermissionDecision } from "../../services/narrator-permission";
 import { narratorService } from "../../services/narrator-service";
 import { registerAndPersistSubagentAlias } from "../../services/subagent-alias";
 import { resolveNarratorRuntimePolicy } from "../../services/trait-layer-service";
+import { localWorkspaceContext } from "../../services/workspace-context-service";
 import { narratorRoutes } from "../narrators";
 
 const ids: string[] = [];
@@ -210,6 +211,86 @@ test("adopts a legacy preset but preserves additional ceilings and non-policy tr
 	});
 	expect(res.effective).toMatchObject({ delegate: false, browser: true });
 	expect((await narratorService.getById(ctx.target)).traits).toContain("standalone");
+});
+
+test("same working directory admits writes after only the parent switched workspace", async () => {
+	const ctx = await setup();
+	const workspace = localWorkspaceContext(narraforkDir, 7, undefined, undefined);
+	await db
+		.update(narrators)
+		.set({ workspaceRevision: 7, workspaceContext: workspace })
+		.where(eq(narrators.id, ctx.callerNarratorId));
+	const target = await child(ctx.callerNarratorId, narraforkDir, true);
+	const result = await updateChildCapabilities({
+		...ctx,
+		target,
+		capabilities: { write: "allow" },
+	});
+	expect(result.effective.write).toBe(true);
+	await updateChildCapabilities({ ...ctx, target, capabilities: { write: "deny" } });
+	await db
+		.update(narrators)
+		.set({
+			defaultDeviceId: "remote",
+			workspaceDirectories: { remote: { cwd: narraforkDir, pathFlavor: workspace.pathFlavor } },
+		})
+		.where(eq(narrators.id, target));
+	const error = await updateChildCapabilities({
+		...ctx,
+		target,
+		capabilities: { write: "inherit" },
+	}).catch(String);
+	expect(String(error)).toContain("different workspace");
+});
+
+test("locking an unknown legacy preset preserves its exact tool ceiling", async () => {
+	const ctx = await setup();
+	const legacy = withDelegationDepth(
+		compileDelegationPolicy({
+			template: "custom",
+			customDefinition: {
+				toolAccess: "custom",
+				customTools: ["Read", "Write", "StructSed", "Browser"],
+			},
+		}),
+		1,
+	);
+	await db
+		.update(narrators)
+		.set({ subagentType: "custom", traits: withRuntimePolicyTrait(["standalone"], legacy) })
+		.where(eq(narrators.id, ctx.target));
+	const before = await resolveNarratorRuntimePolicy(ctx.target);
+	const loaded = await narratorService.getColumns(ctx.target, { enabledTools: true });
+	expect((await request(ctx.userId, ctx.target, { locks: { write: true } })).status).toBe(200);
+	expect(await narratorService.getColumns(ctx.target, { enabledTools: true })).toEqual(loaded);
+	expect(await resolveNarratorRuntimePolicy(ctx.target)).toEqual(before);
+	const update = (browser: "deny" | "inherit") =>
+		updateChildCapabilities({ ...ctx, capabilities: { browser, terminal: "allow" } });
+	expect((await update("deny")).effective).toMatchObject({ browser: false, terminal: false });
+	expect(isRuntimeToolAllowed(await resolveNarratorRuntimePolicy(ctx.target), "StructSed")).toBe(
+		true,
+	);
+	expect((await update("inherit")).effective.browser).toBe(true);
+});
+
+test("a legacy overlay can deny a browser without converting wildcard tools to a worker list", async () => {
+	const ctx = await setup();
+	await db
+		.update(narrators)
+		.set({
+			traits: withRuntimePolicyTrait(["standalone"], {
+				version: 1,
+				delegationDepth: 1,
+				deny: ["spawnAgent"],
+			}),
+		})
+		.where(eq(narrators.id, ctx.target));
+	const result = await updateChildCapabilities({ ...ctx, capabilities: { browser: "deny" } });
+	expect(result.effective.browser).toBe(false);
+	const policy = await resolveNarratorRuntimePolicy(ctx.target);
+	expect(policy.tools.builtin).toBe("all");
+	expect(isRuntimeToolAllowed(policy, "StructSed")).toBe(true);
+	expect(isRuntimeToolAllowed(policy, "Agent")).toBe(false);
 });
 
 test("a read-only directory admission cannot become a write grant via an Agent update", async () => {

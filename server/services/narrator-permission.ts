@@ -127,11 +127,16 @@ import {
 } from "../lib/plan-file-path";
 import { isInsidePath, normalizePathForOS, pathsEqual, resolvePath } from "../lib/platform-path";
 import { getToolMessage, getToolMessageWithParams, type Locale } from "../lib/prompt-i18n";
+import type { RuntimePolicyTrait } from "../lib/runtime-policy-trait";
 import { isTeamMember, type RuntimeSourceRow, teamRootOf } from "../lib/runtime-source";
 import { narraforkDir, settings } from "../lib/settings";
 import { assertToolSpecPaths, toolSpecPathError } from "../lib/spec-uri";
 import { broadcastToNarrator } from "../websocket/narrator-ws";
-import { isBrowserReadAction, type RuntimePolicy } from "./agent-runtime/policy";
+import {
+	isBrowserReadAction,
+	type RuntimePolicy,
+	resolveRuntimePolicy,
+} from "./agent-runtime/policy";
 import {
 	type NarratorSurfaceReadBudget,
 	narratorSurfaceReadOptions,
@@ -242,6 +247,9 @@ const pendingPermissionContexts = new WeakMap<
 		options?: PermissionHandlerOptions;
 		runtimeConstraint?: RuntimePermissionConstraint;
 		reviewReadOnlyBash: boolean;
+		inheritedNarratorIds?: readonly string[];
+		/** A change to the strict shell ceiling can revoke a call without removing Bash. */
+		blockedByStrictShell: boolean;
 	}
 >();
 
@@ -491,6 +499,29 @@ function getShellScopePaths(
 		paths.add(decisionPaths(context).normalize(path));
 	}
 	return [...paths];
+}
+
+function allowedByStrictShell(
+	cwd: string,
+	input: Record<string, unknown>,
+	analysis: BashAnalysis | undefined,
+	context: ExecutionTargetContext | null | undefined,
+	deviceId: string | undefined,
+): boolean {
+	return (
+		typeof input.command === "string" &&
+		input.run_in_background !== true &&
+		typeof input.stop !== "string" &&
+		input.await == null &&
+		(deviceId === undefined || deviceId === LOCAL_DEVICE_ID) &&
+		!!analysis &&
+		isReviewReadOnlyBashAnalysis(analysis) &&
+		getShellScopePaths(cwd, input, analysis, context).every(
+			(path) =>
+				isInsideDecisionWorktree(cwd, path, context) ||
+				isInsideDecisionTruncateDir(cwd, path, context),
+		)
+	);
 }
 
 function getToolPolicyPaths(
@@ -1125,27 +1156,8 @@ export function resolvePermissionDecision(
 	// after command/path blacklists, but before command whitelists, bypassPermissions,
 	// and ordinary Bash read-only shortcuts.
 	if (reviewReadOnlyBash && isBashToolName(toolName)) {
-		const isControlOperation =
-			typeof input.command !== "string" ||
-			input.run_in_background === true ||
-			typeof input.stop === "string" ||
-			input.await != null;
 		const deviceId = executionContext?.target.deviceId ?? executionTarget?.deviceId;
-		const externalPaths = getShellScopePaths(cwd, input, bashAnalysis, context).filter(
-			(path) =>
-				!isInsideDecisionWorktree(cwd, path, context) &&
-				!isInsideDecisionTruncateDir(cwd, path, context),
-		);
-		if (
-			isControlOperation ||
-			(deviceId !== undefined && deviceId !== LOCAL_DEVICE_ID) ||
-			externalPaths.length > 0 ||
-			!bashAnalysis ||
-			!isReviewReadOnlyBashAnalysis(bashAnalysis)
-		) {
-			return "deny";
-		}
-		return "allow";
+		return allowedByStrictShell(cwd, input, bashAnalysis, context, deviceId) ? "allow" : "deny";
 	}
 
 	// Review-tier `.git` writes sit above allowlists, acceptEdits and bypassPermissions so
@@ -7415,7 +7427,21 @@ export async function handlePermission(
 				narrator?.questionReflectionOverride,
 			);
 		}
-		pendingPermissionContexts.set(pendingEntry, { options, runtimeConstraint, reviewReadOnlyBash });
+		pendingPermissionContexts.set(pendingEntry, {
+			options,
+			runtimeConstraint,
+			reviewReadOnlyBash,
+			inheritedNarratorIds: compiledPolicy.inheritedNarratorIds,
+			blockedByStrictShell:
+				isBashToolName(toolName) &&
+				!allowedByStrictShell(
+					cwd,
+					effectiveInput,
+					bashAnalysis,
+					executionContext,
+					initialExecutionTarget?.deviceId,
+				),
+		});
 		pendingPermissions.set(toolCallId, pendingEntry);
 		// Unlike permission_request (above), this fires after the registry and countdown exist.
 		notifyHumanAttentionChanged();
@@ -8805,6 +8831,59 @@ async function failReprocessedPendingPermission(
 	});
 	await restoreReprocessedPermissionStatus(pending);
 	pending.resolve({ behavior: "deny", message });
+}
+
+/**
+ * A capability edit can only cancel a wait, never turn a human approval into an allow.
+ * Look at the actual source chain of each open call, not the parent or WS audience.
+ * The Worker already bounded and verified these chains when compiling the decision.
+ */
+export function reprocessPendingAgentPermissions(
+	narratorId: string,
+	before: RuntimePolicyTrait,
+	after: RuntimePolicyTrait,
+): number {
+	const previous = resolveRuntimePolicy([before]);
+	const current = resolveRuntimePolicy([after]);
+	const revoked: [string, PendingPermission][] = [];
+	for (const [requestId, pending] of pendingPermissions) {
+		const context = pendingPermissionContexts.get(pending);
+		if (!context?.inheritedNarratorIds?.includes(narratorId)) continue;
+		const { toolName, input } = pending;
+		const nameRevoked =
+			!isRuntimeToolNameAllowed(current, toolName) && isRuntimeToolNameAllowed(previous, toolName);
+		// Some tools remain visible in read-only mode but lose individual actions.
+		const actionRevoked =
+			!previous.readOnlyGitShell &&
+			current.readOnlyGitShell &&
+			(context.blockedByStrictShell ||
+				toolName === "Stop" ||
+				(toolName === "Browser" && !isBrowserReadAction(input)) ||
+				(toolName === "GenUI" && !isGenUiReadAction(input.action)));
+		if (nameRevoked || actionRevoked) revoked.push([requestId, pending]);
+	}
+	// Bound the number of simultaneous status writes. A person or abort may have won
+	// during a preceding write; never decide a replacement wait with the same id.
+	void settleRevokedPermissions(revoked);
+	return revoked.length;
+}
+
+async function settleRevokedPermissions(revoked: [string, PendingPermission][]) {
+	for (const [requestId, pending] of revoked) {
+		if (pendingPermissions.get(requestId) !== pending) continue;
+		try {
+			await resolvePermission(requestId, "deny", {
+				decidedBy: "auto",
+				denyMessage: `Tool outside the current capability ceiling: ${pending.toolName}`,
+			});
+		} catch (error) {
+			logger.error("Failed to release a revoked agent approval", {
+				narratorId: pending.narratorId,
+				requestId,
+				error: String(error),
+			});
+		}
+	}
 }
 
 export function reprocessAllPendingPermissions(narratorId: string): number {

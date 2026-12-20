@@ -5,15 +5,21 @@ import {
 	type AgentCapabilityPatch,
 	type AgentCapabilityView,
 } from "@shared/agent-capabilities";
+import { isAbsoluteForFlavor, recordedDeviceDirectory } from "@shared/workspace-directories";
 import { and, eq, isNull } from "drizzle-orm";
 import { db } from "../db";
 import { narrators } from "../db/schema";
+import { targetPathSemantics } from "../lib/agent/execution/path-semantics";
 import { narratorTraitsLock } from "../lib/async-mutex";
 import { withDbRetry } from "../lib/db-resilience";
 import { ForbiddenError, ValidationError } from "../lib/errors";
 import { buildCustomTraitsResponse, getDisabledToolSet } from "../lib/narrator-custom-traits";
 import { redactInternalTraits } from "../lib/narrator-utils";
-import { parseRuntimePolicyTraits, replaceRuntimePolicyAt } from "../lib/runtime-policy-trait";
+import {
+	parseRuntimePolicyTraits,
+	type RuntimePolicyTrait,
+	replaceRuntimePolicyAt,
+} from "../lib/runtime-policy-trait";
 import { controllerOf, policySourceIdOf } from "../lib/runtime-source";
 import { broadcastToNarrator } from "../websocket/narrator-ws";
 import { resolveAgentLifecycleTarget } from "./agent-communication";
@@ -37,7 +43,33 @@ import {
 	resolveNarratorRuntimePolicyNow,
 } from "./trait-layer-service";
 
+const workspaceColumns = {
+	cwd: true,
+	defaultDeviceId: true,
+	workspaceContext: true,
+	workspaceRevision: true,
+	workspaceDirectories: true,
+} as const;
+
+/** Both rows are read in the write transaction. Revisions are local to each session. */
+function executionDirectory(
+	row: Pick<typeof narrators.$inferSelect, keyof typeof workspaceColumns>,
+) {
+	const device = row.defaultDeviceId ?? "local";
+	const context = row.workspaceContext;
+	if (context && (context.revision !== row.workspaceRevision || context.deviceId !== device))
+		return null;
+	const directory = context ?? recordedDeviceDirectory(row, device);
+	if (!directory || !isAbsoluteForFlavor(directory.cwd, directory.pathFlavor)) return null;
+	const paths = targetPathSemantics(directory.pathFlavor);
+	const path = paths.identityKey(paths.resolve(directory.cwd, "."));
+	if (device === "local" && row.cwd && !paths.equals(path, paths.resolve(row.cwd, ".")))
+		return null;
+	return { device, flavor: directory.pathFlavor, path };
+}
+
 const agentColumns = {
+	...workspaceColumns,
 	type: true,
 	parentNarratorId: true,
 	traits: true,
@@ -46,13 +78,13 @@ const agentColumns = {
 	permissionMode: true,
 	policySourceNarratorId: true,
 	runtimeRegistrationJson: true,
-	cwd: true,
-	defaultDeviceId: true,
-	workspaceContext: true,
 } as const;
 const readAgent = (id: string) => narratorService.getColumns(id, agentColumns);
 /** A template is an initial setting, not authority to replace an arbitrary policy on the row. */
-function delegationOf(row: Awaited<ReturnType<typeof readAgent>>) {
+function delegationOf(row: Awaited<ReturnType<typeof readAgent>>): {
+	index: number;
+	policy: RuntimePolicyTrait;
+} {
 	if (row.type !== "subagent" || !row.parentNarratorId) {
 		throw new ValidationError("Only a delegated agent has editable capabilities.");
 	}
@@ -77,10 +109,8 @@ function delegationOf(row: Awaited<ReturnType<typeof readAgent>>) {
 	) {
 		return { index: 0, policy: original };
 	}
-	return {
-		index: policies.length,
-		policy: compileDelegationPolicy({ template, outlineSession, inheritCapabilities: true }),
-	};
+	// Unknown legacy declarations are immutable. The editor adds no template of its own.
+	return { index: policies.length, policy: { version: 1 } };
 }
 
 export async function getAgentCapabilities(
@@ -138,9 +168,8 @@ export async function updateAgentCapabilities(
 		const depth = Math.max(own.policy.delegationDepth ?? 0, await delegationDepthOf(id));
 		const next = withDelegationDepth(editDelegationPolicy(own.policy, patch), depth);
 		const traits = replaceRuntimePolicyAt(row.traits, own.index, next);
-		const { reprocessAllPendingPermissions, updateActiveLoadedTools } = await import(
-			"./narrator-session"
-		);
+		const { updateActiveLoadedTools } = await import("./narrator-session");
+		const { reprocessPendingAgentPermissions } = await import("./narrator-permission");
 		const enabled = await withDbRetry(async () =>
 			db.transaction(
 				(tx) => {
@@ -162,6 +191,8 @@ export async function updateAgentCapabilities(
 						"cwd",
 						"defaultDeviceId",
 						"workspaceContext",
+						"workspaceDirectories",
+						"workspaceRevision",
 					]);
 					if (callerNarratorId !== undefined) {
 						const grant = controllerOf(current);
@@ -178,21 +209,14 @@ export async function updateAgentCapabilities(
 							patch.capabilities?.write &&
 							patch.capabilities.write !== "deny"
 						) {
-							const source = tx
-								.select({
-									cwd: narrators.cwd,
-									defaultDeviceId: narrators.defaultDeviceId,
-									workspaceContext: narrators.workspaceContext,
+							const source = tx.query.narrators
+								.findFirst({
+									columns: workspaceColumns,
+									where: and(eq(narrators.id, callerNarratorId), isNull(narrators.deletedAt)),
 								})
-								.from(narrators)
-								.where(eq(narrators.id, callerNarratorId))
-								.get();
-							if (
-								!source ||
-								source.cwd !== current.cwd ||
-								source.defaultDeviceId !== current.defaultDeviceId ||
-								!isDeepStrictEqual(source.workspaceContext, current.workspaceContext)
-							)
+								.sync();
+							const target = executionDirectory(current);
+							if (!source || !target || !isDeepStrictEqual(executionDirectory(source), target))
 								throw new ForbiddenError(
 									"Only a person can enable writes in a different workspace.",
 								);
@@ -202,6 +226,8 @@ export async function updateAgentCapabilities(
 						.set({ traits, updatedAt: new Date().toISOString() })
 						.where(eq(narrators.id, id))
 						.run();
+					// A lock alone must not load or unload any optional tool.
+					if (!patch.capabilities || !Object.keys(patch.capabilities).length) return null;
 					const policy = resolveNarratorRuntimePolicyNow(id, userId, tx);
 					const enabled = DELEGATION_OPTIONAL_TOOLS.filter((name) =>
 						isRuntimeToolAllowed(policy, name),
@@ -220,10 +246,12 @@ export async function updateAgentCapabilities(
 				{ behavior: "immediate" },
 			),
 		);
-		for (const name of DELEGATION_OPTIONAL_TOOLS)
-			updateActiveLoadedTools(id, [name], enabled.includes(name));
+		if (enabled) {
+			for (const name of DELEGATION_OPTIONAL_TOOLS)
+				updateActiveLoadedTools(id, [name], enabled.includes(name));
+		}
 		if (AGENT_CAPABILITY_KEYS.some((key) => patch.capabilities?.[key] === "deny"))
-			reprocessAllPendingPermissions(id);
+			reprocessPendingAgentPermissions(id, own.policy, next);
 		broadcastToNarrator(id, {
 			type: "custom_traits_changed",
 			narratorId: id,

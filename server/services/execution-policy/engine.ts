@@ -18,6 +18,8 @@ import type {
 export interface ResolvedExecutionPolicy extends CompiledExecutionPolicy {
 	readonly narratorId: string;
 	readonly ownerNarratorId: string;
+	/** The bounded source chain already read by the policy Worker, including this narrator. */
+	readonly inheritedNarratorIds?: readonly string[];
 	readonly projectId: string | null;
 	readonly projectGitPath: string | null;
 	readonly revision: string;
@@ -194,6 +196,7 @@ async function compileLoadedPolicy(
 		...compiled,
 		narratorId: loaded.narratorId,
 		ownerNarratorId: loaded.ownerNarratorId,
+		inheritedNarratorIds: loaded.inheritedNarratorIds,
 		projectId: loaded.projectId,
 		projectGitPath: loaded.projectGitPath,
 		revision,

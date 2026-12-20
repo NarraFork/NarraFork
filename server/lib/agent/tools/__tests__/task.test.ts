@@ -57,6 +57,7 @@ describe("Agent task tool", () => {
 			properties: Record<string, { description: string }>;
 		};
 		const context = buildSubagentModelContext();
+		expect(context).not.toContain("general when omitted");
 		expect(context).toContain("p:review [fixed reasoning_effort=high]");
 		expect(context).toContain("p:search [fixed reasoning_effort=none]");
 		expect(context).not.toContain("p:legacy [fixed");
@@ -79,6 +80,7 @@ describe("Agent task tool", () => {
 		const custom = "explore: p:custom [fixed reasoning_effort=medium]";
 		const context = buildSubagentModelContext({ subagentModelRestrictionDescription: custom });
 		expect(context).toContain(custom);
+		expect(context).toContain("worker for a new or queued team work item and general otherwise");
 		expect(context).not.toContain("p:global");
 	});
 

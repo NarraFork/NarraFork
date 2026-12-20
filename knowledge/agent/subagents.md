@@ -91,9 +91,9 @@ verified_at: cdbcd23a7edfbf90c3b767cfe202fbfcecfac000
 `Agent({ task: "…" })` 即可创建独立子会话（`type="subagent"`），经 `parentNarratorId` 挂在父叙述者下。默认继承父级可委派的能力。模板可选，调整能力无需重新创建会话。
 
 ## 关键规则
-- 默认上限包含读写、Bash、Terminal、Browser、Agent 以及未被禁止的 MCP；父级、用户和项目的限制实时取交集。子代理不能直接提问、批准计划或切工作目录；`Watch` 不能等待别的代理。显式 `template`（兼容旧 `subagent_type`）按原预设或用户定义初始化提示词、工具和模型偏好。未指定时保留原模型池键（普通 `general`，新建团队工作项 `worker`），但不以这个键限制工具。
-- 创建或 `Agent({ update: 别名或ID, capabilities: { write: true } })` 都可指定 `write/terminal/browser/delegate`（布尔或 `inherit`）。`readOnly: true` 是禁止写入的简写，同时启用严格 Git 只读 shell、禁终端与委派、浏览器只可查看；`deny` 可列 `Write/Terminal/Browser/Agent`。更新只改所列项，不启动新会话。直接父级须持有 `steer`、仍有 Agent 能力且为策略来源；不同工作区从只读转写入需人操作。
-- `GET/PATCH /api/narrators/:id/agent-capabilities` 通过会话读写 ACL，返回本地选择、锁、实际可用能力及只读状态。用户可逐项锁定或解除，代理请求碰锁则整批拒绝。`agent-capabilities.ts` 在 traits 锁下只替换本地委派声明；老会话只接管完全匹配的已知模板，不明限制及其他声明不能被覆盖。后续模型请求重读，待批和执行前再校验。
+- 默认上限包含读写、Bash、Terminal、Browser、Agent 以及未被禁止的 MCP；父级、用户和项目的限制实时取交集。子代理不能直接提问、批准计划或切工作目录；`Watch` 不能等待别的代理。显式 `template`（兼容旧 `subagent_type`）按原预设或用户定义初始化提示词、工具和模型偏好。未指定时保留原模型池键（普通 `general`，新建或认领已有团队工作项均为 `worker`），但不以这个键限制工具。
+- 创建或 `Agent({ update: 别名或ID, capabilities: { write: true } })` 都可指定 `write/terminal/browser/delegate`（布尔或 `inherit`）。`readOnly: true` 是禁止写入的简写，同时启用严格 Git 只读 shell、禁终端与委派、浏览器只可查看；`deny` 可列 `Write/Terminal/Browser/Agent`。更新只改所列项，不启动新会话。直接父级须持有 `steer`、仍有 Agent 能力且为策略来源；不同工作区从只读转写入需人操作。授权在事务中比较执行设备和按该设备语法规范化的目录，工作区修订号只供各自会话校验。
+- `GET/PATCH /api/narrators/:id/agent-capabilities` 通过会话读写 ACL，返回本地选择、锁、实际可用能力及只读状态。用户可逐项锁定或解除，代理请求碰锁则整批拒绝。`agent-capabilities.ts` 在 traits 锁下只替换本地委派声明；老会话只接管完全匹配的已知模板，不明限制及其他声明不能被覆盖；旧自定义会话加独立限制层，单独锁定不改工具集。后续模型请求重读，收紧时按策略来源链重判受影响的待批，执行前再校验。
 - 嵌套深度：`MAX_DELEGATION_DEPTH = 2`——主叙述者为 0 层，其子代理 1 层，再下一层 helper 为 2 层，2 层的子代理不能启动或控制其他代理。创建时给能力上限打深度戳（`withDelegationDepth`，深度达上限时同时去掉 spawn/await 能力和对应工具）；兜底校验不信任戳，`delegation-depth.ts:delegationDepthOf` 沿 `parent_narrator_id` 向上数 `subagent` 类型的层数，环或过深的链直接报错。
 - ForkNarrator 是另一条递归通道：fork 链最多 8 层祖先（`FORK_NARRATOR_MAX_DEPTH`），沿父链遍历有步数上限，每步在读 Worker 上查一行（`worker-required`，30s 超时）（`fork-narrator-depth.ts:narratorForkDepth`）。
 - 自定义子代理：`~/.narrafork/subagents/<name>/SUBAGENT.md`，frontmatter 加 markdown 正文；字段含描述、`toolAccess`（`readOnly` / `general` / `custom`）、自定义工具列表、默认模型（空串表示继承父级）、提示词（`custom-subagent-service.ts`）。
