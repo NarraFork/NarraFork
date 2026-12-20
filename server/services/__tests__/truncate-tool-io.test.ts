@@ -39,7 +39,7 @@ const { truncateToolIO, truncateJson, DEFAULT_TOOL_IO_BUDGET, EXACT_TOOL_IO_BUDG
  *   4. An Edit's old_string/new_string shared one budget.
  */
 
-// biome-ignore lint/suspicious/noExplicitAny: dynamic tool tree fixtures
+// dynamic tool tree fixtures
 type Tree = any[];
 
 function bashMsg(inputJson: unknown): Tree {

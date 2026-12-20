@@ -300,7 +300,7 @@ function recoverFromSplitTree(node: unknown): RecoveredPanel[] {
  * legacy workspace recovers the narrators its old sidebar group listed exactly once.
  */
 function readProjectedNarratorIds(
-	// biome-ignore lint/suspicious/noExplicitAny: Drizzle transaction type is private to the driver.
+	// Drizzle transaction type is private to the driver.
 	tx: any,
 	userId: string,
 	workspaceId: string,
@@ -336,7 +336,7 @@ function readProjectedNarratorIds(
  * an empty workspace re-runs this backfill.
  */
 function backfillPanelsInTransaction(
-	// biome-ignore lint/suspicious/noExplicitAny: Drizzle transaction type is private to the driver.
+	// Drizzle transaction type is private to the driver.
 	tx: any,
 	userId: string,
 	workspaceId: string,

@@ -411,7 +411,7 @@ export const CodexSection = React.memo(function CodexSection({
 		queryFn: api.getSettings,
 		gcTime: 60_000,
 	});
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic settings JSON
+	// dynamic settings JSON
 	const codexProxy = (codexSettingsData as any)?.codex?.proxy as ProxyOverride | undefined;
 	const codexProxyMut = useMutation({
 		mutationFn: (proxy: ProxyOverride | undefined) =>
@@ -2050,21 +2050,21 @@ interface CodexCredentialListProps {
 	onCancelEdit: () => void;
 	onEditFormChange: (form: CodexCredentialEditForm) => void;
 
-	// biome-ignore lint/suspicious/noExplicitAny: mutation types from react-query
+	// mutation types from react-query
 	usageMut: any;
-	// biome-ignore lint/suspicious/noExplicitAny: mutation types from react-query
+	// mutation types from react-query
 	consumeResetCreditMut: any;
-	// biome-ignore lint/suspicious/noExplicitAny: mutation types from react-query
+	// mutation types from react-query
 	enableMut: any;
-	// biome-ignore lint/suspicious/noExplicitAny: mutation types from react-query
+	// mutation types from react-query
 	disableMut: any;
-	// biome-ignore lint/suspicious/noExplicitAny: mutation types from react-query
+	// mutation types from react-query
 	resetMut: any;
-	// biome-ignore lint/suspicious/noExplicitAny: mutation types from react-query
+	// mutation types from react-query
 	deleteMut: any;
-	// biome-ignore lint/suspicious/noExplicitAny: mutation types from react-query
+	// mutation types from react-query
 	archiveMut: any;
-	// biome-ignore lint/suspicious/noExplicitAny: mutation types from react-query
+	// mutation types from react-query
 	unarchiveMut: any;
 	selectedIds: Set<string>;
 	onToggleSelect: (id: string) => void;
@@ -2515,9 +2515,9 @@ function CodexArchiveActionIcon({
 	t,
 }: {
 	entry: Pick<CodexCredentialListEntry, "id" | "archivedAt">;
-	// biome-ignore lint/suspicious/noExplicitAny: mutation types from react-query
+	// mutation types from react-query
 	archiveMut: any;
-	// biome-ignore lint/suspicious/noExplicitAny: mutation types from react-query
+	// mutation types from react-query
 	unarchiveMut: any;
 	canArchiveCredential: boolean;
 	credentialRouteUnsupportedReason: string;

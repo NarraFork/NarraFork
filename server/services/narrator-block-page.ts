@@ -123,7 +123,7 @@ export function ledgerBlockId(
 	return row?.blockId;
 }
 
-// biome-ignore lint/suspicious/noExplicitAny: message rows are dynamic JSON on both protocols
+// message rows are dynamic JSON on both protocols
 type MessageRow = Record<string, any> & { id: string };
 
 /** The blocks of one row: its block rows when they hold its elements, else decoded. */

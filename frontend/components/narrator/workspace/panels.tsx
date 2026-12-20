@@ -103,7 +103,7 @@ function NarratorDockPanel(props: IDockviewPanelProps<NarratorPanelParams>) {
 		narratorId,
 	);
 	const { data: narratorData } = useNarrator(narratorId);
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON entity
+	// dynamic JSON entity
 	const narratorTitle = (narratorData as any)?.title as string | undefined;
 	const dockValue = useWorkspaceNarratorDockValue(narratorId, props.api.id);
 	const outlineOpener = useWorkspaceOutlineOpener(narratorId, props.api.id);
@@ -486,5 +486,5 @@ export const workspacePanelComponents = {
 	[PANEL_COMPONENT.knowledge]: withResourceFrame(WorkspaceKnowledgeDockPanel),
 	[PANEL_COMPONENT.outline]: withResourceFrame(WorkspaceOutlineDockPanel),
 	[PANEL_COMPONENT.plugin]: withResourceFrame(WorkspacePluginDockPanel),
-	// biome-ignore lint/suspicious/noExplicitAny: dockview panel registry is heterogeneous
+	// dockview panel registry is heterogeneous
 } satisfies Record<string, React.FunctionComponent<IDockviewPanelProps<any>>>;

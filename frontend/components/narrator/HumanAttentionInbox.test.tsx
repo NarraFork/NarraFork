@@ -823,7 +823,7 @@ test("notification pending panel reuses decision form, draft recovery and keyboa
 		),
 	);
 	await render(
-		// biome-ignore lint/a11y/noStaticElementInteractions: Probe portal event propagation to the owning composer.
+		// Probe portal event propagation to the owning composer.
 		<div onKeyDown={() => shortcutEvents++}>
 			<NotificationCenterDrawer opened initialTab="attention" onClose={() => {}} />
 		</div>,

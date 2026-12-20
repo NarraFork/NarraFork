@@ -137,7 +137,7 @@ export const executorPathRuleSchema = z.object({
 		.trim()
 		.min(1)
 		.max(MAX_EXECUTOR_PATH_LENGTH)
-		// biome-ignore lint/suspicious/noControlCharactersInRegex: rejecting control characters is the intent
+		// rejecting control characters is the intent
 		.refine((value) => !/[\u0000-\u001f\u007f]/.test(value), {
 			message: "Path may not contain control characters or newlines",
 		})

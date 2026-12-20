@@ -127,7 +127,7 @@ function pfetch(url: string, init: RequestInit, proxy?: string): Promise<Respons
 	// `settings.proxy.noProxyRules` goes direct whichever mode produced the proxy.
 	const effective = proxy ? applyProxyExemptions(proxy, url) : undefined;
 	if (effective) {
-		// biome-ignore lint/suspicious/noExplicitAny: Bun-specific `proxy` extension on RequestInit
+		// Bun-specific `proxy` extension on RequestInit
 		return fetch(url, { ...init, proxy: effective } as any);
 	}
 	return fetch(url, init);

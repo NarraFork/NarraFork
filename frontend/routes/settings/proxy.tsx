@@ -97,7 +97,7 @@ function OutboundProxyCard() {
 		gcTime: PROXY_SETTINGS_QUERY_GC_TIME_MS,
 	});
 
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	const currentPolicy = (settingsData as any)?.proxy;
 	const [mode, setMode] = useState<OutboundProxyMode>("direct");
 	const [url, setUrl] = useState("");
@@ -237,7 +237,7 @@ function NoProxyRulesCard() {
 		gcTime: PROXY_SETTINGS_QUERY_GC_TIME_MS,
 	});
 
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	const currentPolicy = (settingsData as any)?.proxy;
 	const policySummary = summarizeOutboundProxyPolicy(currentPolicy);
 	const [rules, setRules] = useState<NoProxyRule[]>([]);
@@ -517,7 +517,7 @@ function AiProviderOverrides() {
 		gcTime: PROXY_SETTINGS_QUERY_GC_TIME_MS,
 	});
 
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	const s = settingsData as any;
 	const codexProxy = s?.codex?.proxy as ProxyOverride | undefined;
 	const customApiProviders = (s?.customApiProviders ?? []) as ProviderLike[];
@@ -719,7 +719,7 @@ function GatewayOverrides() {
 	const qc = useQueryClient();
 	const { data: prefs, isLoading } = useUserPreferencesDetail();
 
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	const gatewayConfig = (prefs as any)?.gatewayConfig as
 		| { platforms?: GatewayPlatformLike[] }
 		| undefined;
@@ -738,7 +738,7 @@ function GatewayOverrides() {
 			);
 			await api.updateUserPreferences({
 				gatewayConfig: { ...gatewayConfig, platforms: updatedPlatforms },
-				// biome-ignore lint/suspicious/noExplicitAny: gatewayConfig is loosely typed on the prefs API
+				// gatewayConfig is loosely typed on the prefs API
 			} as any);
 			// Reload the affected platform so the proxy change takes effect immediately.
 			await miscApi.gatewayReload([platform]).catch(() => {});

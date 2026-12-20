@@ -509,7 +509,7 @@ function ContentScrollSession({
 		write,
 	]);
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: declared geometry replaces ResizeObserver notifications; the handler reads current refs.
+	// declared geometry replaces ResizeObserver notifications; the handler reads current refs.
 	useLayoutEffect(() => {
 		layoutChanged.current?.();
 	}, [layout?.width, layout?.height, contentPadding?.x, contentPadding?.y]);
@@ -569,7 +569,7 @@ function ContentScrollSession({
 					data-content-scrollport={bodyId}
 					data-following={following}
 					aria-label={t("contentViewport", "Scrollable content")}
-					// biome-ignore lint/a11y/noNoninteractiveTabindex: native scrollport must accept keyboard PageUp/Home; this is not an inert layout div.
+					// native scrollport must accept keyboard PageUp/Home; this is not an inert layout div.
 					tabIndex={0}
 					style={{
 						overflowY: "auto",

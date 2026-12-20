@@ -44,7 +44,7 @@ export function setStoredToolOutput(
 /** A ledger row to seed, with the result that goes to its side row. */
 export type ToolCallSeed = typeof narratorToolCalls.$inferInsert & { outputJson?: unknown };
 
-// biome-ignore lint/suspicious/noExplicitAny: any Drizzle SQLite schema
+// any Drizzle SQLite schema
 type SqliteDatabase = BaseSQLiteDatabase<"sync", any, any>;
 
 /**

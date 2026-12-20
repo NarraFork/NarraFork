@@ -131,7 +131,7 @@ export function PreviewHost({
 					{children}
 				</div>
 				{target && !overlay && (
-					// biome-ignore lint/a11y/useSemanticElements: this is a focusable, movable splitter, not a thematic break
+					// this is a focusable, movable splitter, not a thematic break
 					<div
 						role="separator"
 						aria-orientation="vertical"

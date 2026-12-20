@@ -225,7 +225,7 @@ export function DocumentCodeBody({
 	);
 	const findRef = useRef(find);
 	findRef.current = find;
-	// biome-ignore lint/correctness/useExhaustiveDependencies: query/source changes restart the debounced search through the latest callback ref.
+	// query/source changes restart the debounced search through the latest callback ref.
 	useEffect(() => {
 		if (!findOpen) return;
 		const timer = setTimeout(() => findRef.current(1, null), 120);
@@ -235,7 +235,7 @@ export function DocumentCodeBody({
 		};
 	}, [findOpen, query, document.id]);
 	// A no-match query is retried as chunks arrive, including terms straddling a chunk boundary.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: source watermark changes retry an unmatched full-source query.
+	// source watermark changes retry an unmatched full-source query.
 	useEffect(() => {
 		if (findOpen && query && !match) {
 			if (searchRunning.current) searchDirty.current = true;
@@ -442,7 +442,7 @@ export function DocumentCodeBody({
 	const portal = viewport?.viewportRef.current?.parentElement;
 	return (
 		<>
-			{/* biome-ignore lint/a11y/useSemanticElements: virtual read-only code selection cannot be represented by a full-text input. */}
+			{/* virtual read-only code selection cannot be represented by a full-text input. */}
 			<div
 				ref={root}
 				data-document-code-body={document.id}

@@ -50,7 +50,7 @@ export interface ReflectionSuggestion {
 	kind: ReflectionKind;
 	status: ReflectionStatus;
 	reason?: string;
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic suggestion payload
+	// dynamic suggestion payload
 	danger?: any;
 	nextSteps?: string;
 	requestId?: string;

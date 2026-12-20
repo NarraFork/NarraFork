@@ -117,7 +117,7 @@ async function newSeededLifecycle(options: Parameters<typeof newLifecycle>[0] = 
 
 /** Reset the globalThis-pinned lifecycle state so each test starts as a "first" startup. */
 function resetHotState(): void {
-	// biome-ignore lint/suspicious/noExplicitAny: hot-reload state lives on globalThis by design
+	// hot-reload state lives on globalThis by design
 	const g = globalThis as any;
 	const state = g[Symbol.for("narrafork.dbLifecycle")];
 	if (state) {
@@ -297,7 +297,7 @@ describe("clean-shutdown marker", () => {
 		// A second call must not write a second marker or throw: the shutdown tail and the exit
 		// handler can both reach this path.
 		expect(lifecycle.finishCleanly().supported).toBe(true);
-		// biome-ignore lint/suspicious/noExplicitAny: reading the hot-reload state under test
+		// reading the hot-reload state under test
 		const state = (globalThis as any)[Symbol.for("narrafork.dbLifecycle")];
 		expect(state.walCheckpointTimer).toBeUndefined();
 		expect(state.cleanMarked).toBe(true);
@@ -335,7 +335,7 @@ describe("repeated initialisation (Bun --hot)", () => {
 		expect(first.startup.value.isHotReload).toBe(false);
 
 		lifecycle.startBackgroundUpkeep();
-		// biome-ignore lint/suspicious/noExplicitAny: reading the hot-reload state under test
+		// reading the hot-reload state under test
 		const g = globalThis as any;
 		const firstTimer = g[Symbol.for("narrafork.walCheckpointTimer")];
 		expect(firstTimer).toBeDefined();

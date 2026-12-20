@@ -60,7 +60,7 @@ function LineText({ line }: { line: PlanTreeLine }) {
 		<>
 			{line.runs.map((run, i) => (
 				<span
-					// biome-ignore lint/suspicious/noArrayIndexKey: a static list of runs
+					// a static list of runs
 					key={i}
 					style={{
 						fontWeight: run.strong ? 700 : undefined,
@@ -250,7 +250,7 @@ function PlanRow({
 			: t("outlinePlan.tree.subtreeExpand");
 	const textBody = node.lines.map((line, i) => (
 		<Fragment
-			// biome-ignore lint/suspicious/noArrayIndexKey: a static list of lines
+			// a static list of lines
 			key={i}
 		>
 			{i > 0 ? "\n" : null}

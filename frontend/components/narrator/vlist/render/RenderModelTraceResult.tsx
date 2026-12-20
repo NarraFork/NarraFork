@@ -192,7 +192,7 @@ export function RenderModelTraceResult({
 					const description = [label, attempt, slot.text].filter(Boolean).join(" · ");
 					return (
 						<Text
-							// biome-ignore lint/suspicious/noArrayIndexKey: fixed protocol slots never reorder
+							// fixed protocol slots never reorder
 							key={index + 1}
 							data-modeltrace-sample-state={slot.state}
 							fz={11}

@@ -168,7 +168,7 @@
  */
 @media (min-width: 48em) {
 	.nf-mobile-only {
-		/* biome-ignore lint/complexity/noImportantStyles: the elements set an inline display, this must win on desktop */
+		/* the elements set an inline display, this must win on desktop */
 		display: none !important;
 	}
 }

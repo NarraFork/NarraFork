@@ -142,7 +142,7 @@ describe("team dock panels", () => {
 	test("outside a team: one line and a close button (TeamPanelGone)", async () => {
 		for (const [kind, Panel, params] of panels) {
 			const api = fakeApi();
-			// biome-ignore lint/suspicious/noExplicitAny: a fake of dockview's panel props
+			// a fake of dockview's panel props
 			const container = await render(<Panel {...({ api, params } as any)} />);
 			expect(container.querySelector("[data-testid=team-panel-gone]")?.textContent).toBe(
 				"This session is no longer a team.",
@@ -181,7 +181,7 @@ describe("team dock panels", () => {
 					value={{ projectId: "p", teamId: "c", highlight: createTeamHighlightStore() }}
 				>
 					<TeamSessionStateContext.Provider value={{ summary, team: undefined, failed: false }}>
-						{/* biome-ignore lint/suspicious/noExplicitAny: a fake of dockview's panel props */}
+						{/* a fake of dockview's panel props */}
 						<Panel {...({ api, params } as any)} />
 					</TeamSessionStateContext.Provider>
 				</TeamSessionContext.Provider>,

@@ -555,7 +555,7 @@ function buildRowValue(
 }
 
 function insertRowsInTransaction(
-	// biome-ignore lint/suspicious/noExplicitAny: Drizzle transaction type is private to the driver.
+	// Drizzle transaction type is private to the driver.
 	tx: any,
 	userId: string,
 	tabs: PersistedRecentTab[],
@@ -681,7 +681,7 @@ function rowNeedsUpdate(row: RecentTabRow, desired: RecentTabInsert): boolean {
 }
 
 function applyRowDiffInTransaction(
-	// biome-ignore lint/suspicious/noExplicitAny: Drizzle transaction type is private to the driver.
+	// Drizzle transaction type is private to the driver.
 	tx: any,
 	userId: string,
 	tabs: PersistedRecentTab[],

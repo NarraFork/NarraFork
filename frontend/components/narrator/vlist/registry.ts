@@ -94,7 +94,7 @@ export interface VListMeasureEntry {
 // Thin adapters normalizing each concrete measure fn to MeasureFn. Casting the
 // opaque `data`/`opts` here is the single controlled boundary; concrete measures
 // keep their precise types for their own callers/tests.
-// biome-ignore lint/suspicious/noExplicitAny: registry boundary normalizes typed measures
+// registry boundary normalizes typed measures
 type AnyData = any;
 
 export const VLIST_REGISTRY: Record<VListElementKind, VListMeasureEntry> = {

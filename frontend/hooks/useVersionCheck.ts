@@ -52,7 +52,7 @@ export function useVersionCheck(intervalMs = 60_000) {
 		};
 	}, [appVersion, enabled, intervalMs]);
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: reset dismissal for each server build
+	// reset dismissal for each server build
 	useEffect(() => setDismissed(false), [serverVersion]);
 
 	const refresh = useCallback(() => clearPwaCacheAndReload(), []);

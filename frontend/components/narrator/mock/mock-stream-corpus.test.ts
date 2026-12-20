@@ -46,7 +46,7 @@ const { REASONING_ROUNDS, TEXT_ROUNDS, TOOL_ROUNDS, MOCK_ROUND_COUNT } = await i
 );
 const { parseMarkdownToPreparedBlocks } = await import("@shared/pretext-layout/parse-markdown");
 
-// biome-ignore lint/suspicious/noExplicitAny: prepared-block union is read structurally here
+// prepared-block union is read structurally here
 type AnyBlock = any;
 
 /** Every prepared block across every round, in order. */

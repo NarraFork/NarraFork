@@ -341,16 +341,16 @@ describe("startPanelDrag subject classification", () => {
 	// Reuse the document stub pattern from the threshold suite.
 	type Handler = (e: unknown) => void;
 	let handlers: Map<string, Set<Handler>>;
-	// biome-ignore lint/suspicious/noExplicitAny: swapping the global document stub
+	// swapping the global document stub
 	let prevDocument: any;
 	const dispatch = (type: string, clientX: number, clientY: number) => {
 		for (const h of handlers.get(type) ?? []) h({ clientX, clientY });
 	};
 	beforeEach(() => {
 		handlers = new Map();
-		// biome-ignore lint/suspicious/noExplicitAny: reading the global for restore
+		// reading the global for restore
 		prevDocument = (globalThis as any).document;
-		// biome-ignore lint/suspicious/noExplicitAny: minimal document stub
+		// minimal document stub
 		(globalThis as any).document = {
 			body: { style: {} as Record<string, string> },
 			addEventListener: (type: string, fn: Handler) => {
@@ -363,7 +363,7 @@ describe("startPanelDrag subject classification", () => {
 		};
 	});
 	afterEach(() => {
-		// biome-ignore lint/suspicious/noExplicitAny: restore global
+		// restore global
 		(globalThis as any).document = prevDocument;
 	});
 
@@ -585,7 +585,7 @@ describe("startPanelDrag subject classification", () => {
 describe("drag activation threshold", () => {
 	type Handler = (e: unknown) => void;
 	let handlers: Map<string, Set<Handler>>;
-	// biome-ignore lint/suspicious/noExplicitAny: swapping the global document stub
+	// swapping the global document stub
 	let prevDocument: any;
 
 	const dispatch = (type: string, clientX: number, clientY: number) => {
@@ -594,9 +594,9 @@ describe("drag activation threshold", () => {
 
 	beforeEach(() => {
 		handlers = new Map();
-		// biome-ignore lint/suspicious/noExplicitAny: reading the global for restore
+		// reading the global for restore
 		prevDocument = (globalThis as any).document;
-		// biome-ignore lint/suspicious/noExplicitAny: minimal document stub
+		// minimal document stub
 		(globalThis as any).document = {
 			body: { style: {} as Record<string, string> },
 			addEventListener: (type: string, fn: Handler) => {
@@ -610,7 +610,7 @@ describe("drag activation threshold", () => {
 	});
 
 	afterEach(() => {
-		// biome-ignore lint/suspicious/noExplicitAny: restore global
+		// restore global
 		(globalThis as any).document = prevDocument;
 	});
 

@@ -229,7 +229,7 @@ export function CommandsEditor({ commands, onChange, ns = "settings" }: Commands
 							{t("commandParamsLabel")}
 						</Text>
 						{(draft.params ?? []).map((param, pi) => (
-							// biome-ignore lint/suspicious/noArrayIndexKey: params are reordered by index
+							// params are reordered by index
 							<Group key={pi} gap={4} wrap="nowrap" align="flex-end">
 								<TextInput
 									placeholder={t("commandParamNamePlaceholder")}

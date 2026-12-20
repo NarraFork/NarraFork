@@ -1343,7 +1343,7 @@ export interface AgentConfig {
 	 * `{ reprepare }` also prevents dispatch of this prepared request: the loop rebuilds
 	 * it from current history (`rebuildRequestHistory`) on a fresh upstream session and
 	 * asks again; without a rebuild hook, or after repeated losses, it throws `reprepare`. */
-	// biome-ignore lint/suspicious/noConfusingVoidType: Existing admission hooks return Promise<void>, not Promise<undefined>.
+	// Existing admission hooks return Promise<void>, not Promise<undefined>.
 	beforeProviderRequest?: () => Promise<void | { reprepare: unknown }>;
 	/**
 	 * Called before each non-first turn in the agent loop.

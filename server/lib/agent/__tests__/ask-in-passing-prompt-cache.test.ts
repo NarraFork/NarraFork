@@ -36,7 +36,7 @@ async function capture(
 		defaultModel: "gpt-5.3-codex",
 		apiMode,
 		...(apiMode === "codex" ? { codexWebSocket: false } : {}),
-		// biome-ignore lint/suspicious/noExplicitAny: test config subset
+		// test config subset
 	} as any);
 	let captured: Captured | undefined;
 	const realFetch = globalThis.fetch;
@@ -51,7 +51,7 @@ async function capture(
 				? 'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
 				: 'data: {"type":"response.completed","response":{"output":[]}}\n\n';
 		return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } });
-		// biome-ignore lint/suspicious/noExplicitAny: fetch stub
+		// fetch stub
 	}) as any;
 	try {
 		for await (const _event of provider.chat({

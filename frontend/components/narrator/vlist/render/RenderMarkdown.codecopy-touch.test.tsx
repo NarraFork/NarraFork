@@ -153,8 +153,8 @@ async function renderMarkdownBody(markdown: string, onHostClick?: () => void): P
 		reactRoot.render(
 			<MantineProvider>
 				<RenderLodCtx.Provider value={{ lod: 5, interactive: true }}>
-					{/* biome-ignore lint/a11y/useKeyWithClickEvents: stands in for the host's tap shortcut */}
-					{/* biome-ignore lint/a11y/noStaticElementInteractions: same */}
+					{/* stands in for the host's tap shortcut */}
+					{/* same */}
 					<div onClick={onHostClick}>
 						<RenderMarkdown measured={measured} />
 					</div>

@@ -173,7 +173,7 @@ function FileDiff({
 						const kind = diffLineKind(line);
 						return (
 							<div
-								// biome-ignore lint/suspicious/noArrayIndexKey: the lines of one diff, in order
+								// the lines of one diff, in order
 								key={index}
 								data-line-kind={kind}
 								style={{
@@ -751,7 +751,7 @@ export function TeamWorkItemView({
 	const { t } = useTranslation("projects");
 	const detail = useTeamWorkItem(projectId, teamId, itemId, enabled);
 	const [revising, setRevising] = useState(false);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: a new request reopens the text
+	// a new request reopens the text
 	useEffect(() => {
 		setRevising(!!startRevising && !!itemId);
 	}, [itemId, startRevising, revisingRequestId]);

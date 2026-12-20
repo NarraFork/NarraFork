@@ -183,7 +183,7 @@ describe("mergeToggleTrait", () => {
 		expect(normalizeTraitToggle("yes")).toBe("inherit");
 		expect(normalizeTraitToggle(null)).toBe("inherit");
 		expect(normalizeTraitToggle(1)).toBe("inherit");
-		// biome-ignore lint/suspicious/noExplicitAny: exercising the runtime guard
+		// exercising the runtime guard
 		expect(mergeToggleTrait({ narrator: "bogus" as any })).toBe("inherit");
 	});
 });

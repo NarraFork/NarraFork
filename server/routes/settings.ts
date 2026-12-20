@@ -1998,7 +1998,7 @@ settingsRoutes.patch("/", requireAdmin, async (c) => {
 				key === "geminiProviders"
 			) {
 				// Array — replace entirely, don't merge
-				// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+				// dynamic JSON structure
 				(merged as any)[key] = val;
 			} else if (key === "storageRetention") {
 				const patch = validated.storageRetention;
@@ -2018,7 +2018,7 @@ settingsRoutes.patch("/", requireAdmin, async (c) => {
 				// Replace entirely so switching modes drops the stale custom url; the
 				// shared no_proxy list survives a patch that does not mention it.
 				const proxyPatch = val as NonNullable<NarraForkSettings["proxy"]>;
-				// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+				// dynamic JSON structure
 				(merged as any).proxy = mergeProxySettingsPatch(current.proxy, proxyPatch);
 			} else if (key === "vnet" && val && typeof val === "object" && !Array.isArray(val)) {
 				const vnetPatch = val as NonNullable<NarraForkSettings["vnet"]>;
@@ -2056,10 +2056,10 @@ settingsRoutes.patch("/", requireAdmin, async (c) => {
 						: {}),
 				};
 			} else if (val && typeof val === "object" && !Array.isArray(val)) {
-				// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+				// dynamic JSON structure
 				(merged as any)[key] = { ...(current as any)[key], ...val };
 			} else {
-				// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+				// dynamic JSON structure
 				(merged as any)[key] = val;
 			}
 		}

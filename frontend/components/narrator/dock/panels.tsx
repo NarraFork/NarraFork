@@ -284,7 +284,7 @@ export function ToolPanelShell({
 	actions?: React.ReactNode;
 	// Params-agnostic on purpose: the shell only touches `api` (drag + close), and
 	// secondary panels carry different param shapes (narrator-bound, file, …).
-	// biome-ignore lint/suspicious/noExplicitAny: shell is params-agnostic
+	// shell is params-agnostic
 	props: IDockviewPanelProps<any>;
 	subjectId: string;
 	/**
@@ -344,7 +344,7 @@ function ChatDockPanel(props: IDockviewPanelProps<NarratorBoundPanelParams>) {
 	const { ref, geometryReady } = usePanelGeometryReady(compactRef);
 	const onHeaderPointerDown = usePanelHeaderDrag(props, narratorId);
 	const { data: narratorData } = useNarrator(narratorId);
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON entity
+	// dynamic JSON entity
 	const narratorTitle = (narratorData as any)?.title as string | undefined;
 
 	useLayoutEffect(() => {
@@ -413,7 +413,7 @@ export function SubagentSessionPanelContent({
 	const { data: narrator } = useNarrator(subagentNarratorId);
 	const recentTabsScope = useRecentTabsScope();
 	const { data: userPrefs, isLoading: userPrefsLoading } = useUserPreferences();
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic narrator entity
+	// dynamic narrator entity
 	const narratorData = narrator as any;
 	const title = (narratorData?.title as string | undefined)?.trim() || "Subagent";
 	const traits = Array.isArray(narratorData?.traits) ? (narratorData.traits as string[]) : [];
@@ -593,7 +593,7 @@ export function DetailsDockPanel(props: IDockviewPanelProps<NarratorBoundPanelPa
 
 	// Status badge is a small control → hoisted into the shell header. The
 	// narrator comes from the published details props (same source the panel uses).
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic narrator entity
+	// dynamic narrator entity
 	const status = (detailsProps?.narrator as any)?.status as string | undefined;
 	const statusLabel = status
 		? ((): string => {
@@ -1581,7 +1581,7 @@ export function TeamItemDockPanel(props: IDockviewPanelProps<TeamItemPanelParams
 /** Component registry passed to <DockviewSurface components={...} />. */
 export const narratorDockComponents: Record<
 	NarratorDockPanelType,
-	// biome-ignore lint/suspicious/noExplicitAny: dockview panel registry is heterogeneous
+	// dockview panel registry is heterogeneous
 	React.FunctionComponent<IDockviewPanelProps<any>>
 > = {
 	chat: ChatDockPanel,

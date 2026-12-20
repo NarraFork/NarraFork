@@ -61,7 +61,7 @@ function UnitFallback({
 			data-git-staging-unit-fallback
 			data-total={units.length}
 			aria-label={t("staging.allUnits")}
-			// biome-ignore lint/a11y/noNoninteractiveTabindex: the virtualized unit list is a keyboard scrollport
+			// the virtualized unit list is a keyboard scrollport
 			tabIndex={0}
 			onScroll={(event) => setTop(event.currentTarget.scrollTop)}
 		>

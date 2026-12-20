@@ -10485,12 +10485,12 @@ export async function recoverStaleToolCallsOnStartup(
 export async function recoverOnStartup(
 	protection: NarratorStartupProtectionSets = {},
 ): Promise<void> {
-	// biome-ignore lint/suspicious/noExplicitAny: globalThis symbol key
+	// globalThis symbol key
 	if ((globalThis as any)[HOT_RELOAD_GUARD]) {
 		logger.info("Skipping narrator recovery (hot reload detected)");
 		return;
 	}
-	// biome-ignore lint/suspicious/noExplicitAny: globalThis symbol key
+	// globalThis symbol key
 	(globalThis as any)[HOT_RELOAD_GUARD] = true;
 
 	// A restart invalidates attempt-bound approval authority, including approved

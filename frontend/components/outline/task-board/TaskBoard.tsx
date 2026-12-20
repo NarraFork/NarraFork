@@ -402,7 +402,7 @@ export function TaskBoard({
 	>({});
 	const sectionKey = sections.map((s) => `${s.space.id}:${s.finishedCursor ?? ""}`).join("|");
 	// The board was read again: what was loaded past it starts over.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: reset when the first pages change
+	// reset when the first pages change
 	useEffect(() => setExtra({}), [sectionKey]);
 	const sectionOf = useMemo(() => {
 		const map = new Map<string, OutlineBoardSection>();

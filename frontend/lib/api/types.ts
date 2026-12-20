@@ -864,7 +864,7 @@ export interface CommandBlacklistRuleInput {
 	selector: RuleTargetSelector;
 }
 
-// biome-ignore lint/suspicious/noExplicitAny: API entity with dynamic fields
+// API entity with dynamic fields
 export type ApiEntity = any;
 
 export interface HookApiRecord {

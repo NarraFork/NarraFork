@@ -104,7 +104,7 @@ export function GitCommitGraph({
 
 	// Identity, not the target object's reference, owns requests. A refreshed first
 	// page also invalidates offsets from the previous history, even if equal by value.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: Request lifecycle boundaries invalidate local pagination.
+	// Request lifecycle boundaries invalidate local pagination.
 	useEffect(() => {
 		generation.current += 1;
 		pageRequest.current?.abort();
@@ -118,7 +118,7 @@ export function GitCommitGraph({
 		};
 	}, [workspaceKey, collapsed, logQuery.dataUpdatedAt, logQuery.isFetching]);
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: Equal first pages still reset pagination after a successful refresh.
+	// Equal first pages still reset pagination after a successful refresh.
 	useEffect(() => {
 		if (loadedWorkspaceRef.current !== workspaceKey) {
 			loadedWorkspaceRef.current = workspaceKey;

@@ -168,7 +168,7 @@ async function render(props: Props | Props[]) {
 			<I18nextProvider i18n={i18n}>
 				<MantineProvider env="test">
 					{(Array.isArray(props) ? props : [props]).map((entry, index) => (
-						// biome-ignore lint/suspicious/noArrayIndexKey: fixed slots exercise prop changes without remounting
+						// fixed slots exercise prop changes without remounting
 						<ToolCallInspector key={index} {...entry} />
 					))}
 				</MantineProvider>

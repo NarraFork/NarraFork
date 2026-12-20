@@ -395,7 +395,7 @@ describe("WebFetch — tool definition", () => {
 		expect(schema).toBeDefined();
 		expect(schema?.type).toBe("object");
 		expect(schema?.required).toEqual(["url"]);
-		// biome-ignore lint/suspicious/noExplicitAny: test assertion
+		// test assertion
 		const props = schema?.properties as Record<string, any>;
 		expect(props.url).toBeDefined();
 		expect(props.mode).toBeDefined();

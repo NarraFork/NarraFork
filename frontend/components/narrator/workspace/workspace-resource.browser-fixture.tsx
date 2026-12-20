@@ -420,7 +420,7 @@ function MockPanel(props: IDockviewPanelProps<WorkspacePanelParams>) {
 					<select data-editor="select" aria-label="Mock select">
 						<option>Choice</option>
 					</select>
-					{/* biome-ignore lint/a11y/useSemanticElements: Exercise contenteditable separately from input/textarea exclusions. */}
+					{/* Exercise contenteditable separately from input/textarea exclusions. */}
 					<div
 						data-editor="contenteditable"
 						contentEditable

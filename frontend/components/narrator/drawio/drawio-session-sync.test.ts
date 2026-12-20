@@ -269,9 +269,9 @@ describe("createDebouncer", () => {
 		const timers = fakeTimers();
 		const originalSet = globalThis.setTimeout;
 		const originalClear = globalThis.clearTimeout;
-		// biome-ignore lint/suspicious/noExplicitAny: swapping the timer implementation
+		// swapping the timer implementation
 		globalThis.setTimeout = timers.setTimeout as any;
-		// biome-ignore lint/suspicious/noExplicitAny: swapping the timer implementation
+		// swapping the timer implementation
 		globalThis.clearTimeout = timers.clearTimeout as any;
 		try {
 			return body(timers);

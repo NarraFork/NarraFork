@@ -32,7 +32,7 @@ export async function loadWithRetry<T>(
 	}
 }
 
-// biome-ignore lint/suspicious/noExplicitAny: mirrors React's own LazyExoticComponent constraint
+// mirrors React's own LazyExoticComponent constraint
 export function lazyWithRetry<T extends ComponentType<any>>(
 	importer: () => Promise<{ default: T }>,
 	options?: LazyRetryOptions,

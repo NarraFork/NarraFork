@@ -161,7 +161,7 @@ describe("ordinary entry points", () => {
 						activity: new Map(),
 						attention: { isError: false, hasNextPage: false },
 						isLoading: false,
-						// biome-ignore lint/suspicious/noExplicitAny: only the fields the view reads
+						// only the fields the view reads
 					} as any
 				}
 			/>,

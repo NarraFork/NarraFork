@@ -734,7 +734,7 @@ function FileEditorDocument({
 	const phase = state?.phase;
 	// A quiet-window equivalence check is not part of the keystroke path. Undo to the
 	// known alternativeVersionId is immediate; equal text with different history is verified.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: any new revision or baseline cancels and restarts the quiet window
+	// any new revision or baseline cancels and restarts the quiet window
 	useEffect(() => {
 		if (!visible || (mode !== "raw" && mode !== "split") || !dirty || phase !== "idle" || readOnly)
 			return;
@@ -1034,7 +1034,7 @@ function FileEditorDocument({
 	// Bring a requested source line into the rendered preview. Rendering is lazy and
 	// late layout (highlighting, diagrams, images) moves blocks, so the jump re-applies
 	// on anchor changes for a short settle window, until the user scrolls themselves.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: previewJumpRequest re-arms a newly requested jump
+	// previewJumpRequest re-arms a newly requested jump
 	useEffect(() => {
 		const jump = previewJumpRef.current;
 		const el = previewScrollRef.current;
@@ -1164,7 +1164,7 @@ function FileEditorDocument({
 		void generatePreview();
 	};
 	const conflict = state?.conflict;
-	// biome-ignore lint/correctness/useExhaustiveDependencies: retry is an explicit bounded conflict-read request
+	// retry is an explicit bounded conflict-read request
 	useEffect(() => {
 		setConflictDiff(null);
 		setConflictError(null);
@@ -1195,7 +1195,7 @@ function FileEditorDocument({
 			});
 		return () => controller.abort();
 	}, [visible, conflict, session, conflictRetry]);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: changing conflict identity cancels its old download
+	// changing conflict identity cancels its old download
 	useEffect(() => {
 		setDownloadingConflict(false);
 		return () => downloadController.current?.abort();

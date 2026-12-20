@@ -141,7 +141,7 @@ export function QuickSwitcher({ spaceId, surface, onClose, onPick }: QuickSwitch
 	};
 
 	return (
-		// biome-ignore lint/a11y/noStaticElementInteractions: the backdrop closes on a click outside
+		// the backdrop closes on a click outside
 		<div
 			className={classes.switcher}
 			data-testid="outline-switcher"
@@ -180,7 +180,7 @@ export function QuickSwitcher({ spaceId, surface, onClose, onPick }: QuickSwitch
 						</Text>
 					)}
 					{hits.map((hit, i) => (
-						// biome-ignore lint/a11y/useKeyWithClickEvents: keys are the input's (arrows, Enter)
+						// keys are the input's (arrows, Enter)
 						<div
 							key={`${hit.spaceId}/${hit.blockId}`}
 							role="option"

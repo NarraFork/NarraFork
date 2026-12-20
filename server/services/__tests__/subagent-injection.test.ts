@@ -48,13 +48,13 @@ mock.module("../../db", () => ({ db, sqlite }));
 const realNarratorWs = { ...(await import("../../websocket/narrator-ws")) };
 interface Broadcast {
 	narratorId: string;
-	// biome-ignore lint/suspicious/noExplicitAny: frames are dynamic JSON
+	// frames are dynamic JSON
 	message: any;
 }
 const broadcasts: Broadcast[] = [];
 mock.module("../../websocket/narrator-ws", () => ({
 	...realNarratorWs,
-	// biome-ignore lint/suspicious/noExplicitAny: frames are dynamic JSON
+	// frames are dynamic JSON
 	broadcastToNarrator: (narratorId: string, message: any) => {
 		broadcasts.push({ narratorId, message });
 	},

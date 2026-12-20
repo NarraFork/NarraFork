@@ -578,7 +578,7 @@ export async function readTeamCards(
 	const [firstFinished, ...moreFinished] = finishedParts;
 	const finishedRows = firstFinished
 		? await readQuery(
-				// biome-ignore lint/suspicious/noExplicitAny: one UNION ALL of same-shaped selects
+				// one UNION ALL of same-shaped selects
 				moreFinished.reduce<any>((query, part) => query.unionAll(part), firstFinished),
 				read(finishedParts.length, "teams.cards.finished"),
 			)

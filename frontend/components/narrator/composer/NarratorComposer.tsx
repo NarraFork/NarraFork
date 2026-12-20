@@ -318,7 +318,7 @@ export const NarratorComposer = forwardRef<NarratorComposerHandle, NarratorCompo
 		const currentUserId = currentUser?.id ? String(currentUser.id) : null;
 		const token = useSyncExternalStore(onTokenChange, getToken, () => null);
 		// Standalone composers get the same isolation, without borrowing any panel's read.
-		// biome-ignore lint/correctness/useExhaustiveDependencies: identity changes retire the scope.
+		// identity changes retire the scope.
 		const ownReadScope = useMemo(
 			() => createNarratorPanelReadScope(),
 			[token, currentUserId, narratorId],

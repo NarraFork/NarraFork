@@ -106,7 +106,7 @@ async function call(
 	userId: string,
 	path: string,
 	init: { method?: string; body?: unknown } = {},
-	// biome-ignore lint/suspicious/noExplicitAny: response bodies are checked field by field
+	// response bodies are checked field by field
 ): Promise<{ status: number; body: any }> {
 	const { method = "GET", body } = init;
 	const response = await appAs(userId).request(`http://localhost${path}`, {
@@ -932,7 +932,7 @@ describe("IM gateway and team sessions (M1)", () => {
 	async function imSetup(chatId: string) {
 		const { gateway } = await import("../../gateway/gateway");
 		const sent: string[] = [];
-		// biome-ignore lint/suspicious/noExplicitAny: driving the gateway's private paths
+		// driving the gateway's private paths
 		const im = gateway as any;
 		im.adapters.set("telegram", {
 			send: async (_chatId: string, text: string) => {
@@ -1159,7 +1159,7 @@ describe("IM gateway and team sessions (M1)", () => {
 
 	test("broadcasts that send nothing never look up team-ness (stream deltas, unmapped sessions)", async () => {
 		const { gateway } = await import("../../gateway/gateway");
-		// biome-ignore lint/suspicious/noExplicitAny: driving the gateway's private paths
+		// driving the gateway's private paths
 		const im = gateway as any;
 		im.subscribeToEvents();
 		const membership = await import("../../services/teams/team-membership");

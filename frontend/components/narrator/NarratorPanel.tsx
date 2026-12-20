@@ -370,7 +370,7 @@ function NarratorPanelBody({
 	const workspaceId = pluginSurface?.hostContext.workspaceId;
 	// Effective sidebar callbacks: prefer explicit props, else route through dock.
 	const effOnDetailsPropsChange = onDetailsPropsChange ?? dock?.setDetailsProps;
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	const projectId = ((narrator as any)?.contextProjectId as string | null | undefined) ?? undefined;
 	const createNarratorMutation = useCreateNarrator();
 	const isWorkspacePreview = workspacePreview === true;
@@ -393,7 +393,7 @@ function NarratorPanelBody({
 	const [chunkTailMeta, setMessageListTailMeta] = useState<MessageListTailMeta>({
 		lastRealMessage: null,
 	});
-	// biome-ignore lint/correctness/useExhaustiveDependencies: intentional reset on narratorId change
+	// intentional reset on narratorId change
 	useEffect(() => {
 		setMessageListTailMeta({ lastRealMessage: null });
 	}, [narratorId]);
@@ -1131,7 +1131,7 @@ function NarratorPanelBody({
 
 	// Parse persisted substatus from narrator data to seed the WS hook's reducer
 	const narratorSubstatus = useMemo(() => {
-		// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+		// dynamic JSON structure
 		const raw = (narrator as any)?.substatus;
 		if (!raw) return [];
 		if (Array.isArray(raw)) return raw as string[];
@@ -1141,7 +1141,7 @@ function NarratorPanelBody({
 		} catch {
 			return [];
 		}
-		// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+		// dynamic JSON structure
 	}, [(narrator as any)?.substatus]);
 
 	const wsState = useNarratorPanelWS({

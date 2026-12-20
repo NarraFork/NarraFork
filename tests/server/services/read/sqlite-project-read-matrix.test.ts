@@ -63,7 +63,7 @@ type AnyDb = BunSQLiteDatabase<Record<string, unknown>>;
 
 beforeAll(async () => {
 	await seedFixtures(async (table, rows) => {
-		// biome-ignore lint/suspicious/noExplicitAny: fixture rows are backend-agnostic bags
+		// fixture rows are backend-agnostic bags
 		await (db as unknown as AnyDb).insert(TABLES[table] as any).values(rows as any);
 	});
 });

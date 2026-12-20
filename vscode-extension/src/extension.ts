@@ -109,7 +109,7 @@ async function openPanel(
 	const endpoint = lastEndpoint ?? (await findBackend(true));
 	if (!endpoint) return;
 	try {
-		// biome-ignore lint/style/noNonNullAssertion: output is created in activate()
+		// output is created in activate()
 		await NarraForkPanel.createOrShow(endpoint, tokens, output!, options);
 	} catch (err) {
 		await reportPanelFailure(err, endpoint);

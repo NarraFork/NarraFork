@@ -1141,7 +1141,7 @@ export function useRecentTabs() {
 	// Every mounted `useRecentTabs()` maintains the flat compatibility array, and each
 	// one memoizes its own copy — so writing unconditionally meant N cache writes per
 	// change for a value that had not changed.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: page updates trigger sync, but read the latest cache to avoid overwriting intervening WS deltas.
+	// page updates trigger sync, but read the latest cache to avoid overwriting intervening WS deltas.
 	useEffect(() => {
 		if (isRecentTabsScopeCurrent(scope)) syncCompatibilityCache(qc, scope);
 	}, [qc, scope, tabs]);

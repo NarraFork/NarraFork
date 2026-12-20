@@ -240,7 +240,7 @@ function ImportModal({
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: start over whenever another file is picked
+	// start over whenever another file is picked
 	useEffect(() => {
 		setPassphrase("");
 		setPreview(null);

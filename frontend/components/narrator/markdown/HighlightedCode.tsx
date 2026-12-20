@@ -172,7 +172,7 @@ export const HighlightedCode = memo(function HighlightedCode({
 		<div
 			className={classes.root}
 			style={style}
-			// biome-ignore lint/security/noDangerouslySetInnerHtml: shiki output is trusted
+			// shiki output is trusted
 			dangerouslySetInnerHTML={highlightedHtml}
 		/>
 	);

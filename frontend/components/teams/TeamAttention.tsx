@@ -369,7 +369,7 @@ function QuestionCard({
 			{inline.options.map((option, index) =>
 				inline.optionDescriptions[index] ? (
 					<Text
-						// biome-ignore lint/suspicious/noArrayIndexKey: the options of one question, in order
+						// the options of one question, in order
 						key={index}
 						size="xs"
 						c="dimmed"

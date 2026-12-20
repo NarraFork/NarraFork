@@ -293,7 +293,7 @@ function SettingsAuthenticationPage() {
 				ldap: toLdapPayload(ldap),
 			});
 			notifications.show({ color: "green", message: t("authConfigSaved") });
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+			// dynamic JSON structure
 		} catch (e: any) {
 			setError(e?.message || t("authConfigSaveFailed"));
 		}
@@ -311,7 +311,7 @@ function SettingsAuthenticationPage() {
 					password: ldapTestPassword || undefined,
 				}),
 			);
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+			// dynamic JSON structure
 		} catch (e: any) {
 			setLdapProbe({
 				stage: "config",

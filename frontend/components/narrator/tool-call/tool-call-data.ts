@@ -17,9 +17,9 @@ export interface ToolCallData {
 	id?: string;
 	toolName: string;
 	toolUseId?: string;
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	inputJson: any;
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	outputJson?: any;
 	status: string;
 	durationMs?: number;
@@ -40,7 +40,7 @@ export interface ToolCallData {
 	permissionDecisionReason?: string | null;
 	/** Who decided this permission. `narrator:<id>` marks a proxy approval by a controlling named narrator. */
 	permissionDecidedBy?: string | null;
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	permissionSuggestions?: any[] | null;
 	/** Timestamp (Date.now()) when the tool started running — used for live elapsed timer */
 	startedAt?: number;

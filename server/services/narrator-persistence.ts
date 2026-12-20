@@ -2085,7 +2085,7 @@ const sqliteNarratorPersistence = {
 	async persistUserMessage(
 		narratorId: string,
 		text: string,
-		// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+		// dynamic JSON structure
 		contentBlocks?: any[],
 		commandText?: string | null,
 		createdBy?: string | null,
@@ -2244,7 +2244,7 @@ const sqliteNarratorPersistence = {
 	async persistSystemMessage(
 		narratorId: string,
 		text: string,
-		// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+		// dynamic JSON structure
 		contentBlocks?: any[],
 		createdBy?: string,
 		origin?: MessageOriginOptions,
@@ -2433,7 +2433,7 @@ const sqliteNarratorPersistence = {
 		// UI-only content blocks. When provided they replace the default `info`
 		// block, letting callers render richer cards (e.g. spec_goal_added) while
 		// keeping the message role `disp` so it never enters the model history.
-		// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+		// dynamic JSON structure
 		contentBlocks?: any[],
 		recoveryGuard?: (tx: DbTx) => void,
 	) {
@@ -3098,7 +3098,7 @@ const sqliteNarratorPersistence = {
 			uuid: string;
 			session_id: string;
 			parent_tool_use_id?: string | null;
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+			// dynamic JSON structure
 			message: { content: any[]; usage?: any };
 			contextPercent?: number;
 			meterUsage?: number;
@@ -3121,15 +3121,15 @@ const sqliteNarratorPersistence = {
 		const content = sdkMessage.message.content;
 
 		const contentText = content
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+			// dynamic JSON structure
 			.filter((b: any) => b.type === "text")
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+			// dynamic JSON structure
 			.map((b: any) => b.text)
 			.join("\n");
 
 		const usage = sdkMessage.message.usage;
 		const pg = getNarratorMessageRefsPort();
-		// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+		// dynamic JSON structure
 		const toolUseBlocks = content.filter((b: any) => b.type === "tool_use") as StoredToolUseBlock[];
 		if (pg && toolUseBlocks.length)
 			throw new Error("PostgreSQL assistant tool-call persistence unavailable");
@@ -5017,7 +5017,7 @@ const sqliteNarratorPersistence = {
 	async updateToolCallResult(
 		toolUseId: string,
 		result: {
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+			// dynamic JSON structure
 			output?: any;
 			status: "success" | "fail";
 			errorMessage?: string;
@@ -5207,7 +5207,7 @@ const sqliteNarratorPersistence = {
 	async updateToolCallResultIfActive(
 		toolUseId: string,
 		result: {
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+			// dynamic JSON structure
 			output?: any;
 			status: "success" | "fail";
 			errorMessage?: string;
@@ -5964,9 +5964,9 @@ const sqliteNarratorPersistence = {
 		);
 		if (!msg) throw new NotFoundError("Message", messageId);
 
-		// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+		// dynamic JSON structure
 		const blocks = Array.isArray(msg.contentJson) ? (msg.contentJson as any[]) : [];
-		// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+		// dynamic JSON structure
 		const scBlock = blocks.find((b: any) => b.type === "segment_compact");
 		if (!scBlock) throw new ValidationError("Message is not a segment compact message");
 
@@ -6017,9 +6017,9 @@ const sqliteNarratorPersistence = {
 		);
 		if (!msg) throw new NotFoundError("Message", messageId);
 
-		// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+		// dynamic JSON structure
 		const blocks = Array.isArray(msg.contentJson) ? (msg.contentJson as any[]) : [];
-		// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+		// dynamic JSON structure
 		const scBlock = blocks.find((b: any) => b.type === "segment_compact");
 		if (!scBlock) throw new ValidationError("Message is not a segment compact message");
 

@@ -148,7 +148,7 @@ export function ServerSystemSection({
 				product: savedUpdateSettings?.product,
 				channel: updateChannel,
 			});
-	// biome-ignore lint/correctness/useExhaustiveDependencies: clear the result whenever saved update settings change
+	// clear the result whenever saved update settings change
 	useEffect(() => {
 		setCheckResult(null);
 	}, [savedUpdateKey]);

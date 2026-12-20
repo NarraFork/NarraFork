@@ -198,7 +198,7 @@ export function AddProviderPage({
 	// else DeepSeek. A restored draft or a choice the user already made wins.
 	const autoSelectedRef = useRef(false);
 	const detecting = !!importContext?.detecting;
-	// biome-ignore lint/correctness/useExhaustiveDependencies: runs once when detection and the catalog settle
+	// runs once when detection and the catalog settle
 	useEffect(() => {
 		if (autoSelectedRef.current || detecting) return;
 		if (restoredRef.current || tokenDance?.restoredAddPage || locallyEditedRef.current) {

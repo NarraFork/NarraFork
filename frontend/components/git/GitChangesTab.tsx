@@ -1311,7 +1311,7 @@ function AttributionHoverCard({
 	// Browsing a window needs only the badge. Instantiate floating-card controllers
 	// after a deliberate hover; virtual row removal also cancels the pending open.
 	const badge = (
-		// biome-ignore lint/a11y/noStaticElementInteractions: This passive badge delays a hover card; the file row owns click and keyboard activation.
+		// This passive badge delays a hover card; the file row owns click and keyboard activation.
 		<span
 			data-attribution-hover-target="true"
 			onMouseEnter={(event) => {

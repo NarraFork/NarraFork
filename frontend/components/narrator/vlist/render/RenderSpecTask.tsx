@@ -121,7 +121,7 @@ export function RenderSpecTask({
 			}}
 		>
 			{rows.map((row, index) => (
-				// biome-ignore lint/suspicious/noArrayIndexKey: rows are a stable ordered list
+				// rows are a stable ordered list
 				<SpecTaskRowView key={index} row={row} innerWidth={innerWidth} live={live} />
 			))}
 		</div>

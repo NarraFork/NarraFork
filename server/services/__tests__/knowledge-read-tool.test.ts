@@ -57,7 +57,7 @@ let readableEntryId: string;
 /** Exists, but requires a controlled tag the reader does not hold. */
 let sealedEntryId: string;
 
-// biome-ignore lint/suspicious/noExplicitAny: tests replace real service methods wholesale
+// tests replace real service methods wholesale
 type AnyFn = (...args: any[]) => any;
 
 /** Minimal ToolContext, mirroring the other knowledge-*.test.ts helpers. */

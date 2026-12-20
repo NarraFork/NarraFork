@@ -219,7 +219,7 @@ function SearchRow({
 				</div>
 			)}
 			{open && (
-				// biome-ignore lint/a11y/useSemanticElements: a tree item's children, not a form's fields
+				// a tree item's children, not a form's fields
 				<div role="group">
 					{node.children.map((child) => (
 						<SearchRow

@@ -64,7 +64,7 @@ export function TokenDanceSection({
 	const refresh = useRefreshQuotaSnapshots(identity);
 	const [rechargeOpened, setRechargeOpened] = useState(false);
 	const [balanceRefreshFailed, setBalanceRefreshFailed] = useState(false);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: Credential and actor changes close confirmation UI.
+	// Credential and actor changes close confirmation UI.
 	useEffect(() => {
 		setRechargeOpened(false);
 		setBalanceRefreshFailed(false);

@@ -120,7 +120,7 @@ function gateParams(userId: string, count: number): string[] {
 // Cached SQL templates
 // ─────────────────────────────────────────────────────────────────────────────
 
-// biome-ignore lint/suspicious/noExplicitAny: raw driver rows have no static shape
+// raw driver rows have no static shape
 type RawRow = any;
 type QueryOptions = NonNullable<Parameters<SearchQueryExecutor>[2]>;
 type QueryTemplate = {

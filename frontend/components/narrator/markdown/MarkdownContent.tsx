@@ -164,7 +164,7 @@ function useMathPlugins(enabled: boolean): MathPlugins | null {
 const DIAGRAM_PATTERN =
 	/[─━│┃┄┅┆┇┈┉┊┋┌┍┎┏┐┑┒┓└┘├┤┬┴┼╋╔╗╚╝╠╣╦╩╬║═╒╓╕╖╘╙╛╜╞╟╡╢╤╥╧╨╪╫]|[┌┐└┘├┤┬┴┼│─]|[╭╮╯╰]|[+\-|]{3,}.*[+\-|]{3,}/;
 
-// biome-ignore lint/suspicious/noExplicitAny: flowtoken animateText signature
+// flowtoken animateText signature
 type AnimateTextFn = (children: any) => any;
 
 /**
@@ -181,13 +181,13 @@ function createMdComponents(animateText?: AnimateTextFn, sourceLines = false): C
 	 * can interpolate real line numbers instead of guessing from total heights.
 	 * Off for chat bodies — they mount hundreds of trees with no use for it.
 	 */
-	// biome-ignore lint/suspicious/noExplicitAny: react-markdown hast node shape
+	// react-markdown hast node shape
 	const sourceLineAttr = (node: any): { "data-line"?: string } => {
 		const line = sourceLines ? node?.position?.start?.line : undefined;
 		return typeof line === "number" ? { "data-line": String(line - 1) } : {};
 	};
 
-	// biome-ignore lint/suspicious/noExplicitAny: react-markdown node structure
+	// react-markdown node structure
 	function headingComponent({ children, node }: any) {
 		const tag = (node?.tagName ?? "h3") as "h1" | "h2" | "h3" | "h4" | "h5" | "h6";
 		const Tag = tag;
@@ -213,7 +213,7 @@ function createMdComponents(animateText?: AnimateTextFn, sourceLines = false): C
 	}
 
 	return {
-		// biome-ignore lint/suspicious/noExplicitAny: react-markdown node structure
+		// react-markdown node structure
 		p({ children, node }: any) {
 			const sourceLine = sourceLineAttr(node);
 			const text = extractText(children);
@@ -236,7 +236,7 @@ function createMdComponents(animateText?: AnimateTextFn, sourceLines = false): C
 		ol({ children }) {
 			return <ol>{children}</ol>;
 		},
-		// biome-ignore lint/suspicious/noExplicitAny: react-markdown node structure
+		// react-markdown node structure
 		li({ children, className, node }: any) {
 			const sourceLine = sourceLineAttr(node);
 			return (
@@ -260,7 +260,7 @@ function createMdComponents(animateText?: AnimateTextFn, sourceLines = false): C
 				</MarkdownLink>
 			);
 		},
-		// biome-ignore lint/suspicious/noExplicitAny: react-markdown node structure
+		// react-markdown node structure
 		blockquote({ children, node }: any) {
 			const sourceLine = sourceLineAttr(node);
 			return (
@@ -270,7 +270,7 @@ function createMdComponents(animateText?: AnimateTextFn, sourceLines = false): C
 			);
 		},
 		// Code blocks: no text animation — code content should not be split/animated
-		// biome-ignore lint/suspicious/noExplicitAny: react-markdown node structure
+		// react-markdown node structure
 		code({ children, className, node }: any) {
 			const sourceLine = sourceLineAttr(node);
 			const lang = className?.replace("language-", "");
@@ -308,7 +308,7 @@ function createMdComponents(animateText?: AnimateTextFn, sourceLines = false): C
 			}
 			return <code className={classes.mdCode}>{children}</code>;
 		},
-		// biome-ignore lint/suspicious/noExplicitAny: react-markdown node structure
+		// react-markdown node structure
 		pre({ children, node }: any) {
 			// For fenced code blocks without a language tag, react-markdown renders
 			// <pre><code>...</code></pre> where the inner <code> has no className.
@@ -349,7 +349,7 @@ function createMdComponents(animateText?: AnimateTextFn, sourceLines = false): C
 			const firstChild = Array.isArray(children) ? children[0] : children;
 			const childClassName =
 				firstChild && typeof firstChild === "object" && "props" in firstChild
-					? // biome-ignore lint/suspicious/noExplicitAny: react-markdown child element
+					? // react-markdown child element
 						((firstChild as any).props?.className as string | undefined)
 					: undefined;
 			if (typeof childClassName === "string" && childClassName.startsWith("language-")) {
@@ -361,12 +361,12 @@ function createMdComponents(animateText?: AnimateTextFn, sourceLines = false): C
 				</MarkdownCodeBlock>
 			);
 		},
-		// biome-ignore lint/suspicious/noExplicitAny: react-markdown node structure
+		// react-markdown node structure
 		hr({ node }: any) {
 			const sourceLine = sourceLineAttr(node);
 			return <Divider {...sourceLine} my={4} />;
 		},
-		// biome-ignore lint/suspicious/noExplicitAny: react-markdown node structure
+		// react-markdown node structure
 		table({ children, node }: any) {
 			const sourceLine = sourceLineAttr(node);
 			return (
@@ -572,7 +572,7 @@ function AnimatedMarkdownTree({
  */
 const supportsLookbehind = (() => {
 	try {
-		// biome-ignore lint/complexity/useRegexLiterals: must use constructor so unsupported syntax is caught at runtime
+		// must use constructor so unsupported syntax is caught at runtime
 		new RegExp("(?<=a)b");
 		return true;
 	} catch {

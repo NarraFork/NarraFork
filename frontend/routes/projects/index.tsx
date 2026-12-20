@@ -153,7 +153,7 @@ function ProjectListPage() {
 		}
 		if (hasError) return;
 
-		// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+		// dynamic JSON structure
 		const data: Record<string, any> = {
 			name: name.trim(),
 			repoMode,
@@ -199,7 +199,7 @@ function ProjectListPage() {
 	const sortedProjects = useMemo(
 		() =>
 			sortProjects(
-				// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+				// dynamic JSON structure
 				filteredProjects.map((project: any) => ({ ...project, id: String(project.id) })),
 				summaryMap,
 			),

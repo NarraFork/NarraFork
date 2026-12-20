@@ -1206,7 +1206,7 @@ export interface MaterializedInboxUserMessage {
 	narratorId: string;
 	parentToolUseId: string | null;
 	role: "user";
-	// biome-ignore lint/suspicious/noExplicitAny: content blocks are dynamic JSON
+	// content blocks are dynamic JSON
 	contentJson: any[];
 	contentText: string;
 	commandText: string | null;
@@ -1244,7 +1244,7 @@ export async function materializeClaimedInboxUserMessage(input: {
 	/** contentText — the effective model-facing text. */
 	text: string;
 	/** contentJson — the reader-facing blocks exactly as persisted. */
-	// biome-ignore lint/suspicious/noExplicitAny: content blocks are dynamic JSON
+	// content blocks are dynamic JSON
 	contentBlocks: any[];
 	commandText?: string | null;
 	createdBy?: string | null;
@@ -1329,7 +1329,7 @@ export interface ClaimedUserInputMessage {
 	narratorId: string;
 	parentToolUseId: string | null;
 	role: "user";
-	// biome-ignore lint/suspicious/noExplicitAny: content blocks are dynamic JSON
+	// content blocks are dynamic JSON
 	contentJson: any[];
 	contentText: string;
 	commandText: string | null;
@@ -1354,7 +1354,7 @@ export async function persistClaimedUserInput(input: {
 	reservedMessageId?: string | null;
 	narratorId: string;
 	text: string;
-	// biome-ignore lint/suspicious/noExplicitAny: content blocks are dynamic JSON
+	// content blocks are dynamic JSON
 	contentBlocks: any[];
 	commandText?: string | null;
 	createdBy?: string | null;

@@ -1056,7 +1056,7 @@ function ScopedRecentTabList({
 			const narratorId = tab.type === "subagent" ? null : getRecentTabNarratorId(tab);
 			if (narratorId) {
 				const narrator = await api.getNarrator(narratorId);
-				// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+				// dynamic JSON structure
 				const cwd = (narrator as any)?.cwd;
 				if (cwd) await api.fsReveal(cwd);
 			}
@@ -1775,7 +1775,7 @@ interface TabItemBodyProps {
 	outerRef?: (node: HTMLElement | null) => void;
 	outerStyle?: React.CSSProperties;
 	/** dnd-kit attributes + listeners, spread onto the outer wrapper. */
-	// biome-ignore lint/suspicious/noExplicitAny: dnd-kit attribute/listener bags are untyped maps
+	// dnd-kit attribute/listener bags are untyped maps
 	dragProps?: Record<string, any>;
 }
 

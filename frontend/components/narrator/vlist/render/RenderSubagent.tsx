@@ -964,7 +964,7 @@ function SubagentInner({
 						// child is known, so the affordance never no-ops. Fixed height either
 						// way, so the measured geometry is unaffected.
 						<button
-							// biome-ignore lint/suspicious/noArrayIndexKey: recent rows are a stable ordered slice
+							// recent rows are a stable ordered slice
 							key={i}
 							type="button"
 							className={ROW_BUTTON_CLASS}
@@ -1278,7 +1278,7 @@ function SubagentBody({
 				<div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
 					{Array.from({ length: measured.pendingCardCount }).map((_, i) => (
 						<div
-							// biome-ignore lint/suspicious/noArrayIndexKey: pending cards are a stable ordered list
+							// pending cards are a stable ordered list
 							key={i}
 							style={{
 								border: `${PENDING_CARD_BORDER}px solid ${cssColor("yellow", 6)}`,

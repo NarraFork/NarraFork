@@ -423,7 +423,7 @@ export interface DbWorkerProgress {
 export interface DbWorkerSuccess {
 	type: "result";
 	requestId: string;
-	// biome-ignore lint/suspicious/noExplicitAny: payload shape is task-specific
+	// payload shape is task-specific
 	result: any;
 	durationMs: number;
 	/** Numeric observations outside the business DTO. */

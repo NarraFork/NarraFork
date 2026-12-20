@@ -682,7 +682,7 @@ export function CommunicationTopologyView({
 													className={styles.edge}
 												>
 													<path d={path} className={styles.edgeVisible} />
-													{/* biome-ignore lint/a11y/useSemanticElements: SVG hit path; keyboard and relation-list buttons provide the same operation. */}
+													{/* SVG hit path; keyboard and relation-list buttons provide the same operation. */}
 													<path
 														d={path}
 														className={styles.edgeHit}

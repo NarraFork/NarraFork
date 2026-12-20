@@ -262,7 +262,7 @@ export function FileViewerContent({
 	}, [defaultMode]);
 
 	// Fetch text here; binary previews own their request and object URL lifecycle.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: reloadToken is the intentional re-fetch trigger
+	// reloadToken is the intentional re-fetch trigger
 	useEffect(() => {
 		const updateLoad = (next: LoadState) => {
 			liveLoadRef.current = { key: readKey, value: next };

@@ -139,7 +139,7 @@ function FavoriteItemContent({
 	fav,
 	isActive,
 }: {
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	fav: any;
 	isActive: boolean;
 }) {
@@ -171,7 +171,7 @@ function SortableFavoriteItem({
 	onSelect,
 	onRemove,
 }: {
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	fav: any;
 	isActive: boolean;
 	onSelect: () => void;
@@ -469,9 +469,9 @@ export function CreateNarratorModalBody({
 
 	const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
 
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	const isFavorited = favorites?.some((f: any) => f.path === cwd);
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	const activeFav = activeId ? favorites?.find((f: any) => f.id === activeId) : null;
 	const favoriteToggle = cwd ? (
 		isFavorited ? (
@@ -494,15 +494,15 @@ export function CreateNarratorModalBody({
 			setActiveId(null);
 			const { active, over } = event;
 			if (!over || active.id === over.id || !favorites) return;
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic favorite directory shape
+			// dynamic favorite directory shape
 			const oldIndex = favorites.findIndex((f: any) => f.id === active.id);
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic favorite directory shape
+			// dynamic favorite directory shape
 			const newIndex = favorites.findIndex((f: any) => f.id === over.id);
 			if (oldIndex === -1 || newIndex === -1) return;
 			const newOrder = [...favorites];
 			const [moved] = newOrder.splice(oldIndex, 1);
 			newOrder.splice(newIndex, 0, moved);
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic favorite directory shape
+			// dynamic favorite directory shape
 			reorderFavorites.mutate(newOrder.map((f: any) => f.id));
 		},
 		[favorites, reorderFavorites],
@@ -576,7 +576,7 @@ export function CreateNarratorModalBody({
 						: {}),
 			},
 			{
-				// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+				// dynamic JSON structure
 				onSuccess: (data: any) => {
 					// 身份绑定是第二个请求：创建本身已经成功，写失败只提示、不回滚也不阻塞进入会话。
 					// 开关关掉后不再提交隐藏的选择；成功后作废详情面板的查询，避免 30 秒内显示旧值。
@@ -654,11 +654,11 @@ export function CreateNarratorModalBody({
 			onDragCancel={handleDragCancel}
 		>
 			<SortableContext
-				// biome-ignore lint/suspicious/noExplicitAny: dynamic favorite directory shape
+				// dynamic favorite directory shape
 				items={favorites.map((f: any) => f.id)}
 				strategy={verticalListSortingStrategy}
 			>
-				{/* biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure */}
+				{/* dynamic JSON structure */}
 				{favorites.map((fav: any) => (
 					<SortableFavoriteItem
 						key={fav.id}

@@ -214,7 +214,7 @@ export interface DeliverInjectionOptions {
 	 * already have a richer card (`background_agents_completed`, `review_feedback`).
 	 * Preserved so migrating a producer does not have to give up its existing UI.
 	 */
-	// biome-ignore lint/suspicious/noExplicitAny: content blocks are dynamic JSON
+	// content blocks are dynamic JSON
 	extraBlocks?: any[];
 }
 

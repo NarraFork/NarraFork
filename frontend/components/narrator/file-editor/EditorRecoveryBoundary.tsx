@@ -179,7 +179,7 @@ function RecoveryBoundaryIdentity({
 	const [publishedFor, setPublishedFor] = useState<typeof request | null>(null);
 	const visible = useEditorPanelVisible();
 	// Coalesce only this visible discovery generation, not a cross-request ACL cache.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: a new visible request must obtain fresh ACL proof
+	// a new visible request must obtain fresh ACL proof
 	const authorizeScope = useMemo(() => {
 		let pending: Promise<EditorRecoveryScope> | undefined;
 		let ownerSignal: AbortSignal | undefined;

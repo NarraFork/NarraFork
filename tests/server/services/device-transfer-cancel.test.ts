@@ -157,7 +157,7 @@ describe("transfer task stop intent", () => {
 			updateProgress: async () => {},
 			complete: async () => {},
 			finishStoppedOrFailed: async () => {},
-			// biome-ignore lint/suspicious/noExplicitAny: narrow stub for the manager's store port
+			// narrow stub for the manager's store port
 		} as any;
 
 		const makeManager = (record: (signal: AbortSignal) => void) =>
@@ -178,7 +178,7 @@ describe("transfer task stop intent", () => {
 				uploadFile: async () => ({ transferId: "unused", bytes: 0 }),
 				downloadDirectory: async () => ({ filesTransferred: 0, bytesTransferred: 0 }),
 				uploadDirectory: async () => ({ filesTransferred: 0, bytesTransferred: 0 }),
-				// biome-ignore lint/suspicious/noExplicitAny: only `size` is read by the manager
+				// only `size` is read by the manager
 				statLocal: (async () => ({ size: 1 })) as any,
 			});
 

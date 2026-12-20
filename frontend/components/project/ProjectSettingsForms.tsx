@@ -339,7 +339,7 @@ export function ProjectRuleList({
 			</Text>
 			{canManage ? (
 				<PermissionRuleEditor
-					// biome-ignore lint/suspicious/noExplicitAny: the editor's rule union is keyed by kind
+					// the editor's rule union is keyed by kind
 					rules={rules as any}
 					kind={RULE_KIND[ruleKey]}
 					devices={devices.data ?? []}

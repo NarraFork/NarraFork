@@ -87,7 +87,7 @@ export function ClientFingerprintFields({
 	// (e.g. loading a different provider / server refresh), but not when the
 	// change originated from our own edits.
 	const lastCommittedRef = useRef(recordSignature(value.extraHeaders));
-	// biome-ignore lint/correctness/useExhaustiveDependencies: nextRowId is a stable id allocator
+	// nextRowId is a stable id allocator
 	useEffect(() => {
 		const incoming = recordSignature(value.extraHeaders);
 		if (incoming !== lastCommittedRef.current) {

@@ -462,7 +462,7 @@ function InlineLines({
 			{leadingSlot}
 			{lines.map((line, lineIndex) => (
 				<div
-					// biome-ignore lint/suspicious/noArrayIndexKey: lines are a stable ordered list
+					// lines are a stable ordered list
 					key={lineIndex}
 					style={{
 						position: "absolute",
@@ -477,7 +477,7 @@ function InlineLines({
 					<LineFragments>
 						{line.fragments.map((frag, fi) => (
 							<Fragment
-								// biome-ignore lint/suspicious/noArrayIndexKey: fragments are a stable ordered list
+								// fragments are a stable ordered list
 								key={fi}
 							>
 								<FragmentGap gapBefore={frag.gapBefore} />
@@ -570,8 +570,8 @@ function ToolHeaderRow({
 	const statusMark = resolveToolRowStatusMark(status, { reflectionStatus, queuedBehindUpstream });
 	const running = isRunningStatus(status);
 	return (
-		// biome-ignore lint/a11y/noStaticElementInteractions: role/tabIndex/keyboard handler are set together whenever the row is togglable
-		// biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-expanded is only emitted alongside role="button"
+		// role/tabIndex/keyboard handler are set together whenever the row is togglable
+		// aria-expanded is only emitted alongside role="button"
 		<div
 			data-nf-card-header
 			className={ROW_FLEX_CLASS}
@@ -1755,7 +1755,7 @@ function DetailBlocks({
 						taskStatus === "done" || dimmed ? "var(--mantine-color-dimmed)" : toneColor;
 					return (
 						<InlineLines
-							// biome-ignore lint/suspicious/noArrayIndexKey: blocks are a stable ordered list
+							// blocks are a stable ordered list
 							key={index}
 							block={block}
 							frame={bf}
@@ -1774,7 +1774,7 @@ function DetailBlocks({
 				if (block.kind === "fixed" && block.tag === "detail-spec-empty") {
 					return (
 						<div
-							// biome-ignore lint/suspicious/noArrayIndexKey: blocks are a stable ordered list
+							// blocks are a stable ordered list
 							key={index}
 							style={{
 								position: "absolute",
@@ -1816,7 +1816,7 @@ function DetailBlocks({
 						: null;
 				return (
 					<div
-						// biome-ignore lint/suspicious/noArrayIndexKey: blocks are a stable ordered list
+						// blocks are a stable ordered list
 						key={index}
 						style={{
 							position: "absolute",
@@ -1845,7 +1845,7 @@ function DetailBlocks({
 							>
 								{badges.map((b, i) => (
 									<Badge
-										// biome-ignore lint/suspicious/noArrayIndexKey: badges are a stable ordered list
+										// badges are a stable ordered list
 										key={i}
 										size="xs"
 										variant="light"
@@ -1982,7 +1982,7 @@ function AskDetailBlocks({
 					) : null;
 				return (
 					<InlineLines
-						// biome-ignore lint/suspicious/noArrayIndexKey: blocks are a stable ordered list
+						// blocks are a stable ordered list
 						key={index}
 						block={block}
 						frame={bf}
@@ -2934,7 +2934,7 @@ export function RenderToolCallGroup({
 					<div style={{ position: "relative", width: contentWidth - bodyLeft }}>
 						{children.map((child, index) => (
 							<div
-								// biome-ignore lint/suspicious/noArrayIndexKey: children are a stable ordered list
+								// children are a stable ordered list
 								key={index}
 								style={{ marginBottom: 0 }}
 							>

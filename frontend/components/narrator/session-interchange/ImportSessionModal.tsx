@@ -255,7 +255,7 @@ export function ImportSessionModal({ opened, onClose, onImported }: ImportSessio
 	// The root override does not carry across machines, and values a previous
 	// selection prefilled must not follow the user into a different session.
 	const sourceKey = `${tab}|${format}|${tab === "device" ? (device?.id ?? "") : ""}`;
-	// biome-ignore lint/correctness/useExhaustiveDependencies: reset on source change only
+	// reset on source change only
 	useEffect(() => {
 		setSelected(null);
 		setRootInput("");
@@ -264,7 +264,7 @@ export function ImportSessionModal({ opened, onClose, onImported }: ImportSessio
 		if (!titleTouched) setTitle("");
 	}, [sourceKey]);
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: prefill on selection only
+	// prefill on selection only
 	useEffect(() => {
 		if (!selected) return;
 		if (!cwdTouched) setCwd(selected.cwd ?? "");

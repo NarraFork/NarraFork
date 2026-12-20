@@ -101,7 +101,7 @@ function PreviewFrame({
 		onSubmitted,
 	});
 	// A confirmation belongs to the call that requested it.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: discard an old request before accepting actions for the new target.
+	// discard an old request before accepting actions for the new target.
 	useLayoutEffect(() => {
 		pending.current = false;
 		setRequest(null);

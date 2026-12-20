@@ -261,7 +261,7 @@ const dockComponents = {
 		IDockviewPanelProps<OutlinePanelParams>
 	>,
 	[OUTLINE_PAGE_COMPONENTS.narrator]: OutlinePageNarratorPanel,
-	// biome-ignore lint/suspicious/noExplicitAny: dockview panel registry is heterogeneous
+	// dockview panel registry is heterogeneous
 } satisfies Record<string, React.FunctionComponent<IDockviewPanelProps<any>>>;
 
 const tabComponents = { [OUTLINE_PAGE_COMPONENTS.main]: MainTab };

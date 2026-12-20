@@ -149,7 +149,7 @@ export function EditableComposerDocument(props: EditableComposerDocumentProps) {
 		},
 	});
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: Only an explicit retry may reseed an editor; broadcasts must not overwrite its draft.
+	// Only an explicit retry may reseed an editor; broadcasts must not overwrite its draft.
 	useEffect(() => {
 		mounted.current = true;
 		const controller = new AbortController();

@@ -2432,7 +2432,7 @@ export async function processEvent(
 				}
 			} else {
 				// No partial message — fallback to full persistence
-				// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+				// dynamic JSON structure
 				const content: any[] = [];
 				if (event.text) {
 					content.push({

@@ -77,7 +77,7 @@ export function usePluginContributions(
 		},
 	});
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: equal successful snapshots retain data but advance dataUpdatedAt.
+	// equal successful snapshots retain data but advance dataUpdatedAt.
 	useEffect(() => {
 		if (!query.data) return;
 		pluginContributionStore.beginSync();

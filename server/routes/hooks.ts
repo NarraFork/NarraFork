@@ -34,7 +34,7 @@ hookRoutes.get("/:id", async (c) => {
 hookRoutes.post("/", async (c) => {
 	const body = await c.req.json();
 	const data = createHookSchema.parse(body);
-	// biome-ignore lint/suspicious/noExplicitAny: Zod output type mismatch with service input
+	// Zod output type mismatch with service input
 	const hook = await hookService.create(data as any);
 	return c.json(hook, 201);
 });
@@ -61,7 +61,7 @@ hookRoutes.put("/:id", async (c) => {
 		);
 	}
 
-	// biome-ignore lint/suspicious/noExplicitAny: Zod output type mismatch with service input
+	// Zod output type mismatch with service input
 	const hook = await hookService.update(id, data as any);
 	return c.json(hook);
 });

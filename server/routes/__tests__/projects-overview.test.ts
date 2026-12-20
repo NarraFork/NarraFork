@@ -80,7 +80,7 @@ async function call(
 	userId: string,
 	path: string,
 	init: { method?: string; body?: unknown } = {},
-	// biome-ignore lint/suspicious/noExplicitAny: response bodies are checked field by field
+	// response bodies are checked field by field
 ): Promise<{ status: number; body: any }> {
 	const { method = "GET", body } = init;
 	const response = await appAs(userId).request(`http://localhost${path}`, {

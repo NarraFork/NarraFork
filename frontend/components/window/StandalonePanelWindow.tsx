@@ -148,7 +148,7 @@ function narratorIdOf(d: PanelWindowDescriptor): string | undefined {
 function usePanelWindowTitle(descriptor: PanelWindowDescriptor): string {
 	const narratorId = narratorIdOf(descriptor);
 	const { data: narrator } = useNarrator(narratorId ?? "");
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic narrator entity
+	// dynamic narrator entity
 	const live = ((narrator as any)?.title as string | undefined)?.trim();
 	const base = panelWindowTitle(descriptor);
 	if (!live) return base;
@@ -328,7 +328,7 @@ function DetailsWindow({ narratorId }: { narratorId: string }) {
 			opened
 			onClose={closeWindow}
 			narratorId={narratorId}
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic narrator entity
+			// dynamic narrator entity
 			narrator={narrator as any}
 			viewers={[]}
 			displayMode="inline"

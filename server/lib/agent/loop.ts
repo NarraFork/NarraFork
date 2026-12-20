@@ -6446,7 +6446,7 @@ async function* agentLoopInMetadataSnapshot(
 							if (!webSearchAccum.has(ws.id)) {
 								webSearchAccum.set(ws.id, { emitted: false, outputIndex: ws.outputIndex });
 							}
-							// biome-ignore lint/style/noNonNullAssertion: just set above
+							// just set above
 							const acc = webSearchAccum.get(ws.id)!;
 							// Update query info when available (from output_item.done)
 							if (ws.query) acc.query = ws.query;
@@ -6483,7 +6483,7 @@ async function* agentLoopInMetadataSnapshot(
 							if (!imageGenAccum.has(ig.id)) {
 								imageGenAccum.set(ig.id, { emitted: false, outputIndex: ig.outputIndex });
 							}
-							// biome-ignore lint/style/noNonNullAssertion: just set above
+							// just set above
 							const acc = imageGenAccum.get(ig.id)!;
 							// A late lifecycle/duplicate snapshot must not reopen a settled call.
 							if (!acc.emitted) {

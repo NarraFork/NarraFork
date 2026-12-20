@@ -92,7 +92,7 @@ async function call(
 	userId: string,
 	method: string,
 	path: string,
-	// biome-ignore lint/suspicious/noExplicitAny: response bodies are checked field by field
+	// response bodies are checked field by field
 ): Promise<{ status: number; body: any }> {
 	const response = await appAs(userId).request(`http://localhost/narrators${path}`, {
 		method,

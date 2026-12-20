@@ -249,7 +249,7 @@ export const projects = sqliteTable(
 		 * predates project ACLs, which the migration marks `public`. Those are
 		 * admin-managed until someone is handed ownership.
 		 */
-		// biome-ignore lint/suspicious/noExplicitAny: forward reference to users
+		// forward reference to users
 		ownerUserId: text("owner_user_id").references((): any => users.id, { onDelete: "set null" }),
 		/**
 		 * Who may reach the project at all — the outermost gate in the ACL chain.
@@ -318,7 +318,7 @@ export const narrators = sqliteTable(
 		logicalRunId: text("logical_run_id"),
 		/** Mailbox arrival counter; capacity reservations never increment it. */
 		inboxSequence: integer("inbox_sequence").notNull().default(0),
-		// biome-ignore lint/suspicious/noExplicitAny: forward reference to narratorMessages
+		// forward reference to narratorMessages
 		forkMessageId: text("fork_message_id").references((): any => narratorMessages.id),
 		type: text("type", { enum: ["primary", "subagent"] })
 			.notNull()
@@ -348,7 +348,7 @@ export const narrators = sqliteTable(
 		inheritMode: text("inherit_mode", { enum: ["full", "compressed", "fresh"] })
 			.notNull()
 			.default("fresh"),
-		// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+		// dynamic JSON structure
 		parentNarratorId: text("parent_narrator_id").references((): any => narrators.id),
 		/** Display group for ask-in-passing forks, independent of their actual fork source. */
 		askInPassingGroupId: text("ask_in_passing_group_id").references(
@@ -507,7 +507,7 @@ export const narrators = sqliteTable(
 		 * Distinct from `parentNarratorId`, which records provenance forever;
 		 * this column is cleared once the backfill completes.
 		 */
-		// biome-ignore lint/suspicious/noExplicitAny: self-reference
+		// self-reference
 		refsInheritedFrom: text("refs_inherited_from").references((): any => narrators.id),
 		/**
 		 * Lowest seq this narrator has materialized from the parent. Refs with
@@ -566,7 +566,7 @@ export const narrators = sqliteTable(
 		defaultDeviceId: text("default_device_id"),
 		/** @deprecated Migration-only OAuth ownership shadow; use integration_resource_bindings. */
 		oauthOwnerGrantId: text("oauth_owner_grant_id").references(
-			// biome-ignore lint/suspicious/noExplicitAny: forward reference to oauthGrants
+			// forward reference to oauthGrants
 			(): any => oauthGrants.id,
 			{ onDelete: "set null" },
 		),
@@ -597,7 +597,7 @@ export const narrators = sqliteTable(
 		 * backfill marks `public`. Such rows are manageable by admins only, who can hand
 		 * one over with `POST /api/narrators/:id/transfer-owner`.
 		 */
-		// biome-ignore lint/suspicious/noExplicitAny: forward reference to users
+		// forward reference to users
 		ownerUserId: text("owner_user_id").references((): any => users.id, {
 			onDelete: "set null",
 		}),
@@ -664,7 +664,7 @@ export const narrators = sqliteTable(
 		 * consistency check — never on a decision path, because a second source of truth
 		 * is what lets the list predicate and the row check disagree.
 		 */
-		// biome-ignore lint/suspicious/noExplicitAny: self-module forward reference
+		// self-module forward reference
 		aclRootNarratorId: text("acl_root_narrator_id").references((): any => narrators.id, {
 			onDelete: "set null",
 		}),
@@ -691,7 +691,7 @@ export const narrators = sqliteTable(
 		 * never widens a dependent.
 		 */
 		policySourceNarratorId: text("policy_source_narrator_id").references(
-			// biome-ignore lint/suspicious/noExplicitAny: self-module forward reference
+			// self-module forward reference
 			(): any => narrators.id,
 			{ onDelete: "set null" },
 		),
@@ -861,7 +861,7 @@ export const narratorGrants = sqliteTable(
 		id: text("id").primaryKey(),
 		narratorId: text("narrator_id")
 			.notNull()
-			// biome-ignore lint/suspicious/noExplicitAny: self-module forward reference
+			// self-module forward reference
 			.references((): any => narrators.id, { onDelete: "cascade" }),
 		/**
 		 * "user" — principalId is a users.id.
@@ -880,7 +880,7 @@ export const narratorGrants = sqliteTable(
 			.notNull()
 			.default("read"),
 		/** Who issued the grant. `set null` keeps the row auditable after user deletion. */
-		// biome-ignore lint/suspicious/noExplicitAny: forward reference to users
+		// forward reference to users
 		grantedBy: text("granted_by").references((): any => users.id, { onDelete: "set null" }),
 		createdAt: text("created_at").notNull(),
 	},
@@ -957,7 +957,7 @@ export const aclGrants = sqliteTable(
 		/** Shape B only: a clearance level name or a tag id. NULL on capability rows. */
 		domainValue: text("domain_value"),
 		/** Who issued it. `set null` keeps the row auditable after user deletion. */
-		// biome-ignore lint/suspicious/noExplicitAny: forward reference to users
+		// forward reference to users
 		grantedBy: text("granted_by").references((): any => users.id, { onDelete: "set null" }),
 		createdAt: text("created_at").notNull(),
 	},
@@ -1133,7 +1133,7 @@ export const remoteDevices = sqliteTable(
 		createdBy: text("created_by").notNull(),
 		/** @deprecated Migration-only OAuth ownership shadow; use integration_resource_bindings. */
 		oauthOwnerGrantId: text("oauth_owner_grant_id").references(
-			// biome-ignore lint/suspicious/noExplicitAny: forward reference to oauthGrants
+			// forward reference to oauthGrants
 			(): any => oauthGrants.id,
 			{ onDelete: "set null" },
 		),
@@ -1246,7 +1246,7 @@ export const specNamespaces = sqliteTable(
 			.notNull()
 			.references(() => narrators.id, { onDelete: "cascade" }),
 		forkedFromNamespaceId: text("forked_from_namespace_id").references(
-			// biome-ignore lint/suspicious/noExplicitAny: self reference
+			// self reference
 			(): any => specNamespaces.id,
 			{ onDelete: "set null" },
 		),
@@ -1271,13 +1271,13 @@ export const specFileRevisions = sqliteTable(
 		content: text("content").notNull(),
 		contentHash: text("content_hash").notNull(),
 		parentRevisionId: text("parent_revision_id").references(
-			// biome-ignore lint/suspicious/noExplicitAny: self reference
+			// self reference
 			(): any => specFileRevisions.id,
 			{ onDelete: "set null" },
 		),
 		sourceToolUseId: text("source_tool_use_id"),
 		sourceMessageId: text("source_message_id").references(
-			// biome-ignore lint/suspicious/noExplicitAny: forward reference to narratorMessages
+			// forward reference to narratorMessages
 			(): any => narratorMessages.id,
 			{ onDelete: "set null" },
 		),
@@ -6791,7 +6791,7 @@ export const scheduledTasks = sqliteTable(
 			.default({ mode: "none" }),
 		// reuse mode: the narrator remembered across runs.
 		reuseNarratorId: text("reuse_narrator_id").references(
-			// biome-ignore lint/suspicious/noExplicitAny: forward reference to narrators
+			// forward reference to narrators
 			(): any => narrators.id,
 			{ onDelete: "set null" },
 		),

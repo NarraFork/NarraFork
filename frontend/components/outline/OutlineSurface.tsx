@@ -301,7 +301,7 @@ function SurfaceBody({
 		[viewState],
 	);
 	// The reader's folding as the read-only tree takes it: a new object when it changed.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: foldVersion says the sets changed
+	// foldVersion says the sets changed
 	const fold = useMemo<FoldView>(
 		() => ({
 			expanded: new Set(viewState?.expanded ?? []),
@@ -738,7 +738,7 @@ function SurfaceBody({
 
 	const live = editing && view?.current === true;
 	return (
-		// biome-ignore lint/a11y/noStaticElementInteractions: Mod-K and the panel's history keys
+		// Mod-K and the panel's history keys
 		<div
 			ref={surfaceRef}
 			className={classes.surface}

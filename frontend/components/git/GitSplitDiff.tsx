@@ -75,7 +75,7 @@ export function GitSplitDiff({
 				className={classes.scroller}
 				data-diff-layout="split"
 				aria-label={t("commitPreview.splitDiff")}
-				// biome-ignore lint/a11y/noNoninteractiveTabindex: the split diff is a keyboard scrollport
+				// the split diff is a keyboard scrollport
 				tabIndex={0}
 				onScroll={onScroll}
 				style={fill ? undefined : { maxHeight }}
@@ -204,7 +204,7 @@ function SplitCode({
 	}
 	if (tokens && tokens.length > 0) {
 		return tokens.map((token, index) => (
-			// biome-ignore lint/suspicious/noArrayIndexKey: tokens are an ordered partition of this line
+			// tokens are an ordered partition of this line
 			<span key={index} style={token.color ? { color: token.color } : undefined}>
 				{token.content}
 			</span>

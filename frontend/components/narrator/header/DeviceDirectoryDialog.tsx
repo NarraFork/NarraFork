@@ -57,7 +57,7 @@ export function DeviceDirectoryDialog({
 	// A directory from another device is meaningless here: start empty every time.
 	// `target` is a dependency even though the body only clears state — opening the
 	// dialog for a different device must not keep the previous device's path.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: reset on device change
+	// reset on device change
 	useEffect(() => {
 		if (!opened) return;
 		setCwd("");

@@ -398,7 +398,7 @@ describe("strict and extended read bridge", () => {
 		let executed = false;
 		const unsupported = {
 			toSQL: () => ({ sql: "SELECT 1", params: [] }),
-			// biome-ignore lint/suspicious/noThenProperty: intentional execution-detecting query thenable
+			// intentional execution-detecting query thenable
 			then: () => {
 				executed = true;
 				return Promise.resolve([]);

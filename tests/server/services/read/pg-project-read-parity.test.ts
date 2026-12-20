@@ -103,7 +103,7 @@ const PG_TABLES: Record<FixtureTable, unknown> = {
 
 beforeAll(async () => {
 	await seedFixtures(async (table, rows) => {
-		// biome-ignore lint/suspicious/noExplicitAny: fixture rows are backend-agnostic bags
+		// fixture rows are backend-agnostic bags
 		await (db as any).insert(SQLITE_TABLES[table] as any).values(rows as any);
 	});
 });
@@ -176,7 +176,7 @@ describe("PostgreSQL vs SQLite project read parity", () => {
 						const pgDb = chunkedProxyDb(exec, relayStats);
 						try {
 							await seedFixtures(async (table, rows) => {
-								// biome-ignore lint/suspicious/noExplicitAny: fixture rows are backend-agnostic bags
+								// fixture rows are backend-agnostic bags
 								await (pgDb as any).insert(PG_TABLES[table] as any).values(rows as any);
 							});
 						} catch (error) {

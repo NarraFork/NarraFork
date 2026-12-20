@@ -199,7 +199,7 @@ function Fragments({ fragments }: { fragments: readonly PaintedFragment[] }) {
 		<>
 			{fragments.map((frag, fi) => (
 				<Fragment
-					// biome-ignore lint/suspicious/noArrayIndexKey: fragments are a stable ordered list
+					// fragments are a stable ordered list
 					key={fi}
 				>
 					<FragmentGap gapBefore={frag.gapBefore} />
@@ -425,7 +425,7 @@ function PlanTreeRow({
 				</button>
 			) : null}
 			{row.preview ? (
-				// biome-ignore lint/a11y/useSemanticElements: a <button> would bring UA button box styles into a measured, fixed-height line
+				// a <button> would bring UA button box styles into a measured, fixed-height line
 				<div
 					role="button"
 					tabIndex={0}

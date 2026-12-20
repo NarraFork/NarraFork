@@ -295,7 +295,7 @@ function PluginOverlayLayer({
 				</PluginUiSurfaceProvider>
 			</div>
 			{bounds ? (
-				// biome-ignore lint/a11y/noStaticElementInteractions: Pointer-only decoration; the host dismiss button is keyboard accessible. Forms belong in dock panels.
+				// Pointer-only decoration; the host dismiss button is keyboard accessible. Forms belong in dock panels.
 				<div
 					data-plugin-overlay-hit={panelInstanceId}
 					role="presentation"

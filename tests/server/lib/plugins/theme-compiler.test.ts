@@ -122,7 +122,7 @@ describe("compileThemeTokens - happy path", () => {
 describe("compileThemeTokens - security / defense in depth", () => {
 	test("drops a color smuggling url()", () => {
 		const css = compileThemeTokens(
-			// biome-ignore lint/suspicious/noExplicitAny: intentionally malformed input
+			// intentionally malformed input
 			{ body: "url(https://evil.example/x)" as any },
 			"com.example.theme",
 			"evil",
@@ -142,7 +142,7 @@ describe("compileThemeTokens - security / defense in depth", () => {
 			"var(--x)",
 		]) {
 			const css = compileThemeTokens(
-				// biome-ignore lint/suspicious/noExplicitAny: intentionally malformed input
+				// intentionally malformed input
 				{ primaryColor: malicious as any },
 				"com.example.theme",
 				"x",
@@ -155,7 +155,7 @@ describe("compileThemeTokens - security / defense in depth", () => {
 	test("rejects out-of-range and expression dimensions", () => {
 		for (const bad of ["0px", "9999px", "10%", "calc(1px + 2px)", "1vh", "-5px"]) {
 			const css = compileThemeTokens(
-				// biome-ignore lint/suspicious/noExplicitAny: intentionally malformed input
+				// intentionally malformed input
 				{ spacing: bad as any },
 				"com.example.theme",
 				"x",
@@ -173,7 +173,7 @@ describe("compileThemeTokens - security / defense in depth", () => {
 
 	test("drops a malformed named color scale (wrong length)", () => {
 		const css = compileThemeTokens(
-			// biome-ignore lint/suspicious/noExplicitAny: intentionally malformed input
+			// intentionally malformed input
 			{ colors: { short: ["#fff", "#000"] as any } },
 			"com.example.theme",
 			"x",
@@ -186,7 +186,7 @@ describe("compileThemeTokens - security / defense in depth", () => {
 		const scale = Array.from({ length: 10 }, () => "#ffffff");
 		scale[5] = "url(x)";
 		const css = compileThemeTokens(
-			// biome-ignore lint/suspicious/noExplicitAny: intentionally malformed input
+			// intentionally malformed input
 			{ colors: { mixed: scale as any } },
 			"com.example.theme",
 			"x",
@@ -204,7 +204,7 @@ describe("compileThemeTokens - security / defense in depth", () => {
 		const colors: Record<string, string[]> = {};
 		for (let i = 0; i < 40; i++) colors[`c${i}`] = scale;
 		const css = compileThemeTokens(
-			// biome-ignore lint/suspicious/noExplicitAny: bulk fixture uses plain arrays
+			// bulk fixture uses plain arrays
 			{ primaryColor: "#e8590c", body: "#000", colors: colors as any },
 			"com.example.theme",
 			"big",
@@ -284,7 +284,7 @@ describe("compileThemeTokens - dual (light/dark) themes", () => {
 		const css = compileThemeTokens(
 			{
 				light: { body: "#ffffff" },
-				// biome-ignore lint/suspicious/noExplicitAny: intentionally malformed
+				// intentionally malformed
 				dark: { body: "url(https://evil.example/x)" as any },
 			},
 			pid,
@@ -300,7 +300,7 @@ describe("compileThemeTokens - dual (light/dark) themes", () => {
 		const bigColors: Record<string, string> = {};
 		for (let i = 0; i < 40; i++) bigColors[`c${i}`] = "#ffffff";
 		const css = compileThemeTokens(
-			// biome-ignore lint/suspicious/noExplicitAny: bulk fixture
+			// bulk fixture
 			{ light: { colors: bigColors as any }, dark: { colors: bigColors as any } },
 			pid,
 			tid,
@@ -381,7 +381,7 @@ describe("compileThemeTokens - background images", () => {
 
 	test("out-of-range opacity falls back to the default scrim strength", () => {
 		const css = compileThemeTokens(
-			// biome-ignore lint/suspicious/noExplicitAny: out-of-range on purpose
+			// out-of-range on purpose
 			{ backgrounds: { main: { image: "bg.jpg", overlay: "scrim-dark", opacity: 5 as any } } },
 			pid,
 			tid,
@@ -395,7 +395,7 @@ describe("compileThemeTokens - background images", () => {
 
 	test("drops a non-whitelisted region", () => {
 		const css = compileThemeTokens(
-			// biome-ignore lint/suspicious/noExplicitAny: unknown region on purpose
+			// unknown region on purpose
 			{ backgrounds: { sidebar: { image: "bg.jpg" } } as any },
 			pid,
 			tid,
@@ -735,7 +735,7 @@ describe("compileThemeTokens - gradient security / defense in depth", () => {
 
 	test("drops a non-whitelisted gradient surface", () => {
 		const css = compileThemeTokens(
-			// biome-ignore lint/suspicious/noExplicitAny: unknown surface on purpose
+			// unknown surface on purpose
 			{ gradients: { sidebar: { from: "#fff", to: "#ccc" } } as any },
 			pid,
 			tid,
@@ -753,7 +753,7 @@ describe("compileThemeTokens - gradient security / defense in depth", () => {
 		"calc(1px)",
 	])("drops an unsafe color value %p", (bad) => {
 		const css = compileThemeTokens(
-			// biome-ignore lint/suspicious/noExplicitAny: intentionally malformed
+			// intentionally malformed
 			{ gradients: { header: { from: bad as any, to: "#ccc" } } },
 			pid,
 			tid,
@@ -765,7 +765,7 @@ describe("compileThemeTokens - gradient security / defense in depth", () => {
 
 	test("drops an unsafe middle-stop color without emitting a partial gradient", () => {
 		const css = compileThemeTokens(
-			// biome-ignore lint/suspicious/noExplicitAny: intentionally malformed
+			// intentionally malformed
 			{ gradients: { header: { from: "#fff", via: "url(evil)" as any, to: "#ccc" } } },
 			pid,
 			tid,
@@ -784,7 +784,7 @@ describe("compileThemeTokens - gradient security / defense in depth", () => {
 		Number.POSITIVE_INFINITY,
 	])("falls back to 180deg for the out-of-policy angle %p", (angle) => {
 		const css = compileThemeTokens(
-			// biome-ignore lint/suspicious/noExplicitAny: out-of-policy on purpose
+			// out-of-policy on purpose
 			{ gradients: { header: { from: "#fff", to: "#ccc", angle: angle as any } } },
 			pid,
 			tid,
@@ -797,7 +797,7 @@ describe("compileThemeTokens - gradient security / defense in depth", () => {
 
 	test.each([-5, 101, 50.5])("falls back to 50%% for the out-of-policy viaAt %p", (viaAt) => {
 		const css = compileThemeTokens(
-			// biome-ignore lint/suspicious/noExplicitAny: out-of-policy on purpose
+			// out-of-policy on purpose
 			{ gradients: { header: { from: "#fff", via: "#eee", to: "#ccc", viaAt: viaAt as any } } },
 			pid,
 			tid,
@@ -989,7 +989,7 @@ describe("compileThemeTokens - fonts, shadows and per-surface text colors", () =
 		"SimSun",
 	])("drops the non-keyword font family %p", (family) => {
 		const css = compileThemeTokens(
-			// biome-ignore lint/suspicious/noExplicitAny: intentionally malformed
+			// intentionally malformed
 			{ fontFamily: family as any },
 			pid,
 			tid,
@@ -1044,7 +1044,7 @@ describe("compileThemeTokens - fonts, shadows and per-surface text colors", () =
 		"0 0 40px red",
 	])("drops the out-of-policy shadow %p", (shadow) => {
 		const css = compileThemeTokens(
-			// biome-ignore lint/suspicious/noExplicitAny: out-of-policy on purpose
+			// out-of-policy on purpose
 			{ shadow: shadow as any },
 			pid,
 			tid,
@@ -1075,7 +1075,7 @@ describe("compileThemeTokens - fonts, shadows and per-surface text colors", () =
 	test("drops a non-whitelisted text surface and an unsafe color", () => {
 		expect(
 			compileThemeTokens(
-				// biome-ignore lint/suspicious/noExplicitAny: unknown surface on purpose
+				// unknown surface on purpose
 				{ textColors: { body: "#fff" } as any },
 				pid,
 				tid,
@@ -1084,7 +1084,7 @@ describe("compileThemeTokens - fonts, shadows and per-surface text colors", () =
 		).toBe("");
 		expect(
 			compileThemeTokens(
-				// biome-ignore lint/suspicious/noExplicitAny: intentionally malformed
+				// intentionally malformed
 				{ textColors: { header: "url(evil)" as any } },
 				pid,
 				tid,
@@ -1168,7 +1168,7 @@ describe("compileThemeTokens - borders and corners", () => {
 		["dotted", false],
 	])("inset with style %s uses an inset ring: %p", (style, expectInset) => {
 		const css = compileThemeTokens(
-			// biome-ignore lint/suspicious/noExplicitAny: style is a validated enum
+			// style is a validated enum
 			{ borders: { card: { width: 1, style: style as any, color: "#ffb3d1", inset: true } } },
 			pid,
 			tid,
@@ -1217,7 +1217,7 @@ describe("compileThemeTokens - borders and corners", () => {
 		["radius", -2],
 	])("drops the out-of-policy %s value %p", (field, value) => {
 		const css = compileThemeTokens(
-			// biome-ignore lint/suspicious/noExplicitAny: out-of-policy on purpose
+			// out-of-policy on purpose
 			{ borders: { card: { [field]: value, color: "#000000" } as any } },
 			pid,
 			tid,
@@ -1230,7 +1230,7 @@ describe("compileThemeTokens - borders and corners", () => {
 	test("drops an unsafe border color and a bogus style", () => {
 		expect(
 			compileThemeTokens(
-				// biome-ignore lint/suspicious/noExplicitAny: intentionally malformed
+				// intentionally malformed
 				{ borders: { card: { width: 1, color: "red; content: url(evil)" as any } } },
 				pid,
 				tid,
@@ -1238,7 +1238,7 @@ describe("compileThemeTokens - borders and corners", () => {
 			),
 		).toBe("");
 		const bogusStyle = compileThemeTokens(
-			// biome-ignore lint/suspicious/noExplicitAny: bogus enum on purpose
+			// bogus enum on purpose
 			{ borders: { card: { width: 1, color: "#000000", style: "url(evil)" as any } } },
 			pid,
 			tid,
@@ -1251,7 +1251,7 @@ describe("compileThemeTokens - borders and corners", () => {
 	test("drops a non-whitelisted border surface", () => {
 		expect(
 			compileThemeTokens(
-				// biome-ignore lint/suspicious/noExplicitAny: unknown surface on purpose
+				// unknown surface on purpose
 				{ borders: { sidebar: { width: 1, color: "#000000" } } as any },
 				pid,
 				tid,
@@ -1608,7 +1608,7 @@ describe("compileThemeTokens - frame security / defense in depth", () => {
 
 	test("drops a non-whitelisted target", () => {
 		const css = compileThemeTokens(
-			// biome-ignore lint/suspicious/noExplicitAny: unknown target on purpose
+			// unknown target on purpose
 			{ frames: { sidebar: { image: "f.png", slice: 8 } } as any },
 			pid,
 			tid,
@@ -1641,7 +1641,7 @@ describe("compileThemeTokens - frame security / defense in depth", () => {
 		Number.POSITIVE_INFINITY,
 	])("drops an out-of-policy slice value %p", (slice) => {
 		const css = compileThemeTokens(
-			// biome-ignore lint/suspicious/noExplicitAny: out-of-policy on purpose
+			// out-of-policy on purpose
 			{ frames: { button: { image: "b.png", slice: slice as any } } },
 			pid,
 			tid,
@@ -1653,7 +1653,7 @@ describe("compileThemeTokens - frame security / defense in depth", () => {
 
 	test("falls back to the slice size when width is out of policy", () => {
 		const css = compileThemeTokens(
-			// biome-ignore lint/suspicious/noExplicitAny: out-of-policy width on purpose
+			// out-of-policy width on purpose
 			{ frames: { button: { image: "b.png", slice: 10, width: 999 as any } } },
 			pid,
 			tid,
@@ -1666,7 +1666,7 @@ describe("compileThemeTokens - frame security / defense in depth", () => {
 
 	test("drops a repeat value outside the enum", () => {
 		const css = compileThemeTokens(
-			// biome-ignore lint/suspicious/noExplicitAny: bogus enum on purpose
+			// bogus enum on purpose
 			{ frames: { button: { image: "b.png", slice: 8, repeat: "url(evil)" as any } } },
 			pid,
 			tid,

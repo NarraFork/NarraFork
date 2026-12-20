@@ -1330,10 +1330,10 @@ function SettingsProvidersPage() {
 				}}
 				onOpenProviderConfig={setSelectedProvider}
 				claudeCliVersion={
-					// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+					// dynamic JSON structure
 					(settings as any)?.clientFingerprint?.claudeCliVersion
 				}
-				// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+				// dynamic JSON structure
 				defaultClaudeCliVersion={(settings as any)?.defaultClaudeCliVersion}
 			/>
 		);

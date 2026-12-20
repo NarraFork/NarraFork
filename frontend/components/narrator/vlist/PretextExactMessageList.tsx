@@ -4082,7 +4082,7 @@ export const PretextExactMessageList = memo(
 			 * committed tree animates under would not be the one the store was warmed with.
 			 */
 			const [streamAnimMountEpoch, setStreamAnimMountEpoch] = useState(() => nextStreamAnimEpoch());
-			// biome-ignore lint/correctness/useExhaustiveDependencies: a narrator switch is a new mount for the fade
+			// a narrator switch is a new mount for the fade
 			useEffect(() => {
 				setStreamAnimMountEpoch(nextStreamAnimEpoch());
 			}, [narratorId]);

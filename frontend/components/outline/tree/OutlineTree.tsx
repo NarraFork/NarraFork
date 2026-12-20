@@ -306,7 +306,7 @@ function TreeRow({
 	// pages keep their own limit).
 	const parentKey = useContext(ParentKeyContext);
 	const wished = useRef(kind !== "page" && parentKey !== null && wishes.has(parentKey) && !open);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: once, as the row arrives
+	// once, as the row arrives
 	useEffect(() => {
 		if (wished.current) onToggle(false);
 	}, []);
@@ -381,7 +381,7 @@ function TreeRow({
 			)}
 			{open && children !== undefined && (
 				<ParentKeyContext.Provider value={nodeKey}>
-					{/* biome-ignore lint/a11y/useSemanticElements: a tree item's children, not a form's fields */}
+					{/* a tree item's children, not a form's fields */}
 					<div role="group">{children}</div>
 				</ParentKeyContext.Provider>
 			)}
@@ -851,7 +851,7 @@ function OpenPage({
 			}),
 		[state],
 	);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: version says the sets changed
+	// version says the sets changed
 	const fold = useMemo<FoldView>(
 		() => ({ expanded: new Set(state.expanded), collapsed: new Set(state.collapsed) }),
 		[state, version],
@@ -930,7 +930,7 @@ function OpenPage({
 			});
 	}, [missing, fetching, state, pageId, spaceId, queryClient]);
 	// A read arrived: what was asked to open whole opens in what came with it.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: once per read, not per folding
+	// once per read, not per folding
 	useEffect(() => {
 		if (!foldTree || openInside.current.size === 0) return;
 		for (const [id, reads] of [...openInside.current]) {

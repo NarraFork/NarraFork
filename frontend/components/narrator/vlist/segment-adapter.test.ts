@@ -1290,13 +1290,13 @@ describe("adaptSegment — system card body composition (height-critical)", () =
 	const sysData = (
 		contentJson: Array<{ type: string; [key: string]: unknown }>,
 		ctx: AdapterContext = CTX,
-		// biome-ignore lint/suspicious/noExplicitAny: test reads dynamic data shape
+		// test reads dynamic data shape
 	): any => {
 		const spec = adaptSegment(
 			{ kind: "message", msg: rowWithElements({ id: "s", role: "system" }, contentJson) },
 			ctx,
 		)[0]!;
-		// biome-ignore lint/suspicious/noExplicitAny: test reads dynamic data shape
+		// test reads dynamic data shape
 		const data = spec.data as any;
 		return spec.kind === "injection-bubble" ? data.payload.data : data;
 	};
@@ -1406,7 +1406,7 @@ describe("adaptSegment — system card body composition (height-critical)", () =
 			CTX,
 		)[0]!;
 		expect(spec.kind).toBe("injection-bubble");
-		// biome-ignore lint/suspicious/noExplicitAny: test reads dynamic data shape
+		// test reads dynamic data shape
 		const payload = (spec.data as any).payload;
 		expect(payload.kind).toBe("spec-task");
 		expect(payload.data).toEqual({ text: "Wire the flag", protected: true, blocked: false });
@@ -1427,7 +1427,7 @@ describe("adaptSegment — system card body composition (height-critical)", () =
 			CTX,
 		)[0]!;
 		expect(spec.kind).toBe("injection-bubble");
-		// biome-ignore lint/suspicious/noExplicitAny: test reads dynamic data shape
+		// test reads dynamic data shape
 		const payload = (spec.data as any).payload;
 		expect(payload.kind).toBe("spec-task");
 		expect(payload.data).toEqual({ text: "Blocked task", protected: false, blocked: true });
@@ -1472,7 +1472,7 @@ describe("adaptSegment — system card body composition (height-critical)", () =
 			CTX,
 		)[0]!;
 		expect(failed.kind).toBe("system-text");
-		// biome-ignore lint/suspicious/noExplicitAny: test reads dynamic data shape
+		// test reads dynamic data shape
 		const fdata = failed.data as any;
 		expect(fdata.kind).toBe("segment_compact_failed");
 		expect(fdata.text).toBe("oom");
@@ -1509,7 +1509,7 @@ describe("adaptSegment — compact / segment_compact indicator text (status-synt
 			ctx,
 		)[0]!;
 
-	// biome-ignore lint/suspicious/noExplicitAny: test reads dynamic data shape
+	// test reads dynamic data shape
 	const dataOf = (spec: { data: unknown }) => spec.data as any;
 
 	const COMPACT_LABELS = {
@@ -1820,12 +1820,12 @@ describe("adaptSegment — subagent card enrichment (height-safe field passthrou
 	const subagentData = (
 		tc: Record<string, unknown>,
 		ctx: AdapterContext = CTX,
-		// biome-ignore lint/suspicious/noExplicitAny: test reads dynamic data shape
+		// test reads dynamic data shape
 	): any => {
 		const seg: AdapterSegment = {
 			kind: "tool-run",
 			sourceMessages: [],
-			// biome-ignore lint/suspicious/noExplicitAny: structural tc mirror for the test
+			// structural tc mirror for the test
 			items: [{ blockIndex: 0, isSubagent: true, tc: tc as any }],
 		};
 		const spec = adaptSegment(seg, ctx)[0]!;
@@ -4920,7 +4920,7 @@ describe("adaptSegment — a concluded review", () => {
 	const cardData = (
 		block: Record<string, unknown>,
 		ctx: AdapterContext = CTX,
-		// biome-ignore lint/suspicious/noExplicitAny: test reads dynamic data shape
+		// test reads dynamic data shape
 	): any => {
 		const specs = conclusionRow(
 			[

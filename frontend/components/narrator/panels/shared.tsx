@@ -100,7 +100,7 @@ export function usePanelGeometryReady(onAttach: (el: HTMLDivElement | null) => v
  * same gesture.
  */
 export function usePanelHeaderDrag(
-	// biome-ignore lint/suspicious/noExplicitAny: header drag is params-agnostic
+	// header drag is params-agnostic
 	props: IDockviewPanelProps<any>,
 	subjectId: string,
 	subjectKind: PanelDragSubjectKind = "narrator",

@@ -58,7 +58,7 @@ export interface RecentTabFolderHeaderProps {
 	onSwipeMenu?: (tab: RecentTab, x: number, y: number) => void;
 	isDragging?: boolean;
 	outerRef?: (node: HTMLElement | null) => void;
-	// biome-ignore lint/suspicious/noExplicitAny: dnd-kit attribute/listener bags are untyped maps
+	// dnd-kit attribute/listener bags are untyped maps
 	dragProps?: Record<string, any>;
 	consumeClick?: () => boolean;
 	t: T;

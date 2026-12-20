@@ -232,7 +232,7 @@ function ScopedWorktreeControls({
 	};
 	if (!flowRef.current) flowRef.current = makeFlow();
 	const flow = flowRef.current;
-	// biome-ignore lint/correctness/useExhaustiveDependencies: keyed owner scope is immutable; hydrate only on mount
+	// keyed owner scope is immutable; hydrate only on mount
 	useEffect(() => {
 		alive.current = true;
 		try {

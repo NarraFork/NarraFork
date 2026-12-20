@@ -23,7 +23,7 @@ const { stripRedundantToolCallRows, stripProviderMetadata, enrichToolUseBlocks }
 const {
 	getReasoningEncryptionState,
 	hasEncryptedReasoningMetadata,
-	// biome-ignore lint/suspicious/noExplicitAny: shared module has no server-side types
+	// shared module has no server-side types
 } = (await import("@shared/pretext-layout/reasoning-segments")) as any;
 
 /**

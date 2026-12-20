@@ -127,7 +127,7 @@ export function useUserPreferences(options: { enabled?: boolean } = {}) {
 			return result;
 		});
 	}, [qc, auth, userId, generation, query.data]);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: revision tracks the external appearance values.
+	// revision tracks the external appearance values.
 	const data = useMemo(() => {
 		if (!matchesSession(userId, generation)) return undefined;
 		if (!query.data || appearanceStore.getUserId() !== userId || !appearanceStore.ready)

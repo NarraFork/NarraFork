@@ -98,7 +98,7 @@ export function ArchiveViewerContent({
 	const [downloading, setDownloading] = useState(false);
 	const tree = useTree({ multiple: false });
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: reloadToken is the intentional re-fetch trigger
+	// reloadToken is the intentional re-fetch trigger
 	useEffect(() => {
 		const controller = new AbortController();
 		setListing(null);

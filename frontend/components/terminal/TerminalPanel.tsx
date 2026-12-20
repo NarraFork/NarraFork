@@ -140,9 +140,9 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
 		const { data: prefs } = useUserPreferences();
 		const [oledMode] = useLocalPref("narrafork_oled");
 		const computedScheme = useComputedColorScheme("dark");
-		// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+		// dynamic JSON structure
 		const terminalThemeKey = (prefs as any)?.terminalTheme ?? "auto";
-		// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+		// dynamic JSON structure
 		const terminalFontSize = (prefs as any)?.terminalFontSize ?? 14;
 		const resolvedTheme = getTerminalTheme(terminalThemeKey, computedScheme, oledMode);
 		const themeBg = resolvedTheme.background ?? TERM_BG;
@@ -402,7 +402,7 @@ export const TerminalPanel = forwardRef<TerminalPanelHandle, TerminalPanelProps>
 			},
 			[onSendToChat],
 		);
-		// biome-ignore lint/correctness/useExhaustiveDependencies: resolvedTheme and terminalFontSize are handled by a separate live-update effect below
+		// resolvedTheme and terminalFontSize are handled by a separate live-update effect below
 		useEffect(() => {
 			if (!containerRef.current) return;
 			const term = new Terminal({

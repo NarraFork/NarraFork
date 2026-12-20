@@ -106,7 +106,7 @@ class Selection implements PromiseLike<Row[]> {
 		this.model.locks++;
 		return this;
 	}
-	// biome-ignore lint/suspicious/noThenProperty: Drizzle SELECT builders are intentionally awaitable.
+	// Drizzle SELECT builders are intentionally awaitable.
 	then<TResult1 = Row[], TResult2 = never>(
 		onfulfilled?: ((value: Row[]) => TResult1 | PromiseLike<TResult1>) | null,
 		onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
@@ -181,7 +181,7 @@ class TransactionModel {
 			return {
 				returning: async (projection?: Projection) =>
 					run().map((row) => this.project(table, row, projection)),
-				// biome-ignore lint/suspicious/noThenProperty: Model the awaitable Drizzle mutation builder.
+				// Model the awaitable Drizzle mutation builder.
 				then: <T = Row[], U = never>(
 					yes?: ((rows: Row[]) => T | PromiseLike<T>) | null,
 					no?: ((error: unknown) => U | PromiseLike<U>) | null,

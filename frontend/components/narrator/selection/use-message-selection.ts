@@ -245,7 +245,7 @@ export function useMessageSelection(options: UseMessageSelectionOptions) {
 	}, [selectionMode, toggleBlock]);
 
 	// Clear selection when narrator changes
-	// biome-ignore lint/correctness/useExhaustiveDependencies: narratorId is intentionally a dependency to reset selection on narrator switch
+	// narratorId is intentionally a dependency to reset selection on narrator switch
 	useEffect(() => {
 		exitSelection();
 	}, [narratorId, exitSelection]);

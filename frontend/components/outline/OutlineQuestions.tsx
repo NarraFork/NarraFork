@@ -105,7 +105,7 @@ function QuestionCard({
 							<Stack gap="xs">
 								{q.options.map((option, i) => (
 									<Radio
-										// biome-ignore lint/suspicious/noArrayIndexKey: options are positional
+										// options are positional
 										key={i}
 										size="sm"
 										value={String(i + 1)}

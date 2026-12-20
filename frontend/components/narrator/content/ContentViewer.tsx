@@ -358,7 +358,7 @@ export const ContentViewer = memo(
 					screen.orientation?.unlock?.();
 				} else {
 					await el.requestFullscreen();
-					// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+					// dynamic JSON structure
 					await (screen.orientation as any)?.lock?.("landscape").catch(() => {});
 				}
 			} catch {

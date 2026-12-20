@@ -13,7 +13,7 @@ mock.module("../../db", () => ({ ...realDb, db, sqlite }));
 const realWs = { ...(await import("../../websocket/narrator-ws")) };
 const frames: Array<{
 	narratorId: string;
-	// biome-ignore lint/suspicious/noExplicitAny: observe serialized websocket frames
+	// observe serialized websocket frames
 	message: any;
 }> = [];
 mock.module("../../websocket/narrator-ws", () => ({

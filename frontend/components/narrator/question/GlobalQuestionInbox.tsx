@@ -438,7 +438,7 @@ function PermissionReviewContext({
 			)}
 			{targets.map((target, index) => (
 				<ExecutionTargetCard
-					// biome-ignore lint/suspicious/noArrayIndexKey: targets are a stable ordered list
+					// targets are a stable ordered list
 					key={index}
 					target={target}
 				/>
@@ -561,7 +561,7 @@ function ReflectionReviewCard({
 						</Text>
 						{reflection.mutations.map((mutation, index) => (
 							<TaskMutationRow
-								// biome-ignore lint/suspicious/noArrayIndexKey: mutations are a stable ordered list
+								// mutations are a stable ordered list
 								key={index}
 								mutation={mutation}
 							/>

@@ -67,7 +67,7 @@ import type { VListViewOwner } from "./vlist-content-view-target";
  */
 export type RenderExtra = Record<string, unknown>;
 
-// biome-ignore lint/suspicious/noExplicitAny: render dispatch boundary normalizes typed props
+// render dispatch boundary normalizes typed props
 type AnyMeasured = any;
 
 /**

@@ -440,7 +440,7 @@ export function VListImage({
 			}
 		>
 			{usable ? (
-				// biome-ignore lint/a11y/useKeyWithClickEvents: opens the shared fullscreen viewer (keys handled there)
+				// opens the shared fullscreen viewer (keys handled there)
 				<img
 					src={src}
 					alt={filename}

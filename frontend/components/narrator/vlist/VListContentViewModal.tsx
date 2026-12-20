@@ -111,7 +111,7 @@ export function VListContentViewModal({
 				screen.orientation?.unlock?.();
 			} else {
 				await el.requestFullscreen();
-				// biome-ignore lint/suspicious/noExplicitAny: orientation lock is not in lib.dom
+				// orientation lock is not in lib.dom
 				await (screen.orientation as any)?.lock?.("landscape").catch(() => {});
 			}
 		} catch {

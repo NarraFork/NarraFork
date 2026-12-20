@@ -36,7 +36,7 @@ mock.module("../../db", () => ({ ...realDbModule, db, sqlite }));
 /** Broadcasts are the observable wire contract for the partial publication path. */
 interface Broadcast {
 	narratorId: string;
-	// biome-ignore lint/suspicious/noExplicitAny: websocket frames are dynamic JSON
+	// websocket frames are dynamic JSON
 	message: any;
 }
 const broadcasts: Broadcast[] = [];
@@ -44,7 +44,7 @@ let onBroadcast: ((frame: Broadcast) => void) | undefined;
 const realNarratorWs = { ...(await import("../../websocket/narrator-ws")) };
 mock.module("../../websocket/narrator-ws", () => ({
 	...realNarratorWs,
-	// biome-ignore lint/suspicious/noExplicitAny: websocket frames are dynamic JSON
+	// websocket frames are dynamic JSON
 	broadcastToNarrator: (narratorId: string, message: any) => {
 		onBroadcast?.({ narratorId, message });
 		broadcasts.push({ narratorId, message });

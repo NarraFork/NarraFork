@@ -2300,7 +2300,7 @@ export function useNarratorsListWS(
 	const listenerHandleRef = useRef<ListenerHandle | null>(null);
 	const globalListenerHandleRef = useRef<ListenerHandle | null>(null);
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: idsKey is a stable memoized serialization of narratorIds
+	// idsKey is a stable memoized serialization of narratorIds
 	useEffect(() => {
 		if (!narratorIds.length) {
 			// No narrators to watch — release any stale subscription/listener from a previous run.

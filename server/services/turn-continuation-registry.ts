@@ -133,7 +133,7 @@ const na = (reason: string): ContinuationDisposition => ({ kind: "notApplicable"
  * between "nobody noticed" and "decided against" — which is the exact conflation this
  * file was written to prevent. The type variant stays for the same reason.
  */
-// biome-ignore lint/correctness/noUnusedVariables: retained as the vocabulary for the next gap found; see above.
+// retained as the vocabulary for the next gap found; see above.
 const gap = (reason: string): ContinuationDisposition => ({ kind: "gap", reason });
 
 /**

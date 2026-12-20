@@ -104,7 +104,7 @@ export interface RemoteExecOpen {
 export interface RemoteSessionOutputBlocked {
 	readonly retryAfter: Promise<void>;
 }
-// biome-ignore lint/suspicious/noConfusingVoidType: existing void callbacks remain valid acknowledgements.
+// existing void callbacks remain valid acknowledgements.
 type OutputAcceptance = void | RemoteSessionOutputBlocked;
 
 export interface RemoteSessionOptions {

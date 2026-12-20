@@ -406,7 +406,7 @@ const OutlineRow = memo(function OutlineRow({
 				{marker !== "bullet" && focusLink(<FocusIcon />, classes.focusHandle, t("page.focus"))}
 			</div>
 			{previewKind && (
-				// biome-ignore lint/a11y/useSemanticElements: a line of text that opens its row, laid out as one
+				// a line of text that opens its row, laid out as one
 				<div
 					role="button"
 					tabIndex={0}

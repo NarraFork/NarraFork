@@ -53,7 +53,7 @@ export function useMobileDrawerHistory(
 		});
 	}, [opened, history]);
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: a rejected POP must re-arm the consumed sentinel
+	// a rejected POP must re-arm the consumed sentinel
 	useEffect(() => {
 		if (!opened || !isMobile || !history) return;
 		sentinelArmedRef.current = true;

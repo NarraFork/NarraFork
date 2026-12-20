@@ -249,7 +249,7 @@ export function narratorRecordFromRow<R extends Record<LegacyNarratorBlobKey, un
 // ── Reads ──────────────────────────────────────────────────────────────────
 
 type SqliteExecutor = Pick<
-	// biome-ignore lint/suspicious/noExplicitAny: any Drizzle SQLite schema
+	// any Drizzle SQLite schema
 	BaseSQLiteDatabase<"sync", any, any>,
 	"select" | "update" | "insert" | "run"
 >;
