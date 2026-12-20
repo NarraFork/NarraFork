@@ -264,6 +264,10 @@ test("all registered entry, trusted-eval and process families have explicit comm
 			expect(/\beval:\s*true/.test(text), `${kind}: trusted eval`).toBe(true);
 		else expect(text.includes("URL.createObjectURL"), `${kind}: trusted Blob`).toBe(true);
 	}
+	// The staging diff process is a child of an admitted staging worker, not a second queue.
+	const staging = ownerText(["services/git-staging-diff-process.ts"]);
+	expect(staging).toContain("WorkerHandle.subprocess");
+	expect(staging).not.toContain("Bun.spawn(");
 	const bootstrap = ownerText(["lib/agent/programmatic/bootstrap.ts"]);
 	expect(bootstrap).toContain("WorkerHandle.toString()");
 	for (const { kind, owner, marker } of processOwners) {

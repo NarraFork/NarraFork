@@ -2309,6 +2309,9 @@ async function performGracefulShutdown(
 						owner.closeGitCurrentBaselineWorkers(),
 					),
 					import("./services/git-line-stats").then((owner) => owner.closeGitLineStatsWorkers()),
+					import("./services/git-staging-lists-service").then((owner) =>
+						owner.closeGitStagingWorkers(),
+					),
 				]);
 				const failures = results.flatMap((result) =>
 					result.status === "rejected" ? [result.reason] : [],

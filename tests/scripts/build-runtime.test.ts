@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { execFile } from "node:child_process";
 import {
 	cpSync,
 	existsSync,
@@ -14,11 +15,13 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { promisify } from "node:util";
 import { buildRuntime } from "../../scripts/build-runtime";
 import { collectBuildModules } from "../../scripts/lib/build-materials";
 import { compiledBuildArguments, runtimeBuildDefines } from "../../scripts/lib/compiled-build";
 import { runRuntimeBuildCommand } from "../../scripts/lib/runtime-build-process";
 import { compileRuntimeBundle, runtimeAssets } from "../../scripts/lib/runtime-compiler";
+import { gitStagingEnvironment } from "../../server/services/git-staging-process";
 import { createHelperDistributionDependencies } from "../../shared/helper-distribution";
 
 const ROOT = resolve(import.meta.dir, "../..");
@@ -182,6 +185,40 @@ await Bun.write(${JSON.stringify(resultPath)}, JSON.stringify(results));`,
 			JSON.parse(readFileSync(join(home, "runtime", result.buildId, "build.json"), "utf8")),
 		).toEqual({ ...result, frontend: false });
 	}
+	// Exercise the real server/index.ts dispatch, not just a lightweight compiled probe.
+	// Re-entering a full binary to start the diff child can itself take more than 500 ms.
+	const repository = join(directory, "repo");
+	mkdirSync(repository);
+	const exec = promisify(execFile);
+	const options = {
+		cwd: directory,
+		env: gitStagingEnvironment({ HOME: directory, NARRAFORK_HOME: home }),
+		timeout: 15_000,
+		maxBuffer: 256 * 1024,
+	};
+	await exec("git", ["init", "--quiet", repository], options);
+	const cli = async (...args: string[]) => {
+		const { stdout } = await exec(
+			results[0].executable,
+			["changelists", "--workspace", repository, ...args],
+			options,
+		);
+		const response = JSON.parse(stdout);
+		expect(response.ok).toBe(true);
+		return response.result;
+	};
+	const file = join(repository, "probe.txt");
+	put(file, "original\n");
+	expect((await cli("init")).outcome).toBe("applied");
+	put(file, "changed\n");
+	const synced = await cli("sync");
+	expect(synced.outcome).toBe("applied");
+	const { activeListId } = await cli("list");
+	const preview = await cli("diff", "--list", activeListId, "--path", "probe.txt");
+	expect(preview.observationId).toBe(synced.observationId);
+	expect(preview.diff).toContain("+changed\n");
+	expect(readFileSync(file, "utf8")).toBe("changed\n");
+	expect(existsSync(join(repository, ".git/index"))).toBe(false);
 	expect(generated()).toEqual(before);
 	expect(existsSync(join(home, "narrafork.db"))).toBe(false);
 }, 120_000);

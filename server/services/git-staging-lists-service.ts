@@ -11,6 +11,7 @@ import type { GitStagingObservationState } from "../../shared/git-workspace-even
 import { compiledWorkerSpecifiers, connectCompiledWorker } from "../lib/compiled-worker";
 import { AppError } from "../lib/errors";
 import { eventBus } from "../lib/event-bus";
+import { hotSafe } from "../lib/hot-safe";
 import { WorkerCleanupError, type WorkerHandle } from "../lib/worker-runtime/lifecycle";
 import { TaskQueue, TaskQueueError, type TaskQueuePermit } from "../lib/worker-runtime/queue";
 import type {
@@ -58,7 +59,22 @@ export interface GitStagingServicePorts {
 	changed?: (event: GitStagingChange) => void;
 }
 const activeWrites = new Map<string, Map<string, number>>();
-const workerTasks = new TaskQueue({ concurrency: 4, maxQueued: 0, maxQueuedBytes: 0 });
+const { workerTasks, shutdown } = hotSafe("narrafork.gitStaging.workers.v1", () => ({
+	workerTasks: new TaskQueue({ concurrency: 4, maxQueued: 0, maxQueuedBytes: 0 }),
+	shutdown: new AbortController(),
+}));
+
+/** Stop admission first. Active slots drain only after child cleanup and confirmed thread exit. */
+export function closeGitStagingWorkers(): Promise<void> {
+	const reason = new AppError(
+		"Git staging workers are closed",
+		503,
+		"GIT_STAGING_WORKER_UNAVAILABLE",
+	);
+	const drained = workerTasks.close(reason);
+	shutdown.abort(reason);
+	return drained;
+}
 
 /** Observation only: pollers defer a worktree write until its published-generation event. */
 export function isGitStagingListWriting(workspaceKey: string, listId?: string): boolean {
@@ -112,9 +128,7 @@ export async function executeGitStagingWork<T>(
 	const taskId = randomUUID();
 	const children = new Set<number>();
 	const controller = new AbortController();
-	const abort = () => controller.abort(signal?.reason);
-	signal?.addEventListener("abort", abort, { once: true });
-	if (signal?.aborted) abort();
+	const stop = AbortSignal.any([permit.signal, shutdown.signal, controller.signal]);
 	const isCommit = request.method === "action" && request.request.action === "commit";
 	const timeout =
 		request.method === "action"
@@ -144,17 +158,23 @@ export async function executeGitStagingWork<T>(
 					"./git-staging-worker.ts",
 					import.meta.url,
 				),
-				{ signal: controller.signal },
+				{ signal: stop },
 			);
 		} catch (e) {
 			if (e instanceof WorkerCleanupError) handle = e.handle;
 			throw new AppError((e as Error).message, 503, "GIT_STAGING_WORKER_UNAVAILABLE");
 		}
 		handle = started.handle;
+		stop.throwIfAborted();
 		const active = started.worker;
 		return await new Promise<T>((resolve, reject) => {
 			const cancel = () => {
-				active.postMessage({ action: "cancel", taskId });
+				try {
+					active.postMessage({ action: "cancel", taskId });
+				} catch (error) {
+					reject(unknown(`Git staging Worker cancellation failed: ${String(error)}`));
+					return;
+				}
 				forceTimer ??= setTimeout(
 					() => reject(unknown("Git staging Worker did not finish cancellation")),
 					5_000,
@@ -177,7 +197,11 @@ export async function executeGitStagingWork<T>(
 				} else if (message.action === "error") {
 					const error: AppError & GitStagingObservationRetryError = new AppError(
 						message.message,
-						message.code === "GIT_STAGING_UNSUPPORTED" ? 501 : 409,
+						message.code === "GIT_STAGING_UNSUPPORTED"
+							? 501
+							: message.code === "GIT_STAGING_WORKER_UNAVAILABLE"
+								? 503
+								: 409,
 						message.code,
 					);
 					if (
@@ -191,22 +215,20 @@ export async function executeGitStagingWork<T>(
 			const onError = (e: Error) => reject(unknown(e.message));
 			const onExit = () => reject(unknown("Git staging Worker exited"));
 			removeListeners = () => {
-				controller.signal.removeEventListener("abort", cancel);
+				stop.removeEventListener("abort", cancel);
 				active.off("message", onMessage);
 				active.off("error", onError);
 				active.off("exit", onExit);
 			};
-			controller.signal.addEventListener("abort", cancel, { once: true });
+			stop.addEventListener("abort", cancel, { once: true });
 			active.on("message", onMessage);
 			active.once("error", onError);
 			active.once("exit", onExit);
 			active.postMessage({ ...request, action: "execute", taskId });
-			if (controller.signal.aborted) cancel();
 		});
 	} finally {
 		clearTimeout(timer);
 		if (forceTimer) clearTimeout(forceTimer);
-		signal?.removeEventListener("abort", abort);
 		removeListeners();
 		try {
 			await Promise.all(
