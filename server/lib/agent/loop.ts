@@ -5969,7 +5969,7 @@ async function* agentLoopInMetadataSnapshot(
 						// the first tool card is shown (not just before eager execution).
 						if (parsed.toolUseChunk?.toolUseId) {
 							const chunk = parsed.toolUseChunk;
-							yield* outputContent.beforeExternal(chunk.toolUseId, chunk.outputIndex);
+							yield* outputContent.beforeExternalChunk(chunk.toolUseId, chunk.outputIndex);
 							chunk.outputIndex ??= outputContent.observeExternal(chunk.toolUseId);
 						}
 						for (const tool of parsed.toolUses ?? []) {
