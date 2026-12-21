@@ -88,6 +88,8 @@
 		"questions": "Questions",
 		"review": "Reviews",
 		"permission": "Permissions",
+		"handleCanvas": "Open in Canvas",
+		"remoteCanvas": "Use the full app to open this canvas.",
 		"other": "Other sessions",
 		"details": "Details",
 		"collapse": "Collapse",

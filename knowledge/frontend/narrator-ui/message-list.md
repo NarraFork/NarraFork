@@ -92,7 +92,7 @@ keywords:
   - team-event
   - Mermaid
 status: draft
-verified_at: fa964307c4c85cba9dd5462671fe14998de5a0db
+verified_at: 3ddc5b98f783e0e85925226bc3a081d86806dfdc
 ---
 # 消息列表
 
@@ -174,6 +174,7 @@ verified_at: fa964307c4c85cba9dd5462671fe14998de5a0db
 - 宿主的上下文更新行（`role: "sys"`，正文「Context updated: models, senders」加一个只带键名和 `snapshotRef` 的 `context_update` 块）：开启「压缩辅助内容」（默认）时，`shared/pretext-layout/auxiliary-content.ts:auxiliaryContentViews` 把它投影成一条 `context_update` 辅助内容行（标题「上下文已更新」，摘要是部分名，`outline.*` 按读者语言），L3 及以上是类工具卡片头、L4 最近/L5 展开为部分列表，L1/L2 并入活动轨迹成一行；会显示「当前任务」提醒的行（`task-notice.ts:hasContextUpdateTaskNotice`）保持提醒卡，关闭压缩时保持原来的系统文本行。右键「查看模型所见」：行本身只有键名，`ContentInspector` 收到 `contextUpdate`（`content/content-inspect.ts`）后在打开时经 `GET /api/narrators/:id/context-updates/:messageId` 读快照全文，加载中或失败时显示行里的提示文字，超过 `CONTEXT_UPDATE_DETAIL_MAX_CHARS` 截断并注明；元素行在 `PretextExactMessageList` 按消息体（`prefix-context.ts:contextUpdateNoticeText`）识别，轨迹行在 `useVListTraceBindings` 按身份的 `source` 识别。测试：`auxiliary-content.test.ts` 的 host context_update rows。
 - 子代理行与事件的归属只看标记（`message/nested-rows.ts:isForeignSubagentRow`）：带 `parentToolUseId` 的行、带 `subagentToolUseId` 的增量、带父指针的工具事件与快照工具块，在**任何**页面上都属于该页叙述者派出的子代理，只更新对应卡片的活动摘要（`useVListLivePatches`），不进本页的消息、流式块（`streaming-delta-fold.ts`、`useVListStreamingMessage.ts`）、交接（`streaming-handoff.ts`）或追加（`vlist-message-append.ts`）。子代理自己的页面也一样：服务端发给子代理本页的副本会剥掉这些标记（`server/websocket/narrator-dual-broadcast.ts`），HTTP 分页把本会话的落点置空（`isTopLevelMessage`），所以子代理页上出现的带标记数据只可能来自它自己派出的嵌套子代理。不要再按 `isSubagent` 豁免——那会把二级子代理的思考和工具调用画进一级子代理的会话。
 - 嵌套行是扁平的（`message/nested-rows.ts`：有 `parentMessageId` 即嵌套，只通过父工具调用读取）；WS 事件对已加载行的不可变更新在 `message/message-tree-utils.ts`，分页查询缓存的删除裁剪在 `message/messages-query-cache.ts`。
+- Canvas 链接：普通 Markdown 和预排版路径都保留 `nf-canvas://open`。`classifyToolDetail` 只从受信结果的 `genUi` / `genUiInline` 提取 `canvasId`，文件 `render` 成功后改用真实引用，写时复制仍选择可见行。只在已登录、有交互宿主的会话中调用 `useOpenCanvas`，公开转录和远程精简构建不开放会话能力。`show` 的 `panel`、`link` 模式在历史里是紧凑标题，挂载历史行不触发自动打开。
 - Markdown：`markdown/MarkdownContent.tsx`（remark-math 等动态加载）、代码高亮缓存 `highlight-cache.ts`（上限 64 条 / 1MB，单段可缓存 ≤20000 字符，文件面板上限 200000）；本地文件链接由 `remark-local-file-links.ts` 只对显式 `file:`/`nf-file:`/盘符目标改写，不从正文或行内代码推断。
 - 行菜单（消息行 `vlist/VListRowInteraction.tsx`、折叠轨迹行 `trace/TraceRowInteraction.tsx`、内容块 `content/ContentViewer.tsx`，三处同一套）有两个入口：右键，和触屏左滑（`hooks/useSwipeMenu.ts`）。右键不看屏宽，只看这次 `contextmenu` 是不是触屏长按（`lib/context-menu-input.ts:isTouchContextMenu`：先看事件的 `pointerType`，只有 `touch` 算；没有就看 Chromium 的 `sourceCapabilities.firesTouchEvents`；再没有就看页面上一次 `pointerdown` 是不是 1.5 秒内的触屏）。触屏长按交给浏览器（选字），不拦也不开菜单；鼠标、触控笔（不能左滑）和键盘菜单键在任何宽度都开菜单。以前按 `MOBILE_VIEWPORT_MEDIA_QUERY` 拦，窄窗口里的鼠标既不能右键也不能左滑，菜单完全打不开。Ctrl/Shift 点击多选和选中时的左移偏移仍按屏宽。测试：`lib/context-menu-input.test.ts`，`VListRowInteraction.admission.test.tsx` 的窄屏鼠标右键与触屏长按两条。
 

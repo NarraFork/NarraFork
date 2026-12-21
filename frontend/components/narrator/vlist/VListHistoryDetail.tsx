@@ -2,6 +2,7 @@ import { ApiError } from "@frontend/lib/api/client";
 import { narratorsApi } from "@frontend/lib/api/narrators";
 import { Button, Group, Modal, Stack, Text, UnstyledButton } from "@mantine/core";
 import type { HistoryDetailPage } from "@shared/history-display";
+import { toolDisplayName } from "@shared/tool-display-name";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { lazy, type ReactNode, Suspense, useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -217,7 +218,7 @@ function HistoryDetailModal({
 							<UnstyledButton key={tool.id} w="100%" py={6} onClick={() => select(tool)}>
 								<Group gap="xs" wrap="nowrap">
 									<Text span size="sm" c="indigo" truncate>
-										{tool.toolName}
+										{toolDisplayName(tool.toolName)}
 									</Text>
 									<Text span size="xs" c="dimmed" truncate style={{ flex: 1 }}>
 										{tool.toolUseId}

@@ -117,6 +117,21 @@ test("public or incomplete request rows cannot fall through to an interactive ma
 	}
 });
 
+test("a canvas decision links to the original resource without duplicating a form or skipping", async () => {
+	const canvas = { narratorId: "designer", toolCallId: "canvas-call", toolUseId: "canvas-use" };
+	read = () => Response.json({ ...detail, source: undefined, canvas });
+	await mount();
+	expect(document.querySelector("[data-handle-canvas]")).not.toBeNull();
+	expect(document.body.textContent).toContain(detail.title);
+	expect(
+		document.querySelector("[data-frame], [data-preview-window], [data-request-actions]"),
+	).toBeNull();
+	read = () => Response.json({ ...detail, status: "withdrawn", source: undefined });
+	await invalidate();
+	expect(document.querySelector("[data-handle-canvas]")).toBeNull();
+	expect(answers).toEqual([]);
+});
+
 test("only a matching protected, open detail can mount a built-in request", async () => {
 	for (const invalid of [
 		{ toolCallId: "other" },

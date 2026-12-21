@@ -166,7 +166,7 @@ test("GenUI validates row identities, uses the live host and opens one tab per r
 		id: string;
 		params: UiPreviewPanelParams;
 		group: { id: string };
-		api: { setActive(): void };
+		api: { setActive(): void; updateParameters(params: UiPreviewPanelParams): void };
 	};
 	const chat = { id: dockPanelId("chat"), params: { panelType: "chat" } };
 	const previews: Panel[] = [];
@@ -185,6 +185,9 @@ test("GenUI validates row identities, uses the live host and opens one tab per r
 					setActive() {
 						active = p.id;
 					},
+					updateParameters(next) {
+						Object.assign(p.params, next);
+					},
 				},
 			}),
 	} as unknown as DockviewApi;
@@ -196,7 +199,7 @@ test("GenUI validates row identities, uses the live host and opens one tab per r
 	const id = uiPreviewPanelId(params);
 	expect(previews[0]).toMatchObject({
 		id,
-		title: "GenUI",
+		title: "Canvas",
 		component: "ui-preview",
 		initialWidth: 400,
 		position: { referencePanel: chat.id, direction: "right" },
@@ -211,7 +214,30 @@ test("GenUI validates row identities, uses the live host and opens one tab per r
 	expect(previews[1]).toMatchObject({ position: { referenceGroup: previews[0].group } });
 	expect(open(identity)).toBe(true);
 	expect(active).toBe(id);
+	const view = { conversationId: "narrator", targetNarratorId: "agent" };
+	expect(open({ ...identity, ...view })).toBe(true);
+	expect(previews[0].params).toMatchObject(view);
+	expect(open(identity)).toBe(true);
+	expect(previews[0].params.targetNarratorId).toBeUndefined();
+	expect(previews[0].params.conversationId).toBeUndefined();
 	expect(previews).toHaveLength(2);
+	const canvasId = "stable";
+	const assignment = { requestId: "question", assignmentVersion: 3 };
+	expect(open({ ...identity, canvasId, ...view, ...assignment })).toBe(true);
+	const stable = previews[2];
+	expect(stable.params).toMatchObject({ canvasId, ...view, ...assignment });
+	const next = { canvasId, narratorId: "new", toolUseId: "other", toolCallId: "other-call" };
+	expect(open(next)).toBe(true);
+	expect(previews).toHaveLength(3);
+	expect(active).toBe(stable.id);
+	expect(stable.params).toMatchObject(next);
+	for (const key of [
+		"requestId",
+		"assignmentVersion",
+		"targetNarratorId",
+		"conversationId",
+	] as const)
+		expect(stable.params[key]).toBeUndefined();
 	await act(async () => dock.refreshOpenToolTypes());
 	expect(dock.openToolTypes.size).toBe(0);
 });

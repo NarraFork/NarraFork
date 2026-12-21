@@ -59,12 +59,7 @@ export function KitNoticeBar({
 	};
 	return (
 		<Group gap="xs" wrap="nowrap" style={{ height: 26, minWidth: 0 }}>
-			<Text
-				size="xs"
-				c={failed ? "red" : request.state === "approved" ? "dimmed" : undefined}
-				truncate
-				style={{ flex: 1, minWidth: 0 }}
-			>
+			<Text size="xs" c={failed ? "red" : undefined} truncate style={{ flex: 1, minWidth: 0 }}>
 				{failed
 					? t("genUi.kit.failed")
 					: request.state === "approved"
@@ -85,7 +80,7 @@ export function KitNoticeBar({
 					</Button>
 					<Button
 						size="compact-xs"
-						variant="subtle"
+						variant="default"
 						disabled={busy}
 						onClick={() =>
 							run(async () => {

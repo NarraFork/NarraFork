@@ -356,7 +356,7 @@ describe("dependent panels follow their host", () => {
 		expect(plan.appended).toEqual([]);
 		expect(gridViews(plan.layout)).toEqual(["n1", kept.id]);
 		expect(plan.layout?.panels[kept.id].params).toEqual(kept.params);
-		expect(plan.layout?.panels[kept.id].title).toBe("GenUI");
+		expect(plan.layout?.panels[kept.id].title).toBe("Canvas");
 		expect(layout.panels[kept.id].title).toBe("private title");
 		expect(livePanelIdentity(kept.params, kept.id)).toBeNull();
 	});

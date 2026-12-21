@@ -12,7 +12,7 @@ import {
 	otherFile,
 	previewDockResponse,
 } from "./browser-test-assets";
-import { browserLaunchEnvironment } from "./test-fixtures";
+import { browserLaunchEnvironment, fileReference, previewResult } from "./test-fixtures";
 
 function appSource(label: string): string {
 	return `import React, { useState } from "react";
@@ -34,12 +34,16 @@ interface FixtureControls {
 	mount(value: boolean): void;
 	other(file?: typeof otherFile): void;
 	floatPreview(): string;
+	activePanel(): string | undefined;
+	previews(): { id: string; canvasId?: string; toolCallId?: string }[];
 	share(value: boolean): void;
 	logout(): void;
 	login(): void;
 	switchAccount(): void;
 	tokens(css: string): void;
 	show(shownAt: string | undefined): void;
+	display(mode: "panel" | "link" | undefined): void;
+	emit(frame: Record<string, unknown>): void;
 	back(): void;
 	wait(waiting: boolean | "ended"): void;
 }
@@ -122,6 +126,184 @@ async function previewFrame(page: Page) {
 const executablePath = process.env.BROWSER_EXECUTABLE || process.env.NF_TEST_CHROMIUM_PATH;
 const browserTest = executablePath ? test : test.skip;
 browserTest(
+	"live show opens an active chat once, and workspace changes update the mounted panel in place",
+	async () => {
+		const asset = await buildBrowserAssets("preview.browser.fixture.tsx");
+		const file = { ...fileReference, toolCallId: "canvas-call", canvasId: "demo-resource" };
+		let current = file;
+		const narratorId = "narrator-id";
+		const bindings: string[] = [];
+		const receipt = {
+			type: "tool_completed",
+			narratorId,
+			status: "success",
+			toolName: "GenUI",
+			toolCallId: file.toolCallId,
+			toolUseId: file.toolUseId,
+			metadata: {
+				genUi: file,
+				genUiShow: { version: 1, shownAt: new Date().toISOString(), display: "panel" },
+			},
+		};
+		let builds = 0;
+		const server = Bun.serve({
+			hostname: "127.0.0.1",
+			port: 0,
+			fetch(request) {
+				const { pathname, searchParams } = new URL(request.url);
+				if (pathname.endsWith(`/artifacts/${file.canvasId}/canvas`))
+					return Response.json({
+						canvas: {
+							canvasId: current.canvasId,
+							narratorId,
+							toolUseId: current.toolUseId,
+							toolCallId: current.toolCallId,
+						},
+					});
+				if (pathname.endsWith("/gen-ui/canvas-view")) {
+					const legacy =
+						(searchParams.get("toolUseId") === "prototype" &&
+							searchParams.get("toolCallId") === "call1") ||
+						(searchParams.get("toolUseId") === fileReference.toolUseId &&
+							searchParams.get("toolCallId") === fileReference.toolCallId);
+					return Response.json({
+						ok:
+							(legacy || searchParams.get("canvasId") === file.canvasId) &&
+							searchParams.get("conversationId") === narratorId,
+						canvasId: file.canvasId,
+					});
+				}
+				if (
+					pathname.includes("/tool-calls/") &&
+					searchParams.get("toolCallId") === current.toolCallId
+				) {
+					bindings.push(current.toolCallId);
+					return Response.json({
+						id: current.toolCallId,
+						narratorId,
+						toolUseId: current.toolUseId,
+						toolName: "GenUI",
+						status: "success",
+						inputJson: { action: "show", path: file.directory },
+						outputJson: { _metadata: { ...receipt.metadata, genUi: current } },
+					});
+				}
+				if (pathname.includes("/gen-ui/preview/"))
+					return Response.json(previewResult(`Build ${++builds}`));
+				return (
+					previewDockResponse(request, "created") ??
+					asset(pathname) ??
+					new Response(
+						'<!doctype html><html><head><base href="/nf/"><link rel="stylesheet" href="fixture.css"></head><body><div id="root"></div><script type="module" src="fixture.js"></script></body></html>',
+						{ headers: { "content-type": "text/html" } },
+					)
+				);
+			},
+		});
+		let browser: Awaited<ReturnType<typeof puppeteer.launch>> | undefined;
+		try {
+			browser = await puppeteer.launch({
+				executablePath,
+				headless: true,
+				args: ["--no-sandbox", "--no-first-run"],
+				env: browserLaunchEnvironment(),
+				timeout: 15000,
+			});
+			const page = await browser.newPage();
+			page.setDefaultTimeout(5000);
+			await page.setViewport({ width: 1100, height: 900 });
+			await page.goto(`http://127.0.0.1:${server.port}/nf/`, {
+				waitUntil: "networkidle0",
+				timeout: 15000,
+			});
+			await page.evaluate(() => {
+				window.previewFixture.show(new Date(0).toISOString());
+				window.previewFixture.display("link");
+			});
+			await page.waitForSelector("#chat button");
+			expect(
+				await page.$$eval("#chat button", (nodes) => nodes.map((node) => node.textContent)),
+			).toEqual([file.title]);
+			expect(builds).toBe(0);
+			await page.click("#chat button");
+			await previewFrame(page);
+			await closePreviewTab(page);
+			await page.evaluate(() => window.previewFixture.display("panel"));
+			await page.click("#chat");
+			await page.evaluate((frame) => {
+				window.previewFixture.emit({ ...frame, narratorId: "other" });
+				window.previewFixture.emit({ ...frame, parentToolUseId: "parent" });
+				window.previewFixture.emit({
+					...frame,
+					metadata: {
+						...frame.metadata,
+						genUiShow: { ...frame.metadata.genUiShow, display: "link" },
+					},
+				});
+			}, receipt);
+			await waitForChatOnly(page);
+			expect(builds).toBe(1);
+			await page.evaluate((frame) => window.previewFixture.emit(frame), receipt);
+			const frame = await previewFrame(page);
+			expect(await frame.$eval("#version", (node) => node.textContent)).toBe("Build 2");
+			const oldView = await page.$("[data-preview-surface] iframe");
+			await page.click("[data-zoom-in]");
+			await page.click("#chat");
+			const original = await page.evaluate(() => window.previewFixture.previews());
+			expect(original).toHaveLength(1);
+			current = { ...file, toolUseId: "second-tool", toolCallId: "second-show" };
+			await page.evaluate(
+				({ frame, genUi }) => {
+					// New receipt, same resource: no new tab, no switch of the active group.
+					window.previewFixture.emit({
+						...frame,
+						toolUseId: genUi.toolUseId,
+						toolCallId: genUi.toolCallId,
+						metadata: { ...frame.metadata, genUi },
+					});
+					for (let i = 0; i < 10; i++)
+						window.previewFixture.emit({
+							type: "workspace_paths_changed",
+							narratorId: frame.narratorId,
+							changes: [],
+							truncated: true,
+						});
+				},
+				{ frame: receipt, genUi: current },
+			);
+			await page.waitForFunction((element) => !element?.isConnected, {}, oldView);
+			const updated = await previewFrame(page);
+			expect(await updated.$eval("#version", (node) => node.textContent)).toBe("Build 3");
+			expect(await page.$eval("[data-zoom-reset]", (node) => node.textContent)).toBe("110%");
+			expect(await page.evaluate(() => window.previewFixture.activePanel())).toBe("chat");
+			expect(await page.$$("[data-preview-surface]")).toHaveLength(1);
+			expect(await page.evaluate(() => window.previewFixture.previews())).toMatchObject([
+				{
+					id: original[0].id,
+					canvasId: file.canvasId,
+					toolUseId: current.toolUseId,
+					toolCallId: current.toolCallId,
+				},
+			]);
+			expect(bindings).toEqual([file.toolCallId, file.toolCallId, current.toolCallId]);
+			expect(builds).toBe(3);
+			// An authorized old link identifies the same resource *before* Dockview chooses an ID.
+			await page.$eval("#task-launcher", (button) => (button as HTMLButtonElement).click());
+			await page.waitForFunction(() => window.previewFixture.activePanel() === "ui-preview");
+			expect(await page.evaluate(() => window.previewFixture.previews().map((p) => p.id))).toEqual([
+				original[0].id,
+			]);
+			await previewFrame(page);
+			expect(await page.$eval("[data-zoom-reset]", (node) => node.textContent)).toBe("110%");
+		} finally {
+			await browser?.close();
+			server.stop(true);
+		}
+	},
+	30000,
+);
+
+browserTest(
 	"actual opaque iframe: default Mantine controls, live theme, refresh, close, logout and public summary",
 	async () => {
 		const asset = await buildBrowserAssets("preview.browser.fixture.tsx");
@@ -147,6 +329,27 @@ browserTest(
 					token: request.headers.get("Authorization"),
 					cookie: request.headers.get("Cookie"),
 				});
+				if (path === "/nf/api/narrators/creator/gen-ui/canvas-view") {
+					return Response.json({
+						ok:
+							search ===
+							"?toolUseId=prototype&toolCallId=call1&conversationId=narrator-id&targetNarratorId=designer",
+					});
+				}
+				if (
+					path === "/nf/api/narrators/creator/tool-calls/prototype" &&
+					search === "?toolCallId=call1"
+				) {
+					return Response.json({
+						id: "call1",
+						toolUseId: "prototype",
+						narratorId: "creator",
+						toolName: "GenUI",
+						status: "success",
+						inputJson: { action: "render", title: "Prototype", source: "<Text>Decide here</Text>" },
+						outputJson: { _metadata: { genUiInline: { version: 1, kit: "builtin" } } },
+					});
+				}
 				const dock = previewDockResponse(request, detail);
 				if (dock) return dock;
 				if (path.includes("/gen-ui/preview/")) {
@@ -469,6 +672,28 @@ browserTest(
 			await waitForChatOnly(page);
 			failBuild = false;
 
+			// No visible row for this canvas. A task opened by the parent must focus its
+			// own conversation, not the creator or the explicit ordinary message destination.
+			const openTask = async () => {
+				await page.$eval("#task-launcher", (button) => (button as HTMLButtonElement).click());
+				await page.waitForSelector('[data-preview-surface][aria-label="Prototype"] iframe');
+			};
+			await openTask();
+			await page.click("[data-preview-conversation]");
+			await page.waitForFunction(() => window.previewFixture.activePanel() === "chat");
+			const requestsBeforeFocus = privateRequests().length;
+			await openTask();
+			await page.waitForFunction(() => window.previewFixture.activePanel() === "ui-preview");
+			expect(await page.$$("[data-preview-surface]")).toHaveLength(1);
+			// Re-resolve the legacy address, but never rebuild or reread the mounted card.
+			expect(privateRequests().slice(requestsBeforeFocus)).toEqual([
+				{
+					path: "/nf/api/narrators/creator/gen-ui/canvas-view?toolUseId=prototype&toolCallId=call1&conversationId=narrator-id&targetNarratorId=designer",
+					token: "Bearer fixture-private-token",
+				},
+			]);
+			await closePreviewTab(page);
+
 			// A phone has no Dockview: open the real Mantine drawer and leave no panel
 			// behind on history-back, dismissal, sharing or a change of credentials.
 			await page.setViewport({ width: 390, height: 844 });
@@ -487,8 +712,27 @@ browserTest(
 				page.waitForFunction(
 					() => !document.querySelector("[role=dialog], [data-preview-surface]"),
 				);
+			await openTask();
+			await page.waitForFunction(
+				() => document.querySelector("[data-preview-surface]")?.getBoundingClientRect().left === 0,
+			);
+			expect(
+				await page.$eval("[role=dialog] [data-preview-conversation]", (node) =>
+					node.getAttribute("aria-label"),
+				),
+			).toBe("View conversation");
+			await page.click("[data-preview-conversation]");
+			await closed();
 			await openDrawer();
 			expect(await width()).toBe(390);
+			expect(
+				await page.$$eval("[data-preview-surface] button", (buttons) =>
+					buttons.every((button) => {
+						const { left, right } = button.getBoundingClientRect();
+						return left >= 0 && right <= innerWidth && button.scrollWidth <= button.clientWidth;
+					}),
+				),
+			).toBe(true);
 			expect(await page.$(".dv-sash, [data-preview-size]")).toBeNull();
 			await page.click("[data-zoom-in]");
 			expect(await page.$eval("[data-zoom-reset]", (el) => el.textContent)).toBe("110%");

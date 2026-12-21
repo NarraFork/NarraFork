@@ -44,6 +44,7 @@ import type { OutlineReportLateReason, SubagentDelegation } from "@shared/outlin
 // tracks the reader's typography exactly as the measure side does.
 import { bareRowMetrics } from "@shared/pretext-layout/row-metrics";
 import { isNestedAgentActive, type SubagentNestedAgent } from "@shared/subagent-nested";
+import { toolDisplayName } from "@shared/tool-display-name";
 import {
 	IconAlertTriangle,
 	IconBan,
@@ -503,7 +504,7 @@ function recentCallTitle(
 	toolName: string,
 	summary: string | null,
 ): { name: string; detail: string } {
-	const name = toolName === "Task" ? "Agent" : toolName;
+	const name = toolDisplayName(toolName);
 	// The name is BOLD and carries no separator (see the trace row, whose wording this
 	// mirrors), but the truncation budget is still the whole visible label — otherwise a
 	// long summary would clip at a different point in the two forms.

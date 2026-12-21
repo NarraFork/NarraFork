@@ -65,7 +65,7 @@ import {
 	uiPreviewPanelId,
 	type UiPreviewPanelParams,
 } from "../panels/panel-kind";
-import { normalizeUiPreviewPanelParams } from "../panels/ui-preview";
+import { normalizeUiPreviewPanelParams, updateUiPreviewView } from "../panels/ui-preview";
 import type { ToolEditReference } from "../tool-call/tool-edit-reference";
 import { PANEL_COMPONENT, type WorkspacePanelParams } from "./panel-types";
 import {
@@ -1026,6 +1026,28 @@ export class WorkspaceDockStore {
 		);
 	}
 
+	/** Director mounts only its primary as an interactive chat. Its grid focus is stale;
+	 * a live temporary resource, including a child chat, takes priority over the overlay. */
+	ownsCanvasFocus(sourcePanelId: string): boolean {
+		const api = this.apiRef.current;
+		if (!this.directorActive) return api?.activePanel?.id === sourcePanelId;
+		if (this.activePreviewId !== null) return this.activePreviewId === sourcePanelId;
+		return api?.getPanel(sourcePanelId)?.params?.panelType === "narrator";
+	}
+
+	focusCanvasConversation(sourcePanelId: string): void {
+		const source = this.apiRef.current?.getPanel(sourcePanelId);
+		if (!source) return;
+		if (this.directorActive && source.params?.panelType === "narrator") {
+			// The interactive Director chat is already live; just uncover it.
+			this.activePreviewId = null;
+			this.syncTemporaryResourceChrome();
+			this.emitResources();
+			return;
+		}
+		this.activateResource(source);
+	}
+
 	/** The host owns the tab even when the preview belongs to a child transcript. */
 	openUiPreviewPanel(
 		hostNarratorId: string,
@@ -1039,10 +1061,24 @@ export class WorkspaceDockStore {
 			hostNarratorId,
 		});
 		if (!params) return false;
+		const id = uiPreviewPanelId(params);
+		const existing = this.apiRef.current?.getPanel(id);
+		if (existing) {
+			updateUiPreviewView(existing, params);
+			// The temporary drawer's pin target and restore owner follow an explicit reopen.
+			const origin = this.temporary.get(id);
+			if (origin) {
+				origin.hostNarratorId = hostNarratorId;
+				origin.sourcePanelId = sourcePanelId;
+				origin.opener = typeof document === "undefined" ? null : document.activeElement;
+			}
+			this.activateResource(existing);
+			return true;
+		}
 		this.openResource(
 			hostNarratorId,
 			{
-				id: uiPreviewPanelId(params),
+				id,
 				component: PANEL_COMPONENT.uiPreview,
 				title: PANEL_DEFAULT_TITLE[params.panelType],
 				params,
@@ -1278,6 +1314,10 @@ export function useWorkspaceNarratorDockValue(
 				}),
 			openKnowledgePanel: (entryId: string, scope?: KnowledgeEntryScope) =>
 				store.openKnowledgePanel(narratorId, entryId, scope, sourcePanelId),
+			ownsCanvasFocus: sourcePanelId ? () => store.ownsCanvasFocus(sourcePanelId) : undefined,
+			focusCanvasConversation: sourcePanelId
+				? () => store.focusCanvasConversation(sourcePanelId)
+				: undefined,
 			openUiPreviewPanel: (identity: UiPreviewIdentity) =>
 				store.openUiPreviewPanel(narratorId, identity, sourcePanelId),
 			closeToolPanel: (type: NarratorToolPanelType) => store.closeToolPanel(narratorId, type),

@@ -1,7 +1,7 @@
 import { subscribeHostPresentation } from "@frontend/components/plugins/host-presentation";
 import { api } from "@frontend/lib/api";
 import { getAuthSnapshot } from "@frontend/lib/api/client";
-import { Alert, Box, Group, Loader, Text } from "@mantine/core";
+import { Alert, Group, Loader, Stack, Text } from "@mantine/core";
 import { parseUiMarkup } from "@shared/gen-ui-markup";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -310,13 +310,11 @@ export function InlineRender({
 		return (
 			<Group gap="xs" style={{ height }} align="center" justify="center">
 				<Loader size="xs" />
-				<Text size="xs" c="dimmed">
-					{t("genUi.loading")}
-				</Text>
+				<Text size="xs">{t("genUi.loading")}</Text>
 			</Group>
 		);
 	return (
-		<Box style={{ height, display: "flex", flexDirection: "column", minHeight: 0 }}>
+		<Stack gap={0} mih={0} h={typeof height === "number" ? `${height}px` : height}>
 			<PreviewViewport>
 				<iframe
 					ref={frame}
@@ -340,6 +338,6 @@ export function InlineRender({
 					setAction(null);
 				}}
 			/>
-		</Box>
+		</Stack>
 	);
 }
