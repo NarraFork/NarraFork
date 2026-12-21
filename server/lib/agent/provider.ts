@@ -113,7 +113,7 @@ export interface ChatParams extends ProtocolChatParams {
 	 * the host's cache while keeping its own session identity. Defaults to `conversationId`.
 	 */
 	promptCacheKey?: string;
-	/** Codex-only session override, independent of the prompt cache key. */
+	/** Override Codex session/cache routing without affecting other protocols. */
 	codexSessionId?: string;
 	/** Stable identity of this agent-loop turn, shared by retries and in-turn reflections. */
 	turnId?: string;
@@ -133,8 +133,6 @@ export interface ChatParams extends ProtocolChatParams {
 	textOnly?: boolean;
 	/** Replay routing only. User input always travels as ordinary messages. */
 	replay?: {
-		/** The source's Codex session may own a different cache than generic Responses. */
-		codexPromptCacheKey?: string;
 		credentialId?: string;
 		validateCredential?: () => boolean;
 	};

@@ -144,10 +144,13 @@ describe("cached-prefix-fork", () => {
 		expect(forkParams.promptCacheKey).toBe("conv-test-1");
 		expect(forkParams.stickySessionKey).toBe("sticky-session-1");
 		expect(forkParams.transportSessionKey).toBe("compact:cpf-test-2:1");
-		expect(forkParams.codexSessionId).toBe("compact:cpf-test-2:1");
+		expect(forkParams.codexSessionId).toBeUndefined();
 		expect(forkParams.turnId).toBe("compact:cpf-test-2:1");
 		expect(forkParams.rootTurnId).toBe("compact:cpf-test-2:1");
-		expect(forkParams.codexLineage).toBeUndefined();
+		expect(forkParams.codexLineage).toEqual({
+			kind: "side",
+			forkedFromThreadId: "conv-test-1",
+		});
 		expect(forkParams.resetUpstreamSession).toBe(true);
 		expect(forkParams.compactContinuation).toBe("Continue.");
 		expect(forkParams.additionalMessages).toEqual([
