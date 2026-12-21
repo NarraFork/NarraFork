@@ -728,19 +728,24 @@ async function buildKitLocked(
 		});
 	}
 	const builtAt = new Date().toISOString();
+	const runtime = {
+		components: manifest.components.map((component) => component.name),
+		hasSetup: manifest.setup !== undefined,
+		jsSha256: kitFileSha256(js),
+		cssSha256: cssBytes ? kitFileSha256(cssBytes) : "",
+	};
 	const fields: KitSignedFields = {
 		version: 1,
 		workspace: boundWorkspace,
 		fingerprint: print,
-		hash: sha256(print, builtAt, String(js.length)).slice(0, 20),
+		// A rebuild still gets fresh filenames and a signature, not a new interactive
+		// version for identical bytes. Existing signed kits keep their recorded hash.
+		hash: sha256(JSON.stringify(runtime)).slice(0, 20),
 		builtAt,
-		components: manifest.components.map((component) => component.name),
-		hasSetup: manifest.setup !== undefined,
+		...runtime,
 		js: bundleFile,
 		css: publishedCss,
 		generation,
-		jsSha256: kitFileSha256(js),
-		cssSha256: cssBytes ? kitFileSha256(cssBytes) : "",
 	};
 	const meta: KitMeta = { ...fields, signature: await signKitFields(fields) };
 	await options.authorizeWrite(location.metaPath);

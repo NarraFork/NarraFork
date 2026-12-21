@@ -1,3 +1,4 @@
+import { type CanvasLocator, isCanvasId, isCanvasNarratorId, isCanvasRef } from "@shared/canvas";
 import {
 	type GenUiFileReference,
 	type GenUiPreview,
@@ -12,6 +13,7 @@ import { AppError } from "../lib/errors";
 import { genUiRequestSubmissionSchema } from "../lib/validators/gen-ui";
 import { answerGenUiForm, readGenUiFormFields } from "../services/gen-ui/form-wait";
 import type { KitOverview } from "../services/gen-ui/kit-service";
+import { registerCanvasPreview } from "../services/gen-ui/preview-updates";
 
 export interface GenUiRouteDependencies {
 	/**
@@ -119,6 +121,32 @@ function liveAppPath(input: unknown): string | undefined {
 		: undefined;
 }
 
+function canvasQuery(c: Context, mode: "request" | "view"): CanvasLocator {
+	const query = c.req.queries();
+	const narratorId = c.req.param("id");
+	const canvasId = query.canvasId?.[0];
+	const allowed = ["canvasId", "toolUseId", "toolCallId"];
+	if (mode === "view") allowed.push("conversationId", "targetNarratorId");
+	if (
+		isCanvasNarratorId(narratorId) &&
+		Object.keys(query).every((key) => allowed.includes(key) && query[key]?.length === 1)
+	) {
+		if (!query.toolUseId && !query.toolCallId && isCanvasId(canvasId)) return { canvasId };
+		const ref = {
+			narratorId,
+			toolUseId: query.toolUseId?.[0],
+			toolCallId: query.toolCallId?.[0],
+			...(canvasId !== undefined ? { canvasId } : {}),
+		};
+		if (isCanvasRef(ref)) return ref;
+	}
+	throw new AppError(
+		"Identify the canvas with canvasId or the original toolUseId and toolCallId",
+		400,
+		"UI_REFERENCE_REQUIRED",
+	);
+}
+
 const requestPath = "/:id/gen-ui/requests/:requestId";
 export function createGenUiRoutes(overrides: Partial<GenUiRouteDependencies> = {}) {
 	const deps = { ...defaults, ...overrides };
@@ -159,7 +187,7 @@ export function createGenUiRoutes(overrides: Partial<GenUiRouteDependencies> = {
 		const tool = await deps.tool(narratorId, toolUseId, toolCallId);
 		const unavailable = () =>
 			new AppError(
-				"The selected tool result is not a GenUI file reference",
+				"The selected tool result is not a Canvas file reference",
 				404,
 				"UI_REFERENCE_NOT_FOUND",
 			);
@@ -207,15 +235,38 @@ export function createGenUiRoutes(overrides: Partial<GenUiRouteDependencies> = {
 			throw unavailable();
 		// COW preserves output bytes and records the original PK in a trusted column.
 		// Never fall back to an invisible origin row or accept provenance from client input.
-		const preview = await deps.preview(
-			narratorId,
-			userId,
-			{ ...reference, toolCallId: tool.id },
-			c.req.raw.signal,
-		);
+		const signal = c.req.raw.signal;
+		const visible = { ...reference, toolCallId: tool.id };
+		// Only successful, private, original show receipts can publish. Order the build
+		// itself with show and other readers; an already compiled bundle may be stale.
+		const receipt = metadata as { genUiShow?: { version?: unknown }; genUiForm?: unknown } | null;
+		let preview: GenUiPreview;
+		if (
+			deps.preview === defaults.preview &&
+			tool.status === "success" &&
+			tool.narratorId === narratorId &&
+			!tool.executionOriginToolCallId &&
+			receipt?.genUiShow?.version === 1 &&
+			receipt.genUiForm === undefined
+		) {
+			const { refreshCanvasArtifact } = await import("../services/artifacts");
+			preview = await refreshCanvasArtifact({ narratorId, userId, reference, signal });
+		} else {
+			preview = await deps.preview(narratorId, userId, visible, signal);
+		}
 		// Re-check narrator access as well as filesystem policy before releasing source.
 		if ((await deps.authorize(c, narratorId)) !== userId)
 			throw new AppError("Preview principal changed", 403, "UI_PRIVATE_FILES");
+		registerCanvasPreview(narratorId, visible);
+		if (preview.sourceHash) {
+			const etag = `"${preview.sourceHash}"`;
+			c.header("ETag", etag);
+			// A matching browser copy does not prove the artifact snapshot was published.
+			if (c.req.header("If-None-Match") === etag) {
+				if (preview.canvasId) c.header("X-Canvas-Id", preview.canvasId);
+				return c.body(null, 304);
+			}
+		}
 		return c.json(preview);
 	});
 	// Component kit: state for the chat UI, the built bundle, and the user's confirmation
@@ -254,6 +305,42 @@ export function createGenUiRoutes(overrides: Partial<GenUiRouteDependencies> = {
 		const narratorId = c.req.param("id");
 		await deps.authorize(c, narratorId);
 		return c.json(await deps.kit.dismiss(narratorId, await requestId(c)));
+	});
+	app.get("/:id/gen-ui/canvas-view", async (c) => {
+		c.header("Cache-Control", "no-store");
+		const canvas = canvasQuery(c, "view");
+		const conversationId = c.req.query("conversationId");
+		const target = c.req.query("targetNarratorId");
+		if (
+			!isCanvasNarratorId(conversationId) ||
+			(target !== undefined && !isCanvasNarratorId(target))
+		)
+			throw new AppError(
+				"Invalid canvas conversation or message target",
+				400,
+				"UI_REFERENCE_REQUIRED",
+			);
+		const source = c.req.param("id");
+		const userId = await deps.authorize(c, source, "drive");
+		const { assertCanvasAccess } = await import("../services/gen-ui/input-request");
+		let canvasId: string | undefined;
+		for (const narratorId of new Set([source, conversationId, target ?? conversationId]))
+			canvasId = await assertCanvasAccess({ narratorId, userId, canvas, signal: c.req.raw.signal });
+		return c.json({ ok: true, canvasId });
+	});
+	app.get("/:id/gen-ui/canvas-request", async (c) => {
+		c.header("Cache-Control", "no-store");
+		const canvas = canvasQuery(c, "request");
+		const narratorId = c.req.param("id");
+		const userId = await deps.authorize(c, narratorId, "drive");
+		const { getCanvasRequest } = await import("../services/gen-ui/input-request");
+		const request = await getCanvasRequest({
+			canvas,
+			narratorId,
+			userId,
+			signal: c.req.raw.signal,
+		});
+		return c.json({ request });
 	});
 	app.get(requestPath, async (c) => {
 		c.header("Cache-Control", "no-store");

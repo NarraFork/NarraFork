@@ -1,12 +1,30 @@
+import { isCanvasId } from "./canvas";
 import type { GenUiKitBundle } from "./gen-ui-kit";
 
 /** Ordinary workspace files, not a second document/revision store. */
 export const GEN_UI_DIRECTORY = ".narrafork/gen_ui";
 export const GEN_UI_ENTRY = "App.tsx";
 
+/** A compact file link occupies just the header, plus any host confirmation row. */
+export const GEN_UI_CARD_HEADER = 28;
+export const GEN_UI_NOTICE_ROW = 26;
+
+/** Only host metadata can choose the presentation. Old show receipts always ran inline. */
+export function readGenUiShow(value: unknown) {
+	if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+	const { version, shownAt, size, display } = value as Record<string, unknown>;
+	if (version !== 1 || typeof shownAt !== "string" || Number.isNaN(Date.parse(shownAt)))
+		return null;
+	const mode = display === undefined ? "inline" : display;
+	if (mode !== "panel" && mode !== "link" && mode !== "inline") return null;
+	return { shownAt, size, display: mode } as const;
+}
+
 /** Written by the tool host; API callers cannot use a path as an authorization grant. */
 export interface GenUiFileReference {
 	version: 1;
+	/** Permanent artifact identity; absent on create, waiting renders, and legacy receipts. */
+	canvasId?: string;
 	toolUseId: string;
 	toolCallId: string;
 	deviceId: string;
@@ -19,6 +37,8 @@ export interface GenUiFileReference {
 
 /** A transient build of the files now on disk. Never persisted as a UI revision. */
 export interface GenUiPreview {
+	/** Private preview only. Allows an old display without an ID to target the current resource. */
+	canvasId?: string;
 	js: string;
 	css: string;
 	directory: string;
@@ -42,7 +62,7 @@ export const GEN_UI_FILE_LIMITS = Object.freeze({
 export function readGenUiFileReference(value: unknown): GenUiFileReference | null {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return null;
 	const ref = value as Record<string, unknown>;
-	if (ref.version !== 1) return null;
+	if (ref.version !== 1 || (ref.canvasId !== undefined && !isCanvasId(ref.canvasId))) return null;
 	for (const key of [
 		"toolUseId",
 		"toolCallId",
@@ -58,6 +78,7 @@ export function readGenUiFileReference(value: unknown): GenUiFileReference | nul
 	}
 	return {
 		version: 1,
+		...(ref.canvasId === undefined ? {} : { canvasId: ref.canvasId }),
 		toolUseId: ref.toolUseId as string,
 		toolCallId: ref.toolCallId as string,
 		deviceId: ref.deviceId as string,

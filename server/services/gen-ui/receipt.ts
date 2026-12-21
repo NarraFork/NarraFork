@@ -2,6 +2,26 @@ import { normalizeNativeInjectionBlock } from "@shared/native-injection";
 import { sql } from "drizzle-orm";
 import { toolOutputBytesSql, toolOutputSql } from "../../lib/tool-output-sql";
 
+/** Match only a visible original tool, never a shared message's historical copy. This
+ * predicate is also safe in attention lists: no input or result payload is read. */
+export const visibleCanvasCall = sql`narrator_tool_calls.tool_name = 'GenUI'
+	and narrator_tool_calls.status = 'success' and not narrator_tool_calls.output_cleared
+	and not narrator_tool_calls.is_internal and not narrator_tool_calls.is_file_history_checkpoint
+	and narrator_tool_calls.execution_origin_tool_call_id is null
+	and exists (select 1 from narrator_message_refs r
+		where r.narrator_id = narrator_tool_calls.narrator_id and r.message_id = narrator_tool_calls.message_id)`;
+
+type Session = { id: string; type: string; aclRootNarratorId: string | null };
+
+export function canvasRoot(s: Session) {
+	return s.type === "subagent" ? s.aclRootNarratorId : s.id;
+}
+
+/** Fork ancestry and project membership do not grant access to a different tree. */
+export function sharesCanvasTree(a: Session, b: Session) {
+	return a.id === b.id || (!!canvasRoot(a) && canvasRoot(a) === canvasRoot(b));
+}
+
 /** Indexed provenance for a user receipt, including pre-marker rows shared by a fork. */
 export const genUiReceiptSql = sql`CASE WHEN narrator_messages.role = 'user' THEN EXISTS (
 	SELECT 1 FROM narrator_questions q WHERE q.answer_message_id = narrator_messages.id

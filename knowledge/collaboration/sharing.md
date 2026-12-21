@@ -1,8 +1,28 @@
 ---
 id: collaboration.sharing
 title: 分享
-summary: 公开会话分享（令牌链接 + 访客讨论）、文件分享（内存登记的临时链接）。
+summary: 公开会话与访客讨论、临时文件链接、持久产物的站内授权、公开快照和编辑交接。
 anchors:
+  - server/routes/artifacts.ts
+  - server/routes/artifacts.test.ts
+  - server/services/gen-ui/canvas-identity.ts
+  - server/services/artifacts.ts
+  - server/services/artifacts-handoff.ts
+  - server/services/artifacts-sharing.ts
+  - server/services/artifacts-store.ts
+  - server/services/artifacts-payload.ts
+  - server/services/artifacts-codec.ts
+  - server/services/artifacts-codec-worker.ts
+  - server/services/artifacts-codec.test.ts
+  - server/services/gen-ui/preview.ts
+  - server/routes/gen-ui.ts
+  - server/lib/spa-base-href.ts
+  - server/db/schema.ts#artifacts
+  - server/db/snapshot-builder-worker.ts
+  - server/db/snapshot-protocol.ts
+  - server/services/data-portability.ts
+  - server/services/narrator-purge.ts#detachArtifactRoots
+  - shared/artifacts.ts
   - server/services/public-narrator-share-service.ts
   - server/services/public-narrator-share-limits.ts
   - server/services/public-narrator-share-connections.ts
@@ -25,6 +45,16 @@ anchors:
   - shared/public-narrator-share.ts
   - shared/share-preview.ts
 keywords:
+  - 产物页
+  - Canvas
+  - 长期使用
+  - 继续修改
+  - /api/artifacts
+  - /api/public/artifacts
+  - /shared/artifacts/$shareId
+  - artifact_shares
+  - artifact_chunks
+  - readArtifactHandoff
   - /api/narrators/:id/public-shares
   - /api/public/narrator-shares
   - /api/shares
@@ -41,11 +71,23 @@ keywords:
   - 分享链接
   - preview-info
 status: draft
-verified_at: f5e0925f443a80354323c3a69397b34fe38a1267
+verified_at: b68cd77af4c4070422aad09000cacf7c77c5a213
 ---
 # 分享
 
-两套互不相干的机制：把一个叙述者会话以只读方式公开给无账号访客（公开会话分享），以及给文件生成临时下载/预览链接（文件分享）。
+三种授权不能混用：会话分享给访客看转录和讨论，文件分享给临时下载链接，产物分享只给交付内容。分享产物不会开放原会话，也不会创建待答。
+
+## 产物与画布
+- 会话内展示的 Canvas 通过 `recordCanvasArtifact` 收录。文件型按 ACL 根、设备、工作区和目录去重；内嵌型按根、来源会话和工具调用去重。`temporary` 与 `long_term` 仅改变用途，不触发清理。
+- 普通文件要显式标记或手动添加（`addFileArtifact`）。只收录来源工作区内读策略允许、非敏感的常规文件，拒绝链接别名，单文件上限 16 MiB。实际读取绑定已授权的规范路径，收录后下载不再访问原路径。
+- `/api/artifacts` 在 SQL 中先过滤权限和筛选项，再按更新时间与 ID 游标取一页。私有来源走会话写权限，子代理按根判断；项目可见或只读会话本身不授予产物访问权。Agent 修改元数据还必须在同一会话树。创建分享、撤销和交接限管理者。
+- 管理权跟随 ACL 根的当前所有者，包括逻辑删除后的墓碑。根无主时仅管理员能管理，不能回退到初始所有者或把收录者变成所有者。物理删除根之前分批固化最后的所有者（含空值），断根后才使用该值。逻辑删除后不再返回会话或工具入口，保留产物及分享。
+- `artifact_chunks` 按 192 KiB 分块暂存后切换版本，交付内容、文件字节与私有编辑源码分开保存；[编解码线程](../platform/workers.md)负责 JSON 编解码与交付投影。私有预览可刷新当前版本，公开访问不会触发编译。被替代的非固定快照分批回收；列表与发布按主键游标顺带检查一小页，清理超过五分钟且不再被当前版本或固定授权引用的遗留块，删除时复核引用。
+- `artifact_shares` 固定授权钉住当时的版本、标题和说明；最新授权读取当前已发布快照，列表 `revision` 是对应读者实际看到的版本。仅清空会话时保留断开来源的产物，显式清空全部数据才删除三表。跨机导出只携带当前产物和对应内容，不复制分享权限、令牌摘要或旧版本。导入前在子进程验证分块、内容、下载长度与源码清单。
+- 站内授权按接收者 ID 校验，同一产物同一接收者至多一条。仅靠授权获得的列表项没有来源会话、画布引用或项目，接收者不能借此继续修改或转授。
+- 公开链接 `/shared/artifacts/$shareId#token=…` 的令牌只在创建时返回，库中仅存 SHA-256。`/api/public/artifacts/:shareId` 只接受 `Authorization: Share …` 读取 `/content` 或 `/download`；返回前复核权限与版本。没有发消息、答题或读取编辑源码的接口。
+- 公开与站内分享在创建时检查所选版本，在每次读取时也检查，旧授权或最新版本不能绕过。若画布快照带项目私有 kit，创建时明确返回 `ARTIFACT_PRIVATE_KIT`，读取时不向分享接收者下发整包。私有会话写权限仍可读取自己的已保存版本。`GET /api/artifacts/:id/canvas` 只向可写的私有来源返回当前可用的 `canvasId`、来源会话和调用标识，不读取工作区。
+- 「继续修改」向已有或新建会话的输入框追加草稿，不直接发送。`artifacts-handoff.ts` 在内存中保存一小时的交接，绑定用户、目标会话/根/工作区代次、所有者、原来源、产物与快照版本。读取按路径与偏移返回已授权快照，不授权读取来源历史或写文件。写回原件需在 `show` 或 `render` 上显式带 `artifactId` 与 `handoffId`，普通文件用 `artifact` 并显式 `writeBack:true`。发布事务复核两端权限、同一所有者与交接版本，不覆盖已关联的其他产物，成功后沿用原 ID 和分享授权。
 
 ## 关键规则
 公开会话分享：
@@ -64,6 +106,8 @@ verified_at: f5e0925f443a80354323c3a69397b34fe38a1267
 - `/api/shares/:shareId`（下载）、`/preview-info`、`/preview` 公开挂载，"分享 ID 本身就是密钥"；预览响应带 sandbox CSP、`nosniff`、`no-store`；文本预览源头限流（512KB）、HTML 预览有 1MB 输入上限与超时，渲染在 worker 中（`share-preview-html.ts`，池复用、空闲 30 秒，失败或取消的线程退役；`sharePreviewHtmlWorkerStats` 暴露计数）。
 
 ## 前端
+- `frontend/routes/artifacts.tsx` → `ArtifactsPage`：按当前登录代际隔离查询，`useArtifacts` 每页 30 条。可访问的原会话 Canvas 优先打开面板，管理菜单另有已保存版本入口；站内分享和已无来源的产物走独立预览。
+- `frontend/routes/shared.artifacts.$shareId.tsx` → `PublicArtifactPage`：令牌从 URL 片段取出，`public-artifact-api.ts` 不附登录态、不跟跳转。`ArtifactPreview` 用 `interactive: false` 的隔离壳运行产物，不接会话动作；普通文件只预览允许的媒体和小文本。
 - `frontend/routes/shared.narrators.$shareId.tsx` → `components/public-share/PublicSharedNarratorPage.tsx`：访客页，不用全局查询缓存、不存 localStorage、不续 JWT；凭据生命周期在 `lib/public-share-session.ts`，REST 客户端在 `lib/public-share-api.ts`（`Authorization: Share <令牌>`）。
 - 管理端：`hooks/useNarratorPublicShares.ts`（叙述者上创建/撤销链接）；访客侧读取叙述者内容用 `usePublicSharedNarrator.ts`。
 - 共享类型：`shared/public-narrator-share.ts`（访客会话形态）、`shared/share-preview.ts`（文件分享的预览类型与上限常量：文本 512KB/120000 字符、HTML 输入 1MB 输出 2MB、内容超时 15s、HTML 渲染超时 5s）。
@@ -75,6 +119,7 @@ verified_at: f5e0925f443a80354323c3a69397b34fe38a1267
 - 测试：`server/services/__tests__/public-narrator-share-*.test.ts`、`server/lib/__tests__/public-share-spa-headers.test.ts`、`server/lib/__tests__/screenshot-share-expiry.test.ts`（路径以仓库为准）。
 
 ## 改它时
+- 产物：`server/routes/artifacts.test.ts` 覆盖主子权限、授权撤销、固定版/最新版、来源删除与交接。内容协议在 `shared/artifacts.ts`；修改持久化时同步 `snapshot-builder-worker.ts`、`data-portability.ts` 和 `data-portability-staging.test.ts`，不能把站内授权或公开凭据带进快照。
 - 给访客加一个只读端点：在 `routes/public-narrator-shares.ts` 内每次请求都走 `verifyPublicShare`/`revalidatePublicShare`（不符、撤销、叙述者不存在同一个 404），响应头保持 `no-store`/`noindex`/`no-referrer`；预算常量只加在 `PUBLIC_SHARE_LIMITS`，不要散落魔数；`server/lib/__tests__/public-share-spa-headers.test.ts` 守响应头。
 - 改访客可见的事件/工具来源：`public-narrator-share-gen-ui.ts` 的白名单与 `public-narrator-share-gen-ui.test.ts`；`narrator-ws-public-share.test.ts` 覆盖 WS 面；`public-narrator-share-readthrough.test.ts` 覆盖读穿透。
 - 改令牌格式：`createPublicShare` 只存 SHA-256；`Authorization: Share` 的长度校验（令牌 43 位、shareId 21 位）与前端 `public-share-api.ts` 要一起改。
