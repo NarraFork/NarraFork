@@ -2,85 +2,80 @@ import { z } from "zod/v4";
 import {
 	RECALL_CONVERSATION_SCOPES,
 	RECALL_CONVERSATION_SORTS,
+	RECALL_DIRECTIONS,
 	RECALL_LIMITS,
 	RECALL_ORIGINS,
 	RECALL_ROLES,
 	RECALL_SEARCH_GROUP_BY,
+	RECALL_SEARCH_SORTS,
 	RECALL_SENDER_KINDS,
+	RECALL_TOOL_PARTS,
 	RECALL_TOOL_STATUSES,
 } from "../../recall-contract";
+import { zodToJsonSchema } from "../tool-registry";
+
+function sortsFor(action: string): readonly string[] {
+	return action === "list_conversations" ? RECALL_CONVERSATION_SORTS : RECALL_SEARCH_SORTS;
+}
 
 const reference = z.string().trim().min(1).max(256);
 const query = z.string().trim().min(1).max(RECALL_LIMITS.queryChars);
 const strictIso = z.iso.datetime({ precision: 3 });
 
-/** Keep an object at the provider boundary; action-specific errors are checked here too. */
+/** Keep the flat contract for existing calls and saved continuations. */
 export const recallParameters = z
-	.object({
+	.strictObject({
+		query: z
+			.union([query, z.array(query).min(1).max(RECALL_LIMITS.queries)])
+			.optional()
+			.describe("All words; an array means alternatives."),
+		message_id: reference.optional(),
+		limit: z
+			.number()
+			.int()
+			.min(1)
+			.max(RECALL_LIMITS.maxResults)
+			.optional()
+			.describe("Dialogue: 3 hits (max 5) or 10 recent messages."),
 		action: z
 			.enum([
+				"dialogue",
+				"read_message",
+				"read_tool_call",
 				"overview",
 				"list_conversations",
 				"list_tool_calls",
 				"search",
 				"read_conversation",
-				"read_message",
-				"read_tool_call",
+				"help",
 			])
-			.describe(
-				"overview maps participants, tool usage, subagents, and key anchors; list_conversations discovers conversations by scope/title/time; list_tool_calls finds saved tool calls by name/status/path/keyword; search locates messages; read_conversation browses previews; read_message reads original body(s); read_tool_call reads saved tool evidence.",
-			),
-		title: query
+			.default("dialogue"),
+		tool_call_id: reference.optional().describe("read_tool_call takes a toolUseId."),
+		narrator_id: reference.optional().describe("Defaults to this conversation."),
+		all_narrators: z
+			.boolean()
 			.optional()
-			.describe(
-				"list_conversations only. Literal title substring, ASCII case-insensitive; non-ASCII characters match exactly. Omit to match any title.",
-			),
-		scope: z
-			.enum(RECALL_CONVERSATION_SCOPES)
-			.optional()
-			.describe(
-				"list_conversations only. all (default) lists readable primary conversations; project restricts to this conversation's project; subagents lists subagent conversations spawned from this conversation (no all_narrators needed; the same live access checks still apply).",
-			),
+			.describe("Required for other sessions except listing your own subagents."),
+		title: query.optional().describe("Match part of a conversation title."),
+		scope: z.enum(RECALL_CONVERSATION_SCOPES).optional().describe("list_conversations only."),
 		conversation_cursor: z
 			.union([
-				z.object({ createdAt: strictIso, narratorId: reference }).strict(),
-				z.object({ activityAt: strictIso, narratorId: reference }).strict(),
+				z.strictObject({ createdAt: strictIso, narratorId: reference }),
+				z.strictObject({ activityAt: strictIso, narratorId: reference }),
 			])
 			.optional()
-			.describe(
-				"list_conversations only. Copy the complete nextCursor, retaining scope/sort/title/from/to filters.",
-			),
+			.describe("Continue from the last conversation on the previous page."),
 		tool_call_cursor: z
-			.object({ createdAt: z.string().trim().min(1).max(64), id: reference })
-			.strict()
+			.strictObject({ createdAt: z.string().trim().min(1).max(64), id: reference })
 			.optional()
-			.describe(
-				"list_tool_calls only. Copy the complete nextCursor, retaining tool_names/tool_statuses/path/query/time filters.",
-			),
-		query: z
-			.union([query, z.array(query).min(1).max(RECALL_LIMITS.queries)])
-			.optional()
-			.describe(
-				"search or list_tool_calls. For search: plain keywords (words in one string must all match; an array searches alternatives and returns one deduplicated list). For list_tool_calls: a single keyword string matching summary or error message.",
-			),
-		narrator_id: reference
-			.optional()
-			.describe(
-				"Target conversation for actions other than list_conversations. Defaults to this conversation. Any different ID, including a subagent spawned by this conversation, requires all_narrators:true. Scheduled cross-conversation search/read_tool_call require this ID.",
-			),
+			.describe("Continue from the last tool call on the previous page."),
 		narrator_ids: z
 			.array(reference)
 			.min(1)
 			.max(RECALL_LIMITS.maxNarratorIds)
 			.optional()
 			.describe(
-				"search only. Search a targeted set of conversation IDs (max 20) instead of a single narrator_id or all conversations. Cannot combine with narrator_id. Any ID other than this conversation, subagents included, requires all_narrators:true.",
-			),
-		all_narrators: z
-			.boolean()
-			.optional()
-			.describe(
-				"Explicitly request cross-conversation scope (may require approval). Required to read any other conversation, spawned subagents included, and for list_conversations unless scope:subagents. This flag and all IDs/cursors are not data authorization. Omit for this conversation, including its inherited fork history.",
+				"Search up to 20 conversations instead of one. Set all_narrators:true for other conversations.",
 			),
 		sender_kinds: z
 			.array(z.enum(RECALL_SENDER_KINDS))
@@ -88,244 +83,127 @@ export const recallParameters = z
 			.max(RECALL_SENDER_KINDS.length)
 			.optional()
 			.describe(
-				"search/read_conversation only. Semantic speaker filter: human (confirmed human messages), agent (assistant or agent-to-agent messages), or system (system/runtime messages). Prefer this over roles/origins.",
+				`Filter by speaker: ${RECALL_SENDER_KINDS.map((kind) => JSON.stringify([kind])).join(", ")}.`,
 			),
 		sender_ids: z
 			.array(reference)
 			.min(1)
 			.max(RECALL_LIMITS.maxSenderIds)
 			.optional()
-			.describe(
-				"search/read_conversation only. Filter messages by specific human user ID (created_by) or agent narrator ID (author_narrator_id). Use overview to discover participant IDs.",
-			),
+			.describe('Pass a list of participant IDs from overview, e.g. ["<user_id>"].'),
 		roles: z
 			.array(z.enum(RECALL_ROLES))
 			.min(1)
 			.max(RECALL_ROLES.length)
 			.optional()
-			.describe(
-				"search/read_conversation only (advanced). Match stored protocol roles before limiting results. Prefer sender_kinds for semantic speaker filtering.",
-			),
+			.describe(`Match roles such as ["user"]. Values: ${RECALL_ROLES.join(", ")}.`),
 		origins: z
 			.array(z.enum(RECALL_ORIGINS))
 			.min(1)
 			.max(RECALL_ORIGINS.length)
 			.optional()
 			.describe(
-				"search/read_conversation only (advanced). Stored authorship: user, assistant, system, or unknown (NULL legacy provenance). user does not include unknown.",
+				`Match origins such as ["user"]. Values: ${RECALL_ORIGINS.join(", ")}. Use "unknown" for missing origins.`,
 			),
 		tool_names: z
 			.array(reference)
 			.min(1)
 			.max(RECALL_LIMITS.maxToolNames)
 			.optional()
-			.describe(
-				"list_tool_calls/read_conversation only. Filter by tool name(s), e.g. ['Bash','Edit','AskUserQuestion']. On read_conversation, implies include_tool_calls:true and returns only messages that invoked a matching tool.",
-			),
+			.describe('Filter by tool name, e.g. ["Bash", "Edit"].'),
 		tool_statuses: z
 			.array(z.enum(RECALL_TOOL_STATUSES))
 			.min(1)
 			.max(RECALL_TOOL_STATUSES.length)
 			.optional()
-			.describe(
-				"list_tool_calls only. Filter tool calls by execution status (e.g. ['fail'] to find failed calls).",
-			),
-		path: reference
-			.optional()
-			.describe(
-				"list_tool_calls only. Substring filter matching resolved_file_path or canonical_file_path.",
-			),
+			.describe(`Filter by status, e.g. ["fail"]. Values: ${RECALL_TOOL_STATUSES.join(", ")}.`),
+		path: reference.optional().describe("Match part of a file path."),
 		only_with_tools: z
 			.boolean()
 			.optional()
-			.describe(
-				"read_conversation only. When true, return only messages that have saved tool calls (implies include_tool_calls:true).",
-			),
+			.describe("Set true to show only messages with tool calls."),
 		group_by: z
 			.enum(RECALL_SEARCH_GROUP_BY)
 			.optional()
 			.describe(
-				"search only. none (default) returns a flat hit list; conversation groups hits by conversation (capped per conversation) so one long session does not crowd out others.",
+				`${RECALL_SEARCH_GROUP_BY.join(" | ")}. Use conversation to spread hits across sessions.`,
 			),
-		limit: z
-			.number()
-			.int()
-			.min(1)
-			.max(RECALL_LIMITS.maxResults)
-			.optional()
-			.describe(
-				"Maximum items returned, default 20, max 50. For search this is the TOTAL across alternative queries, not per query. For list_conversations/list_tool_calls/read_conversation this is a strict page size.",
-			),
-		sort: z
-			.enum(["relevance", "newest", "oldest", ...RECALL_CONVERSATION_SORTS])
-			.optional()
-			.describe(
-				"search: relevance (default), newest, or oldest. list_conversations: recent_activity (default) or created.",
-			),
-		message_id: reference
-			.optional()
-			.describe(
-				"For read_message (or use message_ids for up to 5); optional anchor for read_conversation (defaults to direction:around). Copy a message ID from Recall results; it must belong to the target conversation's history.",
-			),
+		sort: z.enum([...RECALL_SEARCH_SORTS, ...RECALL_CONVERSATION_SORTS]).optional(),
 		message_ids: z
 			.array(reference)
 			.min(1)
 			.max(RECALL_LIMITS.maxBatchIds)
 			.optional()
-			.describe(
-				"read_message only. Batch read up to 5 message IDs in one call sharing the max_chars budget. Cannot combine with message_id or offset.",
-			),
+			.describe('Pass up to 5 IDs as a list instead of message_id, e.g. ["<id1>","<id2>"].'),
 		direction: z
-			.enum(["older", "newer", "around"])
+			.enum(RECALL_DIRECTIONS)
 			.optional()
 			.describe(
-				"read_conversation only. older starts at the latest page; newer starts at the earliest page. around requires message_id and cannot use cursor. Output is always chronological. Default around with message_id, otherwise older.",
+				`${RECALL_DIRECTIONS.join(" | ")}. Start at the end with older, at the beginning with newer, or at message_id with around.`,
 			),
 		cursor: z
 			.union([
-				z
-					.object({
-						seq: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
-						messageId: reference,
-					})
-					.strict(),
+				z.strictObject({
+					seq: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+					messageId: reference,
+				}),
 				z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
 			])
 			.optional()
-			.describe(
-				"read_conversation only. Copy the complete {seq,messageId} object from olderCursor/newerCursor, with direction:older/newer. messageId breaks sequence ties so no messages are skipped. Legacy integer boundaries exclude the whole sequence; prefer returned objects. Do not combine with message_id or around.",
-			),
+			.describe("Continue before or after {seq,messageId} using direction."),
 		include_tool_calls: z
 			.boolean()
 			.optional()
-			.describe(
-				"read_conversation only, default false. Include saved tool IDs and short summaries when investigating execution or question answers; otherwise omit to keep the transcript quiet.",
-			),
-		tool_call_id: reference
-			.optional()
-			.describe(
-				"read_tool_call only (or use tool_call_ids for up to 5). Use the toolUseId returned in list_tool_calls, search hits, or conversation tool summaries.",
-			),
+			.describe("Set true to include tool names, IDs and summaries."),
 		tool_call_ids: z
 			.array(reference)
 			.min(1)
 			.max(RECALL_LIMITS.maxBatchIds)
 			.optional()
-			.describe(
-				"read_tool_call only. Batch read up to 5 toolUseIds in one call sharing the max_chars budget. Cannot combine with tool_call_id or offset.",
-			),
+			.describe("Pass a list of up to 5 toolUseIds instead of tool_call_id."),
 		part: z
-			.enum(["both", "input", "output"])
+			.enum(RECALL_TOOL_PARTS)
 			.optional()
-			.describe(
-				"read_tool_call only, default both. Choose input for saved arguments/questions/answers or output for results. Each field has its own continuation offset.",
-			),
+			.describe(`${RECALL_TOOL_PARTS.join(" | ")}. Default: ${RECALL_TOOL_PARTS[0]}.`),
 		offset: z
 			.number()
 			.int()
 			.min(0)
 			.max(Number.MAX_SAFE_INTEGER)
 			.optional()
-			.describe(
-				"read_message/read_tool_call only (single-item reads). Zero-based Unicode code-point offset, default 0. Copy nextOffset from the previous page; it is not a byte or UTF-16 offset.",
-			),
+			.describe("Start at this character in a single record, counting from 0."),
 		max_chars: z
 			.number()
 			.int()
 			.min(1)
 			.max(RECALL_LIMITS.maxPageChars)
 			.optional()
-			.describe(
-				"read_message/read_tool_call only. Characters per body/field page (or shared across batch items), default 8000, max 20000.",
-			),
+			.describe("Limit the text returned (default 8000 characters, up to 20000)."),
 		from: z
 			.string()
 			.trim()
 			.min(1)
 			.max(64)
 			.optional()
-			.describe(
-				"list_conversations/list_tool_calls/search/read_conversation only. Inclusive lower time bound: ISO timestamp or YYYY-MM-DD. Date-only bounds are UTC. list_conversations bounds conversation creation time, whatever its sort.",
-			),
+			.describe("Start date or timestamp in UTC, inclusive."),
 		to: z
 			.string()
 			.trim()
 			.min(1)
 			.max(64)
 			.optional()
-			.describe(
-				"list_conversations/list_tool_calls/search/read_conversation only. Inclusive upper time bound: ISO timestamp or YYYY-MM-DD (through end of that UTC date).",
-			),
+			.describe("End date or timestamp in UTC, inclusive."),
 		time_range: z
 			.string()
 			.trim()
 			.min(1)
 			.max(32)
 			.optional()
-			.describe(
-				"list_conversations/list_tool_calls/search/read_conversation only. Relative time window such as 24h, 7d, 2w, 1mo. Use this OR from/to, not both.",
-			),
+			.describe('Use a relative period like "24h" or "7d" instead of from and to.'),
 	})
-	.strict()
 	.superRefine((args, context) => {
 		const fail = (key: string, message: string) =>
 			context.addIssue({ code: "custom", path: [key], message });
-		const allowed: Record<typeof args.action, ReadonlySet<string>> = {
-			overview: new Set([]),
-			list_conversations: new Set([
-				"title",
-				"scope",
-				"sort",
-				"limit",
-				"conversation_cursor",
-				"from",
-				"to",
-				"time_range",
-			]),
-			list_tool_calls: new Set([
-				"tool_names",
-				"tool_statuses",
-				"path",
-				"query",
-				"limit",
-				"tool_call_cursor",
-				"from",
-				"to",
-				"time_range",
-			]),
-			search: new Set([
-				"query",
-				"narrator_ids",
-				"sender_kinds",
-				"sender_ids",
-				"roles",
-				"origins",
-				"group_by",
-				"limit",
-				"sort",
-				"from",
-				"to",
-				"time_range",
-			]),
-			read_conversation: new Set([
-				"sender_kinds",
-				"sender_ids",
-				"roles",
-				"origins",
-				"tool_names",
-				"only_with_tools",
-				"limit",
-				"message_id",
-				"direction",
-				"cursor",
-				"include_tool_calls",
-				"from",
-				"to",
-				"time_range",
-			]),
-			read_message: new Set(["message_id", "message_ids", "offset", "max_chars"]),
-			read_tool_call: new Set(["tool_call_id", "tool_call_ids", "part", "offset", "max_chars"]),
-		};
 		for (const [key, value] of Object.entries(args)) {
 			if (
 				value !== undefined &&
@@ -334,6 +212,37 @@ export const recallParameters = z
 			)
 				fail(key, `${key} is not used by ${args.action}; remove it.`);
 		}
+		if (args.action === "help") {
+			if (args.narrator_id !== undefined || args.all_narrators !== undefined)
+				fail("action", "Help is local. Omit conversation selectors.");
+			if (
+				args.query !== undefined &&
+				(typeof args.query !== "string" || !Object.hasOwn(examples, args.query))
+			)
+				fail("query", "For help, supply one action name or omit query for the index.");
+		}
+		if (args.sort && !sortsFor(args.action).includes(args.sort))
+			fail("sort", `For ${args.action}, use ${sortsFor(args.action).join(" | ")}.`);
+		if (args.action === "dialogue") {
+			if (args.all_narrators && !args.narrator_id)
+				fail(
+					"narrator_id",
+					"Choose one conversation, or use action:search to search across conversations.",
+				);
+			if (args.query && (args.message_id || args.direction || args.cursor !== undefined))
+				fail("query", "Use a query, a message_id, or a page cursor, not a combination.");
+			if (args.query && args.limit && args.limit > RECALL_LIMITS.maxBatchIds)
+				fail("limit", "Dialogue expands up to 5 hits. Use action:search for a longer list.");
+			if (args.sort && !args.query)
+				fail("sort", "Use sort with a keyword query. To browse chronologically, use direction.");
+			if (args.max_chars !== undefined && args.max_chars < 512)
+				fail("max_chars", "Allow at least 512 characters for dialogue.");
+			if (
+				args.message_id &&
+				(args.sender_ids || args.sender_kinds || args.from || args.to || args.time_range)
+			)
+				fail("message_id", "Use message_id alone for context, without speaker or time filters.");
+		}
 		if (args.action === "list_conversations") {
 			if (args.narrator_id) fail("narrator_id", "list_conversations does not accept narrator_id.");
 			if (args.scope !== "subagents" && args.all_narrators !== true)
@@ -341,8 +250,6 @@ export const recallParameters = z
 					"all_narrators",
 					"list_conversations requires all_narrators:true (may require approval), except with scope:subagents.",
 				);
-			if (args.sort && !["recent_activity", "created"].includes(args.sort))
-				fail("sort", "list_conversations sort must be recent_activity or created.");
 		}
 		if (args.action === "list_tool_calls") {
 			if (Array.isArray(args.query))
@@ -351,8 +258,6 @@ export const recallParameters = z
 		if (args.action === "search") {
 			if (args.query === undefined)
 				fail("query", "search requires query. To browse without keywords, use read_conversation.");
-			if (args.sort && !["relevance", "newest", "oldest"].includes(args.sort))
-				fail("sort", "search sort must be relevance, newest, or oldest.");
 			if (args.narrator_id && args.narrator_ids)
 				fail("narrator_ids", "Use either narrator_id or narrator_ids, not both.");
 		}
@@ -377,7 +282,7 @@ export const recallParameters = z
 		}
 		if (args.time_range && (args.from || args.to))
 			fail("time_range", "Use either time_range or from/to, not both.");
-		if (args.action === "read_conversation") {
+		if (args.action === "read_conversation" || args.action === "dialogue") {
 			if (args.message_id && args.cursor !== undefined)
 				fail("cursor", "Use a message_id anchor or a sequence cursor, not both.");
 			if (args.direction === "around" && !args.message_id)
@@ -391,3 +296,244 @@ export const recallParameters = z
 	});
 
 export type RecallArguments = z.infer<typeof recallParameters>;
+const allowed: Record<RecallArguments["action"], ReadonlySet<string>> = {
+	help: new Set(["query"]),
+	dialogue: new Set([
+		"query",
+		"message_id",
+		"limit",
+		"sender_kinds",
+		"sender_ids",
+		"sort",
+		"direction",
+		"cursor",
+		"max_chars",
+		"from",
+		"to",
+		"time_range",
+	]),
+	overview: new Set([]),
+	list_conversations: new Set([
+		"title",
+		"scope",
+		"sort",
+		"limit",
+		"conversation_cursor",
+		"from",
+		"to",
+		"time_range",
+	]),
+	list_tool_calls: new Set([
+		"tool_names",
+		"tool_statuses",
+		"path",
+		"query",
+		"limit",
+		"tool_call_cursor",
+		"from",
+		"to",
+		"time_range",
+	]),
+	search: new Set([
+		"query",
+		"narrator_ids",
+		"sender_kinds",
+		"sender_ids",
+		"roles",
+		"origins",
+		"group_by",
+		"limit",
+		"sort",
+		"from",
+		"to",
+		"time_range",
+	]),
+	read_conversation: new Set([
+		"sender_kinds",
+		"sender_ids",
+		"roles",
+		"origins",
+		"tool_names",
+		"only_with_tools",
+		"limit",
+		"message_id",
+		"direction",
+		"cursor",
+		"include_tool_calls",
+		"from",
+		"to",
+		"time_range",
+	]),
+	read_message: new Set(["message_id", "message_ids", "offset", "max_chars"]),
+	read_tool_call: new Set(["tool_call_id", "tool_call_ids", "part", "offset", "max_chars"]),
+};
+
+// The provider sees one small entry point. Old flat calls and saved page hints
+// pass through the same strict contract. Never nest permission-relevant scope.
+const {
+	query: keywords,
+	message_id,
+	limit,
+	action,
+	tool_call_id,
+	narrator_id,
+	all_narrators,
+	scope,
+	...advanced
+} = recallParameters.shape;
+const examples = {
+	dialogue: {
+		task: "Find user messages from the last week",
+		input: { query: "layout", options: { sender_kinds: ["human"], time_range: "7d" } },
+		tip: 'Use {} for recent messages or {"message_id":"<id>"} for context. A speaker filter selects matches, not the surrounding messages.',
+	},
+	read_message: {
+		task: "Read the original message",
+		input: { action: "read_message", message_id: "<message_id>" },
+	},
+	read_tool_call: {
+		task: "Inspect a tool call",
+		input: { action: "read_tool_call", tool_call_id: "<toolUseId>" },
+	},
+	overview: { task: "See participants and key events", input: { action: "overview" } },
+	list_conversations: {
+		task: "Find project conversations by title",
+		tip: `Scope: ${RECALL_CONVERSATION_SCOPES.map((value) => JSON.stringify(value)).join(" | ")}. Set all_narrators:true unless listing your own subagents. Dates filter by creation time.`,
+		input: {
+			action: "list_conversations",
+			scope: "project",
+			all_narrators: true,
+			options: { title: "layout" },
+		},
+	},
+	list_tool_calls: {
+		task: "Find failed file edits",
+		tip: "Use query to match text in a call summary or error. Use read_tool_call with the toolUseId to inspect a result.",
+		input: {
+			action: "list_tool_calls",
+			options: { tool_names: ["Edit"], tool_statuses: ["fail"], path: "src/" },
+		},
+	},
+	search: {
+		task: "List individual matches, oldest first",
+		tip: "Use all_narrators:true without a narrator_id to search across conversations.",
+		input: { action: "search", query: "layout", options: { sort: "oldest" } },
+	},
+	read_conversation: {
+		task: "Read the timeline from the start",
+		input: { action: "read_conversation", options: { direction: "newer" } },
+	},
+} satisfies Record<
+	Exclude<RecallArguments["action"], "help">,
+	{ task: string; input: Record<string, unknown>; tip?: string }
+>;
+const options = z.strictObject(advanced);
+const entry = z.strictObject({
+	query: keywords,
+	message_id,
+	limit,
+	action: action
+		.optional()
+		.describe("search lists hits without context. read_conversation includes system messages."),
+	tool_call_id,
+	narrator_id,
+	all_narrators,
+	scope,
+	options: options
+		.optional()
+		.describe(
+			[
+				`Messages: ${JSON.stringify(examples.dialogue.input.options)}`,
+				`With keywords: ${JSON.stringify(examples.search.input.options)}`,
+				`From the start: ${JSON.stringify(examples.read_conversation.input.options)}`,
+				`list_conversations: ${JSON.stringify(examples.list_conversations.input.options)}`,
+				`list_tool_calls: ${JSON.stringify(examples.list_tool_calls.input.options)}`,
+			].join("\n"),
+		),
+});
+
+// Expose the filters used in the examples with their actual types and enums.
+// Other options are discoverable via help and still validated by the strict schema.
+export function recallInputSchema() {
+	const schema = zodToJsonSchema(entry);
+	const { options } = schema.properties as { options: Record<string, unknown> };
+	const visible = [
+		"sender_kinds",
+		"time_range",
+		"sort",
+		"direction",
+		"title",
+		"tool_names",
+		"tool_statuses",
+		"path",
+		"part",
+	] as const satisfies readonly (keyof typeof advanced)[];
+	options.additionalProperties = true;
+	options.properties = Object.fromEntries(
+		visible.map((key) => {
+			const type = zodToJsonSchema(advanced[key].unwrap());
+			if (key === "sort")
+				type.description = `${RECALL_CONVERSATION_SORTS.join(" and ")} are for list_conversations only.`;
+			if (key === "direction") type.description = "around requires message_id.";
+			if (key === "sender_kinds")
+				type.description = "Use search or read_conversation for system messages.";
+			if (key === "part") type.description = "read_tool_call only.";
+			return [key, type];
+		}),
+	);
+	return schema;
+}
+
+export function recallCall(input: Record<string, unknown>) {
+	const base: Record<string, unknown> = Object.create(null);
+	const extra: Record<string, unknown> = {};
+	for (const [key, value] of Object.entries(input)) {
+		if (value === undefined) continue;
+		if (Object.hasOwn(advanced, key)) extra[key] = value;
+		else base[key] = value;
+	}
+	return Object.keys(extra).length ? { ...base, options: extra } : base;
+}
+
+export const recallToolParameters = z.preprocess(
+	(raw) => {
+		if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+		const input = { ...raw } as Record<string, unknown>;
+		// Gateways may add the registry's literal dummy to all-optional tools.
+		if (input.confirm === true) delete input.confirm;
+		return Object.hasOwn(input, "options") ? input : recallCall(input);
+	},
+	entry.transform(({ options, ...base }) => ({ ...base, ...options })).pipe(recallParameters),
+);
+
+export function recallExample(action: unknown) {
+	if (typeof action !== "string" || !Object.hasOwn(examples, action)) return;
+	return examples[action as keyof typeof examples].input;
+}
+
+/** Describe the task first; the examples also supply the common filters in the declaration. */
+export function recallHelp(topic: RecallArguments["query"]) {
+	const lines: string[] = [];
+	for (const [name, example] of Object.entries(examples)) {
+		if (topic && topic !== name) continue;
+		lines.push(`${example.task}: ${JSON.stringify(example.input)}`);
+		if (!topic) continue;
+		if ("tip" in example) lines.push(example.tip);
+		const fields = allowed[name as keyof typeof examples];
+		for (const [key, field] of Object.entries(advanced)) {
+			if (!fields.has(key)) continue;
+			let usage = field.description;
+			if (key === "sort") {
+				const values = sortsFor(name);
+				usage = `${values.join(" | ")}. Default: ${values[0]}.`;
+			}
+			if (key === "sender_kinds" && name === "dialogue")
+				usage += " For system messages, use search or read_conversation.";
+			if (key === "max_chars" && name === "dialogue")
+				usage = "Limit the whole response to 512–20000 characters (default 8000).";
+			lines.push(`options.${key}: ${usage}`);
+		}
+	}
+	if (!topic) lines.push('Show filters for an action: {"action":"help","query":"list_tool_calls"}');
+	return lines.join("\n");
+}
