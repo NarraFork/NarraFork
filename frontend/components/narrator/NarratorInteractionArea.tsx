@@ -196,7 +196,12 @@ function ModelTraceInteraction({
 	return (
 		<Box
 			p="xs"
-			style={{ flexShrink: 0, borderTop: "1px solid var(--mantine-color-default-border)" }}
+			style={{
+				display: "grid",
+				gap: "var(--mantine-spacing-xs)",
+				flexShrink: 0,
+				borderTop: "1px solid var(--mantine-color-default-border)",
+			}}
 		>
 			{sampling && (
 				<Group gap="xs" justify="center" role="status">

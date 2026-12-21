@@ -289,15 +289,19 @@ test.each(["write revoked", "read revoked", "source deleted"])(
 test("parallel calibration updates one bounded card without ordinary chat streams or duplicate answers", async () => {
 	const resume = Promise.withResolvers<void>();
 	const live = Promise.withResolvers<NonNullable<FrameMessage["message"]>>();
-	const answer = "x".repeat(500);
+	const answer = "123, ".repeat(100);
+	const nextChunk = Promise.withResolvers<void>();
+	const advanced = Promise.withResolvers<NonNullable<FrameMessage["message"]>>();
 	let sample = 0;
 	chat.mockImplementation(async function* () {
 		const current = ++sample;
 		yield {
-			text: `${current}:${answer}`,
+			text: `${answer}${current}`,
 			messageId: `upstream-${current}`,
 			usage: { inputTokens: current, completionTokens: 10 + current },
 		};
+		await nextChunk.promise;
+		yield { text: `9, ${current}42` };
 		await resume.promise;
 	});
 	onFrame = ({ message }) => {
@@ -305,8 +309,11 @@ test("parallel calibration updates one bounded card without ordinary chat stream
 			message?.contentJson?.[0]?.sampleProgress?.every(
 				(slot) => slot.state === "running" && slot.text,
 			)
-		)
-			live.resolve(message);
+		) {
+			if (message.contentJson[0]?.sampleProgress?.every((slot) => slot.numberCount === 102))
+				advanced.resolve(message);
+			else live.resolve(message);
+		}
 	};
 	await launch({ calibrate: true });
 	const visible = await live.promise;
@@ -318,6 +325,15 @@ test("parallel calibration updates one bounded card without ordinary chat stream
 	expect(visible.contentJson?.[0]?.sampleProgress?.map((slot) => slot.text?.length)).toEqual([
 		120, 120, 120,
 	]);
+	expect(visible.contentJson?.[0]?.sampleProgress?.map((slot) => slot.numberCount)).toEqual([
+		101, 101, 101,
+	]);
+	nextChunk.resolve();
+	const next = await advanced.promise;
+	expect(next.id).toBe(visible.id);
+	expect(next.contentJson?.[0]?.sampleProgress?.map((slot) => slot.text)).toEqual(
+		[1, 2, 3].map((i) => `${answer}${i}9, ${i}42`.slice(-120)),
+	);
 	resume.resolve();
 	await finished.promise;
 	const requests = await db.query.apiRequests.findMany({ where: eq(apiRequests.narratorId, id) });
@@ -331,7 +347,11 @@ test("parallel calibration updates one bounded card without ordinary chat stream
 	expect(readTestMessageContent(sqlite, visible.id)).toMatchObject([
 		{
 			decision: "partial",
-			sampleProgress: Array.from({ length: 3 }, () => ({ state: "complete", attempt: 1 })),
+			sampleProgress: Array.from({ length: 3 }, () => ({
+				state: "complete",
+				attempt: 1,
+				numberCount: 102,
+			})),
 		},
 	]);
 	expect(getStreamingSnapshot(id)).toBeUndefined();

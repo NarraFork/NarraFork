@@ -447,21 +447,23 @@ export function useNarratorSend(options: UseNarratorSendOptions): UseNarratorSen
 	const startModelTrace = useCallback(
 		async (command: string) => {
 			const args = command.trim().toLowerCase().split(/\s+/).slice(1);
-			const flags = new Set(
-				args.map((flag) => (flag === "-f" ? "--fork" : flag === "-c" ? "--calibrate" : flag)),
-			);
+			const aliases = new Map([
+				["-f", "--fork"],
+				["-c", "--calibrate"],
+				["-s", "--single"],
+			]);
+			const flags = new Set(args.map((flag) => aliases.get(flag) ?? flag));
 			if (
 				flags.size !== args.length ||
-				[...flags].some((flag) => flag !== "--fork" && flag !== "--calibrate")
+				(flags.has("--single") && flags.has("--calibrate")) ||
+				[...flags].some((flag) => !["--fork", "--calibrate", "--single"].includes(flag))
 			) {
 				throw new Error(t("modelTraceUsage"));
 			}
-			const result = flags.size
-				? await api.startModelTrace(narratorId, {
-						fork: flags.has("--fork"),
-						calibrate: flags.has("--calibrate"),
-					})
-				: await api.startModelTrace(narratorId);
+			const result = await api.startModelTrace(narratorId, {
+				fork: flags.has("--fork"),
+				calibrate: !flags.has("--single"),
+			});
 			if (!isCurrentSendScope()) return;
 			if (onModelTraceStarted) onModelTraceStarted(result.id);
 			else navigateToNarrator(result.id);

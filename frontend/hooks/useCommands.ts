@@ -88,8 +88,8 @@ function useSlashMenuItems({
 					name: "modeltrace",
 					prompt: "",
 					description: localize(
-						"Sample the model fingerprint. --fork reuses the conversation prefix; --calibrate takes three samples.",
-						"采样模型指纹。--fork 复用当前会话前缀；--calibrate 采样三次。",
+						"Sample the model fingerprint three times by default. -s/--single takes one sample; -f/--fork reuses the conversation prefix.",
+						"默认采样三次模型指纹。-s/--single 只采样一次；-f/--fork 复用当前会话前缀。",
 					),
 					source: "builtin",
 					type: "command" as const,
