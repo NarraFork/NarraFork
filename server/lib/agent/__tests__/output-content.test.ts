@@ -102,9 +102,9 @@ describe("output content lifecycle", () => {
 		}
 		// The first switch makes reasoning real before text shows; the rest waits.
 		expect(checkpoints).toBe(1);
-		expect(blocks(content.flush()).map((block) => [block.type, block.text])).toEqual([
-			["reasoning", "r".repeat(500)],
-			["text", "t".repeat(500)],
+		expect(blocks(content.flush())).toEqual([
+			expect.objectContaining({ type: "reasoning", text: "r".repeat(500) }),
+			expect.objectContaining({ type: "text", text: "t".repeat(500) }),
 		]);
 	});
 
