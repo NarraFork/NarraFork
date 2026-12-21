@@ -2,6 +2,7 @@ import { api } from "@frontend/lib/api";
 import { copyTextToClipboard } from "@frontend/lib/clipboard";
 import { saveBlobAsFile } from "@frontend/lib/file-download";
 import { formatFullLocaleDateTime } from "@frontend/lib/format";
+import { formatLocaleNumber } from "@frontend/lib/intl-format";
 import {
 	Button,
 	Group,
@@ -28,7 +29,7 @@ const QUERY_KEY = ["diagnostics", "main-thread"] as const;
 const STALLS_SHOWN = 10;
 const ROWS_SHOWN = 10;
 
-const ms = (value: number) => `${Math.round(value).toLocaleString()} ms`;
+const ms = (value: number) => `${formatLocaleNumber(Math.round(value))} ms`;
 
 /** "What blocked it" in one line: the measured callback, else the sampled frame. */
 function useStallCause() {
@@ -241,7 +242,7 @@ export function MainThreadProfilerCard() {
 							{composition.entries.slice(0, ROWS_SHOWN).map((row) => (
 								<Table.Tr key={`${row.kind} ${row.label}`}>
 									<Table.Td>{row.label}</Table.Td>
-									<Table.Td ta="right">{row.count.toLocaleString()}</Table.Td>
+									<Table.Td ta="right">{formatLocaleNumber(row.count)}</Table.Td>
 									<Table.Td ta="right">{ms(row.syncMs)}</Table.Td>
 									<Table.Td ta="right">{ms(row.maxSyncMs)}</Table.Td>
 									<Table.Td ta="right">{ms(row.sqlMs)}</Table.Td>
@@ -250,7 +251,7 @@ export function MainThreadProfilerCard() {
 							{composition.narrators.slice(0, 5).map((row) => (
 								<Table.Tr key={row.narratorId}>
 									<Table.Td>{t("mainThreadNarrator", { id: row.narratorId })}</Table.Td>
-									<Table.Td ta="right">{row.count.toLocaleString()}</Table.Td>
+									<Table.Td ta="right">{formatLocaleNumber(row.count)}</Table.Td>
 									<Table.Td ta="right">{ms(row.syncMs)}</Table.Td>
 									<Table.Td />
 									<Table.Td ta="right">{ms(row.sqlMs)}</Table.Td>
