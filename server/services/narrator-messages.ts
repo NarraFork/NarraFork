@@ -2591,11 +2591,17 @@ interface SubagentActivityOwner {
  * dashboard activity cards' snapshot. Same bounded projection as a subagent
  * card's recent calls: never reads `input_json` or outputs into JS.
  */
+/**
+ * The newest tool rows of each narrator, for activity cards. On SQLite this runs in a
+ * database read worker: a WebSocket subscription can ask for a hundred narrators at
+ * once, and running one query per narrator on the main thread held it for seconds.
+ */
 export function loadRecentToolCallActivity(
 	narratorIds: string[],
 	limit: number,
+	signal?: AbortSignal,
 ): Promise<Map<string, SubagentActivityToolCall[]>> {
-	return loadLatestSubagentToolCalls(narratorIds, limit);
+	return loadHistorySubagentToolCalls(narratorIds, signal, undefined, limit);
 }
 
 async function loadLatestSubagentToolCalls(
@@ -2649,6 +2655,7 @@ async function loadHistorySubagentToolCalls(
 	narratorIds: string[],
 	signal?: AbortSignal,
 	deadlineAt?: number,
+	limit = SUBAGENT_ACTIVITY_LIMIT,
 ): Promise<Map<string, SubagentActivityToolCall[]>> {
 	if (!narratorIds.length) return new Map();
 	assertDisplayReadActive(signal, deadlineAt);
@@ -2657,12 +2664,12 @@ async function loadHistorySubagentToolCalls(
 		activeDatabaseBackend === "postgres" ||
 		(process.env.NODE_ENV === "test" && sqlite.filename === ":memory:")
 	)
-		return loadLatestSubagentToolCalls(narratorIds);
+		return loadLatestSubagentToolCalls(narratorIds, limit);
 	if (!sqlite.filename || sqlite.filename === ":memory:" || sqlite.inTransaction)
 		throw new WorkersUnavailableError("requires_committed_file");
 	const rows = await runReadTask<SubagentActivityRows>(
 		sqlite.filename,
-		{ kind: "subagentActivity", narratorIds },
+		{ kind: "subagentActivity", narratorIds, limit },
 		{ signal, timeoutMs: deadlineAt === undefined ? 15_000 : Math.max(1, deadlineAt - Date.now()) },
 	);
 	assertDisplayReadActive(signal, deadlineAt);
