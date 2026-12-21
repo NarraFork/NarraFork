@@ -259,7 +259,7 @@ for (const [name, useList] of [
 										question: q("a", { awaited: true }),
 									}),
 								);
-								expect(decodeURIComponent(favicon.href)).toContain("#fab005");
+								expect(decodeURIComponent(favicon.href)).toContain("#fdb500");
 								// This is the ONLY terminal frame, just as the server sends it.
 								await act(async () =>
 									narratorWSManager.dispatchLocalFrame({

@@ -75,7 +75,7 @@ keywords:
   - 设置导航
   - settings-nav
 status: draft
-verified_at: d42df3d140b7e52ac9e879c7f18086b4be3b63a3
+verified_at: 33c10885ca8a8744f5a1e4faac7ab65bfe7630b4
 ---
 # 应用框架与路由
 
@@ -109,7 +109,7 @@ verified_at: d42df3d140b7e52ac9e879c7f18086b4be3b63a3
 - `frontend/components/nav/`：`RecentTabs`（最近标签树，支持拖拽/文件夹）、`NavBottomBar`、`WorkspaceSwitcher`。
 
 ## 改它时
-- `NavTopSection` 的搜索、新会话、项目用 `nf-nav-page` 显示活动侧线，最近项则没有侧线；两者的活动标题由 `nf-nav-title` 加粗（`styles/nav-collapsed.css`），不改当前路由判定与折叠裁切。
+- `NavTopSection` 的搜索、新会话、项目用 Mantine 10 的 `NavLink variant="rail"` 显示活动侧线，最近项则没有侧线；两者的活动标题由 `nf-nav-title` 加粗（`styles/nav-collapsed.css`），不改当前路由判定与折叠裁切。
 - 加侧栏导航项：在 `shared/nav-layout.ts:CUSTOMIZABLE_NAV_IDS` 加 id，`nav-items.tsx` 的 `Record<CustomizableNavId, …>` 会在编译期要求补展示项；服务端校验器从同一列表派生，不用另改；`hooks/nav-layout.test.ts` 覆盖合并规则（漏项会静默丢失，所以逻辑拆成纯函数测）。
 - 按服务器开关隐藏一个侧栏项：把它加进 `useNavLayout` 的 `hidden` 集合，不要从布局里删；保存走 `restoreWithheldNavEntries`，否则用户一重排就丢了它的位置。
 - 加页面：新建 `frontend/routes/` 下文件，在 `lib/i18n.ts:getRouteNamespaces` 登记命名空间；`tests/frontend/app-shell-i18n-namespaces.test.ts` 断言登录后路径都含外壳命名空间。`routeTree.gen.ts` 不入库，不要手改。

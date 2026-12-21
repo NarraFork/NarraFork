@@ -467,6 +467,12 @@ test.each([
 		expected: ["#123456", "#abcdef", "#12345678"],
 	},
 	{
+		name: "Mantine 10 OKLCH",
+		scheme: "dark" as const,
+		values: ["oklch(0.2 0 0)", "oklch(0.83 0 0)", "oklch(0.65 0 0)"],
+		expected: ["#161616", "#c7c7c7", "#8f8f8f"],
+	},
+	{
 		name: "invalid CSS fallback",
 		scheme: "dark" as const,
 		values: ["invalid", "var(--missing)", ""],

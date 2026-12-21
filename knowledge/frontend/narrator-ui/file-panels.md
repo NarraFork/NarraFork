@@ -28,7 +28,7 @@ keywords:
   - tree-patch
   - editor-draft-store
 status: draft
-verified_at: 2c639f086aef21d60357f1e002e62767938833e8
+verified_at: 59f8fb17055c85dffb6afb6b7d90a4360683db42
 ---
 # 文件面板
 
@@ -64,6 +64,7 @@ verified_at: 2c639f086aef21d60357f1e002e62767938833e8
 - `file-tree/useFileTree.ts`、`tree-store.ts`、`tree-patch.ts`。
 
 ## 改它时
+- 文件树、压缩包和结构化数据预览走 Mantine 10 的 `Tree store={...}`，自定义行通过 `RenderTreeNodePayload.store` 操作展开。编辑器主题将 Mantine OKLCH 色转成 Monaco 所需的十六进制值。
 - 编辑器/Monaco 相关改动遵守 Worker 隔离：不得给 Worker 失败加主线程回退；`monaco-worker-policy.test.ts`、`editor-worker-client.test.ts`、`editor-worker-pool.test.ts` 覆盖故障路径。
 - 升级 Monaco 版本必须同步 `MONACO_WORKER_POLICY_VERSION` 与私有 API 适配，否则编辑器拒绝启动。
 - 改 `shared/editor-document.ts` 限额要同步服务端编辑会话路由（未核实具体路径）。

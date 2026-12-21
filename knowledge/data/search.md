@@ -39,7 +39,7 @@ keywords:
   - unranked
   - sender_kinds
 status: draft
-verified_at: 9f5c7dadbaa590637c38c2b0e502cc662c8be94e
+verified_at: cb0a7e7aece17f7bb7d1f2728c65ea51e1de8a3d
 ---
 # 全文搜索
 
@@ -82,6 +82,7 @@ verified_at: 9f5c7dadbaa590637c38c2b0e502cc662c8be94e
 - `server/lib/validators/search.ts`：查询参数 schema。
 
 ## 改它时
+- `SearchFilterBar` 项目筛选输入框只拦截普通按键，Escape 需传到 Mantine 菜单的关闭处理器。
 - 加一个可搜索的实体（新 FTS 表）：`fts.ts` 的建表与触发器 + `FTS_INDEX_TABLES`，PG 侧同步 `pg-fts.ts` 的影子表；`search/port.ts` 加方法后，`sqlite-store.ts` 与 `postgres-store.ts` 两边都要实现。
 - `search/__tests__/search-backend-contract.test.ts` 会拦：端口方法没有生产调用点、业务层出现 FTS5 查询文本、业务层直接引入 `bun:sqlite`、端口方法不返回 Promise、默认后端不是 SQLite、postgres 后端在客户端未绑定时没有 fail-closed。
 - 新增 SQLite 专有 SQL 要登记到 `server/db/sqlite-dialect-inventory.guard.test.ts` 的 `DIALECT_INVENTORY`；FTS 行为分别由 `server/db/fts*.test.ts`、`db/__tests__/pg-fts.test.ts`、`search/sqlite-worker-runner.test.ts` 覆盖。

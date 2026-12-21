@@ -115,6 +115,9 @@ export function repairMissingSettingsBranches(): void {
 	}
 }
 
+// Keep browser shims out of the server tests (and their startup path).
+if (Bun.main.endsWith(".test.tsx")) await import("./linkedom-mantine");
+
 beforeEach(repairMissingSettingsBranches);
 
 afterEach(() => {

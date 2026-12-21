@@ -43,7 +43,7 @@ keywords:
   - Notification 工具
   - test-dingtalk
 status: draft
-verified_at: 96bebdc5cfb5b82c18e1982df38d562820f8e3d9
+verified_at: 33c10885ca8a8744f5a1e4faac7ab65bfe7630b4
 ---
 # 通知与注意力
 
@@ -76,6 +76,7 @@ verified_at: 96bebdc5cfb5b82c18e1982df38d562820f8e3d9
 ## 从哪读起
 - `server/services/notification-fanout.ts`：事件到通知行。
 - `server/services/notification-center-service.ts`：记录、列表、未读数、已读。
+- `NotificationCenterDrawer` 点击聊天通知时调用 `navigateToChatRoom`。目标已打开时只跳过导航，仍标为已读并关闭抽屉。
 - `server/services/human-attention-service.ts`：注意力收件箱。
 - `server/services/notification-service.ts`：外部 IM 提醒。
 - 测试：`server/services/__tests__/notification-*.test.ts`、`human-attention-*.test.ts`。

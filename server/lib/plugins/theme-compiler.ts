@@ -841,6 +841,7 @@ function buildDeclarations(
 	}
 
 	if (tokens.body && isSafeColor(tokens.body)) {
+		declarations.push(`--mantine-color-surface-page: ${tokens.body};`);
 		declarations.push(`--mantine-color-body: ${tokens.body};`);
 	}
 	if (tokens.text && isSafeColor(tokens.text)) {
