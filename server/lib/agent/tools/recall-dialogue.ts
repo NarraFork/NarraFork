@@ -51,10 +51,25 @@ function interaction(tool: Interaction) {
 }
 
 const CONTEXT_ROW_CHARS = 500;
+
+/** Split space evenly, satisfying shorter requests first and returning unused
+ * space to longer ones. Only the allocation is sorted, never the excerpts. */
+function fitExcerpts(parts: string[], budget: number): string[] {
+	const grants = parts.map(length);
+	const order = parts.map((_, i) => i).sort((a, b) => grants[a] - grants[b]);
+	for (const [rank, i] of order.entries()) {
+		const share = Math.floor(budget / (parts.length - rank));
+		// Don't spend the last few characters on a bare quote number.
+		const amount = Math.min(grants[i], budget, Math.max(20, share));
+		grants[i] = amount < 20 && amount < grants[i] ? 0 : amount;
+		budget -= grants[i];
+	}
+	return parts.map((part, i) => (grants[i] ? clip(part, grants[i]) : ""));
+}
 /** Focus and links get space before adjacent context. Do not infer decisions from order. */
 function formatEntries(entries: Entry[], budget: number) {
 	const chosen = new Map<Entry, string>();
-	const quoteSpace = new Map<Entry, number>();
+	const excerpts: { item: Entry; text: string }[] = [];
 	let left = budget;
 	const priority = [...entries].sort((a, b) => a.distance - b.distance);
 	for (const item of priority) {
@@ -71,23 +86,31 @@ function formatEntries(entries: Entry[], budget: number) {
 		// Focused links are evidence. Neighbouring quotes are optional and must
 		// never take the budget still needed by another row's reply.
 		const focus = item.distance === 0;
-		const content = [item.text, ...item.tools.map(interaction), ...(focus ? item.links : [])]
+		const content = [item.text, ...item.tools.map(interaction)]
 			.filter(Boolean)
 			.join("\n")
 			.replace(/\n/g, "\n  ");
-		const cap = focus ? 1500 : CONTEXT_ROW_CHARS;
-		const text = clip(content, Math.min(cap, left + 32));
-		const used = length(text);
-		left += 32 - used;
+		const cap = focus ? Math.min(1500, left + 32) : CONTEXT_ROW_CHARS;
+		let text = clip(content, Math.min(cap, left + 32));
+		if (item.links.length) {
+			const links = item.links.map((link) => `\n  ${link.replace(/\n/g, "\n  ")}`);
+			// Apply the row cap now. Later rows can still free space for adjacent quotes.
+			const parts = fitExcerpts(links, cap - length(text));
+			if (focus) {
+				text += parts.join("");
+			} else {
+				for (const part of parts) if (part) excerpts.push({ item, text: part });
+			}
+		}
+		left += 32 - length(text);
 		chosen.set(item, prefix + text);
-		if (!focus && item.links.length) quoteSpace.set(item, cap - used);
 	}
-	for (const [item, room] of quoteSpace) {
-		const available = Math.min(left, room);
-		if (available < 20) continue;
-		const quotes = clip(`\n${item.links.join("\n")}`.replace(/\n/g, "\n  "), available);
-		left -= length(quotes);
-		chosen.set(item, chosen.get(item) + quotes);
+	const quoted = fitExcerpts(
+		excerpts.map((part) => part.text),
+		left,
+	);
+	for (const [i, { item }] of excerpts.entries()) {
+		chosen.set(item, chosen.get(item) + quoted[i]);
 	}
 	return entries.flatMap((item) => chosen.get(item) ?? []);
 }

@@ -281,12 +281,18 @@ test("recent and neighbouring replies preserve short quotes and excerpt long one
 			text: mediumQuote,
 		}) + "R".repeat(320);
 	expect([...recoveredReply].length).toBeGreaterThan(500);
+	const alternative = "Use the alternative with the compact tab.";
+	const comparison =
+		composerQuoteBlock({ label: "Proposal", anchor: "m:first", text: "A".repeat(490) }) +
+		composerQuoteBlock({ label: "Alternative", anchor: "m:other", text: alternative }) +
+		"Choose the second option.";
 	for (const [messageId, role, text, seq] of [
 		["earlier", "assistant", "A previous discussion", 1],
 		["quote-reply", "user", quote + "Keep the layout but remove notifications.", 2],
 		["after-quote", "assistant", "I will update the layout.", 3],
 		["short-reply", "user", shortReply, 4],
 		["recovered-reply", "user", recoveredReply, 5],
+		["comparison", "user", comparison, 6],
 	] as const) {
 		fixture.db
 			.insert(narratorMessages)
@@ -314,6 +320,11 @@ test("recent and neighbouring replies preserve short quotes and excerpt long one
 		expect(output).toContain("Do this first.");
 		expect(output).toContain(shortQuote);
 		expect(output).toContain(mediumQuote);
+		expect(output).toContain("Choose the second option.");
+		expect(output).toContain("1. Quoted: AAA");
+		expect(output).toContain(`2. Quoted: ${alternative}`);
+		expect(output.indexOf("1. Quoted: AAA")).toBeLessThan(output.indexOf(alternative));
+		expect([...output].length).toBeLessThanOrEqual(8000);
 		expect(output).toContain("Long proposal");
 		expect(output).not.toContain("Long proposal ".repeat(12));
 		expect(output.indexOf("Keep the layout")).toBeLessThan(output.indexOf("Long proposal"));

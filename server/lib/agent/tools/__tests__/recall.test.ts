@@ -666,7 +666,7 @@ test("three quote-heavy windows spend their shared budget on replies before adja
 	}
 	const { output } = await run({ query: "Instruction" });
 	expect(output.match(/Instruction \d+/g)).toHaveLength(27);
-	expect(output).toContain("Quoted: qqq");
+	expect(output.match(/Quoted: qqq/g)).toHaveLength(18);
 	expect([...output].length).toBeLessThanOrEqual(8000);
 	expect(message).not.toHaveBeenCalled();
 });
