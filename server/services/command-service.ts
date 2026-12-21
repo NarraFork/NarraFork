@@ -1,4 +1,5 @@
 import { homedir } from "node:os";
+import { toolCommandId } from "@shared/tool-display-name";
 import { eq } from "drizzle-orm";
 import { db } from "../db";
 import { narrators, projects, userPreferences } from "../db/schema";
@@ -322,13 +323,15 @@ function replaceCommandPlaceholders(template: string, values: Record<string, str
 }
 
 function resolveBuiltinToolById(toolId: string) {
-	return getBuiltinToolRoutines().find((r) => r.id === toolId && r.tool);
+	return getBuiltinToolRoutines().find(
+		(r) => r.tool && (r.id === toolId || toolCommandId(r.id) === toolId),
+	);
 }
 
 export function getAvailableOptionalToolIds(): string[] {
 	return getBuiltinToolRoutines()
 		.filter((r) => r.tool)
-		.map((r) => r.id);
+		.map((r) => toolCommandId(r.id));
 }
 
 /**

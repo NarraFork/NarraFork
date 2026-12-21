@@ -736,6 +736,37 @@ describe("postgres runtime queue: producer-half admission/read surface (P2)", ()
 		}
 	});
 
+	test("a canvas must remain authorized inside each user admission attempt", async () => {
+		const snapshots: unknown[] = [];
+		const checks: unknown[] = [];
+		const revoked = new Error("canvas no longer available");
+		const store = createPostgresRuntimeQueue({
+			transaction: async (work: (tx: unknown) => Promise<unknown>) => {
+				const tx = { select: () => fakeSelect([]) };
+				snapshots.push(tx);
+				return work(tx);
+			},
+		} as unknown as BunSQLDatabase);
+		const failure = await captureInvoke(() =>
+			store.mailbox.admitUserBuffered(
+				{ kind: "user_input", narratorId: "n1", text: "hi", projectedByteSize: 2 },
+				{
+					position: "back",
+					frontOrder: "fifo",
+					assertCanvasAccess: async (tx) => {
+						checks.push(tx);
+						if (checks.length === 1) throw pgError("40001");
+						throw revoked;
+					},
+				},
+			),
+		);
+		expect(failure).toBe(revoked);
+		expect(snapshots).toHaveLength(2);
+		expect(checks[0]).toBe(snapshots[0]);
+		expect(checks[1]).toBe(snapshots[1]);
+	});
+
 	test("admitUserBuffered shares the enqueue conflict vocabulary (23505 → duplicate)", async () => {
 		const attempts = { count: 0 };
 		const existing = { id: "m-existing", deliveryId: "dv-1" };

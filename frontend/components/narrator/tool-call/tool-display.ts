@@ -332,6 +332,7 @@ import {
 	teamToolActionKey,
 	teamToolLabelKey,
 } from "@shared/team-tool-actions";
+import { toolDisplayName } from "@shared/tool-display-name";
 import { agentTargetDisplay, formatAgentIdForDisplay } from "./agent-id-display";
 
 /**
@@ -893,7 +894,7 @@ export const TRACE_ROW_TITLE_MAX_CHARS = 80;
 /** `Tool · summary` for a compact row, truncated to {@link TRACE_ROW_TITLE_MAX_CHARS}. */
 export function traceRowTitle(toolName: string, summary: string | null | undefined): string {
 	// `Task` is the wire name; every surface shows the friendlier "Agent".
-	const name = toolName === "Task" ? "Agent" : toolName;
+	const name = toolDisplayName(toolName);
 	const text = summary ? `${name} · ${summary}` : name;
 	return text.length > TRACE_ROW_TITLE_MAX_CHARS
 		? `${text.slice(0, TRACE_ROW_TITLE_MAX_CHARS - 3)}…`

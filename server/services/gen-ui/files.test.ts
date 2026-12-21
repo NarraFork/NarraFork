@@ -57,6 +57,7 @@ async function fixture() {
 	};
 	const events: string[] = [];
 	const deps: UiToolDependencies = {
+		recordCanvas: async () => ({ id: "fixture-artifact" }),
 		nextId: () => "unique",
 		admitCreate: async () => {
 			events.push("admit");
@@ -124,6 +125,86 @@ describe("persistent GenUI requests", () => {
 		expect(result.output).toContain("not an answer");
 		expect(result.output).toContain("Question");
 		expect(JSON.stringify(result)).not.toContain("private");
+	});
+
+	test("a decision links a shown canvas without another form or a message redirect", async () => {
+		const { ctx, deps } = await fixture();
+		const canvas =
+			"nf-canvas://open?narratorId=child&toolUseId=call%3A1&toolCallId=row&target=other";
+		const args = { action: "request", canvas } as const;
+		expect(genUiParameters.safeParse(args).success).toBe(true);
+		for (const extra of [
+			{ source: form.source },
+			{ wait: false },
+			{ size: "sm" },
+			{ canvas: "../App.tsx" },
+			{ path: "other" },
+		]) {
+			expect(genUiParameters.safeParse({ ...args, ...extra }).success).toBe(false);
+		}
+		const result = await executeGenUiTool(args, ctx, {
+			...deps,
+			async openCanvasRequest(actor, ref, title, context) {
+				expect(actor.narratorId).toBe(ctx.narratorId);
+				expect(ref).toEqual({ narratorId: "child", toolUseId: "call:1", toolCallId: "row" });
+				expect([title, context]).toEqual([undefined, undefined]);
+				return { requestId: "canvas-request", status: "open" };
+			},
+		});
+		expect(result.metadata).toEqual({ genUiRequest: { version: 1, requestId: "canvas-request" } });
+		expect(result.output).not.toContain("target=");
+	});
+
+	test("a stable canvas link never borrows the display target or an assignment from the URL", async () => {
+		const { ctx, deps } = await fixture();
+		const args = { action: "request", canvas: "nf-canvas://open?id=design&target=child" } as const;
+		expect(genUiParameters.safeParse(args).success).toBe(true);
+		const result = await executeGenUiTool(args, ctx, {
+			...deps,
+			async openCanvasRequest(_, resource) {
+				expect(resource).toEqual({ canvasId: "design" });
+				return { requestId: "new-question", status: "open" };
+			},
+		});
+		expect(result.metadata?.genUiRequest).toEqual({ version: 1, requestId: "new-question" });
+	});
+
+	test("artifact registration, metadata changes, and user handoffs are separate actions", () => {
+		for (const args of [
+			{ path: "report.pdf" },
+			{ artifactId: "one", usage: "long_term" },
+			{ artifactId: "one", handoffId: "grant", path: "App.tsx", offset: 0 },
+			{ artifactId: "one", handoffId: "grant", path: "report.pdf", writeBack: true },
+		])
+			expect(genUiParameters.safeParse({ action: "artifact", ...args }).success).toBe(true);
+		for (const args of [
+			{ artifactId: "one" },
+			{ artifactId: "one", path: "x" },
+			{ handoffId: "grant" },
+			{ handoffId: "grant", artifactId: "one", writeBack: true },
+			{ handoffId: "grant", artifactId: "one", writeBack: true, path: "x", offset: 30 },
+			{ writeBack: true, path: "x" },
+			{ artifactId: "one", handoffId: "grant", usage: "temporary" },
+			{ path: "x", offset: 3 },
+		])
+			expect(genUiParameters.safeParse({ action: "artifact", ...args }).success).toBe(false);
+	});
+
+	test("a handoff is all-or-nothing and legacy waiting calls cannot publish", () => {
+		for (const input of [
+			{ action: "show", path: "design" },
+			{ action: "render", source: "<Text>Chart</Text>" },
+		]) {
+			const handoff = { artifactId: "design", handoffId: "grant" };
+			expect(genUiParameters.safeParse({ ...input, ...handoff }).success).toBe(true);
+			for (const extra of [
+				{ artifactId: "design" },
+				{ handoffId: "grant" },
+				{ ...handoff, wait: true },
+				{ ...handoff, writeBack: true },
+			])
+				expect(genUiParameters.safeParse({ ...input, ...extra }).success).toBe(false);
+		}
 	});
 
 	test("omits unset legacy fields and rejects file or wait mode even on direct execution", async () => {
@@ -199,7 +280,13 @@ describe("persistent GenUI requests", () => {
 		ctx.recheckAuthorization = async () => {
 			throw new Error(form.source);
 		};
-		for (const args of [input, { ...input, path: "private" }, { ...input, source: "<private>" }]) {
+		for (const args of [
+			input,
+			{ ...input, path: "private" },
+			{ ...input, source: "<private>" },
+			{ action: "render", source: "<Text>private</Text>" },
+			{ action: "artifact", artifactId: "one", handoffId: "secret" },
+		]) {
 			const result = await genUiTool.execute(args, ctx);
 			expect(result.isError).toBe(true);
 			expect(result.output).not.toContain("private");
@@ -310,7 +397,43 @@ describe("ordinary GenUI workspace files", () => {
 		expect(result.output).toContain(join(root, ".narrafork/gen_ui/demo-unique"));
 		expect(readGenUiFileReference(result.metadata?.genUi)?.workspaceKey).toBe("git-key");
 	});
-	test("show validates only files and returns metadata without rebuilding or writing", async () => {
+	test("inline publication retains its runtime, writeback target and permanent link", async () => {
+		const { ctx, deps } = await fixture();
+		const args = {
+			action: "render",
+			source: "<Text>Updated</Text>",
+			artifactId: "original",
+			handoffId: "grant",
+		} as const;
+		const result = await executeGenUiTool(args, ctx, {
+			...deps,
+			async recordCanvas(input) {
+				expect(input).toMatchObject({
+					artifactId: "original",
+					handoffId: "grant",
+					source: args.source,
+					toolCallId: "call",
+					narratorId: "n",
+				});
+				return { id: "original" };
+			},
+		});
+		expect(result.output).toContain("nf-canvas://open?id=original");
+		expect(result.metadata?.genUiInline).toEqual({
+			version: 1,
+			kit: "builtin",
+			canvasId: "original",
+		});
+		await expect(
+			executeGenUiTool(args, ctx, {
+				...deps,
+				async recordCanvas() {
+					throw new Error("publication conflict");
+				},
+			}),
+		).rejects.toThrow("publication conflict");
+	});
+	test("show publishes metadata and a stable link without writing workspace files", async () => {
 		const { base, ctx, deps, events } = await fixture();
 		const directory = join(base, "existing");
 		await mkdir(directory, { recursive: true });
@@ -326,7 +449,11 @@ describe("ordinary GenUI workspace files", () => {
 			deps,
 		);
 		expect(result.output).toStartWith("Shown:");
-		expect(result.output).toContain("Shown apps load automatically when visible");
+		expect(result.output).toContain("nf-canvas://open?id=fixture-artifact");
+		expect(result.output).not.toContain("nf-canvas://open?narratorId=");
+		expect(readGenUiFileReference(result.metadata?.genUi)?.canvasId).toBe("fixture-artifact");
+		expect(result.output).toContain("Artifact: fixture-artifact");
+		expect(result.metadata?.genUiShow).toMatchObject({ display: "panel" });
 		expect(result.output).toContain("File apps run offline");
 		expect(result.metadata?.genUiShow).toMatchObject({ version: 1, size: "lg" });
 		expect(

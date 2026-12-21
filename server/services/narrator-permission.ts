@@ -1275,10 +1275,11 @@ export function resolvePermissionDecision(
 	// write files from a read-only/review/planning session.
 	if (
 		toolName === "GenUI" &&
-		!isGenUiReadAction(input.action) &&
+		!isGenUiReadAction(input) &&
 		(effectiveMode === "readOnly" || planMode || reviewReadOnlyBash)
 	) {
-		if (meta) meta.blacklistReason = "GenUI mutations require an implementation session.";
+		if (meta)
+			meta.blacklistReason = "Creating or changing a Canvas requires an implementation session.";
 		return "deny";
 	}
 
@@ -1661,7 +1662,7 @@ const READ_ONLY_TOOLS = [
 function isReadOnlyCall(toolName: string, input: Record<string, unknown>): boolean {
 	if (READ_ONLY_TOOLS.includes(toolName)) return true;
 	if (toolName === "Notification") return input.action === "list_channels";
-	if (toolName === "GenUI") return isGenUiReadAction(input.action);
+	if (toolName === "GenUI") return isGenUiReadAction(input);
 	if (toolName === "Worktree") return input.action === "list";
 	if (toolName === "RemoveWorktree") return input.preview === true;
 	if (toolName === TEAM_TOOL_NAME) return isTeamReadAction(input);
@@ -9243,7 +9244,7 @@ export function reprocessPendingAgentPermissions(
 			(context.blockedByStrictShell ||
 				toolName === "Stop" ||
 				(toolName === "Browser" && !isBrowserReadAction(input)) ||
-				(toolName === "GenUI" && !isGenUiReadAction(input.action)));
+				(toolName === "GenUI" && !isGenUiReadAction(input)));
 		if (nameRevoked || actionRevoked) revoked.push([requestId, pending]);
 	}
 	// Bound the number of simultaneous status writes. A person or abort may have won

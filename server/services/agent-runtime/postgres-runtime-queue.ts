@@ -198,6 +198,8 @@ export interface PgBufferedOrdering {
 	frontOrder: "stack" | "fifo";
 	communication?: PreparedUserConnections;
 	submission?: UserSubmission;
+	/** Run inside every serializable attempt, never against the caller's earlier snapshot. */
+	assertCanvasAccess?: (tx: PgRuntimeTx) => Promise<void>;
 }
 
 /**
@@ -955,6 +957,7 @@ export function createPostgresRuntimeQueue(
 			ordering.position === "front"
 				? Math.min(0, ...rows.map((row) => row.seq)) - 1
 				: Math.max(recipient[0]?.sequence ?? 0, ...rows.map((row) => row.seq)) + 1;
+		if (ordering.assertCanvasAccess) await ordering.assertCanvasAccess(tx);
 		const accepted = await enqueueSection(tx, {
 			...input,
 			priority: ordering.position === "front",

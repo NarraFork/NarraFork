@@ -17,6 +17,7 @@ import {
 	ordinaryBufferReorder,
 	resolveBufferQueueMode,
 } from "@shared/buffer-queue-mode";
+import type { CanvasLocator } from "@shared/canvas";
 import type { ComposerDocument } from "@shared/composer-document";
 import type { FileReference, FileReferenceSnapshot } from "@shared/file-reference";
 import type { MediaRef } from "@shared/media-attachments";
@@ -1100,6 +1101,12 @@ export async function readUserSubmission(
 	};
 }
 
+/** Only for the write barrier. Never persist a request signal or a stale ACL verdict. */
+export interface CanvasMessageAdmission {
+	canvas: CanvasLocator;
+	signal?: AbortSignal;
+}
+
 export async function enqueueBufferedMessage(
 	narratorId: string,
 	text: string,
@@ -1118,6 +1125,7 @@ export async function enqueueBufferedMessage(
 	media?: MediaRef[],
 	humanReplyContext?: import("@shared/reply-context").ReplyContext,
 	submission?: UserSubmission,
+	canvasAdmission?: CanvasMessageAdmission,
 ): Promise<{ ok: boolean; bufferedAt: string; id: string; full?: boolean; duplicate?: boolean }> {
 	humanReplyContext = humanReplyContext ? { ...humanReplyContext } : undefined;
 	composerDocument = parseOptionalComposerDocument(composerDocument);
@@ -1128,7 +1136,7 @@ export async function enqueueBufferedMessage(
 	);
 	validateComposerAssets(composerDocument, images ?? [], textFiles ?? [], media ?? []);
 	const targetNarratorIds = communicationReferenceTargets(composerDocument);
-	if ((submission || targetNarratorIds.length) && !createdBy)
+	if ((submission || targetNarratorIds.length || canvasAdmission) && !createdBy)
 		throw new AppError("User submission requires an authenticated principal", 403, "FORBIDDEN");
 	if (submission && createdBy) {
 		const previous = await readUserSubmission(narratorId, createdBy, submission.clientSubmissionId);
@@ -1212,6 +1220,15 @@ export async function enqueueBufferedMessage(
 			);
 			fileReferencesJson = null;
 		}
+		// Staging, start admission and HTTP preflight all yield. Authorize the exact
+		// actor and recipient again *inside* the write, not just before beginning it.
+		const canvas =
+			canvasAdmission && createdBy
+				? {
+						actor: { ...canvasAdmission, userId: createdBy, narratorId },
+						access: await import("./gen-ui/input-request"),
+					}
+				: undefined;
 		port = pgQueue();
 		const input = {
 			narratorId,
@@ -1240,8 +1257,12 @@ export async function enqueueBufferedMessage(
 					frontOrder,
 					communication,
 					submission,
+					assertCanvasAccess: canvas
+						? (tx) => canvas.access.assertCanvasAccessPg(canvas.actor, tx)
+						: undefined,
 				})
 			: db.transaction((tx) => {
+					if (canvas) canvas.access.assertCanvasAccessTx(canvas.actor, tx);
 					const rows = tx
 						.select({ id: mailbox.id, seq: mailbox.seq, priority: mailbox.priority })
 						.from(mailbox)

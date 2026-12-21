@@ -1,3 +1,5 @@
+import { toolDisplayName } from "@shared/tool-display-name";
+
 /**
  * Split a row title into its BOLD tool name and the rest.
  *
@@ -14,8 +16,7 @@ export function splitTraceRowTitle(
 	toolName: string | undefined,
 ): { name: string; detail: string } | null {
 	if (!title || !toolName) return null;
-	// `Task` is displayed as `Agent`, so match what the adapter actually wrote.
-	const displayName = toolName === "Task" ? "Agent" : toolName;
+	const displayName = toolDisplayName(toolName);
 	if (!title.startsWith(displayName)) return null;
 	const rest = title.slice(displayName.length);
 	if (rest.length === 0) return { name: displayName, detail: "" };

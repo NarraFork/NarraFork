@@ -22,7 +22,7 @@ export async function classifyGitToolRefresh(
 			return "write";
 		}
 	}
-	if (toolName === GEN_UI_TOOL_NAME) return isGenUiReadAction(input?.action) ? "none" : "write";
+	if (toolName === GEN_UI_TOOL_NAME) return isGenUiReadAction(input) ? "none" : "write";
 	if (toolName === "StructSed" && input?.dry_run !== false) return "none";
 	if (toolName !== "Write" && toolName !== "Edit" && toolName !== "StructSed") return "none";
 	if (typeof input?.file_path === "string" && input.file_path.startsWith("spec://")) return "none";

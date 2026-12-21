@@ -7,6 +7,7 @@ import {
 	emptyAskInPassingSessions,
 } from "@shared/ask-in-passing-sessions";
 import { resolveBufferQueueMode } from "@shared/buffer-queue-mode";
+import { canvasLocator, parseCanvasHref } from "@shared/canvas";
 import { type ComposerDocument, composerQuoteBlock } from "@shared/composer-document";
 import { FILE_CHANGE_LIMITS, isFileHistoryEnabledForDevice } from "@shared/file-change-protocol";
 import {
@@ -14,6 +15,7 @@ import {
 	fileReferenceMessageForDisplay,
 	type FileReferenceSnapshot,
 } from "@shared/file-reference";
+import { REQUEST_FIELD_LIMITS } from "@shared/gen-ui-request";
 import { HISTORY_DETAIL_MAX_BYTES } from "@shared/history-display";
 import { MAX_MEDIA_ATTACHMENTS, type MediaRef } from "@shared/media-attachments";
 import { FOLLOW_PARENT_MODEL } from "@shared/model-inheritance";
@@ -360,6 +362,7 @@ import {
 	getToolCallFileIdentityStrict,
 	rebuildDeviceFileState,
 } from "../services/file-state-rebuild";
+import { assertCanvasAccess } from "../services/gen-ui/input-request";
 import {
 	getFolderGitIdentityPick,
 	getNarratorGitIdentityPick,
@@ -395,6 +398,7 @@ import { insertEnvelope, writeEnvelopeBody } from "../services/narrator-body-wri
 import {
 	beginBufferedMessageEdit,
 	canEditBufferedMessage,
+	type CanvasMessageAdmission,
 	deleteBufferedTextFile,
 	persistAdditionalBufferedTextFiles,
 	readUserSubmission,
@@ -3004,6 +3008,20 @@ narratorRoutes.delete("/:id/custom-traits/blocked-skills", async (c) => {
 narratorRoutes.post("/:id/messages", async (c) => {
 	const id = c.req.param("id");
 	const narrator = await narratorService.getById(id, undefined, { signal: c.req.raw.signal }); // throws NotFoundError if missing
+	// A canvas link selects a destination, never an authorization grant. Strip all
+	// navigation data and recheck the locator in the eventual mailbox transaction.
+	const userId = c.get("user").sub;
+	const canvasLink = c.req.header("X-NarraFork-Canvas");
+	let canvasAdmission: CanvasMessageAdmission | undefined;
+	if (canvasLink !== undefined) {
+		const link = parseCanvasHref(canvasLink);
+		if (!link || link.targetNarratorId !== id)
+			throw new ValidationError("Invalid canvas destination");
+		if (c.req.header("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json")
+			throw new ValidationError("Canvas actions require a JSON text message");
+		canvasAdmission = { canvas: canvasLocator(link), signal: c.req.raw.signal };
+		await assertCanvasAccess({ narratorId: id, userId, ...canvasAdmission });
+	}
 
 	const {
 		message,
@@ -3020,7 +3038,7 @@ narratorRoutes.post("/:id/messages", async (c) => {
 		submissionAttachments,
 		replayedSubmission,
 	} = await parseMessageRequest(c, id, (submissionId) =>
-		readUserSubmission(id, c.get("user").sub, submissionId),
+		readUserSubmission(id, userId, submissionId),
 	);
 	if (replayedSubmission) return c.json({ buffered: true, ...replayedSubmission }, 202);
 	const submission =
@@ -3030,11 +3048,25 @@ narratorRoutes.post("/:id/messages", async (c) => {
 	// Explicit mode wins over legacy booleans; omission retains existing callers.
 	const interrupt = queueMode ? queueMode === "interrupt" : requestedInterrupt;
 	const priority = queueMode ? queueMode !== "turn" : requestedPriority || interrupt;
-	const userId = c.get("user").sub;
 	// Only a successfully persisted message/queue owns these uploads. In particular,
 	// a rejected reference must not strand images saved by multipart parsing.
 	let uploadsAccepted = false;
 	try {
+		if (canvasAdmission) {
+			if (message.trimStart().startsWith("/"))
+				throw new ValidationError("Canvas actions send messages, not slash commands");
+			if (
+				message.length > REQUEST_FIELD_LIMITS.text ||
+				requestedPriority ||
+				requestedInterrupt ||
+				priority ||
+				fileReferences?.length ||
+				requestedComposerDocument
+			)
+				throw new ValidationError(
+					`Canvas actions only send plain text up to ${REQUEST_FIELD_LIMITS.text} characters`,
+				);
+		}
 		// Reconcile before command expansion, file snapshots, interruption or peer checks.
 		if (submission) {
 			const previous = await readUserSubmission(id, userId, submission.clientSubmissionId);
@@ -3044,7 +3076,7 @@ narratorRoutes.post("/:id/messages", async (c) => {
 			}
 		}
 		// Only a new interaction revives an archived session; a receipt replay does not.
-		if (narrator.status === "archived") await unarchiveAsCaller(c, id);
+		if (!canvasAdmission && narrator.status === "archived") await unarchiveAsCaller(c, id);
 		const mixedDocument = requestedComposerDocument?.paragraphs.some((paragraph) =>
 			paragraph.children.some((node) => node.type !== "text" && node.type !== "break"),
 		);
@@ -3073,7 +3105,7 @@ narratorRoutes.post("/:id/messages", async (c) => {
 		let specGoalOutline = false;
 		let specGoalObjective = "";
 		const cmdResult =
-			queuedNewCommand || mixedDocument
+			canvasAdmission || queuedNewCommand || mixedDocument
 				? ({ resolved: false } as Awaited<ReturnType<typeof resolveCommand>>)
 				: await resolveCommand(message, id, userId);
 		if (
@@ -3505,6 +3537,7 @@ narratorRoutes.post("/:id/messages", async (c) => {
 		// The service atomically enqueues and claims this message, or leaves it queued
 		// behind an existing owner/backlog. HTTP status observations never decide admission.
 		const result = await acceptUserMessage(id, finalMessage, {
+			canvasAdmission,
 			submission,
 			humanReplyContext: { locale, replyInUserLanguage },
 			images,

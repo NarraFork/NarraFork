@@ -13,6 +13,7 @@ import {
 	withFileHistoryNotice,
 } from "@server/services/file-change-runtime";
 import { withFileWrite } from "@server/services/file-write-queue";
+import { canvasHref, type CanvasLocator, canvasLocator, parseCanvasHref } from "@shared/canvas";
 import { GEN_UI_DIRECTORY, GEN_UI_ENTRY, type GenUiFileReference } from "@shared/gen-ui-files";
 import type { GenUiRequestDefinition } from "@shared/gen-ui-request";
 import { assertRuntimeCanAskQuestion, runtimePolicyForContext } from "../agent-runtime/policy";
@@ -32,7 +33,7 @@ export default function App() {
 	const [count, setCount] = useState(0);
 	return (
 		<Stack p="md">
-			<Title order={2}>GenUI</Title>
+			<Title order={2}>Canvas</Title>
 			<Text>Edit App.tsx, then show this directory again.</Text>
 			<Button onClick={() => setCount(count + 1)}>Clicked {count} times</Button>
 		</Stack>
@@ -41,6 +42,15 @@ export default function App() {
 `;
 
 export interface UiToolDependencies {
+	recordCanvas?(
+		input: Parameters<typeof import("../artifacts").recordCanvasArtifact>[0],
+	): Promise<{ id: string }>;
+	openCanvasRequest?(
+		ctx: ToolContext,
+		canvas: CanvasLocator,
+		title?: string,
+		context?: string,
+	): Promise<{ requestId: string; status: string }>;
 	openRequest?(
 		ctx: ToolContext,
 		definition: GenUiRequestDefinition,
@@ -130,6 +140,7 @@ export async function executeGenUiTool(
 		!ctx.toolCallBinding
 	)
 		throw uiError("UI requires a frozen workspace and persistent tool identity", 409);
+	const { userId, narratorId } = ctx;
 	const liveContext = ctx;
 	const backend = getToolBackend(ctx);
 	const target = Object.freeze({ ...ctx.executionTarget });
@@ -172,24 +183,74 @@ export async function executeGenUiTool(
 			binding.attempt < 1
 		)
 			throw uiError("A request needs a persistent narrator and tool identity", 409);
-		// No project kit lookup, build suggestion, file reference or in-memory wait.
-		const { title, context, source, size } = input;
-		const definition: GenUiRequestDefinition = Object.freeze({
-			version: 1,
-			title,
-			context,
-			source,
-			...(size === undefined ? {} : { size }),
-		});
-		const open = deps.openRequest ?? (await import("./input-request")).openGenUiRequest;
+		// Both paths create the same kind of asynchronous receipt. A canvas already owns
+		// its controls; only the verified reference belongs in this request.
 		await check();
-		const { requestId, status } = await open(ctx, definition);
+		let opened: { requestId: string; status: string };
+		if ("canvas" in input) {
+			const ref = parseCanvasHref(input.canvas);
+			if (!ref || "source" in input || "size" in input)
+				throw uiError("Use a canvas link returned by show", 400);
+			const open = deps.openCanvasRequest ?? (await import("./input-request")).openCanvasRequest;
+			opened = await open(ctx, canvasLocator(ref), input.title, input.context);
+		} else {
+			const { title, context, source, size } = input;
+			const open = deps.openRequest ?? (await import("./input-request")).openGenUiRequest;
+			opened = await open(
+				ctx,
+				Object.freeze({
+					version: 1,
+					title,
+					context,
+					source,
+					...(size === undefined ? {} : { size }),
+				}),
+			);
+		}
+		const { requestId, status } = opened;
 		return {
 			output: `Request receipt (not an answer): ${JSON.stringify({ requestId, status })}. Continue independent work. Do not repeat or poll. Use Question({action:"get",id:requestId}) to review it and Question({action:"resolve",id:requestId,answerMessageId,note}) after handling the user's reply.`,
 			metadata: { genUiRequest: { version: 1, requestId } },
 		};
 	}
 	await check();
+	if (input.action === "artifact") {
+		const { addFileArtifact, updateAgentArtifact, readArtifactHandoff } =
+			await import("@server/services/artifacts");
+		const identity = { narratorId, userId, signal: ctx.signal };
+		if ("writeBack" in input) {
+			const { artifactId, handoffId, path, title, description, usage } = input;
+			const updated = await addFileArtifact({
+				...identity,
+				artifactId,
+				handoffId,
+				path,
+				title,
+				description,
+				usage,
+			});
+			return { output: `Artifact updated: ${updated.id}` };
+		}
+		if ("handoffId" in input) {
+			const { artifactId, handoffId, path, offset } = input;
+			const output = await readArtifactHandoff({
+				...identity,
+				artifactId,
+				handoffId,
+				path,
+				offset,
+			});
+			await check();
+			return { output };
+		}
+		const { title, description, usage } = input;
+		const info = { ...identity, title, description, usage };
+		const result =
+			"artifactId" in input
+				? await updateAgentArtifact({ ...info, artifactId: input.artifactId })
+				: await addFileArtifact({ ...info, path: input.path });
+		return { output: `Artifact saved: ${result.id}` };
+	}
 	const kitEnvironment: KitToolEnvironment = {
 		ctx,
 		backend,
@@ -211,9 +272,47 @@ export async function executeGenUiTool(
 				? input.path
 				: undefined;
 	const appRender = input.action === "render" && appPath !== undefined;
+	// A receipt is provenance, not a second, fallback canvas identity. Never advertise a
+	// link for an unbuilt app or turn a failed handoff into a new, unrelated publication.
+	const publish = async (content: { reference: GenUiFileReference } | { source: string }) => {
+		if (input.action !== "show" && input.action !== "render")
+			throw uiError("Expected a display action", 400);
+		const { title, description, usage, artifactId, handoffId } = input;
+		const recordCanvas = deps.recordCanvas ?? (await import("../artifacts")).recordCanvasArtifact;
+		const artifact = await recordCanvas({
+			narratorId,
+			toolUseId,
+			toolCallId: binding.toolCallId,
+			userId,
+			signal: ctx.signal,
+			title,
+			description,
+			usage,
+			artifactId,
+			handoffId,
+			...content,
+		});
+		const canvasId = artifact.id;
+		const href = canvasHref({ canvasId });
+		const label = (title || ("reference" in content ? content.reference.title : "Canvas")).replace(
+			/[\[\]\\\n\r]/g,
+			" ",
+		);
+		return { canvasId, href, notice: `Canvas link: [${label}](${href})\nArtifact: ${canvasId}` };
+	};
 	if (input.action === "render" && !appRender) {
 		if (typeof input.source !== "string") throw uiError("render needs source or path", 400);
-		return executeKitAction({ ...input, source: input.source }, kitEnvironment);
+		const result = await executeKitAction({ ...input, source: input.source }, kitEnvironment);
+		if (result.isError || input.wait) return result;
+		const { canvasId, notice } = await publish({ source: input.source });
+		return {
+			...result,
+			output: `${result.output}\n${notice}`,
+			metadata: {
+				...result.metadata,
+				genUiInline: { ...(result.metadata?.genUiInline as object), canvasId },
+			},
+		};
 	}
 	if (input.action === "kit_status" || input.action === "kit_build")
 		return executeKitAction(input, kitEnvironment);
@@ -346,7 +445,10 @@ export async function executeGenUiTool(
 		cwd: workspace.cwd,
 		directory,
 		entry: GEN_UI_ENTRY,
-		title: backend.paths.basename(directory),
+		title:
+			(input.action === "show" || input.action === "render") && input.title
+				? input.title
+				: backend.paths.basename(directory),
 	};
 	// An app render can hold the call open: its card comes from this call's own arguments,
 	// not from the result, so waiting here never hides the UI the reader has to answer.
@@ -364,12 +466,25 @@ export async function executeGenUiTool(
 			})
 		: undefined;
 	const answer = outcome ? describeGenUiFormOutcome(outcome) : undefined;
+	let output: string;
+	if (input.action === "create") {
+		output = `Created ${directory}/App.tsx. Edit it using ordinary file tools, then show this directory. The user sees nothing until you show it. ${FILE_APP_GUIDANCE}`;
+	} else {
+		if (answer) output = answer.output;
+		else {
+			const { canvasId, href, notice } = await publish({ reference });
+			reference.canvasId = canvasId;
+			output = [
+				`Shown: ${directory}/App.tsx. ${FILE_APP_GUIDANCE}`,
+				notice,
+				`For a decision, only after adding canvas.submit controls: ${JSON.stringify({ action: "request", canvas: href })}`,
+			].join("\n");
+		}
+		output += `\nInspect: ${JSON.stringify({ action: "inspect", toolUseId, toolCallId: binding.toolCallId })}`;
+	}
 	return withFileHistoryNotice(
 		{
-			output:
-				input.action === "create"
-					? `Created ${directory}/App.tsx. Edit it using ordinary file tools, then show this directory. The user sees nothing until you show it. ${FILE_APP_GUIDANCE}`
-					: `${answer ? answer.output : `Shown: ${directory}/App.tsx. The user's browser builds the app from the files on disk when the card displays it, and runs it in the chat: build errors appear in the card and are not reported to you, and later edits change what a reopened card shows. Shown apps load automatically when visible, including on reopening the conversation. ${FILE_APP_GUIDANCE} Calls to genUI.sendPrompt / submit / openLink reach you only after the user confirms them.`}\nInspect: ${JSON.stringify({ action: "inspect", toolUseId, toolCallId: binding.toolCallId })}`,
+			output,
 			...(answer?.isError ? { isError: true } : {}),
 			title: reference.title,
 			metadata: {
@@ -380,6 +495,7 @@ export async function executeGenUiTool(
 							genUiShow: {
 								version: 1,
 								shownAt: new Date().toISOString(),
+								...(input.action === "show" ? { display: input.display ?? "panel" } : {}),
 								size: (input.action === "create" ? undefined : input.size) ?? "md",
 							},
 						}

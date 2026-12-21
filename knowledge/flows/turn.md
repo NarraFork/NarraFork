@@ -25,7 +25,7 @@ keywords:
   - POST /api/narrators/:id/messages
   - 流式输出
 status: draft
-verified_at: 78dc1e41054485b5e5022e67bb8116669e4b179d
+verified_at: 3ddc5b98f783e0e85925226bc3a081d86806dfdc
 ---
 # 一轮对话
 
@@ -59,6 +59,8 @@ verified_at: 78dc1e41054485b5e5022e67bb8116669e4b179d
    - 已被既有规则准入的新 pass（例如工作区重放、held 运行接收明确输入）才会在模型调用前清旧 `hadError`、`terminalStatus` 与 `finalText`；须仍存活、持有当前 owner、未取消，并成功写回 `working`（`unlessArchived`）。后续成功不继承旧错误；后续再失败则保留这一次的错误。
    - 轮后 `injection-drain` 仅在 `hadError` 为 false 时消费注入并续跑；失败前排队的 Watch/agent 通知不是恢复授权。没有获准的新 pass 时保留失败终态；取消与 held 的停止规则不因错误清理而改变。
 16. 收尾：`run.ts:finishRun` 汇总终态、（子代理）提交交付结果、`settleStatus` 把叙述者置回 `idle`（`substatus` 为 `unread` / `error` / `interrupted` / `timeout`），释放所有权后 `afterRunRelease` 仅在允许时检查排队输入并唤醒下一轮；真实失败不自动唤醒。
+
+- 画布发来的普通文字沿用用户消息入队，不解释为命令。路由预检后，SQLite 写入事务和 PG 队列的每次重试都按真实账号、目标会话与受信画布再次鉴权；`requestId` 绑定的答复经[独立问题路径](../narrator/questions-plan.md)回原提问会话。
 
 ## 改它时
 - 加一种新的输入来源（像 IM、定时任务）：要走步骤 2 的缓冲邮箱与步骤 4 的认领，不要绕过 `acceptUserMessage` 直接起 `runAgentLoop`；同时看 `sendMessage` 的 `origin` 归属参数。

@@ -1,4 +1,5 @@
 import { pickLocalizedValue } from "@shared/i18n-locales";
+import { toolCommandId } from "@shared/tool-display-name";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import type { CommandItem } from "../components/narrator/composer/CommandPopover";
@@ -186,7 +187,7 @@ function useSlashMenuItems({
 					descriptionEn: string;
 					descriptionZh: string;
 				}>;
-				const toolNames = typedToolItems.map((t) => t.id).join(", ");
+				const toolNames = typedToolItems.map((t) => toolCommandId(t.id)).join(", ");
 				items.push(
 					{
 						name: "load",
@@ -213,14 +214,14 @@ function useSlashMenuItems({
 				for (const t of typedToolItems) {
 					items.push(
 						{
-							name: `load ${t.id}`,
+							name: `load ${toolCommandId(t.id)}`,
 							prompt: "",
 							description: localize(t.descriptionEn, t.descriptionZh),
 							source: "builtin",
 							type: "tool" as const,
 						},
 						{
-							name: `unload ${t.id}`,
+							name: `unload ${toolCommandId(t.id)}`,
 							prompt: "",
 							description: localize(t.descriptionEn, t.descriptionZh),
 							source: "builtin",
