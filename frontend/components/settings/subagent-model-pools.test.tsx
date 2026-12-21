@@ -246,10 +246,13 @@ async function searchPool(label: string, text: string) {
 			native?.set?.call(field, value);
 		},
 	});
+	// Mantine distinguishes typing from autofill by checking the focused field.
+	Object.defineProperty(document, "activeElement", { configurable: true, value: field });
 	await act(async () => field.dispatchEvent(makeEvent("focusin", { bubbles: true })));
 	await click(field);
 	await act(async () => {
 		setNativeValue(field, text);
+		Object.assign(field, { selectionStart: text.length, selectionEnd: text.length });
 		field.dispatchEvent(makeEvent("input", { bubbles: true }));
 		field.dispatchEvent(makeEvent("keyup", { bubbles: true }));
 	});
