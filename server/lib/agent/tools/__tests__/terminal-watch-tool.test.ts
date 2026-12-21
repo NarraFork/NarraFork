@@ -16,6 +16,8 @@ let attached = true;
 let bufferAvailable = true;
 /** What the fake shell prints after echoing a written chunk. */
 let respond: (input: string) => string = () => "";
+/** Whether the fake shell echoes written input. */
+let echo = true;
 let afterObservation: (() => Promise<void>) | undefined;
 const fixtureTerminalIds = new Set<string>();
 const fixtureBuffers = new Set<BufferManager>();
@@ -45,7 +47,7 @@ mock.module("@server/services/terminal-service", () => ({
 			return { data, cols: source.cols, rows: source.rows };
 		},
 		write: (_id: string, input: string) => {
-			emit(input.replace(/\n/g, "\r\n"));
+			if (echo) emit(input.replace(/\n/g, "\r\n"));
 			const reply = respond(input);
 			if (reply) emit(reply);
 		},
@@ -86,6 +88,7 @@ beforeEach(() => {
 	fixtureBuffers.add(buffer);
 	buffer.append("user@host:~$ ");
 	respond = () => "";
+	echo = true;
 	attached = true;
 	bufferAvailable = true;
 	afterObservation = undefined;
@@ -321,11 +324,22 @@ describe("Terminal tool watches", () => {
 		try {
 			const result = await run({ action: "write", input: "make\n" });
 			expect(result.output).toContain("built in 3s");
-			// One snapshot before the write and one for the reply, none per settle poll.
-			expect(snapshots).toHaveBeenCalledTimes(2);
+			// Before the write, once to confirm the quiet window, and the reply: none per poll.
+			expect(snapshots).toHaveBeenCalledTimes(3);
 		} finally {
 			snapshots.mockRestore();
 		}
+	});
+
+	test("write keeps waiting when the first output only changes terminal state", async () => {
+		echo = false;
+		// Hide the cursor at once, print the result well after the quiet window.
+		respond = () => {
+			setTimeout(() => emit("result after a pause\r\nuser@host:~$ "), 300);
+			return "\u001b[?25l";
+		};
+		const result = await run({ action: "write", input: "query\n" });
+		expect(result.output).toContain("result after a pause");
 	});
 
 	test("watch catches completion appended after a write response", async () => {

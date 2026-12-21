@@ -1032,6 +1032,44 @@ async function broadcastBufferQueueForNarrator(narratorId: string): Promise<void
 
 /** Ids per readability query; each id is one bind parameter. */
 const SUBSCRIBE_AUTHORIZATION_CHUNK = 400;
+/**
+ * Bumped by every sharing eviction. A subscribe whose worker read spans a sharing change
+ * may hold the verdict from before it, and the eviction only reaches registered
+ * subscriptions, so such a subscribe reads again.
+ */
+let sharingChangeEpoch = 0;
+const SUBSCRIBE_AUTHORIZATION_ATTEMPTS = 3;
+
+async function readReadableNarrators(
+	requested: readonly string[],
+	principal: { userId: string; isAdmin: boolean },
+): Promise<Set<string>> {
+	const readable = new Set<string>();
+	// One readability query per chunk, in a read worker, instead of a row read plus an
+	// access check per narrator on the main thread: a reconnect can subscribe to a whole
+	// RecentTabs page, and checking it id by id held the event loop for seconds.
+	// `narratorReadableWhere` is the list form of `canReadNarrator` (tombstones, subagent
+	// roots, project gate and grants), the same push-down `filterReadableNarrators` uses.
+	for (let offset = 0; offset < requested.length; offset += SUBSCRIBE_AUTHORIZATION_CHUNK) {
+		const chunk = requested.slice(offset, offset + SUBSCRIBE_AUTHORIZATION_CHUNK);
+		try {
+			const rows = await readQuery(
+				db
+					.select({ id: narrators.id })
+					.from(narrators)
+					.where(and(inArray(narrators.id, chunk), narratorReadableWhere(principal))),
+				{ maxRows: chunk.length, timeoutMs: 30_000 },
+			);
+			for (const row of rows) readable.add(row.id);
+		} catch (err) {
+			logger.warn("Narrator subscribe authorization failed", {
+				count: chunk.length,
+				error: String(err),
+			});
+		}
+	}
+	return readable;
+}
 
 /**
  * The subset of `narratorIds` this connection's user may read, telling the client
@@ -1087,28 +1125,18 @@ async function authorizeReadableNarrators(
 	}
 	const principal = { userId, isAdmin: ws.data.userRole === "admin" };
 	const requested = [...new Set(narratorIds)];
-	const readable = new Set<string>();
-	// One readability query per chunk, in a read worker, instead of a row read plus an
-	// access check per narrator on the main thread: a reconnect can subscribe to a whole
-	// RecentTabs page, and checking it id by id held the event loop for seconds.
-	// `narratorReadableWhere` is the list form of `canReadNarrator` (tombstones, subagent
-	// roots, project gate and grants), the same push-down `filterReadableNarrators` uses.
-	for (let offset = 0; offset < requested.length; offset += SUBSCRIBE_AUTHORIZATION_CHUNK) {
-		const chunk = requested.slice(offset, offset + SUBSCRIBE_AUTHORIZATION_CHUNK);
-		try {
-			const rows = await readQuery(
-				db
-					.select({ id: narrators.id })
-					.from(narrators)
-					.where(and(inArray(narrators.id, chunk), narratorReadableWhere(principal))),
-				{ maxRows: chunk.length, timeoutMs: 30_000 },
-			);
-			for (const row of rows) readable.add(row.id);
-		} catch (err) {
-			logger.warn("Narrator subscribe authorization failed", {
-				count: chunk.length,
-				error: String(err),
+	let readable = new Set<string>();
+	for (let attempt = 1; ; attempt++) {
+		const epoch = sharingChangeEpoch;
+		readable = await readReadableNarrators(requested, principal);
+		if (epoch === sharingChangeEpoch) break;
+		if (attempt >= SUBSCRIBE_AUTHORIZATION_ATTEMPTS) {
+			// Sharing kept changing under the read: grant nothing rather than an old verdict.
+			logger.warn("Narrator subscribe authorization raced sharing changes", {
+				count: requested.length,
 			});
+			readable = new Set();
+			break;
 		}
 	}
 	const allowed: string[] = [];
@@ -1794,6 +1822,7 @@ async function sendCatchUpForAnchorUntracked(
 export async function dropNarratorSubscriptionsForUnauthorizedUsers(
 	narratorId: string,
 ): Promise<void> {
+	sharingChangeEpoch++;
 	editorFileSubscriptions.hint(narratorId);
 	const row = await db.query.narrators.findFirst({
 		where: eq(narrators.id, narratorId),

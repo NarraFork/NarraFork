@@ -791,12 +791,29 @@ async function writeInput(
 		// thread 50-125 ms per poll; only a detached buffer still needs the snapshot.
 		const liveBuffer = terminalService.getActiveBuffer(terminalId);
 		const receivedBefore = liveBuffer?.outputReceived ?? 0;
-		const progress = async (): Promise<number> => {
+		const counting = () => {
 			const active = terminalService.getActiveBuffer(terminalId);
-			if (active && active === liveBuffer)
-				return beforeLen + active.outputReceived - receivedBefore;
+			return active && active === liveBuffer ? active : undefined;
+		};
+		const visibleLength = async () => {
 			const snap = await terminalService.getScrollback(terminalId);
 			return snap ? extractPlainText(snap.data).length : 0;
+		};
+		const progress = async (): Promise<number> => {
+			const active = counting();
+			if (active) return beforeLen + active.outputReceived - receivedBefore;
+			return visibleLength();
+		};
+		// The raw count includes control sequences that change no text (a hidden cursor,
+		// a title). A quiet window on the count is confirmed once on the snapshot; without
+		// visible growth the write keeps waiting, and checks again only after more output.
+		let unconfirmedLen: number | undefined;
+		const grewVisibly = async (curLen: number): Promise<boolean> => {
+			if (!counting()) return true;
+			if (curLen === unconfirmedLen) return false;
+			if ((await visibleLength()) > beforeLen) return true;
+			unconfirmedLen = curLen;
+			return false;
 		};
 		terminalService.write(terminalId, processed);
 		const deadline = Date.now() + WRITE_SETTLE_TIMEOUT_MS;
@@ -812,10 +829,15 @@ async function writeInput(
 			if (curLen !== lastLen) {
 				lastLen = curLen;
 				lastChangeTime = Date.now();
-			} else if (curLen > beforeLen && Date.now() - lastChangeTime >= writeSettleQuietMs) {
+			} else if (
+				curLen > beforeLen &&
+				Date.now() - lastChangeTime >= writeSettleQuietMs &&
+				(await grewVisibly(curLen))
+			) {
 				settled = true;
 				break;
 			}
+			if (signal.aborted) return makeAbortedResult(terminal.name ?? terminalId);
 		}
 		if (signal.aborted) return makeAbortedResult(terminal.name ?? terminalId);
 		// Only this final returned snapshot is an observation, never settling polls.
