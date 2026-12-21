@@ -12,6 +12,7 @@ import type { DockviewApi, SerializedDockview } from "dockview-react";
 import {
 	removeRetiredFilemodPanels,
 	removeTeamPanels,
+	sanitizeUiPreviewLayout,
 	stripIdentityFromLayout,
 } from "../panels/layout-envelope";
 import { dockPanelId, NARRATOR_DOCK_COMPONENT } from "./dock-panel-types";
@@ -97,7 +98,8 @@ export function loadNarratorDockLayout(
 		if (!raw) return null;
 		const parsed = JSON.parse(raw);
 		if (isEnvelope(parsed)) {
-			const layout = removeRetiredFilemodPanels(parsed.layout);
+			const saved = removeRetiredFilemodPanels(parsed.layout);
+			const layout = saved && sanitizeUiPreviewLayout(saved, narratorId);
 			return layout && !options.team ? removeTeamPanels(layout) : layout;
 		}
 	} catch {

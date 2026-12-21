@@ -325,7 +325,7 @@ describe("ordinary GenUI workspace files", () => {
 			deps,
 		);
 		expect(result.output).toStartWith("Shown:");
-		expect(result.output).toContain("Only the latest app starts by itself");
+		expect(result.output).toContain("Shown apps load automatically when visible");
 		expect(result.metadata?.genUiShow).toMatchObject({ version: 1, size: "lg" });
 		expect(
 			Date.now() - Date.parse((result.metadata?.genUiShow as { shownAt: string }).shownAt),

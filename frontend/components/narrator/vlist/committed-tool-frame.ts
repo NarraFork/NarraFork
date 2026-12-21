@@ -30,6 +30,10 @@ function retainViewport(
 		return next;
 	if (!measured.detail.retained && !prior.truncatedLeafCount && !next.truncatedLeafCount)
 		return next;
+	// A protected request switches between a form and a compact receipt. That
+	// is an intentional layout change, not hydration of the tool's raw bytes.
+	const body = next.detail.sections[0]?.body;
+	if (body?.kind === "gen-ui" && body.requestId) return next;
 	const ref = next.toolDetailRef;
 	const old = prior.toolDetailRef;
 	if (

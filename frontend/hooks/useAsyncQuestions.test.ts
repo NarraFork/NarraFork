@@ -360,6 +360,8 @@ it("a decision refreshes history and older session pages without a socket echo",
 		globalKey,
 		["async-questions", "all", "pending"],
 		[...asyncQuestionsQueryKey("n1"), "older", "cursor"],
+		["async-question-detail", "n1", "a"],
+		["human-attention", "list", "n1", "owner", 1],
 	];
 	for (const key of keys) client.setQueryData(key, { pages: [] });
 	client.setQueryData(asyncQuestionsQueryKey("other"), page([]));

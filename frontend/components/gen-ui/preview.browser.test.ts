@@ -6,7 +6,7 @@ import { LocalBackend } from "@server/lib/agent/execution/local-backend";
 import { compilePreview } from "@server/services/gen-ui/compiler";
 import { collectSources } from "@server/services/gen-ui/files";
 import puppeteer, { type Page } from "puppeteer-core";
-import { buildBrowserAssets } from "./browser-test-assets";
+import { buildBrowserAssets, previewDockResponse } from "./browser-test-assets";
 import { browserLaunchEnvironment } from "./test-fixtures";
 
 function appSource(label: string): string {
@@ -34,7 +34,7 @@ interface FixtureControls {
 	tokens(css: string): void;
 	show(shownAt: string | undefined): void;
 	back(): void;
-	wait(waiting: boolean): void;
+	wait(waiting: boolean | "ended"): void;
 }
 declare global {
 	interface Window {
@@ -42,23 +42,72 @@ declare global {
 	}
 }
 
-async function clickText(page: Page, text: string) {
+function openPreview(page: Page) {
+	return page.locator('aria/Open in sidebar[role="button"]').click();
+}
+
+async function waitForChatOnly(page: Page) {
 	await page.waitForFunction(
-		(label) =>
-			[...document.querySelectorAll("button")].some((button) => button.textContent === label),
-		{},
-		text,
-	);
-	await page.evaluate(
-		(label) =>
-			[...document.querySelectorAll("button")]
-				.find((button) => button.textContent === label)
-				?.click(),
-		text,
+		() =>
+			document.querySelectorAll(".dv-groupview").length === 1 &&
+			!document.querySelector("[data-preview-surface], .dv-sash") &&
+			!!document.querySelector("#chat"),
 	);
 }
+
+async function closePreviewTab(page: Page) {
+	await page.click(".dv-active-group .dv-active-tab .dv-default-tab-action");
+	await waitForChatOnly(page);
+}
+
+async function resizePreview(page: Page, width: number) {
+	const sash = await page.waitForSelector(".dv-horizontal > .dv-sash-container > .dv-sash");
+	const box = await sash?.boundingBox();
+	if (!box) throw new Error("Missing dock sash");
+	const current = await page.$eval("[data-preview-surface]", (surface) => surface.clientWidth);
+	const x = box.x + box.width / 2;
+	await page.mouse.move(x, 148);
+	await page.mouse.down();
+	await page.mouse.move(x + current - width, 148, { steps: 5 });
+	await page.mouse.up();
+	await page.waitForFunction(
+		(expected) =>
+			Math.abs((document.querySelector("[data-preview-surface]")?.clientWidth ?? 0) - expected) <=
+			1,
+		{},
+		width,
+	);
+}
+
+/** Check hit-testing before Puppeteer scrolls a clipped button into view. */
+async function checkDockControls(page: Page) {
+	await page.waitForFunction(() => {
+		const tab = document.querySelector(".dv-groupview[data-nf-wco-below-controls] .dv-active-tab");
+		const close = tab?.querySelector(".dv-default-tab-action");
+		const buttons = [
+			...document.querySelectorAll("[data-preview-surface] .nf-panel-header button"),
+		];
+		return (
+			tab &&
+			tab.getBoundingClientRect().top >= 40 &&
+			close &&
+			buttons.length >= 5 &&
+			[close, ...buttons].every((button) => {
+				const { left, right, top, bottom } = button.getBoundingClientRect();
+				return (
+					top >= 40 &&
+					left >= 0 &&
+					right <= innerWidth &&
+					getComputedStyle(button).getPropertyValue("-webkit-app-region") !== "drag" &&
+					button.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2))
+				);
+			})
+		);
+	});
+}
+
 async function previewFrame(page: Page) {
-	const element = await page.waitForSelector('iframe[title="Demo preview"]');
+	const element = await page.waitForSelector('[data-preview-surface] iframe[title="Demo preview"]');
 	const frame = await element?.contentFrame();
 	if (!frame) throw new Error("Missing preview frame");
 	await frame.waitForSelector("#increment", { timeout: 5000 });
@@ -78,6 +127,7 @@ browserTest(
 		await writeFile(join(directory, "style.css"), "#app { max-width: 600px; }");
 		const backend = new LocalBackend();
 		let builds = 0;
+		let detail: "created" | "revoked" | "wrong-id" = "created";
 		let failBuild = false;
 		let navigateImmediately = false;
 		const received: { path: string; token: string | null; cookie: string | null }[] = [];
@@ -85,13 +135,15 @@ browserTest(
 			hostname: "127.0.0.1",
 			port: 0,
 			async fetch(request) {
-				const path = new URL(request.url).pathname;
+				const { pathname: path, search } = new URL(request.url);
 				received.push({
-					path,
+					path: path + search,
 					token: request.headers.get("Authorization"),
 					cookie: request.headers.get("Cookie"),
 				});
-				if (path.includes("/api/")) {
+				const dock = previewDockResponse(request, detail);
+				if (dock) return dock;
+				if (path.includes("/gen-ui/preview/")) {
 					builds++;
 					if (failBuild)
 						return Response.json({ error: "App.tsx:7: broken source" }, { status: 422 });
@@ -153,7 +205,7 @@ browserTest(
 			expect(builds).toBe(0);
 			expect(await page.$("iframe")).toBeNull();
 			expect(received.some((request) => request.path.includes("/plugin-runtime/"))).toBe(false);
-			await clickText(page, "Open preview");
+			await openPreview(page);
 			let frame = await previewFrame(page);
 			expect(builds).toBe(1);
 			expect(await frame.$eval("#version", (node) => node.textContent)).toBe("Fresh 1");
@@ -193,33 +245,58 @@ browserTest(
 				expect(request.token).toBeNull();
 				expect(request.cookie).toBeNull();
 			}
-			expect(received.find((entry) => entry.path.includes("/api/"))?.token).toBe(
-				"Bearer fixture-private-token",
-			);
+			const privateRequests = () =>
+				received
+					.filter(({ path }) => path.includes("/api/narrators/"))
+					.map(({ path, token }) => ({ path, token }));
+			expect(privateRequests()).toEqual([
+				{
+					path: "/nf/api/narrators/narrator-id/tool-calls/tool%2F1?toolCallId=call%2F1",
+					token: "Bearer fixture-private-token",
+				},
+				{
+					path: "/nf/api/narrators/narrator-id/gen-ui/preview/tool%2F1?toolCallId=call%2F1",
+					token: "Bearer fixture-private-token",
+				},
+			]);
 
 			await frame.click("#increment");
 			await frame.type("#name", "keep this input");
-			// The split is not a backdrop over the conversation. Pointer and keyboard sizing,
-			// zoom, and maximizing all keep the original iframe (including React state).
+			// Focus chat and reopen the same card: activate its existing group, no new tab,
+			// private fetch or iframe. Dockview, not the card, owns the split.
+			await page.click("#chat");
+			const activeTab = ".dv-active-group .dv-active-tab";
+			await page.waitForSelector(activeTab, { hidden: true });
+			await openPreview(page);
+			await page.waitForSelector(activeTab, { visible: true });
+			expect(await page.$$(".dv-groupview")).toHaveLength(2);
+			expect(await page.$$(".dv-tab")).toHaveLength(2);
+			expect(await page.$$("[data-preview-surface] iframe")).toHaveLength(1);
+			expect(await page.$("[data-preview-size], [data-preview-close], [role=dialog]")).toBeNull();
+			expect(privateRequests()).toHaveLength(2);
 			const width = () => page.$eval("[data-preview-surface]", (el) => el.clientWidth);
 			const start = await width();
-			expect(start).toBeGreaterThan(450);
-			expect(start).toBeLessThan(650);
-			const separator = await page.waitForSelector('[role="separator"]');
-			const box = await separator?.boundingBox();
-			if (!box) throw new Error("Missing preview splitter");
-			await page.mouse.move(box.x + box.width / 2, 148);
-			await page.mouse.down();
-			await page.mouse.move(box.x - 80 + box.width / 2, 148, { steps: 4 });
-			await page.mouse.up();
-			await page.waitForFunction(
-				(w) => document.querySelector("[data-preview-surface]")?.clientWidth === w + 80,
-				{},
-				start,
+			expect(start).toBeGreaterThan(300);
+			// The app fills the entire surface below the toolbar, without a second header or frame padding.
+			const bounds = await page.$eval("[data-preview-surface]", (surface) => {
+				const area = surface.getBoundingClientRect();
+				const bar = surface.querySelector(".nf-panel-header")?.getBoundingClientRect();
+				const app = surface.querySelector("iframe")?.getBoundingClientRect();
+				if (!app || !bar) throw new Error("Missing app or toolbar");
+				return [
+					app.left - area.left,
+					app.right - area.right,
+					app.top - bar.bottom,
+					app.bottom - area.bottom,
+				];
+			});
+			expect(bounds).toEqual([0, 0, 0, 0]);
+			expect(await frame.$eval("#root", (el) => getComputedStyle(el).padding)).toBe("0px");
+			expect(await page.$eval("[data-preview-refresh]", (node) => node.textContent)).toBe(
+				"Refresh",
 			);
-			await separator?.focus();
-			await page.keyboard.press("ArrowRight");
-			expect(await width()).toBe(start + 56);
+			expect(start).toBeLessThan(650);
+			await resizePreview(page, 620);
 			await page.click("[data-zoom-in]");
 			expect(await page.$eval("[data-zoom-reset]", (el) => el.textContent)).toBe("110%");
 			expect(
@@ -230,11 +307,16 @@ browserTest(
 			expect(
 				await page.$eval("iframe", (el) => el.clientWidth > el.getBoundingClientRect().width),
 			).toBe(true);
-			await page.click("[data-preview-size]");
-			expect(await width()).toBe(1100);
-			expect(await page.$('[role="separator"]')).toBeNull();
-			await page.click("[data-preview-size]");
-			expect(await width()).toBe(start + 56);
+			// The right-hand Dockview group drops below the window controls at both widths.
+			await page.evaluate(() => {
+				const html = document.documentElement;
+				html.style.setProperty("--nf-wco-inset-right", "240px");
+				html.style.setProperty("--nf-wco-strip-height", "40px");
+				html.setAttribute("data-nf-wco", "right");
+			});
+			await checkDockControls(page);
+			await resizePreview(page, 340);
+			await checkDockControls(page);
 			await page.click("[data-zoom-reset]");
 			await page.evaluate(() => window.previewFixture.theme("light"));
 			await frame.waitForFunction(
@@ -267,69 +349,121 @@ browserTest(
 			expect(await frame.$eval("#increment", (node) => node.textContent)).toBe("Count 1");
 			expect(builds).toBe(1);
 
-			await clickText(page, "Refresh from files");
+			await page.click(".nf-panel-header [data-preview-refresh]");
 			frame = await previewFrame(page);
 			await frame.waitForFunction(
 				() => document.getElementById("version")?.textContent === "Fresh 2",
 			);
 			expect(await frame.$eval("#name", (node) => (node as HTMLInputElement).value)).toBe("");
 			expect(await frame.$eval("#increment", (node) => node.textContent)).toBe("Count 0");
-			await page.keyboard.press("Escape");
-			await page.waitForFunction(() => !document.querySelector("iframe"));
-			await clickText(page, "Open preview");
-			frame = await previewFrame(page);
+			await checkDockControls(page);
+			await page.evaluate(() => document.documentElement.removeAttribute("data-nf-wco"));
+			await page.waitForFunction(() => !document.querySelector("[data-nf-wco-below-controls]"));
+			await closePreviewTab(page);
+			// Reopening must read the private row again; neither a revoked detail nor a
+			// response for another call may fall back to the original chat card's file.
+			for (const mode of ["revoked", "wrong-id"] as const) {
+				detail = mode;
+				await openPreview(page);
+				const alert = await page.waitForSelector(".dv-render-overlay [role=alert]");
+				expect(await alert?.evaluate((el) => el.textContent)).toBe("Preview unavailable");
+				expect(await page.$("iframe")).toBeNull();
+				expect(builds).toBe(2);
+				await closePreviewTab(page);
+			}
+			detail = "created";
+			await openPreview(page);
+			await previewFrame(page);
 			expect(builds).toBe(3);
 			await page.evaluate(() => window.previewFixture.logout());
-			await page.waitForFunction(() => !document.querySelector("iframe"));
+			await waitForChatOnly(page);
+			expect(await page.$("iframe, #chat button")).toBeNull();
 			await page.evaluate(() => window.previewFixture.login());
-			await clickText(page, "Open preview");
+			await openPreview(page);
 			await previewFrame(page);
 			await page.evaluate(() => window.previewFixture.switchAccount());
-			await page.waitForFunction(() => !document.querySelector("iframe"));
-			expect(await page.$("button")).toBeNull();
+			await waitForChatOnly(page);
+			expect(await page.$("iframe, #chat button")).toBeNull();
 			await page.evaluate(() => window.previewFixture.login());
-			await clickText(page, "Open preview");
+			await openPreview(page);
 			await previewFrame(page);
 			// Removing the message row does not own the split, but a transition to a public
 			// summary must drop the authenticated surface even if the row is gone.
 			await page.evaluate(() => window.previewFixture.mount(false));
-			await page.waitForFunction(() => !document.body.textContent?.includes("Open preview"));
+			await page.waitForFunction(() => !document.body.textContent?.includes("Open in sidebar"));
 			expect(await page.$("[data-preview-surface] iframe")).not.toBeNull();
-			await page.evaluate(() => {
-				window.previewFixture.mount(true);
-				window.previewFixture.share(true);
-			});
+			const beforeShare = builds;
+			await page.evaluate(() => window.previewFixture.share(true));
+			await waitForChatOnly(page);
+			await page.evaluate(() => window.previewFixture.mount(true));
 			await page.waitForFunction(() =>
 				document.body.textContent?.includes("Shared preview unavailable"),
 			);
-			const beforeShare = builds;
-			expect(await page.$("button")).toBeNull();
-			expect(await page.$("iframe")).toBeNull();
+			expect(await page.$("iframe, #chat button")).toBeNull();
 			expect(builds).toBe(beforeShare);
 
 			await page.evaluate(() => window.previewFixture.share(false));
 			failBuild = true;
-			await clickText(page, "Open preview");
+			await openPreview(page);
 			await page.waitForFunction(() =>
 				document.body.textContent?.includes("App.tsx:7: broken source"),
 			);
 			expect(await page.$("iframe")).toBeNull();
-			await page.keyboard.press("Escape");
+			await page.click(".nf-panel-header > button:last-of-type");
+			await waitForChatOnly(page);
 			failBuild = false;
+
+			// A phone has no Dockview: open the real Mantine drawer and leave no panel
+			// behind on history-back, dismissal, sharing or a change of credentials.
 			await page.setViewport({ width: 390, height: 844 });
-			await clickText(page, "Open preview");
-			frame = await previewFrame(page);
-			expect(await page.$('[role="dialog"]')).not.toBeNull();
+			await page.waitForFunction(() => !document.querySelector(".dv-groupview"));
+			const openDrawer = async () => {
+				await openPreview(page);
+				await page.waitForFunction(
+					() =>
+						document
+							.querySelector(".mantine-Drawer-content[role=dialog] [data-preview-surface]")
+							?.getBoundingClientRect().left === 0,
+				);
+				return previewFrame(page);
+			};
+			const closed = () =>
+				page.waitForFunction(
+					() => !document.querySelector("[role=dialog], [data-preview-surface]"),
+				);
+			await openDrawer();
 			expect(await width()).toBe(390);
-			expect(await page.$('[role="separator"], [data-preview-size]')).toBeNull();
+			expect(await page.$(".dv-sash, [data-preview-size]")).toBeNull();
 			await page.click("[data-zoom-in]");
 			expect(await page.$eval("[data-zoom-reset]", (el) => el.textContent)).toBe("110%");
 			await page.evaluate(() => window.previewFixture.back());
-			await page.waitForFunction(() => !document.querySelector("[data-preview-surface]"));
-			await clickText(page, "Open preview");
-			frame = await previewFrame(page);
-			expect(await page.evaluate(() => document.body.textContent)).toContain(
-				"Do not preview secret files",
+			await closed();
+			await openDrawer();
+			await page.click("[data-preview-close]");
+			await closed();
+			await page.evaluate(() => window.previewFixture.wait(true));
+			await page.waitForSelector("#chat iframe");
+			await openDrawer();
+			await page.evaluate(() => window.previewFixture.wait("ended"));
+			await closed();
+			expect(await page.$eval("#chat", (node) => node.textContent)).toContain(
+				"This form has closed",
+			);
+			expect(await page.$("iframe")).toBeNull();
+			await page.evaluate(() => window.previewFixture.wait(false));
+			await openDrawer();
+			await page.evaluate(() => window.previewFixture.share(true));
+			await closed();
+			expect(await page.$("iframe, #chat button")).toBeNull();
+			await page.evaluate(() => window.previewFixture.share(false));
+			await openDrawer();
+			await page.evaluate(() => window.previewFixture.switchAccount());
+			await closed();
+			expect(await page.$("iframe, #chat button")).toBeNull();
+			await page.evaluate(() => window.previewFixture.login());
+			frame = await openDrawer();
+			expect(await page.$eval("[data-preview-surface]", (node) => node.textContent)).not.toContain(
+				"secret files",
 			);
 			// A sandbox is not an outbound firewall: even 204 navigation can send data
 			// without committing another document or firing a second load event.
@@ -347,10 +481,11 @@ browserTest(
 				document.body.textContent?.includes("a request may already have been sent"),
 			);
 			await page.keyboard.press("Escape");
+			await closed();
 			// Also exercise top-level navigation before the srcdoc's first load completes.
 			navigateImmediately = true;
 			navigationResponse = page.waitForResponse(destination);
-			await clickText(page, "Open preview");
+			await openPreview(page);
 			await navigationResponse;
 			await page.waitForFunction(() =>
 				document.body.textContent?.includes("a request may already have been sent"),

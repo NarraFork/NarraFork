@@ -36,6 +36,7 @@ import {
 	TerminalDockPanel as TerminalToolAdapter,
 	TimelineDockPanel as TimelineToolAdapter,
 	ToolPanelShell,
+	UiPreviewDockPanel,
 	UserChatDockPanel as UserChatToolAdapter,
 } from "../dock/panels";
 import { useFilePanelSourceOpener } from "../file-panel/file-panel-navigation";
@@ -160,19 +161,21 @@ function SubagentDockPanel(props: IDockviewPanelProps<SubagentPanelParams>) {
 
 	return (
 		<Box ref={ref} style={{ height: "100%", overflow: "hidden" }}>
-			<OutlineOpenerProvider value={outlineOpener}>
-				<SubagentSessionPanelContent
-					subagentNarratorId={subagentNarratorId}
-					compact={compact}
-					onClose={close}
-					onHeaderPointerDown={onHeaderPointerDown}
-					onViewSubagentSession={dockValue?.openSubagentPanel}
-					onOpenFilePanel={openFilePanel}
-					onTitleChange={handleTitleChange}
-					highlightMessageId={highlightMessageId}
-					highlightRequestId={highlightRequestId}
-				/>
-			</OutlineOpenerProvider>
+			<NarratorDockContext.Provider value={dockValue}>
+				<OutlineOpenerProvider value={outlineOpener}>
+					<SubagentSessionPanelContent
+						subagentNarratorId={subagentNarratorId}
+						compact={compact}
+						onClose={close}
+						onHeaderPointerDown={onHeaderPointerDown}
+						onViewSubagentSession={dockValue?.openSubagentPanel}
+						onOpenFilePanel={openFilePanel}
+						onTitleChange={handleTitleChange}
+						highlightMessageId={highlightMessageId}
+						highlightRequestId={highlightRequestId}
+					/>
+				</OutlineOpenerProvider>
+			</NarratorDockContext.Provider>
 		</Box>
 	);
 }
@@ -484,6 +487,7 @@ export const workspacePanelComponents = {
 	[PANEL_COMPONENT.subagent]: withResourceFrame(SubagentDockPanel),
 	[PANEL_COMPONENT.file]: withResourceFrame(WorkspaceFileDockPanel),
 	[PANEL_COMPONENT.knowledge]: withResourceFrame(WorkspaceKnowledgeDockPanel),
+	[PANEL_COMPONENT.uiPreview]: withResourceFrame(UiPreviewDockPanel),
 	[PANEL_COMPONENT.outline]: withResourceFrame(WorkspaceOutlineDockPanel),
 	[PANEL_COMPONENT.plugin]: withResourceFrame(WorkspacePluginDockPanel),
 	// biome-ignore lint/suspicious/noExplicitAny: dockview panel registry is heterogeneous

@@ -74,6 +74,56 @@ export interface HumanAttentionPage {
 	nextCursor: string | null;
 }
 
+export const HUMAN_ATTENTION_CURSOR_MAX_CHARS = 1_024;
+
+/** A separate keyset from the global inbox: an empty questionId starts this session only. */
+export interface SessionQuestionCursor {
+	v: 1;
+	phase: "session_questions";
+	narratorId: string;
+	questionId: string;
+}
+
+const attentionId = /^[A-Za-z0-9_-]{1,200}$/;
+
+export function isSessionQuestionCursor(value: unknown): value is SessionQuestionCursor {
+	if (!value || typeof value !== "object") return false;
+	const c = value as Record<string, unknown>;
+	return (
+		c.v === 1 &&
+		c.phase === "session_questions" &&
+		Object.keys(c).length === 4 &&
+		typeof c.narratorId === "string" &&
+		attentionId.test(c.narratorId) &&
+		typeof c.questionId === "string" &&
+		(c.questionId === "" || attentionId.test(c.questionId))
+	);
+}
+
+/** The route accepts only cursor and limit. Never reuse a global or another tab's cursor. */
+export function sessionQuestionCursor(narratorId: string, cursor?: string): string {
+	if (cursor === undefined) {
+		const start: SessionQuestionCursor = {
+			v: 1,
+			phase: "session_questions",
+			narratorId,
+			questionId: "",
+		};
+		if (!isSessionQuestionCursor(start)) throw new Error("Invalid human attention narrator ID");
+		// All fields are ASCII, matching the server's base64url JSON encoding.
+		return btoa(JSON.stringify(start)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+	}
+	if (cursor.length <= HUMAN_ATTENTION_CURSOR_MAX_CHARS && /^[A-Za-z0-9_-]+$/.test(cursor)) {
+		try {
+			const parsed: unknown = JSON.parse(atob(cursor.replaceAll("-", "+").replaceAll("_", "/")));
+			if (isSessionQuestionCursor(parsed) && parsed.narratorId === narratorId) return cursor;
+		} catch {
+			// Invalid or mismatched continuations must not restart the global inbox.
+		}
+	}
+	throw new Error("Invalid session question cursor");
+}
+
 export const HUMAN_ATTENTION_DEFAULT_PAGE_SIZE = 50;
 export const HUMAN_ATTENTION_MAX_PAGE_SIZE = 100;
 export const HUMAN_ATTENTION_DETAIL_MAX_BYTES = 256 * 1024;

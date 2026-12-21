@@ -2,9 +2,16 @@ import { subscribeHostPresentation } from "@frontend/components/plugins/host-pre
 import { useGenUI } from "@frontend/hooks/useGenUI";
 import { api } from "@frontend/lib/api";
 import { getAuthSnapshot } from "@frontend/lib/api/client";
-import { Alert, Box, Button, Group, Loader, Stack, Text } from "@mantine/core";
+import { Alert, Group, Loader, Stack, Text } from "@mantine/core";
 import type { GenUiFileReference } from "@shared/gen-ui-files";
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import {
+	type Ref,
+	useCallback,
+	useImperativeHandle,
+	useLayoutEffect,
+	useRef,
+	useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { useFormDelivery } from "./form-delivery";
 import { httpUrl, type PreviewAction, PreviewActionBar } from "./PreviewActionBar";
@@ -16,7 +23,7 @@ import { readAppState, writeAppState } from "./preview-state";
 interface FilePreviewProps {
 	narratorId: string;
 	file: GenUiFileReference;
-	/** Only an inline card has a fixed height and its own reload button. */
+	reloadRef: Ref<() => void>;
 	height?: number;
 	formToolUseId?: string;
 	onSubmitted?: () => void;
@@ -26,25 +33,17 @@ interface FilePreviewProps {
 export function FilePreview(props: FilePreviewProps) {
 	const { t } = useTranslation("narrator");
 	const { bundle, error, reload } = useGenUI(props.narratorId, props.file);
+	useImperativeHandle(props.reloadRef, () => reload, [reload]);
 	return (
-		<Stack gap="xs" style={{ height: props.height ?? "100%", minHeight: 0, minWidth: 0 }}>
-			{props.height === undefined && (
-				<Stack gap={4} style={{ maxHeight: "40%", flexShrink: 0, overflow: "auto" }}>
-					<Group justify="space-between" gap="xs">
-						<Text size="xs" c="dimmed">
-							{t("genUi.currentFiles")}
-						</Text>
-						<Button size="compact-sm" variant="light" onClick={reload}>
-							{t("genUi.reload")}
-						</Button>
-					</Group>
-					{bundle && !error && (
-						<Text size="xs" c="dimmed">
-							{t("genUi.untrustedPreview")}
-						</Text>
-					)}
-				</Stack>
-			)}
+		<Stack
+			gap={0}
+			style={{
+				height: props.height,
+				flex: props.height === undefined ? 1 : undefined,
+				minHeight: 0,
+				minWidth: 0,
+			}}
+		>
 			{error ? (
 				<Alert color="red" title={t("genUi.loadFailed")} style={{ overflow: "auto" }}>
 					<Text size="sm" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
@@ -176,7 +175,7 @@ function PreviewFrame({
 	};
 	if (navigated) return <Alert color="orange">{t("genUi.navigationStopped")}</Alert>;
 	return (
-		<Box style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}>
+		<>
 			<PreviewViewport>
 				<iframe
 					ref={frame}
@@ -211,6 +210,6 @@ function PreviewFrame({
 					setRequest(null);
 				}}
 			/>
-		</Box>
+		</>
 	);
 }

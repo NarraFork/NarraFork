@@ -32,7 +32,7 @@ keywords:
   - /api/narrators/:id/modeltrace
   - adoptLegacyModelTraceNarrators
 status: draft
-verified_at: d86acbf861c5b296b95d2997c1c7c6bd97f6eddb
+verified_at: 7c5989d0c56091b15b70fd2f2de62a207afb8f07
 ---
 
 # 模型鉴别（ModelTrace）

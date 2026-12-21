@@ -98,6 +98,30 @@ test("closing/unmounting aborts a pending build and discards a late successful r
 	expect(document.querySelector("iframe")).toBeNull();
 });
 
+test("visible history shares the build limit and discards recycled cards still in the queue", async () => {
+	const gate = Promise.withResolvers<void>();
+	nextResponse = async () => {
+		await gate.promise;
+		return Response.json(previewResult());
+	};
+	const cards = [0, 1, 2, 3].map((index) => {
+		const controller = new AbortController();
+		const result = loadGenUiPreview(
+			"n",
+			{ toolUseId: `card${index}`, toolCallId: `id${index}` },
+			controller.signal,
+		);
+		return { controller, result };
+	});
+	expect(build).toBe(2);
+	cards[2].controller.abort();
+	await expect(cards[2].result).rejects.toThrow();
+	gate.resolve();
+	await Promise.all([cards[0].result, cards[1].result, cards[3].result]);
+	expect(build).toBe(3);
+	expect(requests.some(({ url }) => url.includes("card2"))).toBe(false);
+	expect(requests.some(({ url }) => url.includes("card3"))).toBe(true);
+});
 test("switching credentials before the response cannot fetch a kit or install the previous build", async () => {
 	const gate = Promise.withResolvers<Response>();
 	nextResponse = () => gate.promise;

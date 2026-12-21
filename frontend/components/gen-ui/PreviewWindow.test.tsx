@@ -14,7 +14,7 @@ mock.module("./PreviewSurface", () => ({
 		return <div data-surface={standalone}>{target.title}</div>;
 	},
 }));
-const { PreviewWindow } = await import("./PreviewWindow");
+const { PreviewWindow, UiPreviewDockPanel } = await import("./PreviewWindow");
 const descriptor = {
 	panelType: "ui-preview",
 	narratorId: "n1",
@@ -89,6 +89,47 @@ test("reload authorizes with this window's login and reconstructs inline content
 	expect(requests).toHaveLength(2);
 });
 
+test("a restored tab waits for visibility, reads only its row, and closes on account switch", async () => {
+	let notify = () => {};
+	let closed = 0;
+	const panel = {
+		isVisible: false,
+		title: "GenUI",
+		setTitle(value: string) {
+			this.title = value;
+		},
+		onDidVisibilityChange(fn: () => void) {
+			notify = fn;
+			return { dispose() {} };
+		},
+		close() {
+			closed++;
+		},
+	};
+	const props = {
+		api: panel,
+		params: {
+			...descriptor,
+			hostNarratorId: "host",
+			source: "never render me",
+			title: "untrusted",
+		},
+	} as unknown as Parameters<typeof UiPreviewDockPanel>[0];
+	respond = async () => Response.json({ ...detail, inputJson: { ...input, title: "Plans" } });
+	await act(async () => root.render(<UiPreviewDockPanel {...props} />));
+	expect(requests).toHaveLength(0);
+	panel.isVisible = true;
+	await act(async () => notify());
+	expect(requests.map((row) => row.url)).toEqual([
+		"/api/narrators/n1/tool-calls/tool%2F1?toolCallId=call%2F1",
+	]);
+	expect(surfaces.at(-1)).toMatchObject({ title: "Plans", source: input.source });
+	expect(panel.title).toBe("Plans");
+	expect(document.querySelector('[data-surface="false"]')).not.toBeNull();
+	await act(async () => confirmAuthUser(setToken("next"), "other"));
+	expect(closed).toBe(1);
+	expect(document.querySelector("[data-surface]")).toBeNull();
+});
 test("a durable request reopens by reference, never from the tool's source or a fork", async () => {
 	const request = {
 		...detail,

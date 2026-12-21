@@ -22,6 +22,7 @@ import {
 	type AttentionRound,
 	advanceRound,
 	attentionProjects,
+	formReceiptTarget,
 	type Outcome,
 	projectKey,
 	startRound,
@@ -51,29 +52,6 @@ function usePendingPages(scanning: boolean) {
 	};
 	const items = useMemo(() => loadedHumanAttentionItems(data?.pages), [data]);
 	return { query, items, loadMore };
-}
-
-/** A change event can outrun the form POST. Keep only its receipt listener, never private text. */
-function formReceiptTarget(item: HumanAttentionItem): HumanAttentionItem | undefined {
-	if (item.source !== "question" || item.toolName !== "GenUI") return;
-	const { id, kind, source, requestId, toolName, toolCallId, toolUseId, narratorId } = item;
-	return {
-		id,
-		kind,
-		source,
-		requestId,
-		toolName,
-		toolCallId,
-		toolUseId,
-		narratorId,
-		canAct: false,
-		blocking: false,
-		summary: "",
-		createdAt: "",
-		narratorTitle: null,
-		parentNarratorId: null,
-		rootNarratorId: null,
-	};
 }
 
 interface Props {

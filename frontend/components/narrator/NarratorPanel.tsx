@@ -1514,10 +1514,8 @@ function NarratorPanelBody({
 	// binding or the attention notifications, all of which read that list to mean "the
 	// session is blocked on the user".
 	//
-	// This per-narrator query feeds the INLINE forms on the tool cards. The inbox button
-	// above the composer reads the cross-session query instead (it has to be able to say
-	// "2 waiting elsewhere"), and both are kept in step by invalidating the narrator
-	// and global inbox queries on every decision.
+	// This query feeds the inline tool cards, including question history. The composer
+	// uses only this session's actionable attention summaries (including GenUI forms).
 	const asyncQuestionSlots = useNarratorAsyncQuestionSlots(
 		narratorId,
 		firstScreenActivity || substatus.includes("waiting"),
@@ -3470,6 +3468,7 @@ function NarratorPanelBody({
 							canOpenTerminals !== false && teamProjectReadOnly ? "teamProject" : undefined
 						}
 						common={{ narratorId, narrator, isWorkspacePreview, isMobileViewport }}
+						showSessionQuestions={fileDrawerVisible && firstScreenActivity}
 						pendingPermissions={wsState.pendingPermissions}
 						attachedImages={attachedImages}
 						attachedTextFiles={attachedTextFiles}

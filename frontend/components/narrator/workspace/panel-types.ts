@@ -7,7 +7,11 @@
 
 import type { PluginDockPanelParams } from "../../plugins/protocol";
 import type { NarratorToolPanelType } from "../dock/dock-panel-types";
-import type { FilePanelParams, OutlinePanelParams } from "../panels/panel-kind";
+import type {
+	FilePanelParams,
+	OutlinePanelParams,
+	UiPreviewPanelParams,
+} from "../panels/panel-kind";
 import type { TerminalLeafConfig, WebviewLeafConfig } from "../split-tree";
 
 /** Panel type discriminator stored on each Dockview panel's params. */
@@ -19,6 +23,7 @@ export type WorkspacePanelType =
 	| "subagent"
 	| "file"
 	| "knowledge"
+	| "ui-preview"
 	| "outline"
 	| "plugin";
 
@@ -141,6 +146,7 @@ export type WorkspacePanelParams =
 	| SubagentPanelParams
 	| WorkspaceFilePanelParams
 	| WorkspaceKnowledgePanelParams
+	| UiPreviewPanelParams
 	| WorkspaceOutlinePanelParams
 	| PluginDockPanelParams;
 
@@ -153,6 +159,7 @@ export const PANEL_COMPONENT = {
 	subagent: "subagent",
 	file: "file",
 	knowledge: "knowledge",
+	uiPreview: "ui-preview",
 	outline: "outline",
 	plugin: "plugin",
 } as const;

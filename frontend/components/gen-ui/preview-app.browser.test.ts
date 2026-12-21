@@ -6,12 +6,11 @@ import { LocalBackend } from "@server/lib/agent/execution/local-backend";
 import { buildGenUiPreview } from "@server/services/gen-ui/preview";
 import { localWorkspaceContext } from "@server/services/workspace-context-service";
 import puppeteer, { type Frame, type Page } from "puppeteer-core";
-import { buildBrowserAssets } from "./browser-test-assets";
+import { buildBrowserAssets, previewDockResponse } from "./browser-test-assets";
 import { browserLaunchEnvironment, fileReference } from "./test-fixtures";
 
 /**
- * A shown app runs in its chat card: the newest one starts by itself, an older one waits
- * for Run, and whatever the app sends to the conversation waits for the reader's OK.
+ * A shown app starts on entering the viewport, even in history. Actions still need confirmation.
  */
 const executablePath = process.env.BROWSER_EXECUTABLE || process.env.NF_TEST_CHROMIUM_PATH;
 const browserTest = executablePath ? test : test.skip;
@@ -71,6 +70,7 @@ browserTest(
 			repositoryKey: "repo",
 		});
 		let builds = 0;
+		let detail: "waiting" | "expired" = "waiting";
 		const messages: unknown[] = [];
 		const answers: Array<{ url: string; body: unknown }> = [];
 		const server = Bun.serve({
@@ -78,6 +78,8 @@ browserTest(
 			port: 0,
 			async fetch(request) {
 				const path = new URL(request.url).pathname;
+				const dock = previewDockResponse(request, detail);
+				if (dock) return dock;
 				if (path.endsWith("/messages")) {
 					messages.push(await request.json());
 					return Response.json({ ok: true });
@@ -88,7 +90,7 @@ browserTest(
 				}
 				if (path.includes("/gen-ui/preview/")) {
 					builds++;
-					const bundle = await buildGenUiPreview("narrator/id", "actor", saved, request.signal, {
+					const bundle = await buildGenUiPreview("narrator-id", "actor", saved, request.signal, {
 						workspace: async () => current,
 						backend: () => backend,
 						authorize: async (_n, _u, _d, path) => path,
@@ -117,26 +119,23 @@ browserTest(
 			await page.setViewport({ width: 1100, height: 900 });
 			await page.goto(`http://127.0.0.1:${server.port}/nf/`, { waitUntil: "networkidle0" });
 
-			// Shown an hour ago: it waits for Run.
+			// The virtual list mounts overscan. Don't build there, but start the old card
+			// automatically once visible and keep it running if it goes out of view briefly.
 			await page.evaluate(() => {
-				window.previewFixture.mount(false);
+				document.body.style.marginTop = "1400px";
 				window.previewFixture.show(new Date(Date.now() - 3_600_000).toISOString());
-				window.previewFixture.mount(true);
 			});
-			await page.waitForFunction(() => document.body.textContent?.includes("Not running"));
+			await page.waitForFunction(() => document.body.textContent?.includes("Refresh"));
+			await page.waitForNetworkIdle();
 			expect(await page.$("iframe")).toBeNull();
 			expect(builds).toBe(0);
-			await page.evaluate(() =>
-				[...document.querySelectorAll("button")].find((b) => b.textContent === "Run")?.click(),
-			);
+			await page.evaluate(() => document.body.style.removeProperty("margin-top"));
 			await appFrame(page);
 			expect(builds).toBe(1);
 
-			// Just shown: it starts by itself.
-			await page.evaluate(() => {
-				window.previewFixture.mount(false);
-				window.previewFixture.show(new Date().toISOString());
-			});
+			// Reentering the conversation must also show the same old app without a click.
+			await page.evaluate(() => window.previewFixture.mount(false));
+			await page.waitForFunction(() => !document.querySelector("iframe"));
 			await page.evaluate(() => window.previewFixture.mount(true));
 			const frame = await appFrame(page);
 			expect(builds).toBe(2);
@@ -166,10 +165,29 @@ browserTest(
 
 			// The same app as a waiting render must never offer an expired answer as chat.
 			await page.evaluate(() => window.previewFixture.wait(true));
-			await page.waitForFunction(() => document.querySelectorAll("button").length >= 2);
-			await page.evaluate(() =>
-				[...document.querySelectorAll("button")].find((b) => b.textContent === "Expand")?.click(),
+			const open = () => page.locator('aria/Open in sidebar[role="button"]').click();
+			detail = "expired";
+			await open();
+			const alert = await page.waitForSelector(".dv-render-overlay [role=alert]");
+			expect(await alert?.evaluate((el) => el.textContent)).toBe("This form has closed");
+			expect(await page.$("[data-preview-surface], [data-preview-confirm]")).toBeNull();
+			expect(builds).toBe(2);
+			await page.click(".dv-active-group .dv-active-tab .dv-default-tab-action");
+			await page.waitForFunction(() => document.querySelectorAll(".dv-groupview").length === 1);
+
+			// A terminal update in the conversation closes an already running waiting panel, too.
+			detail = "waiting";
+			await open();
+			await page.waitForSelector("[data-preview-surface] iframe");
+			await page.evaluate(() => window.previewFixture.wait("ended"));
+			await page.waitForFunction(
+				() =>
+					document.querySelectorAll(".dv-groupview").length === 1 &&
+					document.querySelector("#chat")?.textContent?.includes("This form has closed"),
 			);
+			expect(await page.$("iframe")).toBeNull();
+			await page.evaluate(() => window.previewFixture.wait(true));
+			await open();
 			const app = await (
 				await page.waitForSelector("[data-preview-surface] iframe")
 			)?.contentFrame();
@@ -203,7 +221,7 @@ browserTest(
 				`Submit this answer? ${JSON.stringify(proposed, null, 2)}`,
 			);
 			expect(await visibleControls(page)).toEqual(
-				expect.arrayContaining(["Refresh from files", "Send", "Cancel"]),
+				expect.arrayContaining(["Refresh", "Send", "Cancel"]),
 			);
 			expect(answers).toEqual([]);
 			await page.click("[data-preview-cancel]");
@@ -217,7 +235,7 @@ browserTest(
 			expect(await visibleControls(page)).toContain("Answer failed");
 			expect(answers).toEqual([
 				{
-					url: "/nf/api/narrators/narrator%2Fid/gen-ui/form/tool%2F1?toolCallId=call%2F1",
+					url: "/nf/api/narrators/narrator-id/gen-ui/form/tool%2F1?toolCallId=call%2F1",
 					body: { status: "submitted", message: "Chosen", fields: { size: "L", count: 2 } },
 				},
 			]);

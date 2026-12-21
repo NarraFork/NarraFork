@@ -3,7 +3,6 @@ import { getAuthSnapshot, subscribeAuth } from "@frontend/lib/api/client";
 import { Box, Button, Group, Loader, Text } from "@mantine/core";
 import type { GenUiFileReference } from "@shared/gen-ui-files";
 import type { GenUiKitNotice } from "@shared/gen-ui-kit";
-import type { GenUiRequestDetail } from "@shared/gen-ui-request";
 import {
 	lazy,
 	Suspense,
@@ -18,7 +17,13 @@ import { useTranslation } from "react-i18next";
 import { useFormDelivery } from "./form-delivery";
 import { useDismissEndedForm, usePreview } from "./PreviewHost";
 import { PreviewWindowButton } from "./PreviewWindowButton";
-import { type PreviewTarget, previewDraftKey, previewIdentity } from "./preview-target";
+import {
+	type PreviewTarget,
+	previewDraftKey,
+	previewFileTitle,
+	previewIdentity,
+} from "./preview-target";
+import type { RequestCallbacks } from "./request-state";
 import { readUiState, writeUiState } from "./shared-state";
 
 const GenUiRequestCard = lazy(() =>
@@ -46,7 +51,7 @@ export interface GenUICardProps {
 	request?: {
 		requestId: string;
 		toolUseId: string;
-		onStatusChange?: (status: GenUiRequestDetail["status"]) => void;
+		onStatusChange?: RequestCallbacks["onStatusChange"];
 	};
 	endedForm?: { title?: string; toolUseId?: string };
 	file: GenUiFileReference | null;
@@ -68,7 +73,7 @@ export interface GenUICardProps {
 	};
 	/** The kit this result used, and any build the user is being asked to confirm. */
 	kit?: GenUiKitNotice;
-	/** A `show` call: the app runs in the card, and when it was shown decides if it starts. */
+	/** The persisted show marker distinguishes an app from a create receipt, not a freshness limit. */
 	appShownAt?: string;
 }
 
@@ -76,7 +81,6 @@ export interface GenUICardProps {
 export function GenUICard(props: GenUICardProps) {
 	const interactive = useRenderInteractive();
 	const { t } = useTranslation("narrator");
-	const [liveShownAt] = useState(() => new Date().toISOString());
 	const auth = useSyncExternalStore(subscribeAuth, getAuthSnapshot, getAuthSnapshot);
 	const [generation] = useState(auth.generation);
 	const { narratorId, toolCallId, request, endedForm, inline, file, kit, height } = props;
@@ -150,14 +154,14 @@ export function GenUICard(props: GenUICardProps) {
 			toolUseId: file.toolUseId,
 			toolCallId: file.toolCallId,
 			file,
-			title: file.title || t("genUi.title"),
+			title: previewFileTitle(file) || t("genUi.title"),
 			formToolUseId: inline?.formToolUseId,
 		};
 		return (
 			<FileCard
 				target={target}
 				key={previewIdentity(target)}
-				shownAt={props.appShownAt ?? (inline ? liveShownAt : undefined)}
+				app={!!props.appShownAt || !!inline}
 				live={inline?.live}
 				historyUnavailable={props.historyUnavailable}
 				kit={kit}
@@ -309,108 +313,66 @@ function InlineCard({ target, kit, height }: CardProps<"inline">) {
 	);
 }
 
-/** An app shown longer ago than this waits for a click, even as the newest. */
-const AUTO_RUN_WINDOW_MS = 15 * 60_000;
-const newestShown = new Map<string, number>();
-
-/**
- * Only the newest app in a conversation starts by itself, and only while it is recent:
- * scrolling back through history must not build and run every app it passes, nor run
- * code the agent has long since moved on from. Every card registers when it mounts and
- * decides once the rows mounted with it have registered too, so of two cards drawn
- * together only the newer one starts.
- */
-function registerShown(narratorId: string, shownAt: string): void {
-	const at = Date.parse(shownAt);
-	newestShown.set(narratorId, Math.max(newestShown.get(narratorId) ?? 0, at));
-	if (newestShown.size > 50) newestShown.delete(newestShown.keys().next().value as string);
-}
-
-function startsByItself(narratorId: string, shownAt: string): boolean {
-	const at = Date.parse(shownAt);
-	return at === newestShown.get(narratorId) && Date.now() - at < AUTO_RUN_WINDOW_MS;
+/** Wait for the actual viewport, not the virtual list's overscan. Once mounted, keep
+ * the frame (including unpersisted input) until the list recycles its row. */
+function useVisibleApp(app: boolean) {
+	const ref = useRef<HTMLDivElement>(null);
+	const [started, setStarted] = useState(false);
+	useEffect(() => {
+		if (!app || started || !ref.current) return;
+		if (typeof IntersectionObserver === "undefined") {
+			setStarted(true);
+			return;
+		}
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const observer = new IntersectionObserver((entries) => {
+			clearTimeout(timer);
+			// Skip cards that only flash past during a fast scroll or scroll restoration.
+			if (entries.at(-1)?.isIntersecting) timer = setTimeout(() => setStarted(true), 100);
+		});
+		observer.observe(ref.current);
+		return () => {
+			clearTimeout(timer);
+			observer.disconnect();
+		};
+	}, [app, started]);
+	return { ref, started };
 }
 
 function FileCard({
 	target,
-	shownAt,
+	app,
 	live,
 	height,
 	historyUnavailable,
 	kit,
-}: CardProps<"file"> & { shownAt?: string; live?: boolean; historyUnavailable?: boolean }) {
+}: CardProps<"file"> & { app: boolean; live?: boolean; historyUnavailable?: boolean }) {
 	const { t } = useTranslation("narrator");
 	const { narratorId, file, title, formToolUseId } = target;
 	const preview = usePreview(target);
-	const [running, setRunning] = useState(false);
-	useEffect(() => {
-		if (!shownAt) return;
-		registerShown(narratorId, shownAt);
-		const timer = setTimeout(() => {
-			if (startsByItself(narratorId, shownAt)) setRunning(true);
-		}, 0);
-		return () => clearTimeout(timer);
-	}, [narratorId, shownAt]);
-	const [run, setRun] = useState(0);
-	const collapseAfterSubmit = () => {
-		setRunning(false);
-		preview.submitted();
-	};
+	const { ref, started } = useVisibleApp(app);
+	const reload = useRef<() => void>(null);
+	const [submitted, setSubmitted] = useState(false);
 	const path = `${file.directory.replace(/[\\/]$/, "")}/${file.entry}`;
 	const notice = kit?.request ? NOTICE_ROW : 0;
-	const bodyHeight = Math.max(60, height - INLINE_HEADER - notice);
-	if (!shownAt) {
+	if (submitted)
 		return (
-			<Box h={height} p="xs" style={{ overflow: "hidden" }}>
-				<Group gap="xs" wrap="nowrap">
-					<Text fw={600} size="sm" truncate style={{ flex: 1, minWidth: 0 }} title={title}>
-						{title}
-					</Text>
-					{preview.open && (
-						<Button
-							size="compact-xs"
-							variant="light"
-							onClick={preview.open}
-							style={{ flexShrink: 0 }}
-						>
-							{t("genUi.open")}
-						</Button>
-					)}
-					<PreviewWindowButton target={target} />
-				</Group>
-				<Text size="xs" c="dimmed" truncate title={path}>
-					{path}
-				</Text>
-				{kit?.request ? (
-					<Suspense fallback={null}>
-						<KitNoticeBar narratorId={narratorId} notice={kit} />
-					</Suspense>
-				) : (
-					<Text size="xs" c={historyUnavailable ? "orange" : "dimmed"} truncate>
-						{t(historyUnavailable ? "genUi.historyUnavailable" : "genUi.currentFiles")}
-					</Text>
-				)}
-			</Box>
+			<Text p="xs" size="xs" c="dimmed">
+				{t("genUi.formEnded")}
+			</Text>
 		);
-	}
 	return (
-		<Box h={height} style={{ overflow: "hidden" }}>
+		<Box ref={ref} h={height} style={{ overflow: "hidden" }}>
 			<Group h={INLINE_HEADER} px="xs" gap="xs" wrap="nowrap" justify="space-between">
-				<Text fw={600} size="xs" truncate title={title} style={{ minWidth: 0 }}>
+				<Text fw={600} size="xs" truncate title={path} style={{ minWidth: 0 }}>
 					{title}
 				</Text>
 				<Group gap={4} wrap="nowrap" style={{ flexShrink: 0 }}>
-					<Button
-						size="compact-xs"
-						variant="subtle"
-						onClick={() => {
-							// Run again from the files as they are now.
-							setRunning(true);
-							setRun((value) => value + 1);
-						}}
-					>
-						{t(running ? "genUi.reload" : "genUi.run")}
-					</Button>
+					{app && (
+						<Button size="compact-xs" variant="subtle" onClick={() => reload.current?.()}>
+							{t("genUi.reload")}
+						</Button>
+					)}
 					{!live && <PreviewButtons target={target} open={preview.open} />}
 				</Group>
 			</Group>
@@ -421,27 +383,26 @@ function FileCard({
 					</Suspense>
 				</Box>
 			)}
-			{running ? (
-				<Suspense fallback={null}>
+			{!app && historyUnavailable && !kit?.request && (
+				<Text size="xs" px="xs" c="orange" truncate>
+					{t("genUi.historyUnavailable")}
+				</Text>
+			)}
+			{app && started && (
+				<Suspense fallback={<Loader size="xs" />}>
 					<FilePreview
-						key={run}
+						reloadRef={reload}
 						narratorId={narratorId}
 						file={file}
-						height={bodyHeight}
+						height={Math.max(60, height - INLINE_HEADER - notice)}
 						formToolUseId={formToolUseId}
-						onSubmitted={collapseAfterSubmit}
+						onSubmitted={() => {
+							setSubmitted(true);
+							preview.submitted();
+						}}
 						stateKey={previewDraftKey(target)}
 					/>
 				</Suspense>
-			) : (
-				<Box px="xs" h={bodyHeight}>
-					<Text size="xs" c="dimmed" truncate title={path}>
-						{path}
-					</Text>
-					<Text size="xs" c={historyUnavailable ? "orange" : "dimmed"}>
-						{t(historyUnavailable ? "genUi.historyUnavailable" : "genUi.notRunning")}
-					</Text>
-				</Box>
 			)}
 		</Box>
 	);

@@ -4,6 +4,8 @@ import { parseHTML } from "linkedom";
 import { act, memo } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { usePluginUiSurface } from "../../plugins/PluginUiSurfaceContext";
+import { normalizePanelWindowDescriptor } from "../../window/panel-window";
+import { type UiPreviewPanelParams, uiPreviewPanelId } from "../panels/panel-kind";
 import { dockPanelId } from "./dock-panel-types";
 import {
 	type NarratorDockContextValue,
@@ -151,6 +153,67 @@ describe("dock open tool types", () => {
 		expect(dock).toBe(current);
 		expect(renders).toEqual([2, 2]);
 	});
+});
+
+test("GenUI validates row identities, uses the live host and opens one tab per row", async () => {
+	const open = dock.openUiPreviewPanel;
+	if (!open) throw new Error("Missing preview opener");
+	const identity = { narratorId: "child", toolUseId: "provider/id:a", toolCallId: "b" };
+	dock.apiRef.current = null;
+	expect(open(identity)).toBe(false);
+
+	type Panel = {
+		id: string;
+		params: UiPreviewPanelParams;
+		group: { id: string };
+		api: { setActive(): void };
+	};
+	const chat = { id: dockPanelId("chat"), params: { panelType: "chat" } };
+	const previews: Panel[] = [];
+	let active: string | undefined;
+	dock.apiRef.current = {
+		width: 1200,
+		get panels() {
+			return [chat, ...previews];
+		},
+		getPanel: (id: string) => (id === chat.id ? chat : previews.find((p) => p.id === id)),
+		addPanel: (p: Panel) =>
+			previews.push({
+				...p,
+				group: { id: "secondary" },
+				api: {
+					setActive() {
+						active = p.id;
+					},
+				},
+			}),
+	} as unknown as DockviewApi;
+	expect(open({ ...identity, toolUseId: "bad/../id" })).toBe(false);
+	expect(open({ ...identity, toolCallId: "" })).toBe(false);
+	const request = { ...identity, hostNarratorId: "spoofed", source: "private" };
+	expect(open(request)).toBe(true);
+	const params = { panelType: "ui-preview" as const, hostNarratorId: "narrator", ...identity };
+	const id = uiPreviewPanelId(params);
+	expect(previews[0]).toMatchObject({
+		id,
+		title: "GenUI",
+		component: "ui-preview",
+		initialWidth: 400,
+		position: { referencePanel: chat.id, direction: "right" },
+	});
+	expect(previews[0].params).toEqual(params);
+	expect(normalizePanelWindowDescriptor(previews[0].params)).toEqual({
+		panelType: "ui-preview",
+		...identity,
+	});
+	// Moving a delimiter between provider id and visible call id must not collapse rows.
+	expect(open({ ...identity, toolUseId: "provider/id", toolCallId: "a:b" })).toBe(true);
+	expect(previews[1]).toMatchObject({ position: { referenceGroup: previews[0].group } });
+	expect(open(identity)).toBe(true);
+	expect(active).toBe(id);
+	expect(previews).toHaveLength(2);
+	await act(async () => dock.refreshOpenToolTypes());
+	expect(dock.openToolTypes.size).toBe(0);
 });
 
 describe("dock tool panel toggle", () => {

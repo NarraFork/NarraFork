@@ -53,7 +53,7 @@ keywords:
   - 重连
   - 订阅粒度
 status: draft
-verified_at: 1ad6c14972ab7b9300b1957c0b34bd9436547375
+verified_at: 7c5989d0c56091b15b70fd2f2de62a207afb8f07
 ---
 # 数据获取与实时同步
 
@@ -62,7 +62,7 @@ verified_at: 1ad6c14972ab7b9300b1957c0b34bd9436547375
 ## 关键规则
 - 会话令牌存在 `localStorage["narrafork_token"]`，`frontend/lib/api/client.ts:getToken/setToken/clearToken` 读写；`request<T>` 自动加 `Authorization: Bearer`，非 2xx 抛 `ApiError`（带 `status`、`data`），401 且服务端判定会话失效、当前 token 仍等于该请求实际发送的 token 时才清令牌（`clearTokenIfSessionInvalid`）；`authorizedFetch` 用 Response WeakMap 保存实际凭据，迟到旧会话 401 不注销新会话。令牌变化通过 `onTokenChange` 通知（VS Code 宿主桥依赖它）。`endSession` 先本地清令牌，再带 `keepalive` 发 `POST /api/auth/logout`（3s 超时，失败忽略）。
 - 所有 HTTP/WS 出口走 `business-transport.ts:businessTransport`（`request` / `upload` / `openSocket`）。原生实现用 `fetch`/XHR/`WebSocket`；远程访问构建（`frontend/vite.remote.config.ts` 的 `remoteModuleBoundaries`，映射表在 `frontend/build/remote-boundaries.ts`）把它整个换成 `frontend/remote/business-transport.ts`，因此业务代码不应直接调 `fetch`/`new WebSocket`。
-- GenUI 独窗不从打开它的页面继承私有数据。`PreviewWindow` 订阅 `AuthSnapshot`，经 `api.getToolCallDetail` 读受保护的详情，文件构建走 `authorizedFetch`；切账号时废弃上一次请求和渲染。远程版构建替换卡片与侧栏宿主，不引入这条本机预览链路。
+- GenUI 的 Dockview 资源面板与独窗共用 `PreviewById`，只凭 ID 在确认登录后经 `api.getToolCallDetail` 读取可见行，文件再走 `authorizedFetch` 构建。隐藏标签不取详情，切账号废弃之前的请求和渲染。同页草稿仅按登录身份与工具行关联，不写入布局。
 - `frontend/lib/api/index.ts:api` 是各领域对象（`projectsApi`、`narratorsApi`、`gitApi`、`knowledgeApi`…）展开合并而成的单一入口，hooks 里统一写 `api.xxx()`。路径经 `apiUrl` 加挂载前缀，不要手写 `/api`。
 - [完整性检查](../data/storage.md)的 `DatabaseIntegrityCard` 通过 `lib/api/misc.ts` 发起一次短请求，后续只轮询状态。取消状态请求不会取消服务器任务，取消任务须另发带任务 ID 的请求。
 - `lib/query-client.ts:queryClient`：`staleTime` 5s、`gcTime` 2min、查询重试 1 次；mutation 默认 `onError` 弹全局错误 toast，mutation 自己渲染错误时设 `meta.suppressErrorToast`；自带 `onError` 的乐观更新需手动调 `reportMutationError` 才会出 toast。

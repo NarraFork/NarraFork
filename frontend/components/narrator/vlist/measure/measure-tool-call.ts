@@ -1077,6 +1077,8 @@ export function resolveToolCallOpened(
 		opened: boolean;
 		lodUserOverride?: boolean;
 		userCollapsed?: boolean;
+		/** Technical detail only: a reader can ask for it, even at the lowest LOD. */
+		onDemand?: boolean;
 		/**
 		 * Operational card (ask form / question): default-expanded at every LOD.
 		 * Unlike `lodExempt`, an explicit fold still collapses it — the chevron
@@ -1086,6 +1088,7 @@ export function resolveToolCallOpened(
 	},
 ): boolean {
 	if (opts.lodExempt || opts.lodUserOverride) return true;
+	if (opts.onDemand) return opts.opened;
 	// Prefer-open is a DEFAULT, not a lock. `userCollapsed` is the only signal of
 	// an explicit reader fold (a derived `opened === false` from computeDefaultOpen
 	// must not count — same contract as L5 below).
@@ -2120,8 +2123,14 @@ export function measureToolCall(
 	// ── Expand decision ──────────────────────────────────────────────────────
 	const lodExempt = isRunningStatus(data.status) || isStreaming || forceExpanded;
 	const isRecent = opts.isRecent ?? true;
+	// Only a classified GenUI surface is for the reader. Its fallback output is
+	// model-facing usage, diagnostics or a receipt, not another preview. Keep the
+	// original viewer one click away even at L5 and for a recent failed tool.
+	const uiBody = data.toolName === "GenUI" ? data.detail?.sections[0]?.body : undefined;
+	const onDemand = uiBody != null && uiBody.kind !== "gen-ui";
 	const opened =
-		opts.opened ?? opts.defaultOpened ?? (preferOpen || computeDefaultOpen(data, forceExpanded));
+		opts.opened ??
+		(!onDemand && (opts.defaultOpened ?? (preferOpen || computeDefaultOpen(data, forceExpanded))));
 	// An EXPLICIT fold, as opposed to `opened === false` derived from
 	// `computeDefaultOpen`. The two must stay distinct: at L5 the derived default is
 	// not a decision the reader made, so honouring it there would collapse every
@@ -2131,6 +2140,7 @@ export function measureToolCall(
 	const userCollapsed = opts.opened === false;
 	const effectiveOpened = resolveToolCallOpened(lod, {
 		lodExempt,
+		onDemand,
 		userCollapsed,
 		isRecent,
 		opened,

@@ -2,7 +2,7 @@ import { type AuthSnapshot, getAuthSnapshot, subscribeAuth } from "@frontend/lib
 import { ActionIcon, Box, Button, Center, Group, Loader, Menu, Stack, Text } from "@mantine/core";
 import type { GenUiRequestDetail } from "@shared/gen-ui-request";
 import { GEN_UI_INLINE_HEIGHTS, readGenUiInlineSize } from "@shared/gen-ui-tool-policy";
-import { IconArrowsMaximize, IconDots } from "@tabler/icons-react";
+import { IconDots, IconLayoutSidebarRight } from "@tabler/icons-react";
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { InlineRender } from "./InlineRender";
@@ -46,7 +46,7 @@ function RequestPreviewButtons({ detail }: { detail: GenUiRequestDetail }) {
 					title={t("genUi.expand")}
 					onClick={preview.open}
 				>
-					<IconArrowsMaximize size={16} />
+					<IconLayoutSidebarRight size={16} />
 				</ActionIcon>
 			)}
 			<PreviewWindowButton target={target} />

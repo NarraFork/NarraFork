@@ -1,9 +1,12 @@
 import {
+	HUMAN_ATTENTION_CURSOR_MAX_CHARS,
 	HUMAN_ATTENTION_DEFAULT_PAGE_SIZE,
 	HUMAN_ATTENTION_DETAIL_MAX_BYTES,
 	HUMAN_ATTENTION_MAX_PAGE_SIZE,
 	type HumanAttentionItem,
 	type HumanAttentionPage,
+	isSessionQuestionCursor,
+	type SessionQuestionCursor,
 } from "@shared/human-attention";
 import { outlinePlanSubmissionOf } from "@shared/outline-plan-submission";
 import { and, eq, inArray, type SQLWrapper, sql } from "drizzle-orm";
@@ -43,7 +46,6 @@ const SUMMARY_CHARS = 240;
 const TITLE_CHARS = 160;
 const CANDIDATE_BUDGET = 400;
 const LIST_TIME_BUDGET_MS = 2_000;
-const CURSOR_MAX_CHARS = 1_024;
 
 /** Structurally compatible with the UI's PendingPermission, without importing frontend code. */
 export interface HumanAttentionPermission {
@@ -79,7 +81,8 @@ export interface HumanAttentionDetail {
 type Cursor =
 	| { v: 1; phase: "live"; after: string }
 	| { v: 1; phase: "outline"; after: string }
-	| { v: 1; phase: "questions"; narratorId: string; questionId: string };
+	| { v: 1; phase: "questions"; narratorId: string; questionId: string }
+	| SessionQuestionCursor;
 
 function encodeCursor(cursor: Cursor): string {
 	return Buffer.from(JSON.stringify(cursor)).toString("base64url");
@@ -87,9 +90,10 @@ function encodeCursor(cursor: Cursor): string {
 
 function decodeCursor(value?: string): Cursor {
 	if (!value) return { v: 1, phase: "live", after: "" };
-	if (value.length <= CURSOR_MAX_CHARS && /^[A-Za-z0-9_-]+$/.test(value)) {
+	if (value.length <= HUMAN_ATTENTION_CURSOR_MAX_CHARS && /^[A-Za-z0-9_-]+$/.test(value)) {
 		try {
 			const parsed: unknown = JSON.parse(Buffer.from(value, "base64url").toString("utf8"));
+			if (isSessionQuestionCursor(parsed) && encodeCursor(parsed) === value) return parsed;
 			if (parsed && typeof parsed === "object") {
 				const c = parsed as Record<string, unknown>;
 				const key = (v: unknown): v is string => typeof v === "string" && v.length <= 256;
@@ -484,6 +488,33 @@ async function readQuestionSummary(id: string, principal: NarratorPrincipal, sig
 	);
 }
 
+/** A continuation must belong to this session and be visible to this user. The user may
+ * already have answered the last item while loading more, so the anchor need not be open. */
+async function checkSessionQuestionAnchor(
+	cursor: SessionQuestionCursor,
+	principal: NarratorPrincipal,
+	signal?: AbortSignal,
+) {
+	if (!cursor.questionId) return;
+	const anchor = await readQueryFirst(
+		db
+			.select({ id: narratorQuestions.id })
+			.from(narratorQuestions)
+			.innerJoin(narrators, eq(narrators.id, narratorQuestions.narratorId))
+			.where(
+				and(
+					eq(narratorQuestions.id, cursor.questionId),
+					eq(narratorQuestions.narratorId, cursor.narratorId),
+					questionAssignmentWhere(principal),
+					narratorReadableWhere(principal),
+				),
+			)
+			.limit(1),
+		{ executionPolicy: "worker-required", signal },
+	);
+	if (!anchor) throw new ValidationError("Invalid human attention cursor");
+}
+
 /**
  * CROSS JOIN fixes the loop order. The existing (narrator_id,status) index probes only
  * open questions of readable narrators; neither JSON bodies nor historical questions
@@ -491,9 +522,14 @@ async function readQuestionSummary(id: string, principal: NarratorPrincipal, sig
  */
 function questionPageQuery(
 	principal: NarratorPrincipal,
-	cursor: Extract<Cursor, { phase: "questions" }>,
+	cursor: Extract<Cursor, { phase: "questions" | "session_questions" }>,
 	limit: number,
 ) {
+	const position =
+		cursor.phase === "session_questions"
+			? sql`${narrators.id} = ${cursor.narratorId} and ${narratorQuestions.id} > ${cursor.questionId}`
+			: sql`${narrators.id} >= ${cursor.narratorId}
+				and (${narrators.id} > ${cursor.narratorId} or ${narratorQuestions.id} > ${cursor.questionId})`;
 	return sql`select ${narratorQuestions.id} as id, ${narratorQuestions.narratorId} as narratorId,
 		${narratorQuestions.toolCallId} as toolCallId, ${narratorQuestions.createdAt} as createdAt,
 		${narratorQuestions.toolUseId} as toolUseId, ${narratorQuestions.origin} as origin,
@@ -502,8 +538,7 @@ function questionPageQuery(
 		where ${narratorQuestions.narratorId} = ${narrators.id}
 			and ${narratorQuestions.status} = 'open'
 			and ${questionAssignmentWhere(principal)}
-			and ${narrators.id} >= ${cursor.narratorId}
-			and (${narrators.id} > ${cursor.narratorId} or ${narratorQuestions.id} > ${cursor.questionId})
+			and ${position}
 			and ${narratorReadableWhere(principal) ?? sql`1`}
 		order by ${narrators.id}, ${narratorQuestions.id} limit ${limit}`;
 }
@@ -572,6 +607,13 @@ export async function listHumanAttentionForPrincipal(
 			}
 			cursor = { v: 1, phase: "questions", narratorId: "", questionId: "" };
 		}
+		if (cursor.phase === "session_questions") {
+			// Unlike the global inbox this partition is actionable only. Check the one
+			// owner before paging, so even a continuation cannot expose read-only items.
+			if (!(await context.narrator(cursor.narratorId))?.canAct) return finish(false);
+			await checkSessionQuestionAnchor(cursor, principal, options.signal);
+		}
+		const partition = cursor;
 		while (true) {
 			context.check();
 			if (checked >= CANDIDATE_BUDGET || context.expired()) return finish(true);
@@ -579,13 +621,14 @@ export async function listHumanAttentionForPrincipal(
 			const rows: QuestionSummary[] = await readDbAll<QuestionSummary>(
 				db,
 				questionPageQuery(principal, cursor, take),
-				{ executionPolicy: "worker-required", signal: options.signal },
+				{ executionPolicy: "worker-required", signal: options.signal, maxRows: take },
 			);
 			for (const row of rows) {
 				context.check();
 				checked++;
-				cursor = { v: 1, phase: "questions", narratorId: row.narratorId, questionId: row.id };
-				if (isAsyncQuestionAwaited(row.id)) continue;
+				cursor = { ...partition, narratorId: row.narratorId, questionId: row.id };
+				// Only the global inbox has already included awaited questions in its live phase.
+				if (partition.phase === "questions" && isAsyncQuestionAwaited(row.id)) continue;
 				const item = await questionItem(row, context);
 				if (item) entries.push({ item, cursor });
 				if (entries.length > limit) return finish(true);

@@ -31,6 +31,9 @@ export function nextPluginPanelInstanceId(): never {
 }
 export const GenUICard = RemoteUnsupported;
 export const GenUiRequestCard = RemoteUnsupported;
+export const PreviewWindow = RemoteUnsupported;
+export const UiPreviewDockPanel = RemoteUnsupported;
+export const PreviewDockBridge = PreviewHost;
 export function PreviewHost({ children }: { children: ReactNode }) {
 	return children;
 }

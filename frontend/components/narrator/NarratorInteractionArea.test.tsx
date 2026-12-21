@@ -89,6 +89,11 @@ mock.module("./interaction/NarratorInteractionStatusBar", () => ({
 mock.module("./interaction/PendingAgentMessagesPanel", () => ({
 	PendingAgentMessagesPanel: () => null,
 }));
+mock.module("./question/SessionQuestionInbox", () => ({
+	SessionQuestionInbox: ({ narratorId }: { narratorId: string }) => (
+		<div data-region="session-questions" data-narrator={narratorId} />
+	),
+}));
 mock.module("./interaction/UploadProgressBar", () => ({
 	UploadProgressBar: () => <div data-region="upload" />,
 }));
@@ -207,6 +212,30 @@ test("passes image/file resources into the composer without an external attachme
 	expect(html).toContain(
 		'data-region="queue" style="border-top:1px solid var(--mantine-color-default-border)',
 	);
+});
+
+test("only an interactive visible session mounts its question entry just above the composer", () => {
+	const props = {
+		common: { narratorId: "current", isWorkspacePreview: false },
+		showSessionQuestions: true,
+		attachedImages: [],
+		attachedTextFiles: [],
+		queueDeps: { queuedMessages: [] },
+		statusBarInputs: {},
+		composerRowProps: {},
+	} as unknown as NarratorInteractionAreaProps;
+	const html = renderToStaticMarkup(<NarratorInteractionArea {...props} />);
+	expect(html).toContain('data-region="session-questions" data-narrator="current"');
+	expect(html.indexOf("session-questions")).toBeLessThan(html.indexOf('data-region="composer"'));
+	for (const override of [
+		{ showSessionQuestions: false },
+		{ readOnly: true },
+		{ common: { ...props.common, isWorkspacePreview: true } },
+	]) {
+		expect(
+			renderToStaticMarkup(<NarratorInteractionArea {...props} {...override} />),
+		).not.toContain("session-questions");
+	}
 });
 
 test("a viewer without write access gets a read-only notice instead of the composer", () => {

@@ -22,7 +22,7 @@ import {
 	type HistoryDetailPage,
 	type HistoryFallback,
 } from "@shared/history-display";
-import type { HumanAttentionPage } from "@shared/human-attention";
+import { type HumanAttentionPage, sessionQuestionCursor } from "@shared/human-attention";
 import type { MediaRef } from "@shared/media-attachments";
 import type { ModelTraceOptions } from "@shared/modeltrace-result";
 import type { NarratorNavigationSummary, NarratorPanelState } from "@shared/narrator-panel-state";
@@ -1658,9 +1658,16 @@ export const narratorsApi = {
 			method: "PUT",
 			body: JSON.stringify({ orderedIds }),
 		}),
-	getHumanAttention: (params?: { cursor?: string; limit?: number }, signal?: AbortSignal) => {
+	getHumanAttention: async (
+		params?: { narratorId?: string; cursor?: string; limit?: number },
+		signal?: AbortSignal,
+	) => {
 		const query = new URLSearchParams();
-		if (params?.cursor) query.set("cursor", params.cursor);
+		const cursor =
+			params?.narratorId === undefined
+				? params?.cursor
+				: sessionQuestionCursor(params.narratorId, params.cursor);
+		if (cursor) query.set("cursor", cursor);
 		if (params?.limit !== undefined) query.set("limit", String(params.limit));
 		const suffix = query.size > 0 ? `?${query.toString()}` : "";
 		return request<HumanAttentionPage>(`/narrators/human-attention${suffix}`, { signal });

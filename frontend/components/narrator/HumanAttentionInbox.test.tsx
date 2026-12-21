@@ -17,7 +17,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
 import { humanAttentionListKey, useHumanAttention } from "../../hooks/useHumanAttention";
 import { api } from "../../lib/api";
-import { ApiError } from "../../lib/api/client";
+import { ApiError, confirmAuthUser, setToken } from "../../lib/api/client";
 import { narratorsApi } from "../../lib/api/narrators";
 import { narratorWSManager } from "../../lib/narrator-ws-manager";
 import { readSession, resetSessionStoreForTest, writeSession } from "../../lib/session-store";
@@ -27,6 +27,8 @@ import narratorEn from "../../locales/en/narrator.json";
 import navEn from "../../locales/en/nav.json";
 import { DashboardSessions, useDashboardSessions } from "../dashboard/DashboardSessions";
 import { NotificationCenterDrawer } from "../notifications/NotificationCenterDrawer";
+import { askDraftKey } from "./question/AskUserQuestionBanner";
+import { SessionQuestionInbox } from "./question/SessionQuestionInbox";
 import { PermEnterHintCtx } from "./tool-call/tool-call-contexts";
 
 const i18n = createInstance();
@@ -511,6 +513,130 @@ describe("child async questions in the notification center", () => {
 	});
 });
 
+describe("questions next to the composer", () => {
+	const ask = item("ask", {
+		id: "question:ask",
+		source: "question",
+		kind: "async_question",
+		toolName: "AskUserQuestion",
+		narratorId: "current",
+		blocking: false,
+	});
+
+	test("reads one scoped page, then the selected detail; a confirmed answer invalidates without WS", async () => {
+		confirmAuthUser(setToken("session-owner"), "owner");
+		const extra = { ...ask, id: "question:extra", requestId: "extra", summary: "Second question" };
+		const list = spyOn(api, "getHumanAttention").mockImplementation(async (params) =>
+			params?.cursor ? { items: [ask, extra], nextCursor: null } : listPage,
+		);
+		listPage = {
+			items: [
+				item("approval", { narratorId: "current" }),
+				{ ...ask, id: "other", narratorId: "other", summary: "Another session" },
+				{ ...ask, id: "reader", canAct: false, summary: "Read only" },
+				ask,
+			],
+			nextCursor: "next",
+		};
+		details.set(ask.id, { item: ask, question: question(ask) });
+		details.set(extra.id, { item: extra, question: question(extra) });
+		const answer = track(
+			spyOn(api, "answerAsyncQuestion").mockImplementation(async () => {
+				listPage = { items: [], nextCursor: null };
+				return { ok: true, question: question(ask) };
+			}),
+		);
+		const key = askDraftKey(ask.toolCallId);
+		writeSession("ask-draft", key, draft);
+		await render(<SessionQuestionInbox narratorId={ask.narratorId} mobile />);
+		expect(button(ask.summary).textContent).toContain("(1+)");
+		expect(list).toHaveBeenCalledTimes(1);
+		await click(ask.summary);
+		expect(list).toHaveBeenCalledTimes(1);
+		expect(document.querySelector("textarea")?.value).toBe("Keep this answer");
+		await click(narratorEn.humanAttentionLoadMore);
+		expect(list.mock.calls[1]?.[0]).toMatchObject({ narratorId: "current", cursor: "next" });
+		expect(button(ask.summary).textContent).toContain("(2)");
+		expect(document.querySelectorAll("select option")).toHaveLength(2);
+		expect(api.getHumanAttentionDetail).toHaveBeenCalledTimes(1);
+		expect(document.body.textContent).not.toContain("Another session");
+		expect(document.body.textContent).not.toContain("Read only");
+		await click(narratorEn.submitAnswer);
+		expect(answer).toHaveBeenCalledWith(ask.narratorId, ask.requestId, {
+			answers: { notes: "Keep this answer" },
+		});
+		expect(readSession("ask-draft", key)).toBeNull();
+		expect(document.querySelector('[role="dialog"], [data-session-questions]')).toBeNull();
+	});
+
+	test("an unanswered card is selected explicitly, not silently replaced by a push or lost ACL", async () => {
+		confirmAuthUser(setToken("active"), "alice");
+		const other = {
+			...ask,
+			id: "question:other",
+			requestId: "other",
+			toolCallId: "other-call",
+			summary: "Choose two",
+		};
+		listPage.items.push(ask, other);
+		details.set(ask.id, { item: ask, question: question(ask) });
+		details.set(other.id, {
+			item: other,
+			question: { ...question(other), context: "Second context" },
+		});
+		await render(<SessionQuestionInbox narratorId={ask.narratorId} mobile={false} />);
+		await click(ask.summary);
+		const select = document.querySelector("select") as HTMLSelectElement;
+		Object.defineProperty(select, "value", { configurable: true, value: other.id });
+		await act(async () => select.dispatchEvent(new Event("change", { bubbles: true })));
+		await settle();
+		expect(document.body.textContent).toContain("Second context");
+		listPage = { items: [{ ...ask, blocking: true }, other], nextCursor: null };
+		await act(async () =>
+			narratorWSManager.dispatchLocalFrame({ type: "human_attention_changed" }),
+		);
+		await settle();
+		expect(document.body.textContent).toContain("Second context");
+		listPage = { items: [ask], nextCursor: null };
+		details.delete(other.id);
+		await act(async () =>
+			narratorWSManager.dispatchLocalFrame({
+				type: "narrator_access_changed",
+				narratorId: ask.narratorId,
+			}),
+		);
+		await settle();
+		expect(document.querySelector('[role="dialog"]')).toBeNull();
+		expect(button(ask.summary).textContent).toContain("(1)");
+		expect(document.body.textContent).not.toContain(other.summary);
+		expect(document.body.textContent).not.toContain("Second context");
+	});
+
+	test("account changes drop the open card, summary cache and previous user's draft", async () => {
+		listPage.items.push(ask);
+		details.set(ask.id, { item: ask, question: question(ask) });
+		const list = spyOn(api, "getHumanAttention");
+		await render(<SessionQuestionInbox narratorId={ask.narratorId} mobile={false} />);
+		expect(list).not.toHaveBeenCalled();
+		await act(async () => confirmAuthUser(setToken("first"), "alice"));
+		await settle();
+		writeSession("ask-draft", askDraftKey(ask.toolCallId), draft);
+		await click(ask.summary);
+		expect(document.querySelector("textarea")?.value).toBe("Keep this answer");
+		await act(async () => {
+			setToken("second");
+		});
+		expect(document.querySelector('[role="dialog"], [data-session-questions]')).toBeNull();
+		await act(async () => confirmAuthUser(setToken("second"), "bob"));
+		await settle();
+		expect(list).toHaveBeenCalledTimes(2);
+		expect(document.querySelector('[role="dialog"]')).toBeNull();
+		await click(ask.summary);
+		expect(document.querySelector("textarea")?.value).toBe("");
+		expect(readSession("ask-draft", askDraftKey(ask.toolCallId, "alice"))).toBe(draft);
+	});
+});
+
 describe("assigned GenUI requests", () => {
 	// The protected card owns delivery. Exercise the inbox against its busy/receipt contract,
 	// without a form runtime, network, or a preview window in this DOM harness.
@@ -565,6 +691,57 @@ describe("assigned GenUI requests", () => {
 		toolUseId: "original-tool",
 		rootNarratorId: "parent",
 		blocking: false,
+	});
+
+	test("a scoped session opens a form only on demand and hides its text before a late receipt", async () => {
+		confirmAuthUser(setToken("test-session"), "owner");
+		const list = spyOn(api, "getHumanAttention");
+		const answer = track(spyOn(api, "answerAsyncQuestion"));
+		const shortcut = mock(() => {});
+		await render(
+			// biome-ignore lint/a11y/noStaticElementInteractions: probe shortcut propagation to the composer
+			<div onKeyDown={shortcut}>
+				<SessionQuestionInbox narratorId={form.narratorId} mobile={false} />
+				<textarea />
+			</div>,
+		);
+		const composer = container.querySelector("textarea") as HTMLTextAreaElement;
+		composer.value = "Unsent chat";
+		expect(document.querySelector("[data-session-questions]")).toBeNull();
+		expect(list.mock.calls[0]?.[0]).toMatchObject({ narratorId: form.narratorId, limit: 50 });
+		listPage = { items: [form], nextCursor: null };
+		details.set(form.id, { item: form });
+		await act(async () =>
+			narratorWSManager.dispatchLocalFrame({ type: "human_attention_changed" }),
+		);
+		await settle();
+		expect(button(form.summary).textContent).toContain("(1)");
+		expect(container.querySelector("textarea")).toBe(composer);
+		expect(document.querySelector('[role="dialog"]')).toBeNull();
+		expect(api.getHumanAttentionDetail).not.toHaveBeenCalled();
+		await click(form.summary);
+		expect(document.querySelector("[data-request-card]")?.textContent).toContain(
+			"owner-form/form/call-form/original-tool",
+		);
+		const enter = new Event("keydown", { bubbles: true });
+		Object.defineProperty(enter, "key", { value: "Enter" });
+		await act(async () => button("Start delivery").dispatchEvent(enter));
+		expect(shortcut).not.toHaveBeenCalled();
+		await click("Start delivery");
+		listPage = { items: [], nextCursor: null };
+		details.delete(form.id);
+		await act(async () =>
+			narratorWSManager.dispatchLocalFrame({ type: "human_attention_changed" }),
+		);
+		await settle();
+		expect(document.querySelector("[data-request-card]")).toBeNull();
+		expect(document.body.textContent).not.toContain(form.summary);
+		await click("Late receipt");
+		expect(document.querySelector('[role="dialog"]')).toBeNull();
+		expect(document.querySelector("[data-session-questions]")).toBeNull();
+		expect(container.querySelector("textarea")).toBe(composer);
+		expect(composer?.value).toBe("Unsent chat");
+		expect(answer).not.toHaveBeenCalled();
 	});
 
 	test("a project loads a child form only after fresh authorization; GenUI approvals stay approvals", async () => {

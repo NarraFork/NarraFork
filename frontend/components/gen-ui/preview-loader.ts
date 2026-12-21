@@ -18,6 +18,39 @@ export interface PreviewBundle extends GenUiPreview {
 	kitRuntime: boolean;
 }
 
+/** Several old cards can enter view together. Queue only their build requests, not
+ * runtime loading, and drop recycled rows without sending them to the server. */
+let active = 0;
+const waiting = new Set<() => void>();
+async function fetchBuild(url: string, signal: AbortSignal, ensureCurrent: () => void) {
+	signal.throwIfAborted();
+	if (active < GEN_UI_FILE_LIMITS.concurrentPreviews) active++;
+	else {
+		await new Promise<void>((resume, reject) => {
+			const start = () => {
+				waiting.delete(start);
+				signal.removeEventListener("abort", cancel);
+				resume();
+			};
+			const cancel = () => {
+				waiting.delete(start);
+				reject(signal.reason);
+			};
+			waiting.add(start);
+			signal.addEventListener("abort", cancel, { once: true });
+		});
+	}
+	try {
+		ensureCurrent();
+		const response = await authorizedFetch(url, { signal, cache: "no-store", redirect: "error" });
+		const text = await boundedText(response, GEN_UI_FILE_LIMITS.outputBytes * 6 + 64 * 1024);
+		return { response, text };
+	} finally {
+		const next = waiting.values().next().value;
+		if (next) next();
+		else active--;
+	}
+}
 export async function loadGenUiPreview(
 	narratorId: string,
 	file: Pick<GenUiFileReference, "toolUseId" | "toolCallId">,
@@ -28,11 +61,11 @@ export async function loadGenUiPreview(
 		signal.throwIfAborted();
 		if (generation !== getAuthSnapshot().generation) throw new Error("Session changed");
 	};
-	const response = await authorizedFetch(
+	const { response, text } = await fetchBuild(
 		`/api/narrators/${encodeURIComponent(narratorId)}/gen-ui/preview/${encodeURIComponent(file.toolUseId)}?toolCallId=${encodeURIComponent(file.toolCallId)}`,
-		{ signal, cache: "no-store", redirect: "error" },
+		signal,
+		ensureCurrent,
 	);
-	const text = await boundedText(response, GEN_UI_FILE_LIMITS.outputBytes * 6 + 64 * 1024);
 	ensureCurrent();
 	if (response.status === 401) {
 		await clearTokenOnSessionFailure(

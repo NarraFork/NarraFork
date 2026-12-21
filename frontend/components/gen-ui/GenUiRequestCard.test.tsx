@@ -346,7 +346,7 @@ test("switching requests and credentials detaches pending gestures and late rece
 });
 
 test("a rewind reopens an answered card on a new assignment without replaying the decision", async () => {
-	const statuses: GenUiRequestDetail["status"][] = [];
+	const statuses: string[] = [];
 	await mount({ onStatusChange: (status) => statuses.push(status) });
 	const first = frame;
 	await submit();
@@ -366,6 +366,17 @@ test("a rewind reopens an answered card on a new assignment without replaying th
 	expect(answers[1].submissionId).not.toBe(answers[0].submissionId);
 });
 
+test("an inaccessible form uses compact receipt space until an authorized retry reopens it", async () => {
+	const statuses: string[] = [];
+	read = () => new Response(null, { status: 403 });
+	await mount({ onStatusChange: (status) => statuses.push(status) });
+	expect(statuses).toEqual(["unavailable"]);
+	read = () => Response.json(detail);
+	await invalidate();
+	expect(statuses).toEqual(["unavailable", "open"]);
+	expect(document.querySelector("[data-frame]")).not.toBeNull();
+	expect(events).toEqual([]);
+});
 test("focus rechecks the assignment and a permission revocation tears down the frame", async () => {
 	await mount();
 	const first = frame;

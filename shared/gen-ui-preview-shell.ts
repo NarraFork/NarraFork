@@ -100,7 +100,7 @@ export function createPreviewShell(
 	return `<!doctype html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="${kit && !options.inspection ? KIT_CSP : BUILTIN_CSP}">
 <meta name="referrer" content="no-referrer">
-<style>html,body,#root{min-height:100%;margin:0}${base}#root{padding:${mode === "markup" ? 12 : 16}px;box-sizing:border-box}#failure{white-space:pre-wrap;overflow-wrap:anywhere;padding:16px}</style>
+<style>html,body,#root{min-height:100%;margin:0}${base}#root{${mode === "markup" ? "padding:12px" : "height:100dvh"};box-sizing:border-box}#root:empty{min-height:0;height:auto}#failure{white-space:pre-wrap;overflow-wrap:anywhere;padding:16px}</style>
 </head><body><div id="root"></div><pre id="failure" role="alert" hidden></pre><script>
 (() => {
   const config = ${config};

@@ -55,6 +55,8 @@ import {
 	nextHighlightRequestId,
 	type SubagentPanelParams,
 	type TeamItemPanelParams,
+	type UiPreviewPanelParams,
+	uiPreviewPanelId,
 } from "../panels/panel-kind";
 import {
 	resolveFileBrowserPosition,
@@ -63,12 +65,14 @@ import {
 	type TeamPanelPlacementKind,
 	WIDE_TOOL_PANEL_TYPES,
 } from "../panels/tool-placement";
+import { normalizeUiPreviewPanelParams } from "../panels/ui-preview";
 import {
 	dockPanelId,
 	fileDockPanelId,
 	isNarratorToolPanelType,
 	knowledgeDockPanelId,
 	NARRATOR_DOCK_COMPONENT,
+	NARRATOR_DOCK_DEFAULT_TITLE,
 	type NarratorDockPanelParams,
 	type NarratorToolPanelType,
 	OUTLINE_DOCK_PANEL_PREFIX,
@@ -196,6 +200,10 @@ export interface NarratorDockContextValue {
 	 * one panel per path, keyed by a hash of the path (see `fileDockPanelId`).
 	 */
 	openFilePanel?: (filePath: string, fileName?: string, options?: FileOpenOptions) => void;
+	/** Source may be a child; the dock, not the caller, supplies the owning host. */
+	openUiPreviewPanel?: (
+		identity: Pick<UiPreviewPanelParams, "narratorId" | "toolUseId" | "toolCallId">,
+	) => boolean;
 	/** Selection metadata only; never copy an unsaved buffer into a saved-file reference. */
 	fileReferenceSelection?: FileReferenceEditorSelection | null;
 	setFileReferenceSelection?: (selection: FileReferenceEditorSelection | null) => void;
@@ -647,6 +655,36 @@ export function NarratorDockProvider({
 		[],
 	);
 
+	const openUiPreviewPanel = useCallback<
+		NonNullable<NarratorDockContextValue["openUiPreviewPanel"]>
+	>(
+		(identity) => {
+			const api = apiRef.current;
+			if (!api) return false;
+			const params = normalizeUiPreviewPanelParams({
+				...identity,
+				panelType: "ui-preview",
+				hostNarratorId: narratorId,
+			});
+			if (!params) return false;
+			const id = uiPreviewPanelId(params);
+			const existing = api.getPanel(id);
+			if (existing) existing.api.setActive();
+			else
+				addSecondaryPanel(
+					api,
+					{
+						id,
+						component: NARRATOR_DOCK_COMPONENT["ui-preview"],
+						title: NARRATOR_DOCK_DEFAULT_TITLE["ui-preview"],
+					},
+					params,
+				);
+			return true;
+		},
+		[narratorId],
+	);
+
 	// Outline panels: one per (space, page) unless a new one is asked for (Ctrl/Cmd-click);
 	// an existing one is navigated there. Same placement as the other secondary panels. False
 	// while no dock is mounted (the phone layout), so the session falls back to its drawer.
@@ -846,6 +884,7 @@ export function NarratorDockProvider({
 			openToolPanel,
 			openSubagentPanel,
 			openFilePanel,
+			openUiPreviewPanel,
 			openKnowledgePanel,
 			openTeamItemPanel,
 			openTeamPanels,
@@ -870,6 +909,7 @@ export function NarratorDockProvider({
 		openToolPanel,
 		openSubagentPanel,
 		openFilePanel,
+		openUiPreviewPanel,
 		openKnowledgePanel,
 		openTeamItemPanel,
 		openTeamPanels,
@@ -939,6 +979,14 @@ function addTeamPanel(
 		});
 		return;
 	}
+	addSecondaryPanel(api, base, params);
+}
+
+function addSecondaryPanel(
+	api: DockviewApi,
+	base: { id: string; component: string; title?: string; inactive?: boolean },
+	params: NarratorDockPanelParams,
+) {
 	const existingTool = api.panels.find((panel) => {
 		const panelParams = panel.params as NarratorDockPanelParams | undefined;
 		return (

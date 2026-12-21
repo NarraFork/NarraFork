@@ -13,8 +13,8 @@
  *
  *   - a layout entry naming a panel that is not a member is dropped;
  *   - a member the layout does not mention is appended (the caller adds it live);
- *   - a dependent panel (tool / subagent / file / knowledge, an outline page a session
- *     opened) survives only while its host narrator is still a member.
+ *   - a dependent panel (tool / subagent / file / knowledge / GenUI, an outline page
+ *     a session opened) survives only while its host narrator is still a member.
  *
  * So a damaged layout costs POSITIONS, never a panel. This module is deliberately free
  * of React and dockview imports so that guarantee can be tested directly.
@@ -25,6 +25,7 @@ import type { Direction, SerializedDockview } from "dockview-react";
 import {
 	isRetiredFilemodPanel,
 	pruneDockviewLayout as pruneWorkspaceLayout,
+	sanitizeUiPreviewLayout,
 } from "../panels/layout-envelope";
 import type { PanelSpec } from "./dockview-layout";
 
@@ -105,12 +106,14 @@ function dependentHostNarratorId(params: Record<string, unknown>): string | null
 		const narratorId = params.narratorId;
 		return typeof narratorId === "string" ? narratorId : null;
 	}
-	if (panelType === "subagent" || panelType === "file" || panelType === "knowledge") {
-		const hostNarratorId = params.hostNarratorId;
-		return typeof hostNarratorId === "string" ? hostNarratorId : null;
-	}
-	if (panelType === "outline") {
-		// A session's outline resource lives and dies with its host; a member does not.
+	if (
+		panelType === "subagent" ||
+		panelType === "file" ||
+		panelType === "knowledge" ||
+		panelType === "ui-preview" ||
+		panelType === "outline"
+	) {
+		// A session's outline resource lives and dies with its host; a member has no host.
 		const hostNarratorId = params.hostNarratorId;
 		return typeof hostNarratorId === "string" ? hostNarratorId : null;
 	}
@@ -169,18 +172,24 @@ export function reconcileLayoutWithPanels(input: {
 	);
 
 	const rawPanels = readLayoutPanels(input.layout);
-	if (!rawPanels) {
+	if (!input.layout || !rawPanels) {
 		return { layout: null, appended: members, droppedPanelIds: [] };
 	}
+	// Validate preview identity before considering membership. Keep the original keys
+	// for diagnostics but never hand an imported preview's arbitrary params to Dockview.
+	const safeLayout = sanitizeUiPreviewLayout(input.layout);
+	if (!safeLayout)
+		return { layout: null, appended: members, droppedPanelIds: Object.keys(rawPanels) };
 
 	const placedIdentities = new Set<string>();
 	const droppedPanelIds: string[] = [];
-	for (const [panelId, entry] of Object.entries(rawPanels)) {
-		if (isRetiredFilemodPanel(entry)) {
+	for (const panelId of Object.keys(rawPanels)) {
+		const entry = safeLayout.panels[panelId];
+		if (!entry || isRetiredFilemodPanel(entry)) {
 			droppedPanelIds.push(panelId);
 			continue;
 		}
-		const params = (entry as { params?: unknown } | null)?.params;
+		const params = entry.params;
 		if (!params || typeof params !== "object") {
 			droppedPanelIds.push(panelId);
 			continue;
@@ -216,9 +225,11 @@ export function reconcileLayoutWithPanels(input: {
 	// regression every time a narrator is removed elsewhere.
 	const layout =
 		droppedPanelIds.length === 0
-			? (input.layout as SerializedDockview)
-			: pruneWorkspaceLayout(input.layout as SerializedDockview, new Set(droppedPanelIds), {
-					allowEmptyGrid: droppedPanelIds.some((id) => isRetiredFilemodPanel(rawPanels[id])),
+			? safeLayout
+			: pruneWorkspaceLayout(safeLayout, new Set(droppedPanelIds), {
+					allowEmptyGrid: droppedPanelIds.some(
+						(id) => !safeLayout.panels[id] || isRetiredFilemodPanel(rawPanels[id]),
+					),
 				});
 	return {
 		layout,
