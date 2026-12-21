@@ -352,6 +352,7 @@ function FileCard({
 	const preview = usePreview(target);
 	const { ref, started } = useVisibleApp(app);
 	const reload = useRef<() => void>(null);
+	const [limited, setLimited] = useState(false);
 	const [submitted, setSubmitted] = useState(false);
 	const path = `${file.directory.replace(/[\\/]$/, "")}/${file.entry}`;
 	const notice = kit?.request ? NOTICE_ROW : 0;
@@ -365,7 +366,7 @@ function FileCard({
 		<Box ref={ref} h={height} style={{ overflow: "hidden" }}>
 			<Group h={INLINE_HEADER} px="xs" gap="xs" wrap="nowrap" justify="space-between">
 				<Text fw={600} size="xs" truncate title={path} style={{ minWidth: 0 }}>
-					{title}
+					{limited ? t("genUi.offlineTitle", { title }) : title}
 				</Text>
 				<Group gap={4} wrap="nowrap" style={{ flexShrink: 0 }}>
 					{app && (
@@ -392,6 +393,7 @@ function FileCard({
 				<Suspense fallback={<Loader size="xs" />}>
 					<FilePreview
 						reloadRef={reload}
+						onLimited={setLimited}
 						narratorId={narratorId}
 						file={file}
 						height={Math.max(60, height - INLINE_HEADER - notice)}

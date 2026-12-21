@@ -24,6 +24,7 @@ interface FilePreviewProps {
 	narratorId: string;
 	file: GenUiFileReference;
 	reloadRef: Ref<() => void>;
+	onLimited: (limited: boolean) => void;
 	height?: number;
 	formToolUseId?: string;
 	onSubmitted?: () => void;
@@ -65,6 +66,7 @@ export function FilePreview(props: FilePreviewProps) {
 }
 
 function PreviewFrame({
+	onLimited,
 	narratorId,
 	file: { title, toolCallId },
 	bundle,
@@ -114,17 +116,19 @@ function PreviewFrame({
 	// Keep both the pending theme update and the navigation probe across view changes.
 	useLayoutEffect(() => {
 		if (navigated) return;
+		onLimited(false);
 		const unsubscribe = subscribeHostPresentation(sendTheme);
 		return () => {
 			clearTimeout(loadProbe.current);
 			unsubscribe();
 		};
-	}, [navigated, sendTheme]);
+	}, [navigated, sendTheme, onLimited]);
 	useLayoutEffect(() => {
 		if (navigated) return;
 		const onNavigation = (event: MessageEvent) => {
 			if (event.source !== frame.current?.contentWindow) return;
 			if (event.data?.type === "narrafork:preview-left") setNavigated(true);
+			if (event.data?.type === "narrafork:preview-limited") onLimited(true);
 			const data = event.data as {
 				type?: unknown;
 				action?: unknown;
@@ -166,7 +170,7 @@ function PreviewFrame({
 		};
 		window.addEventListener("message", onNavigation);
 		return () => window.removeEventListener("message", onNavigation);
-	}, [navigated, formToolUseId, prepareForm, submitting, stateKey]);
+	}, [navigated, formToolUseId, prepareForm, submitting, stateKey, onLimited]);
 	const send = (text: string) => {
 		if (getAuthSnapshot().generation !== generation) return false;
 		setSendFailed(false);

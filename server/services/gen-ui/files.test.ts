@@ -224,6 +224,7 @@ describe("ordinary GenUI workspace files", () => {
 	test("creates one ordinary App.tsx, no config/package, through file journal and attribution", async () => {
 		const { root, ctx, deps, events } = await fixture();
 		const result = await executeGenUiTool({ action: "create", prefix: "订单" }, ctx, deps);
+		expect(result.output).toContain("File apps run offline");
 		const ref = readGenUiFileReference(result.metadata?.genUi);
 		expect(ref?.directory).toBe(join(root, ".narrafork/gen_ui/订单-unique"));
 		expect(ref?.toolUseId).toBe("use");
@@ -326,6 +327,7 @@ describe("ordinary GenUI workspace files", () => {
 		);
 		expect(result.output).toStartWith("Shown:");
 		expect(result.output).toContain("Shown apps load automatically when visible");
+		expect(result.output).toContain("File apps run offline");
 		expect(result.metadata?.genUiShow).toMatchObject({ version: 1, size: "lg" });
 		expect(
 			Date.now() - Date.parse((result.metadata?.genUiShow as { shownAt: string }).shownAt),

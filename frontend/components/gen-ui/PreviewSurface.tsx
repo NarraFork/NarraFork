@@ -48,7 +48,9 @@ export function PreviewSurface({
 	const { t } = useTranslation("narrator");
 	const [level, setLevel] = useState(ORIGINAL);
 	const reload = useRef<() => void>(null);
-	const title = target.title || t("genUi.title");
+	const [limited, setLimited] = useState(false);
+	const label = target.title || t("genUi.title");
+	const title = limited ? t("genUi.offlineTitle", { title: label }) : label;
 	const props = {
 		narratorId: target.narratorId,
 		formToolUseId: target.formToolUseId,
@@ -153,7 +155,7 @@ export function PreviewSurface({
 						onDecided={standalone ? undefined : onClose}
 					/>
 				) : target.kind === "file" ? (
-					<FilePreview {...props} reloadRef={reload} file={target.file} />
+					<FilePreview {...props} reloadRef={reload} onLimited={setLimited} file={target.file} />
 				) : (
 					<InlineRender
 						{...props}

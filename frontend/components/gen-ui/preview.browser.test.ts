@@ -135,6 +135,7 @@ browserTest(
 		let detail: "created" | "revoked" | "wrong-id" = "created";
 		let failBuild = false;
 		let navigateImmediately = false;
+		let projectKit = false;
 		const received: { path: string; token: string | null; cookie: string | null }[] = [];
 		const server = Bun.serve({
 			hostname: "127.0.0.1",
@@ -149,6 +150,26 @@ browserTest(
 				const dock = previewDockResponse(request, detail);
 				if (dock) return dock;
 				if (path.includes("/gen-ui/preview/")) {
+					if (projectKit) {
+						const runtime = await asset("/nf/plugin-runtime/vendor.js")?.text();
+						const url = new URL("/kit-feed", request.url).href;
+						return Response.json({
+							directory,
+							entry: "App.tsx",
+							files: ["App.tsx"],
+							css: "",
+							kit: {
+								hash: "test-kit",
+								bundle: {
+									hash: "test-kit",
+									css: "",
+									js: `${runtime};globalThis.__nfKit={...globalThis.__nfPluginRuntime,components:{}};`,
+								},
+							},
+							js: `globalThis.__nfGenUiApp = () => __nfKit.React.createElement("p", {id:"kit-local"}, "Local component");
+								fetch(${JSON.stringify(url)}).catch(() => {}); new Image().src=${JSON.stringify(url + ".png")};`,
+						});
+					}
 					builds++;
 					if (failBuild)
 						return Response.json({ error: "App.tsx:7: broken source" }, { status: 422 });
@@ -499,6 +520,27 @@ browserTest(
 			frame = await openDrawer();
 			expect(await page.$eval("[data-preview-surface]", (node) => node.textContent)).not.toContain(
 				"secret files",
+			);
+			// Even a previously signed kit must not silently load live data in a file app.
+			// A blocked resource changes the header, not the dimensions of its working content.
+			expect(await page.$eval("[data-preview-surface]", (el) => el.textContent)).not.toContain(
+				"Offline preview",
+			);
+			projectKit = true;
+			await page.click("[data-preview-refresh]");
+			await page.waitForFunction(() =>
+				document
+					.querySelector("[data-preview-surface]")
+					?.textContent?.includes("Offline preview · Demo preview"),
+			);
+			const local = await fileAppFrame(page, "[data-preview-surface] iframe");
+			await local.waitForSelector("#kit-local");
+			expect(received.some((entry) => entry.path.startsWith("/kit-feed"))).toBe(false);
+			projectKit = false;
+			await page.click("[data-preview-refresh]");
+			frame = await previewFrame(page);
+			expect(await page.$eval("[data-preview-surface]", (el) => el.textContent)).not.toContain(
+				"Offline preview",
 			);
 			// A load listener alone is too late for a self-navigation, including HTTP 204.
 			// Assert against the receiving server, not just the warning or browser event.

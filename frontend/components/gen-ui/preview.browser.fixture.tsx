@@ -47,6 +47,7 @@ await i18n.init({
 				genUi: {
 					title: "UI",
 					reload: "Refresh",
+					offlineTitle: "Offline preview · {{title}}",
 					loading: "Building files",
 					loadFailed: "Build failed",
 					renderFailed: "Render failed",

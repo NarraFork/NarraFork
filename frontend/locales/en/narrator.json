@@ -170,6 +170,7 @@
 			"create": "Create preview"
 		},
 		"reload": "Refresh",
+		"offlineTitle": "Offline preview · {{title}}",
 		"loading": "Building current files…",
 		"loadFailed": "Unable to build this preview",
 		"renderFailed": "Unable to render this preview. Fix the source files and refresh.",

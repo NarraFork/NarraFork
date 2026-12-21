@@ -411,6 +411,7 @@ describe("kit_status", () => {
 		await executeKitAction({ action: "kit_build" }, env);
 		const result = await executeKitAction({ action: "kit_status" }, env);
 		expect(result.output).toContain("Project component kit: unbuilt");
+		expect(result.output).toContain("File apps run offline, including with a project kit");
 		expect(result.output).toContain("<Pill> — Rounded label");
 		expect(result.output).toContain("Do not build until they confirm");
 		expect(notice(result)?.request?.state).toBe("pending");

@@ -97,7 +97,7 @@ export function createIsolatedAppShell(
     if (!app.contentWindow) return;
     if (event.source === parent && (type === "narrafork:preview-check" || type === "narrafork:preview-theme")) {
       app.contentWindow.postMessage(event.data, "*");
-    } else if (event.source === app.contentWindow && ["narrafork:ui-action", "narrafork:ui-persist", "narrafork:preview-present", "narrafork:preview-left"].includes(type)) {
+    } else if (event.source === app.contentWindow && ["narrafork:ui-action", "narrafork:ui-persist", "narrafork:preview-limited", "narrafork:preview-present", "narrafork:preview-left"].includes(type)) {
       parent.postMessage(event.data, "*");
     }
   });
@@ -197,7 +197,12 @@ export function createPreviewShell(
     failure.hidden = false;
     failure.textContent = config.failureMessage + (error && error.message ? "\\n" + String(error.message).slice(0, 2000) : "");
   };
+  let limited = false;
   window.addEventListener("securitypolicyviolation", event => {
+    if (!limited && config.mode === "app" && !config.inspection && /^https?:/.test(event.blockedURI)) {
+      limited = true;
+      parent.postMessage({type: "narrafork:preview-limited"}, "*");
+    }
     diagnose("csp", "Blocked " + event.effectiveDirective + ": " + String(event.blockedURI).slice(0, 1000), "warning");
   });
   // A React commit plus two animation frames, not root.render() returning. The host
