@@ -157,3 +157,99 @@ test("documented recipes find genuine input in a surviving fork and read all fou
 	expect(evidence.metadata?.question).toMatchObject({ decidedBy: "reflection" });
 	expect(evidence.output).toContain("Only communication");
 });
+
+// Exercise the provider-facing defaults, not a custom conversation reader.
+test("a topic recovers adjacent discussion across tools, marks focus and never invents approval", async () => {
+	const result = await run({ query: "requirements" });
+	expect(result.isError).not.toBe(true);
+	expect(result.metadata?.action).toBe("dialogue");
+	expect(result.output).toContain("inherited original");
+	expect(result.output).not.toContain("automatic restart");
+	expect(result.output).toContain("permission=reflection");
+	expect(result.output).toContain("unverified input");
+	expect(result.output.match(/\[\*/g)).toHaveLength(2);
+	expect(result.output.match(/repeated by assistant/g)).toHaveLength(1);
+	expect(result.output).not.toContain("Only communication");
+	expect([...result.output].length).toBeLessThanOrEqual(8000);
+	const latest = await run({ limit: 1 });
+	expect(latest.output).toContain("repeated by assistant");
+	const older = await run(hint(latest.output, "older: "));
+	expect(older.output).toContain("原始用户约束");
+	expect(older.output).not.toContain("repeated by assistant");
+});
+
+test("a long proposal, a follow-up and a separate request survive the same hit without a tool echo", async () => {
+	const { users } = await import("../../../server/db/schema");
+	fixture.db
+		.insert(users)
+		.values({ id: "dom", username: "dom", passwordHash: "x", createdAt })
+		.run();
+	fixture.db
+		.insert(narrators)
+		.values({ id: "discussion", title: "Discussion", createdAt, updatedAt: createdAt })
+		.run();
+	const proposal = `${"previous paragraph ".repeat(100)}原方案：让用户只需知道在问什么、给我看什么。`;
+	const reply =
+		"> [quote] 简化 @@m:proposal\n> 让用户只需知道在问什么、给我看什么。\n\n这样很好。然后就是通知中心需要重新设计，像背词卡一样逐项处理。";
+	for (const [id, role, text, seq] of [
+		["request", "user", "概念太多了", 93],
+		["proposal", "assistant", proposal, 107],
+		["follow-up", "user", reply, 108],
+		["commentary", "assistant", "我会先做原型。", 109],
+		["only-tools", "assistant", "", 110],
+		["solution", "assistant", "通知中心按项目聚合，每次一张背词卡。", 122],
+		["decision", "user", "可以开始正式设计和实施了", 123],
+		["unavailable", "user", "> [quote] stale @@m:original\n> requirements\n\n看这里", 124],
+	] as const) {
+		fixture.db
+			.insert(narratorMessages)
+			.values({
+				id,
+				narratorId: "discussion",
+				role,
+				origin: role,
+				createdBy: role === "user" ? "dom" : null,
+				contentText: text,
+				contentJson: [{ type: "text", text }],
+				createdAt,
+			})
+			.run();
+		fixture.db
+			.insert(narratorMessageRefs)
+			.values({ id: `ref-${id}`, narratorId: "discussion", messageId: id, seq })
+			.run();
+	}
+	insertToolCalls(fixture.db, {
+		id: "raw-recall",
+		toolUseId: "recall-use",
+		narratorId: "discussion",
+		messageId: "only-tools",
+		toolName: "Recall",
+		status: "success",
+		inputJson: { query: "背词卡" },
+		outputJson: { _text: "背词卡 echo" },
+		createdAt,
+	});
+	const ask = (input: Record<string, unknown>) =>
+		recallTool.execute(input, {
+			narratorId: "discussion",
+			signal: new AbortController().signal,
+		} as never);
+	const found = await ask({ query: "背词卡" });
+	expect(found.isError).not.toBe(true);
+	expect(found.output).toContain("原方案：");
+	expect(found.output).toContain("这样很好。然后就是通知中心");
+	expect(found.output).toContain("可以开始正式设计和实施了");
+	expect(found.output.match(/每次一张背词卡/g)).toHaveLength(1);
+	expect(found.output).not.toContain("only-tools");
+	expect(found.output).not.toContain("echo");
+	const focused = await ask({ message_id: "follow-up" });
+	expect(focused.output).toContain("Quotes proposal");
+	expect(focused.output).toContain("[*108 input:dom");
+	const stale = await ask({ message_id: "unavailable" });
+	expect(stale.output).toContain("Unverified message quote");
+	expect(stale.output).not.toContain("原始用户约束");
+	const small = await ask({ message_id: "follow-up", options: { max_chars: 512 } });
+	expect([...small.output].length).toBeLessThanOrEqual(512);
+	expect(small.output).toContain("这样很好");
+});

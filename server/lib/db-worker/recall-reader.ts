@@ -25,6 +25,12 @@ import {
 import { toolOutputBytesSql, toolOutputSql } from "../tool-output-sql";
 import { DbReadError } from "./errors";
 import {
+	DIALOGUE_TOOLS,
+	dialoguePage,
+	dialogueQuestionSql,
+	dialogueRefScope,
+} from "./recall-dialogue-query";
+import {
 	forkAncestryQuery,
 	guardRecallEffectiveRefsQuery,
 	recallEffectiveRefsQueries,
@@ -98,7 +104,12 @@ export interface RecallToolCallRow {
 export interface RecallConversationSnapshot {
 	narrator: { id: string; title: string | null; model: string | null } | null;
 	messageMissing: boolean;
+	scanTruncated?: boolean;
 	rows: {
+		inherited?: boolean;
+		triggerMessageId?: string;
+		questionMessageId?: string;
+		bodyRevision?: number;
 		id: string;
 		role: string;
 		origin: string | null;
@@ -115,6 +126,10 @@ export interface RecallConversationSnapshot {
 		status: string;
 		message_id: string;
 		summary: string;
+		permissionDecidedBy?: string | null;
+		questionStatus?: string | null;
+		questionDecidedBy?: string | null;
+		answerMessageId?: string | null;
 	}[];
 }
 export interface RecallToolCallDetailInput {
@@ -122,6 +137,7 @@ export interface RecallToolCallDetailInput {
 	narratorId: string | null;
 }
 export interface RecallConversationInput extends RecallConversationOptions {
+	dialogue?: boolean;
 	narratorId: string;
 	messageId: string | null;
 	limit: number;
@@ -360,12 +376,44 @@ export function* recallConversationQueries(
 	];
 	const direction = input.direction ?? (input.messageId ? "around" : "older");
 	let rows: QueryRows;
+	let anchor: QueryRows[number] | undefined;
 	if (direction === "around") {
-		const anchor = (yield* effectiveQuery(
+		anchor = (yield* effectiveQuery(
 			`SELECT seq, message_id AS id FROM ${refSource} WHERE ${refs.ownOnly ? "narrator_id = ? AND (SELECT valid FROM recall_lineage_guard) AND " : ""}message_id = ? LIMIT 1`,
 			refs.ownOnly ? [input.narratorId, input.messageId] : [input.messageId],
 		))[0];
 		if (!anchor) return { ...result, messageMissing: true };
+	}
+	if (input.dialogue) {
+		const ownOnly = Boolean(refs.ownOnly);
+		const page = yield* dialoguePage(
+			input,
+			postgres,
+			ownOnly,
+			lineageIds,
+			where.join(" AND "),
+			params,
+			effectiveQuery,
+			anchor && cursorOf(anchor),
+		);
+		result.pagination = page.pagination;
+		if (page.scanTruncated) result.scanTruncated = true;
+		if (!page.ids.length) return result;
+		// Only hydrate the selected page. Re-check scope, the captured lineage and the
+		// visibility of each link in the same statement that returns its target id.
+		rows = yield* effectiveQuery(
+			`SELECT ${columns}, m.body_revision,
+				(SELECT t.trigger_message_id FROM narrator_turns t
+				WHERE t.id = m.turn_id AND t.narrator_id IN (${lineagePlaceholders})
+				AND EXISTS (SELECT 1 FROM ${dialogueRefScope(ownOnly)} AND r.message_id = t.trigger_message_id)) AS trigger_message_id,
+				CASE WHEN m.role = 'user' THEN ${dialogueQuestionSql(ownOnly, lineagePlaceholders)} END AS question_message_id
+			${selectScope} AND r.message_id IN (${page.ids.map(() => "?").join(",")})`,
+			[...lineageIds, ...lineageIds, ...params, ...page.ids],
+			"seq ASC, id ASC",
+		);
+		if (rows.length !== page.ids.length || rows.some((row, i) => row.id !== page.ids[i]))
+			throw new DbReadError("DB_READ_PROTOCOL", "Dialogue changed during read; retry Recall");
+	} else if (anchor) {
 		const before = yield* select(
 			"AND (r.seq, r.message_id) < (?, ?)",
 			"DESC",
@@ -418,6 +466,9 @@ export function* recallConversationQueries(
 			sender_owner_narrator_id,
 			sender_author_title,
 			sender_segment_compact,
+			body_revision,
+			trigger_message_id,
+			question_message_id,
 			...row
 		}) => {
 			const chars = Array.from(
@@ -442,6 +493,14 @@ export function* recallConversationQueries(
 			});
 			return {
 				...row,
+				...(input.dialogue
+					? {
+							inherited: sender_owner_narrator_id !== input.narratorId,
+							bodyRevision: Number(body_revision),
+							...(trigger_message_id ? { triggerMessageId: String(trigger_message_id) } : {}),
+							...(question_message_id ? { questionMessageId: String(question_message_id) } : {}),
+						}
+					: {}),
 				content_text: content_prefix == null ? null : chars.slice(0, 500).join(""),
 				origin: row.origin ?? null,
 				sender,
@@ -451,6 +510,64 @@ export function* recallConversationQueries(
 		},
 	) as RecallConversationSnapshot["rows"];
 	if (!rows.length) return result;
+	if (input.dialogue) {
+		if (!input.includeToolCalls) return result;
+		const ids = result.rows.map((row) => row.id);
+		const refScope = dialogueRefScope(Boolean(refs.ownOnly));
+		// No outputs, question bodies, answers, plans or UI source in a dialogue preview.
+		// PG's existing projection worker extracts the same keys from bounded TEXT input.
+		const smallInput =
+			"tc.tool_name IN ('AskUserQuestion', 'GenUI') AND octet_length(tc.input_json) <= 16384";
+		const summary = postgres
+			? `CASE WHEN ${smallInput} THEN tc.input_json END AS recall_summary_input, FALSE AS recall_summary_oversized`
+			: `CASE WHEN ${smallInput} THEN CASE WHEN json_valid(tc.input_json) THEN substr(json_extract(tc.input_json, '$.questions[0].header'), 1, 100) END END AS question_header,
+			   CASE WHEN ${smallInput} THEN CASE WHEN json_valid(tc.input_json) THEN substr(json_extract(tc.input_json, '$.action'), 1, 48) END END AS action`;
+		// Drive the join from page ids so SQLite probes the message index, not every
+		// tool ever run by the narrator. The guard orders the final bounded result.
+		const tools = yield* effectiveQuery(
+			`WITH page(message_id) AS (VALUES ${ids.map(() => "(?)").join(",")})
+			SELECT tc.tool_use_id, tc.tool_name, tc.status, tc.message_id, tc.created_at, tc.id,
+				tc.permission_decided_by, q.status AS question_status, q.decided_by AS question_decided_by,
+				q.answer_message_id, ${summary}
+			FROM page CROSS JOIN narrator_tool_calls tc
+			LEFT JOIN narrator_questions q ON q.tool_call_id = tc.id AND q.narrator_id = tc.narrator_id
+				AND ((q.answer_message_id IS NULL AND q.narrator_id = ? AND q.status IN ('open','withdrawn')) OR EXISTS (
+					SELECT 1 FROM ${refScope} AND r.message_id = q.answer_message_id))
+			WHERE tc.message_id = page.message_id AND tc.narrator_id IN (${lineagePlaceholders})
+				AND tc.tool_name IN (${DIALOGUE_TOOLS})
+				AND EXISTS (SELECT 1 FROM ${refScope} AND r.message_id = tc.message_id)
+			LIMIT 128`,
+			[...ids, input.narratorId, ...lineageIds],
+			"created_at, id",
+		);
+		if (tools.length === 128)
+			throw new DbReadError(
+				"DB_READ_BUDGET",
+				"Too many dialogue interactions; request a smaller page",
+			);
+		result.tools = tools.map((tool) => {
+			const name = String(tool.tool_name);
+			return {
+				tool_use_id: String(tool.tool_use_id),
+				tool_name: name,
+				status: String(tool.status),
+				message_id: String(tool.message_id),
+				summary:
+					name === "GenUI" && tool.action
+						? `GenUI ${String(tool.action).slice(0, 48)}`
+						: getToolCallSummary(name, { questions: [{ header: tool.question_header }] }).slice(
+								0,
+								80,
+							),
+				permissionDecidedBy: tool.permission_decided_by as string | null,
+				questionStatus: tool.question_status as string | null,
+				questionDecidedBy: tool.question_decided_by as string | null,
+				answerMessageId: tool.answer_message_id as string | null,
+			};
+		});
+		budget(Buffer.byteLength(JSON.stringify(result)), 4 * 1024 * 1024);
+		return result;
+	}
 	const first = rows[0],
 		last = rows[rows.length - 1];
 	result.pagination = {

@@ -29,7 +29,7 @@ import { describe, expect, mock, test } from "bun:test";
 import type { PgRemoteDatabase } from "drizzle-orm/pg-proxy";
 import { drizzle as drizzleProxy } from "drizzle-orm/pg-proxy";
 import { migrate } from "drizzle-orm/pg-proxy/migrator";
-import { migrationScript, psqlProxyCallback } from "../../../../tests/db/pg-baseline-model";
+import { psqlProxyCallback, quietMigrationScript } from "../../../../tests/db/pg-baseline-model";
 import { withPostgres } from "../../../../tests/db/pg-test-harness";
 import { getTestDb } from "../../../../tests/setup";
 import type { PgExecutor } from "../../../db/pg-fts";
@@ -482,7 +482,7 @@ describe("search parity: SQLite FTS5 vs PostgreSQL pg_trgm", () => {
 				await migrate(
 					proxyDb,
 					async (queries) => {
-						const applied = await exec(migrationScript(queries));
+						const applied = await exec(quietMigrationScript(queries));
 						if (applied.code !== 0) {
 							throw new Error(`migration failed (${applied.code}): ${applied.stderr.slice(-400)}`);
 						}
@@ -892,6 +892,32 @@ describe("search parity: SQLite FTS5 vs PostgreSQL pg_trgm", () => {
 						expect(rows.length).toBe(1);
 						expect(rows[0]?.snippet, `recall markers survive (${backend})`).toContain(">>>");
 						expect(rows[0]?.snippet, `recall markers survive (${backend})`).toContain("<<<");
+					}
+
+					// A legacy /load can look like user input with a NULL origin. It must not
+					// displace the matching assistant reply even when it is newer.
+					for (const sql of [
+						`INSERT INTO narrator_messages (id,narrator_id,role,content_json,content_text,created_at)
+						 VALUES ('notice','n2','user','[{"type":"tool_loaded"}]','三阶段充电','2026-10-01')`,
+						`INSERT INTO narrator_message_refs (id,narrator_id,message_id,seq)
+						 VALUES ('notice-ref','n2','notice',3)`,
+					]) {
+						sqlite.run(sql);
+						await pg.unsafe(sql);
+					}
+					for (const strategy of ["index", "substring"] as const) {
+						const request: RecallSearchQuery = {
+							text: strategy === "index" ? "三阶段" : "充电",
+							narratorId: "n2",
+							dialogue: true,
+							strategy,
+							sort: "newest",
+							limit: 1,
+							previewChars: 240,
+						};
+						for (const s of [lite, store]) {
+							expect(messageIds(await s.searchRecallMessages(request))).toEqual(["m3"]);
+						}
 					}
 
 					// ── knowledge entries: recall, field restriction, markers ──────────────

@@ -521,6 +521,128 @@ const pgFixtureRows = (sql: string, params: unknown[]) =>
 		)
 		.all(...(params as Array<string | number | null>));
 
+describe("dialogue-only Recall", () => {
+	const text = "briefing 对话";
+	sqlite.run("INSERT INTO narrators (id, created_at, updated_at) VALUES ('dialogue', ?, ?)", [
+		NOW,
+		NOW,
+	]);
+	// Newer notices and tool blocks would occupy both candidate and result limits.
+	const rows = [
+		["human", "user", "user", ["input"]],
+		["unknown", "user", null, []],
+		["reply", "assistant", null, ["output", "tool", "reasoning"]],
+		["incoming", "user", "assistant", ["input"]],
+		["auto", "user", "system", ["input"]],
+		["notice", "user", null, ["context"]],
+		["legacy-load", "user", null, [], [{ type: "tool_loaded" }]],
+		["legacy-notice", "user", null, [], [{ type: "text", text }, { type: "system_injection" }]],
+		["marker", "user", null, []],
+		["system", "sys", "user", []],
+		["display", "disp", null, []],
+		["tool", "assistant", "assistant", ["tool"]],
+		["thinking", "assistant", null, ["reasoning"]],
+		["old-tool", "assistant", null, [], [{ type: "tool_use" }]],
+		["old-thought", "assistant", null, [], [{ type: "thinking" }]],
+		["unsealed", "assistant", null, ["output"]],
+		["blank", "assistant", null, ["output"]],
+	] as const;
+	for (const [seq, [id, role, origin, kinds, body]] of rows.entries()) {
+		const created = id === "reply" ? NOW : seq < 2 ? OLD : NEW;
+		sqlite.run(
+			`INSERT INTO narrator_messages (id, narrator_id, role, origin, content_json, content_text, created_at, body_format)
+			 VALUES (?, 'dialogue', ?, ?, ?, ?, ?, ?)`,
+			[
+				id,
+				role,
+				origin,
+				JSON.stringify(body ?? []),
+				id === "unsealed" ? null : id === "blank" ? "\n\t\r " : text,
+				created,
+				kinds.length ? 2 : 1,
+			],
+		);
+		sqlite.run(
+			`INSERT INTO narrator_message_refs (id, narrator_id, message_id, seq, segment_compact_id)
+			 VALUES (?, 'dialogue', ?, ?, ?)`,
+			[`ref-${id}`, id, seq, id === "human" ? "marker" : null],
+		);
+		for (const [ordinal, kind] of kinds.entries()) {
+			const block = `dialogue-${id}-${ordinal}`;
+			const subtype = kind === "tool" ? "Read" : kind === "context" ? "tool_loaded" : null;
+			sqlite.run(
+				`INSERT INTO narrator_blocks (id, message_id, ordinal, kind, subtype, wire_id, payload, created_at)
+				 VALUES (?, ?, ?, ?, ?, ?, '{}', ?)`,
+				[block, id, ordinal, kind, subtype, kind === "tool" ? block : null, created],
+			);
+			replaceBlockIndexText(sqlite, block, `${text} ${kind}only`);
+		}
+	}
+	const sqliteStore = (blockOnly: boolean, cap?: number) =>
+		createSqliteSearchStore(
+			async (sql, params) =>
+				sqlite.prepare<Record<string, unknown>, typeof params>(sql).all(...params),
+			{ blockOnly: () => blockOnly, scopedRecallLimits: { candidates: cap, substringScan: cap } },
+		);
+	const pg = createPostgresSearchStore({
+		unsafe: async (sql, params = []) => pgFixtureRows(sql, params),
+	});
+	const q = (options: Partial<RecallSearchQuery> = {}) =>
+		query({
+			narratorId: "dialogue",
+			dialogue: true,
+			text: "briefing",
+			sort: "newest",
+			...options,
+		});
+	for (const [name, store] of [
+		["SQLite envelope", sqliteStore(false)],
+		["SQLite blocks", sqliteStore(true)],
+		["PostgreSQL", pg],
+	] as const) {
+		test(`${name} rejects unscoped dialogue before searching`, async () => {
+			await expect(store.searchRecallMessages(q({ narratorId: null }))).rejects.toThrow(
+				"narratorId",
+			);
+		});
+		for (const strategy of ["index", "substring"] as const) {
+			test(`${name} ${strategy} restricts conversation sources before LIMIT`, async () => {
+				const request = q({ text: strategy === "index" ? "briefing 对话" : "对话", strategy });
+				const matches = await store.searchRecallMessages(request);
+				expect(ids(matches)).toEqual(["reply", "human", "unknown"]);
+				expect(matches[0].snippet).toContain("briefing");
+				expect(ids(await store.searchRecallMessages({ ...request, limit: 1 }))).toEqual(["reply"]);
+				expect(ids(await store.searchRecallMessages({ ...request, origins: ["user"] }))).toEqual([
+					"human",
+				]);
+				expect(ids(await store.searchRecallMessages({ ...request, dialogue: false }))).toContain(
+					"notice",
+				);
+			});
+		}
+	}
+	test("matching tool or reasoning in a mixed reply cannot qualify or win the block hit", async () => {
+		const store = sqliteStore(true);
+		for (const term of ["toolonly", "reasoningonly"]) {
+			expect(ids(await store.searchRecallMessages(q({ text: term, dialogue: false })))).toContain(
+				"reply",
+			);
+			expect(await store.searchRecallMessages(q({ text: term }))).toEqual([]);
+		}
+		const hit = await sqliteStore(true, 1).searchRecallMessages(q({ limit: 1 }));
+		expect(hit[0]).toMatchObject({ messageId: "reply", hitKind: "output" });
+		expect(hit[0]).not.toHaveProperty("toolUseId");
+		expect(hit.scanTruncated).toBe(true);
+		const short = await sqliteStore(true, 1).searchRecallMessages(
+			q({ strategy: "substring", text: "对话" }),
+		);
+		// A one-ref safety window sees only a blank row. Report incomplete, never scan
+		// the entire history for an eligible speaker just to fill the window.
+		expect(ids(short)).toEqual([]);
+		expect(short.scanTruncated).toBe(true);
+	});
+});
+
 describe("PostgreSQL Recall bound SQL contract (no database connection)", () => {
 	for (const strategy of ["index", "substring"] as const) {
 		test(`${strategy} final guard rejects materialization + ancestor COW between executor calls`, async () => {
@@ -619,7 +741,7 @@ describe("PostgreSQL Recall bound SQL contract (no database connection)", () => 
 			expect(sql).toContain("n.id = (SELECT narrator_id FROM recall_ref_sources WHERE depth = 0)");
 			expect(sql).toContain("r.seq < s.upper_bound AND r.segment_compact_id IS NULL");
 			expect(sql).toContain("closer.depth < s.depth");
-			expect(sql).toContain("n.hidden_from_lists = 0");
+			expect(sql).toContain("NOT n.hidden_from_lists");
 			expect(sql).not.toContain("?");
 			expect(params.at(-1)).toBe(1);
 			expect(Math.max(...Array.from(sql.matchAll(/\$(\d+)/g), (match) => Number(match[1])))).toBe(
@@ -666,7 +788,7 @@ describe("PostgreSQL Recall bound SQL contract (no database connection)", () => 
 			expect(beforeLimit).toContain("n.title AS narrator_title");
 			expect(beforeLimit).toContain("AND EXISTS (SELECT 1 FROM narrators n");
 			// The owner gate, selected history, and fallback selection all retain the shared scope.
-			expect(beforeLimit.match(/n\.hidden_from_lists = 0/g)).toHaveLength(3);
+			expect(beforeLimit.match(/NOT n\.hidden_from_lists/g)).toHaveLength(3);
 			expect(beforeLimit.match(/modeltrace/g)).toHaveLength(3);
 		});
 
@@ -711,7 +833,7 @@ describe("PostgreSQL Recall bound SQL contract (no database connection)", () => 
 				expect(beforeLimit).toMatch(/m\.role IN \(\$\d+,\$\d+\)/);
 				expect(beforeLimit).toMatch(/\(m\.origin IN \(\$\d+\) OR m\.origin IS NULL\)/);
 				expect(beforeLimit).toContain("JOIN narrator_message_refs r");
-				expect(beforeLimit).toContain("n.hidden_from_lists = 0");
+				expect(beforeLimit).toContain("NOT n.hidden_from_lists");
 				expect(beforeLimit).toMatch(/m\.created_at >= \$\d+/);
 				expect(beforeLimit).toMatch(/m\.created_at <= \$\d+/);
 				expect(params).toContain("fork");

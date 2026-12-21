@@ -1,3 +1,4 @@
+import { NATIVE_MODEL_CONTEXT_BLOCK_TYPES } from "../../../shared/native-injection";
 import type { RecallSender, RecallSenderKind } from "../recall-contract";
 
 export interface RecallSenderRow {
@@ -23,6 +24,58 @@ const SEGMENT_COMPACT_SQL = segmentCompactSql("m");
 const HUMAN_SQL = `(m.role = 'user' AND coalesce(m.origin, 'user') = 'user' AND NOT ${SEGMENT_COMPACT_SQL})`;
 const AGENT_SQL = "(m.role = 'assistant' OR coalesce(m.origin, '') = 'assistant')";
 const SYSTEM_SQL = `(NOT ${HUMAN_SQL} AND NOT ${AGENT_SQL})`;
+
+// Older envelopes can put the notice after a sibling text element. Check a bounded
+// prefix for the persisted type markers, not words in the displayed text. Legacy PG
+// TEXT can include escaped NULs or malformed JSON and must not be cast to JSON.
+const LEGACY_HEADER_LIMIT = 4096;
+const LEGACY_NOTICES = [
+	...NATIVE_MODEL_CONTEXT_BLOCK_TYPES,
+	"sidecar",
+	"side_car",
+	"injection",
+	"system-injection",
+	"tool_loaded",
+	"tool_unloaded",
+	"segment_compact",
+	"compact",
+	"context_update",
+	"review_feedback",
+];
+const LEGACY_INTERNAL = ["tool_use", "tool_result", "reasoning", "thinking", "redacted_thinking"];
+const LEGACY_MARKERS = [...LEGACY_NOTICES, ...LEGACY_INTERNAL]
+	.map((type) => `('%"type":"${type.replaceAll("_", "!_")}"%', ${LEGACY_INTERNAL.includes(type)})`)
+	.join(",");
+
+/**
+ * Dialogue for a message `m`, or specifically the matching block `b` on a block index.
+ * An agent's incoming message (user role, assistant origin) isn't the assistant's reply.
+ * Flat text stores assistant text elements only, not reasoning, tool inputs or results.
+ * Old flat-only messages with no provenance or recognizable marker remain ambiguous.
+ */
+export function recallDialogueTextSql(postgres = false, matchedBlock = false): string {
+	const speaker = `(${HUMAN_SQL} OR (m.role = 'assistant' AND coalesce(m.origin, 'assistant') = 'assistant'))`;
+	// An unsealed step may already have indexed blocks but no text for a dialogue read.
+	const preview = `trim(replace(replace(replace(substr(m.content_text, 1, 512), '\n', ''), '\r', ''), '\t', '')) <> ''`;
+	const textBlock = "b.kind IN ('input', 'output')";
+	if (matchedBlock) return `(${speaker} AND m.body_format = 2 AND ${textBlock} AND ${preview})`;
+	const prefix = postgres
+		? `substr(m.content_json, 1, ${LEGACY_HEADER_LIMIT})`
+		: `CAST(substr(CAST(m.content_json AS BLOB), 1, ${LEGACY_HEADER_LIMIT}) AS TEXT)`;
+	// Only call a legacy step tool/reasoning-only when the whole body fits in the
+	// prefix. A large leading tool call may be followed by an ordinary text reply.
+	return `(${speaker} AND ${preview}
+		AND CASE WHEN m.body_format = 2 THEN EXISTS (
+			SELECT 1 FROM narrator_blocks b WHERE b.message_id = m.id AND ${textBlock}
+		) ELSE (
+			WITH legacy(body) AS MATERIALIZED (SELECT replace(${prefix}, ' ', '')),
+			markers(pattern, internal_only) AS (VALUES ${LEGACY_MARKERS})
+			SELECT NOT EXISTS (SELECT 1 FROM markers WHERE body LIKE pattern ESCAPE '!'
+				AND (NOT internal_only OR (octet_length(m.content_json) <= ${LEGACY_HEADER_LIMIT}
+					AND body NOT LIKE '%"type":"text"%')))
+			FROM legacy
+		) END)`;
+}
 
 function nonEmpty(value: string | null | undefined): string | undefined {
 	return typeof value === "string" && value.trim() ? value : undefined;

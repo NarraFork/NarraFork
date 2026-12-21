@@ -45,6 +45,7 @@ import {
 	buildSenderIdsSql,
 	buildSenderKindsSql,
 	projectRecallSender,
+	recallDialogueTextSql,
 	segmentCompactSql,
 } from "../../lib/db-worker/recall-sender";
 import { AppError, ValidationError } from "../../lib/errors";
@@ -735,6 +736,8 @@ export function createPostgresSearchStore(client: PgExecutor): SearchStore {
 		},
 
 		async searchRecallMessages(query: RecallSearchQuery): Promise<RecallMessageRow[]> {
+			if (query.dialogue && !query.narratorId?.trim())
+				throw new ValidationError("Dialogue search requires a narratorId");
 			const params = new Params();
 			const global = query.narratorId === null;
 			let refs: RecallEffectiveRefs | null = null;
@@ -778,7 +781,8 @@ export function createPostgresSearchStore(client: PgExecutor): SearchStore {
 				: `JOIN effective_recall_refs r ON r.message_id = m.id
 			 JOIN narrators n ON n.id = (SELECT narrator_id FROM recall_ref_sources WHERE depth = 0) ${narratorScopeSql()}`;
 			const narratorIdColumn = "n.id AS narrator_id";
-			let filterSuffix = "";
+			// Both pg_trgm and the substring path search only the envelope's flat text.
+			let filterSuffix = query.dialogue ? ` AND ${recallDialogueTextSql(true)}` : "";
 			if (query.createdFrom)
 				filterSuffix += ` AND m.created_at >= ${params.add(query.createdFrom)}`;
 			if (query.createdTo) filterSuffix += ` AND m.created_at <= ${params.add(query.createdTo)}`;
