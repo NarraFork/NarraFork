@@ -24,8 +24,8 @@ import {
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { PANZOOM_TOOLTIP_Z, PanZoomStage } from "../../common/PanZoomStage";
-import classes from "./MarkdownContent.module.css";
 import type { MermaidSizeMode, MermaidViewMemory } from "./mermaid-view-state";
+import classes from "./MarkdownContent.module.css";
 
 /**
  * Lazily-loaded mermaid renderer. mermaid is a large dependency (~500KB+), so it
@@ -808,15 +808,15 @@ export const MermaidDiagram = memo(function MermaidDiagram({
 				{/* Click anywhere on the diagram opens the fullscreen pan/zoom view.
 				    Keyboard/a11y access is provided by the dedicated fullscreen
 				    toolbar button above, so this div is a mouse/touch shortcut only. */}
-				{/* biome-ignore lint/a11y/noStaticElementInteractions: mouse/touch shortcut; keyboard path is the fullscreen toolbar button */}
-				{/* biome-ignore lint/a11y/useKeyWithClickEvents: keyboard access is provided by the fullscreen toolbar button */}
+				{/* mouse/touch shortcut; keyboard path is the fullscreen toolbar button */}
+				{/* keyboard access is provided by the fullscreen toolbar button */}
 				<div
 					ref={svgHostRef}
 					className={hostClassName}
 					data-nf-mermaid-body
 					style={{ cursor: "zoom-in" }}
 					onClick={openFullscreen}
-					// biome-ignore lint/security/noDangerouslySetInnerHtml: SVG produced by mermaid with securityLevel "strict"
+					// SVG produced by mermaid with securityLevel "strict"
 					dangerouslySetInnerHTML={svgHtml}
 				/>
 			</div>
@@ -844,7 +844,7 @@ export const MermaidDiagram = memo(function MermaidDiagram({
 							className="nf-mermaid"
 							data-nf-mermaid-fullscreen
 							style={{ display: "flex" }}
-							// biome-ignore lint/security/noDangerouslySetInnerHtml: SVG produced by mermaid with securityLevel "strict"
+							// SVG produced by mermaid with securityLevel "strict"
 							dangerouslySetInnerHTML={svgHtml}
 						/>
 					</PanZoomStage>,

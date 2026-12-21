@@ -29,9 +29,9 @@ import {
 	isSearchKeyOwner,
 	keyOwnerGroup,
 	keyPartOf,
+	parseStoredProviderKeys,
 	PROVIDER_KEYS_FILE,
 	type ProviderKey,
-	parseStoredProviderKeys,
 } from "./provider-keys";
 import { readSecretJSON, writeSecretJSON } from "./secret-store";
 
@@ -61,12 +61,7 @@ export interface CredentialIdConflict {
 }
 
 export type CredentialMigrationResult =
-	| "unified"
-	| "migrated"
-	| "nothing"
-	| "unreadable"
-	| "conflict"
-	| "failed";
+	"unified" | "migrated" | "nothing" | "unreadable" | "conflict" | "failed";
 
 let lastConflicts: CredentialIdConflict[] = [];
 

@@ -51,13 +51,13 @@ mock.module("@mantine/core", () => ({
 		);
 	},
 }));
-const retryModelTrace = mock(
-	(_id: string): Promise<{ id: string }> => Promise.resolve({ id: "trace" }),
+const retryModelTrace = mock((_id: string): Promise<{ id: string }> =>
+	Promise.resolve({ id: "trace" }),
 );
 const invalidateQueries = mock((_options: unknown) => Promise.resolve());
 const showNotification = mock((_notification: unknown) => {});
-const interruptNarrator = mock(
-	(_id: string): Promise<{ interrupted: boolean }> => Promise.resolve({ interrupted: true }),
+const interruptNarrator = mock((_id: string): Promise<{ interrupted: boolean }> =>
+	Promise.resolve({ interrupted: true }),
 );
 mock.module("../../lib/api", () => ({ api: { retryModelTrace, interruptNarrator } }));
 mock.module("@mantine/notifications", () => ({ notifications: { show: showNotification } }));
@@ -393,17 +393,17 @@ async function mountTrace(
 	return { container, render, button };
 }
 
-test.each([
-	"working",
-	"waiting",
-])("modeltrace %s displays a small sampling loader and keeps return available", async (status) => {
-	const { container, button } = await mountTrace(status, ["error"], "old error");
-	expect(container.querySelector('[role="status"]')?.textContent).toBe("modelTraceSampling");
-	expect(container.querySelector('[data-loader="xs"]')).not.toBeNull();
-	expect(button("modelTraceReturn")?.disabled).toBe(false);
-	expect(button("modelTraceRetry")).toBeUndefined();
-	expect(container.querySelector('[data-region="composer"]')).toBeNull();
-});
+test.each(["working", "waiting"])(
+	"modeltrace %s displays a small sampling loader and keeps return available",
+	async (status) => {
+		const { container, button } = await mountTrace(status, ["error"], "old error");
+		expect(container.querySelector('[role="status"]')?.textContent).toBe("modelTraceSampling");
+		expect(container.querySelector('[data-loader="xs"]')).not.toBeNull();
+		expect(button("modelTraceReturn")?.disabled).toBe(false);
+		expect(button("modelTraceRetry")).toBeUndefined();
+		expect(container.querySelector('[data-region="composer"]')).toBeNull();
+	},
+);
 
 test("modeltrace retries the same child once, disables submission, and follows persisted success without old UI", async () => {
 	let resolve!: (value: { id: string }) => void;

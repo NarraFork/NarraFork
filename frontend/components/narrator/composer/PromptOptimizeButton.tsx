@@ -37,7 +37,7 @@ export function PromptOptimizeButton({
 		abortControllerRef.current = null;
 		setLoading(false);
 	};
-	// biome-ignore lint/correctness/useExhaustiveDependencies: Changing the narrator invalidates its pending optimization.
+	// Changing the narrator invalidates its pending optimization.
 	useEffect(() => {
 		setLoading(false);
 		return () => {

@@ -12,12 +12,13 @@ import {
 	saveNarratorDockLayout,
 } from "./narrator-dock-layout";
 
-test("loading a legacy filemod layout keeps chat and filetree and repairs group references", () => {
-	const layout = fakeLayout(["ndock-chat", "ndock-filemod", "ndock-filetree"], {
+test("loading a layout with retired panels keeps chat and filetree and repairs group references", () => {
+	const layout = fakeLayout(["ndock-chat", "ndock-filemod", "ndock-retired", "ndock-filetree"], {
 		"ndock-chat": { panelType: "chat" },
 		"ndock-filemod": { panelType: "filemod" },
 		"ndock-filetree": { panelType: "filetree" },
 	});
+	layout.panels["ndock-retired"] = { id: "ndock-retired", contentComponent: "retired" };
 	layout.grid.root = {
 		type: "branch",
 		data: [

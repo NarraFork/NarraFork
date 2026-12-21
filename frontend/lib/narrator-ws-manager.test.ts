@@ -3,8 +3,8 @@ import { NARRATOR_WS_MAX_SUBSCRIPTIONS_PER_CONNECTION } from "@shared/recent-tab
 import { coerceMessageReplacementAliases, coerceNarratorStatusPatch } from "../hooks/useNarratorWS";
 import { getAuthSnapshot, setToken } from "./api/client";
 import {
-	CONNECT_TIMEOUT_MS,
 	chunkNarratorIds,
+	CONNECT_TIMEOUT_MS,
 	decideNarratorForegroundRecovery,
 	limitNarratorSubscriptionIds,
 	matchesListenerFilter,

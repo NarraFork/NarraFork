@@ -2,8 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { parseHTML } from "linkedom";
 import {
 	activeNavRowKey,
-	type NavRowStop,
 	navRowElement,
+	type NavRowStop,
 	navRowUrl,
 	nextNavRow,
 	readNavRows,

@@ -18,7 +18,7 @@ import type { GenUiRequestDefinition } from "@shared/gen-ui-request";
 import { assertRuntimeCanAskQuestion, runtimePolicyForContext } from "../agent-runtime/policy";
 import { checkedIdentity, uiError, validateDirectory, workspaceKey, workspaceRoot } from "./files";
 import { describeGenUiFormOutcome, waitForGenUiForm } from "./form-wait";
-import { executeKitAction, type KitToolEnvironment, kitNoticeFor } from "./kit-runtime";
+import { executeKitAction, kitNoticeFor, type KitToolEnvironment } from "./kit-runtime";
 
 const TEMPLATE = `import { useState } from "react";
 import { Button, Stack, Text, Title } from "@mantine/core";

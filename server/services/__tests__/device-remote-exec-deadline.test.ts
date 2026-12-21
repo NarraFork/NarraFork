@@ -112,19 +112,25 @@ describe("ExecutorBackend exec.start deadlines", () => {
 	});
 
 	test("a foreground command without a budget keeps rpcTimeoutMs", async () => {
-		await (await backend().execCommand(base)).exited;
+		await (
+			await backend().execCommand(base)
+		).exited;
 		expect(calls[0]?.params.timeoutMs).toBe(120_000);
 		expect(calls[0]?.options?.timeoutMs).toBe(130_000);
 	});
 
 	test("a background command on an executor without sessions keeps its own budget", async () => {
-		await (await backend().execCommand(background(600_000))).exited;
+		await (
+			await backend().execCommand(background(600_000))
+		).exited;
 		expect(calls.map((call) => call.method)).toEqual(["exec.start"]);
 		expect(calls[0]?.params.timeoutMs).toBe(600_000 + REMOTE_EXEC_DEADLINE_GRACE_MS);
 	});
 
 	test("an unlimited background command is not cut at rpcTimeoutMs", async () => {
-		await (await backend().execCommand(background())).exited;
+		await (
+			await backend().execCommand(background())
+		).exited;
 		expect(calls[0]?.params.timeoutMs).toBe(MAX_TIMER_MS - 10_000);
 		expect(calls[0]?.options?.timeoutMs).toBe(MAX_TIMER_MS);
 	});

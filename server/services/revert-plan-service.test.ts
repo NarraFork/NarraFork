@@ -37,12 +37,12 @@ import {
 	REVERT_PLAN_BATCH_ITEMS,
 	type RevertPlanFileCursor,
 	type RevertPlanHeader,
+	revertPlanHeaderDigest,
+	revertPlanInternals,
 	type RevertPlanManifestProof,
 	type RevertPlanOwner,
 	RevertPlanService,
 	type RevertPlanSummaryCursor,
-	revertPlanHeaderDigest,
-	revertPlanInternals,
 } from "./revert-plan-service";
 
 // Standalone schema fixtures only: no application DB, migrations, runtime or production IO.

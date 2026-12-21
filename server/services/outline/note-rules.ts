@@ -32,9 +32,9 @@
  */
 import { compareOrderKeys } from "@shared/outline";
 import {
+	noteBlockLimit,
 	type NoteIssue,
 	type NoteWriteReport,
-	noteBlockLimit,
 	OUTLINE_NOTE_RULES,
 	taskResultCheck,
 } from "@shared/outline-note-structure";

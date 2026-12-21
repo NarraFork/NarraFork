@@ -1,8 +1,8 @@
 import { expect, mock, test } from "bun:test";
 import {
+	COMMUNICATION_LIMITS as limits,
 	type CommunicationScope,
 	type CommunicationTopology,
-	COMMUNICATION_LIMITS as limits,
 } from "@shared/narrator-communication";
 import { narratorWsMessageSchema } from "../../server/lib/validators/websocket";
 import {

@@ -5,8 +5,8 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
 	BUILTIN_PLUGIN_ROOTS,
-	RETIRED_BUILTIN_PLUGIN_IDS,
 	resolveBuiltinPluginRoots,
+	RETIRED_BUILTIN_PLUGIN_IDS,
 } from "@server/builtin-plugins/registry";
 import { db } from "@server/db";
 import { AsyncMutex } from "@server/lib/async-mutex";
@@ -68,11 +68,11 @@ import {
 import {
 	type PermissionGrantInput,
 	type PermissionMutationResult,
+	permissionSummary,
 	type PluginPermanentDenial,
 	type PluginPermissionRequest,
 	type PluginPermissionSet,
 	PluginPermissionStore,
-	permissionSummary,
 } from "./plugin-permission-store";
 import { pluginPlatformServices } from "./plugin-platform-services";
 import {
@@ -85,14 +85,14 @@ import {
 	LocalProcessRunner,
 	PluginRuntimeError,
 	type PluginRuntimeOptions,
+	reportPluginRuntimeHealth,
 	type RuntimeDiagnostics,
 	RuntimeSupervisor,
-	reportPluginRuntimeHealth,
 } from "./plugin-runtime";
 import { checkSbomInstallPolicy, parseSbom, type SbomInstallPolicy } from "./plugin-sbom";
 import {
-	type PluginTrustKeyring,
 	parsePluginSignature,
+	type PluginTrustKeyring,
 	verifyPluginPackageSignature,
 } from "./plugin-signature";
 import {
@@ -103,9 +103,9 @@ import {
 	type PluginJournalOperation,
 	type PluginPackageReference,
 	type PluginPersistenceDiagnostic,
+	pluginStateError,
 	type PluginStateRecord,
 	PluginStateStore,
-	pluginStateError,
 } from "./plugin-state-store";
 import { PluginToolRegistry, type PluginToolRuntime } from "./plugin-tool-registry";
 
@@ -970,16 +970,14 @@ export class PluginManager {
 					pluginId,
 					installationId,
 					[
-						...current.grants.map(
-							(grant): PermissionGrantInput => ({
-								capability: grant.capability,
-								scope: grant.scope,
-								...(grant.constraints === undefined ? {} : { constraints: grant.constraints }),
-								...(grant.expiresAt === undefined ? {} : { expiresAt: grant.expiresAt }),
-								grantId: grant.grantId,
-								grantedBy: grant.grantedBy,
-							}),
-						),
+						...current.grants.map((grant): PermissionGrantInput => ({
+							capability: grant.capability,
+							scope: grant.scope,
+							...(grant.constraints === undefined ? {} : { constraints: grant.constraints }),
+							...(grant.expiresAt === undefined ? {} : { expiresAt: grant.expiresAt }),
+							grantId: grant.grantId,
+							grantedBy: grant.grantedBy,
+						})),
 						{
 							capability: request.capability,
 							scope: request.scope,
@@ -1139,24 +1137,20 @@ export class PluginManager {
 				(capability) => !current.grants.some((grant) => grant.capability === capability),
 			);
 			const nextGrants: PermissionGrantInput[] = [
-				...current.grants.map(
-					(grant): PermissionGrantInput => ({
-						capability: grant.capability,
-						scope: grant.scope,
-						...(grant.constraints === undefined ? {} : { constraints: grant.constraints }),
-						...(grant.expiresAt === undefined ? {} : { expiresAt: grant.expiresAt }),
-						grantId: grant.grantId,
-						grantedBy: grant.grantedBy,
-					}),
-				),
-				...missingCapabilities.map(
-					(capability): PermissionGrantInput => ({
-						capability: capability as PermissionGrant["capability"],
-						scope: { type: "global" },
-						grantId: `legacy-${pluginId}-${capability}`.slice(0, 128),
-						grantedBy: "legacy-api",
-					}),
-				),
+				...current.grants.map((grant): PermissionGrantInput => ({
+					capability: grant.capability,
+					scope: grant.scope,
+					...(grant.constraints === undefined ? {} : { constraints: grant.constraints }),
+					...(grant.expiresAt === undefined ? {} : { expiresAt: grant.expiresAt }),
+					grantId: grant.grantId,
+					grantedBy: grant.grantedBy,
+				})),
+				...missingCapabilities.map((capability): PermissionGrantInput => ({
+					capability: capability as PermissionGrant["capability"],
+					scope: { type: "global" },
+					grantId: `legacy-${pluginId}-${capability}`.slice(0, 128),
+					grantedBy: "legacy-api",
+				})),
 			];
 			const mutation = await this.integrationAuthorityService.replace(
 				pluginId,
@@ -3324,9 +3318,7 @@ export class PluginManager {
 	 */
 	private async broadcastPluginEvent(
 		type:
-			| "plugin:permission_request"
-			| "plugin:permission_resolved"
-			| "plugin:contributions_changed",
+			"plugin:permission_request" | "plugin:permission_resolved" | "plugin:contributions_changed",
 		payload: Record<string, unknown>,
 	): Promise<void> {
 		try {

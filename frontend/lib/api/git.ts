@@ -27,6 +27,8 @@ import type {
 	WorktreeReconcileRequest,
 	WorktreeRemovalPlan,
 	WorktreeRemovalPlanRequest,
+	WorktreeRemovalReconcileRequest,
+	WorktreeRemovalReconcileResult,
 	WorktreeRemovalRequest,
 	WorktreeRemovalResult,
 } from "@shared/narrator-worktrees";
@@ -129,6 +131,12 @@ export const gitApi = {
 	planNarratorWorktreeRemoval: (id: string, input: WorktreeRemovalPlanRequest) =>
 		gitRequest<WorktreeRemovalPlan>(
 			`/narrators/${encodeURIComponent(id)}/git/worktrees/removal/plan`,
+			{ method: "POST", body: JSON.stringify(input) },
+		),
+	/** Reconcile registration evidence only. Never dispatches a removal or retries one. */
+	reconcileNarratorWorktreeRemoval: (id: string, input: WorktreeRemovalReconcileRequest) =>
+		gitRequest<WorktreeRemovalReconcileResult>(
+			`/narrators/${encodeURIComponent(id)}/git/worktrees/removal/reconcile`,
 			{ method: "POST", body: JSON.stringify(input) },
 		),
 	/** Explicit destructive command. Retrying a completed removal reports `already_absent`. */

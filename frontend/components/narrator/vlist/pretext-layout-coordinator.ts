@@ -19,8 +19,8 @@ import {
 	isKatexReady,
 	isKatexRequested,
 } from "./katex-runtime";
-import { withStableKatexLayout } from "./measure/math-support";
 import { measureCache } from "./measure-cache";
+import { withStableKatexLayout } from "./measure/math-support";
 import {
 	collectMathCandidateTexts,
 	collectNewMathCandidateTexts,
@@ -34,8 +34,8 @@ import {
 	writeCachedPretextDocument,
 } from "./pretext-document-cache";
 import {
-	type BuildPretextDocumentLayoutOptions,
 	buildPretextDocumentLayout,
+	type BuildPretextDocumentLayoutOptions,
 } from "./pretext-document-layout";
 import {
 	firstScreenPageSizeForLod,
@@ -135,8 +135,10 @@ export interface PretextLayoutCoordinatorSnapshot {
 	historyRetrying?: boolean;
 }
 
-export interface PretextLayoutBuildOptions
-	extends Omit<BuildPretextDocumentLayoutOptions, "layoutRevision" | "documentRevision" | "lod"> {
+export interface PretextLayoutBuildOptions extends Omit<
+	BuildPretextDocumentLayoutOptions,
+	"layoutRevision" | "documentRevision" | "lod"
+> {
 	lod: RenderLod;
 	/** Active session: the latest empty reasoning may still hide ongoing thought. */
 	keepEmptyReasoningLive?: boolean;

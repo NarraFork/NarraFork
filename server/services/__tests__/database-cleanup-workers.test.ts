@@ -40,9 +40,11 @@ const savedWorkerSetting = process.env.NARRAFORK_DB_WORKER;
 
 function seedNarrator(id: string, status = "archived", parentId: string | null = null): void {
 	sqlite
-		.prepare(`INSERT INTO narrators
+		.prepare(
+			`INSERT INTO narrators
 		(id, parent_narrator_id, title, status, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?)`)
+		VALUES (?, ?, ?, ?, ?, ?)`,
+		)
 		.run(id, parentId, id, status, old, old);
 }
 

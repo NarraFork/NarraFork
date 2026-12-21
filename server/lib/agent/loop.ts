@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { isReadOnlyAgentLaunch } from "@shared/agent-capabilities";
 import type { ContextCharCache } from "@shared/context-composition";
 import type { ContextInputCharacters, ContextUsageSnapshot } from "@shared/context-usage";
 import { GEN_UI_STREAM_FIELDS } from "@shared/gen-ui-tool-policy";
@@ -150,7 +151,7 @@ import {
 import { canonicalizeToolName, isBashToolName, isValidToolName } from "./tool-name";
 import { toolRegistry } from "./tool-registry";
 import { DANGER_REFLECTION_TOOLS } from "./tools/danger-reflection";
-import { replace as applyEditReplacement, findReplaceMatch } from "./tools/edit";
+import { findReplaceMatch, replace as applyEditReplacement } from "./tools/edit";
 import { readFileText } from "./tools/encoding";
 import {
 	broadcastPlanReflectionProgress,
@@ -232,8 +233,16 @@ const TOOL_FIELD_CONFIG: Record<string, { short: string[]; large: string[] }> = 
 	Glob: { short: ["pattern", "path"], large: [] },
 	Read: { short: ["file_path", "offset", "limit"], large: [] },
 	Agent: {
-		short: ["description", "subagent_type", "model", "reasoning_effort"],
-		large: ["prompt"],
+		short: [
+			"description",
+			"template",
+			"subagent_type",
+			"update",
+			"readOnly",
+			"model",
+			"reasoning_effort",
+		],
+		large: ["prompt", "task"],
 	},
 	Task: { short: ["description", "subagent_type", "model", "reasoning_effort"], large: ["prompt"] },
 	Watch: { short: ["type", "id", "pattern", "timeout", "start_at"], large: [] },
@@ -642,8 +651,6 @@ const RELAXED_PLAN_READ_ONLY_TOOLS = new Set([
 	"ExitPlanMode",
 ]);
 
-const RELAXED_PLAN_READ_ONLY_SUBAGENTS = new Set(["explore", "plan"]);
-
 /**
  * Is this tool use the model WRITING ITS PLAN, rather than starting implementation?
  *
@@ -707,11 +714,7 @@ export async function shouldInjectRelaxedPlanToolReminder(
 	if (isTaskStateMaintenanceToolUse(tu)) return false;
 	if (isPlanAuthoringToolUse(tu, config)) return false;
 
-	if (tu.name === "Agent" || tu.name === "Task") {
-		const subagentType =
-			typeof tu.input.subagent_type === "string" ? tu.input.subagent_type : undefined;
-		return !subagentType || !RELAXED_PLAN_READ_ONLY_SUBAGENTS.has(subagentType);
-	}
+	if (tu.name === "Agent" || tu.name === "Task") return !isReadOnlyAgentLaunch(tu.input);
 
 	if (isBashToolName(tu.name)) {
 		const command = typeof tu.input.command === "string" ? tu.input.command : "";
@@ -1726,9 +1729,8 @@ async function runDangerReflectionLoop(
 	isCurrentDangerPause: () => boolean,
 ): Promise<ReflectionLoopObservation> {
 	const locale = (parentConfig.locale as Locale) ?? "en";
-	const { broadcastDangerReflectionProgress } = await import(
-		"@server/services/narrator-permission"
-	);
+	const { broadcastDangerReflectionProgress } =
+		await import("@server/services/narrator-permission");
 	return runReflectionLoop({
 		parentConfig,
 		rows,
@@ -1979,9 +1981,8 @@ export async function resolveExitPlanModeReflection(
 	recoveryGate?: PersistedRecoveryGate,
 ): Promise<ExitPlanReflectionGateResult> {
 	const locale = (config.locale as Locale) ?? "en";
-	const { loadPlanFileReadPolicy, resolveExitPlanModeInputWithBackend } = await import(
-		"@server/services/narrator-permission"
-	);
+	const { loadPlanFileReadPolicy, resolveExitPlanModeInputWithBackend } =
+		await import("@server/services/narrator-permission");
 	const planReadPolicy = await loadPlanFileReadPolicy(config.narratorId);
 	// The ExitPlanMode call: an outline plan's review is written for it and handed on by it.
 	const toolCallId =
@@ -3543,9 +3544,9 @@ async function* agentLoopInMetadataSnapshot(
 			// its own wording (review round 1 N4). A plan-file cycle keeps the file's (S7).
 			const outlineView =
 				config.taskBackend === "outline"
-					? await (await import("@server/services/outline-plan-mode")).outlinePlanPromptRoot(
-							config.narratorId,
-						)
+					? await (
+							await import("@server/services/outline-plan-mode")
+						).outlinePlanPromptRoot(config.narratorId)
 					: null;
 			queueLoopInjection({
 				source: "relaxed_plan",
@@ -4366,15 +4367,18 @@ async function* agentLoopInMetadataSnapshot(
 			const orderedAssistantContent = (historyTools: readonly AgentToolUse[]): ContentBlock[] =>
 				outputContent.orderedContent([
 					...historyTools.map((tool): ContentBlock => ({ type: "tool_use", ...tool })),
-					...(collectCompletedWebSearches(webSearchAccum) ?? []).map(
-						(block): ContentBlock => ({ type: "web_search", ...block }),
-					),
-					...(collectCompletedImageGenerations(imageGenAccum) ?? []).map(
-						(block): ContentBlock => ({ type: "image_generation", ...block }),
-					),
-					...redactedThinkingBlocks.map(
-						(block): ContentBlock => ({ type: "redacted_thinking", ...block }),
-					),
+					...(collectCompletedWebSearches(webSearchAccum) ?? []).map((block): ContentBlock => ({
+						type: "web_search",
+						...block,
+					})),
+					...(collectCompletedImageGenerations(imageGenAccum) ?? []).map((block): ContentBlock => ({
+						type: "image_generation",
+						...block,
+					})),
+					...redactedThinkingBlocks.map((block): ContentBlock => ({
+						type: "redacted_thinking",
+						...block,
+					})),
 				]);
 			// Gates on this step's calls read the step as it stands when they start.
 			openStep = {
@@ -6443,7 +6447,7 @@ async function* agentLoopInMetadataSnapshot(
 							if (!webSearchAccum.has(ws.id)) {
 								webSearchAccum.set(ws.id, { emitted: false, outputIndex: ws.outputIndex });
 							}
-							// biome-ignore lint/style/noNonNullAssertion: just set above
+							// just set above
 							const acc = webSearchAccum.get(ws.id)!;
 							// Update query info when available (from output_item.done)
 							if (ws.query) acc.query = ws.query;
@@ -6480,7 +6484,7 @@ async function* agentLoopInMetadataSnapshot(
 							if (!imageGenAccum.has(ig.id)) {
 								imageGenAccum.set(ig.id, { emitted: false, outputIndex: ig.outputIndex });
 							}
-							// biome-ignore lint/style/noNonNullAssertion: just set above
+							// just set above
 							const acc = imageGenAccum.get(ig.id)!;
 							// A late lifecycle/duplicate snapshot must not reopen a settled call.
 							if (!acc.emitted) {

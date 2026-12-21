@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
 	CANONICAL_CAPABILITY_DESCRIPTORS,
+	canonicalCapabilityDescriptorSchema,
 	CAPABILITY_ACTIONS,
 	CAPABILITY_RESOURCE_TYPES,
 	CAPABILITY_RISK_LEVELS,
-	canonicalCapabilityDescriptorSchema,
 } from "@shared/integrations/capabilities";
 
 describe("canonical integration capability descriptors", () => {

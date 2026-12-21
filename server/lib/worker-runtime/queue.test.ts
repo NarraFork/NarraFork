@@ -907,29 +907,30 @@ describe("TaskQueue reserved waiting admission", () => {
 		first.release();
 	});
 
-	test.each([
-		0, 1,
-	])("Q=%i permits immediate normal work with zero normal waiting capacity", async (qSize) => {
-		const q = queue({
-			maxQueued: qSize,
-			normalQueue: { maxQueued: 0, maxQueuedBytes: 0 },
-		});
-		const first = await acquire(q, { bytes: 100 });
-		await expect(acquire(q)).rejects.toMatchObject({
-			reason: qSize === 0 ? "total-count" : "normal-count",
-		});
-		if (qSize === 0) {
-			await expect(acquire(q, { taskClass: "short" })).rejects.toMatchObject({
-				reason: "total-count",
+	test.each([0, 1])(
+		"Q=%i permits immediate normal work with zero normal waiting capacity",
+		async (qSize) => {
+			const q = queue({
+				maxQueued: qSize,
+				normalQueue: { maxQueued: 0, maxQueuedBytes: 0 },
 			});
-			first.release();
-		} else {
-			const short = acquire(q, { taskClass: "short" });
-			first.release();
-			(await short).release();
-		}
-		expect(q.stats.queuedByClass).toEqual({ normal: 0, short: 0 });
-	});
+			const first = await acquire(q, { bytes: 100 });
+			await expect(acquire(q)).rejects.toMatchObject({
+				reason: qSize === 0 ? "total-count" : "normal-count",
+			});
+			if (qSize === 0) {
+				await expect(acquire(q, { taskClass: "short" })).rejects.toMatchObject({
+					reason: "total-count",
+				});
+				first.release();
+			} else {
+				const short = acquire(q, { taskClass: "short" });
+				first.release();
+				(await short).release();
+			}
+			expect(q.stats.queuedByClass).toEqual({ normal: 0, short: 0 });
+		},
+	);
 
 	test("eligible classes alternate while preserving FIFO within each class", async () => {
 		const q = queue({ normalQueue: { maxQueued: 10, maxQueuedBytes: 100 } });

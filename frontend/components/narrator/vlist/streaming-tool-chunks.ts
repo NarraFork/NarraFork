@@ -31,7 +31,7 @@ import {
 	mergeSendDeliveryTargets,
 	type SendDeliveryReceipt,
 } from "@shared/communication-tool";
-import { type MessageBodySource, messageBody } from "@shared/narrator-blocks/message-blocks";
+import { messageBody, type MessageBodySource } from "@shared/narrator-blocks/message-blocks";
 import { isTextDocumentRef } from "@shared/pretext-layout/tool-detail";
 import {
 	handoffStreamingEditOrigin,

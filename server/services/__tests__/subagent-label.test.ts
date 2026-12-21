@@ -29,9 +29,8 @@ const {
 	resolveAgentLabel,
 	shortAgentId,
 } = await import("../subagent-label");
-const { clearAliasRegistry, registerTaskAlias, SUBAGENT_ALIAS_TRAIT_PREFIX } = await import(
-	"../subagent-alias"
-);
+const { clearAliasRegistry, registerTaskAlias, SUBAGENT_ALIAS_TRAIT_PREFIX } =
+	await import("../subagent-alias");
 
 afterAll(async () => {
 	mock.module("../../db", () => realDbModule);

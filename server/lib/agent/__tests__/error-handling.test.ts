@@ -687,52 +687,48 @@ describe("context overflow evidence and precedence", () => {
 		}
 	});
 
-	test.each([
-		"max_tokens",
-		"max_output_tokens",
-		"length",
-	])("an explicit %s anywhere outranks context code/text regardless of candidate order", (reason) => {
-		const message = "The input exceeds the context window";
-		for (const [outer, inner] of [
-			[reason, "CONTEXT_LENGTH_EXCEEDED"],
-			["CONTEXT_LENGTH_EXCEEDED", reason],
-		]) {
-			expect(classifyInvalidState(outer, message, { code: inner }).category).toBe(
-				"completion_limit",
-			);
-			expect(
-				isContextWindowExceededError({ code: outer, message, diagnostics: { code: inner } }),
-			).toBe(false);
-			expect(isContextWindowExceededError({ code: outer, message, error: { type: inner } })).toBe(
-				false,
-			);
-			expect(
-				isContextWindowExceededError(
-					new Error(message, { cause: { code: outer, error: { reason: inner } } }),
-				),
-			).toBe(false);
-		}
-	});
+	test.each(["max_tokens", "max_output_tokens", "length"])(
+		"an explicit %s anywhere outranks context code/text regardless of candidate order",
+		(reason) => {
+			const message = "The input exceeds the context window";
+			for (const [outer, inner] of [
+				[reason, "CONTEXT_LENGTH_EXCEEDED"],
+				["CONTEXT_LENGTH_EXCEEDED", reason],
+			]) {
+				expect(classifyInvalidState(outer, message, { code: inner }).category).toBe(
+					"completion_limit",
+				);
+				expect(
+					isContextWindowExceededError({ code: outer, message, diagnostics: { code: inner } }),
+				).toBe(false);
+				expect(isContextWindowExceededError({ code: outer, message, error: { type: inner } })).toBe(
+					false,
+				);
+				expect(
+					isContextWindowExceededError(
+						new Error(message, { cause: { code: outer, error: { reason: inner } } }),
+					),
+				).toBe(false);
+			}
+		},
+	);
 
-	test.each([
-		"cyber_policy",
-		"refusal",
-		"content_filter",
-		"insufficient_quota",
-		"aborted",
-	])("terminal %s does not turn into compaction because of conflicting context evidence", (reason) => {
-		expect(
-			classifyInvalidState(reason, "context window exceeded", { code: "context_length_exceeded" })
-				.category,
-		).not.toBe("context_overflow");
-		expect(
-			isContextWindowExceededError({
-				reason,
-				message: "context window exceeded",
-				diagnostics: { code: "context_length_exceeded" },
-			}),
-		).toBe(false);
-	});
+	test.each(["cyber_policy", "refusal", "content_filter", "insufficient_quota", "aborted"])(
+		"terminal %s does not turn into compaction because of conflicting context evidence",
+		(reason) => {
+			expect(
+				classifyInvalidState(reason, "context window exceeded", { code: "context_length_exceeded" })
+					.category,
+			).not.toBe("context_overflow");
+			expect(
+				isContextWindowExceededError({
+					reason,
+					message: "context window exceeded",
+					diagnostics: { code: "context_length_exceeded" },
+				}),
+			).toBe(false);
+		},
+	);
 
 	test("does not infer overflow from an empty 400/413 or arbitrary request fields", () => {
 		for (const status of [400, 413]) {

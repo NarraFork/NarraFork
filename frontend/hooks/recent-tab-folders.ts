@@ -14,8 +14,7 @@ export type FolderDisplay = "collapsed" | "expanded";
 // ── Rendering units ──────────────────────────────────────────────────────────
 
 export type RecentTabRow =
-	| { kind: "tab"; tab: RecentTab }
-	| { kind: "folder"; tab: RecentTab; members: RecentTab[] };
+	{ kind: "tab"; tab: RecentTab } | { kind: "folder"; tab: RecentTab; members: RecentTab[] };
 
 /** Group the flat list into top-level rows. Orphan members render as plain tabs. */
 export function groupRecentTabRows(tabs: RecentTab[]): RecentTabRow[] {

@@ -180,6 +180,30 @@ for (const method of ["action", "baseline"] as const)
 		});
 	}
 
+test("a staging CPU worker failure is reported as unavailable, not a conflict", async () => {
+	const worker = new ControlledWorker();
+	worker.onPost = (message) =>
+		worker.emit("message", {
+			action: "error",
+			taskId: message.taskId,
+			code: "GIT_STAGING_WORKER_UNAVAILABLE",
+			message: "IPC disconnected",
+		});
+	const connection = spyOn(compiled, "connectCompiledWorker").mockResolvedValue(
+		injectedConnection(worker),
+	);
+	restores.push(() => connection.mockRestore());
+	await expect(
+		executeGitStagingWork({
+			cwd: "/not-executed",
+			workspaceKey: "test",
+			method: "diff",
+			listId: "A",
+			options: { path: "f" },
+		}),
+	).rejects.toMatchObject({ code: "GIT_STAGING_WORKER_UNAVAILABLE", statusCode: 503 });
+});
+
 test("commit Worker crash returns an unknown outcome without retry", async () => {
 	let posts = 0;
 	class FailedWorker extends EventEmitter {

@@ -147,12 +147,7 @@ export interface OutlineDigestQuestionStored extends StoredBase {
  * (`report`, outline P2 PR 9), and commits of other system actors the report does not know.
  */
 export type OutlineDigestOtherEvent =
-	| "revert"
-	| "import"
-	| "confirm"
-	| "delegation"
-	| "report"
-	| "system";
+	"revert" | "import" | "confirm" | "delegation" | "report" | "system";
 
 export interface OutlineDigestOtherStored extends StoredBase {
 	event: OutlineDigestOtherEvent;

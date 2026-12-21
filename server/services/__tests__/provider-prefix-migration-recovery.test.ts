@@ -16,14 +16,14 @@ afterEach(() => {
 });
 
 describe("recoverProviderPrefixMigrationOnStartup", () => {
-	test("a journal that matches neither side of the settings does not stop startup", () => {
+	test("a journal that matches neither side of the settings does not stop startup", async () => {
 		const journal = JSON.stringify({
 			version: 1,
 			changes: [{ id: "provider-that-is-not-configured", from: "old", to: "new" }],
 			narrators: [],
 		});
 		writeFileSync(journalPath, journal);
-		expect(() => recoverProviderPrefixMigrationOnStartup()).not.toThrow();
+		await expect(recoverProviderPrefixMigrationOnStartup()).resolves.toBeUndefined();
 		// Set aside rather than left in place, where the next rename would overwrite it.
 		expect(existsSync(journalPath)).toBe(false);
 		const kept = unresolved();
@@ -31,9 +31,10 @@ describe("recoverProviderPrefixMigrationOnStartup", () => {
 		expect(readFileSync(join(narraforkDir, kept[0] ?? ""), "utf8")).toBe(journal);
 	});
 
-	test("an unreadable journal does not stop startup either", () => {
+	test("an unreadable journal does not stop startup either", async () => {
 		writeFileSync(journalPath, "{ not json");
-		expect(() => recoverProviderPrefixMigrationOnStartup()).not.toThrow();
+		await expect(recoverProviderPrefixMigrationOnStartup()).resolves.toBeUndefined();
+		expect(existsSync(journalPath)).toBe(false);
 		expect(unresolved()).toHaveLength(1);
 	});
 });

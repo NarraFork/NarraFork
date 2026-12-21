@@ -618,18 +618,17 @@ describe("site-account credit query (/api/user/self)", () => {
 		).toMatchObject({ root: "https://site.test" });
 	});
 
-	test.each([
-		{ quotaAccessToken: "site-token" },
-		{ quotaUserId: "42" },
-		{},
-	])("a half-filled site configuration is a deterministic error %#", (config) => {
-		expect(() => resolveSiteQuotaConfig({ baseUrl: "https://site.test", ...config })).toThrow(
-			BalanceProbeRequestError,
-		);
-		expect(() => resolveSiteQuotaConfig({ baseUrl: "https://site.test", ...config })).toThrow(
-			expect.objectContaining({ kind: "invalid_configuration" }),
-		);
-	});
+	test.each([{ quotaAccessToken: "site-token" }, { quotaUserId: "42" }, {}])(
+		"a half-filled site configuration is a deterministic error %#",
+		(config) => {
+			expect(() => resolveSiteQuotaConfig({ baseUrl: "https://site.test", ...config })).toThrow(
+				BalanceProbeRequestError,
+			);
+			expect(() => resolveSiteQuotaConfig({ baseUrl: "https://site.test", ...config })).toThrow(
+				expect.objectContaining({ kind: "invalid_configuration" }),
+			);
+		},
+	);
 
 	test("any single site field switches the query to the site account", () => {
 		expect(hasSiteQuotaConfig({})).toBe(false);

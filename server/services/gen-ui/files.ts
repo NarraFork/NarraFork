@@ -3,8 +3,8 @@ import { AppError } from "@server/lib/errors";
 import {
 	GEN_UI_DIRECTORY,
 	GEN_UI_ENTRY,
-	type GenUiFileReference,
 	GEN_UI_FILE_LIMITS as LIMITS,
+	type GenUiFileReference,
 } from "@shared/gen-ui-files";
 import type { WorkspaceContext } from "@shared/workspace-context";
 

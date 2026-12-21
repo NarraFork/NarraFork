@@ -21,8 +21,8 @@ import { acquireParser } from "./parser-pool";
 import type {
 	ElementNode,
 	FileStatistics,
-	ImportExportInfo,
 	ImportedName,
+	ImportExportInfo,
 	LocatedNode,
 	OutlineNode,
 	ProviderSupport,

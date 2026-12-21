@@ -91,7 +91,7 @@ function streamJsonSnapshot<P, M>(
 		if (json !== undefined) {
 			const encoder = new TextEncoder();
 			const buffer = new Uint8Array(DOMAIN_READ_STREAM_CHUNK_BYTES);
-			for (let offset = 0; offset < json.length; ) {
+			for (let offset = 0; offset < json.length;) {
 				let end = Math.min(json.length, offset + buffer.length);
 				const last = json.charCodeAt(end - 1);
 				if (end < json.length && last >= 0xd800 && last <= 0xdbff) end--;

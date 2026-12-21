@@ -859,31 +859,31 @@ describe("RuntimeSupervisor", () => {
 		}
 	});
 
-	it.each([
-		"supervisor",
-		"runtime",
-	] as const)("recovery does not revive a runtime quarantined by %s through an already dequeued timer", async (source) => {
-		const h = recoveryHarness();
-		try {
-			const runtime = await h.supervisor.start({ ...baseRuntimeOptions, runner: h.runner });
-			const restart = spyOn(runtime, "restart");
-			h.runner.handles[0].finish(1);
-			if (source === "supervisor") {
-				h.supervisor.quarantine(runtime.pluginId, "operator quarantine");
-			} else {
-				runtime.quarantine("runtime quarantine");
+	it.each(["supervisor", "runtime"] as const)(
+		"recovery does not revive a runtime quarantined by %s through an already dequeued timer",
+		async (source) => {
+			const h = recoveryHarness();
+			try {
+				const runtime = await h.supervisor.start({ ...baseRuntimeOptions, runner: h.runner });
+				const restart = spyOn(runtime, "restart");
+				h.runner.handles[0].finish(1);
+				if (source === "supervisor") {
+					h.supervisor.quarantine(runtime.pluginId, "operator quarantine");
+				} else {
+					runtime.quarantine("runtime quarantine");
+				}
+				h.fire(0);
+				await expect(h.supervisor.start(runtime.pluginId)).rejects.toMatchObject({
+					code: "QUARANTINED",
+				});
+				expect(restart).not.toHaveBeenCalled();
+				expect(runtime.state).toBe("quarantine");
+				expect(runtime.generation).toBe(1);
+			} finally {
+				await h.cleanup();
 			}
-			h.fire(0);
-			await expect(h.supervisor.start(runtime.pluginId)).rejects.toMatchObject({
-				code: "QUARANTINED",
-			});
-			expect(restart).not.toHaveBeenCalled();
-			expect(runtime.state).toBe("quarantine");
-			expect(runtime.generation).toBe(1);
-		} finally {
-			await h.cleanup();
-		}
-	});
+		},
+	);
 
 	it("quarantines after the restart budget is exhausted", async () => {
 		const supervisor = new RuntimeSupervisor({

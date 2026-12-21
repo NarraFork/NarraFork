@@ -88,24 +88,23 @@ describe("ordinary ForkNarrator", () => {
 			});
 		}
 	}
-	test.each([
-		{ worktreeSource: "workspace" },
-		{ worktreeSource: "commit" },
-		{ commitSha: "abc" },
-	])("deprecated resource args are explicitly rejected before effects: %j", async (deprecated) => {
-		const get = mock(async () => {
-			throw new Error("must not read parent");
-		});
-		narratorService.getById = get;
-		const result = await forkNarratorTool.execute(
-			{ mode: "fresh", message: "go", ...deprecated },
-			ctx,
-		);
-		expect(result.isError).toBe(true);
-		expect(result.output).toContain("Worktree");
-		expect(get).not.toHaveBeenCalled();
-		expect(sendCalls).toHaveLength(0);
-	});
+	test.each([{ worktreeSource: "workspace" }, { worktreeSource: "commit" }, { commitSha: "abc" }])(
+		"deprecated resource args are explicitly rejected before effects: %j",
+		async (deprecated) => {
+			const get = mock(async () => {
+				throw new Error("must not read parent");
+			});
+			narratorService.getById = get;
+			const result = await forkNarratorTool.execute(
+				{ mode: "fresh", message: "go", ...deprecated },
+				ctx,
+			);
+			expect(result.isError).toBe(true);
+			expect(result.output).toContain("Worktree");
+			expect(get).not.toHaveBeenCalled();
+			expect(sendCalls).toHaveLength(0);
+		},
+	);
 	test("schema omission does not inject deprecated defaults", () => {
 		const parsed = forkNarratorTool.parameters.parse({ mode: "fresh", message: "go" });
 		expect(parsed).not.toHaveProperty("worktreeSource");

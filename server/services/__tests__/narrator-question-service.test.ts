@@ -1,4 +1,4 @@
-import { captureWorkerRejectionThrower } from "./narrator-worker-fixture";
+import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 /**
  * Contract for asynchronous AskUserQuestion records.
  *
@@ -14,8 +14,6 @@ import { captureWorkerRejectionThrower } from "./narrator-worker-fixture";
  *     path is that the answer reaches the model later; a decision that persists but
  *     never injects looks fine in the UI and is invisible to the agent.
  */
-
-import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { cleanDb } from "../../../tests/setup";
 import {
 	narratorMessageRefs,
@@ -24,7 +22,7 @@ import {
 	narratorToolCalls,
 	users,
 } from "../../db/schema";
-import { getNarratorWorkerTestDb } from "./narrator-worker-fixture";
+import { captureWorkerRejectionThrower, getNarratorWorkerTestDb } from "./narrator-worker-fixture";
 
 // The shared migrated test database, not a hand-rolled subset.
 //

@@ -271,7 +271,7 @@ export async function queryModelHistory(
 				counters.toolQueries++;
 				if (!toolMeta.length) break;
 				// Consume the whole metadata page in soft byte batches; never refetch its tail.
-				for (let toolOffset = 0; toolOffset < toolMeta.length; ) {
+				for (let toolOffset = 0; toolOffset < toolMeta.length;) {
 					let selected = toolOffset;
 					let toolBytes = 0;
 					while (

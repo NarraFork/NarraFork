@@ -30,10 +30,10 @@ import { createPostgresClient } from "../../../../server/db/postgres-client";
 import {
 	backgroundTasks as pgBackgroundTasks,
 	narratorBufferedMessages as pgMailbox,
+	narratorMessageRefs as pgRefs,
 	narratorMessages as pgMessages,
 	narrators as pgNarrators,
 	runtimePublicationOutbox as pgOutbox,
-	narratorMessageRefs as pgRefs,
 } from "../../../../server/db/postgres-schema";
 import { generateId } from "../../../../server/lib/id";
 import {

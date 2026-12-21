@@ -9,7 +9,6 @@ import { createEditorLocalId } from "./editor-local-id";
 let liveViews = 0;
 export const getEditorViewDiagnostics = () => ({ views: liveViews });
 
-import { MonacoSearchPanel } from "./MonacoSearchPanel";
 import {
 	loadMonacoLanguage,
 	type MonacoLanguageStatus,
@@ -17,14 +16,14 @@ import {
 } from "./monaco-languages";
 import { loadMonaco, type MonacoAPI } from "./monaco-loader";
 import {
-	MonacoNavigationHighlight,
 	monacoFileSelection,
 	monacoFileSelectionRange,
+	MonacoNavigationHighlight,
 } from "./monaco-navigation";
 import {
 	MONACO_LONG_LINE_LIMIT,
-	MonacoLongLineTracker,
 	monacoEditorOptions,
+	MonacoLongLineTracker,
 } from "./monaco-profile";
 import {
 	installMonacoScrollBoundary,
@@ -32,6 +31,7 @@ import {
 	revealMonacoPosition,
 } from "./monaco-scroll";
 import { MonacoSelectionQuote } from "./monaco-selection-quote";
+import { MonacoSearchPanel } from "./MonacoSearchPanel";
 
 export interface MonacoEditorHandle {
 	getEditor(): editor.IStandaloneCodeEditor | null;

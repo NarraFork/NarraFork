@@ -446,7 +446,7 @@ export function UsageHistoryChart({
 						</Text>
 					</Group>
 				) : !hasUsageData ||
-					(!hasSelectedMetricData && !compareValues.some((value) => value != null)) ? (
+				  (!hasSelectedMetricData && !compareValues.some((value) => value != null)) ? (
 					<Paper withBorder p="lg">
 						<Text size="sm" c="dimmed" ta="center">
 							{t(

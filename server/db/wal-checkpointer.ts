@@ -49,9 +49,9 @@ import type { Database } from "bun:sqlite";
 import { fileURLToPath } from "node:url";
 import type { Worker } from "node:worker_threads";
 import {
-	type ConnectedWorker,
 	compiledWorkerSpecifiers,
 	connectCompiledWorker,
+	type ConnectedWorker,
 } from "../lib/compiled-worker";
 import { hotSafe } from "../lib/hot-safe";
 import { logger } from "../lib/logger";

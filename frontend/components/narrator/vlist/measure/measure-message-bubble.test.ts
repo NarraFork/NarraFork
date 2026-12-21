@@ -26,9 +26,8 @@ async function liveMessageConstants() {
 
 describe("measureMessageBubble — assistant", () => {
 	it("adds markdown vertical padding around the body", async () => {
-		const { measureMessageBubble, MEASURE_MESSAGE_CONSTANTS } = await import(
-			"./measure-message-bubble"
-		);
+		const { measureMessageBubble, MEASURE_MESSAGE_CONSTANTS } =
+			await import("./measure-message-bubble");
 		const r = measureMessageBubble({ role: "assistant", text: "Hello world." }, 1000);
 		// one body line + top/bottom assistant padding
 		const c = await liveMessageConstants();
@@ -58,9 +57,8 @@ describe("measureMessageBubble — assistant", () => {
 	 * the two cannot drift again regardless of what the padding becomes.
 	 */
 	it("measures a fenced code block exactly as measureMarkdown does", async () => {
-		const { measureMessageBubble, MEASURE_MESSAGE_CONSTANTS } = await import(
-			"./measure-message-bubble"
-		);
+		const { measureMessageBubble, MEASURE_MESSAGE_CONSTANTS } =
+			await import("./measure-message-bubble");
 		const { measureMarkdown } = await import("./measure-markdown");
 		const md = "before\n\n```ts\nconst a = 1;\nconst b = 2;\n```\n\nafter";
 		const contentWidth = 800;
@@ -271,9 +269,8 @@ describe("measureMessageBubble — user", () => {
 	});
 
 	it("shows sent quotes as chips and leaves the typed body", async () => {
-		const { measureMessageBubble, MEASURE_MESSAGE_CONSTANTS } = await import(
-			"./measure-message-bubble"
-		);
+		const { measureMessageBubble, MEASURE_MESSAGE_CONSTANTS } =
+			await import("./measure-message-bubble");
 		const body = "what does this mean?";
 		const stored = `> [quote] short explanation @@m:msg1234\n> short explanation of the quote chip\n\n${body}`;
 		const quoted = measureMessageBubble({ role: "user", text: stored }, 440);

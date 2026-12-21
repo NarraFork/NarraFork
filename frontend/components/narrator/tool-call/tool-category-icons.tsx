@@ -155,7 +155,7 @@ export function categoryIcon(cat: ToolCategory, toolName?: string): ComponentTyp
 		case "generic":
 			return IconCode;
 		default:
-			// Compile-time: a new ToolCategory without a case fails tsgo here.
+			// Compile-time: a new ToolCategory without a case fails type checking here.
 			// Runtime: a category string cast past the union still gets a glyph,
 			// so a chip never mounts with an undefined component.
 			return uncoveredCategoryIcon(cat);

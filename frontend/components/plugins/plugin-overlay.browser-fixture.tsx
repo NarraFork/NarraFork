@@ -10,11 +10,11 @@ import { setToken } from "../../lib/api/client";
 import i18n from "../../lib/i18n";
 import { mantineTheme } from "../../lib/mantine-theme";
 import pluginStrings from "../../locales/en/plugins.json";
+import { pluginOverlayBoundsStore } from "./plugin-overlay-bounds";
+import { usePluginUiRuntime } from "./plugin-ui-runtime-context";
 import { pluginContributionStore } from "./PluginContributionStore";
 import { PluginOverlayHost } from "./PluginOverlayHost";
 import { PluginUiRuntimeProvider } from "./PluginUiRuntimeProvider";
-import { pluginOverlayBoundsStore } from "./plugin-overlay-bounds";
-import { usePluginUiRuntime } from "./plugin-ui-runtime-context";
 import { resolvePluginUiContribution } from "./registry";
 import type { PluginContributionRecord } from "./types";
 

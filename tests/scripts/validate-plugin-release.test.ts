@@ -96,24 +96,23 @@ describe("plugin GA release validation", () => {
 		}
 	});
 
-	test.each([
-		"manifest.json",
-		"server/index.js",
-		"sbom.spdx.json",
-	])("fails closed before runtime validation when %s is missing", async (path) => {
-		const root = await mkdtemp(join(tmpdir(), "narrafork-plugin-missing-release-"));
-		try {
-			const packageRoot = join(root, "tool-command");
-			await cp(join(examplesRoot, "tool-command"), packageRoot, { recursive: true });
-			await rm(join(packageRoot, path));
-			const summary = await validatePluginRelease(root, { mode: "ga" });
-			expect(summary.valid).toBe(false);
-			expect(summary.errors.length).toBeGreaterThan(0);
-			expect(summary.packages[0]?.runtime.status).toBe("not-requested");
-		} finally {
-			await rm(root, { recursive: true, force: true });
-		}
-	});
+	test.each(["manifest.json", "server/index.js", "sbom.spdx.json"])(
+		"fails closed before runtime validation when %s is missing",
+		async (path) => {
+			const root = await mkdtemp(join(tmpdir(), "narrafork-plugin-missing-release-"));
+			try {
+				const packageRoot = join(root, "tool-command");
+				await cp(join(examplesRoot, "tool-command"), packageRoot, { recursive: true });
+				await rm(join(packageRoot, path));
+				const summary = await validatePluginRelease(root, { mode: "ga" });
+				expect(summary.valid).toBe(false);
+				expect(summary.errors.length).toBeGreaterThan(0);
+				expect(summary.packages[0]?.runtime.status).toBe("not-requested");
+			} finally {
+				await rm(root, { recursive: true, force: true });
+			}
+		},
+	);
 
 	test.each([
 		{ field: "license", value: "MIT", error: /SBOM package license/ },

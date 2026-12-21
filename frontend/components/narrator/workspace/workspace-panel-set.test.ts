@@ -70,14 +70,15 @@ function layoutWith(
 	} as unknown as SerializedDockview;
 }
 
-test("retired filemod is dropped even when its host remains a member", () => {
+test("unknown tools are dropped even when their host remains a member", () => {
 	const layout = layoutWith([
 		narratorEntry("a"),
 		{ id: "old", params: { panelType: "narrator-tool", toolType: "filemod", narratorId: "a" } },
+		{ id: "gone", params: { panelType: "narrator-tool", toolType: "retired", narratorId: "a" } },
 		{ id: "tree", params: { panelType: "narrator-tool", toolType: "filetree", narratorId: "a" } },
 	]);
 	const plan = reconcileLayoutWithPanels({ panels: [narratorMember("a", 0)], layout });
-	expect(plan.droppedPanelIds).toEqual(["old"]);
+	expect(plan.droppedPanelIds).toEqual(["old", "gone"]);
 	expect(plan.appended).toEqual([]);
 	expect(gridViews(plan.layout)).toEqual(["a", "tree"]);
 	expect(layout.panels.old).toBeDefined();

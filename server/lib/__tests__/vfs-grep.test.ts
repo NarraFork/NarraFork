@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { matchesSimpleGlob, type VfsGrepFile, vfsGrep } from "../vfs-grep";
+import { matchesSimpleGlob, vfsGrep, type VfsGrepFile } from "../vfs-grep";
 
 function file(path: string, content: string): VfsGrepFile {
 	return { path, uri: `spec://${path}`, content };

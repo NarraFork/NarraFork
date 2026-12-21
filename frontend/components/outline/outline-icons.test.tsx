@@ -9,7 +9,6 @@ import { OUTLINE_STATUS_KEYS, OUTLINE_STATUS_TONE } from "@shared/outline-status
 import { parseHTML } from "linkedom";
 import { renderToStaticMarkup } from "react-dom/server";
 import { applyChrome, chromeText, createGutter } from "./editor/chrome";
-import { OutlineStatusChip, OutlineStatusIcon } from "./OutlineStatusIcon";
 import {
 	FOCUS_ICON,
 	FOLD_ICONS,
@@ -18,12 +17,13 @@ import {
 	type OutlineIcon,
 	QUESTION_ICON,
 	rowMarker,
+	setIcon,
 	STATUS_CLASS,
 	STATUS_ICONS,
-	setIcon,
 	TASK_ICONS,
 	taskIconOf,
 } from "./outline-icons";
+import { OutlineStatusChip, OutlineStatusIcon } from "./OutlineStatusIcon";
 
 const { document } = parseHTML("<!doctype html><html><body></body></html>");
 const saved = Object.getOwnPropertyDescriptor(globalThis, "document");

@@ -6,15 +6,15 @@ import {
 	GEN_UI_KIT_DIST,
 	GEN_UI_KIT_ENTRY,
 	GEN_UI_KIT_LEGACY_BUNDLE,
+	GEN_UI_KIT_LIMITS as LIMITS,
 	GEN_UI_KIT_MANIFEST,
 	GEN_UI_KIT_META,
 	GEN_UI_KIT_STAGING,
 	GEN_UI_KIT_VITE_CONFIG,
 	type GenUiKitBundle,
+	genUiKitBundleName,
 	type GenUiKitManifest,
 	type GenUiKitStatus,
-	genUiKitBundleName,
-	GEN_UI_KIT_LIMITS as LIMITS,
 	parseGenUiKitManifest,
 	renderGenUiKitEntry,
 	renderGenUiKitViteConfig,
@@ -23,8 +23,8 @@ import type { WorkspaceContext } from "@shared/workspace-context";
 import { type AuthorizeFile, uiError, workspaceKey, workspaceRoot } from "./files";
 import { kitBuildCommand, readKitRunnerSignals } from "./kit-runner";
 import {
-	type KitSignedFields,
 	kitFileSha256,
+	type KitSignedFields,
 	signKitFields,
 	verifyKitFields,
 } from "./kit-signature";

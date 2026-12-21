@@ -23,6 +23,7 @@ import {
 	EXTERNAL_TOOL_PAYLOAD_LEAF_BUDGET,
 	EXTERNAL_TOOL_PAYLOAD_TOTAL_BUDGET,
 	type ExternalMessageDetail,
+	externalMessageDetailAtLeast,
 	type ExternalMessageNode,
 	type ExternalMessageReasoning,
 	type ExternalMessageReasoningStep,
@@ -32,7 +33,6 @@ import {
 	type ExternalMessageTools,
 	type ExternalMessageUsage,
 	type ExternalToolCallDetail,
-	externalMessageDetailAtLeast,
 } from "@shared/external/message-detail";
 import { parseReasoningSegments } from "@shared/pretext-layout/reasoning-segments";
 import { hasTruncatedLeaf, projectToolIO } from "@shared/pretext-layout/tool-io-projection";

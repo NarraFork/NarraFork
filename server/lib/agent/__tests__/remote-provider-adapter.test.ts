@@ -11,6 +11,7 @@ import {
 	ProviderRpcError,
 } from "@server/services/plugin-provider-rpc";
 import type { RecordingFrame, RecordingRequest, RequestRecording } from "@shared/request-recording";
+import { replaceModelOverridesForTests } from "../../model-catalog";
 import { createRequestRecording, RequestRecorderClient } from "../../request-recorder";
 import type { RecorderOperation } from "../../request-recorder-protocol";
 import { settings } from "../../settings";
@@ -870,6 +871,34 @@ describe("RemoteProviderAdapter", () => {
 			expect(cancelCalls).toBe(1);
 		});
 	}
+
+	test("chat and generate respect a source's restricted or empty effort list before RPC", async () => {
+		for (const reasoningLevels of [["high"], []]) {
+			const restore = replaceModelOverridesForTests({
+				connections: { "remote:model-1": { reasoningLevels, canDisableReasoning: false } },
+			});
+			try {
+				const done = event("done", { status: "completed", stopReason: "end_turn" });
+				const rpc = makeRpc([done], [done]);
+				const adapter = makeAdapter(rpc);
+				await collect(adapter.chat(chatParams({ reasoningEffort: "max" })));
+				await adapter.generateWithMeta("prompt", "remote:model-1", undefined, {
+					reasoningEffort: "none",
+				});
+				if (reasoningLevels.length) {
+					expect(rpc.chatParams).toMatchObject({
+						request: { options: { reasoningEffort: "high" } },
+					});
+					expect(rpc.generateParams).toMatchObject({ options: { reasoningEffort: "high" } });
+				} else {
+					expect(rpc.chatParams).not.toHaveProperty("request.options.reasoningEffort");
+					expect(rpc.generateParams).not.toHaveProperty("options.reasoningEffort");
+				}
+			} finally {
+				restore();
+			}
+		}
+	});
 
 	test("legacy ultra is normalized before chat and generate reach the provider RPC", async () => {
 		const done = event("done", { status: "completed", stopReason: "end_turn" });

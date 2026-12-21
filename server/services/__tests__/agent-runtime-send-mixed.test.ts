@@ -32,9 +32,8 @@ const { drainCommunicationWork } = await import("../agent-runtime/async-work");
 const settingsModule = await import("../../lib/settings");
 const modelSwitch = await import("../subagent-model-switch");
 const { createMailboxStore } = await import("../agent-runtime/mailbox");
-const { getExecutionOwner, setRunControl, tryClaimExecution } = await import(
-	"../agent-runtime/ownership"
-);
+const { getExecutionOwner, setRunControl, tryClaimExecution } =
+	await import("../agent-runtime/ownership");
 const { activeNarrators } = await import("../narrator-session-state");
 const { sendTool } = await import("../../lib/agent/tools/send");
 const { compileDelegationCeiling } = await import("../custom-subagent-service");
@@ -200,40 +199,38 @@ test("foreground child sends parent+sibling in one call, all durable, parent own
 	).toBe(true);
 });
 
-test.each([
-	undefined,
-	false,
-	true,
-])("display intent %s survives parent+sibling fanout without changing receipts", async (showToUser) => {
-	const request = { ...input(), ...(showToUser === undefined ? {} : { showToUser }) };
-	const result = await sendSubagentMessageDetailed(request);
-	expect(result.targets.map((target) => [target.id, target.status])).toEqual([
-		["parent-root", "queued"],
-		["sibling-a", "queued"],
-	]);
-	for (const id of ["parent-root", "sibling-a"]) {
-		const [saved] = await inbox.listInboxRows(id, ["agent_message"]);
-		expect(JSON.parse(saved.metadataJson ?? "{}").delivery.showToUser).toBe(showToUser ?? false);
-		expect(inbox.inboxDelivery(saved).showToUser).toBe(showToUser ?? false);
-		expect(inbox.inboxDelivery(saved).text).toBe(request.message);
-		expect(result.targets.find((target) => target.id === id)).not.toHaveProperty("showToUser");
-	}
-});
+test.each([undefined, false, true])(
+	"display intent %s survives parent+sibling fanout without changing receipts",
+	async (showToUser) => {
+		const request = { ...input(), ...(showToUser === undefined ? {} : { showToUser }) };
+		const result = await sendSubagentMessageDetailed(request);
+		expect(result.targets.map((target) => [target.id, target.status])).toEqual([
+			["parent-root", "queued"],
+			["sibling-a", "queued"],
+		]);
+		for (const id of ["parent-root", "sibling-a"]) {
+			const [saved] = await inbox.listInboxRows(id, ["agent_message"]);
+			expect(JSON.parse(saved.metadataJson ?? "{}").delivery.showToUser).toBe(showToUser ?? false);
+			expect(inbox.inboxDelivery(saved).showToUser).toBe(showToUser ?? false);
+			expect(inbox.inboxDelivery(saved).text).toBe(request.message);
+			expect(result.targets.find((target) => target.id === id)).not.toHaveProperty("showToUser");
+		}
+	},
+);
 
-test.each([
-	undefined,
-	false,
-	true,
-])("display intent %s survives primary-to-child delivery", async (showToUser) => {
-	const request = {
-		...input("parent-root", ["sibling-a"]),
-		...(showToUser === undefined ? {} : { showToUser }),
-	};
-	const result = await sendSubagentMessageDetailed(request);
-	const [saved] = await inbox.listInboxRows("sibling-a", ["agent_message"]);
-	expect(inbox.inboxDelivery(saved).showToUser).toBe(showToUser ?? false);
-	expect(result.targets[0]).toMatchObject({ id: "sibling-a", status: "queued", revision: 1 });
-});
+test.each([undefined, false, true])(
+	"display intent %s survives primary-to-child delivery",
+	async (showToUser) => {
+		const request = {
+			...input("parent-root", ["sibling-a"]),
+			...(showToUser === undefined ? {} : { showToUser }),
+		};
+		const result = await sendSubagentMessageDetailed(request);
+		const [saved] = await inbox.listInboxRows("sibling-a", ["agent_message"]);
+		expect(inbox.inboxDelivery(saved).showToUser).toBe(showToUser ?? false);
+		expect(result.targets[0]).toMatchObject({ id: "sibling-a", status: "queued", revision: 1 });
+	},
+);
 
 test("parent/main/id and sibling alias/title/id deduplicate by actual recipient", async () => {
 	const result = await sendSubagentMessageDetailed(
@@ -340,65 +337,65 @@ test("same attempt fanout retry reuses each delivery and never re-interrupts chi
 	expect(replacement.signal.aborted).toBe(false);
 });
 
-test.each([
-	false,
-	true,
-])("urgent Send resumes once unless a later Stop cancels it (later Stop: %s)", async (laterStop) => {
-	const owner = tryClaimExecution("sibling-b", "run");
-	if (!owner) throw new Error("Expected an idle execution slot");
-	const terminal = Promise.withResolvers<import("../agent-runtime/ownership").RunResult>();
-	const controller = new AbortController();
-	liveTurn("sibling-b", controller);
-	const run = {
-		startedAt: Date.now(),
-		cancel: controller,
-		timedOut: false,
-		finalizing: false,
-		terminal: terminal.promise,
-	};
-	setRunControl(owner, run);
-	const wake = spyOn(inbox, "wakeInboxIfEligible").mockResolvedValue(true);
-	try {
-		const correction = { ...input("parent-root", ["sibling-b"]), doInterrupt: true };
-		await sendSubagentMessageDetailed(correction);
-		expect(controller.signal.aborted).toBe(true);
-		expect(wake).not.toHaveBeenCalled();
-		await sendSubagentMessageDetailed(correction);
-		run.finalizing = true;
-		const second = await sendSubagentMessageDetailed({
-			...input("parent-root", ["sibling-b"]),
-			doInterrupt: true,
-		});
-		expect(second.targets[0]?.interrupted).toBe(false);
-		expect(rows("sibling-b")).toHaveLength(2);
-		if (laterStop) {
-			const { interruptNarrator } = await import("../narrator-session");
-			interruptNarrator("sibling-b");
-		}
-		owner.release();
-		terminal.resolve({
-			started: true,
-			output: "",
-			finalText: "",
-			hasError: false,
-			interrupted: true,
+test.each([false, true])(
+	"urgent Send resumes once unless a later Stop cancels it (later Stop: %s)",
+	async (laterStop) => {
+		const owner = tryClaimExecution("sibling-b", "run");
+		if (!owner) throw new Error("Expected an idle execution slot");
+		const terminal = Promise.withResolvers<import("../agent-runtime/ownership").RunResult>();
+		const controller = new AbortController();
+		liveTurn("sibling-b", controller);
+		const run = {
+			startedAt: Date.now(),
+			cancel: controller,
 			timedOut: false,
-		});
-		await terminal.promise;
-		expect(wake).toHaveBeenCalledTimes(laterStop ? 0 : 1);
-		if (!laterStop)
-			expect(wake).toHaveBeenCalledWith("sibling-b", "en", {
-				resumeStopped: ["error", "user_interrupt"],
-				signal: expect.any(AbortSignal),
+			finalizing: false,
+			terminal: terminal.promise,
+		};
+		setRunControl(owner, run);
+		const wake = spyOn(inbox, "wakeInboxIfEligible").mockResolvedValue(true);
+		try {
+			const correction = { ...input("parent-root", ["sibling-b"]), doInterrupt: true };
+			await sendSubagentMessageDetailed(correction);
+			expect(controller.signal.aborted).toBe(true);
+			expect(wake).not.toHaveBeenCalled();
+			await sendSubagentMessageDetailed(correction);
+			run.finalizing = true;
+			const second = await sendSubagentMessageDetailed({
+				...input("parent-root", ["sibling-b"]),
+				doInterrupt: true,
 			});
-		await sendSubagentMessageDetailed(correction);
-		expect(wake).toHaveBeenCalledTimes(laterStop ? 0 : 1);
-	} finally {
-		inbox.cancelDeferredSendWake("sibling-b");
-		wake.mockRestore();
-		owner.release();
-	}
-});
+			expect(second.targets[0]?.interrupted).toBe(false);
+			expect(rows("sibling-b")).toHaveLength(2);
+			if (laterStop) {
+				const { interruptNarrator } = await import("../narrator-session");
+				interruptNarrator("sibling-b");
+			}
+			owner.release();
+			terminal.resolve({
+				started: true,
+				output: "",
+				finalText: "",
+				hasError: false,
+				interrupted: true,
+				timedOut: false,
+			});
+			await terminal.promise;
+			expect(wake).toHaveBeenCalledTimes(laterStop ? 0 : 1);
+			if (!laterStop)
+				expect(wake).toHaveBeenCalledWith("sibling-b", "en", {
+					resumeStopped: ["error", "user_interrupt"],
+					signal: expect.any(AbortSignal),
+				});
+			await sendSubagentMessageDetailed(correction);
+			expect(wake).toHaveBeenCalledTimes(laterStop ? 0 : 1);
+		} finally {
+			inbox.cancelDeferredSendWake("sibling-b");
+			wake.mockRestore();
+			owner.release();
+		}
+	},
+);
 
 test("database failure at one recipient preserves before/after recipient successes", async () => {
 	sqlite.exec(
@@ -457,27 +454,27 @@ function stopTarget(reason: "error" | "user_interrupt", id = "sibling-a") {
 		.where(eq(narrators.id, id))
 		.run();
 }
-test.each([
-	"error",
-	"user_interrupt",
-] as const)("a new Send wakes a %s-stopped subagent just once, even from a sibling", async (reason) => {
-	stopTarget(reason);
-	const wake = spyOn(inbox, "wakeInboxIfEligible").mockResolvedValue(true);
-	try {
-		const request = input("sender-child", ["sibling-a"]);
-		const first = await sendSubagentMessageDetailed(request);
-		expect(first.targets[0]?.status).toBe("started");
-		expect(wake).toHaveBeenCalledWith("sibling-a", "en", {
-			resumeStopped: ["error", "user_interrupt"],
-		});
-		const replay = await sendSubagentMessageDetailed(request);
-		expect(replay.targets[0]?.deliveryId).toBe(first.targets[0]?.deliveryId);
-		expect(rows("sibling-a")).toHaveLength(1);
-		expect(wake).toHaveBeenCalledTimes(1);
-	} finally {
-		wake.mockRestore();
-	}
-});
+test.each(["error", "user_interrupt"] as const)(
+	"a new Send wakes a %s-stopped subagent just once, even from a sibling",
+	async (reason) => {
+		stopTarget(reason);
+		const wake = spyOn(inbox, "wakeInboxIfEligible").mockResolvedValue(true);
+		try {
+			const request = input("sender-child", ["sibling-a"]);
+			const first = await sendSubagentMessageDetailed(request);
+			expect(first.targets[0]?.status).toBe("started");
+			expect(wake).toHaveBeenCalledWith("sibling-a", "en", {
+				resumeStopped: ["error", "user_interrupt"],
+			});
+			const replay = await sendSubagentMessageDetailed(request);
+			expect(replay.targets[0]?.deliveryId).toBe(first.targets[0]?.deliveryId);
+			expect(rows("sibling-a")).toHaveLength(1);
+			expect(wake).toHaveBeenCalledTimes(1);
+		} finally {
+			wake.mockRestore();
+		}
+	},
+);
 
 test("task and receipt share ordinary deliveries; retries or parallel resolves cannot notify twice", async () => {
 	const wake = spyOn(inbox, "wakeInboxIfEligible").mockResolvedValue(false);

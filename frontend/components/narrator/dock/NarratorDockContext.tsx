@@ -55,8 +55,8 @@ import {
 	nextHighlightRequestId,
 	type SubagentPanelParams,
 	type TeamItemPanelParams,
-	type UiPreviewPanelParams,
 	uiPreviewPanelId,
+	type UiPreviewPanelParams,
 } from "../panels/panel-kind";
 import {
 	resolveFileBrowserPosition,

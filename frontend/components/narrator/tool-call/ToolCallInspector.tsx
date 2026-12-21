@@ -53,9 +53,9 @@ interface ToolCallLike {
 	deviceSelectionSource?: "explicit" | "session_default" | "local_default" | null;
 	createdAt?: string | number | null;
 	errorMessage?: string | null;
-	// biome-ignore lint/suspicious/noExplicitAny: tool call JSON is dynamic by design
+	// tool call JSON is dynamic by design
 	inputJson?: any;
-	// biome-ignore lint/suspicious/noExplicitAny: tool call JSON is dynamic by design
+	// tool call JSON is dynamic by design
 	outputJson?: any;
 	/** Payloads may remain in the internal replay ledger, but are hidden together. */
 	payloadCleared?: boolean;

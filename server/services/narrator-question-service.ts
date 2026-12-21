@@ -47,7 +47,7 @@ import {
 	type QuestionResolution,
 } from "@shared/question-protocol";
 import type { SideCarAsyncQuestionAnswer, SideCarBody } from "@shared/sidecar-body";
-import { and, desc, eq, getTableColumns, inArray, lt, or, type SQLWrapper, sql } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, inArray, lt, or, sql, type SQLWrapper } from "drizzle-orm";
 import { db } from "../db";
 import {
 	narratorMessages,
@@ -71,7 +71,7 @@ import { RuntimeReadConflictError } from "./agent-runtime/read-conflict";
 import { coerceAskQuestions } from "./ask-user-question-coerce";
 import { notifyHumanAttentionChanged } from "./human-attention-events";
 import { blockReadsEnabled, storedElementsSql } from "./narrator-block-scans";
-import { type DeliverInjectionOptions, deliverInjection } from "./narrator-injection";
+import { deliverInjection, type DeliverInjectionOptions } from "./narrator-injection";
 import {
 	type NarratorSurfaceReadBudget,
 	narratorSurfaceReadOptions,
@@ -138,12 +138,7 @@ export function parseQuestionExecutionPrincipal(value: unknown): QuestionExecuti
  * its urgency flips (see `awaitAsyncQuestion`), and the inbox has to reflect that.
  */
 export type AsyncQuestionChange =
-	| "opened"
-	| "answered"
-	| "dismissed"
-	| "withdrawn"
-	| "awaited"
-	| "await_ended";
+	"opened" | "answered" | "dismissed" | "withdrawn" | "awaited" | "await_ended";
 
 /** A question row as the API and the WS event expose it. */
 export interface AsyncQuestionRecord {
@@ -190,8 +185,7 @@ export const ASYNC_QUESTION_SOFT_LIMIT = 20;
 
 /** Result of a terminal transition. `stale` means somebody else got there first. */
 export type AsyncQuestionTransition =
-	| { ok: true; record: AsyncQuestionRecord }
-	| { ok: false; reason: "not_found" | "stale" };
+	{ ok: true; record: AsyncQuestionRecord } | { ok: false; reason: "not_found" | "stale" };
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Row projection

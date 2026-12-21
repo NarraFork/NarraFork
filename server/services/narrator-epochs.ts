@@ -25,8 +25,8 @@ import {
 	latestToolLoadingEpoch,
 	type ToolDefinitionSnapshot,
 	ToolEpochError,
-	type ToolLoadingEpoch,
 	toolLoadingDrift,
+	type ToolLoadingEpoch,
 	undeclaredExplicitLoads,
 } from "../lib/agent/tool-loading";
 import { resolveToolJsonSchema, toolRegistry } from "../lib/agent/tool-registry";
@@ -169,8 +169,7 @@ export async function toolLoadingEpochOf(
 		}
 		if (message.role !== "user" || !Array.isArray(message.contentJson)) continue;
 		const block = message.contentJson[0] as
-			| { type?: string; definitionSnapshotRef?: string }
-			| undefined;
+			{ type?: string; definitionSnapshotRef?: string } | undefined;
 		if (block?.type === "tool_loaded" && typeof block.definitionSnapshotRef === "string") {
 			additions.push(...(await getPrefixToolDefinitions(block.definitionSnapshotRef)));
 		}
@@ -204,7 +203,13 @@ export function snapshotToolDefinitions(
 
 export type PrefixToolInput = Pick<
 	ReconcileEpochInput,
-	"managed" | "current" | "candidates" | "registryRevision" | "prompt" | "reconnecting"
+	| "managed"
+	| "current"
+	| "grantedBuiltins"
+	| "candidates"
+	| "registryRevision"
+	| "prompt"
+	| "reconnecting"
 >;
 
 export interface ReconciledEpoch {
@@ -221,6 +226,7 @@ export interface ReconcileEpochInput {
 	messages: readonly DbMessage[];
 	managed: ReadonlySet<string>;
 	current: Iterable<string>;
+	grantedBuiltins?: readonly string[];
 	candidates?: readonly ToolDefinition[];
 	registryRevision?: string;
 	/**
@@ -332,11 +338,12 @@ async function reconcilePrefix(input: ReconcileEpochInput): Promise<ReconciledEp
 	// Production uses the shared incremental history loader. Legacy/test tool-only
 	// callers can still provide their captured history without a prompt baseline.
 	const sourceMessages = input.prompt
-		? await (await import("./narrator-service")).narratorService.getModelHistorySinceLastCompact(
-				narratorId,
-				undefined,
-				{ signal, preparation: input.preparation },
-			)
+		? await (
+				await import("./narrator-service")
+			).narratorService.getModelHistorySinceLastCompact(narratorId, undefined, {
+				signal,
+				preparation: input.preparation,
+			})
 		: undefined;
 	input.preparation?.recordPhase("epoch");
 	const messages = sourceMessages ?? input.messages;
@@ -381,7 +388,14 @@ async function reconcilePrefix(input: ReconcileEpochInput): Promise<ReconciledEp
 	// is honoured by declaring it in a new baseline, at the cost of this prefix's cache.
 	const pendingLoads =
 		epoch?.prefix && profile && !targetChanged && !profileChanged
-			? undeclaredExplicitLoads(messages, managed, current, epoch, candidates)
+			? undeclaredExplicitLoads(
+					messages,
+					managed,
+					current,
+					epoch,
+					candidates,
+					input.grantedBuiltins,
+				)
 			: [];
 	let changed = false;
 	let opened = false;

@@ -151,8 +151,7 @@ describe("public share read-through endpoints", () => {
 		// The tool_use block is hydrated in place with the call's real payload —
 		// that is exactly the shape the vlist's tool card renders from.
 		const toolBlock = body.find((b) => b.type === "tool_use") as
-			| { id: string; status?: string; inputJson?: unknown; outputJson?: unknown }
-			| undefined;
+			{ id: string; status?: string; inputJson?: unknown; outputJson?: unknown } | undefined;
 		expect(toolBlock?.id).toBe(toolUseId);
 		expect(toolBlock?.status).toBe("success");
 		expect(JSON.stringify(toolBlock?.inputJson)).toContain("ls -la");

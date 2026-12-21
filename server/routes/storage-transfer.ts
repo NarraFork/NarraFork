@@ -10,8 +10,11 @@
  * - POST /api/storage/clear           清空指定类别（必须携带当前登录用户密码）
  */
 
-import { Hono } from "hono";
+import { createReadStream } from "node:fs";
+import { Readable } from "node:stream";
+import { type Context, Hono } from "hono";
 import { z } from "zod/v4";
+import type { StorageExportEnv } from "../http-dispatcher";
 import { MIN_PASSPHRASE_LENGTH } from "../lib/credential-transfer/bundle";
 import { catalogError } from "../lib/errors";
 import { requireAdmin } from "../middleware/auth";
@@ -28,7 +31,7 @@ import {
 } from "../services/data-portability";
 import { consumeStepUp } from "../services/step-up-service";
 
-export const storageTransferRoutes = new Hono();
+export const storageTransferRoutes = new Hono<StorageExportEnv>();
 
 const conflictDecisionSchema = z.enum(["overwrite", "skip"]);
 
@@ -107,10 +110,29 @@ function exportFilename(): string {
 }
 
 /** 打包并流式返回 ZIP。调用方负责已经完成管理员或票据鉴权。 */
-async function sendExport(selection: TransferSelection, passphrase?: string): Promise<Response> {
-	const { zipPath, counts } = await exportData(selection, passphrase ? { passphrase } : {});
-	const file = Bun.file(zipPath);
-	const response = new Response(file.stream(), {
+async function sendExport(
+	c: Context<StorageExportEnv>,
+	selection: TransferSelection,
+	passphrase?: string,
+): Promise<Response> {
+	// Only authorized downloads reach this point. The bounded export job can exceed Bun's
+	// 255-second idle ceiling before sending a byte. Keep both abort and download limits.
+	const signal = c.req.raw.signal;
+	signal.throwIfAborted();
+	c.env?.beginStorageExport?.();
+	const { zipPath, counts, cleanup } = await exportData(selection, { passphrase, signal });
+	// Stream with backpressure. EOF, a failed read, client cancellation and an abandoned
+	// response (e.g. HEAD) must all retire the private directory, not just the ZIP.
+	const source = createReadStream(zipPath, { signal });
+	const idle = setTimeout(() => source.destroy(new Error("Export download stalled")), 10 * 60_000);
+	source.once("close", () => {
+		clearTimeout(idle);
+		void cleanup();
+	});
+	const body = Readable.toWeb(source, { strategy: { highWaterMark: 1 } });
+	source.on("data", () => idle.refresh());
+	// node:stream/web's ReadableStream declaration omits Bun's getReader overloads.
+	return new Response(body as unknown as ReadableStream<Uint8Array>, {
 		headers: {
 			"Content-Type": "application/zip",
 			"Content-Disposition": `attachment; filename="${exportFilename()}"`,
@@ -118,15 +140,6 @@ async function sendExport(selection: TransferSelection, passphrase?: string): Pr
 			"X-Export-Counts": JSON.stringify(counts),
 		},
 	});
-	// 传输完成后清理临时文件（不消费响应体，避免破坏下载）。
-	const size = file.size;
-	setTimeout(
-		() => {
-			void import("node:fs/promises").then(({ rm }) => rm(zipPath, { force: true }));
-		},
-		Math.max(60_000, Math.min(600_000, Math.ceil(size / 1_000_000) * 10_000)),
-	);
-	return response;
 }
 
 /**
@@ -138,7 +151,7 @@ storageTransferRoutes.get("/export", requireAdmin, async (c) => {
 	const selection = selectionFromQuery(new URL(c.req.url));
 	// Providers carry their keys: that export needs step-up, so it goes through POST.
 	if (selection.providers) throw catalogError("STEP_UP_REQUIRED");
-	return sendExport(selection);
+	return sendExport(c, selection);
 });
 
 /**
@@ -155,7 +168,7 @@ storageTransferRoutes.post("/export", requireAdmin, async (c) => {
 	if (!selection.requests && !selection.sessions && !selection.providers) {
 		throw catalogError("EXPORT_PARAMS_INVALID");
 	}
-	return sendExport(selection, providersExportPassphrase(c.get("user"), selection, parsed.data));
+	return sendExport(c, selection, providersExportPassphrase(c.get("user"), selection, parsed.data));
 });
 
 /**
@@ -184,12 +197,12 @@ storageTransferRoutes.post("/export/ticket", requireAdmin, async (c) => {
  * 必须在 `app.ts` 里挂到全局会话认证之前：`<a href>` 带不上 Authorization。
  * 票据是唯一凭证，用过即废。
  */
-export const exportTicketDownloadRoutes = new Hono();
+export const exportTicketDownloadRoutes = new Hono<StorageExportEnv>();
 
 exportTicketDownloadRoutes.get("/", async (c) => {
 	const ticket = redeemExportTicket(c.req.query("ticket") ?? "");
 	if (!ticket) throw catalogError("EXPORT_TICKET_INVALID");
-	return sendExport(ticket.selection, ticket.passphrase);
+	return sendExport(c, ticket.selection, ticket.passphrase);
 });
 
 /**

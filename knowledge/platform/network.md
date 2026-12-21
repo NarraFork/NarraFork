@@ -9,6 +9,9 @@ anchors:
   - server/lib/net/listen-host.ts
   - server/lib/net/no-proxy.ts
   - server/lib/net/outbound-fetch.ts
+  - server/lib/net/__tests__/outbound-fetch-http2.test.ts
+  - server/lib/net/__tests__/outbound-fetch-connection-reuse.test.ts
+  - server/lib/net/__tests__/outbound-fetch-tls-retry.test.ts
   - server/lib/net/proxy-env.ts
   - server/lib/net/proxy.ts
   - server/lib/net/tls-transport-error.ts
@@ -29,6 +32,9 @@ keywords:
   - HTTPS_PROXY
   - settings.proxy
   - outboundFetch
+  - NARRAFORK_OUTBOUND_HTTP2
+  - HTTP_1_1_REQUIRED
+  - HTTP2StreamReset
   - resolveProxyForUrl
   - INVALID_OUTBOUND_PROXY_URL
   - UNSUPPORTED_OUTBOUND_PROXY_PROTOCOL
@@ -37,7 +43,7 @@ keywords:
   - 局域网地址
   - redactDiagnosticUrl
 status: draft
-verified_at: a6fabbdd36d0399050fd37de5db76374987b2ecc
+verified_at: d61009355cf9e5d6994591b7c4bf24ac085dd320
 ---
 
 # 出站网络与代理
@@ -57,7 +63,12 @@ verified_at: a6fabbdd36d0399050fd37de5db76374987b2ecc
 - 规则数上限 `MAX_NO_PROXY_RULES = 200`，单条 ≤ 500 字符，正则在保存时编译校验（`shared/proxy-settings.ts`）。`PATCH /api/settings` 的 `proxy` 整体替换，但缺省 `noProxyRules` 时保留已存列表，显式 `[]` 才清空（`routes/settings.ts:mergeProxySettingsPatch`）。
 - 只支持 HTTP/HTTPS 代理：无协议的地址补 `http://`；非法地址抛 `INVALID_OUTBOUND_PROXY_URL`，其他协议抛 `UNSUPPORTED_OUTBOUND_PROXY_PROTOCOL`，不会悄悄改直连（`outbound-fetch.ts:OutboundProxyConfigurationError`）。
 - `outboundFetch` 走 Bun 原生 fetch：有 `proxyUrl` 传该地址，否则传 `proxy: false` 明确直连；`tlsRejectUnauthorized === false` 才关证书校验；不加 `Connection: close`，连接复用交给 Bun（有测试守着，`outbound-fetch-connection-reuse.test.ts`）。
-- 重放（`retryPolicy`，默认 `never`）最多重试一次，且调用方中止不重放：
+- 出站协议（`outbound-fetch.ts`）：显式 `init.protocol` 原样保留。否则，默认只对无请求体、无 `HTTP1_HEADERS` 所列字段、未自带 Unix socket 或 `FetchSession` 的直连 HTTPS GET/HEAD 优先尝试 HTTP/2。走代理、POST、上传、显式 `retryPolicy: "never"` 的请求固定走 HTTP/1.1；设置 `NARRAFORK_OUTBOUND_HTTP2=0` 可关掉出站优选，与入站监听无关。
+  - 不设置 Bun 的全局实验开关。若进程已通过 `--experimental-http2-fetch` 或 `BUN_FEATURE_FLAG_EXPERIMENTAL_HTTP2_CLIENT=1` 开启原生协商，合格请求由 Bun 处理 ALPN 和响应前的 `HTTP_1_1_REQUIRED`。
+  - 未开启原生协商时，只对单跳请求（`redirect: "manual"` / `"error"`，优先取 `init`，其次取 `Request`）或显式允许该方法重试的请求先传 `protocol: "http2"`。自动跟随重定向（默认 `follow`）且未授权重放时，直接用 HTTP/1.1，避免第二站握手失败导致重发首站请求。需要自动跟随且可安全重放的 GET/HEAD 可传 `retryPolicy: "idempotent-only"`。
+  - 无 ALPN（`HTTP2Unsupported`）或 Bun 明示 TLS 握手失败的 `EPROTO`，允许在相同证书校验和取消信号下改试一次 HTTP/1.1。裸 `EPROTO`、证书拒绝、HTTP 状态码都不触发协议降级。
+  - Bun 1.5 强制 H2 时，`HTTP_1_1_REQUIRED` 和其他流重置都可能只报 `HTTP2StreamReset`。不能据此推断服务端未处理请求；仅显式允许该方法重试时，才能重放为 HTTP/1.1。
+- 协议降级和传输重试共用一次重试预算（`outboundFetch` 最多调用两次 `fetch`）。默认不重放一般传输错误；调用方中止或已返回 `Response` 后不重放：
   - TLS 握手以 `UNKNOWN_CERTIFICATE_VERIFICATION_ERROR` 失败：请求字节尚未送出，除 `never` 外不论方法都重放；过期、自签、主机名不符等有具体码的证书错误不重放（`tls-transport-error.ts`，`tls-transport-error.test.ts`、`outbound-fetch-tls-retry.test.ts`）。
   - 其他瞬时传输错误（ECONNRESET 等码或消息模式）：仅当策略允许该方法才重放，`idempotent-only` 只放行 GET/HEAD/PUT/DELETE/OPTIONS/TRACE，POST 不重放。
   - 请求体是 `ReadableStream`，或非可重放方法的 `Request` 带体，则没有重放分支。

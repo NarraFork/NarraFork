@@ -497,84 +497,82 @@ describe("GitChangesTab status filter", () => {
 		root = undefined;
 	});
 
-	test.each([
-		"complete",
-		"paging",
-		"partial",
-		"expired",
-	] as const)("%s directory count stays truthful through held expansion and collapse without authorizing actions", async (kind) => {
-		const workspaceKey = `git-count-configure-${kind}`;
-		const status = makeMixedStatus();
-		if (kind === "paging") {
-			Object.assign(status, {
-				staged: 0,
-				unstaged: 161,
-				untracked: 0,
-				totalFiles: 161,
-				files: Array.from({ length: 161 }, (_, index) => file(" M", `src/file-${index}.ts`)),
-			});
-		}
-		if (kind === "partial") status.truncated = true;
-		const actions: Array<{ name: string; body?: unknown }> = [];
-		stubGitApi(actions, status);
-		const worker = new ControlledGitChangesWorker();
-		worker.holdAppend = false;
-		__setGitChangesWorkerFactory(() => worker);
-		const client = makeClient();
-		client.setQueryData(["gitStatus", workspaceKey], status);
-		const pageApi = api.getGitStatusPage;
-		let pageCalls = 0;
-		api.getGitStatusPage = async (...args) => {
-			pageCalls++;
-			const page = await pageApi(...args);
-			return kind === "expired" ? { ...page, expiresAt: Date.now() - 1 } : page;
-		};
-		const heldPage = kind === "paging" ? holdNextStatusPage() : undefined;
-		const container = renderTab(workspaceKey, client);
-		const directory = () =>
-			Array.from(container.querySelectorAll('[data-git-row-type="directory"]')).find((row) =>
-				row.querySelector('button[aria-label="Stage"]'),
-			);
-		const badge = () => directory()?.querySelector(".mantine-Badge-root");
-		const action = () =>
-			directory()?.querySelector<HTMLButtonElement>('button[aria-label="Stage"]');
-		const expected = kind === "paging" ? "100+" : kind === "complete" ? "3" : "3+";
-		await waitFor(() => badge()?.textContent === expected, "settled directory count");
-		await flushRender();
-		const sections = () =>
-			Array.from(container.querySelectorAll("[data-git-section-count]")).map(
-				(node) => node.textContent,
-			);
-		const initialSections = sections();
-		const initialPages = pageCalls;
-		for (const expanded of [true, false]) {
-			worker.holdConfigure = true;
-			const toggle = directory()?.querySelector("[aria-expanded]");
-			if (!toggle) throw new Error("Directory toggle missing");
-			await click(toggle);
-			expect(worker.configurePending).toBe(true);
-			expect(badge()?.textContent).toBe(expected);
-			expect(badge()?.getAttribute("title")).toBe(
-				kind === "complete" ? null : gitLocale["pages.refreshing"],
-			);
-			expect(action()?.disabled).toBe(true);
-			expect(actions).toEqual([]);
-			expect(sections()).toEqual(initialSections);
-			expect(pageCalls).toBe(initialPages);
-			worker.release();
-			await waitFor(
-				() =>
-					directory()?.querySelector("[aria-expanded]")?.getAttribute("aria-expanded") ===
-					String(expanded),
-				"configuration acknowledged",
-			);
-			expect(badge()?.textContent).toBe(expected);
-			expect(action()?.disabled).toBe(kind !== "complete");
-		}
-		heldPage?.release();
-		await flushRender();
-		client.clear();
-	});
+	test.each(["complete", "paging", "partial", "expired"] as const)(
+		"%s directory count stays truthful through held expansion and collapse without authorizing actions",
+		async (kind) => {
+			const workspaceKey = `git-count-configure-${kind}`;
+			const status = makeMixedStatus();
+			if (kind === "paging") {
+				Object.assign(status, {
+					staged: 0,
+					unstaged: 161,
+					untracked: 0,
+					totalFiles: 161,
+					files: Array.from({ length: 161 }, (_, index) => file(" M", `src/file-${index}.ts`)),
+				});
+			}
+			if (kind === "partial") status.truncated = true;
+			const actions: Array<{ name: string; body?: unknown }> = [];
+			stubGitApi(actions, status);
+			const worker = new ControlledGitChangesWorker();
+			worker.holdAppend = false;
+			__setGitChangesWorkerFactory(() => worker);
+			const client = makeClient();
+			client.setQueryData(["gitStatus", workspaceKey], status);
+			const pageApi = api.getGitStatusPage;
+			let pageCalls = 0;
+			api.getGitStatusPage = async (...args) => {
+				pageCalls++;
+				const page = await pageApi(...args);
+				return kind === "expired" ? { ...page, expiresAt: Date.now() - 1 } : page;
+			};
+			const heldPage = kind === "paging" ? holdNextStatusPage() : undefined;
+			const container = renderTab(workspaceKey, client);
+			const directory = () =>
+				Array.from(container.querySelectorAll('[data-git-row-type="directory"]')).find((row) =>
+					row.querySelector('button[aria-label="Stage"]'),
+				);
+			const badge = () => directory()?.querySelector(".mantine-Badge-root");
+			const action = () =>
+				directory()?.querySelector<HTMLButtonElement>('button[aria-label="Stage"]');
+			const expected = kind === "paging" ? "100+" : kind === "complete" ? "3" : "3+";
+			await waitFor(() => badge()?.textContent === expected, "settled directory count");
+			await flushRender();
+			const sections = () =>
+				Array.from(container.querySelectorAll("[data-git-section-count]")).map(
+					(node) => node.textContent,
+				);
+			const initialSections = sections();
+			const initialPages = pageCalls;
+			for (const expanded of [true, false]) {
+				worker.holdConfigure = true;
+				const toggle = directory()?.querySelector("[aria-expanded]");
+				if (!toggle) throw new Error("Directory toggle missing");
+				await click(toggle);
+				expect(worker.configurePending).toBe(true);
+				expect(badge()?.textContent).toBe(expected);
+				expect(badge()?.getAttribute("title")).toBe(
+					kind === "complete" ? null : gitLocale["pages.refreshing"],
+				);
+				expect(action()?.disabled).toBe(true);
+				expect(actions).toEqual([]);
+				expect(sections()).toEqual(initialSections);
+				expect(pageCalls).toBe(initialPages);
+				worker.release();
+				await waitFor(
+					() =>
+						directory()?.querySelector("[aria-expanded]")?.getAttribute("aria-expanded") ===
+						String(expanded),
+					"configuration acknowledged",
+				);
+				expect(badge()?.textContent).toBe(expected);
+				expect(action()?.disabled).toBe(kind !== "complete");
+			}
+			heldPage?.release();
+			await flushRender();
+			client.clear();
+		},
+	);
 
 	test("a complete refresh candidate cannot make retained directory counts exact before display handoff", async () => {
 		const workspaceKey = "git-count-candidate-display";
@@ -622,195 +620,192 @@ describe("GitChangesTab status filter", () => {
 		client.clear();
 	});
 
-	test.each([
-		"filter",
-		"mode",
-		"workspace",
-		"read-refusal",
-		"write-permission",
-	] as const)("pending exact directory presentation respects %s changes and keeps writes disabled", async (change) => {
-		const workspaceKey = `git-count-owner-${change}`;
-		const status = makeMixedStatus();
-		const actions: Array<{ name: string; body?: unknown }> = [];
-		stubGitApi(actions, status);
-		const worker = new ControlledGitChangesWorker();
-		worker.holdAppend = false;
-		__setGitChangesWorkerFactory(() => worker);
-		const client = makeClient();
-		client.setQueryData(["gitStatus", workspaceKey], status);
-		const container = renderTab(workspaceKey, client);
-		const counts = () =>
-			Array.from(
-				container.querySelectorAll('[data-git-row-type="directory"] .mantine-Badge-root'),
-			).map((node) => node.textContent);
-		await waitFor(() => counts().join(",") === "2,3", "exact directory counts");
-		worker.holdConfigure = true;
-		await click(container.querySelector('[aria-label="Expand folder src"]') as Element);
-		expect(worker.configurePending).toBe(true);
-		expect(counts()).toEqual(["2", "3"]);
-		const pageGate = deferred<void>();
-		const pageApi = api.getGitStatusPage;
-		if (change === "filter" || change === "workspace") {
-			api.getGitStatusPage = async (...args) => {
-				await pageGate.promise;
-				return pageApi(...args);
-			};
-		}
-		if (change === "filter") await click(chipByLetter(container, "M"));
-		else if (change === "mode") await click(buttonByText(container, "List"));
-		else if (change === "workspace") {
-			renderTarget(workspaceTarget("other-workspace"), client);
+	test.each(["filter", "mode", "workspace", "read-refusal", "write-permission"] as const)(
+		"pending exact directory presentation respects %s changes and keeps writes disabled",
+		async (change) => {
+			const workspaceKey = `git-count-owner-${change}`;
+			const status = makeMixedStatus();
+			const actions: Array<{ name: string; body?: unknown }> = [];
+			stubGitApi(actions, status);
+			const worker = new ControlledGitChangesWorker();
+			worker.holdAppend = false;
+			__setGitChangesWorkerFactory(() => worker);
+			const client = makeClient();
+			client.setQueryData(["gitStatus", workspaceKey], status);
+			const container = renderTab(workspaceKey, client);
+			const counts = () =>
+				Array.from(
+					container.querySelectorAll('[data-git-row-type="directory"] .mantine-Badge-root'),
+				).map((node) => node.textContent);
+			await waitFor(() => counts().join(",") === "2,3", "exact directory counts");
+			worker.holdConfigure = true;
+			await click(container.querySelector('[aria-label="Expand folder src"]') as Element);
+			expect(worker.configurePending).toBe(true);
+			expect(counts()).toEqual(["2", "3"]);
+			const pageGate = deferred<void>();
+			const pageApi = api.getGitStatusPage;
+			if (change === "filter" || change === "workspace") {
+				api.getGitStatusPage = async (...args) => {
+					await pageGate.promise;
+					return pageApi(...args);
+				};
+			}
+			if (change === "filter") await click(chipByLetter(container, "M"));
+			else if (change === "mode") await click(buttonByText(container, "List"));
+			else if (change === "workspace") {
+				renderTarget(workspaceTarget("other-workspace"), client);
+				await flushRender();
+			} else if (change === "read-refusal") {
+				api.getGitStatusPageStats = async () => {
+					throw new ApiError("Git read refused", 403);
+				};
+				void client.invalidateQueries({ queryKey: ["gitStatusPageStats", workspaceKey] });
+				await waitFor(() => counts().length === 0, "refused directory facts removed");
+			} else {
+				renderTarget({ ...workspaceTarget(workspaceKey), canWrite: false }, client);
+				await flushRender();
+			}
+			expect(counts()).toEqual(change === "write-permission" ? ["2", "3"] : []);
+			expect(
+				Array.from(
+					container.querySelectorAll<HTMLButtonElement>(
+						'[data-git-row-type="directory"] button[aria-label="Stage"], [data-git-row-type="directory"] button[aria-label="Unstage"]',
+					),
+				).every((button) => button.disabled),
+			).toBe(true);
+			worker.release();
 			await flushRender();
-		} else if (change === "read-refusal") {
-			api.getGitStatusPageStats = async () => {
-				throw new ApiError("Git read refused", 403);
-			};
-			void client.invalidateQueries({ queryKey: ["gitStatusPageStats", workspaceKey] });
-			await waitFor(() => counts().length === 0, "refused directory facts removed");
-		} else {
-			renderTarget({ ...workspaceTarget(workspaceKey), canWrite: false }, client);
-			await flushRender();
-		}
-		expect(counts()).toEqual(change === "write-permission" ? ["2", "3"] : []);
-		expect(
-			Array.from(
-				container.querySelectorAll<HTMLButtonElement>(
-					'[data-git-row-type="directory"] button[aria-label="Stage"], [data-git-row-type="directory"] button[aria-label="Unstage"]',
-				),
-			).every((button) => button.disabled),
-		).toBe(true);
-		worker.release();
-		await flushRender();
-		if (change === "read-refusal" || change === "workspace" || change === "filter")
-			expect(counts()).toEqual([]);
-		expect(actions).toEqual([]);
-		pageGate.resolve();
-		await flushRender();
-		client.clear();
-	});
-
-	test.each([
-		"tree",
-		"flat",
-		"filtered",
-	] as const)("%s refresh keeps rows, counts and statistics until the new Worker and measurements agree", async (mode) => {
-		const workspaceKey = `git-continuity-${mode}`;
-		const status = makeMixedStatus();
-		const client = makeClient();
-		client.setQueryData(["gitStatus", workspaceKey], status);
-		const actions: Array<{ name: string; body?: unknown }> = [];
-		stubGitApi(actions, status);
-		let refreshCallbacks = 0;
-		const container = renderTab(workspaceKey, client, () => refreshCallbacks++);
-		await flushRender();
-		if (mode !== "tree") await click(buttonByText(container, "List"));
-		if (mode === "filtered") await click(chipByLetter(container, "M"));
-		if (mode === "tree") await expandAllFolders(container);
-		await waitFor(
-			() =>
-				container.querySelector('[data-git-row-type="file"]')?.textContent?.includes("+1") === true,
-			"initial measured files",
-		);
-		const paths = fileRowPaths(container);
-		const chipsBefore = chipText(container);
-		const titleBefore = mode === "filtered" ? "Changes (2/5)" : "Changes (5)";
-		expect(changesTitle(container)).toBe(titleBefore);
-		expect(container.textContent).toContain(`+${status.linesAdded}`);
-		const fileStats = () =>
-			Array.from(container.querySelectorAll('[data-git-row-type="file"]')).map(
-				(row) => row.textContent,
-			);
-		const measuredBefore = fileStats();
-		const pageGate = deferred<void>();
-		const statsGate = deferred<void>();
-		const nextStatus: GitStatusSummary = {
-			...status,
-			headSha: "new-head",
-			staged: 0,
-			unstaged: 1,
-			untracked: 0,
-			totalFiles: 1,
-			files: [file(" M", "src/fresh.ts")],
-		};
-		api.getGitStatusPage = async (_target, query) => {
-			await pageGate.promise;
-			return gitChangesFixturePage(nextStatus, query);
-		};
-		const measuredPaths: string[][] = [];
-		api.getGitStatusPageStats = async (_target, query) => {
-			measuredPaths.push(query.rows.map((row) => row.path));
-			await statsGate.promise;
-			return {
-				status: "ready",
-				cache: gitChangesFixtureCache(),
-				snapshotId: query.snapshotId,
-				rows: query.rows.map((row) => ({ ...row, added: 77, removed: 3, complete: true })),
-			};
-		};
-		let candidateWorker: ControlledGitChangesWorker | undefined;
-		__setGitChangesWorkerFactory(() => {
-			candidateWorker = new ControlledGitChangesWorker();
-			return candidateWorker;
-		});
-		assertRefreshState(container, false);
-		await click(refreshButton(container));
-		expect(refreshCallbacks).toBe(1);
-		const assertRetained = () => {
-			expect(fileRowPaths(container)).toEqual(paths);
-			expect(fileStats()).toEqual(measuredBefore);
-			expect(chipText(container)).toEqual(chipsBefore);
-			expect(changesTitle(container)).toBe(titleBefore);
-			assertRefreshState(container, true);
-			expect(container.querySelector("[data-git-changes-list]")?.getAttribute("aria-busy")).toBe(
-				"true",
-			);
-			const writes = Array.from(
-				container.querySelectorAll<HTMLButtonElement>(
-					'[data-git-change-row] button[aria-label="Stage"], [data-git-change-row] button[aria-label="Unstage"], [data-git-change-row] button[aria-label="Discard"]',
-				),
-			);
-			expect(writes.length).toBeGreaterThan(0);
-			for (const button of writes) expect(button.disabled).toBe(true);
-			const stageAll = buttonByText(
-				container,
-				mode === "filtered" ? "Stage Filtered" : "Stage All",
-			);
-			const discardAll = buttonByText(
-				container,
-				mode === "filtered" ? "Discard Filtered" : "Discard All",
-			);
-			expect(stageAll.disabled).toBe(true);
-			expect(discardAll.disabled).toBe(true);
+			if (change === "read-refusal" || change === "workspace" || change === "filter")
+				expect(counts()).toEqual([]);
 			expect(actions).toEqual([]);
-		};
-		assertRetained();
-		pageGate.resolve();
-		await waitFor(() => candidateWorker?.appendPending === true, "new page queued at Worker");
-		assertRetained();
-		expect(measuredPaths).toEqual([]);
-		candidateWorker?.release();
-		await waitFor(() => measuredPaths.length > 0, "candidate-only measurements");
-		assertRetained();
-		expect(measuredPaths.flat()).toContain("src/fresh.ts");
-		expect(measuredPaths.flat()).not.toContain("src/staged-mod.ts");
-		statsGate.resolve();
-		await waitFor(
-			() =>
-				fileRowPaths(container).includes("src/fresh.ts") &&
-				refreshButton(container).getAttribute("data-refreshing") === "false",
-			"measured handoff",
-		);
-		assertRefreshState(container, false);
-		expect(fileRowPaths(container)).toEqual(["src/fresh.ts"]);
-		expect(changesTitle(container)).toBe(mode === "filtered" ? "Changes (1/1)" : "Changes (1)");
-		expect(container.textContent).toContain(`+${status.linesAdded}`);
-		expect(container.querySelector('[data-git-row-type="file"]')?.textContent).toContain("+77");
-		expect(
-			buttonByText(container, mode === "filtered" ? "Stage Filtered" : "Stage All").disabled,
-		).toBe(false);
-		expect(actions).toEqual([]);
-		client.clear();
-	});
+			pageGate.resolve();
+			await flushRender();
+			client.clear();
+		},
+	);
+
+	test.each(["tree", "flat", "filtered"] as const)(
+		"%s refresh keeps rows, counts and statistics until the new Worker and measurements agree",
+		async (mode) => {
+			const workspaceKey = `git-continuity-${mode}`;
+			const status = makeMixedStatus();
+			const client = makeClient();
+			client.setQueryData(["gitStatus", workspaceKey], status);
+			const actions: Array<{ name: string; body?: unknown }> = [];
+			stubGitApi(actions, status);
+			let refreshCallbacks = 0;
+			const container = renderTab(workspaceKey, client, () => refreshCallbacks++);
+			await flushRender();
+			if (mode !== "tree") await click(buttonByText(container, "List"));
+			if (mode === "filtered") await click(chipByLetter(container, "M"));
+			if (mode === "tree") await expandAllFolders(container);
+			await waitFor(
+				() =>
+					container.querySelector('[data-git-row-type="file"]')?.textContent?.includes("+1") ===
+					true,
+				"initial measured files",
+			);
+			const paths = fileRowPaths(container);
+			const chipsBefore = chipText(container);
+			const titleBefore = mode === "filtered" ? "Changes (2/5)" : "Changes (5)";
+			expect(changesTitle(container)).toBe(titleBefore);
+			expect(container.textContent).toContain(`+${status.linesAdded}`);
+			const fileStats = () =>
+				Array.from(container.querySelectorAll('[data-git-row-type="file"]')).map(
+					(row) => row.textContent,
+				);
+			const measuredBefore = fileStats();
+			const pageGate = deferred<void>();
+			const statsGate = deferred<void>();
+			const nextStatus: GitStatusSummary = {
+				...status,
+				headSha: "new-head",
+				staged: 0,
+				unstaged: 1,
+				untracked: 0,
+				totalFiles: 1,
+				files: [file(" M", "src/fresh.ts")],
+			};
+			api.getGitStatusPage = async (_target, query) => {
+				await pageGate.promise;
+				return gitChangesFixturePage(nextStatus, query);
+			};
+			const measuredPaths: string[][] = [];
+			api.getGitStatusPageStats = async (_target, query) => {
+				measuredPaths.push(query.rows.map((row) => row.path));
+				await statsGate.promise;
+				return {
+					status: "ready",
+					cache: gitChangesFixtureCache(),
+					snapshotId: query.snapshotId,
+					rows: query.rows.map((row) => ({ ...row, added: 77, removed: 3, complete: true })),
+				};
+			};
+			let candidateWorker: ControlledGitChangesWorker | undefined;
+			__setGitChangesWorkerFactory(() => {
+				candidateWorker = new ControlledGitChangesWorker();
+				return candidateWorker;
+			});
+			assertRefreshState(container, false);
+			await click(refreshButton(container));
+			expect(refreshCallbacks).toBe(1);
+			const assertRetained = () => {
+				expect(fileRowPaths(container)).toEqual(paths);
+				expect(fileStats()).toEqual(measuredBefore);
+				expect(chipText(container)).toEqual(chipsBefore);
+				expect(changesTitle(container)).toBe(titleBefore);
+				assertRefreshState(container, true);
+				expect(container.querySelector("[data-git-changes-list]")?.getAttribute("aria-busy")).toBe(
+					"true",
+				);
+				const writes = Array.from(
+					container.querySelectorAll<HTMLButtonElement>(
+						'[data-git-change-row] button[aria-label="Stage"], [data-git-change-row] button[aria-label="Unstage"], [data-git-change-row] button[aria-label="Discard"]',
+					),
+				);
+				expect(writes.length).toBeGreaterThan(0);
+				for (const button of writes) expect(button.disabled).toBe(true);
+				const stageAll = buttonByText(
+					container,
+					mode === "filtered" ? "Stage Filtered" : "Stage All",
+				);
+				const discardAll = buttonByText(
+					container,
+					mode === "filtered" ? "Discard Filtered" : "Discard All",
+				);
+				expect(stageAll.disabled).toBe(true);
+				expect(discardAll.disabled).toBe(true);
+				expect(actions).toEqual([]);
+			};
+			assertRetained();
+			pageGate.resolve();
+			await waitFor(() => candidateWorker?.appendPending === true, "new page queued at Worker");
+			assertRetained();
+			expect(measuredPaths).toEqual([]);
+			candidateWorker?.release();
+			await waitFor(() => measuredPaths.length > 0, "candidate-only measurements");
+			assertRetained();
+			expect(measuredPaths.flat()).toContain("src/fresh.ts");
+			expect(measuredPaths.flat()).not.toContain("src/staged-mod.ts");
+			statsGate.resolve();
+			await waitFor(
+				() =>
+					fileRowPaths(container).includes("src/fresh.ts") &&
+					refreshButton(container).getAttribute("data-refreshing") === "false",
+				"measured handoff",
+			);
+			assertRefreshState(container, false);
+			expect(fileRowPaths(container)).toEqual(["src/fresh.ts"]);
+			expect(changesTitle(container)).toBe(mode === "filtered" ? "Changes (1/1)" : "Changes (1)");
+			expect(container.textContent).toContain(`+${status.linesAdded}`);
+			expect(container.querySelector('[data-git-row-type="file"]')?.textContent).toContain("+77");
+			expect(
+				buttonByText(container, mode === "filtered" ? "Stage Filtered" : "Stage All").disabled,
+			).toBe(false);
+			expect(actions).toEqual([]);
+			client.clear();
+		},
+	);
 
 	test("a failed candidate query settles only its requested rows when append overtakes React delivery", async () => {
 		const workspaceKey = "git-failed-statistics-window-race";
@@ -1023,78 +1018,79 @@ describe("GitChangesTab status filter", () => {
 		client.clear();
 	});
 
-	test.each([
-		"page",
-		"statistics",
-	] as const)("a background %s failure has a visible retry path and statistics failures hand off as unknown", async (failureKind) => {
-		const workspaceKey = `git-refresh-failure-${failureKind}`;
-		const status = makeMixedStatus();
-		const client = makeClient();
-		client.setQueryData(["gitStatus", workspaceKey], status);
-		stubGitApi([], status);
-		const container = renderTab(workspaceKey, client);
-		await flushRender();
-		await click(buttonByText(container, "List"));
-		const paths = fileRowPaths(container);
-		const next = {
-			...status,
-			headSha: "retry-head",
-			staged: 0,
-			unstaged: 1,
-			untracked: 0,
-			totalFiles: 1,
-			files: [file(" M", "fresh.ts")],
-		};
-		let fail = true;
-		api.getGitStatusPage = async (_target, query) => {
-			if (failureKind === "page" && fail) throw new Error("page refresh unavailable");
-			return gitChangesFixturePage(next, query);
-		};
-		api.getGitStatusPageStats = async (_target, query) => {
-			if (failureKind === "statistics" && fail) throw new Error("statistics refresh unavailable");
-			return {
-				status: "ready",
-				cache: gitChangesFixtureCache(),
-				snapshotId: query.snapshotId,
-				rows: query.rows.map((row) => ({ ...row, added: 8, removed: 2, complete: true })),
+	test.each(["page", "statistics"] as const)(
+		"a background %s failure has a visible retry path and statistics failures hand off as unknown",
+		async (failureKind) => {
+			const workspaceKey = `git-refresh-failure-${failureKind}`;
+			const status = makeMixedStatus();
+			const client = makeClient();
+			client.setQueryData(["gitStatus", workspaceKey], status);
+			stubGitApi([], status);
+			const container = renderTab(workspaceKey, client);
+			await flushRender();
+			await click(buttonByText(container, "List"));
+			const paths = fileRowPaths(container);
+			const next = {
+				...status,
+				headSha: "retry-head",
+				staged: 0,
+				unstaged: 1,
+				untracked: 0,
+				totalFiles: 1,
+				files: [file(" M", "fresh.ts")],
 			};
-		};
-		await click(buttonByLabel(container, "Refresh"));
-		await waitFor(
-			() =>
-				container.textContent?.includes(
-					`${failureKind === "page" ? "page" : "statistics"} refresh unavailable`,
-				) === true,
-			"refresh failure",
-		);
-		if (failureKind === "page") {
-			expect(changesTitle(container)).toBe("Changes (5)");
-			expect(fileRowPaths(container)).toEqual(paths);
-			expect(buttonByText(container, "Stage All").disabled).toBe(true);
-			assertRefreshState(container, true);
-		} else {
+			let fail = true;
+			api.getGitStatusPage = async (_target, query) => {
+				if (failureKind === "page" && fail) throw new Error("page refresh unavailable");
+				return gitChangesFixturePage(next, query);
+			};
+			api.getGitStatusPageStats = async (_target, query) => {
+				if (failureKind === "statistics" && fail) throw new Error("statistics refresh unavailable");
+				return {
+					status: "ready",
+					cache: gitChangesFixtureCache(),
+					snapshotId: query.snapshotId,
+					rows: query.rows.map((row) => ({ ...row, added: 8, removed: 2, complete: true })),
+				};
+			};
+			await click(buttonByLabel(container, "Refresh"));
 			await waitFor(
-				() => fileRowPaths(container).includes("fresh.ts"),
-				"failed measurement handoff",
+				() =>
+					container.textContent?.includes(
+						`${failureKind === "page" ? "page" : "statistics"} refresh unavailable`,
+					) === true,
+				"refresh failure",
 			);
-			expect(changesTitle(container)).toBe("Changes (1)");
+			if (failureKind === "page") {
+				expect(changesTitle(container)).toBe("Changes (5)");
+				expect(fileRowPaths(container)).toEqual(paths);
+				expect(buttonByText(container, "Stage All").disabled).toBe(true);
+				assertRefreshState(container, true);
+			} else {
+				await waitFor(
+					() => fileRowPaths(container).includes("fresh.ts"),
+					"failed measurement handoff",
+				);
+				expect(changesTitle(container)).toBe("Changes (1)");
+				expect(buttonByText(container, "Stage All").disabled).toBe(false);
+				expect(container.querySelector('[data-git-row-type="file"]')?.textContent).not.toContain(
+					"+1",
+				);
+			}
+			fail = false;
+			await click(buttonByLabel(container, "Refresh"));
+			await waitFor(
+				() =>
+					fileRowPaths(container).includes("fresh.ts") &&
+					container.querySelector('[data-git-row-type="file"]')?.textContent?.includes("+8") ===
+						true,
+				"explicit refresh recovery",
+			);
 			expect(buttonByText(container, "Stage All").disabled).toBe(false);
-			expect(container.querySelector('[data-git-row-type="file"]')?.textContent).not.toContain(
-				"+1",
-			);
-		}
-		fail = false;
-		await click(buttonByLabel(container, "Refresh"));
-		await waitFor(
-			() =>
-				fileRowPaths(container).includes("fresh.ts") &&
-				container.querySelector('[data-git-row-type="file"]')?.textContent?.includes("+8") === true,
-			"explicit refresh recovery",
-		);
-		expect(buttonByText(container, "Stage All").disabled).toBe(false);
-		expect(container.textContent).not.toContain("refresh unavailable");
-		client.clear();
-	});
+			expect(container.textContent).not.toContain("refresh unavailable");
+			client.clear();
+		},
+	);
 
 	test("a successful empty snapshot hands off without requesting file statistics", async () => {
 		const workspaceKey = "git-refresh-empty";
@@ -1147,144 +1143,142 @@ describe("GitChangesTab status filter", () => {
 	});
 
 	for (const endpoint of ["page", "statistics"] as const) {
-		test.each([
-			401, 403, 404,
-		])(`HTTP %s from ${endpoint} removes facts without parent unmount and refresh restores access`, async (statusCode) => {
-			const workspaceKey = `git-display-refusal-${endpoint}-${statusCode}`;
-			const status = { ...makeMixedStatus(), branch: "private/refused-branch" };
+		test.each([401, 403, 404])(
+			`HTTP %s from ${endpoint} removes facts without parent unmount and refresh restores access`,
+			async (statusCode) => {
+				const workspaceKey = `git-display-refusal-${endpoint}-${statusCode}`;
+				const status = { ...makeMixedStatus(), branch: "private/refused-branch" };
+				const client = makeClient();
+				client.setQueryData(["gitStatus", workspaceKey], status);
+				stubGitApi([], status);
+				const container = renderTab(workspaceKey, client);
+				await flushRender();
+				await click(buttonByText(container, "List"));
+				expect(fileRowPaths(container)).toHaveLength(5);
+				expect(container.textContent).toContain(`+${status.linesAdded}`);
+				const failure = new ApiError("Git read refused", statusCode);
+				const readPage = api.getGitStatusPage;
+				const readStats = api.getGitStatusPageStats;
+				if (endpoint === "page") {
+					api.getGitStatusPage = async () => {
+						throw failure;
+					};
+					await click(buttonByLabel(container, "Refresh"));
+				} else {
+					api.getGitStatusPageStats = async () => {
+						throw failure;
+					};
+					void client.invalidateQueries({ queryKey: ["gitStatusPageStats", workspaceKey] });
+				}
+				await waitFor(() => fileRowPaths(container).length === 0, "refused file facts cleared");
+				await flushRender();
+				expect(
+					container.querySelectorAll(
+						'[data-git-row-type="directory"], [data-git-row-type="section"]',
+					),
+				).toHaveLength(0);
+				expect(chipText(container)).toEqual([]);
+				expect(changesTitle(container)).toBe("Changes");
+				expect(container.textContent).not.toContain(`+${status.linesAdded}`);
+				expect(container.textContent).not.toContain("src/mod.ts");
+				expect(container.textContent).not.toContain(status.branch);
+				expect(container.querySelector('[aria-label="Copy branch name"]') === null).toBe(true);
+				expect(container.textContent).toContain("Git read refused");
+				api.getGitStatusPage = readPage;
+				api.getGitStatusPageStats = readStats;
+				await click(buttonByLabel(container, "Refresh"));
+				await waitFor(
+					() =>
+						fileRowPaths(container).length === 5 && !buttonByText(container, "Stage All").disabled,
+					"read access retry",
+				);
+				expect(container.textContent).toContain(`+${status.linesAdded}`);
+				client.clear();
+			},
+		);
+	}
+
+	test.each(["workspace", "narrator", "repository", "root"] as const)(
+		"switching %s clears paths and counts while its new first page is delayed",
+		async (field) => {
+			const workspaceKey = `git-display-owner-${field}`;
+			const status = { ...makeMixedStatus(), branch: "private/owner-branch" };
 			const client = makeClient();
 			client.setQueryData(["gitStatus", workspaceKey], status);
 			stubGitApi([], status);
 			const container = renderTab(workspaceKey, client);
 			await flushRender();
 			await click(buttonByText(container, "List"));
-			expect(fileRowPaths(container)).toHaveLength(5);
-			expect(container.textContent).toContain(`+${status.linesAdded}`);
-			const failure = new ApiError("Git read refused", statusCode);
+			const gate = deferred<void>();
 			const readPage = api.getGitStatusPage;
-			const readStats = api.getGitStatusPageStats;
-			if (endpoint === "page") {
-				api.getGitStatusPage = async () => {
-					throw failure;
-				};
-				await click(buttonByLabel(container, "Refresh"));
-			} else {
-				api.getGitStatusPageStats = async () => {
-					throw failure;
-				};
-				void client.invalidateQueries({ queryKey: ["gitStatusPageStats", workspaceKey] });
-			}
-			await waitFor(() => fileRowPaths(container).length === 0, "refused file facts cleared");
+			api.getGitStatusPage = async (...args) => {
+				await gate.promise;
+				return readPage(...args);
+			};
+			expect(container.textContent).toContain(`+${status.linesAdded}`);
+			const target = workspaceTarget(workspaceKey);
+			const nextTarget =
+				field === "workspace"
+					? { ...target, workspaceKey: "new-workspace" }
+					: field === "narrator"
+						? { ...target, narratorId: "new-narrator" }
+						: field === "repository"
+							? { ...target, repositoryKey: "new-repository" }
+							: { ...target, rootPath: "/new-root" };
+			renderTarget(nextTarget, client);
 			await flushRender();
-			expect(
-				container.querySelectorAll(
-					'[data-git-row-type="directory"], [data-git-row-type="section"]',
-				),
-			).toHaveLength(0);
+			expect(fileRowPaths(container)).toEqual([]);
 			expect(chipText(container)).toEqual([]);
 			expect(changesTitle(container)).toBe("Changes");
 			expect(container.textContent).not.toContain(`+${status.linesAdded}`);
 			expect(container.textContent).not.toContain("src/mod.ts");
 			expect(container.textContent).not.toContain(status.branch);
 			expect(container.querySelector('[aria-label="Copy branch name"]') === null).toBe(true);
-			expect(container.textContent).toContain("Git read refused");
-			api.getGitStatusPage = readPage;
-			api.getGitStatusPageStats = readStats;
-			await click(buttonByLabel(container, "Refresh"));
-			await waitFor(
-				() =>
-					fileRowPaths(container).length === 5 && !buttonByText(container, "Stage All").disabled,
-				"read access retry",
-			);
-			expect(container.textContent).toContain(`+${status.linesAdded}`);
+			gate.resolve();
+			await flushRender();
 			client.clear();
-		});
-	}
-
-	test.each([
-		"workspace",
-		"narrator",
-		"repository",
-		"root",
-	] as const)("switching %s clears paths and counts while its new first page is delayed", async (field) => {
-		const workspaceKey = `git-display-owner-${field}`;
-		const status = { ...makeMixedStatus(), branch: "private/owner-branch" };
-		const client = makeClient();
-		client.setQueryData(["gitStatus", workspaceKey], status);
-		stubGitApi([], status);
-		const container = renderTab(workspaceKey, client);
-		await flushRender();
-		await click(buttonByText(container, "List"));
-		const gate = deferred<void>();
-		const readPage = api.getGitStatusPage;
-		api.getGitStatusPage = async (...args) => {
-			await gate.promise;
-			return readPage(...args);
-		};
-		expect(container.textContent).toContain(`+${status.linesAdded}`);
-		const target = workspaceTarget(workspaceKey);
-		const nextTarget =
-			field === "workspace"
-				? { ...target, workspaceKey: "new-workspace" }
-				: field === "narrator"
-					? { ...target, narratorId: "new-narrator" }
-					: field === "repository"
-						? { ...target, repositoryKey: "new-repository" }
-						: { ...target, rootPath: "/new-root" };
-		renderTarget(nextTarget, client);
-		await flushRender();
-		expect(fileRowPaths(container)).toEqual([]);
-		expect(chipText(container)).toEqual([]);
-		expect(changesTitle(container)).toBe("Changes");
-		expect(container.textContent).not.toContain(`+${status.linesAdded}`);
-		expect(container.textContent).not.toContain("src/mod.ts");
-		expect(container.textContent).not.toContain(status.branch);
-		expect(container.querySelector('[aria-label="Copy branch name"]') === null).toBe(true);
-		gate.resolve();
-		await flushRender();
-		client.clear();
-	});
+		},
+	);
 
 	for (const change of ["generation", "write-permission"] as const) {
-		test.each([
-			"file",
-			"all",
-			"filtered",
-		] as const)(`a pending %s confirmation cannot mutate after ${change} changes and recovers`, async (kind) => {
-			const workspaceKey = `git-old-confirmation-${change}-${kind}`;
-			const status = makeMixedStatus();
-			const actions: Array<{ name: string; body?: unknown }> = [];
-			stubGitApi(actions, status);
-			const client = makeClient();
-			client.setQueryData(["gitStatus", workspaceKey], status);
-			const container = renderTab(workspaceKey, client);
-			await flushRender();
-			await click(buttonByText(container, "List"));
-			if (kind === "filtered") await click(chipByLetter(container, "M"));
-			if (kind === "file") await click(buttonByLabel(container, "Discard"));
-			else
-				await click(
-					buttonByText(container, kind === "filtered" ? "Discard Filtered" : "Discard All"),
-				);
-			const pendingConfirm = await confirmDialogButton("Confirm");
-			if (change === "generation") await click(buttonByLabel(container, "Refresh"));
-			else {
-				renderTarget({ ...workspaceTarget(workspaceKey), canWrite: false }, client);
+		test.each(["file", "all", "filtered"] as const)(
+			`a pending %s confirmation cannot mutate after ${change} changes and recovers`,
+			async (kind) => {
+				const workspaceKey = `git-old-confirmation-${change}-${kind}`;
+				const status = makeMixedStatus();
+				const actions: Array<{ name: string; body?: unknown }> = [];
+				stubGitApi(actions, status);
+				const client = makeClient();
+				client.setQueryData(["gitStatus", workspaceKey], status);
+				const container = renderTab(workspaceKey, client);
 				await flushRender();
-				expect(fileRowPaths(container).length).toBeGreaterThan(0);
+				await click(buttonByText(container, "List"));
+				if (kind === "filtered") await click(chipByLetter(container, "M"));
+				if (kind === "file") await click(buttonByLabel(container, "Discard"));
+				else
+					await click(
+						buttonByText(container, kind === "filtered" ? "Discard Filtered" : "Discard All"),
+					);
+				const pendingConfirm = await confirmDialogButton("Confirm");
+				if (change === "generation") await click(buttonByLabel(container, "Refresh"));
+				else {
+					renderTarget({ ...workspaceTarget(workspaceKey), canWrite: false }, client);
+					await flushRender();
+					expect(fileRowPaths(container).length).toBeGreaterThan(0);
+					expect(
+						buttonByText(container, kind === "filtered" ? "Stage Filtered" : "Stage All").disabled,
+					).toBe(true);
+					renderTarget(workspaceTarget(workspaceKey), client);
+					await flushRender();
+				}
+				await click(pendingConfirm);
+				expect(actions).toEqual([]);
 				expect(
 					buttonByText(container, kind === "filtered" ? "Stage Filtered" : "Stage All").disabled,
-				).toBe(true);
-				renderTarget(workspaceTarget(workspaceKey), client);
-				await flushRender();
-			}
-			await click(pendingConfirm);
-			expect(actions).toEqual([]);
-			expect(
-				buttonByText(container, kind === "filtered" ? "Stage Filtered" : "Stage All").disabled,
-			).toBe(false);
-			client.clear();
-		});
+				).toBe(false);
+				client.clear();
+			},
+		);
 
 		test(`a pending directory scope cannot mutate after ${change} changes`, async () => {
 			const workspaceKey = `git-old-scope-${change}`;
@@ -1321,44 +1315,44 @@ describe("GitChangesTab status filter", () => {
 		});
 	}
 
-	test.each([
-		"scope",
-		"read-refusal",
-	] as const)("an old confirmation hides its path and root immediately on %s changes", async (change) => {
-		const workspaceKey = `git-confirmation-facts-${change}`;
-		const status = makeMixedStatus();
-		const actions: Array<{ name: string; body?: unknown }> = [];
-		stubGitApi(actions, status);
-		const client = makeClient();
-		client.setQueryData(["gitStatus", workspaceKey], status);
-		const container = renderTab(workspaceKey, client);
-		await flushRender();
-		const target = { ...workspaceTarget(workspaceKey), rootPath: "/private/root" };
-		renderTarget(target, client);
-		await flushRender();
-		await click(buttonByText(container, "List"));
-		await click(buttonByLabel(container, "Discard"));
-		const pendingConfirm = await confirmDialogButton("Confirm");
-		expect(document.body.textContent).toContain("/private/root");
-		expect(document.body.textContent).toContain("src/del.ts");
-		if (change === "scope") {
-			api.getGitStatusPage = () => new Promise(() => {});
-			renderTarget({ ...target, rootPath: "/other/root" }, client);
-		} else {
-			api.getGitStatusPageStats = async () => {
-				throw new ApiError("read refused", 403);
-			};
-			void client.invalidateQueries({ queryKey: ["gitStatusPageStats", workspaceKey] });
-		}
-		await waitFor(() => fileRowPaths(container).length === 0, "read owner retired");
-		await flushRender();
-		expect(document.body.textContent).not.toContain("/private/root");
-		expect(document.body.textContent).not.toContain("src/del.ts");
-		expect(document.body.textContent).toContain(gitLocale["pages.scopeExpired"]);
-		await click(pendingConfirm);
-		expect(actions).toEqual([]);
-		client.clear();
-	});
+	test.each(["scope", "read-refusal"] as const)(
+		"an old confirmation hides its path and root immediately on %s changes",
+		async (change) => {
+			const workspaceKey = `git-confirmation-facts-${change}`;
+			const status = makeMixedStatus();
+			const actions: Array<{ name: string; body?: unknown }> = [];
+			stubGitApi(actions, status);
+			const client = makeClient();
+			client.setQueryData(["gitStatus", workspaceKey], status);
+			const container = renderTab(workspaceKey, client);
+			await flushRender();
+			const target = { ...workspaceTarget(workspaceKey), rootPath: "/private/root" };
+			renderTarget(target, client);
+			await flushRender();
+			await click(buttonByText(container, "List"));
+			await click(buttonByLabel(container, "Discard"));
+			const pendingConfirm = await confirmDialogButton("Confirm");
+			expect(document.body.textContent).toContain("/private/root");
+			expect(document.body.textContent).toContain("src/del.ts");
+			if (change === "scope") {
+				api.getGitStatusPage = () => new Promise(() => {});
+				renderTarget({ ...target, rootPath: "/other/root" }, client);
+			} else {
+				api.getGitStatusPageStats = async () => {
+					throw new ApiError("read refused", 403);
+				};
+				void client.invalidateQueries({ queryKey: ["gitStatusPageStats", workspaceKey] });
+			}
+			await waitFor(() => fileRowPaths(container).length === 0, "read owner retired");
+			await flushRender();
+			expect(document.body.textContent).not.toContain("/private/root");
+			expect(document.body.textContent).not.toContain("src/del.ts");
+			expect(document.body.textContent).toContain(gitLocale["pages.scopeExpired"]);
+			await click(pendingConfirm);
+			expect(actions).toEqual([]);
+			client.clear();
+		},
+	);
 
 	test("a confirmation cannot mutate after the tab unmounts while its provider survives", async () => {
 		const workspaceKey = "git-confirmation-unmounted-tab";
@@ -2148,75 +2142,76 @@ describe("GitChangesTab status filter", () => {
 		client.clear();
 	});
 
-	test.each([
-		"button",
-		"scroll",
-	] as const)("10,000 files stop at ten automatic pages and %s continues to page eleven", async (continuation) => {
-		const workspaceKey = `git-budget-${continuation}`;
-		const client = makeClient();
-		client.setQueryData(["gitStatus", workspaceKey], {
-			...makeMixedStatus(),
-			staged: 0,
-			unstaged: 10_000,
-			untracked: 0,
-			totalFiles: 10_000,
-			files: Array.from({ length: 10_000 }, (_, index) =>
-				file(" M", `src/file-${String(index).padStart(5, "0")}.ts`),
-			),
-		} satisfies GitStatusSummary);
-		const readPage = api.getGitStatusPage;
-		const cursors: string[] = [];
-		api.getGitStatusPage = (...args) => {
-			cursors.push(args[1]?.cursor ?? "first");
-			return readPage(...args);
-		};
-		const container = renderTab(workspaceKey, client);
-		const directoryCount = () =>
-			container.querySelector('[data-git-row-type="directory"]')?.textContent;
-		await waitFor(() => directoryCount()?.includes("1000") === true, "ten automatic pages");
-		await flushRender();
-		expect(changesTitle(container)).toBe("Changes (10000)");
-		expect(cursors).toEqual([
-			"first",
-			"100",
-			"200",
-			"300",
-			"400",
-			"500",
-			"600",
-			"700",
-			"800",
-			"900",
-		]);
-		expect(fileRowPaths(container)).toEqual([]);
-		await click(buttonByText(container, "List"));
-		await click(buttonByText(container, "Tree"));
-		await flushRender();
-		expect(cursors).toHaveLength(10);
-		if (continuation === "button") {
-			await click(buttonByText(container, "Load more"));
-			await waitFor(() => directoryCount()?.includes("1100") === true, "manual page eleven");
-		} else {
+	test.each(["button", "scroll"] as const)(
+		"10,000 files stop at ten automatic pages and %s continues to page eleven",
+		async (continuation) => {
+			const workspaceKey = `git-budget-${continuation}`;
+			const client = makeClient();
+			client.setQueryData(["gitStatus", workspaceKey], {
+				...makeMixedStatus(),
+				staged: 0,
+				unstaged: 10_000,
+				untracked: 0,
+				totalFiles: 10_000,
+				files: Array.from({ length: 10_000 }, (_, index) =>
+					file(" M", `src/file-${String(index).padStart(5, "0")}.ts`),
+				),
+			} satisfies GitStatusSummary);
+			const readPage = api.getGitStatusPage;
+			const cursors: string[] = [];
+			api.getGitStatusPage = (...args) => {
+				cursors.push(args[1]?.cursor ?? "first");
+				return readPage(...args);
+			};
+			const container = renderTab(workspaceKey, client);
+			const directoryCount = () =>
+				container.querySelector('[data-git-row-type="directory"]')?.textContent;
+			await waitFor(() => directoryCount()?.includes("1000") === true, "ten automatic pages");
+			await flushRender();
+			expect(changesTitle(container)).toBe("Changes (10000)");
+			expect(cursors).toEqual([
+				"first",
+				"100",
+				"200",
+				"300",
+				"400",
+				"500",
+				"600",
+				"700",
+				"800",
+				"900",
+			]);
+			expect(fileRowPaths(container)).toEqual([]);
 			await click(buttonByText(container, "List"));
-			const viewport = container.querySelector<HTMLElement>("[data-git-changes-list]");
-			if (!viewport) throw new Error("Git scroll viewport missing");
-			Object.defineProperty(viewport, "clientHeight", { configurable: true, value: 480 });
-			viewport.scrollTop = 1002 * GIT_CHANGES_ROW_HEIGHT - 480;
-			viewport.dispatchEvent(new Event("scroll", { bubbles: true }));
-			await waitFor(
-				() =>
-					container.querySelector("[data-git-total-rows]")?.getAttribute("data-git-total-rows") ===
-					"1102",
-				"scroll page eleven",
-			);
-		}
-		await flushRender();
-		expect(cursors).toHaveLength(11);
-		expect(changesTitle(container)).toBe("Changes (10000)");
-		expect(cursors.at(-1)).toBe("1000");
-		expect(container.querySelectorAll("[data-git-change-row]").length).toBeLessThanOrEqual(30);
-		client.clear();
-	});
+			await click(buttonByText(container, "Tree"));
+			await flushRender();
+			expect(cursors).toHaveLength(10);
+			if (continuation === "button") {
+				await click(buttonByText(container, "Load more"));
+				await waitFor(() => directoryCount()?.includes("1100") === true, "manual page eleven");
+			} else {
+				await click(buttonByText(container, "List"));
+				const viewport = container.querySelector<HTMLElement>("[data-git-changes-list]");
+				if (!viewport) throw new Error("Git scroll viewport missing");
+				Object.defineProperty(viewport, "clientHeight", { configurable: true, value: 480 });
+				viewport.scrollTop = 1002 * GIT_CHANGES_ROW_HEIGHT - 480;
+				viewport.dispatchEvent(new Event("scroll", { bubbles: true }));
+				await waitFor(
+					() =>
+						container
+							.querySelector("[data-git-total-rows]")
+							?.getAttribute("data-git-total-rows") === "1102",
+					"scroll page eleven",
+				);
+			}
+			await flushRender();
+			expect(cursors).toHaveLength(11);
+			expect(changesTitle(container)).toBe("Changes (10000)");
+			expect(cursors.at(-1)).toBe("1000");
+			expect(container.querySelectorAll("[data-git-change-row]").length).toBeLessThanOrEqual(30);
+			client.clear();
+		},
+	);
 
 	test("ordinary flat pagination exposes loading and retry actions", async () => {
 		const workspaceKey = "git-flat-page-controls";

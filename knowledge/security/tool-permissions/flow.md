@@ -5,10 +5,13 @@ summary: 权限模式、判定顺序、待批请求的挂起与持久化、批�
 anchors:
   - server/services/narrator-permission.ts
   - server/services/tool-final-start-authorization.ts
+  - server/services/__tests__/team-permission.test.ts
+  - server/services/__tests__/team-path-lock-permission.test.ts
   - server/services/tool-final-start-authorization.test.ts
   - server/lib/permission-modes.ts
   - server/routes/narrators.ts
   - server/lib/fs-secret-paths.ts
+  - server/lib/__tests__/fs-secret-paths.test.ts
   - server/scripts/approve-all.ts
   - frontend/hooks/usePermissions.ts
 keywords:
@@ -39,14 +42,16 @@ keywords:
   - 待批权限
   - 应急批准
 status: draft
-verified_at: 964a2655c570b2558ee098a3ea73632f1d4977a8
+verified_at: 35cd5a437df8c884a8c5db52e22b644d70d1998d
 ---
 # 审批流程
 
 Agent 每次调用工具前都经过 `narrator-permission.ts:handlePermission`：先由纯函数 `resolvePermissionDecision` 判出 allow / deny / ask / fatal，需要人决定时挂起，等用户经路由或 WebSocket 审批。这是应用层护栏，不是操作系统沙箱（`RequestPermissionRule` 工具的描述里也这样声明）。
 
 ## 关键规则
-- `RemoveWorktree` 只在 `preview:true` 时是读操作。执行与 `Team cleanup` 共用 `worktreeDeletion`：目录黑名单和受保护路径先判，在工具允许名单与绕过模式之前要求逐次人工批准；只读、计划、dontAsk、评审和外部 OAuth 会话不能代批。启动前核对当前尝试、输入、冻结路径和 `decidedBy === "user"`，退役锁内再核验授权。
+- `RemoveWorktree` 的 `preview:true` 是只读预览。实际删除与 `Team cleanup` 共用 `worktreeDeletion`，仅交互式本机主会话可申请。先检查调用者写权限、只读、计划（包括宽松计划）、评审、外部 OAuth、受保护路径、目录黑名单和独占路径锁。Team 目标由 `teamCleanupContext` 解析工作项，不信任输入路径；两种工具都检查整个子树。
+- 通过硬边界后，`handlePermission` 异步取得 `prepareWorktreeRemovalDecision` 的只读计划，不在仓库锁内等人。只有服务器证明 `autoEligible` 且处于 `bypassPermissions` 或者有指向目标本身或其受管目录的 `full` 规则时才能自动批准。普通读写、宽泛祖先规则和 `acceptEdits` 不够；其余可操作计划询问本人（`dontAsk` 则拒绝），强制清理不能自动批准。阻塞计划不询问。
+- `worktreeReceipts` 只把一次性授权绑定在本次 `allow` 对象上；计划、主体、输入、工作区修订、调用尝试及 Team 工作项不能替换。策略重算不处理待批删除；反思、代理、缓存、进程重启与旧的审批行不能代批。最终校验重读策略、权限和实际路径，成功才将模式、路径、摘要交给工具；退役服务在锁内重新核对计划并调用同步权限复核。
 - 权限模式存在 `narrators.permission_mode`：`default`、`acceptEdits`、`bypassPermissions`、`readOnly`、`dontAsk`（`server/db/schema.ts`）。
 - plan 是叙述者的 trait，不是模式：严格计划模式下有效模式降为 `readOnly`；开启宽松计划（`relaxedPlan`）则沿用原模式；`bypassPermissions` 强制宽松计划（`lib/permission-modes.ts:resolveEffectiveRelaxedPlan`，`resolvePermissionDecision` 里的 `effectiveMode`）。
 - 判定顺序（`resolvePermissionDecision`）：参数/路径规格错误 → 灾难性 Bash 直接 `fatal` → 受保护路径与评审边界 deny → 独占路径写时锁 deny（不看模式，`resolveTeamPathLockDeny`，锁状态由 `loadTeamPathLocksForCall` 先异步预取；执行前复核再读一次，见[重叠与独占路径](../../collaboration/teams/overlap.md)）→ 命令黑名单 → 目录黑名单（优先于白名单）→ 评审只读 Bash 上限 → `.git` 内部写入复核 → 各模式。
@@ -56,6 +61,7 @@ Agent 每次调用工具前都经过 `narrator-permission.ts:handlePermission`�
 - 路由类工具必须带冻结的执行目标上下文，缺失或校验失败即 deny（`handlePermission` 的 `freezePermissionExecutionContext` 段）；工具调用记录有歧义或缺失也 deny。
 - 执行前复核（`recheckFinalToolExecutionPermission`）：`finalPermissionSnapshot` 校验本次调用与已落库的批准，取得最新合并规则。编译直接用这份规则，不再独立加载；异步判定完成及工具主体开始前，`assertStillCurrent` 同步重读，对比会话、调用、内部 Read 和 OAuth 凭据、规则与审批相关设置。设置保存次数不参与比较；目录或命令规则变化会拒绝，WebFetch、Notification 等还核对各自的权限设置。`Stop` 不做路径策略编译，仍复核权限快照和适用的任务控制授权。
 - `Agent` 不是路由类工具，没有冻结上下文。会话在远程设备上时，`loadSubagentDecision` 从会话的工作区上下文取设备目录，按设备语法算出子代理将用的目录（`execution/subagent-directory.ts:subagentDecisionDirectory`，与工具本身同一算法），判定和审批提示都比这对目录；目录无法确定时按「不同目录」处理。首次判定与启动前复核（`recheckFinalToolExecutionPermission`）取同一结果。workdir 是协调者所在团队某个未认领工作项的 worktree 时（`unclaimedTeamWorktree`，与 `task.ts` 用同一 `workItemAtWorktree` 匹配，会跟随符号链接），worker 会在服务器上那个登记的 worktree 里启动，所以不论会话在本地还是远程，判定都改比登记的 worktree 路径而不是 workdir 的写法，并且整条判定（团队 worktree 放行、目录白名单、服务器目录比较）按服务器规则走。
+- 计划提醒和审批共用 `isReadOnlyAgentLaunch`，按显式写入能力、只读简写和兼容预设判定；`update`、归档和隔离工作项创建都不是只读启动。`Agent` 更新还需独立的控制鉴权与用户锁检查，不能通过先只读委派到别的目录再授权写入跳过工作区准入。
 - 权限请求记录在 `narrator_tool_calls`（含 `permissionDecidedBy`、`permissionDecisionReason`），不另设表。挂起（pending）、AskUserQuestion 参数无效的拒绝与规则申请只在输入与账本行已记录的不同时才重写 `inputJson` / `inputChars`（`narrator-permission.ts:changedInputColumns`，比较时忽略 `__geminiThoughtSignature` 等只存在账本里的元数据）；相同时保留原值与这些元数据。执行前的 `persistPermissionResolvedInput` 仍是无条件写入。叙述者被中止时，待批请求按 `permissionDecidedBy: "aborted"` 记失败并 deny。
 - 挂起中的请求没有整体超时：`handlePermission` 末段的 Promise 只由用户决定、策略重算或叙述者中止解除；代码注释说明等待是持久的，检查点会把它存成 `pending_permission` 续接，替换进程后按存下的输入重新提供。CLAUDE.md 里“5 分钟超时”不适用于普通权限请求；5 分钟 TTL 只属于危险确认令牌和规则申请，见 [反思门](reflection.md)、[规则与执行策略](rules.md)，问题反思的倒计时也在反思门里。
 - 受保护路径：`lib/fs-secret-paths.ts:isSecretPlatformPath`（NarraFork 数据目录里的密钥、私有请求录制，以及 `narrafork.db*` 与前缀快照文件 `narrafork-prefix-snapshots.db*` 等）在判定里直接 deny；`isSecretUserPath` 另拒绝用户主目录下的 `.ssh`、`.aws`、`.gnupg`、`.kube`。两者都同时按字面路径与真实路径（符号链接解析后）判断；同一份名单也被 `routes/fs.ts` 与 git 工作区访问等复用。

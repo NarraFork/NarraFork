@@ -32,9 +32,9 @@ import {
 } from "../session-scope";
 import { ensurePersonalSpace, ensureProjectSpace, ensureSessionSpace } from "../spaces";
 import {
+	accessCases,
 	type AccessFixtures,
 	type AccessWorld,
-	accessCases,
 	buildAccessWorld,
 	runAccessCases,
 } from "./access-matrix";

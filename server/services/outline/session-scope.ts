@@ -528,7 +528,7 @@ async function* candidateSpaces(
 	const streams = source.kinds.map((kind) => candidatesOfKind(source.from, kind));
 	try {
 		while (streams.length > 0) {
-			for (let i = 0; i < streams.length; ) {
+			for (let i = 0; i < streams.length;) {
 				const next = await (streams[i] as AsyncGenerator<OutlineSpaceRow>).next();
 				if (next.done) {
 					streams.splice(i, 1);

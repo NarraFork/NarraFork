@@ -538,84 +538,84 @@ describe("outbound request byte limits", () => {
 		await expect(stream.next()).resolves.toMatchObject({ done: true });
 	}
 
-	it.each([
-		"chat",
-		"generate",
-	] as const)("enforces the full UTF-8 %s params boundary and recovers after rejection", async (kind) => {
-		let nextId = 0;
-		const idFactory = (prefix: "op" | "rpc") => `${prefix}_${String(++nextId).padStart(4, "0")}`;
-		const start = (client: PluginProviderRpcClient, text: string) => {
-			if (kind === "generate") {
-				return client.generate({
-					...generateParams(),
-					request: { mode: "prompt", text },
-				});
-			}
-			const params = chatParams();
-			return client.chat({
-				...params,
-				request: {
-					...params.request,
-					current: {
-						...params.request.current,
-						text,
-						images: [{ mediaType: "image/png", dataBase64: "AQID".repeat(16) }],
+	it.each(["chat", "generate"] as const)(
+		"enforces the full UTF-8 %s params boundary and recovers after rejection",
+		async (kind) => {
+			let nextId = 0;
+			const idFactory = (prefix: "op" | "rpc") => `${prefix}_${String(++nextId).padStart(4, "0")}`;
+			const start = (client: PluginProviderRpcClient, text: string) => {
+				if (kind === "generate") {
+					return client.generate({
+						...generateParams(),
+						request: { mode: "prompt", text },
+					});
+				}
+				const params = chatParams();
+				return client.chat({
+					...params,
+					request: {
+						...params.request,
+						current: {
+							...params.request.current,
+							text,
+							images: [{ mediaType: "image/png", dataBase64: "AQID".repeat(16) }],
+						},
 					},
-				},
+				});
+			};
+			// Capture the actual params, including the host's fixed-width IDs and stream window.
+			const probe = await setup({ idFactory });
+			clients.push(probe.client);
+			const probeOperation = await start(probe.client, "");
+			const probeRequest = probe.transport.requests.find(
+				(request) => request.method === `provider.${kind}`,
+			);
+			expect(probeRequest).toBeDefined();
+			const probeParams = getRecord(probeRequest?.params);
+			expect(probeParams.protocolVersion).toBe(protocolVersion);
+			expect(probeParams.operationId).toBe(probeOperation.operationId);
+			expect(probeParams.streamWindow).toMatchObject({ maxUnackedEvents: 64 });
+			const overhead = Buffer.byteLength(JSON.stringify(probeParams), "utf8");
+			await completeOperation(probe.transport, probeOperation);
+
+			// Multi-byte text plus JSON-escaped characters catches UTF-16/string-length accounting.
+			const text = `${"界".repeat(16)}"\\`;
+			const textJsonBytes = Buffer.byteLength(JSON.stringify(text), "utf8") - 2;
+			const maxRequestBytes = overhead + textJsonBytes;
+			const { client, transport } = await setup({ limits: { maxRequestBytes }, idFactory });
+			clients.push(client);
+			const operation = await start(client, text);
+			const sent = transport.requests.find((request) => request.method === `provider.${kind}`);
+			const sentParams = getRecord(sent?.params);
+			expect(Buffer.byteLength(JSON.stringify(sentParams), "utf8")).toBe(maxRequestBytes);
+			const {
+				protocolVersion: _protocolVersion,
+				operationId: _operationId,
+				streamWindow: _streamWindow,
+				...callerParams
+			} = sentParams;
+			expect(Buffer.byteLength(JSON.stringify(callerParams), "utf8")).toBeLessThan(maxRequestBytes);
+			expect(JSON.stringify(sentParams).length).toBeLessThan(maxRequestBytes);
+			await completeOperation(transport, operation);
+
+			const requestsBeforeRejection = transport.requests.length;
+			expect(Buffer.byteLength(JSON.stringify(`${text}x`), "utf8") - 2 + overhead).toBe(
+				maxRequestBytes + 1,
+			);
+			await expect(start(client, `${text}x`)).rejects.toMatchObject({ code: "OUTPUT_LIMIT" });
+			expect(transport.requests.length).toBe(requestsBeforeRejection);
+			expect(client.getDiagnostics()).toMatchObject({
+				activeOperations: 0,
+				queuedBytes: 0,
+				operations: [],
+				transportKilled: false,
 			});
-		};
-		// Capture the actual params, including the host's fixed-width IDs and stream window.
-		const probe = await setup({ idFactory });
-		clients.push(probe.client);
-		const probeOperation = await start(probe.client, "");
-		const probeRequest = probe.transport.requests.find(
-			(request) => request.method === `provider.${kind}`,
-		);
-		expect(probeRequest).toBeDefined();
-		const probeParams = getRecord(probeRequest?.params);
-		expect(probeParams.protocolVersion).toBe(protocolVersion);
-		expect(probeParams.operationId).toBe(probeOperation.operationId);
-		expect(probeParams.streamWindow).toMatchObject({ maxUnackedEvents: 64 });
-		const overhead = Buffer.byteLength(JSON.stringify(probeParams), "utf8");
-		await completeOperation(probe.transport, probeOperation);
-
-		// Multi-byte text plus JSON-escaped characters catches UTF-16/string-length accounting.
-		const text = `${"界".repeat(16)}"\\`;
-		const textJsonBytes = Buffer.byteLength(JSON.stringify(text), "utf8") - 2;
-		const maxRequestBytes = overhead + textJsonBytes;
-		const { client, transport } = await setup({ limits: { maxRequestBytes }, idFactory });
-		clients.push(client);
-		const operation = await start(client, text);
-		const sent = transport.requests.find((request) => request.method === `provider.${kind}`);
-		const sentParams = getRecord(sent?.params);
-		expect(Buffer.byteLength(JSON.stringify(sentParams), "utf8")).toBe(maxRequestBytes);
-		const {
-			protocolVersion: _protocolVersion,
-			operationId: _operationId,
-			streamWindow: _streamWindow,
-			...callerParams
-		} = sentParams;
-		expect(Buffer.byteLength(JSON.stringify(callerParams), "utf8")).toBeLessThan(maxRequestBytes);
-		expect(JSON.stringify(sentParams).length).toBeLessThan(maxRequestBytes);
-		await completeOperation(transport, operation);
-
-		const requestsBeforeRejection = transport.requests.length;
-		expect(Buffer.byteLength(JSON.stringify(`${text}x`), "utf8") - 2 + overhead).toBe(
-			maxRequestBytes + 1,
-		);
-		await expect(start(client, `${text}x`)).rejects.toMatchObject({ code: "OUTPUT_LIMIT" });
-		expect(transport.requests.length).toBe(requestsBeforeRejection);
-		expect(client.getDiagnostics()).toMatchObject({
-			activeOperations: 0,
-			queuedBytes: 0,
-			operations: [],
-			transportKilled: false,
-		});
-		expect(transport.killed).toHaveLength(0);
-		const recovered = await start(client, "ok");
-		await completeOperation(transport, recovered);
-		expect(client.getDiagnostics().activeOperations).toBe(0);
-	});
+			expect(transport.killed).toHaveLength(0);
+			const recovered = await start(client, "ok");
+			await completeOperation(transport, recovered);
+			expect(client.getDiagnostics().activeOperations).toBe(0);
+		},
+	);
 });
 
 describe("credit, cancellation, and late events", () => {
@@ -742,62 +742,62 @@ describe("operation limits and crash semantics", () => {
 		}
 	});
 
-	it.each([
-		false,
-		true,
-	])("preserves idle timeout after cancelled done (partial output: %s)", async (partialOutput) => {
-		const streamIdleTimeoutMs = 20;
-		const { client, transport } = await setup({ limits: { streamIdleTimeoutMs } });
-		clients.push(client);
-		const operation = await client.chat(chatParams());
-		expect(operation.accepted).toBe(true);
-		const stream = operation.events();
-		let seq = 1;
-		if (partialOutput) {
-			transport.emit(
-				notification(operation.operationId, seq++, { type: "text.delta", text: "partial" }),
-			);
-			await expect(stream.next()).resolves.toMatchObject({
-				value: { type: "text.delta", text: "partial" },
-			});
-		}
-		const request = transport.request.bind(transport);
-		transport.request = <T = unknown>(
-			method: string,
-			params?: unknown,
-			options?: ProviderRpcRequestOptions,
-		) => {
-			const result = request<T>(method, params, options);
-			if (method === "provider.cancel") {
+	it.each([false, true])(
+		"preserves idle timeout after cancelled done (partial output: %s)",
+		async (partialOutput) => {
+			const streamIdleTimeoutMs = 20;
+			const { client, transport } = await setup({ limits: { streamIdleTimeoutMs } });
+			clients.push(client);
+			const operation = await client.chat(chatParams());
+			expect(operation.accepted).toBe(true);
+			const stream = operation.events();
+			let seq = 1;
+			if (partialOutput) {
 				transport.emit(
-					notification(operation.operationId, seq++, {
-						type: "done",
-						status: "cancelled",
-						stopReason: "cancelled",
-					}),
+					notification(operation.operationId, seq++, { type: "text.delta", text: "partial" }),
 				);
+				await expect(stream.next()).resolves.toMatchObject({
+					value: { type: "text.delta", text: "partial" },
+				});
 			}
-			return result;
-		};
-		await expect(stream.next()).resolves.toMatchObject({
-			done: false,
-			value: { type: "done", status: "cancelled" },
-		});
-		await expect(stream.next()).rejects.toMatchObject({
-			code: "STREAM_IDLE_TIMEOUT",
-			message: `Provider stream idle timeout after ${streamIdleTimeoutMs}ms`,
-			operationId: operation.operationId,
-			requestId: operation.requestId,
-		});
-		const cancellations = transport.requests.filter((item) => item.method === "provider.cancel");
-		expect(cancellations).toHaveLength(1);
-		expect(cancellations[0].params).toMatchObject({
-			operationId: operation.operationId,
-			reason: "timeout",
-		});
-		expect(transport.killed).toHaveLength(0);
-		expect(client.getDiagnostics().activeOperations).toBe(0);
-	});
+			const request = transport.request.bind(transport);
+			transport.request = <T = unknown>(
+				method: string,
+				params?: unknown,
+				options?: ProviderRpcRequestOptions,
+			) => {
+				const result = request<T>(method, params, options);
+				if (method === "provider.cancel") {
+					transport.emit(
+						notification(operation.operationId, seq++, {
+							type: "done",
+							status: "cancelled",
+							stopReason: "cancelled",
+						}),
+					);
+				}
+				return result;
+			};
+			await expect(stream.next()).resolves.toMatchObject({
+				done: false,
+				value: { type: "done", status: "cancelled" },
+			});
+			await expect(stream.next()).rejects.toMatchObject({
+				code: "STREAM_IDLE_TIMEOUT",
+				message: `Provider stream idle timeout after ${streamIdleTimeoutMs}ms`,
+				operationId: operation.operationId,
+				requestId: operation.requestId,
+			});
+			const cancellations = transport.requests.filter((item) => item.method === "provider.cancel");
+			expect(cancellations).toHaveLength(1);
+			expect(cancellations[0].params).toMatchObject({
+				operationId: operation.operationId,
+				reason: "timeout",
+			});
+			expect(transport.killed).toHaveLength(0);
+			expect(client.getDiagnostics().activeOperations).toBe(0);
+		},
+	);
 
 	it("rejects tool calls from generate as a protocol error", async () => {
 		const { client, transport } = await setup();
@@ -892,56 +892,59 @@ describe("operation limits and crash semantics", () => {
 		await expect(stream.next()).resolves.toMatchObject({ value: { type: "done" } });
 	});
 
-	it.each([
-		1, 3, 32,
-	])("flushes %i early frames then consumes live frames and done", async (count) => {
-		const { client, transport } = await setup();
-		clients.push(client);
-		transport.deferOperationAcceptance();
-		const operationPromise = client.chat(chatParams());
-		const request = transport.requests.find((item) => item.method === "provider.chat");
-		const operationId = getOperationId(request?.params);
-		for (let seq = 1; seq <= count; seq++) {
-			transport.emit(notification(operationId, seq, { type: "text.delta", text: `early-${seq}` }));
-		}
-		// Force the early frames into the buffer, not the same-batch microtask path.
-		await Promise.resolve();
-		expect(client.getDiagnostics().operations[0]?.state).toBe("accepting");
-		transport.acceptOperationRequest();
-		const operation = await operationPromise;
-		expect(client.getDiagnostics().operations[0]?.nextSeq).toBe(count + 1);
-		transport.emit(notification(operationId, count + 1, { type: "text.delta", text: "live" }));
-		transport.emit(
-			notification(operationId, count + 2, {
-				type: "done",
-				status: "completed",
-				stopReason: "end_turn",
-			}),
-		);
-		const events: ProviderStreamEvent[] = [];
-		for await (const event of operation.events()) events.push(event);
-		const expected: ProviderStreamEvent[] = [
-			...Array.from({ length: count }, (_, index) => ({
-				type: "text.delta" as const,
-				text: `early-${index + 1}`,
-			})),
-			{ type: "text.delta", text: "live" },
-			{ type: "done", status: "completed", stopReason: "end_turn" },
-		];
-		expect(events).toEqual(expected);
-		expect(
-			transport.notifications
-				.filter((item) => item.method === "provider.streamAck")
-				.map((item) => getRecord(item.params).throughSeq),
-		).toEqual(Array.from({ length: count + 1 }, (_, index) => index + 1));
-		expect(client.getDiagnostics()).toMatchObject({
-			activeOperations: 0,
-			queuedBytes: 0,
-			protocolErrors: 0,
-			lateEvents: 0,
-		});
-		expect(transport.killed).toHaveLength(0);
-	});
+	it.each([1, 3, 32])(
+		"flushes %i early frames then consumes live frames and done",
+		async (count) => {
+			const { client, transport } = await setup();
+			clients.push(client);
+			transport.deferOperationAcceptance();
+			const operationPromise = client.chat(chatParams());
+			const request = transport.requests.find((item) => item.method === "provider.chat");
+			const operationId = getOperationId(request?.params);
+			for (let seq = 1; seq <= count; seq++) {
+				transport.emit(
+					notification(operationId, seq, { type: "text.delta", text: `early-${seq}` }),
+				);
+			}
+			// Force the early frames into the buffer, not the same-batch microtask path.
+			await Promise.resolve();
+			expect(client.getDiagnostics().operations[0]?.state).toBe("accepting");
+			transport.acceptOperationRequest();
+			const operation = await operationPromise;
+			expect(client.getDiagnostics().operations[0]?.nextSeq).toBe(count + 1);
+			transport.emit(notification(operationId, count + 1, { type: "text.delta", text: "live" }));
+			transport.emit(
+				notification(operationId, count + 2, {
+					type: "done",
+					status: "completed",
+					stopReason: "end_turn",
+				}),
+			);
+			const events: ProviderStreamEvent[] = [];
+			for await (const event of operation.events()) events.push(event);
+			const expected: ProviderStreamEvent[] = [
+				...Array.from({ length: count }, (_, index) => ({
+					type: "text.delta" as const,
+					text: `early-${index + 1}`,
+				})),
+				{ type: "text.delta", text: "live" },
+				{ type: "done", status: "completed", stopReason: "end_turn" },
+			];
+			expect(events).toEqual(expected);
+			expect(
+				transport.notifications
+					.filter((item) => item.method === "provider.streamAck")
+					.map((item) => getRecord(item.params).throughSeq),
+			).toEqual(Array.from({ length: count + 1 }, (_, index) => index + 1));
+			expect(client.getDiagnostics()).toMatchObject({
+				activeOperations: 0,
+				queuedBytes: 0,
+				protocolErrors: 0,
+				lateEvents: 0,
+			});
+			expect(transport.killed).toHaveLength(0);
+		},
+	);
 
 	it("keeps buffered terminal reserve and drops frames after buffered done", async () => {
 		const { client, transport } = await setup({ window: { maxUnackedEvents: 1 } });

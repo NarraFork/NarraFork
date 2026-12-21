@@ -127,72 +127,75 @@ describe("text preview cache keys", () => {
 });
 
 describe("mixed action-card append cache locality", () => {
-	it.each([
-		"tool",
-		"search",
-		"generation",
-		"subagent",
-	])("append after a %s tail invalidates only that tail and the new card", async (tail) => {
-		const { segmentMessages } = await import("../message/message-segments");
-		const { adaptSegments } = await import("./segment-adapter");
-		const { measureCache } = await import("./measure-cache");
-		const { measureElementCached } = await import("./registry");
-		const tool = (id: string, name = "Read") => ({
-			type: "tool_use",
-			id,
-			name,
-			status: "success",
-			inputJson: { file_path: "a.ts", prompt: "inspect" },
-		});
-		const search = { type: "web_search", query: "layout", status: "completed" };
-		const generation = { type: "image_generation", status: "completed", width: 320, height: 160 };
-		const tails = { tool: tool("tail"), search, generation, subagent: tool("tail-agent", "Agent") };
-		function msg(id: string, contentJson: Record<string, unknown>[]) {
-			return rowWithElements(
-				{
-					id,
-					role: "assistant",
-					toolCalls: [],
-					parentToolUseId: null,
-				},
-				contentJson,
-			) as unknown as import("../narrator-panel-types").NarratorMsg;
-		}
-		const messages = [
-			msg("stable", [tool("read"), search, generation, tool("agent", "Agent")]),
-			msg("tail", [tails[tail as keyof typeof tails]]),
-		];
-		const adapt = (source: typeof messages) =>
-			adaptSegments(
-				segmentMessages(source) as unknown as import("./segment-adapter").AdapterSegment[],
-				{ lod: 5 },
-			);
-		const measure = (spec: import("./segment-adapter").ElementSpec) =>
-			measureElementCached(spec.kind, spec.data, 860, 5, spec.opts, spec.key, "stable-document");
-		measureCache.clear();
-		try {
-			const before = adapt(messages);
-			const measuredBefore = before.map(measure);
-			expect(measureCache.misses).toBe(5);
-			const after = adapt([...messages, msg("appended", [tool("new-tool")])]);
-			const measuredAfter = after.map(measure);
-			expect(measureCache.hits).toBe(4);
-			expect(measureCache.misses).toBe(7);
-			for (let i = 0; i < 4; i++) {
-				expect(after[i]).toEqual(before[i]);
-				expect(measuredAfter[i]).toBe(measuredBefore[i]);
+	it.each(["tool", "search", "generation", "subagent"])(
+		"append after a %s tail invalidates only that tail and the new card",
+		async (tail) => {
+			const { segmentMessages } = await import("../message/message-segments");
+			const { adaptSegments } = await import("./segment-adapter");
+			const { measureCache } = await import("./measure-cache");
+			const { measureElementCached } = await import("./registry");
+			const tool = (id: string, name = "Read") => ({
+				type: "tool_use",
+				id,
+				name,
+				status: "success",
+				inputJson: { file_path: "a.ts", prompt: "inspect" },
+			});
+			const search = { type: "web_search", query: "layout", status: "completed" };
+			const generation = { type: "image_generation", status: "completed", width: 320, height: 160 };
+			const tails = {
+				tool: tool("tail"),
+				search,
+				generation,
+				subagent: tool("tail-agent", "Agent"),
+			};
+			function msg(id: string, contentJson: Record<string, unknown>[]) {
+				return rowWithElements(
+					{
+						id,
+						role: "assistant",
+						toolCalls: [],
+						parentToolUseId: null,
+					},
+					contentJson,
+				) as unknown as import("../narrator-panel-types").NarratorMsg;
 			}
-			expect(before[4]?.opts).toMatchObject({ inRun: true, isLast: true });
-			expect(after[4]?.opts).toMatchObject({ inRun: true, isLast: false });
-			expect(measuredAfter[4]).not.toBe(measuredBefore[4]);
-			expect(after[5]?.opts).toMatchObject({ inRun: true, isLast: true });
-			expect(after.map(measure)).toEqual(measuredAfter);
-			expect(measureCache.misses).toBe(7);
-			expect(measureCache.hits).toBe(10);
-		} finally {
+			const messages = [
+				msg("stable", [tool("read"), search, generation, tool("agent", "Agent")]),
+				msg("tail", [tails[tail as keyof typeof tails]]),
+			];
+			const adapt = (source: typeof messages) =>
+				adaptSegments(
+					segmentMessages(source) as unknown as import("./segment-adapter").AdapterSegment[],
+					{ lod: 5 },
+				);
+			const measure = (spec: import("./segment-adapter").ElementSpec) =>
+				measureElementCached(spec.kind, spec.data, 860, 5, spec.opts, spec.key, "stable-document");
 			measureCache.clear();
-		}
-	});
+			try {
+				const before = adapt(messages);
+				const measuredBefore = before.map(measure);
+				expect(measureCache.misses).toBe(5);
+				const after = adapt([...messages, msg("appended", [tool("new-tool")])]);
+				const measuredAfter = after.map(measure);
+				expect(measureCache.hits).toBe(4);
+				expect(measureCache.misses).toBe(7);
+				for (let i = 0; i < 4; i++) {
+					expect(after[i]).toEqual(before[i]);
+					expect(measuredAfter[i]).toBe(measuredBefore[i]);
+				}
+				expect(before[4]?.opts).toMatchObject({ inRun: true, isLast: true });
+				expect(after[4]?.opts).toMatchObject({ inRun: true, isLast: false });
+				expect(measuredAfter[4]).not.toBe(measuredBefore[4]);
+				expect(after[5]?.opts).toMatchObject({ inRun: true, isLast: true });
+				expect(after.map(measure)).toEqual(measuredAfter);
+				expect(measureCache.misses).toBe(7);
+				expect(measureCache.hits).toBe(10);
+			} finally {
+				measureCache.clear();
+			}
+		},
+	);
 });
 
 describe("chat grouped-header cached measurements", () => {
@@ -1785,27 +1788,28 @@ describe("measureElementCached (integration)", () => {
 		measureCache.clear();
 	});
 
-	it.each([
-		1024, 4096,
-	])("rejects same-length sampled collisions in a %i-unit mutable system row", async (size) => {
-		const { measureCache } = await import("./measure-cache");
-		const { measureElement, measureElementCached } = await import("./registry");
-		const data = { kind: "info", text: "x".repeat(size) };
-		// The previous 512 samples all land on even offsets; keep the tail identical too.
-		const changed = "x\n".repeat(size / 2 - 1) + "xx";
-		expect(measureCache.signatureForText(changed)).toBe(measureCache.signatureForText(data.text));
-		const run = () => measureElementCached("system-text", data, 640, 5, undefined, "same", 1);
-		const old = run();
-		data.text = changed;
-		const fresh = measureElement("system-text", data, 640, 5);
-		const next = run();
-		expect(next.height).toBeGreaterThan(old.height);
-		expect(next).toEqual(fresh);
-		expect(run()).toBe(next);
-		expect(measureCache.misses).toBe(2);
-		expect(measureCache.hits).toBe(1);
-		expect(measureCache.size).toBe(1);
-	});
+	it.each([1024, 4096])(
+		"rejects same-length sampled collisions in a %i-unit mutable system row",
+		async (size) => {
+			const { measureCache } = await import("./measure-cache");
+			const { measureElement, measureElementCached } = await import("./registry");
+			const data = { kind: "info", text: "x".repeat(size) };
+			// The previous 512 samples all land on even offsets; keep the tail identical too.
+			const changed = "x\n".repeat(size / 2 - 1) + "xx";
+			expect(measureCache.signatureForText(changed)).toBe(measureCache.signatureForText(data.text));
+			const run = () => measureElementCached("system-text", data, 640, 5, undefined, "same", 1);
+			const old = run();
+			data.text = changed;
+			const fresh = measureElement("system-text", data, 640, 5);
+			const next = run();
+			expect(next.height).toBeGreaterThan(old.height);
+			expect(next).toEqual(fresh);
+			expect(run()).toBe(next);
+			expect(measureCache.misses).toBe(2);
+			expect(measureCache.hits).toBe(1);
+			expect(measureCache.size).toBe(1);
+		},
+	);
 
 	it("checks raw markdown and nested detail source, even with unchanged revision and height", async () => {
 		const { measureElement, measureElementCached } = await import("./registry");

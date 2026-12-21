@@ -118,6 +118,8 @@ preflight（固定 NF tag SHA、版本、changelog、基线与 peer action/pin/�
 
 ### 平台与严格构建
 
+仅发布流程传入精确 `checkout-ref` 时，复用 CI 才会在 Vite 构建前准备历史目标声明的静态资源。目标提交须同时声明 `prepare:<name>` 命令 `bun scripts/prepare-<name>-assets.ts` 并提供 `vendor/<name>/version.json`。CI 直接调用目标脚本，失败即停止；普通 PR 不执行该步骤。各平台复用这份前端产物，仍由目标提交自己的严格构建校验入口文件。
+
 Linux/Windows 三种 target（x64、x64-baseline、arm64）在 Ubuntu 24.04 交叉编译；macOS x64/arm64 在对应 macOS runner 编译并使用系统 codesign。每个平台独立 checkout。使用 `--release-ci` 构建时，Bun/commit、原生库完整性、macOS 签名、sidecar/checksum 都必须有效，并禁止隐式从旧 `dist/` 寻找 patch 基线。
 
 原生 smoke 运行下载的原始二进制，不重编、不补签；临时 HOME/数据库、loopback 端口、`--no-auto-resume`，关闭隔离实例的 VNet/UDP，验证启动、内嵌前端、数据库、watcher 和 PTY；smoke 的设置关闭本机执行器（`workspace.localExecutor: false`），终端走直接 PTY，不会派生越出本次进程树的守护进程。baseline target 在现代 x64 runner 上运行成功不等于已在无 AVX2 的旧 CPU 上验证。macOS 仅 ad-hoc 签名，不包含 Developer ID/公证；Windows 不包含 Authenticode。

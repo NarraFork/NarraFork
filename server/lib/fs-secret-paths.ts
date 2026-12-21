@@ -251,6 +251,26 @@ export function isSecretUserPath(absPath: string, home: string): boolean {
 	return matchesSecretUserPath(physicalOrLexicalPath(home), physicalOrLexicalPath(absPath));
 }
 
+/** A recursive deletion must not remove a credential store, including via a linked root. */
+export function overlapsProtectedSecretTree(path: string, userHome: string): boolean {
+	const target = physicalOrLexicalPath(path);
+	const platformHome = physicalOrLexicalPath(narraforkDir);
+	if (isInsidePath(target, platformHome) || isSecretPlatformPath(path)) return true;
+	// A protected file or directory itself may be a symlink into the tree being removed.
+	const protectedRoots = [
+		...[...SECRET_HOME_FILES, ...SECRET_HOME_PREFIXES, ...SECRET_HOME_DIRS].map((name) =>
+			resolve(platformHome, name),
+		),
+		...SECRET_USER_DIRS.map((name) => resolve(userHome, name)),
+	];
+	return protectedRoots.some((root) => {
+		const physical = physicalOrLexicalPath(root);
+		return (
+			isInsidePath(target, physical) || isInsidePath(physical, target) || isInsidePath(root, path)
+		);
+	});
+}
+
 /** Message used by both routes, so the two cannot describe the refusal differently. */
 export const SECRET_PATH_REFUSAL = "This file is not readable through the file API";
 

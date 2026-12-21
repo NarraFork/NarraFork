@@ -35,8 +35,8 @@ import {
 import type { ExecutionPermissionRule, ExecutionTargetContext } from "./execution-policy/types";
 import {
 	normalizePermissionRuleInput,
-	PermissionRuleConflictError,
 	permissionPolicyChanges,
+	PermissionRuleConflictError,
 	permissionRuleConflictKey,
 	permissionRuleService,
 } from "./permission-rule-service";
@@ -113,6 +113,8 @@ export interface PreparedPermissionRuleRequest {
 	automatic: boolean;
 	rule: ExecutionPermissionRule;
 	contextRevision: string;
+	/** Bounded policy sources of this exact proposal, for routing live revocations only. */
+	inheritedNarratorIds: readonly string[];
 }
 export class PermissionRuleRequestError extends AppError {
 	constructor(message: string) {
@@ -175,6 +177,20 @@ async function loadIdentity(narratorId: string) {
 function loadIdentityInTransaction(narratorId: string, tx: Pick<typeof db, "select">) {
 	return validateIdentity(identityQuery(narratorId, tx).get());
 }
+/** The same bounded comparison at approval, invalidation, and final commit. The target
+ * is the execution identity frozen for the proposal, not a new device selection. */
+export function permissionRuleContextRevisionNow(
+	narratorId: string,
+	context: ExecutionTargetContext,
+	store: Pick<typeof db, "select"> = db,
+): string {
+	return hash({
+		narrator: loadIdentityInTransaction(narratorId, store),
+		target: executionTargetContextKey(context),
+		policy: executionPolicyRevision(executionPolicyRepository.loadNow(narratorId, store)),
+		settingsRevision: getSettingsRevision(),
+	});
+}
 async function liveRevision(
 	identity: PermissionRuleRequestIdentity,
 	context: ExecutionTargetContext,
@@ -188,6 +204,7 @@ async function liveRevision(
 	const policy = executionPolicyRepository.loadNow(identity.narratorId);
 	return {
 		narrator,
+		inheritedNarratorIds: policy.inheritedNarratorIds ?? [identity.narratorId],
 		revision: hash({
 			narrator,
 			target: executionTargetContextKey(current),
@@ -321,7 +338,15 @@ export async function preparePermissionRuleRequest(
 			"Request identity reused with a different proposal or context",
 		);
 	}
-	return { requestId, proposalHash, input, automatic, rule, contextRevision: state.revision };
+	return {
+		requestId,
+		proposalHash,
+		input,
+		automatic,
+		rule,
+		contextRevision: state.revision,
+		inheritedNarratorIds: state.inheritedNarratorIds,
+	};
 }
 
 /** Confirm is a candidate only. No receipt exists until the loop completes normally. */
@@ -450,6 +475,8 @@ export interface PermissionRuleRequestTerminal {
 	attempt: number;
 	status: "failed" | "cancelled";
 	reason: string;
+	/** The live approval gate owns the pending call; executor cleanup owns only the audit. */
+	closePendingTool?: boolean;
 }
 
 /** Exact-attempt terminal CAS. Does not invent a decision source or rewrite applied receipts. */
@@ -468,7 +495,7 @@ export function terminatePermissionRuleRequest(terminal: PermissionRuleRequestTe
 			.get();
 		// A delayed completion belonging to an older attempt must not finish a retry.
 		if (!call || call.attempt !== terminal.attempt) return false;
-		return (
+		const changed =
 			tx
 				.update(permissionRuleRequests)
 				.set({
@@ -485,8 +512,21 @@ export function terminatePermissionRuleRequest(terminal: PermissionRuleRequestTe
 					),
 				)
 				.returning({ id: permissionRuleRequests.id })
-				.all().length === 1
-		);
+				.all().length === 1;
+		if (changed && terminal.closePendingTool) {
+			tx.update(narratorToolCalls)
+				.set({ status: "fail", errorMessage: terminal.reason.slice(0, 1000) })
+				.where(
+					and(
+						eq(narratorToolCalls.id, terminal.toolCallId),
+						eq(narratorToolCalls.narratorId, terminal.narratorId),
+						eq(narratorToolCalls.executionAttempt, terminal.attempt),
+						eq(narratorToolCalls.status, "pending"),
+					),
+				)
+				.run();
+		}
+		return changed;
 	});
 }
 
@@ -822,12 +862,7 @@ async function consumeBoundPermissionRuleRequest(
 		assertMutablePolicy(
 			resolveNarratorRuntimePolicyNow(identity.narratorId, identity.actingUserId ?? null, tx),
 		);
-		const commitRevision = hash({
-			narrator: loadIdentityInTransaction(identity.narratorId, tx),
-			target: executionTargetContextKey(context),
-			policy: executionPolicyRevision(executionPolicyRepository.loadNow(identity.narratorId, tx)),
-			settingsRevision: getSettingsRevision(),
-		});
+		const commitRevision = permissionRuleContextRevisionNow(identity.narratorId, context, tx);
 		if (commitRevision !== row.contextRevision)
 			throw new PermissionRuleRequestError("Authorization context changed before commit");
 		const table = {

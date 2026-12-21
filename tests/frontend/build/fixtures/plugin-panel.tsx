@@ -1,8 +1,8 @@
 import { Button } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
 import React, { useState } from "react";
-import { jsx } from "react/jsx-runtime";
 import { createRoot } from "react-dom/client";
+import { jsx } from "react/jsx-runtime";
 
 function Panel() {
 	const [opened, { toggle }] = useDisclosure(false);

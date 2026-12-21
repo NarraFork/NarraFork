@@ -26,8 +26,8 @@ import type { CredentialNetwork } from "@shared/credential-network";
 import {
 	type Credential,
 	type CredentialStore,
-	type GroupSecrets,
 	getCredentialStore,
+	type GroupSecrets,
 	type KeyPart,
 	resetCredentialStoresForTests,
 } from "./credential-store";

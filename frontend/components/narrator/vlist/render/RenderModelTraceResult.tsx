@@ -5,8 +5,8 @@ import type { ModelTraceResultBlock } from "@shared/modeltrace-result";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
-	MODELTRACE_LAYOUT as C,
 	hasIncompleteCalibration,
+	MODELTRACE_LAYOUT as C,
 	modelTraceRowHeight,
 } from "../measure/measure-modeltrace-result";
 import type { MeasuredElement, PreparedFixedBlock } from "../prepared-block";
@@ -192,7 +192,7 @@ export function RenderModelTraceResult({
 					const description = [label, attempt, slot.text].filter(Boolean).join(" · ");
 					return (
 						<Text
-							// biome-ignore lint/suspicious/noArrayIndexKey: fixed protocol slots never reorder
+							// fixed protocol slots never reorder
 							key={index + 1}
 							data-modeltrace-sample-state={slot.state}
 							fz={11}

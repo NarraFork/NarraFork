@@ -47,9 +47,8 @@ function fire(type: string, clientY: number, pointerId = 1) {
 
 describe("bottom spacing drag store", () => {
 	test("default-off ignores drag even with legacy saved spacing", async () => {
-		const { resetBottomSpacingStoreForTest, startBottomSpacingResize } = await import(
-			"./useResizableBottomSpacing"
-		);
+		const { resetBottomSpacingStoreForTest, startBottomSpacingResize } =
+			await import("./useResizableBottomSpacing");
 		localStorage.setItem("narrafork_narrator_bottom_spacing", "80");
 		resetBottomSpacingStoreForTest(80);
 		let prevented = false;
@@ -68,9 +67,8 @@ describe("bottom spacing drag store", () => {
 	});
 
 	test("disabling during a drag cancels subsequent movement", async () => {
-		const { resetBottomSpacingStoreForTest, startBottomSpacingResize } = await import(
-			"./useResizableBottomSpacing"
-		);
+		const { resetBottomSpacingStoreForTest, startBottomSpacingResize } =
+			await import("./useResizableBottomSpacing");
 		resetBottomSpacingStoreForTest(30);
 		localStorage.setItem("narrafork_narrator_bottom_spacing_resize", "true");
 		startBottomSpacingResize({ clientY: 100, pointerId: 1, preventDefault: () => {} });
@@ -118,9 +116,8 @@ describe("bottom spacing drag store", () => {
 		}
 	});
 	test("starts at zero and permits a zero-height spacer", async () => {
-		const { BOTTOM_SPACING_CONSTANTS, resetBottomSpacingStoreForTest } = await import(
-			"./useResizableBottomSpacing"
-		);
+		const { BOTTOM_SPACING_CONSTANTS, resetBottomSpacingStoreForTest } =
+			await import("./useResizableBottomSpacing");
 		resetBottomSpacingStoreForTest();
 		expect(BOTTOM_SPACING_CONSTANTS.DEFAULT_SPACING).toBe(0);
 		expect(BOTTOM_SPACING_CONSTANTS.MIN_SPACING).toBe(0);
@@ -153,9 +150,8 @@ describe("bottom spacing drag store", () => {
 	});
 
 	test("reset clears an active drag's listeners and body styles", async () => {
-		const { resetBottomSpacingStoreForTest, startBottomSpacingResize } = await import(
-			"./useResizableBottomSpacing"
-		);
+		const { resetBottomSpacingStoreForTest, startBottomSpacingResize } =
+			await import("./useResizableBottomSpacing");
 		resetBottomSpacingStoreForTest(20);
 		localStorage.setItem("narrafork_narrator_bottom_spacing_resize", "true");
 		startBottomSpacingResize({ clientY: 100, pointerId: 7, preventDefault: () => {} });

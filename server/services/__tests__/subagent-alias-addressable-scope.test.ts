@@ -21,9 +21,8 @@ const realDb = { ...(await import("../../db")) };
 mock.module("../../db", () => ({ ...realDb, db, sqlite }));
 
 const aliases = await import("../subagent-alias");
-const { resolveSubagentTargets, resolveAgentLifecycleTarget } = await import(
-	"../agent-communication"
-);
+const { resolveSubagentTargets, resolveAgentLifecycleTarget } =
+	await import("../agent-communication");
 const { resolveAwaitAgentNarratorIds } = await import("../await-agent-resolution");
 
 afterAll(async () => {

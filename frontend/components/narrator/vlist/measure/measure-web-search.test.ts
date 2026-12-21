@@ -87,9 +87,8 @@ describe("measureWebSearch", () => {
 	});
 
 	it("reserves an extra loader lane while searching (narrower text area)", async () => {
-		const { measureWebSearch, webSearchChromeLeft, MEASURE_WEB_SEARCH_CONSTANTS } = await import(
-			"./measure-web-search"
-		);
+		const { measureWebSearch, webSearchChromeLeft, MEASURE_WEB_SEARCH_CONSTANTS } =
+			await import("./measure-web-search");
 		const c = MEASURE_WEB_SEARCH_CONSTANTS;
 		// Searching lane is wider (icon + gap + loader + gap) than completed (icon + gap).
 		expect(webSearchChromeLeft(true)).toBe(

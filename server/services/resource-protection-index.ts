@@ -7,8 +7,8 @@ import {
 	type ProtectionSource,
 	protectionSources,
 	protectionTables,
-	type ReceiptProjectionProgress,
 	receiptProjectionPrefix,
+	type ReceiptProjectionProgress,
 } from "../db/resource-protection-index";
 import { readNativeRows } from "../db/worker-read";
 import { localPathSemantics } from "../lib/agent/execution/path-semantics";
@@ -244,14 +244,18 @@ export function createResourceProtectionIndex(database: Database, receiptDirecto
 		let removed = 0;
 		database.transaction(() => {
 			removed += database
-				.query(`DELETE FROM resource_protection_paths WHERE source = 'chapter'
+				.query(
+					`DELETE FROM resource_protection_paths WHERE source = 'chapter'
 				AND source_id IN (SELECT source_id FROM resource_protection_paths
-					WHERE source = 'chapter' LIMIT ?)`)
+					WHERE source = 'chapter' LIMIT ?)`,
+				)
 				.run(PAGE).changes;
 			removed += database
-				.query(`DELETE FROM resource_protection_sources WHERE source = 'chapter'
+				.query(
+					`DELETE FROM resource_protection_sources WHERE source = 'chapter'
 				AND source_id IN (SELECT source_id FROM resource_protection_sources
-					WHERE source = 'chapter' LIMIT ?)`)
+					WHERE source = 'chapter' LIMIT ?)`,
+				)
 				.run(PAGE).changes;
 		})();
 		if (removed === 0) chapterSourcePurged = true;
@@ -510,9 +514,11 @@ export function createResourceProtectionIndex(database: Database, receiptDirecto
 				.run(source, id);
 			for (const [slot, row] of rows.entries())
 				database
-					.query(`INSERT INTO resource_protection_paths
+					.query(
+						`INSERT INTO resource_protection_paths
 				(source, source_id, slot, device_id, canonical_path, repository_key, shadow_key, scope_project_id, alias_sensitive, claim_json)
-				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+				VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+					)
 					.run(
 						source,
 						id,
@@ -588,8 +594,10 @@ export function createResourceProtectionIndex(database: Database, receiptDirecto
 				.get(filePath) as { revision: number; dirty: number } | null;
 			if (state && !state.dirty) return null;
 			database
-				.query(`INSERT INTO resource_protection_sources (source, source_id)
-			VALUES ('receipt', ?) ON CONFLICT DO NOTHING`)
+				.query(
+					`INSERT INTO resource_protection_sources (source, source_id)
+			VALUES ('receipt', ?) ON CONFLICT DO NOTHING`,
+				)
 				.run(filePath);
 			return state?.revision ?? 1;
 		})();
@@ -626,18 +634,22 @@ export function createResourceProtectionIndex(database: Database, receiptDirecto
 			const cursor =
 				receiptProjectionPrefix + JSON.stringify({ ...progress, after: state.source_id });
 			const result = database
-				.query(`UPDATE resource_protection_sources
+				.query(
+					`UPDATE resource_protection_sources
 				SET cursor = ?, revision = revision + 1
 				WHERE source = 'receipt' AND source_id = '' AND cursor = ? AND complete = 0
 				AND EXISTS (SELECT 1 FROM resource_protection_sources
-					WHERE source = 'receipt' AND source_id = ? AND revision = ? AND dirty = ?)`)
+					WHERE source = 'receipt' AND source_id = ? AND revision = ? AND dirty = ?)`,
+				)
 				.run(cursor, expectedCursor, state.source_id, state.revision, state.dirty);
 			if (result.changes !== 1) throw new Error("Receipt projection cursor or pin changed");
 			expectedCursor = cursor;
 		};
 		const states = database
-			.query(`SELECT source_id, revision, dirty FROM resource_protection_sources
-			WHERE source = 'receipt' AND source_id > ? ORDER BY source_id LIMIT ?`)
+			.query(
+				`SELECT source_id, revision, dirty FROM resource_protection_sources
+			WHERE source = 'receipt' AND source_id > ? ORDER BY source_id LIMIT ?`,
+			)
 			.all(progress.after, PAGE) as { source_id: string; revision: number; dirty: number }[];
 		for (const state of states) {
 			check(deadline, signal);
@@ -648,10 +660,12 @@ export function createResourceProtectionIndex(database: Database, receiptDirecto
 				continue;
 			}
 			const saved = database
-				.query(`SELECT ${smallText("claim_json", MAX_ROW_BYTES)} AS claim_json,
+				.query(
+					`SELECT ${smallText("claim_json", MAX_ROW_BYTES)} AS claim_json,
 				${smallText("device_id", 256)} AS device_id, ${smallText("canonical_path")} AS canonical_path
 				FROM resource_protection_paths WHERE source = 'receipt' AND source_id = ?
-				ORDER BY slot LIMIT ?`)
+				ORDER BY slot LIMIT ?`,
+				)
 				.all(state.source_id, PAGE + 1) as {
 				claim_json: string;
 				device_id: string;
@@ -704,9 +718,11 @@ export function createResourceProtectionIndex(database: Database, receiptDirecto
 		check(deadline, signal);
 		if (states.length < PAGE) {
 			const result = database
-				.query(`UPDATE resource_protection_sources
+				.query(
+					`UPDATE resource_protection_sources
 				SET cursor = ?, complete = ?, revision = revision + 1
-				WHERE source = 'receipt' AND source_id = '' AND cursor = ? AND complete = 0`)
+				WHERE source = 'receipt' AND source_id = '' AND cursor = ? AND complete = 0`,
+				)
 				.run(progress.cursor, progress.complete, expectedCursor);
 			if (result.changes !== 1) throw new Error("Receipt projection cursor changed");
 		}
@@ -801,10 +817,12 @@ export function createResourceProtectionIndex(database: Database, receiptDirecto
 			}
 		}
 		database
-			.query(`UPDATE resource_protection_sources SET complete = 1, revision = revision + 1
+			.query(
+				`UPDATE resource_protection_sources SET complete = 1, revision = revision + 1
 			WHERE source = 'receipt' AND source_id = '' AND complete = 0
 			AND NOT EXISTS (SELECT 1 FROM resource_protection_sources
-				WHERE dirty = 1 AND source = 'receipt' AND source_id != '' LIMIT 1)`)
+				WHERE dirty = 1 AND source = 'receipt' AND source_id != '' LIMIT 1)`,
+			)
 			.run();
 	}
 
@@ -856,9 +874,11 @@ export function createResourceProtectionIndex(database: Database, receiptDirecto
 			database.transaction(() => {
 				for (const { id } of ids)
 					database
-						.query(`INSERT INTO resource_protection_sources (source, source_id)
+						.query(
+							`INSERT INTO resource_protection_sources (source, source_id)
 					VALUES (?, ?) ON CONFLICT(source, source_id) DO UPDATE
-					SET revision = revision + 1, dirty = 1`)
+					SET revision = revision + 1, dirty = 1`,
+						)
 						.run(source, id);
 				database
 					.query(
@@ -1326,12 +1346,9 @@ async function readProductionProtectionClaims(
 	includeLegacyReceipts = true,
 ) {
 	try {
-		const result = await (await productionIndex()).read(
-			targets,
-			deadline,
-			signal,
-			includeLegacyReceipts,
-		);
+		const result = await (
+			await productionIndex()
+		).read(targets, deadline, signal, includeLegacyReceipts);
 		if (!result.complete) await warnUnavailable(new Error("Protection index bootstrap incomplete"));
 		return {
 			complete: result.complete,

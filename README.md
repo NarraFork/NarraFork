@@ -110,6 +110,8 @@ bun run start
 
 启动过程会执行数据库迁移，再启动服务。默认访问地址为 `http://localhost:7778`；如果修改了端口，以启动日志为准。
 
+服务端直连 HTTPS 时，符合条件的无请求体 GET、HEAD 优先使用 HTTP/2。自动跟随重定向时，只有运行时已启用原生协商或请求允许重试，才会优先使用 HTTP/2。代理请求、模型 POST 和上传仍使用 HTTP/1.1。遇到兼容性问题，可在启动前设置 `NARRAFORK_OUTBOUND_HTTP2=0` 关闭出站优选，不影响服务监听。
+
 ### 完成第一次任务
 
 1. 打开页面并注册账号；首个注册用户成为管理员。
@@ -141,11 +143,11 @@ bun run dev:all
 常用检查：
 
 ```sh
-# 代码风格与静态检查
-bunx @biomejs/biome check .
+# 全仓 lint 和格式检查；用 bun run format 格式化全仓，或用 bun fmt <文件> 格式化单个文件
+bun run check
 
-# TypeScript 类型检查
-bunx tsgo --noEmit
+# TypeScript 类型检查（原生命令：bun check --no-script）
+bun run typecheck
 
 # 隔离运行测试
 bun run test

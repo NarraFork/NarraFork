@@ -1,5 +1,5 @@
-import { userPreferencesQueryKey } from "../../hooks/useUserPreferences";
-import { confirmAuthUser, getAuthSnapshot } from "../../lib/api/client";
+import { MantineProvider } from "@mantine/core";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 /**
  * Browser fixture for the typography-dock overflow regression.
  *
@@ -10,12 +10,11 @@ import { confirmAuthUser, getAuthSnapshot } from "../../lib/api/client";
  * real Chromium, which is the only place a shrink-to-fit box that escapes its
  * scroll container is observable.
  */
-
-import { MantineProvider } from "@mantine/core";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createInstance } from "i18next";
 import { createRoot } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
+import { userPreferencesQueryKey } from "../../hooks/useUserPreferences";
+import { confirmAuthUser, getAuthSnapshot } from "../../lib/api/client";
 import { appearanceStore } from "../../lib/appearance-preference-store";
 import chatTranslations from "../../locales/en/chat.json";
 import commonTranslations from "../../locales/en/common.json";

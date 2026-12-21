@@ -244,8 +244,7 @@ describe("structured output", () => {
 		replies.push({ text: "", structured: { optimizedPrompt: "写一个登录页面。" } });
 		await optimize("写个登录页");
 		const format = calls[0]?.extraOptions?.responseFormat as
-			| { type: string; name: string; schema: Record<string, unknown> }
-			| undefined;
+			{ type: string; name: string; schema: Record<string, unknown> } | undefined;
 		expect(format?.type).toBe("json_schema");
 		expect(format?.name).toBe("prompt_optimize_result");
 		expect(format?.schema.additionalProperties).toBe(false);
@@ -423,8 +422,7 @@ describe("reasoningSummary passthrough", () => {
 		replies.push({ text: "", structured: { optimizedPrompt: "写一个登录页面。" } });
 		await optimize("写个登录页");
 		const format = calls[0]?.extraOptions?.responseFormat as
-			| { schema: { required: string[]; properties: Record<string, unknown> } }
-			| undefined;
+			{ schema: { required: string[]; properties: Record<string, unknown> } } | undefined;
 		expect(format?.schema.required).toEqual(["optimizedPrompt", "reasoningSummary"]);
 		expect(format?.schema.properties).toHaveProperty("reasoningSummary");
 	});

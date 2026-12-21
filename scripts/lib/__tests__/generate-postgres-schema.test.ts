@@ -77,41 +77,33 @@ describe("controlled constant expression indexes and text length", () => {
 export const t = sqliteTable("t", { id: text("id"), payload: text("payload", { mode: "json" }) }, (table) => [
   uniqueIndex("singleton").on(${term}).where(sql\`\${table.id} IS NOT NULL\`),
 ]);`;
-	test.each([
-		"1",
-		"(1)",
-		"(( 1 ))",
-	])("preserves the constant %s separately from columns", (value) => {
-		const result = generatePostgresSchema(fixture(`sql\`${value}\``));
-		expect(result.coverage.tables[0].indexes[0]).toEqual({
-			name: "singleton",
-			columns: [],
-			expression: "1",
-			unique: true,
-			predicate: '"id" IS NOT NULL',
-		});
-		expect(result.source).toContain('uniqueIndex("singleton").on(sql.raw("(1)"))');
-		expect(result.coverage.tables[0].indexes[0].emitAsUniqueConstraint).toBeUndefined();
-	});
-	test.each([
-		"2",
-		"1+0",
-		"true",
-		"'1'",
-		"abs(1)",
-		"1); DROP TABLE t; --",
-		"(1",
-		"1)",
-	])("rejects arbitrary index expression %s", (value) => {
-		expect(reasons(fixture(`sql\`${value}\``)).join(" ")).toContain("unsupported index expression");
-	});
-	test.each([
-		'sql.raw("(1)")',
-		"sql`1`, table.id",
-		`sql\`\${table.id}\``,
-		"other`1`",
-	])("rejects unsupported index term %s", (value) =>
-		expect(reasons(fixture(value)).length).toBeGreaterThan(0));
+	test.each(["1", "(1)", "(( 1 ))"])(
+		"preserves the constant %s separately from columns",
+		(value) => {
+			const result = generatePostgresSchema(fixture(`sql\`${value}\``));
+			expect(result.coverage.tables[0].indexes[0]).toEqual({
+				name: "singleton",
+				columns: [],
+				expression: "1",
+				unique: true,
+				predicate: '"id" IS NOT NULL',
+			});
+			expect(result.source).toContain('uniqueIndex("singleton").on(sql.raw("(1)"))');
+			expect(result.coverage.tables[0].indexes[0].emitAsUniqueConstraint).toBeUndefined();
+		},
+	);
+	test.each(["2", "1+0", "true", "'1'", "abs(1)", "1); DROP TABLE t; --", "(1", "1)"])(
+		"rejects arbitrary index expression %s",
+		(value) => {
+			expect(reasons(fixture(`sql\`${value}\``)).join(" ")).toContain(
+				"unsupported index expression",
+			);
+		},
+	);
+	test.each(['sql.raw("(1)")', "sql`1`, table.id", `sql\`\${table.id}\``, "other`1`"])(
+		"rejects unsupported index term %s",
+		(value) => expect(reasons(fixture(value)).length).toBeGreaterThan(0),
+	);
 	test("a constant index cannot be promoted to cover an FK column", () => {
 		const source =
 			fixture("sql`1`").replace(`.where(sql\`\${table.id} IS NOT NULL\`)`, "") +

@@ -223,66 +223,58 @@ afterAll(() => {
 });
 
 describe("codex routes validation", () => {
-	it.each([
-		true,
-		false,
-	])("accepts useCreditQuota=%s and forwards the validated patch", async (useCreditQuota) => {
-		const fields = { displayName: "Credit account", priority: 1.5, useCreditQuota };
-		const res = await app.request("/credentials/credit-account", {
-			method: "PATCH",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify(fields),
-		});
-		expect(res.status).toBe(200);
-		expect(codexCredentialUpdates).toEqual([{ id: "credit-account", fields }]);
-	});
+	it.each([true, false])(
+		"accepts useCreditQuota=%s and forwards the validated patch",
+		async (useCreditQuota) => {
+			const fields = { displayName: "Credit account", priority: 1.5, useCreditQuota };
+			const res = await app.request("/credentials/credit-account", {
+				method: "PATCH",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify(fields),
+			});
+			expect(res.status).toBe(200);
+			expect(codexCredentialUpdates).toEqual([{ id: "credit-account", fields }]);
+		},
+	);
 
-	it.each([
-		{},
-		{ displayName: "Renamed" },
-		{ priority: -2 },
-	])("preserves optional patch fields %j", async (fields) => {
-		const res = await app.request("/credentials/credit-account", {
-			method: "PATCH",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify(fields),
-		});
-		expect(res.status).toBe(200);
-		expect(codexCredentialUpdates).toEqual([{ id: "credit-account", fields }]);
-	});
+	it.each([{}, { displayName: "Renamed" }, { priority: -2 }])(
+		"preserves optional patch fields %j",
+		async (fields) => {
+			const res = await app.request("/credentials/credit-account", {
+				method: "PATCH",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify(fields),
+			});
+			expect(res.status).toBe(200);
+			expect(codexCredentialUpdates).toEqual([{ id: "credit-account", fields }]);
+		},
+	);
 
-	it.each([
-		["true"],
-		["false"],
-		[1],
-		[0],
-		[null],
-		[[]],
-		[{}],
-	])("rejects non-boolean useCreditQuota=%j without mutating manager", async (useCreditQuota) => {
-		const res = await app.request("/credentials/credit-account", {
-			method: "PATCH",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ useCreditQuota }),
-		});
-		expect(res.status).toBe(400);
-		expect(codexCredentialUpdates).toEqual([]);
-	});
+	it.each([["true"], ["false"], [1], [0], [null], [[]], [{}]])(
+		"rejects non-boolean useCreditQuota=%j without mutating manager",
+		async (useCreditQuota) => {
+			const res = await app.request("/credentials/credit-account", {
+				method: "PATCH",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ useCreditQuota }),
+			});
+			expect(res.status).toBe(400);
+			expect(codexCredentialUpdates).toEqual([]);
+		},
+	);
 
-	it.each([
-		{ displayName: 123 },
-		{ displayName: null },
-		{ priority: "2" },
-		{ priority: null },
-	])("rejects malformed legacy patch fields %j", async (fields) => {
-		const res = await app.request("/credentials/credit-account", {
-			method: "PATCH",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify(fields),
-		});
-		expect(res.status).toBe(400);
-		expect(codexCredentialUpdates).toEqual([]);
-	});
+	it.each([{ displayName: 123 }, { displayName: null }, { priority: "2" }, { priority: null }])(
+		"rejects malformed legacy patch fields %j",
+		async (fields) => {
+			const res = await app.request("/credentials/credit-account", {
+				method: "PATCH",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify(fields),
+			});
+			expect(res.status).toBe(400);
+			expect(codexCredentialUpdates).toEqual([]);
+		},
+	);
 
 	it("rejects non-finite JSON priority without mutating manager", async () => {
 		const res = await app.request("/credentials/credit-account", {

@@ -35,6 +35,7 @@ import { openCommunicationRecipient } from "./communication-navigation";
 import type { MeasuredSubagent } from "./measure/measure-subagent";
 import { isRunningStatus, type MeasuredToolCall } from "./measure/measure-tool-call";
 import type { MeasuredTraceRow } from "./measure/measure-tool-run";
+import { renderElement, resolveRenderExtra } from "./render-registry";
 import { CaretFiller } from "./render/caret-filler";
 import type { AskInPassingPendingInteraction } from "./render/RenderAskInPassing";
 import type {
@@ -44,11 +45,8 @@ import type {
 } from "./render/RenderSystemText";
 import type { ContentTargetResolver } from "./render/RenderToolCall";
 import type { TraceRowInteractionSlot } from "./render/RenderToolRun";
-import { renderElement, resolveRenderExtra } from "./render-registry";
 import { renderLabelsForKind, type VListRenderLabels } from "./useVListLabels";
 import type { UseVListToolDetailsResult } from "./useVListToolDetails";
-import { VListContentViewHost, type VListViewControls } from "./VListContentViewHost";
-import { VListRowInteraction } from "./VListRowInteraction";
 import type { VListCompactRowActions } from "./vlist-compact-bridge";
 import {
 	resolvePrimaryViewTarget,
@@ -59,16 +57,16 @@ import type { VListToolDetailRef } from "./vlist-data-source";
 import { resolveVListEditorWidth } from "./vlist-edit-target";
 import {
 	ownerRequestKey,
-	type RowInteraction,
-	type RowToggles,
 	resolveItemViewTargets,
 	resolveTraceRowCardData,
+	type RowInteraction,
+	type RowToggles,
 	TOGGLEABLE_CARD_KINDS,
 	TRACE_KINDS,
 } from "./vlist-exact-row-state";
 import {
-	type InjectionNavigation,
 	injectInjectionBubbleChrome,
+	type InjectionNavigation,
 	resolveInjectionOpener,
 } from "./vlist-injection-header";
 import { VListInteractionRowBoundsContext } from "./vlist-interaction-admission-context";
@@ -82,6 +80,8 @@ import {
 	injectUserBubbleHeader,
 	injectUserBubbleIsSelf,
 } from "./vlist-user-bubble-header";
+import { VListContentViewHost, type VListViewControls } from "./VListContentViewHost";
+import { VListRowInteraction } from "./VListRowInteraction";
 
 /**
  * Shell-runnable tools whose execution can be interrupted mid-flight.
@@ -421,6 +421,9 @@ export const ExactRow = memo(
 			[mermaidViewMemory],
 		);
 		const extra = resolveRenderExtra(item.spec);
+		// Only the top-level card belongs to the list's decorative frame.
+		// Nested drill-down cards keep their own border and divider.
+		if (item.spec.cardRun) extra.sharedFrame = true;
 		const translationSource = item.spec.reasoningTranslationSources?.[0];
 		if (translationSource) extra.reasoningTranslationSource = translationSource;
 		if (item.spec.reasoningTranslationEvidence)
@@ -1057,9 +1060,11 @@ export const ExactRow = memo(
 					// uncovers content that should still be hidden. Height-neutral (a data
 					// attribute), and never threaded through spec.opts.
 					data-nf-row-body={item.spec.key}
+					data-nf-card-run={item.spec.cardRun}
 					style={{
 						width: contentWidth,
 						margin: "0 auto",
+						...(item.spec.cardRun ? { position: "relative" } : {}),
 						...(isDynamic ? { minHeight: height } : { height, overflow: "hidden" }),
 					}}
 				>
@@ -1083,6 +1088,23 @@ export const ExactRow = memo(
 							)}
 						</MermaidViewRowScopeContext.Provider>
 					</VListInteractionRowBoundsContext.Provider>
+					{/* A published tail has no divider slot. Paint over its last
+					    pixel instead of growing the row when a neighbour arrives. */}
+					{item.spec.cardRun === "joined" ? (
+						<div
+							aria-hidden
+							data-nf-run-divider
+							style={{
+								position: "absolute",
+								bottom: 0,
+								left: 0,
+								right: 0,
+								height: 1,
+								background: "var(--mantine-color-default-border)",
+								pointerEvents: "none",
+							}}
+						/>
+					) : null}
 				</div>
 				{/* The extended part of the hit box (the gap below this row) carries no
 				    text of its own, so a drag-selection crossing it would still fail to
@@ -1112,6 +1134,7 @@ export const ExactRow = memo(
 		prev.item.measured === next.item.measured &&
 		prev.item.spec.key === next.item.spec.key &&
 		prev.item.spec.kind === next.item.spec.kind &&
+		prev.item.spec.cardRun === next.item.spec.cardRun &&
 		prev.item.spec.opts === next.item.spec.opts &&
 		prev.item.spec.reasoningTranslationSources === next.item.spec.reasoningTranslationSources &&
 		prev.item.spec.reasoningTranslationEvidence === next.item.spec.reasoningTranslationEvidence &&

@@ -24,8 +24,8 @@
  * was introduced to avoid. So the Vite plugin `load()`s THIS path and swaps the
  * body for a precomputed literal, keeping `shiki/langs` out of the bundle.
  *
- * Net effect: identical browser output, but Bun, `tsgo` and the test runner can
- * all resolve this module for real.
+ * Net effect: identical browser output, but the type checker and the test runner
+ * can both resolve this module for real.
  */
 
 import { bundledLanguagesAlias, bundledLanguagesInfo } from "shiki/langs";

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
-import { ImageViewer } from "./ImageViewer";
 import { ImageViewerContext, type ImageViewerOptions } from "./image-viewer-context";
+import { ImageViewer } from "./ImageViewer";
 
 /** Own the fullscreen URL independently of the panel that supplied the blob. */
 function OwnedImageViewer({

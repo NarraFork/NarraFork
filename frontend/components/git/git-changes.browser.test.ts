@@ -9,16 +9,16 @@ import type {
 	GitStagingObservationState,
 	GitWorkspaceEventIdentity,
 } from "../../../shared/git-workspace-events";
+import type {
+	GitChangesWorkerRequest,
+	GitChangesWorkerResponse,
+} from "./git-changes-list-worker-protocol";
 import type { fixture } from "./git-changes.browser-fixture";
 import { serveGitChangesBrowserAssets } from "./git-changes.browser-fixture.assets";
 import {
 	GIT_BROWSER_STAGING_PATHS,
 	type GitBrowserBlockScenario,
 } from "./git-changes.browser-network";
-import type {
-	GitChangesWorkerRequest,
-	GitChangesWorkerResponse,
-} from "./git-changes-list-worker-protocol";
 
 type FixtureWindow = Window & {
 	gitChangesFixture: typeof fixture;
@@ -1260,100 +1260,101 @@ async function stagingRefreshPresentation(page: Page) {
 	});
 }
 
-test.each([
-	false,
-	true,
-])("staging layout refresh rotates only its icon with reduced motion %s", async (reducedMotion) => {
-	await withPage(
-		async (page) => {
-			await page.emulateMediaFeatures([
-				{ name: "prefers-reduced-motion", value: reducedMotion ? "reduce" : "no-preference" },
-			]);
-			await page.click("aria/ChangeLists");
-			await page.waitForSelector('[data-git-staging-observation="settled"]');
-			const before = await stagingRefreshPresentation(page);
-			await page.evaluate(async () => {
-				const current = (window as unknown as FixtureWindow).gitChangesFixture;
-				current.holdStagingSync();
-				await current.observationControl("hold-sync");
-			});
-			await page.click("[data-git-staging-refresh]");
-			await page.waitForSelector('[data-git-staging-observation="observing"]');
-			await page.waitForSelector("[data-git-staging-refresh][data-loading]");
-			const busy = await stagingRefreshPresentation(page);
-			await page.evaluate(() => {
-				const button = document.querySelector<HTMLButtonElement>("[data-git-staging-refresh]");
-				button?.click();
-				button?.click();
-				(window as unknown as FixtureWindow).gitChangesFixture.releaseStagingSync();
-			});
-			await page.waitForSelector("[data-git-staging-refresh][data-loading]", { hidden: true });
-			await frames(page, 4);
-			const observing = await stagingRefreshPresentation(page);
-			await frames(page, 6);
-			const advanced = await stagingRefreshPresentation(page);
-			if (reducedMotion) {
+test.each([false, true])(
+	"staging layout refresh rotates only its icon with reduced motion %s",
+	async (reducedMotion) => {
+		await withPage(
+			async (page) => {
 				await page.emulateMediaFeatures([
-					{ name: "prefers-reduced-motion", value: "no-preference" },
+					{ name: "prefers-reduced-motion", value: reducedMotion ? "reduce" : "no-preference" },
 				]);
+				await page.click("aria/ChangeLists");
+				await page.waitForSelector('[data-git-staging-observation="settled"]');
+				const before = await stagingRefreshPresentation(page);
+				await page.evaluate(async () => {
+					const current = (window as unknown as FixtureWindow).gitChangesFixture;
+					current.holdStagingSync();
+					await current.observationControl("hold-sync");
+				});
+				await page.click("[data-git-staging-refresh]");
+				await page.waitForSelector('[data-git-staging-observation="observing"]');
+				await page.waitForSelector("[data-git-staging-refresh][data-loading]");
+				const busy = await stagingRefreshPresentation(page);
+				await page.evaluate(() => {
+					const button = document.querySelector<HTMLButtonElement>("[data-git-staging-refresh]");
+					button?.click();
+					button?.click();
+					(window as unknown as FixtureWindow).gitChangesFixture.releaseStagingSync();
+				});
+				await page.waitForSelector("[data-git-staging-refresh][data-loading]", { hidden: true });
 				await frames(page, 4);
-				const resumed = await stagingRefreshPresentation(page);
-				expect(resumed.iconAnimation).not.toBe("none");
-				expect(resumed.iconAnimations).toHaveLength(1);
-				expect(resumed.buttonAnimation).toBe("none");
-				expect(resumed.bounds).toEqual(before.bounds);
-				await page.emulateMediaFeatures([{ name: "prefers-reduced-motion", value: "reduce" }]);
+				const observing = await stagingRefreshPresentation(page);
+				await frames(page, 6);
+				const advanced = await stagingRefreshPresentation(page);
+				if (reducedMotion) {
+					await page.emulateMediaFeatures([
+						{ name: "prefers-reduced-motion", value: "no-preference" },
+					]);
+					await frames(page, 4);
+					const resumed = await stagingRefreshPresentation(page);
+					expect(resumed.iconAnimation).not.toBe("none");
+					expect(resumed.iconAnimations).toHaveLength(1);
+					expect(resumed.buttonAnimation).toBe("none");
+					expect(resumed.bounds).toEqual(before.bounds);
+					await page.emulateMediaFeatures([{ name: "prefers-reduced-motion", value: "reduce" }]);
+					await frames(page, 4);
+					expect((await stagingRefreshPresentation(page)).iconAnimations).toEqual([]);
+				}
+				const requests = (await snapshot(page)).network;
+				await page.evaluate(() =>
+					(window as unknown as FixtureWindow).gitChangesFixture.observationControl("state", {
+						status: "settled",
+					}),
+				);
+				await page.waitForSelector('[data-git-staging-observation="settled"]');
 				await frames(page, 4);
-				expect((await stagingRefreshPresentation(page)).iconAnimations).toEqual([]);
-			}
-			const requests = (await snapshot(page)).network;
-			await page.evaluate(() =>
-				(window as unknown as FixtureWindow).gitChangesFixture.observationControl("state", {
-					status: "settled",
-				}),
-			);
-			await page.waitForSelector('[data-git-staging-observation="settled"]');
-			await frames(page, 4);
-			const finished = await stagingRefreshPresentation(page);
-			console.info(
-				"Staging refresh geometry",
-				JSON.stringify({
-					reducedMotion,
-					before,
-					busy,
-					observing,
-					advanced,
-					finished,
-					requests: requests.stagingActionRequests.map((action) => action.action),
-				}),
-			);
-			expect(busy.disabled).toBe(true);
-			expect(busy.loading).toBe(true);
-			expect(observing.disabled).toBe(false);
-			expect(observing.loading).toBe(false);
-			expect(observing.button).toEqual(before.button);
-			expect(finished.button).toEqual(before.button);
-			expect(requests.stagingActionRequests.map((action) => action.action)).toEqual(["sync"]);
-			expect(observing.buttonAnimation).toBe("none");
-			expect(observing.buttonTransform).toBe("none");
-			expect(observing.bounds).toEqual(before.bounds);
-			if (reducedMotion) {
-				expect(observing.iconAnimation).toBe("none");
-				expect(observing.iconAnimations).toEqual([]);
-			} else {
-				expect(observing.iconAnimation).not.toBe("none");
-				expect(observing.iconAnimations).toHaveLength(1);
-				expect(advanced.iconTransform).not.toBe(observing.iconTransform);
-			}
-			expect(finished.disabled).toBe(false);
-			expect(finished.buttonAnimation).toBe("none");
-			expect(finished.iconAnimation).toBe("none");
-			expect(finished.iconAnimations).toEqual([]);
-		},
-		"flat",
-		{ total: 12, staging: true, canWrite: true, width: 460 },
-	);
-}, 40_000);
+				const finished = await stagingRefreshPresentation(page);
+				console.info(
+					"Staging refresh geometry",
+					JSON.stringify({
+						reducedMotion,
+						before,
+						busy,
+						observing,
+						advanced,
+						finished,
+						requests: requests.stagingActionRequests.map((action) => action.action),
+					}),
+				);
+				expect(busy.disabled).toBe(true);
+				expect(busy.loading).toBe(true);
+				expect(observing.disabled).toBe(false);
+				expect(observing.loading).toBe(false);
+				expect(observing.button).toEqual(before.button);
+				expect(finished.button).toEqual(before.button);
+				expect(requests.stagingActionRequests.map((action) => action.action)).toEqual(["sync"]);
+				expect(observing.buttonAnimation).toBe("none");
+				expect(observing.buttonTransform).toBe("none");
+				expect(observing.bounds).toEqual(before.bounds);
+				if (reducedMotion) {
+					expect(observing.iconAnimation).toBe("none");
+					expect(observing.iconAnimations).toEqual([]);
+				} else {
+					expect(observing.iconAnimation).not.toBe("none");
+					expect(observing.iconAnimations).toHaveLength(1);
+					expect(advanced.iconTransform).not.toBe(observing.iconTransform);
+				}
+				expect(finished.disabled).toBe(false);
+				expect(finished.buttonAnimation).toBe("none");
+				expect(finished.iconAnimation).toBe("none");
+				expect(finished.iconAnimations).toEqual([]);
+			},
+			"flat",
+			{ total: 12, staging: true, canWrite: true, width: 460 },
+		);
+	},
+	40_000,
+);
 
 test("staging layout paths preserve visible filenames across panel widths and view modes", async () => {
 	const measurements: Array<{
@@ -1612,613 +1613,625 @@ test.each([
 	40_000,
 );
 
-test.each([
-	false,
-	true,
-])("staging layout inline actions keep adjacent rows independent with touch %s", async (touch) => {
-	await withPage(
-		async (page) => {
-			if (touch) await page.setViewport({ width: 390, height: 760, hasTouch: true });
-			await openBlockPreview(page);
-			await page.waitForFunction(() => {
-				const dialog = document
-					.querySelector("[data-git-staging-preview]")
-					?.closest('[role="dialog"]');
-				if (!dialog) return false;
-				const style = getComputedStyle(dialog);
-				return style.opacity === "1" && new DOMMatrixReadOnly(style.transform).isIdentity;
-			});
-			await page.waitForSelector('[data-git-staging-unit="block-3"][data-inline]', {
-				visible: true,
-			});
-			const targets = await page.evaluate(() =>
-				[...document.querySelectorAll<HTMLElement>("[data-git-staging-unit][data-inline]")].map(
-					(unit) => {
-						const row = unit.closest<HTMLElement>("[data-diff-row]");
-						if (!row) throw new Error("Missing unit row");
-						const bounds = row.getBoundingClientRect();
-						return {
-							id: unit.dataset.gitStagingUnit,
-							height: bounds.height,
-							hits: [...unit.querySelectorAll<HTMLElement>("input, button")].flatMap((control) => {
-								const rect = control.getBoundingClientRect();
-								return [rect.top + 1, rect.bottom - 1].map(
-									(y) =>
-										document
-											.elementFromPoint(rect.x + rect.width / 2, y)
-											?.closest<HTMLElement>("[data-git-staging-unit]")?.dataset.gitStagingUnit ??
-										null,
-								);
-							}),
-						};
-					},
-				),
-			);
-			console.info("Staging inline action hit geometry", JSON.stringify({ touch, targets }));
-			expect(targets).toHaveLength(4);
-			for (const target of targets) {
-				expect(target.height).toBe(18);
-				expect(target.hits).toHaveLength(6);
-				expect(target.hits.every((id) => id === target.id)).toBe(true);
-			}
-			const select = 'input[data-git-staging-unit-select="block-2"]';
-			const adjacent = 'input[data-git-staging-unit-select="block-3"]';
-			if (touch) await page.tap(select);
-			else {
-				await page.focus(select);
-				await page.keyboard.press("Space");
-			}
-			await expectBlockSelection(page, ["block-2"]);
-			if (touch) await page.tap(adjacent);
-			else await page.click(adjacent);
-			await expectBlockSelection(page, ["block-2", "block-3"]);
-			const menu = '[data-git-staging-unit="block-2"][data-inline] [data-git-staging-unit-menu]';
-			if (touch) await page.tap(menu);
-			else {
-				await page.focus(menu);
-				await page.keyboard.press("Enter");
-			}
-			await page.waitForSelector('[data-git-staging-unit-targets] [data-git-staging-target="C"]');
-			// Mantine's focus trap moves focus into the dropdown on a timer; an Escape that lands
-			// before it closes the menu with focus lost to <body>, so the next Enter does nothing.
-			await page.waitForFunction(() =>
-				document.activeElement?.closest("[data-git-staging-unit-targets]"),
-			);
-			await page.keyboard.press("Escape");
-			await page.waitForSelector("[data-git-staging-unit-targets]", { hidden: true });
-			await page.waitForFunction((trigger) => document.activeElement?.matches(trigger), {}, menu);
-			expect((await snapshot(page)).network.stagingActionRequests).toEqual([]);
-			if (touch) await page.tap(menu);
-			else await page.keyboard.press("Enter");
-			const destination = '[data-git-staging-unit-targets] [data-git-staging-target="C"]';
-			await page.waitForSelector(destination);
-			if (touch) await page.tap(destination);
-			else {
-				await page.focus(destination);
-				await page.keyboard.press("Enter");
-			}
-			await waitBlockUnits(page, ["block-0", "block-1", "block-3"]);
-			await expectBlockSelection(page, ["block-3"]);
-			await expectBlockPreviewRetained(page);
-			const direct = 'button[data-git-staging-unit-active="block-1"]';
-			if (touch) await page.tap(direct);
-			else {
-				await page.focus(direct);
-				await page.keyboard.press("Enter");
-			}
-			await waitBlockUnits(page, ["block-0", "block-3"]);
-			await expectBlockSelection(page, ["block-3"]);
-			const requests = (await snapshot(page)).network.stagingActionRequests;
-			expect(
-				requests
-					.filter((action) => action.action === "move")
-					.map((action) =>
-						action.action === "move" ? { ids: action.unitIds, destination: action.toListId } : null,
+test.each([false, true])(
+	"staging layout inline actions keep adjacent rows independent with touch %s",
+	async (touch) => {
+		await withPage(
+			async (page) => {
+				if (touch) await page.setViewport({ width: 390, height: 760, hasTouch: true });
+				await openBlockPreview(page);
+				await page.waitForFunction(() => {
+					const dialog = document
+						.querySelector("[data-git-staging-preview]")
+						?.closest('[role="dialog"]');
+					if (!dialog) return false;
+					const style = getComputedStyle(dialog);
+					return style.opacity === "1" && new DOMMatrixReadOnly(style.transform).isIdentity;
+				});
+				await page.waitForSelector('[data-git-staging-unit="block-3"][data-inline]', {
+					visible: true,
+				});
+				const targets = await page.evaluate(() =>
+					[...document.querySelectorAll<HTMLElement>("[data-git-staging-unit][data-inline]")].map(
+						(unit) => {
+							const row = unit.closest<HTMLElement>("[data-diff-row]");
+							if (!row) throw new Error("Missing unit row");
+							const bounds = row.getBoundingClientRect();
+							return {
+								id: unit.dataset.gitStagingUnit,
+								height: bounds.height,
+								hits: [...unit.querySelectorAll<HTMLElement>("input, button")].flatMap(
+									(control) => {
+										const rect = control.getBoundingClientRect();
+										return [rect.top + 1, rect.bottom - 1].map(
+											(y) =>
+												document
+													.elementFromPoint(rect.x + rect.width / 2, y)
+													?.closest<HTMLElement>("[data-git-staging-unit]")?.dataset
+													.gitStagingUnit ?? null,
+										);
+									},
+								),
+							};
+						},
 					),
-			).toEqual([
-				{ ids: ["block-2"], destination: "C" },
-				{ ids: ["block-1"], destination: "B" },
-			]);
-		},
-		"tree",
-		{ total: 12, staging: true, canWrite: true, blockMove: "geometry", width: touch ? 390 : 460 },
-	);
-}, 40_000);
-
-test.each([
-	120, 2_300,
-])("directory count badges stay stable on every natural and held configure frame for %i files", async (total) => {
-	await withPage(
-		async (page, workers) => {
-			const worker = workers.find((entry) => entry.url().includes("git-changes-list.worker"));
-			if (!worker) throw new Error("Directory counts require the real Git module Worker");
-			await waitForCurrentTree(page);
-			const initial = await snapshot(page);
-			const complete = !initial.hasMore;
-			expect(initial.loaded).toBe(complete ? total : 1_000);
-			const rootPath = initial.directories[0];
-			if (!rootPath) throw new Error("Missing root directory");
-			expect(initial.display.directoryCounts.find((row) => row.path === rootPath)?.count).toBe(
-				complete ? "120" : "1000+",
-			);
-			let configureCount = 0;
-			const observations: Array<{
-				path: string;
-				expanded: boolean;
-				held: boolean;
-				expected: string;
-				heldAt: number | undefined;
-				releaseAt: number | undefined;
-				samples: ReturnType<typeof fixture.stopContinuity>;
-			}> = [];
-			async function observeToggle(path: string, expanded: boolean, held = false) {
-				const before = await snapshot(page);
-				const expected = before.display.directoryCounts.find((row) => row.path === path)?.count;
-				if (!expected) throw new Error(`Missing count badge: ${path}`);
-				expect(expected.endsWith("+")).toBe(!complete);
-				await page.evaluate(() =>
-					(window as unknown as FixtureWindow).gitChangesFixture.startContinuity(),
 				);
-				await toggleDirectory(page, path);
-				let heldAt: number | undefined;
-				let releaseAt: number | undefined;
-				if (held) {
-					await waitForConfigure(worker as WebWorker, ++configureCount);
-					const pending = await snapshot(page);
-					heldAt = pending.display.at;
-					expect(pending.display.actions.length).toBeGreaterThan(0);
-					expect(pending.display.actions.every((action) => action.disabled)).toBe(true);
-					const attempted = await page.evaluate(() =>
-						(window as unknown as FixtureWindow).gitChangesFixture.attemptListActions(),
-					);
-					expect(attempted.allDisabled).toBe(true);
-					await frames(page, 6);
-					releaseAt = (await snapshot(page)).display.at;
-					await releaseConfigure(worker as WebWorker);
+				console.info("Staging inline action hit geometry", JSON.stringify({ touch, targets }));
+				expect(targets).toHaveLength(4);
+				for (const target of targets) {
+					expect(target.height).toBe(18);
+					expect(target.hits).toHaveLength(6);
+					expect(target.hits.every((id) => id === target.id)).toBe(true);
 				}
+				const select = 'input[data-git-staging-unit-select="block-2"]';
+				const adjacent = 'input[data-git-staging-unit-select="block-3"]';
+				if (touch) await page.tap(select);
+				else {
+					await page.focus(select);
+					await page.keyboard.press("Space");
+				}
+				await expectBlockSelection(page, ["block-2"]);
+				if (touch) await page.tap(adjacent);
+				else await page.click(adjacent);
+				await expectBlockSelection(page, ["block-2", "block-3"]);
+				const menu = '[data-git-staging-unit="block-2"][data-inline] [data-git-staging-unit-menu]';
+				if (touch) await page.tap(menu);
+				else {
+					await page.focus(menu);
+					await page.keyboard.press("Enter");
+				}
+				await page.waitForSelector('[data-git-staging-unit-targets] [data-git-staging-target="C"]');
+				// Mantine's focus trap moves focus into the dropdown on a timer; an Escape that lands
+				// before it closes the menu with focus lost to <body>, so the next Enter does nothing.
+				await page.waitForFunction(() =>
+					document.activeElement?.closest("[data-git-staging-unit-targets]"),
+				);
+				await page.keyboard.press("Escape");
+				await page.waitForSelector("[data-git-staging-unit-targets]", { hidden: true });
+				await page.waitForFunction((trigger) => document.activeElement?.matches(trigger), {}, menu);
+				expect((await snapshot(page)).network.stagingActionRequests).toEqual([]);
+				if (touch) await page.tap(menu);
+				else await page.keyboard.press("Enter");
+				const destination = '[data-git-staging-unit-targets] [data-git-staging-target="C"]';
+				await page.waitForSelector(destination);
+				if (touch) await page.tap(destination);
+				else {
+					await page.focus(destination);
+					await page.keyboard.press("Enter");
+				}
+				await waitBlockUnits(page, ["block-0", "block-1", "block-3"]);
+				await expectBlockSelection(page, ["block-3"]);
+				await expectBlockPreviewRetained(page);
+				const direct = 'button[data-git-staging-unit-active="block-1"]';
+				if (touch) await page.tap(direct);
+				else {
+					await page.focus(direct);
+					await page.keyboard.press("Enter");
+				}
+				await waitBlockUnits(page, ["block-0", "block-3"]);
+				await expectBlockSelection(page, ["block-3"]);
+				const requests = (await snapshot(page)).network.stagingActionRequests;
+				expect(
+					requests
+						.filter((action) => action.action === "move")
+						.map((action) =>
+							action.action === "move"
+								? { ids: action.unitIds, destination: action.toListId }
+								: null,
+						),
+				).toEqual([
+					{ ids: ["block-2"], destination: "C" },
+					{ ids: ["block-1"], destination: "B" },
+				]);
+			},
+			"tree",
+			{ total: 12, staging: true, canWrite: true, blockMove: "geometry", width: touch ? 390 : 460 },
+		);
+	},
+	40_000,
+);
+
+test.each([120, 2_300])(
+	"directory count badges stay stable on every natural and held configure frame for %i files",
+	async (total) => {
+		await withPage(
+			async (page, workers) => {
+				const worker = workers.find((entry) => entry.url().includes("git-changes-list.worker"));
+				if (!worker) throw new Error("Directory counts require the real Git module Worker");
+				await waitForCurrentTree(page);
+				const initial = await snapshot(page);
+				const complete = !initial.hasMore;
+				expect(initial.loaded).toBe(complete ? total : 1_000);
+				const rootPath = initial.directories[0];
+				if (!rootPath) throw new Error("Missing root directory");
+				expect(initial.display.directoryCounts.find((row) => row.path === rootPath)?.count).toBe(
+					complete ? "120" : "1000+",
+				);
+				let configureCount = 0;
+				const observations: Array<{
+					path: string;
+					expanded: boolean;
+					held: boolean;
+					expected: string;
+					heldAt: number | undefined;
+					releaseAt: number | undefined;
+					samples: ReturnType<typeof fixture.stopContinuity>;
+				}> = [];
+				async function observeToggle(path: string, expanded: boolean, held = false) {
+					const before = await snapshot(page);
+					const expected = before.display.directoryCounts.find((row) => row.path === path)?.count;
+					if (!expected) throw new Error(`Missing count badge: ${path}`);
+					expect(expected.endsWith("+")).toBe(!complete);
+					await page.evaluate(() =>
+						(window as unknown as FixtureWindow).gitChangesFixture.startContinuity(),
+					);
+					await toggleDirectory(page, path);
+					let heldAt: number | undefined;
+					let releaseAt: number | undefined;
+					if (held) {
+						await waitForConfigure(worker as WebWorker, ++configureCount);
+						const pending = await snapshot(page);
+						heldAt = pending.display.at;
+						expect(pending.display.actions.length).toBeGreaterThan(0);
+						expect(pending.display.actions.every((action) => action.disabled)).toBe(true);
+						const attempted = await page.evaluate(() =>
+							(window as unknown as FixtureWindow).gitChangesFixture.attemptListActions(),
+						);
+						expect(attempted.allDisabled).toBe(true);
+						await frames(page, 6);
+						releaseAt = (await snapshot(page)).display.at;
+						await releaseConfigure(worker as WebWorker);
+					}
+					await page.waitForFunction(
+						({ path, expanded }) =>
+							[...document.querySelectorAll<HTMLElement>('[data-git-row-type="directory"]')]
+								.find((row) => row.dataset.gitRowPath === path)
+								?.querySelector("[aria-expanded]")
+								?.getAttribute("aria-expanded") === String(expanded),
+						{},
+						{ path, expanded },
+					);
+					await waitForCurrentTree(page);
+					const samples = await page.evaluate(() =>
+						(window as unknown as FixtureWindow).gitChangesFixture.stopContinuity(),
+					);
+					expect(samples.some((sample) => sample.kind === "mutation")).toBe(true);
+					expect(samples.some((sample) => sample.kind === "frame")).toBe(true);
+					for (const sample of samples) {
+						expect(sample.directoryCounts.find((row) => row.path === path)?.count).toBe(expected);
+						expect(
+							sample.directoryCounts.every((row) => row.count.endsWith("+") === !complete),
+						).toBe(true);
+						if (complete)
+							expect(sample.directoryCounts.every((row) => row.title === null)).toBe(true);
+						expect(sample.sectionCounts).toEqual(before.display.sectionCounts);
+						expect(sample.sectionNodeIds).toEqual(before.display.sectionNodeIds);
+						expect(sample.pageRequests).toBe(before.network.requests.length);
+						expect(sample.snapshotIds).toEqual(before.snapshotIds);
+					}
+					if (heldAt !== undefined && releaseAt !== undefined) {
+						const pendingFrames = samples.filter(
+							(sample) => sample.kind === "frame" && sample.at >= heldAt && sample.at <= releaseAt,
+						);
+						expect(pendingFrames.length).toBeGreaterThanOrEqual(5);
+						expect(
+							pendingFrames.every(
+								(sample) =>
+									sample.actions.length > 0 && sample.actions.every((action) => action.disabled),
+							),
+						).toBe(true);
+					}
+					const after = await snapshot(page);
+					expect(after.network.requests).toEqual(before.network.requests);
+					expect(after.network.mutations).toEqual([]);
+					expect(after.display.directoryCounts.length).toBeGreaterThan(0);
+					expect(
+						after.display.directoryCounts.every((row) => row.actionDisabled === !complete),
+					).toBe(true);
+					observations.push({ path, expanded, held, expected, heldAt, releaseAt, samples });
+				}
+				await observeToggle(rootPath, true);
+				await observeToggle(rootPath, false);
+				await toggleDirectory(page, rootPath);
 				await page.waitForFunction(
-					({ path, expanded }) =>
-						[...document.querySelectorAll<HTMLElement>('[data-git-row-type="directory"]')]
-							.find((row) => row.dataset.gitRowPath === path)
-							?.querySelector("[aria-expanded]")
-							?.getAttribute("aria-expanded") === String(expanded),
-					{},
-					{ path, expanded },
+					() => document.querySelectorAll('[data-git-row-type="directory"]').length > 1,
 				);
 				await waitForCurrentTree(page);
-				const samples = await page.evaluate(() =>
-					(window as unknown as FixtureWindow).gitChangesFixture.stopContinuity(),
+				const child = (await snapshot(page)).directories.find((path) => path.endsWith("group-000"));
+				if (!child) throw new Error("Missing ten-file child directory");
+				expect(
+					(await snapshot(page)).display.directoryCounts.find((row) => row.path === child)?.count,
+				).toBe(complete ? "10" : "10+");
+				await gateConfigureResponses(worker);
+				await observeToggle(child, true, true);
+				await observeToggle(child, false, true);
+				const final = await snapshot(page);
+				expect(final.network.requests).toEqual(initial.network.requests);
+				expect(final.snapshotIds).toEqual(initial.snapshotIds);
+				expect(final.network.mutations).toEqual([]);
+				const commands = await worker.evaluate(
+					() => (self as unknown as WorkerScope).__gitConfigureGate?.commands,
 				);
-				expect(samples.some((sample) => sample.kind === "mutation")).toBe(true);
-				expect(samples.some((sample) => sample.kind === "frame")).toBe(true);
-				for (const sample of samples) {
-					expect(sample.directoryCounts.find((row) => row.path === path)?.count).toBe(expected);
-					expect(sample.directoryCounts.every((row) => row.count.endsWith("+") === !complete)).toBe(
-						true,
-					);
-					if (complete)
-						expect(sample.directoryCounts.every((row) => row.title === null)).toBe(true);
-					expect(sample.sectionCounts).toEqual(before.display.sectionCounts);
-					expect(sample.sectionNodeIds).toEqual(before.display.sectionNodeIds);
-					expect(sample.pageRequests).toBe(before.network.requests.length);
-					expect(sample.snapshotIds).toEqual(before.snapshotIds);
-				}
-				if (heldAt !== undefined && releaseAt !== undefined) {
-					const pendingFrames = samples.filter(
-						(sample) => sample.kind === "frame" && sample.at >= heldAt && sample.at <= releaseAt,
-					);
-					expect(pendingFrames.length).toBeGreaterThanOrEqual(5);
-					expect(
-						pendingFrames.every(
-							(sample) =>
-								sample.actions.length > 0 && sample.actions.every((action) => action.disabled),
+				expect(
+					commands?.filter((command) => command.type === "reset" || command.type === "append"),
+				).toEqual([]);
+				if (process.env.NF_GIT_DIRECTORY_COUNT_EVIDENCE) {
+					await Bun.write(
+						resolve(
+							process.env.NF_GIT_DIRECTORY_COUNT_EVIDENCE,
+							`directory-count-fixed-${total}-${Date.now()}.json`,
 						),
-					).toBe(true);
+						JSON.stringify(
+							{ bun: Bun.version, total, complete, initial, observations, final, commands },
+							null,
+							2,
+						),
+					);
 				}
-				const after = await snapshot(page);
-				expect(after.network.requests).toEqual(before.network.requests);
-				expect(after.network.mutations).toEqual([]);
-				expect(after.display.directoryCounts.length).toBeGreaterThan(0);
-				expect(after.display.directoryCounts.every((row) => row.actionDisabled === !complete)).toBe(
-					true,
-				);
-				observations.push({ path, expanded, held, expected, heldAt, releaseAt, samples });
-			}
-			await observeToggle(rootPath, true);
-			await observeToggle(rootPath, false);
-			await toggleDirectory(page, rootPath);
-			await page.waitForFunction(
-				() => document.querySelectorAll('[data-git-row-type="directory"]').length > 1,
-			);
-			await waitForCurrentTree(page);
-			const child = (await snapshot(page)).directories.find((path) => path.endsWith("group-000"));
-			if (!child) throw new Error("Missing ten-file child directory");
-			expect(
-				(await snapshot(page)).display.directoryCounts.find((row) => row.path === child)?.count,
-			).toBe(complete ? "10" : "10+");
-			await gateConfigureResponses(worker);
-			await observeToggle(child, true, true);
-			await observeToggle(child, false, true);
-			const final = await snapshot(page);
-			expect(final.network.requests).toEqual(initial.network.requests);
-			expect(final.snapshotIds).toEqual(initial.snapshotIds);
-			expect(final.network.mutations).toEqual([]);
-			const commands = await worker.evaluate(
-				() => (self as unknown as WorkerScope).__gitConfigureGate?.commands,
-			);
-			expect(
-				commands?.filter((command) => command.type === "reset" || command.type === "append"),
-			).toEqual([]);
-			if (process.env.NF_GIT_DIRECTORY_COUNT_EVIDENCE) {
-				await Bun.write(
-					resolve(
-						process.env.NF_GIT_DIRECTORY_COUNT_EVIDENCE,
-						`directory-count-fixed-${total}-${Date.now()}.json`,
-					),
+				console.info(
+					"Directory count frame observations",
 					JSON.stringify(
-						{ bun: Bun.version, total, complete, initial, observations, final, commands },
-						null,
-						2,
+						observations.map(({ path, expanded, held, expected, samples }) => ({
+							path,
+							expanded,
+							held,
+							expected,
+							samples: samples.length,
+							frames: samples.filter((sample) => sample.kind === "frame").length,
+							mutations: samples.filter((sample) => sample.kind === "mutation").length,
+						})),
 					),
 				);
-			}
-			console.info(
-				"Directory count frame observations",
-				JSON.stringify(
-					observations.map(({ path, expanded, held, expected, samples }) => ({
-						path,
-						expanded,
-						held,
-						expected,
-						samples: samples.length,
-						frames: samples.filter((sample) => sample.kind === "frame").length,
-						mutations: samples.filter((sample) => sample.kind === "mutation").length,
-					})),
-				),
-			);
-		},
-		"tree",
-		{ total, canWrite: true, directorySize: 10 },
-	);
-}, 60_000);
+			},
+			"tree",
+			{ total, canWrite: true, directorySize: 10 },
+		);
+	},
+	60_000,
+);
 
-test.each([
-	612, 2_300,
-])("local expansion preserves nonzero scroll, statistics epochs and the %i-file page chain across delayed and reordered Worker replies", async (total) => {
-	await withPage(
-		async (page, workers) => {
-			const worker = workers.find((entry) => entry.url().includes("git-changes-list.worker"));
-			if (!worker) throw new Error("Directory acceptance requires the real Git module Worker");
-			await page.click('[data-git-row-type="directory"] [aria-expanded="false"]');
-			await page.waitForFunction(
-				() => document.querySelectorAll('[data-git-row-type="directory"]').length > 10,
-			);
-			await scroll(page, 0.45);
-			await waitForCurrentTree(page);
-			const before = await snapshot(page);
-			const complete = !before.hasMore;
-			expect(before.loaded).toBe(total === 612 ? 612 : 1_000);
-			expect(before.pageCount).toBe(total === 612 ? 7 : 10);
-			expect(before.scrollTop).toBeGreaterThan(0);
-			await expectTreeRange(page, complete);
-			const anchor = await visibleTreeAnchor(page);
-			const target = await page.evaluate(() => {
-				const viewport = document.querySelector<HTMLElement>("[data-git-changes-list]");
-				if (!viewport) throw new Error("Missing Git viewport");
-				const top = viewport.getBoundingClientRect().top;
-				// Activate a mounted overscan folder before the visible anchor so added rows
-				// exercise an actual positive scroll adjustment against the new DOM height.
-				const row = [...document.querySelectorAll<HTMLElement>('[data-git-row-type="directory"]')]
-					.filter(
-						(element) =>
-							element.getBoundingClientRect().bottom <= top &&
-							element.getBoundingClientRect().top >= top - 90,
-					)
-					.at(-1);
-				if (!row?.dataset.gitRowPath)
-					throw new Error("Missing folder before the nonzero tree anchor");
-				return {
-					path: row.dataset.gitRowPath,
-					key: row.dataset.gitChangeRow,
-					offset: row.getBoundingClientRect().top - top + viewport.scrollTop,
-				};
-			});
-			await gateConfigureResponses(worker);
-			await toggleDirectory(page, target.path);
-			await waitForConfigure(worker, 1);
-			await expectConfigureHeld(page, before);
-			await expectTreeRange(page, complete);
-			await releaseConfigure(worker);
-			await page.waitForFunction(
-				(directory) =>
-					[...document.querySelectorAll<HTMLElement>('[data-git-row-type="file"]')].some((row) =>
-						row.dataset.gitRowPath?.startsWith(`${directory}/`),
+test.each([612, 2_300])(
+	"local expansion preserves nonzero scroll, statistics epochs and the %i-file page chain across delayed and reordered Worker replies",
+	async (total) => {
+		await withPage(
+			async (page, workers) => {
+				const worker = workers.find((entry) => entry.url().includes("git-changes-list.worker"));
+				if (!worker) throw new Error("Directory acceptance requires the real Git module Worker");
+				await page.click('[data-git-row-type="directory"] [aria-expanded="false"]');
+				await page.waitForFunction(
+					() => document.querySelectorAll('[data-git-row-type="directory"]').length > 10,
+				);
+				await scroll(page, 0.45);
+				await waitForCurrentTree(page);
+				const before = await snapshot(page);
+				const complete = !before.hasMore;
+				expect(before.loaded).toBe(total === 612 ? 612 : 1_000);
+				expect(before.pageCount).toBe(total === 612 ? 7 : 10);
+				expect(before.scrollTop).toBeGreaterThan(0);
+				await expectTreeRange(page, complete);
+				const anchor = await visibleTreeAnchor(page);
+				const target = await page.evaluate(() => {
+					const viewport = document.querySelector<HTMLElement>("[data-git-changes-list]");
+					if (!viewport) throw new Error("Missing Git viewport");
+					const top = viewport.getBoundingClientRect().top;
+					// Activate a mounted overscan folder before the visible anchor so added rows
+					// exercise an actual positive scroll adjustment against the new DOM height.
+					const row = [...document.querySelectorAll<HTMLElement>('[data-git-row-type="directory"]')]
+						.filter(
+							(element) =>
+								element.getBoundingClientRect().bottom <= top &&
+								element.getBoundingClientRect().top >= top - 90,
+						)
+						.at(-1);
+					if (!row?.dataset.gitRowPath)
+						throw new Error("Missing folder before the nonzero tree anchor");
+					return {
+						path: row.dataset.gitRowPath,
+						key: row.dataset.gitChangeRow,
+						offset: row.getBoundingClientRect().top - top + viewport.scrollTop,
+					};
+				});
+				await gateConfigureResponses(worker);
+				await toggleDirectory(page, target.path);
+				await waitForConfigure(worker, 1);
+				await expectConfigureHeld(page, before);
+				await expectTreeRange(page, complete);
+				await releaseConfigure(worker);
+				await page.waitForFunction(
+					(directory) =>
+						[...document.querySelectorAll<HTMLElement>('[data-git-row-type="file"]')].some((row) =>
+							row.dataset.gitRowPath?.startsWith(`${directory}/`),
+						),
+					{},
+					target.path,
+				);
+				await waitForCurrentTree(page);
+				const expanded = await snapshot(page);
+				expect(expanded.scrollHeight).toBe(before.scrollHeight + 10 * before.rowHeight);
+				expect(
+					Math.abs(expanded.scrollTop - before.scrollTop - 10 * before.rowHeight),
+				).toBeLessThanOrEqual(1);
+				const afterAnchor = await visibleTreeAnchor(page);
+				expect(afterAnchor.key).toBe(anchor.key);
+				expect(Math.abs(afterAnchor.top - anchor.top)).toBeLessThanOrEqual(1);
+				await expectTreeRange(page, complete);
+
+				// Put the first visible row inside that folder, then collapse its mounted parent.
+				await page.evaluate(
+					(top) => {
+						const viewport = document.querySelector<HTMLElement>("[data-git-changes-list]");
+						if (!viewport) throw new Error("Missing Git viewport");
+						viewport.scrollTop = top;
+						viewport.dispatchEvent(new Event("scroll", { bubbles: true }));
+					},
+					target.offset + 3 * before.rowHeight,
+				);
+				await frames(page, 6);
+				await waitForCurrentTree(page);
+				const beforeCollapse = await snapshot(page);
+				expect(beforeCollapse.scrollTop).toBeGreaterThan(0);
+				await toggleDirectory(page, target.path);
+				await waitForConfigure(worker, 2);
+				await expectConfigureHeld(page, beforeCollapse);
+				await expectTreeRange(page, complete);
+				await releaseConfigure(worker);
+				await page.waitForFunction(
+					(directory) =>
+						[...document.querySelectorAll<HTMLElement>('[data-git-row-type="directory"]')]
+							.find((row) => row.dataset.gitRowPath === directory)
+							?.querySelector("[aria-expanded]")
+							?.getAttribute("aria-expanded") === "false",
+					{},
+					target.path,
+				);
+				await waitForCurrentTree(page);
+				const collapsed = await snapshot(page);
+				expect(collapsed.scrollHeight).toBe(before.scrollHeight);
+				expect(collapsed.scrollTop).toBeGreaterThan(0);
+				expect(Math.abs(collapsed.scrollTop - target.offset)).toBeLessThanOrEqual(1);
+				expect((await visibleTreeAnchor(page)).key).toBe(target.key);
+				await expectTreeRange(page, complete);
+
+				await toggleDirectory(page, target.path);
+				await waitForConfigure(worker, 3);
+				await toggleDirectory(page, target.path);
+				await waitForConfigure(worker, 4);
+				await expectConfigureHeld(page, collapsed);
+				// Deliver the final collapsed frame first, then its obsolete expanded predecessor.
+				await releaseConfigure(worker, true);
+				await frames(page, 6);
+				const newest = await snapshot(page);
+				expect(newest.scrollHeight).toBe(collapsed.scrollHeight);
+				expect(newest.scrollTop).toBe(collapsed.scrollTop);
+				expect(newest.filePaths.some((path) => path.startsWith(`${target.path}/`))).toBe(false);
+				await releaseConfigure(worker);
+				await frames(page, 12);
+				await waitForCurrentTree(page);
+				const final = await snapshot(page);
+				expect(final.scrollTop).toBe(collapsed.scrollTop);
+				expect(final.scrollHeight).toBe(collapsed.scrollHeight);
+				expect(final.snapshotIds).toEqual(before.snapshotIds);
+				expect(final.network.requests).toEqual(before.network.requests);
+				expect(final.loaded).toBe(before.loaded);
+				expect(final.network.mutations).toEqual([]);
+				expect(final.network.statsRequests.some((request) => request.aborted)).toBe(false);
+				expect(final.display.actions.some((action) => !action.disabled)).toBe(complete);
+				await expectTreeRange(page, complete);
+				const commands = await worker.evaluate(
+					() => (self as unknown as WorkerScope).__gitConfigureGate?.commands,
+				);
+				if (!commands) throw new Error("Missing configure command probe");
+				expect(
+					commands.filter(
+						(command) =>
+							command.type === "reset" ||
+							command.type === "append" ||
+							command.type === "stats-source",
 					),
-				{},
-				target.path,
-			);
-			await waitForCurrentTree(page);
-			const expanded = await snapshot(page);
-			expect(expanded.scrollHeight).toBe(before.scrollHeight + 10 * before.rowHeight);
-			expect(
-				Math.abs(expanded.scrollTop - before.scrollTop - 10 * before.rowHeight),
-			).toBeLessThanOrEqual(1);
-			const afterAnchor = await visibleTreeAnchor(page);
-			expect(afterAnchor.key).toBe(anchor.key);
-			expect(Math.abs(afterAnchor.top - anchor.top)).toBeLessThanOrEqual(1);
-			await expectTreeRange(page, complete);
+				).toEqual([]);
+				expect(new Set(commands.map((command) => command.generation)).size).toBe(1);
+				const measured = new Set(
+					before.network.statsRequests.flatMap((request) =>
+						request.rows.map((row) => JSON.stringify([row.type, row.section, row.path])),
+					),
+				);
+				const previousRequest = before.network.statsRequests.at(-1)?.id ?? 0;
+				for (const request of final.network.statsRequests.filter(
+					(entry) => entry.id > previousRequest,
+				)) {
+					for (const row of request.rows) {
+						expect(measured.has(JSON.stringify([row.type, row.section, row.path]))).toBe(false);
+					}
+				}
+				expectBounded(final);
+			},
+			"tree",
+			{ total, canWrite: true, directorySize: 10 },
+		);
+	},
+	60_000,
+);
 
-			// Put the first visible row inside that folder, then collapse its mounted parent.
-			await page.evaluate(
-				(top) => {
+test.each([840, 60])(
+	"pending expansion preserves the latest user scroll at %i and renders its viewport after the ACK",
+	async (nextTop) => {
+		await withPage(
+			async (page, workers) => {
+				const worker = workers.find((entry) => entry.url().includes("git-changes-list.worker"));
+				if (!worker) throw new Error("Scrolling acceptance requires the real Git module Worker");
+				await page.click('[data-git-row-type="directory"] [aria-expanded="false"]');
+				await page.waitForFunction(
+					() => document.querySelectorAll('[data-git-row-type="directory"]').length > 10,
+				);
+				await page.evaluate(() => {
+					const viewport = document.querySelector<HTMLElement>("[data-git-changes-list]");
+					if (!viewport) throw new Error("Missing Git viewport");
+					viewport.scrollTop = 900;
+					viewport.dispatchEvent(new Event("scroll", { bubbles: true }));
+				});
+				await frames(page, 6);
+				await waitForCurrentTree(page);
+				const before = await snapshot(page);
+				expect(before.scrollTop).toBe(900);
+				expect(before.hasMore).toBe(false);
+				const target = await page.evaluate(() => {
+					const viewport = document.querySelector<HTMLElement>("[data-git-changes-list]");
+					if (!viewport) throw new Error("Missing Git viewport");
+					const top = viewport.getBoundingClientRect().top;
+					const row = [
+						...document.querySelectorAll<HTMLElement>('[data-git-row-type="directory"]'),
+					].find((element) => element.getBoundingClientRect().top >= top + 60);
+					if (!row?.dataset.gitRowPath)
+						throw new Error("Missing visible folder after the scroll anchor");
+					return row.dataset.gitRowPath;
+				});
+				await gateConfigureResponses(worker);
+				await toggleDirectory(page, target);
+				await waitForConfigure(worker, 1);
+				await expectConfigureHeld(page, before);
+				await page.evaluate((top) => {
 					const viewport = document.querySelector<HTMLElement>("[data-git-changes-list]");
 					if (!viewport) throw new Error("Missing Git viewport");
 					viewport.scrollTop = top;
 					viewport.dispatchEvent(new Event("scroll", { bubbles: true }));
-				},
-				target.offset + 3 * before.rowHeight,
-			);
-			await frames(page, 6);
-			await waitForCurrentTree(page);
-			const beforeCollapse = await snapshot(page);
-			expect(beforeCollapse.scrollTop).toBeGreaterThan(0);
-			await toggleDirectory(page, target.path);
-			await waitForConfigure(worker, 2);
-			await expectConfigureHeld(page, beforeCollapse);
-			await expectTreeRange(page, complete);
-			await releaseConfigure(worker);
-			await page.waitForFunction(
-				(directory) =>
-					[...document.querySelectorAll<HTMLElement>('[data-git-row-type="directory"]')]
-						.find((row) => row.dataset.gitRowPath === directory)
-						?.querySelector("[aria-expanded]")
-						?.getAttribute("aria-expanded") === "false",
-				{},
-				target.path,
-			);
-			await waitForCurrentTree(page);
-			const collapsed = await snapshot(page);
-			expect(collapsed.scrollHeight).toBe(before.scrollHeight);
-			expect(collapsed.scrollTop).toBeGreaterThan(0);
-			expect(Math.abs(collapsed.scrollTop - target.offset)).toBeLessThanOrEqual(1);
-			expect((await visibleTreeAnchor(page)).key).toBe(target.key);
-			await expectTreeRange(page, complete);
-
-			await toggleDirectory(page, target.path);
-			await waitForConfigure(worker, 3);
-			await toggleDirectory(page, target.path);
-			await waitForConfigure(worker, 4);
-			await expectConfigureHeld(page, collapsed);
-			// Deliver the final collapsed frame first, then its obsolete expanded predecessor.
-			await releaseConfigure(worker, true);
-			await frames(page, 6);
-			const newest = await snapshot(page);
-			expect(newest.scrollHeight).toBe(collapsed.scrollHeight);
-			expect(newest.scrollTop).toBe(collapsed.scrollTop);
-			expect(newest.filePaths.some((path) => path.startsWith(`${target.path}/`))).toBe(false);
-			await releaseConfigure(worker);
-			await frames(page, 12);
-			await waitForCurrentTree(page);
-			const final = await snapshot(page);
-			expect(final.scrollTop).toBe(collapsed.scrollTop);
-			expect(final.scrollHeight).toBe(collapsed.scrollHeight);
-			expect(final.snapshotIds).toEqual(before.snapshotIds);
-			expect(final.network.requests).toEqual(before.network.requests);
-			expect(final.loaded).toBe(before.loaded);
-			expect(final.network.mutations).toEqual([]);
-			expect(final.network.statsRequests.some((request) => request.aborted)).toBe(false);
-			expect(final.display.actions.some((action) => !action.disabled)).toBe(complete);
-			await expectTreeRange(page, complete);
-			const commands = await worker.evaluate(
-				() => (self as unknown as WorkerScope).__gitConfigureGate?.commands,
-			);
-			if (!commands) throw new Error("Missing configure command probe");
-			expect(
-				commands.filter(
-					(command) =>
-						command.type === "reset" ||
-						command.type === "append" ||
-						command.type === "stats-source",
-				),
-			).toEqual([]);
-			expect(new Set(commands.map((command) => command.generation)).size).toBe(1);
-			const measured = new Set(
-				before.network.statsRequests.flatMap((request) =>
-					request.rows.map((row) => JSON.stringify([row.type, row.section, row.path])),
-				),
-			);
-			const previousRequest = before.network.statsRequests.at(-1)?.id ?? 0;
-			for (const request of final.network.statsRequests.filter(
-				(entry) => entry.id > previousRequest,
-			)) {
-				for (const row of request.rows) {
-					expect(measured.has(JSON.stringify([row.type, row.section, row.path]))).toBe(false);
-				}
-			}
-			expectBounded(final);
-		},
-		"tree",
-		{ total, canWrite: true, directorySize: 10 },
-	);
-}, 60_000);
-
-test.each([
-	840, 60,
-])("pending expansion preserves the latest user scroll at %i and renders its viewport after the ACK", async (nextTop) => {
-	await withPage(
-		async (page, workers) => {
-			const worker = workers.find((entry) => entry.url().includes("git-changes-list.worker"));
-			if (!worker) throw new Error("Scrolling acceptance requires the real Git module Worker");
-			await page.click('[data-git-row-type="directory"] [aria-expanded="false"]');
-			await page.waitForFunction(
-				() => document.querySelectorAll('[data-git-row-type="directory"]').length > 10,
-			);
-			await page.evaluate(() => {
-				const viewport = document.querySelector<HTMLElement>("[data-git-changes-list]");
-				if (!viewport) throw new Error("Missing Git viewport");
-				viewport.scrollTop = 900;
-				viewport.dispatchEvent(new Event("scroll", { bubbles: true }));
-			});
-			await frames(page, 6);
-			await waitForCurrentTree(page);
-			const before = await snapshot(page);
-			expect(before.scrollTop).toBe(900);
-			expect(before.hasMore).toBe(false);
-			const target = await page.evaluate(() => {
-				const viewport = document.querySelector<HTMLElement>("[data-git-changes-list]");
-				if (!viewport) throw new Error("Missing Git viewport");
-				const top = viewport.getBoundingClientRect().top;
-				const row = [
-					...document.querySelectorAll<HTMLElement>('[data-git-row-type="directory"]'),
-				].find((element) => element.getBoundingClientRect().top >= top + 60);
-				if (!row?.dataset.gitRowPath)
-					throw new Error("Missing visible folder after the scroll anchor");
-				return row.dataset.gitRowPath;
-			});
-			await gateConfigureResponses(worker);
-			await toggleDirectory(page, target);
-			await waitForConfigure(worker, 1);
-			await expectConfigureHeld(page, before);
-			await page.evaluate((top) => {
-				const viewport = document.querySelector<HTMLElement>("[data-git-changes-list]");
-				if (!viewport) throw new Error("Missing Git viewport");
-				viewport.scrollTop = top;
-				viewport.dispatchEvent(new Event("scroll", { bubbles: true }));
-			}, nextTop);
-			await frames(page, 12);
-			const waiting = await snapshot(page);
-			expect(waiting.scrollTop).toBe(nextTop);
-			expect(waiting.scrollHeight).toBe(before.scrollHeight);
-			expect(waiting.display.rows).toEqual(before.display.rows);
-			expect(waiting.display.refreshing).toBe(false);
-			expect(waiting.network.requests).toEqual(before.network.requests);
-			await releaseConfigure(worker);
-			const expectedPath = `workspace-a/revision-0/files/group-${String(nextTop / before.rowHeight - 2).padStart(3, "0")}`;
-			await page.waitForFunction(
-				(path) => {
-					const state = (window as unknown as FixtureWindow).gitChangesFixture.snapshot();
-					return (
-						!state.display.busy &&
-						state.directories.includes(path) &&
-						state.display.actions.some((action) => !action.disabled)
-					);
-				},
-				{},
-				expectedPath,
-			);
-			await waitForCurrentTree(page);
-			const final = await snapshot(page);
-			expect(final.scrollTop).toBe(nextTop);
-			expect(final.scrollHeight).toBe(before.scrollHeight + 10 * before.rowHeight);
-			expect((await visibleTreeAnchor(page)).key).toBe(`unstaged:directory:${expectedPath}`);
-			expect(final.snapshotIds).toEqual(before.snapshotIds);
-			expect(final.network.requests).toEqual(before.network.requests);
-			expect(final.network.statsRequests.some((request) => request.aborted)).toBe(false);
-			await expectTreeRange(page, true);
-			const commands = await worker.evaluate(
-				() => (self as unknown as WorkerScope).__gitConfigureGate?.commands,
-			);
-			expect(
-				commands?.filter(
-					(command) =>
-						command.type === "reset" ||
-						command.type === "append" ||
-						command.type === "stats-source",
-				),
-			).toEqual([]);
-			expectBounded(final);
-		},
-		"tree",
-		{ total: 612, canWrite: true, directorySize: 10 },
-	);
-}, 40_000);
-
-test.each([
-	false,
-	true,
-])("refresh icon uses real animation and preserves header layout with reduced motion %s", async (reducedMotion) => {
-	await withPage(
-		async (page) => {
-			await page.emulateMediaFeatures([
-				{ name: "prefers-reduced-motion", value: reducedMotion ? "reduce" : "no-preference" },
-			]);
-			await waitForMeasuredRows(page);
-			const before = await refreshPresentation(page);
-			expect(before.refreshing).toBe("false");
-			expect(before.animationName).toBe("none");
-			expect(before.animations).toEqual([]);
-			await page.evaluate(() => {
-				const current = (window as unknown as FixtureWindow).gitChangesFixture;
-				current.holdFirstPage();
-				current.holdStatistics();
-				current.revise(83);
-			});
-			await page.click('[data-testid="git-changes-refresh"]');
-			await page.waitForFunction(() => {
-				const state = (window as unknown as FixtureWindow).gitChangesFixture.snapshot();
-				return state.display.refreshing && state.network.pending.length === 1;
-			});
-			const updating = await refreshPresentation(page);
-			expect((await snapshot(page)).display.busy).toBe(true);
-			expect(updating.refreshing).toBe("true");
-			expect(updating.button).toEqual(before.button);
-			expect(updating.buttonAnimation).toBe("none");
-			expect(updating.headerBottom).toBe(before.headerBottom);
-			expect(updating.filterTop).toBe(before.filterTop);
-			expect(Math.abs(updating.filterTop - updating.headerBottom)).toBeLessThanOrEqual(1);
-			expect(updating.statuses).toHaveLength(1);
-			for (const status of updating.statuses) {
-				expect(status.width).toBeLessThanOrEqual(1);
-				expect(status.height).toBeLessThanOrEqual(1);
-				expect(status.position).toBe("absolute");
-				expect(status.overflow).toBe("hidden");
-				expect(status.hidden).not.toBe("true");
-			}
-			if (reducedMotion) {
-				expect(updating.animationName).toBe("none");
-				expect(updating.animations).toEqual([]);
-			} else {
-				expect(updating.animationName).not.toBe("none");
-				expect(Number.parseFloat(updating.animationDuration)).toBeGreaterThan(0);
-				expect(updating.animationTiming).toBe("linear");
-				expect(updating.animationIterations).toBe("infinite");
-				expect(updating.animations).toHaveLength(1);
-				expect(updating.animations[0]?.playState).toBe("running");
-				await frames(page, 6);
-				const advanced = await refreshPresentation(page);
-				expect(advanced.transform).not.toBe(updating.transform);
-				expect(advanced.animations[0]?.currentTime).toBeGreaterThan(
-					updating.animations[0]?.currentTime ?? 0,
+				}, nextTop);
+				await frames(page, 12);
+				const waiting = await snapshot(page);
+				expect(waiting.scrollTop).toBe(nextTop);
+				expect(waiting.scrollHeight).toBe(before.scrollHeight);
+				expect(waiting.display.rows).toEqual(before.display.rows);
+				expect(waiting.display.refreshing).toBe(false);
+				expect(waiting.network.requests).toEqual(before.network.requests);
+				await releaseConfigure(worker);
+				const expectedPath = `workspace-a/revision-0/files/group-${String(nextTop / before.rowHeight - 2).padStart(3, "0")}`;
+				await page.waitForFunction(
+					(path) => {
+						const state = (window as unknown as FixtureWindow).gitChangesFixture.snapshot();
+						return (
+							!state.display.busy &&
+							state.directories.includes(path) &&
+							state.display.actions.some((action) => !action.disabled)
+						);
+					},
+					{},
+					expectedPath,
 				);
-			}
-			await page.evaluate(() =>
-				(window as unknown as FixtureWindow).gitChangesFixture.releaseHeld(),
-			);
-			await page.waitForFunction(
-				() =>
-					(window as unknown as FixtureWindow).gitChangesFixture.snapshot().network.pendingStats
-						.length > 0,
-			);
-			expect((await refreshPresentation(page)).refreshing).toBe("true");
-			await page.evaluate(() =>
-				(window as unknown as FixtureWindow).gitChangesFixture.releaseStatistics(),
-			);
-			await page.waitForFunction(() => {
-				const state = (window as unknown as FixtureWindow).gitChangesFixture.snapshot();
-				return !state.display.busy && !state.display.refreshing && state.loaded === 83;
-			});
-			const finished = await refreshPresentation(page);
-			expect(finished.button).toEqual(before.button);
-			expect(finished.animationName).toBe("none");
-			expect(finished.animations).toEqual([]);
-			expect(finished.statuses).toEqual([]);
-			await frames(page, 6);
-			expect((await refreshPresentation(page)).transform).toBe(finished.transform);
-		},
-		"flat",
-		{ total: 161, canWrite: true },
-	);
-}, 40_000);
+				await waitForCurrentTree(page);
+				const final = await snapshot(page);
+				expect(final.scrollTop).toBe(nextTop);
+				expect(final.scrollHeight).toBe(before.scrollHeight + 10 * before.rowHeight);
+				expect((await visibleTreeAnchor(page)).key).toBe(`unstaged:directory:${expectedPath}`);
+				expect(final.snapshotIds).toEqual(before.snapshotIds);
+				expect(final.network.requests).toEqual(before.network.requests);
+				expect(final.network.statsRequests.some((request) => request.aborted)).toBe(false);
+				await expectTreeRange(page, true);
+				const commands = await worker.evaluate(
+					() => (self as unknown as WorkerScope).__gitConfigureGate?.commands,
+				);
+				expect(
+					commands?.filter(
+						(command) =>
+							command.type === "reset" ||
+							command.type === "append" ||
+							command.type === "stats-source",
+					),
+				).toEqual([]);
+				expectBounded(final);
+			},
+			"tree",
+			{ total: 612, canWrite: true, directorySize: 10 },
+		);
+	},
+	40_000,
+);
+
+test.each([false, true])(
+	"refresh icon uses real animation and preserves header layout with reduced motion %s",
+	async (reducedMotion) => {
+		await withPage(
+			async (page) => {
+				await page.emulateMediaFeatures([
+					{ name: "prefers-reduced-motion", value: reducedMotion ? "reduce" : "no-preference" },
+				]);
+				await waitForMeasuredRows(page);
+				const before = await refreshPresentation(page);
+				expect(before.refreshing).toBe("false");
+				expect(before.animationName).toBe("none");
+				expect(before.animations).toEqual([]);
+				await page.evaluate(() => {
+					const current = (window as unknown as FixtureWindow).gitChangesFixture;
+					current.holdFirstPage();
+					current.holdStatistics();
+					current.revise(83);
+				});
+				await page.click('[data-testid="git-changes-refresh"]');
+				await page.waitForFunction(() => {
+					const state = (window as unknown as FixtureWindow).gitChangesFixture.snapshot();
+					return state.display.refreshing && state.network.pending.length === 1;
+				});
+				const updating = await refreshPresentation(page);
+				expect((await snapshot(page)).display.busy).toBe(true);
+				expect(updating.refreshing).toBe("true");
+				expect(updating.button).toEqual(before.button);
+				expect(updating.buttonAnimation).toBe("none");
+				expect(updating.headerBottom).toBe(before.headerBottom);
+				expect(updating.filterTop).toBe(before.filterTop);
+				expect(Math.abs(updating.filterTop - updating.headerBottom)).toBeLessThanOrEqual(1);
+				expect(updating.statuses).toHaveLength(1);
+				for (const status of updating.statuses) {
+					expect(status.width).toBeLessThanOrEqual(1);
+					expect(status.height).toBeLessThanOrEqual(1);
+					expect(status.position).toBe("absolute");
+					expect(status.overflow).toBe("hidden");
+					expect(status.hidden).not.toBe("true");
+				}
+				if (reducedMotion) {
+					expect(updating.animationName).toBe("none");
+					expect(updating.animations).toEqual([]);
+				} else {
+					expect(updating.animationName).not.toBe("none");
+					expect(Number.parseFloat(updating.animationDuration)).toBeGreaterThan(0);
+					expect(updating.animationTiming).toBe("linear");
+					expect(updating.animationIterations).toBe("infinite");
+					expect(updating.animations).toHaveLength(1);
+					expect(updating.animations[0]?.playState).toBe("running");
+					await frames(page, 6);
+					const advanced = await refreshPresentation(page);
+					expect(advanced.transform).not.toBe(updating.transform);
+					expect(advanced.animations[0]?.currentTime).toBeGreaterThan(
+						updating.animations[0]?.currentTime ?? 0,
+					);
+				}
+				await page.evaluate(() =>
+					(window as unknown as FixtureWindow).gitChangesFixture.releaseHeld(),
+				);
+				await page.waitForFunction(
+					() =>
+						(window as unknown as FixtureWindow).gitChangesFixture.snapshot().network.pendingStats
+							.length > 0,
+				);
+				expect((await refreshPresentation(page)).refreshing).toBe("true");
+				await page.evaluate(() =>
+					(window as unknown as FixtureWindow).gitChangesFixture.releaseStatistics(),
+				);
+				await page.waitForFunction(() => {
+					const state = (window as unknown as FixtureWindow).gitChangesFixture.snapshot();
+					return !state.display.busy && !state.display.refreshing && state.loaded === 83;
+				});
+				const finished = await refreshPresentation(page);
+				expect(finished.button).toEqual(before.button);
+				expect(finished.animationName).toBe("none");
+				expect(finished.animations).toEqual([]);
+				expect(finished.statuses).toEqual([]);
+				await frames(page, 6);
+				expect((await refreshPresentation(page)).transform).toBe(finished.transform);
+			},
+			"flat",
+			{ total: 161, canWrite: true },
+		);
+	},
+	40_000,
+);
 
 test("complete-range load and cancel stay centered outside the scrolling list and release footer height when complete", async () => {
 	await withPage(
@@ -2340,175 +2353,177 @@ test.each([
 	40_000,
 );
 
-test.each([
-	"flat",
-	"tree",
-	"filtered",
-] as const)("%s refresh preserves measured rows on every frame until page and statistics handoff", async (scenario) => {
-	const mode = scenario === "filtered" ? "flat" : scenario;
-	await withPage(
-		async (page, workers) => {
-			const worker = workers.find((entry) => entry.url().includes("git-changes-list.worker"));
-			if (!worker) throw new Error("Continuity acceptance requires the real Git module Worker");
-			expect(await instrumentWorker(worker)).toEqual({
-				handler: "function",
-				document: "undefined",
-			});
-			if (scenario === "filtered") {
-				await page.click('button[aria-label^="Modified ("]');
+test.each(["flat", "tree", "filtered"] as const)(
+	"%s refresh preserves measured rows on every frame until page and statistics handoff",
+	async (scenario) => {
+		const mode = scenario === "filtered" ? "flat" : scenario;
+		await withPage(
+			async (page, workers) => {
+				const worker = workers.find((entry) => entry.url().includes("git-changes-list.worker"));
+				if (!worker) throw new Error("Continuity acceptance requires the real Git module Worker");
+				expect(await instrumentWorker(worker)).toEqual({
+					handler: "function",
+					document: "undefined",
+				});
+				if (scenario === "filtered") {
+					await page.click('button[aria-label^="Modified ("]');
+					await page.waitForFunction(() => {
+						const state = (window as unknown as FixtureWindow).gitChangesFixture.snapshot();
+						return (
+							state.filteredTotal === 81 &&
+							!state.hasMore &&
+							state.display.rows.length > 0 &&
+							state.display.actions.some((action) => !action.disabled)
+						);
+					});
+				}
+				if (mode === "tree") {
+					await page.click('[data-git-row-type="directory"] [aria-expanded="false"]');
+					await page.waitForSelector('[data-git-row-type="file"]');
+				}
+				await waitForMeasuredRows(page);
+				const before = await snapshot(page);
+				expect(before.display.actions.some((action) => !action.disabled)).toBe(true);
+				expectBounded(before);
+				await page.evaluate(() => {
+					const current = (window as unknown as FixtureWindow).gitChangesFixture;
+					current.holdFirstPage();
+					current.holdStatistics();
+					current.revise(83);
+					current.startContinuity();
+				});
+				await page.click('button[aria-label="Refresh"]');
+				await page.waitForFunction(() => {
+					const state = (window as unknown as FixtureWindow).gitChangesFixture.snapshot();
+					return state.network.pending.length === 1 && state.network.requests.at(-1)?.offset === 0;
+				});
+				const pageHeld = await snapshot(page);
+				await expectHeldDisplay(page, before.display);
+				await page.evaluate(() =>
+					(window as unknown as FixtureWindow).gitChangesFixture.releaseHeld(),
+				);
+				await page.waitForFunction(
+					() =>
+						(window as unknown as FixtureWindow).gitChangesFixture.snapshot().network.pendingStats
+							.length > 0,
+				);
+				const statsHeld = await snapshot(page);
+				expect(statsHeld.snapshotIds).not.toEqual(before.snapshotIds);
+				const requestedPaths =
+					statsHeld.network.statsRequests.at(-1)?.rows.map((row) => row.path) ?? [];
+				expect(requestedPaths.length).toBeGreaterThan(0);
+				expect(statsHeld.network.statsRequests.at(-1)?.snapshotId).toBe(statsHeld.snapshotIds[0]);
+				if (mode === "tree")
+					expect(requestedPaths).toEqual(["workspace-a", "workspace-a/revision-1/files"]);
+				else expect(requestedPaths.every((path) => path.includes("revision-1/"))).toBe(true);
+				await expectHeldDisplay(page, before.display);
+				await page.evaluate(() =>
+					(window as unknown as FixtureWindow).gitChangesFixture.releaseStatistics(),
+				);
 				await page.waitForFunction(() => {
 					const state = (window as unknown as FixtureWindow).gitChangesFixture.snapshot();
 					return (
-						state.filteredTotal === 81 &&
-						!state.hasMore &&
-						state.display.rows.length > 0 &&
-						state.display.actions.some((action) => !action.disabled)
+						!state.display.busy &&
+						state.display.rows.some((row) => row.path.includes("revision-1/")) &&
+						state.display.rows.every(
+							(row) =>
+								(row.path.includes("revision-1/") ||
+									(row.type === "directory" && row.path === "workspace-a")) &&
+								row.measurements.length === 2,
+						)
 					);
 				});
-			}
-			if (mode === "tree") {
-				await page.click('[data-git-row-type="directory"] [aria-expanded="false"]');
-				await page.waitForSelector('[data-git-row-type="file"]');
-			}
-			await waitForMeasuredRows(page);
-			const before = await snapshot(page);
-			expect(before.display.actions.some((action) => !action.disabled)).toBe(true);
-			expectBounded(before);
-			await page.evaluate(() => {
-				const current = (window as unknown as FixtureWindow).gitChangesFixture;
-				current.holdFirstPage();
-				current.holdStatistics();
-				current.revise(83);
-				current.startContinuity();
-			});
-			await page.click('button[aria-label="Refresh"]');
-			await page.waitForFunction(() => {
-				const state = (window as unknown as FixtureWindow).gitChangesFixture.snapshot();
-				return state.network.pending.length === 1 && state.network.requests.at(-1)?.offset === 0;
-			});
-			const pageHeld = await snapshot(page);
-			await expectHeldDisplay(page, before.display);
-			await page.evaluate(() =>
-				(window as unknown as FixtureWindow).gitChangesFixture.releaseHeld(),
-			);
-			await page.waitForFunction(
-				() =>
-					(window as unknown as FixtureWindow).gitChangesFixture.snapshot().network.pendingStats
-						.length > 0,
-			);
-			const statsHeld = await snapshot(page);
-			expect(statsHeld.snapshotIds).not.toEqual(before.snapshotIds);
-			const requestedPaths =
-				statsHeld.network.statsRequests.at(-1)?.rows.map((row) => row.path) ?? [];
-			expect(requestedPaths.length).toBeGreaterThan(0);
-			expect(statsHeld.network.statsRequests.at(-1)?.snapshotId).toBe(statsHeld.snapshotIds[0]);
-			if (mode === "tree")
-				expect(requestedPaths).toEqual(["workspace-a", "workspace-a/revision-1/files"]);
-			else expect(requestedPaths.every((path) => path.includes("revision-1/"))).toBe(true);
-			await expectHeldDisplay(page, before.display);
-			await page.evaluate(() =>
-				(window as unknown as FixtureWindow).gitChangesFixture.releaseStatistics(),
-			);
-			await page.waitForFunction(() => {
-				const state = (window as unknown as FixtureWindow).gitChangesFixture.snapshot();
-				return (
-					!state.display.busy &&
-					state.display.rows.some((row) => row.path.includes("revision-1/")) &&
-					state.display.rows.every(
-						(row) =>
-							(row.path.includes("revision-1/") ||
-								(row.type === "directory" && row.path === "workspace-a")) &&
-							row.measurements.length === 2,
-					)
+				await frames(page, 5);
+				const samples = await page.evaluate(() =>
+					(window as unknown as FixtureWindow).gitChangesFixture.stopContinuity(),
 				);
-			});
-			await frames(page, 5);
-			const samples = await page.evaluate(() =>
-				(window as unknown as FixtureWindow).gitChangesFixture.stopContinuity(),
-			);
-			const final = await snapshot(page);
-			expectBounded(final);
-			expect(final.loaded).toBe(scenario === "filtered" ? 42 : 83);
-			expect(final.display.refreshing).toBe(false);
-			expect(final.display.actions.some((action) => !action.disabled)).toBe(true);
-			expect(final.network.mutations).toEqual([]);
-			const firstNew = samples.findIndex((sample) =>
-				sample.rows.some((row) => row.path.includes("revision-1/")),
-			);
-			expect(firstNew).toBeGreaterThan(0);
-			const oldSamples = samples.slice(0, firstNew);
-			for (const sample of oldSamples) {
-				expect(sample.rows, JSON.stringify(sample)).toEqual(before.display.rows);
-				expect(sample.sectionCounts).toEqual(before.display.sectionCounts);
-			}
-			for (const sample of samples.slice(firstNew)) {
-				expect(sample.rows.length).toBeGreaterThan(0);
-				expect(sample.rows.some((row) => row.path.includes("revision-1/"))).toBe(true);
-				expect(
-					sample.rows.every(
-						(row) =>
-							row.path.includes("revision-1/") ||
-							(row.type === "directory" && row.path === "workspace-a"),
-					),
-				).toBe(true);
-				expect(sample.rows.every((row) => row.measurements.length === 2)).toBe(true);
-			}
-			const firstPageRequest = pageHeld.network.requests.at(-1);
-			const statisticsRequest = statsHeld.network.statsRequests.at(-1);
-			if (!firstPageRequest || !statisticsRequest)
-				throw new Error("Missing delayed refresh requests");
-			const releasedPage = final.network.requests.find(
-				(request) => request.id === firstPageRequest.id,
-			);
-			const releasedStats = final.network.statsRequests.find(
-				(request) => request.id === statisticsRequest.id,
-			);
-			const pageDelayFrames = samples.filter(
-				(sample) =>
-					sample.kind === "frame" &&
-					sample.at >= firstPageRequest.startedAt &&
-					sample.at < (releasedPage?.settledAt ?? 0),
-			);
-			const statsDelayFrames = samples.filter(
-				(sample) =>
-					sample.kind === "frame" &&
-					sample.at >= statisticsRequest.startedAt &&
-					sample.at < (releasedStats?.settledAt ?? 0),
-			);
-			expect(pageDelayFrames.length).toBeGreaterThanOrEqual(12);
-			expect(statsDelayFrames.length).toBeGreaterThanOrEqual(12);
-			for (const sample of [...pageDelayFrames, ...statsDelayFrames]) {
-				expect(sample.busy).toBe(true);
-				expect(sample.refreshing).toBe(true);
-				expect(sample.actions.every((action) => action.disabled)).toBe(true);
-			}
-			for (const sample of samples) {
-				expect(sample.mounted).toBeLessThanOrEqual(sample.visibleCapacity + 2 * final.overscan + 2);
-			}
-			console.info(
-				"Git refresh continuity sample",
-				JSON.stringify({
-					scenario,
-					mode,
-					samples: samples.length,
-					frames: samples.filter((sample) => sample.kind === "frame").length,
-					mutations: samples.filter((sample) => sample.kind === "mutation").length,
-					pageDelayFrames: pageDelayFrames.length,
-					statsDelayFrames: statsDelayFrames.length,
-					oldRows: before.display.rows.length,
-					newRows: final.display.rows.length,
-					maxMounted: Math.max(...samples.map((sample) => sample.mounted)),
-					rowTransitions: 1,
-					mutationRequests: final.network.mutations.length,
-					pageDelayMs: (releasedPage?.settledAt ?? 0) - firstPageRequest.startedAt,
-					statsDelayMs: (releasedStats?.settledAt ?? 0) - statisticsRequest.startedAt,
-				}),
-			);
-		},
-		mode,
-		{ total: 161, canWrite: true },
-	);
-}, 40_000);
+				const final = await snapshot(page);
+				expectBounded(final);
+				expect(final.loaded).toBe(scenario === "filtered" ? 42 : 83);
+				expect(final.display.refreshing).toBe(false);
+				expect(final.display.actions.some((action) => !action.disabled)).toBe(true);
+				expect(final.network.mutations).toEqual([]);
+				const firstNew = samples.findIndex((sample) =>
+					sample.rows.some((row) => row.path.includes("revision-1/")),
+				);
+				expect(firstNew).toBeGreaterThan(0);
+				const oldSamples = samples.slice(0, firstNew);
+				for (const sample of oldSamples) {
+					expect(sample.rows, JSON.stringify(sample)).toEqual(before.display.rows);
+					expect(sample.sectionCounts).toEqual(before.display.sectionCounts);
+				}
+				for (const sample of samples.slice(firstNew)) {
+					expect(sample.rows.length).toBeGreaterThan(0);
+					expect(sample.rows.some((row) => row.path.includes("revision-1/"))).toBe(true);
+					expect(
+						sample.rows.every(
+							(row) =>
+								row.path.includes("revision-1/") ||
+								(row.type === "directory" && row.path === "workspace-a"),
+						),
+					).toBe(true);
+					expect(sample.rows.every((row) => row.measurements.length === 2)).toBe(true);
+				}
+				const firstPageRequest = pageHeld.network.requests.at(-1);
+				const statisticsRequest = statsHeld.network.statsRequests.at(-1);
+				if (!firstPageRequest || !statisticsRequest)
+					throw new Error("Missing delayed refresh requests");
+				const releasedPage = final.network.requests.find(
+					(request) => request.id === firstPageRequest.id,
+				);
+				const releasedStats = final.network.statsRequests.find(
+					(request) => request.id === statisticsRequest.id,
+				);
+				const pageDelayFrames = samples.filter(
+					(sample) =>
+						sample.kind === "frame" &&
+						sample.at >= firstPageRequest.startedAt &&
+						sample.at < (releasedPage?.settledAt ?? 0),
+				);
+				const statsDelayFrames = samples.filter(
+					(sample) =>
+						sample.kind === "frame" &&
+						sample.at >= statisticsRequest.startedAt &&
+						sample.at < (releasedStats?.settledAt ?? 0),
+				);
+				expect(pageDelayFrames.length).toBeGreaterThanOrEqual(12);
+				expect(statsDelayFrames.length).toBeGreaterThanOrEqual(12);
+				for (const sample of [...pageDelayFrames, ...statsDelayFrames]) {
+					expect(sample.busy).toBe(true);
+					expect(sample.refreshing).toBe(true);
+					expect(sample.actions.every((action) => action.disabled)).toBe(true);
+				}
+				for (const sample of samples) {
+					expect(sample.mounted).toBeLessThanOrEqual(
+						sample.visibleCapacity + 2 * final.overscan + 2,
+					);
+				}
+				console.info(
+					"Git refresh continuity sample",
+					JSON.stringify({
+						scenario,
+						mode,
+						samples: samples.length,
+						frames: samples.filter((sample) => sample.kind === "frame").length,
+						mutations: samples.filter((sample) => sample.kind === "mutation").length,
+						pageDelayFrames: pageDelayFrames.length,
+						statsDelayFrames: statsDelayFrames.length,
+						oldRows: before.display.rows.length,
+						newRows: final.display.rows.length,
+						maxMounted: Math.max(...samples.map((sample) => sample.mounted)),
+						rowTransitions: 1,
+						mutationRequests: final.network.mutations.length,
+						pageDelayMs: (releasedPage?.settledAt ?? 0) - firstPageRequest.startedAt,
+						statsDelayMs: (releasedStats?.settledAt ?? 0) - statisticsRequest.startedAt,
+					}),
+				);
+			},
+			mode,
+			{ total: 161, canWrite: true },
+		);
+	},
+	40_000,
+);
 
 test("a delayed legitimate zero-file snapshot replaces retained rows with the real empty state", async () => {
 	await withPage(
@@ -2553,54 +2568,55 @@ test("a delayed legitimate zero-file snapshot replaces retained rows with the re
 	);
 }, 40_000);
 
-test.each([
-	"workspace",
-	"filter",
-] as const)("changing %s clears prior paths while the next first page is still delayed", async (identity) => {
-	await withPage(
-		async (page) => {
-			await waitForMeasuredRows(page);
-			await page.evaluate(() => {
-				const current = (window as unknown as FixtureWindow).gitChangesFixture;
-				current.holdFirstPage();
-				current.revise();
-				current.startContinuity();
-			});
-			if (identity === "workspace") {
-				await page.evaluate(() =>
-					(window as unknown as FixtureWindow).gitChangesFixture.switchWorkspace("workspace-b"),
+test.each(["workspace", "filter"] as const)(
+	"changing %s clears prior paths while the next first page is still delayed",
+	async (identity) => {
+		await withPage(
+			async (page) => {
+				await waitForMeasuredRows(page);
+				await page.evaluate(() => {
+					const current = (window as unknown as FixtureWindow).gitChangesFixture;
+					current.holdFirstPage();
+					current.revise();
+					current.startContinuity();
+				});
+				if (identity === "workspace") {
+					await page.evaluate(() =>
+						(window as unknown as FixtureWindow).gitChangesFixture.switchWorkspace("workspace-b"),
+					);
+				} else await page.click('button[aria-label^="Modified ("]');
+				await page.waitForFunction(
+					() =>
+						(window as unknown as FixtureWindow).gitChangesFixture.snapshot().network.pending
+							.length === 1,
 				);
-			} else await page.click('button[aria-label^="Modified ("]');
-			await page.waitForFunction(
-				() =>
-					(window as unknown as FixtureWindow).gitChangesFixture.snapshot().network.pending
-						.length === 1,
-			);
-			const held = await snapshot(page);
-			const request = held.network.requests.at(-1);
-			if (!request) throw new Error("Missing identity first-page request");
-			expect(held.display.rows).toEqual([]);
-			expect(held.display.sectionCounts).toEqual([]);
-			await expectNoPriorPaths(page);
-			await page.evaluate(() =>
-				(window as unknown as FixtureWindow).gitChangesFixture.releaseHeld(),
-			);
-			await waitForMeasuredRows(page);
-			const samples = await page.evaluate(() =>
-				(window as unknown as FixtureWindow).gitChangesFixture.stopContinuity(),
-			);
-			expect(
-				samples
-					.filter((sample) => sample.at >= request.startedAt)
-					.every((sample) => sample.rows.every((row) => !row.path.includes("revision-0/"))),
-			).toBe(true);
-			expectBounded(await snapshot(page));
-			await expectNoPriorPaths(page);
-		},
-		"flat",
-		{ total: 61, canWrite: true },
-	);
-}, 40_000);
+				const held = await snapshot(page);
+				const request = held.network.requests.at(-1);
+				if (!request) throw new Error("Missing identity first-page request");
+				expect(held.display.rows).toEqual([]);
+				expect(held.display.sectionCounts).toEqual([]);
+				await expectNoPriorPaths(page);
+				await page.evaluate(() =>
+					(window as unknown as FixtureWindow).gitChangesFixture.releaseHeld(),
+				);
+				await waitForMeasuredRows(page);
+				const samples = await page.evaluate(() =>
+					(window as unknown as FixtureWindow).gitChangesFixture.stopContinuity(),
+				);
+				expect(
+					samples
+						.filter((sample) => sample.at >= request.startedAt)
+						.every((sample) => sample.rows.every((row) => !row.path.includes("revision-0/"))),
+				).toBe(true);
+				expectBounded(await snapshot(page));
+				await expectNoPriorPaths(page);
+			},
+			"flat",
+			{ total: 61, canWrite: true },
+		);
+	},
+	40_000,
+);
 
 test.each([
 	["page", 401],
@@ -2987,44 +3003,45 @@ test("612 files in a collapsed tree automatically complete seven pages without i
 	);
 }, 40_000);
 
-test.each([
-	"button",
-	"scroll",
-] as const)("large collapsed trees stop at ten automatic pages and %s continues page eleven", async (continuation) => {
-	await withPage(async (page) => {
-		const before = await snapshot(page);
-		expect(before.loaded).toBe(1_000);
-		expect(before.pageCount).toBe(10);
-		expect(before.network.requests).toHaveLength(10);
-		await frames(page, 12);
-		await page.click("aria/List");
-		await page.click("aria/Tree");
-		await frames(page, 12);
-		const stable = await snapshot(page);
-		expect(stable.loaded).toBe(1_000);
-		expect(stable.network.requests).toHaveLength(10);
-		expect(stable.filePaths).toHaveLength(0);
-		expectBounded(stable);
-		if (continuation === "button") {
-			await page.click('[data-testid="git-changes-load-more"]');
-		} else {
+test.each(["button", "scroll"] as const)(
+	"large collapsed trees stop at ten automatic pages and %s continues page eleven",
+	async (continuation) => {
+		await withPage(async (page) => {
+			const before = await snapshot(page);
+			expect(before.loaded).toBe(1_000);
+			expect(before.pageCount).toBe(10);
+			expect(before.network.requests).toHaveLength(10);
+			await frames(page, 12);
 			await page.click("aria/List");
-			await frames(page);
-			await scroll(page, 1);
-		}
-		await page.waitForFunction(
-			() => (window as unknown as FixtureWindow).gitChangesFixture.snapshot().loaded === 1_100,
-		);
-		await frames(page, 12);
-		const after = await snapshot(page);
-		expect(after.loaded).toBe(1_100);
-		expect(after.pageCount).toBe(11);
-		expect(after.network.requests).toHaveLength(11);
-		expect(after.network.requests.at(-1)?.offset).toBe(1_000);
-		expect(after.hasMore).toBe(true);
-		expectBounded(after);
-	}, "tree");
-}, 40_000);
+			await page.click("aria/Tree");
+			await frames(page, 12);
+			const stable = await snapshot(page);
+			expect(stable.loaded).toBe(1_000);
+			expect(stable.network.requests).toHaveLength(10);
+			expect(stable.filePaths).toHaveLength(0);
+			expectBounded(stable);
+			if (continuation === "button") {
+				await page.click('[data-testid="git-changes-load-more"]');
+			} else {
+				await page.click("aria/List");
+				await frames(page);
+				await scroll(page, 1);
+			}
+			await page.waitForFunction(
+				() => (window as unknown as FixtureWindow).gitChangesFixture.snapshot().loaded === 1_100,
+			);
+			await frames(page, 12);
+			const after = await snapshot(page);
+			expect(after.loaded).toBe(1_100);
+			expect(after.pageCount).toBe(11);
+			expect(after.network.requests).toHaveLength(11);
+			expect(after.network.requests.at(-1)?.offset).toBe(1_000);
+			expect(after.hasMore).toBe(true);
+			expectBounded(after);
+		}, "tree");
+	},
+	40_000,
+);
 
 test("delayed sibling pages preserve expanded directories through compression and explicit folding", async () => {
 	await withPage(
@@ -3158,126 +3175,128 @@ test("829 files automatically finish nine recovered pages after a single cursor 
 	);
 }, 40_000);
 
-test.each([
-	390, 1100,
-])("staging rows share native geometry and safe deletion at %ipx", async (width) => {
-	await withPage(
-		async (page) => {
-			expect((await snapshot(page)).network.stagingReads).toEqual([]);
-			await page.click("aria/ChangeLists");
-			await page.waitForSelector('[data-git-staging-observation="settled"]');
-			await page.waitForSelector('[data-git-staging-toggle="A"]');
-			await page.focus('[data-git-staging-toggle="A"]');
-			await page.keyboard.press("Enter");
-			await page.waitForSelector('[data-git-staging-directory="src"]');
-			const first = await page.$eval(
-				'[data-git-staging-directory="src"]',
-				(row) => row.textContent,
-			);
-			expect(first).toContain("3");
-			expect(first).toContain("+17");
-			expect(first).toContain("-9");
-			await page.waitForFunction(
-				() =>
-					(window as unknown as FixtureWindow).gitChangesFixture.snapshot().network.stagingReads
-						.length === 2,
-			);
-			expect((await snapshot(page)).network.stagingReads).toEqual(["A", "A"]);
-			await page.click('[data-git-staging-directory="src"]');
-			await page.waitForFunction(
-				() => document.querySelectorAll("[data-git-staging-file]").length === 3,
-			);
-			expect(await page.$('[data-git-staging-load-more="A"]')).toBeNull();
-			const layout = await page.evaluate(() => {
-				const selected = [
-					...document.querySelectorAll<HTMLElement>(
-						"[data-git-staging-toggle], [data-git-staging-directory], [data-git-staging-file]",
-					),
-				];
-				const native = document.querySelector<HTMLElement>(
-					'[data-git-change-row^="unstaged:directory:"] [role="button"]',
+test.each([390, 1100])(
+	"staging rows share native geometry and safe deletion at %ipx",
+	async (width) => {
+		await withPage(
+			async (page) => {
+				expect((await snapshot(page)).network.stagingReads).toEqual([]);
+				await page.click("aria/ChangeLists");
+				await page.waitForSelector('[data-git-staging-observation="settled"]');
+				await page.waitForSelector('[data-git-staging-toggle="A"]');
+				await page.focus('[data-git-staging-toggle="A"]');
+				await page.keyboard.press("Enter");
+				await page.waitForSelector('[data-git-staging-directory="src"]');
+				const first = await page.$eval(
+					'[data-git-staging-directory="src"]',
+					(row) => row.textContent,
 				);
-				const file = document.querySelector<HTMLElement>(
-					'[data-git-staging-file*="long-file-name"]',
+				expect(first).toContain("3");
+				expect(first).toContain("+17");
+				expect(first).toContain("-9");
+				await page.waitForFunction(
+					() =>
+						(window as unknown as FixtureWindow).gitChangesFixture.snapshot().network.stagingReads
+							.length === 2,
 				);
-				const stats = file
-					? [...file.querySelectorAll<HTMLElement>("p")].filter((item) =>
-							/^[+-]\d+$/.test(item.textContent ?? ""),
-						)
-					: [];
-				return {
-					heights: selected.map((row) => row.getBoundingClientRect().height),
-					nativeHeight: native?.getBoundingClientRect().height,
-					overflow: document.documentElement.scrollWidth > innerWidth,
-					actionsVisible: selected
-						.flatMap((row) => [...row.querySelectorAll<HTMLButtonElement>("button")])
-						.every((button) => {
-							const rect = button.getBoundingClientRect();
-							return rect.width > 0 && rect.left >= 0 && rect.right <= innerWidth;
-						}),
-					colors: stats.map((item) => getComputedStyle(item).color),
-					binary: document.querySelector('[data-git-staging-file="src/image.bin"]')?.textContent,
-					gitlink: document.querySelector('[data-git-staging-file="src/vendor"]')?.textContent,
-					annotation: !!document.querySelector(
-						'[aria-label="Includes 1 binary files and 1 submodule links; line counts cover text files only"]',
-					),
-				};
-			});
-			expect(layout.heights.every((height) => height === 30)).toBe(true);
-			expect(layout.nativeHeight).toBeUndefined();
-			expect(layout.overflow).toBe(false);
-			expect(layout.actionsVisible).toBe(true);
-			expect(layout.colors).toHaveLength(2);
-			expect(layout.colors[0]).not.toBe(layout.colors[1]);
-			expect(layout.binary).not.toContain("+0");
-			expect(layout.gitlink).not.toContain("-0");
-			expect(layout.annotation).toBe(true);
-			if (process.env.NF_GIT_STAGING_SCREENSHOT_DIR)
-				await page.screenshot({
-					path: resolve(process.env.NF_GIT_STAGING_SCREENSHOT_DIR, `git-staging-${width}.png`),
-					fullPage: true,
+				expect((await snapshot(page)).network.stagingReads).toEqual(["A", "A"]);
+				await page.click('[data-git-staging-directory="src"]');
+				await page.waitForFunction(
+					() => document.querySelectorAll("[data-git-staging-file]").length === 3,
+				);
+				expect(await page.$('[data-git-staging-load-more="A"]')).toBeNull();
+				const layout = await page.evaluate(() => {
+					const selected = [
+						...document.querySelectorAll<HTMLElement>(
+							"[data-git-staging-toggle], [data-git-staging-directory], [data-git-staging-file]",
+						),
+					];
+					const native = document.querySelector<HTMLElement>(
+						'[data-git-change-row^="unstaged:directory:"] [role="button"]',
+					);
+					const file = document.querySelector<HTMLElement>(
+						'[data-git-staging-file*="long-file-name"]',
+					);
+					const stats = file
+						? [...file.querySelectorAll<HTMLElement>("p")].filter((item) =>
+								/^[+-]\d+$/.test(item.textContent ?? ""),
+							)
+						: [];
+					return {
+						heights: selected.map((row) => row.getBoundingClientRect().height),
+						nativeHeight: native?.getBoundingClientRect().height,
+						overflow: document.documentElement.scrollWidth > innerWidth,
+						actionsVisible: selected
+							.flatMap((row) => [...row.querySelectorAll<HTMLButtonElement>("button")])
+							.every((button) => {
+								const rect = button.getBoundingClientRect();
+								return rect.width > 0 && rect.left >= 0 && rect.right <= innerWidth;
+							}),
+						colors: stats.map((item) => getComputedStyle(item).color),
+						binary: document.querySelector('[data-git-staging-file="src/image.bin"]')?.textContent,
+						gitlink: document.querySelector('[data-git-staging-file="src/vendor"]')?.textContent,
+						annotation: !!document.querySelector(
+							'[aria-label="Includes 1 binary files and 1 submodule links; line counts cover text files only"]',
+						),
+					};
 				});
-			await page.click("[data-git-staging-file] button");
-			await page.waitForSelector('[data-git-staging-target="B"]');
-			await page.click('[data-git-staging-target="B"]');
-			await frames(page);
-			expect((await snapshot(page)).network.stagingActions.map((action) => action.action)).toEqual([
-				"move",
-			]);
-			await page.waitForSelector('[role="dialog"]', { hidden: true });
-			expect(await page.$('[role="dialog"]')).toBeNull();
-			await page.waitForFunction(
-				() => document.querySelectorAll("[data-git-staging-file]").length === 2,
-			);
-			const readsAfterMove = (await snapshot(page)).network.stagingReads;
-			expect(readsAfterMove).toEqual(["A", "A", "A", "A"]);
-			await page.click('[data-git-staging-toggle="A"]');
-			await page.click('[data-git-staging-toggle="A"]');
-			await frames(page, 12);
-			expect((await snapshot(page)).network.stagingReads).toEqual(readsAfterMove);
-			await expectStagingBounded(page);
-			await page.click('[data-git-staging-more="B"]');
-			await page.click("aria/Delete ChangeList");
-			await page.waitForSelector("[data-git-staging-confirm-delete]");
-			expect(await page.$eval('[role="dialog"]', (dialog) => dialog.textContent)).toContain(
-				"active ChangeList Feature changes",
-			);
-			await page.click("aria/Cancel");
-			await page.waitForSelector('[role="dialog"]', { hidden: true });
-			await page.click('[data-git-staging-more="B"]');
-			await page.click("aria/Delete ChangeList");
-			await page.waitForSelector("[data-git-staging-confirm-delete]", { visible: true });
-			await page.click("[data-git-staging-confirm-delete]");
-			await page.waitForFunction(() => !document.querySelector('[data-git-staging-toggle="B"]'));
-			const final = (await snapshot(page)).network;
-			expect(final.stagingActions.map((action) => action.action)).toEqual(["move", "delete"]);
-			expect(final.stagingReads).not.toContain("B");
-			expect(final.mutations).toEqual([]);
-		},
-		"tree",
-		{ total: 12, canWrite: true, staging: true, width },
-	);
-}, 40_000);
+				expect(layout.heights.every((height) => height === 30)).toBe(true);
+				expect(layout.nativeHeight).toBeUndefined();
+				expect(layout.overflow).toBe(false);
+				expect(layout.actionsVisible).toBe(true);
+				expect(layout.colors).toHaveLength(2);
+				expect(layout.colors[0]).not.toBe(layout.colors[1]);
+				expect(layout.binary).not.toContain("+0");
+				expect(layout.gitlink).not.toContain("-0");
+				expect(layout.annotation).toBe(true);
+				if (process.env.NF_GIT_STAGING_SCREENSHOT_DIR)
+					await page.screenshot({
+						path: resolve(process.env.NF_GIT_STAGING_SCREENSHOT_DIR, `git-staging-${width}.png`),
+						fullPage: true,
+					});
+				await page.click("[data-git-staging-file] button");
+				await page.waitForSelector('[data-git-staging-target="B"]');
+				await page.click('[data-git-staging-target="B"]');
+				await frames(page);
+				expect(
+					(await snapshot(page)).network.stagingActions.map((action) => action.action),
+				).toEqual(["move"]);
+				await page.waitForSelector('[role="dialog"]', { hidden: true });
+				expect(await page.$('[role="dialog"]')).toBeNull();
+				await page.waitForFunction(
+					() => document.querySelectorAll("[data-git-staging-file]").length === 2,
+				);
+				const readsAfterMove = (await snapshot(page)).network.stagingReads;
+				expect(readsAfterMove).toEqual(["A", "A", "A", "A"]);
+				await page.click('[data-git-staging-toggle="A"]');
+				await page.click('[data-git-staging-toggle="A"]');
+				await frames(page, 12);
+				expect((await snapshot(page)).network.stagingReads).toEqual(readsAfterMove);
+				await expectStagingBounded(page);
+				await page.click('[data-git-staging-more="B"]');
+				await page.click("aria/Delete ChangeList");
+				await page.waitForSelector("[data-git-staging-confirm-delete]");
+				expect(await page.$eval('[role="dialog"]', (dialog) => dialog.textContent)).toContain(
+					"active ChangeList Feature changes",
+				);
+				await page.click("aria/Cancel");
+				await page.waitForSelector('[role="dialog"]', { hidden: true });
+				await page.click('[data-git-staging-more="B"]');
+				await page.click("aria/Delete ChangeList");
+				await page.waitForSelector("[data-git-staging-confirm-delete]", { visible: true });
+				await page.click("[data-git-staging-confirm-delete]");
+				await page.waitForFunction(() => !document.querySelector('[data-git-staging-toggle="B"]'));
+				const final = (await snapshot(page)).network;
+				expect(final.stagingActions.map((action) => action.action)).toEqual(["move", "delete"]);
+				expect(final.stagingReads).not.toContain("B");
+				expect(final.mutations).toEqual([]);
+			},
+			"tree",
+			{ total: 12, canWrite: true, staging: true, width },
+		);
+	},
+	40_000,
+);
 
 test("ChangeLists browser preserves native filtering and stable pages while moving shared-file units", async () => {
 	await withPage(
@@ -3414,155 +3433,170 @@ test("ChangeLists browser preserves native filtering and stable pages while movi
 	);
 }, 40_000);
 
-test.each([
-	1100, 390,
-])("block move keeps exact selection and the live preview across inline, menu and batch writes at %ipx", async (width) => {
-	await withPage(
-		async (page, workers) => {
-			await openBlockPreview(page);
-			const initial = (await snapshot(page)).network.stagingDiffReads.at(-1);
-			expect(initial?.units.map((unit) => [unit.id, unit.added, unit.removed])).toEqual([
-				["block-0", 1, 1],
-				["block-1", 2, 1],
-				["block-2", 0, 1],
-				["block-3", 1, 1],
-			]);
-			expect(initial?.hunks).toBe(1);
-			expect(initial?.unitMappings).toHaveLength(4);
-			expect(await page.$("[data-git-staging-unit-fallback]")).toBeNull();
-			await scrollBlockToUnit(page, "block-0");
-			await page.focus('input[data-git-staging-unit-select="block-1"]');
-			await page.keyboard.press("Space");
-			await page.click('input[data-git-staging-unit-select="block-2"]');
-			await expectBlockSelection(page, ["block-1", "block-2"]);
-			expect(
-				await page.$$eval("[data-git-staging-preview] [data-diff-selected]", (rows) =>
-					rows.map((row) => row.getAttribute("data-diff-row")),
-				),
-			).toEqual(["removed", "added", "added", "removed"]);
-			const geometry = await page.$$eval(
-				"[data-git-staging-unit][data-inline] input, [data-git-staging-unit][data-inline] button",
-				(controls) =>
-					controls.map((control) => {
-						const bounds = control.getBoundingClientRect();
-						return bounds.width > 0 && bounds.left >= 0 && bounds.right <= innerWidth;
-					}),
-			);
-			expect(geometry.length).toBeGreaterThan(0);
-			expect(geometry.every(Boolean)).toBe(true);
-			const beforeTop = await page.$eval(BLOCK_SCROLL, (node) => node.scrollTop);
-			await page.focus('[data-git-staging-unit="block-0"] button[data-git-staging-unit-menu]');
-			await page.keyboard.press("Enter");
-			await page.waitForSelector("[data-git-staging-unit-targets]", { visible: true });
-			// Mantine focuses the dropdown asynchronously. Wait for its focus and
-			// opening transition before explicitly testing Escape on the trigger.
-			await page.waitForFunction(() => {
-				const menu = document.querySelector("[data-git-staging-unit-targets]");
-				return menu?.contains(document.activeElement) && getComputedStyle(menu).opacity === "1";
-			});
-			await page.focus('[data-git-staging-unit="block-0"] button[data-git-staging-unit-menu]');
-			expect(
-				await page.evaluate(() => document.activeElement?.matches("[data-git-staging-unit-menu]")),
-			).toBe(true);
-			await page.keyboard.press("Escape");
-			await page.waitForSelector("[data-git-staging-unit-targets]", { hidden: true });
-			await expectBlockPreviewRetained(page);
-			await expectBlockSelection(page, ["block-1", "block-2"]);
-			await page.evaluate(() => {
-				const current = (window as unknown as FixtureWindow).gitChangesFixture;
-				current.failNextStagingMove(500);
-				current.holdStagingMove();
-			});
-			await page.click('[data-git-staging-unit="block-0"] button[data-git-staging-unit-menu]');
-			await page.waitForSelector('[data-git-staging-unit-targets] [data-git-staging-target="C"]', {
-				visible: true,
-			});
-			await page.click('[data-git-staging-unit-targets] [data-git-staging-target="C"]');
-			await page.waitForFunction(
-				() =>
-					(window as unknown as FixtureWindow).gitChangesFixture.snapshot().network
-						.stagingMovePending,
-			);
-			await page.waitForFunction(() =>
-				[
-					...document.querySelectorAll<HTMLInputElement>(
-						"[data-git-staging-preview] input[data-git-staging-unit-select]",
+test.each([1100, 390])(
+	"block move keeps exact selection and the live preview across inline, menu and batch writes at %ipx",
+	async (width) => {
+		await withPage(
+			async (page, workers) => {
+				await openBlockPreview(page);
+				const initial = (await snapshot(page)).network.stagingDiffReads.at(-1);
+				expect(initial?.units.map((unit) => [unit.id, unit.added, unit.removed])).toEqual([
+					["block-0", 1, 1],
+					["block-1", 2, 1],
+					["block-2", 0, 1],
+					["block-3", 1, 1],
+				]);
+				expect(initial?.hunks).toBe(1);
+				expect(initial?.unitMappings).toHaveLength(4);
+				expect(await page.$("[data-git-staging-unit-fallback]")).toBeNull();
+				await scrollBlockToUnit(page, "block-0");
+				await page.focus('input[data-git-staging-unit-select="block-1"]');
+				await page.keyboard.press("Space");
+				await page.click('input[data-git-staging-unit-select="block-2"]');
+				await expectBlockSelection(page, ["block-1", "block-2"]);
+				expect(
+					await page.$$eval("[data-git-staging-preview] [data-diff-selected]", (rows) =>
+						rows.map((row) => row.getAttribute("data-diff-row")),
 					),
-				].every((input) => input.disabled),
-			);
-			expect(
-				await page.$$eval(
-					"[data-git-staging-preview] input[data-git-staging-unit-select]",
-					(inputs) => inputs.every((input) => (input as HTMLInputElement).disabled),
-				),
-			).toBe(true);
-			await page.$eval('button[data-git-staging-unit-active="block-0"]', (button) =>
-				(button as HTMLButtonElement).click(),
-			);
-			expect((await snapshot(page)).network.stagingActionRequests).toHaveLength(1);
-			await page.evaluate(() =>
-				(window as unknown as FixtureWindow).gitChangesFixture.releaseStagingMove(),
-			);
-			await page.waitForSelector("[data-git-staging-preview] [role=alert]");
-			await expectBlockPreviewRetained(page);
-			await expectBlockSelection(page, ["block-1", "block-2"]);
-			expect(
-				Math.abs((await page.$eval(BLOCK_SCROLL, (node) => node.scrollTop)) - beforeTop),
-			).toBeLessThanOrEqual(1);
-			await page.keyboard.press("Escape");
-			await page.click('button[data-git-staging-unit-active="block-0"]');
-			await waitBlockUnits(page, ["block-1", "block-2", "block-3"]);
-			await expectBlockPreviewRetained(page);
-			await expectBlockSelection(page, ["block-1", "block-2"]);
-			expect(
-				Math.abs((await page.$eval(BLOCK_SCROLL, (node) => node.scrollTop)) - beforeTop),
-			).toBeLessThanOrEqual(30);
-			await page.click('[data-git-staging-unit="block-3"] button[data-git-staging-unit-menu]');
-			await page.waitForSelector('[data-git-staging-unit-targets] [data-git-staging-target="C"]', {
-				visible: true,
-			});
-			await page.focus('[data-git-staging-unit-targets] [data-git-staging-target="C"]');
-			await page.keyboard.press("Enter");
-			await waitBlockUnits(page, ["block-1", "block-2"]);
-			await expectBlockPreviewRetained(page);
-			await expectBlockSelection(page, ["block-1", "block-2"]);
-			await expectBlockDiffBounded(page);
-			await page.waitForSelector("[data-git-staging-unit-targets]", { hidden: true });
-			await page.click("[data-git-staging-batch-menu]");
-			await page.waitForSelector('[data-git-staging-unit-targets] [data-git-staging-target="B"]', {
-				visible: true,
-			});
-			await page.click('[data-git-staging-unit-targets] [data-git-staging-target="B"]');
-			await page.waitForSelector("[data-git-staging-preview]", { hidden: true });
-			const result = (await snapshot(page)).network;
-			expect(
-				result.stagingActionRequests.map((action) =>
-					action.action === "move"
-						? [action.fromListId, action.toListId, action.unitIds]
-						: action.action,
-				),
-			).toEqual([
-				["A", "C", ["block-0"]],
-				["A", "B", ["block-0"]],
-				["A", "C", ["block-3"]],
-				["A", "B", ["block-1", "block-2"]],
-			]);
-			expect(result.stagingActions).toHaveLength(3);
-			expect(
-				result.stagingActionRequests.every(
-					(action) => !("paths" in action) && !("scope" in action) && !("all" in action),
-				),
-			).toBe(true);
-			expect(
-				result.stagingDiffReads.some((read) => read.listId === "A" && read.status === 404),
-			).toBe(true);
-			expect(result.mutations).toEqual([]);
-			expect(workers.some((worker) => worker.url().includes("git-changes-list.worker"))).toBe(true);
-		},
-		"tree",
-		{ total: 12, staging: true, canWrite: true, blockMove: "mapped", width },
-	);
-}, 60_000);
+				).toEqual(["removed", "added", "added", "removed"]);
+				const geometry = await page.$$eval(
+					"[data-git-staging-unit][data-inline] input, [data-git-staging-unit][data-inline] button",
+					(controls) =>
+						controls.map((control) => {
+							const bounds = control.getBoundingClientRect();
+							return bounds.width > 0 && bounds.left >= 0 && bounds.right <= innerWidth;
+						}),
+				);
+				expect(geometry.length).toBeGreaterThan(0);
+				expect(geometry.every(Boolean)).toBe(true);
+				const beforeTop = await page.$eval(BLOCK_SCROLL, (node) => node.scrollTop);
+				await page.focus('[data-git-staging-unit="block-0"] button[data-git-staging-unit-menu]');
+				await page.keyboard.press("Enter");
+				await page.waitForSelector("[data-git-staging-unit-targets]", { visible: true });
+				// Mantine focuses the dropdown asynchronously. Wait for its focus and
+				// opening transition before explicitly testing Escape on the trigger.
+				await page.waitForFunction(() => {
+					const menu = document.querySelector("[data-git-staging-unit-targets]");
+					return menu?.contains(document.activeElement) && getComputedStyle(menu).opacity === "1";
+				});
+				await page.focus('[data-git-staging-unit="block-0"] button[data-git-staging-unit-menu]');
+				expect(
+					await page.evaluate(() =>
+						document.activeElement?.matches("[data-git-staging-unit-menu]"),
+					),
+				).toBe(true);
+				await page.keyboard.press("Escape");
+				await page.waitForSelector("[data-git-staging-unit-targets]", { hidden: true });
+				await expectBlockPreviewRetained(page);
+				await expectBlockSelection(page, ["block-1", "block-2"]);
+				await page.evaluate(() => {
+					const current = (window as unknown as FixtureWindow).gitChangesFixture;
+					current.failNextStagingMove(500);
+					current.holdStagingMove();
+				});
+				await page.click('[data-git-staging-unit="block-0"] button[data-git-staging-unit-menu]');
+				await page.waitForSelector(
+					'[data-git-staging-unit-targets] [data-git-staging-target="C"]',
+					{
+						visible: true,
+					},
+				);
+				await page.click('[data-git-staging-unit-targets] [data-git-staging-target="C"]');
+				await page.waitForFunction(
+					() =>
+						(window as unknown as FixtureWindow).gitChangesFixture.snapshot().network
+							.stagingMovePending,
+				);
+				await page.waitForFunction(() =>
+					[
+						...document.querySelectorAll<HTMLInputElement>(
+							"[data-git-staging-preview] input[data-git-staging-unit-select]",
+						),
+					].every((input) => input.disabled),
+				);
+				expect(
+					await page.$$eval(
+						"[data-git-staging-preview] input[data-git-staging-unit-select]",
+						(inputs) => inputs.every((input) => (input as HTMLInputElement).disabled),
+					),
+				).toBe(true);
+				await page.$eval('button[data-git-staging-unit-active="block-0"]', (button) =>
+					(button as HTMLButtonElement).click(),
+				);
+				expect((await snapshot(page)).network.stagingActionRequests).toHaveLength(1);
+				await page.evaluate(() =>
+					(window as unknown as FixtureWindow).gitChangesFixture.releaseStagingMove(),
+				);
+				await page.waitForSelector("[data-git-staging-preview] [role=alert]");
+				await expectBlockPreviewRetained(page);
+				await expectBlockSelection(page, ["block-1", "block-2"]);
+				expect(
+					Math.abs((await page.$eval(BLOCK_SCROLL, (node) => node.scrollTop)) - beforeTop),
+				).toBeLessThanOrEqual(1);
+				await page.keyboard.press("Escape");
+				await page.click('button[data-git-staging-unit-active="block-0"]');
+				await waitBlockUnits(page, ["block-1", "block-2", "block-3"]);
+				await expectBlockPreviewRetained(page);
+				await expectBlockSelection(page, ["block-1", "block-2"]);
+				expect(
+					Math.abs((await page.$eval(BLOCK_SCROLL, (node) => node.scrollTop)) - beforeTop),
+				).toBeLessThanOrEqual(30);
+				await page.click('[data-git-staging-unit="block-3"] button[data-git-staging-unit-menu]');
+				await page.waitForSelector(
+					'[data-git-staging-unit-targets] [data-git-staging-target="C"]',
+					{
+						visible: true,
+					},
+				);
+				await page.focus('[data-git-staging-unit-targets] [data-git-staging-target="C"]');
+				await page.keyboard.press("Enter");
+				await waitBlockUnits(page, ["block-1", "block-2"]);
+				await expectBlockPreviewRetained(page);
+				await expectBlockSelection(page, ["block-1", "block-2"]);
+				await expectBlockDiffBounded(page);
+				await page.waitForSelector("[data-git-staging-unit-targets]", { hidden: true });
+				await page.click("[data-git-staging-batch-menu]");
+				await page.waitForSelector(
+					'[data-git-staging-unit-targets] [data-git-staging-target="B"]',
+					{
+						visible: true,
+					},
+				);
+				await page.click('[data-git-staging-unit-targets] [data-git-staging-target="B"]');
+				await page.waitForSelector("[data-git-staging-preview]", { hidden: true });
+				const result = (await snapshot(page)).network;
+				expect(
+					result.stagingActionRequests.map((action) =>
+						action.action === "move"
+							? [action.fromListId, action.toListId, action.unitIds]
+							: action.action,
+					),
+				).toEqual([
+					["A", "C", ["block-0"]],
+					["A", "B", ["block-0"]],
+					["A", "C", ["block-3"]],
+					["A", "B", ["block-1", "block-2"]],
+				]);
+				expect(result.stagingActions).toHaveLength(3);
+				expect(
+					result.stagingActionRequests.every(
+						(action) => !("paths" in action) && !("scope" in action) && !("all" in action),
+					),
+				).toBe(true);
+				expect(
+					result.stagingDiffReads.some((read) => read.listId === "A" && read.status === 404),
+				).toBe(true);
+				expect(result.mutations).toEqual([]);
+				expect(workers.some((worker) => worker.url().includes("git-changes-list.worker"))).toBe(
+					true,
+				);
+			},
+			"tree",
+			{ total: 12, staging: true, canWrite: true, blockMove: "mapped", width },
+		);
+	},
+	60_000,
+);
 
 test("block move offers other groups while retaining the active source and current selection", async () => {
 	await withPage(
@@ -3617,91 +3651,95 @@ test("block move offers other groups while retaining the active source and curre
 	);
 }, 40_000);
 
-test.each([
-	"missing",
-	"truncated",
-	"structural",
-] as const)("block move %s projections use explicit complete-unit fallback without guessed line selection", async (scenario) => {
-	await withPage(
-		async (page) => {
-			await openBlockPreview(page, scenario === "structural");
-			await page.waitForSelector("[data-git-staging-unit-fallback]");
-			expect(
-				await page.$eval("[data-git-staging-unit-fallback]", (list) =>
-					Number(list.getAttribute("data-total")),
-				),
-			).toBe(scenario === "structural" ? 1 : 4);
-			expect(await page.$("[data-git-staging-unit][data-inline]")).toBeNull();
-			const unitId = scenario === "structural" ? "block-mode" : "block-0";
-			await page.focus(`input[data-git-staging-unit-select="${unitId}"]`);
-			await page.keyboard.press("Space");
-			await expectBlockSelection(page, [unitId]);
-			if (scenario === "structural")
+test.each(["missing", "truncated", "structural"] as const)(
+	"block move %s projections use explicit complete-unit fallback without guessed line selection",
+	async (scenario) => {
+		await withPage(
+			async (page) => {
+				await openBlockPreview(page, scenario === "structural");
+				await page.waitForSelector("[data-git-staging-unit-fallback]");
 				expect(
-					await page.$eval("[data-git-patch-metadata]", (metadata) => metadata.textContent),
-				).toContain("new mode 100755");
-			await page.click("[data-git-staging-batch-menu]");
-			await page.waitForSelector('[data-git-staging-unit-targets] [data-git-staging-target="B"]', {
-				visible: true,
-			});
-			await page.click('[data-git-staging-unit-targets] [data-git-staging-target="B"]');
-			if (scenario === "structural")
-				await page.waitForSelector("[data-git-staging-preview]", { hidden: true });
-			else {
-				await waitBlockUnits(page, ["block-1", "block-2", "block-3"]);
-				await expectBlockPreviewRetained(page);
-			}
-			expect((await snapshot(page)).network.stagingActions).toMatchObject([
-				{ action: "move", fromListId: "A", toListId: "B", unitIds: [unitId] },
-			]);
-		},
-		"tree",
-		{ total: 12, staging: true, canWrite: true, blockMove: scenario, width: 390 },
-	);
-}, 40_000);
-
-test.each([
-	"observation",
-	"permission",
-] as const)("block move clears obsolete selection and rejects a retained menu after %s changes", async (reason) => {
-	await withPage(
-		async (page) => {
-			await openBlockPreview(page);
-			await scrollBlockToUnit(page, "block-0");
-			await page.click('input[data-git-staging-unit-select="block-1"]');
-			await page.click('[data-git-staging-unit="block-0"] button[data-git-staging-unit-menu]');
-			const target = await page.waitForSelector(
-				'[data-git-staging-unit-targets] [data-git-staging-target="C"]',
-			);
-			if (!target) throw new Error("Missing ownership destination");
-			await page.evaluate(async (change) => {
-				const current = (window as unknown as FixtureWindow).gitChangesFixture;
-				if (change === "permission") current.setCanWrite(false);
-				else await current.advanceStagingObservation();
-			}, reason);
-			await frames(page, 5);
-			await target.evaluate((button) => (button as HTMLButtonElement).click());
-			await expectBlockPreviewRetained(page);
-			await expectBlockSelection(page, []);
-			expect((await snapshot(page)).network.stagingActionRequests).toEqual([]);
-			if (reason === "permission") {
-				expect(
-					await page.$$eval(
-						"[data-git-staging-preview] input[data-git-staging-unit-select], [data-git-staging-preview] button[data-git-staging-unit-active]",
-						(controls) => controls.every((control) => (control as HTMLInputElement).disabled),
+					await page.$eval("[data-git-staging-unit-fallback]", (list) =>
+						Number(list.getAttribute("data-total")),
 					),
-				).toBe(true);
-				await page.evaluate(() =>
-					(window as unknown as FixtureWindow).gitChangesFixture.setCanWrite(true),
+				).toBe(scenario === "structural" ? 1 : 4);
+				expect(await page.$("[data-git-staging-unit][data-inline]")).toBeNull();
+				const unitId = scenario === "structural" ? "block-mode" : "block-0";
+				await page.focus(`input[data-git-staging-unit-select="${unitId}"]`);
+				await page.keyboard.press("Space");
+				await expectBlockSelection(page, [unitId]);
+				if (scenario === "structural")
+					expect(
+						await page.$eval("[data-git-patch-metadata]", (metadata) => metadata.textContent),
+					).toContain("new mode 100755");
+				await page.click("[data-git-staging-batch-menu]");
+				await page.waitForSelector(
+					'[data-git-staging-unit-targets] [data-git-staging-target="B"]',
+					{
+						visible: true,
+					},
 				);
-				await frames(page);
+				await page.click('[data-git-staging-unit-targets] [data-git-staging-target="B"]');
+				if (scenario === "structural")
+					await page.waitForSelector("[data-git-staging-preview]", { hidden: true });
+				else {
+					await waitBlockUnits(page, ["block-1", "block-2", "block-3"]);
+					await expectBlockPreviewRetained(page);
+				}
+				expect((await snapshot(page)).network.stagingActions).toMatchObject([
+					{ action: "move", fromListId: "A", toListId: "B", unitIds: [unitId] },
+				]);
+			},
+			"tree",
+			{ total: 12, staging: true, canWrite: true, blockMove: scenario, width: 390 },
+		);
+	},
+	40_000,
+);
+
+test.each(["observation", "permission"] as const)(
+	"block move clears obsolete selection and rejects a retained menu after %s changes",
+	async (reason) => {
+		await withPage(
+			async (page) => {
+				await openBlockPreview(page);
+				await scrollBlockToUnit(page, "block-0");
+				await page.click('input[data-git-staging-unit-select="block-1"]');
+				await page.click('[data-git-staging-unit="block-0"] button[data-git-staging-unit-menu]');
+				const target = await page.waitForSelector(
+					'[data-git-staging-unit-targets] [data-git-staging-target="C"]',
+				);
+				if (!target) throw new Error("Missing ownership destination");
+				await page.evaluate(async (change) => {
+					const current = (window as unknown as FixtureWindow).gitChangesFixture;
+					if (change === "permission") current.setCanWrite(false);
+					else await current.advanceStagingObservation();
+				}, reason);
+				await frames(page, 5);
+				await target.evaluate((button) => (button as HTMLButtonElement).click());
+				await expectBlockPreviewRetained(page);
 				await expectBlockSelection(page, []);
-			}
-		},
-		"tree",
-		{ total: 12, staging: true, canWrite: true, blockMove: "mapped", width: 390 },
-	);
-}, 40_000);
+				expect((await snapshot(page)).network.stagingActionRequests).toEqual([]);
+				if (reason === "permission") {
+					expect(
+						await page.$$eval(
+							"[data-git-staging-preview] input[data-git-staging-unit-select], [data-git-staging-preview] button[data-git-staging-unit-active]",
+							(controls) => controls.every((control) => (control as HTMLInputElement).disabled),
+						),
+					).toBe(true);
+					await page.evaluate(() =>
+						(window as unknown as FixtureWindow).gitChangesFixture.setCanWrite(true),
+					);
+					await frames(page);
+					await expectBlockSelection(page, []);
+				}
+			},
+			"tree",
+			{ total: 12, staging: true, canWrite: true, blockMove: "mapped", width: 390 },
+		);
+	},
+	40_000,
+);
 
 test("block move server conflict retains the preview and requires a fresh selection", async () => {
 	await withPage(
@@ -3867,177 +3905,184 @@ test("block move progressively loads 500-row segments while inline controls and 
 	);
 }, 60_000);
 
-test.each([
-	1100, 390,
-])("observation messages retain the preview, retire old writes and make one shared refresh at %ipx", async (width) => {
-	await withPage(
-		async (page) => {
-			await openBlockPreview(page, false, true);
-			await scrollBlockToUnit(page, "block-0");
-			const before = (await snapshot(page)).network;
-			const top = await page.$eval(BLOCK_SCROLL, (viewport) => viewport.scrollTop);
-			const transport = await page.evaluate(async () => {
-				const current = (window as unknown as FixtureWindow).gitChangesFixture;
-				const before = await current.observationControl("snapshot");
-				current.setExtraStagingReader(true);
-				return before;
-			});
-			await frames(page, 5);
-			const shared = await page.evaluate(() =>
-				(window as unknown as FixtureWindow).gitChangesFixture.observationControl("snapshot"),
-			);
-			expect(shared?.requests.filter((request) => request === "subscribe")).toHaveLength(
-				transport?.requests.filter((request) => request === "subscribe").length ?? 0,
-			);
-			expect(shared?.subscriptions).toBe(1);
-			await page.click('input[data-git-staging-unit-select="block-1"]');
-			await page.click('[data-git-staging-unit="block-0"] button[data-git-staging-unit-menu]');
-			const retiredTarget = await page.waitForSelector(
-				'[data-git-staging-unit-targets] [data-git-staging-target="C"]',
-			);
-			if (!retiredTarget) throw new Error("Missing retained menu destination");
-			for (const status of ["pending", "observing", "failed"] as const) {
-				await page.evaluate(
-					(next) =>
-						(window as unknown as FixtureWindow).gitChangesFixture.observationControl("state", {
-							status: next,
-							...(next === "failed" ? { overrides: { errorCode: "GIT_STAGING_GIT_FAILED" } } : {}),
-						}),
-					status,
+test.each([1100, 390])(
+	"observation messages retain the preview, retire old writes and make one shared refresh at %ipx",
+	async (width) => {
+		await withPage(
+			async (page) => {
+				await openBlockPreview(page, false, true);
+				await scrollBlockToUnit(page, "block-0");
+				const before = (await snapshot(page)).network;
+				const top = await page.$eval(BLOCK_SCROLL, (viewport) => viewport.scrollTop);
+				const transport = await page.evaluate(async () => {
+					const current = (window as unknown as FixtureWindow).gitChangesFixture;
+					const before = await current.observationControl("snapshot");
+					current.setExtraStagingReader(true);
+					return before;
+				});
+				await frames(page, 5);
+				const shared = await page.evaluate(() =>
+					(window as unknown as FixtureWindow).gitChangesFixture.observationControl("snapshot"),
 				);
-				await page.waitForSelector(`[data-git-staging-observation="${status}"]`);
-				await page.waitForSelector("[data-git-staging-preview-writable]", { hidden: true });
+				expect(shared?.requests.filter((request) => request === "subscribe")).toHaveLength(
+					transport?.requests.filter((request) => request === "subscribe").length ?? 0,
+				);
+				expect(shared?.subscriptions).toBe(1);
+				await page.click('input[data-git-staging-unit-select="block-1"]');
+				await page.click('[data-git-staging-unit="block-0"] button[data-git-staging-unit-menu]');
+				const retiredTarget = await page.waitForSelector(
+					'[data-git-staging-unit-targets] [data-git-staging-target="C"]',
+				);
+				if (!retiredTarget) throw new Error("Missing retained menu destination");
+				for (const status of ["pending", "observing", "failed"] as const) {
+					await page.evaluate(
+						(next) =>
+							(window as unknown as FixtureWindow).gitChangesFixture.observationControl("state", {
+								status: next,
+								...(next === "failed"
+									? { overrides: { errorCode: "GIT_STAGING_GIT_FAILED" } }
+									: {}),
+							}),
+						status,
+					);
+					await page.waitForSelector(`[data-git-staging-observation="${status}"]`);
+					await page.waitForSelector("[data-git-staging-preview-writable]", { hidden: true });
+					await expectBlockPreviewRetained(page);
+					await expectBlockSelection(page, []);
+					expect(
+						Math.abs((await page.$eval(BLOCK_SCROLL, (viewport) => viewport.scrollTop)) - top),
+					).toBeLessThanOrEqual(1);
+					expect(
+						await page.$$eval(
+							"[data-git-staging-preview] input[data-git-staging-unit-select]",
+							(inputs) => inputs.every((input) => (input as HTMLInputElement).disabled),
+						),
+					).toBe(true);
+				}
+				await retiredTarget.evaluate((button) => (button as HTMLButtonElement).click());
+				await page.evaluate(() =>
+					(window as unknown as FixtureWindow).gitChangesFixture.observationControl("inject", {
+						status: "settled",
+						overrides: { stateSequence: 1, epoch: 0, completedEpoch: 0 },
+					}),
+				);
+				await frames(page, 5);
+				expect(await page.$('[data-git-staging-observation="failed"]')).not.toBeNull();
+				expect((await snapshot(page)).network.stagingActionRequests).toEqual([]);
+				await page.evaluate(() =>
+					(window as unknown as FixtureWindow).gitChangesFixture.observationControl("state", {
+						status: "settled",
+					}),
+				);
+				await page.waitForSelector("[data-git-staging-preview-writable]");
 				await expectBlockPreviewRetained(page);
 				await expectBlockSelection(page, []);
+				const unchanged = (await snapshot(page)).network;
+				expect(unchanged.stagingReads).toEqual(before.stagingReads);
+				expect(unchanged.stagingDiffReads).toEqual(before.stagingDiffReads);
+				await page.click('[role="dialog"] button[aria-label="Close"]');
+				await page.waitForSelector("[data-git-staging-preview]", { hidden: true });
+				await page.waitForSelector('[role="dialog"]', { hidden: true });
+				await frames(page, 12);
+				await page.evaluate(() =>
+					(window as unknown as FixtureWindow).gitChangesFixture.observationControl("hold-sync"),
+				);
+				await page.click("[data-git-staging-refresh]");
+				await page.waitForSelector('[data-git-staging-observation="observing"]');
+				const refreshing = (await snapshot(page)).network;
+				expect(refreshing.stagingActionRequests.map((action) => action.action)).toEqual(["sync"]);
+				expect(
+					refreshing.observationTransport?.requests.filter((request) => request === "http-sync"),
+				).toHaveLength(1);
+				expect(
+					refreshing.observationTransport?.requests.filter((request) => request === "ws-refresh"),
+				).toHaveLength(0);
+				await page.evaluate(() =>
+					(window as unknown as FixtureWindow).gitChangesFixture.observationControl("state", {
+						status: "settled",
+					}),
+				);
+				await page.waitForSelector('[data-git-staging-observation="settled"]');
+				await frames(page, 5);
+				expect((await snapshot(page)).network.stagingReads).toEqual(before.stagingReads);
+				expect((await snapshot(page)).network.stagingDiffReads).toEqual(before.stagingDiffReads);
+				await expectStagingBounded(page);
+			},
+			"tree",
+			{ total: 12, staging: true, canWrite: true, blockMove: "mapped", width },
+		);
+	},
+	60_000,
+);
+
+test.each([1100, 390])(
+	"observation updates only the changed group and preserves unmodified ownership at %ipx",
+	async (width) => {
+		await withPage(
+			async (page) => {
+				await openBlockPreview(page, false, true);
+				await scrollBlockToUnit(page, "block-0");
+				await page.click('input[data-git-staging-unit-select="block-1"]');
+				const before = (await snapshot(page)).network;
+				const top = await page.$eval(BLOCK_SCROLL, (viewport) => viewport.scrollTop);
+				await page.evaluate(() =>
+					(window as unknown as FixtureWindow).gitChangesFixture.editStagingGroup("A"),
+				);
+				await page.waitForFunction(() => {
+					const read = (window as unknown as FixtureWindow).gitChangesFixture
+						.snapshot()
+						.network.stagingDiffReads.at(-1);
+					return (
+						read?.generation === 2 &&
+						!!document.querySelector("[data-git-staging-preview-writable]")
+					);
+				});
+				await expectBlockPreviewRetained(page);
+				await expectBlockSelection(page, []);
+				const after = (await snapshot(page)).network;
+				expect(after.stagingReads.filter((id) => id === "B")).toHaveLength(
+					before.stagingReads.filter((id) => id === "B").length,
+				);
+				expect(after.stagingReads.filter((id) => id === "A")).toHaveLength(
+					before.stagingReads.filter((id) => id === "A").length + 1,
+				);
+				expect(after.stagingDiffReads).toHaveLength(before.stagingDiffReads.length + 1);
+				expect(
+					after.stagingDiffReads
+						.at(-1)
+						?.units.map((unit) => [unit.id, unit.listId, unit.needsReview]),
+				).toEqual([
+					["block-0", "A", false],
+					["block-1", "A", false],
+					["block-2", "A", false],
+					["block-3", "A", false],
+				]);
 				expect(
 					Math.abs((await page.$eval(BLOCK_SCROLL, (viewport) => viewport.scrollTop)) - top),
-				).toBeLessThanOrEqual(1);
+				).toBeLessThanOrEqual(30);
 				expect(
-					await page.$$eval(
-						"[data-git-staging-preview] input[data-git-staging-unit-select]",
-						(inputs) => inputs.every((input) => (input as HTMLInputElement).disabled),
+					await page.$eval(
+						"[data-git-staging-preview] [data-git-patch-view]",
+						(patch) => patch.textContent,
 					),
-				).toBe(true);
-			}
-			await retiredTarget.evaluate((button) => (button as HTMLButtonElement).click());
-			await page.evaluate(() =>
-				(window as unknown as FixtureWindow).gitChangesFixture.observationControl("inject", {
-					status: "settled",
-					overrides: { stateSequence: 1, epoch: 0, completedEpoch: 0 },
-				}),
-			);
-			await frames(page, 5);
-			expect(await page.$('[data-git-staging-observation="failed"]')).not.toBeNull();
-			expect((await snapshot(page)).network.stagingActionRequests).toEqual([]);
-			await page.evaluate(() =>
-				(window as unknown as FixtureWindow).gitChangesFixture.observationControl("state", {
-					status: "settled",
-				}),
-			);
-			await page.waitForSelector("[data-git-staging-preview-writable]");
-			await expectBlockPreviewRetained(page);
-			await expectBlockSelection(page, []);
-			const unchanged = (await snapshot(page)).network;
-			expect(unchanged.stagingReads).toEqual(before.stagingReads);
-			expect(unchanged.stagingDiffReads).toEqual(before.stagingDiffReads);
-			await page.click('[role="dialog"] button[aria-label="Close"]');
-			await page.waitForSelector("[data-git-staging-preview]", { hidden: true });
-			await page.waitForSelector('[role="dialog"]', { hidden: true });
-			await frames(page, 12);
-			await page.evaluate(() =>
-				(window as unknown as FixtureWindow).gitChangesFixture.observationControl("hold-sync"),
-			);
-			await page.click("[data-git-staging-refresh]");
-			await page.waitForSelector('[data-git-staging-observation="observing"]');
-			const refreshing = (await snapshot(page)).network;
-			expect(refreshing.stagingActionRequests.map((action) => action.action)).toEqual(["sync"]);
-			expect(
-				refreshing.observationTransport?.requests.filter((request) => request === "http-sync"),
-			).toHaveLength(1);
-			expect(
-				refreshing.observationTransport?.requests.filter((request) => request === "ws-refresh"),
-			).toHaveLength(0);
-			await page.evaluate(() =>
-				(window as unknown as FixtureWindow).gitChangesFixture.observationControl("state", {
-					status: "settled",
-				}),
-			);
-			await page.waitForSelector('[data-git-staging-observation="settled"]');
-			await frames(page, 5);
-			expect((await snapshot(page)).network.stagingReads).toEqual(before.stagingReads);
-			expect((await snapshot(page)).network.stagingDiffReads).toEqual(before.stagingDiffReads);
-			await expectStagingBounded(page);
-		},
-		"tree",
-		{ total: 12, staging: true, canWrite: true, blockMove: "mapped", width },
-	);
-}, 60_000);
-
-test.each([
-	1100, 390,
-])("observation updates only the changed group and preserves unmodified ownership at %ipx", async (width) => {
-	await withPage(
-		async (page) => {
-			await openBlockPreview(page, false, true);
-			await scrollBlockToUnit(page, "block-0");
-			await page.click('input[data-git-staging-unit-select="block-1"]');
-			const before = (await snapshot(page)).network;
-			const top = await page.$eval(BLOCK_SCROLL, (viewport) => viewport.scrollTop);
-			await page.evaluate(() =>
-				(window as unknown as FixtureWindow).gitChangesFixture.editStagingGroup("A"),
-			);
-			await page.waitForFunction(() => {
-				const read = (window as unknown as FixtureWindow).gitChangesFixture
-					.snapshot()
-					.network.stagingDiffReads.at(-1);
-				return (
-					read?.generation === 2 && !!document.querySelector("[data-git-staging-preview-writable]")
-				);
-			});
-			await expectBlockPreviewRetained(page);
-			await expectBlockSelection(page, []);
-			const after = (await snapshot(page)).network;
-			expect(after.stagingReads.filter((id) => id === "B")).toHaveLength(
-				before.stagingReads.filter((id) => id === "B").length,
-			);
-			expect(after.stagingReads.filter((id) => id === "A")).toHaveLength(
-				before.stagingReads.filter((id) => id === "A").length + 1,
-			);
-			expect(after.stagingDiffReads).toHaveLength(before.stagingDiffReads.length + 1);
-			expect(
-				after.stagingDiffReads
-					.at(-1)
-					?.units.map((unit) => [unit.id, unit.listId, unit.needsReview]),
-			).toEqual([
-				["block-0", "A", false],
-				["block-1", "A", false],
-				["block-2", "A", false],
-				["block-3", "A", false],
-			]);
-			expect(
-				Math.abs((await page.$eval(BLOCK_SCROLL, (viewport) => viewport.scrollTop)) - top),
-			).toBeLessThanOrEqual(30);
-			expect(
-				await page.$eval(
-					"[data-git-staging-preview] [data-git-patch-view]",
-					(patch) => patch.textContent,
-				),
-			).toContain("new-one-edited-1");
-			await page.evaluate(async () => {
-				const current = (window as unknown as FixtureWindow).gitChangesFixture;
-				await current.observationControl("state", { status: "pending" });
-				await current.observationControl("state", { status: "settled" });
-			});
-			await page.waitForSelector("[data-git-staging-preview-writable]");
-			await frames(page, 5);
-			expect((await snapshot(page)).network.stagingReads).toEqual(after.stagingReads);
-			expect((await snapshot(page)).network.stagingDiffReads).toEqual(after.stagingDiffReads);
-			await expectBlockDiffBounded(page);
-		},
-		"tree",
-		{ total: 12, staging: true, canWrite: true, blockMove: "source-active", width },
-	);
-}, 60_000);
+				).toContain("new-one-edited-1");
+				await page.evaluate(async () => {
+					const current = (window as unknown as FixtureWindow).gitChangesFixture;
+					await current.observationControl("state", { status: "pending" });
+					await current.observationControl("state", { status: "settled" });
+				});
+				await page.waitForSelector("[data-git-staging-preview-writable]");
+				await frames(page, 5);
+				expect((await snapshot(page)).network.stagingReads).toEqual(after.stagingReads);
+				expect((await snapshot(page)).network.stagingDiffReads).toEqual(after.stagingDiffReads);
+				await expectBlockDiffBounded(page);
+			},
+			"tree",
+			{ total: 12, staging: true, canWrite: true, blockMove: "source-active", width },
+		);
+	},
+	60_000,
+);
 
 test("observation transport restarts and cross-workspace late messages never restore obsolete preview writes", async () => {
 	await withPage(

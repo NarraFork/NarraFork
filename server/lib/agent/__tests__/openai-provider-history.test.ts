@@ -1024,37 +1024,35 @@ describe("OpenAIProvider Responses history reasoning continuation", () => {
 		expect(parsed?.messageId).toBe("msg_remote_2");
 	});
 
-	test.each([
-		"failed",
-		"cancelled",
-		"canceled",
-		"incomplete",
-	])("parseResponsesAPIEvent preserves terminal image status %s and sanitized errors", (status) => {
-		const events = parseResponsesAPIEvent(
-			{
-				type: "response.output_item.done",
-				output_index: 2,
-				item: {
-					type: "image_generation_call",
-					id: "ig_failure",
-					status,
-					error: {
-						message: "upstream refused Authorization: Bearer secret-image-key",
-						code: "content_filter",
+	test.each(["failed", "cancelled", "canceled", "incomplete"])(
+		"parseResponsesAPIEvent preserves terminal image status %s and sanitized errors",
+		(status) => {
+			const events = parseResponsesAPIEvent(
+				{
+					type: "response.output_item.done",
+					output_index: 2,
+					item: {
+						type: "image_generation_call",
+						id: "ig_failure",
+						status,
+						error: {
+							message: "upstream refused Authorization: Bearer secret-image-key",
+							code: "content_filter",
+						},
 					},
 				},
-			},
-			new Map(),
-			new Map(),
-		);
-		const image = events.find((event) => event.imageGeneration)?.imageGeneration;
-		expect(image?.status).toBe(status === "canceled" ? "cancelled" : status);
-		expect(image?.errorCode).toBe("content_filter");
-		expect(image?.error).toContain("upstream refused");
-		expect(image?.error).not.toContain("secret-image-key");
-		expect(image?.final).toBe(true);
-		expect(image?.result).toBeUndefined();
-	});
+				new Map(),
+				new Map(),
+			);
+			const image = events.find((event) => event.imageGeneration)?.imageGeneration;
+			expect(image?.status).toBe(status === "canceled" ? "cancelled" : status);
+			expect(image?.errorCode).toBe("content_filter");
+			expect(image?.error).toContain("upstream refused");
+			expect(image?.error).not.toContain("secret-image-key");
+			expect(image?.final).toBe(true);
+			expect(image?.result).toBeUndefined();
+		},
+	);
 
 	test("parseResponsesAPIEvent treats an item error as failure despite completed status", () => {
 		const image = parseResponsesAPIEvent(

@@ -1,10 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
-	type CustomDangerRule,
 	compileCustomDangerPattern,
+	type CustomDangerRule,
+	matchCustomDangerRule,
 	MAX_CUSTOM_DANGER_NAME_CHARS,
 	MAX_CUSTOM_DANGER_PATTERN_CHARS,
-	matchCustomDangerRule,
 	normalizeCustomDangerRule,
 	sanitizeCustomDangerRules,
 } from "./custom-danger-rules";

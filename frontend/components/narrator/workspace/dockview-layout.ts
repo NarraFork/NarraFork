@@ -17,8 +17,8 @@
 import type { Direction, DockviewApi, SerializedDockview } from "dockview-react";
 import {
 	isSeedEnvelope,
-	type SeedEnvelope,
 	type PanelSpec as SharedPanelSpec,
+	type SeedEnvelope,
 	stripNavigationFromLayout,
 } from "../panels/layout-envelope";
 import {

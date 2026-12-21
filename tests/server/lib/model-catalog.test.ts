@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import type { ModelOverride } from "@shared/model-catalog/override";
 import { Hono } from "hono";
 import {
 	applyModelCatalogUpdate,
@@ -39,6 +40,7 @@ import {
 	_bindSettings,
 	getDefaults,
 	getModelContextWindow,
+	resolveDefaultReasoningEffort,
 	saveSettings,
 	settings,
 } from "../../../server/lib/settings";
@@ -182,6 +184,82 @@ describe("overrides", () => {
 		expect(profile("codex:gpt-5.5").maxOutputTokens).toBe(4_321);
 		expect(profile("openai:gpt-5.5").maxOutputTokens).toBe(4_321);
 		expect(getModelOverride("model", "gpt-5.5")).toEqual({ maxOutputTokens: 4_321 });
+	});
+
+	test("only local defaults take precedence over global effort, including an inherited off switch", () => {
+		const model = "deepseek-v4-pro";
+		const connection = `openai:${model}`;
+		local.agent.defaultReasoningEffort = "max";
+		expect(profile(connection).reasoning.defaultLevel).toBe("high");
+		expect(resolveDefaultReasoningEffort("openai", connection)).toBe("max");
+		setModelOverride("model", model, {
+			reasoningLevels: ["low", "high"],
+			canDisableReasoning: true,
+			defaultReasoningLevel: "low",
+		});
+		setModelOverride("connection", connection, { defaultReasoningLevel: "none" });
+		expect(profile(connection).reasoning.defaultLevel).toBe("none");
+		expect(resolveDefaultReasoningEffort("openai", model)).toBe("none");
+		expect(resolveDefaultReasoningEffort("anthropic", `anthropic:${model}`)).toBe("low");
+		setModelOverride("connection", connection, null);
+		expect(resolveDefaultReasoningEffort("openai", connection)).toBe("low");
+		setModelOverride("model", model, { canDisableReasoning: false });
+		expect(() =>
+			setModelOverride("connection", connection, { defaultReasoningLevel: "none" }),
+		).toThrow("cannot be turned off");
+		setModelOverride("connection", connection, {
+			canDisableReasoning: true,
+			defaultReasoningLevel: "none",
+			reasoningLevels: [],
+		});
+		expect(resolveDefaultReasoningEffort("openai", connection)).toBe("none");
+	});
+
+	test("loading a legacy off default keeps independent limits and prices, but new writes reject it", () => {
+		const fields: ModelOverride = {
+			contextWindow: 64_000,
+			maxOutputTokens: 8_000,
+			prices: { input: "2", output: "6" },
+			reasoningLevels: ["none", "high"],
+			canDisableReasoning: false,
+		};
+		const legacy = { ...fields, defaultReasoningLevel: "none" };
+		const model = "gpt-5.5";
+		const connection = `codex:${model}`;
+		const restore = replaceModelOverridesForTests({
+			models: { [model]: legacy },
+			connections: { [connection]: legacy },
+		});
+		try {
+			expect(getModelOverride("model", model)).toEqual(fields);
+			expect(getModelOverride("connection", connection)).toEqual(fields);
+			expect(profile(connection).reasoning.canDisable).toBe(false);
+			expect(() => setModelOverride("connection", connection, legacy)).toThrow(
+				"cannot be turned off",
+			);
+			expect(getModelOverride("connection", connection)).toEqual(fields);
+		} finally {
+			restore();
+		}
+	});
+
+	test("unrelated edits retain an inherited-out-of-range preference without allowing a new invalid default", () => {
+		const model = "gpt-5.5";
+		const connection = `codex:${model}`;
+		local.agent.defaultReasoningEffort = "max";
+		setModelOverride("model", model, { reasoningLevels: ["low", "medium", "high"] });
+		setModelOverride("connection", connection, { defaultReasoningLevel: "low" });
+		setModelOverride("model", model, { reasoningLevels: ["medium", "high"] });
+		expect(resolveDefaultReasoningEffort("codex", connection)).toBe("medium");
+		const fields: ModelOverride = { defaultReasoningLevel: "low", contextWindow: 64000 };
+		setModelOverride("connection", connection, fields);
+		expect(getModelOverride("connection", connection)).toEqual(fields);
+		expect(resolveDefaultReasoningEffort("codex", connection)).toBe("medium");
+		expect(() =>
+			setModelOverride("connection", connection, { defaultReasoningLevel: "max" }),
+		).toThrow("not one this model offers");
+		setModelOverride("model", model, { reasoningLevels: ["low", "medium", "high"] });
+		expect(resolveDefaultReasoningEffort("codex", connection)).toBe("low");
 	});
 
 	test("saving validates only the edited override, with the field that failed", () => {
@@ -600,6 +678,44 @@ describe("catalog updates", () => {
 });
 
 describe("API", () => {
+	test("editor receives source and model defaults before overrides without changing list or request cards", async () => {
+		const model = "codex:gpt-6.3-astra";
+		const get = async (editor: boolean) =>
+			await app().request("/api/model-catalog/models", json("POST", { models: [model], editor }));
+		const original = (await (await get(true)).json()).models[0];
+		setModelOverride("model", "gpt-6.3-astra", {
+			contextWindow: 180_000,
+			reasoningLevels: ["low"],
+		});
+		setModelOverride("connection", model, {
+			contextWindow: 96_000,
+			reasoningLevels: [],
+			canDisableReasoning: false,
+		});
+		const edited = (await (await get(true)).json()).models[0];
+		expect(edited.effective.contextWindow.value).toBe(96_000);
+		expect(edited.effective.reasoningLevels.value).toEqual([]);
+		expect(edited.automatic).toEqual(original.automatic);
+		expect(edited.automatic.contextWindow).toBe(272_000);
+		expect(edited.limits.contextWindow).toBe(272_000);
+		expect(edited.modelAutomatic.contextWindow).toBe(922_000);
+		expect(edited.protocols).toEqual([]);
+		expect((await (await get(false)).json()).models[0]).not.toHaveProperty("automatic");
+		withModelMetadataSnapshot(() => {
+			expect(getEffectiveModelProfile(model).contextWindow).toBe(96_000);
+			expect(getEffectiveModelProfile(model, { automatic: true }).contextWindow).toBe(272_000);
+			expect(getEffectiveModelProfile(model).contextWindow).toBe(96_000);
+		});
+		expect(
+			(
+				await app().request(
+					"/api/model-catalog/models",
+					json("POST", { models: [model, model], editor: true }),
+				)
+			).status,
+		).toBe(400);
+	});
+
 	test("time-of-use metadata does not block description or saving a standard price override", async () => {
 		await mockCatalog("time-of-use-metadata", (catalog) => {
 			catalog.models.push({

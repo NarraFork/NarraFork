@@ -1340,7 +1340,7 @@ export class LiveClient {
 		if (!hit) return;
 		// Restore the topmost deleted ancestor of the cursor's block and everything deleted with it.
 		let top = hit;
-		for (let cur = this.confirmed.get(hit)?.parentId ?? null; cur && removed.has(cur); ) {
+		for (let cur = this.confirmed.get(hit)?.parentId ?? null; cur && removed.has(cur);) {
 			top = cur;
 			cur = this.confirmed.get(cur)?.parentId ?? null;
 		}

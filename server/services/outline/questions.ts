@@ -137,7 +137,7 @@ export class OutlineQuestionError extends AppError {
 				: questionCode === "OUTLINE_QUESTION_NOT_YOURS"
 					? 403
 					: questionCode === "OUTLINE_QUESTION_DECIDED" ||
-							questionCode === "OUTLINE_QUESTION_CHANGED"
+						  questionCode === "OUTLINE_QUESTION_CHANGED"
 						? 409
 						: 400,
 			questionCode,

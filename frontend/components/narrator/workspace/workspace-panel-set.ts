@@ -22,12 +22,16 @@
 
 import { type WorkspacePanel, workspacePanelDomId } from "@shared/workspace-panels";
 import type { Direction, SerializedDockview } from "dockview-react";
+import { isNarratorToolPanelType } from "../dock/dock-panel-types";
 import {
-	isRetiredFilemodPanel,
+	isUnknownPanel,
 	pruneDockviewLayout as pruneWorkspaceLayout,
 	sanitizeUiPreviewLayout,
 } from "../panels/layout-envelope";
 import type { PanelSpec } from "./dockview-layout";
+import { PANEL_COMPONENT } from "./panel-types";
+
+const workspaceComponents = new Set(Object.values(PANEL_COMPONENT));
 
 /**
  * Identity of a member, used to match it to a layout entry or a live panel.
@@ -183,18 +187,24 @@ export function reconcileLayoutWithPanels(input: {
 
 	const placedIdentities = new Set<string>();
 	const droppedPanelIds: string[] = [];
+	let droppedUnknownPanel = false;
 	for (const panelId of Object.keys(rawPanels)) {
 		const entry = safeLayout.panels[panelId];
-		if (!entry || isRetiredFilemodPanel(entry)) {
+		const record = entry?.params;
+		// A tool's wrapper can still be registered after its inner panel has retired.
+		if (
+			!entry ||
+			isUnknownPanel(entry, workspaceComponents) ||
+			(record?.panelType === "narrator-tool" && !isNarratorToolPanelType(record.toolType))
+		) {
+			droppedUnknownPanel = true;
 			droppedPanelIds.push(panelId);
 			continue;
 		}
-		const params = entry.params;
-		if (!params || typeof params !== "object") {
+		if (!record || typeof record !== "object") {
 			droppedPanelIds.push(panelId);
 			continue;
 		}
-		const record = params as Record<string, unknown>;
 
 		const hostNarratorId = dependentHostNarratorId(record);
 		if (hostNarratorId !== null) {
@@ -227,9 +237,7 @@ export function reconcileLayoutWithPanels(input: {
 		droppedPanelIds.length === 0
 			? safeLayout
 			: pruneWorkspaceLayout(safeLayout, new Set(droppedPanelIds), {
-					allowEmptyGrid: droppedPanelIds.some(
-						(id) => !safeLayout.panels[id] || isRetiredFilemodPanel(rawPanels[id]),
-					),
+					allowEmptyGrid: droppedUnknownPanel,
 				});
 	return {
 		layout,

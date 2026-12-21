@@ -424,8 +424,7 @@ export function parseErrorDiagnostics(
 		category: firstValue(supplied?.category, data.category, nested?.category) as string | undefined,
 		reason: typeof reason === "string" ? reason : undefined,
 		errorType: firstValue(supplied?.errorType, nested?.type, suppliedError?.type) as
-			| string
-			| undefined,
+			string | undefined,
 		message: message as string | undefined,
 		responseSnippet: responseSnippet as string | undefined,
 		requestId: firstValue(
@@ -435,8 +434,7 @@ export function parseErrorDiagnostics(
 			nested?.requestId,
 		) as string | undefined,
 		providerRequestId: firstValue(supplied?.providerRequestId, data.providerRequestId) as
-			| string
-			| undefined,
+			string | undefined,
 		retryable: booleanValue(
 			firstValue(supplied?.retryable, data.retryable, nested?.retryable, suppliedError?.retryable),
 		),

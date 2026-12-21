@@ -33,7 +33,7 @@ export interface RuntimeModelSummary {
 		inputModalities?: string[] | null;
 		toolLoadingModes?: string[] | null;
 	};
-	provenance?: { reasoning?: string; contextWindow?: string };
+	provenance?: { reasoning?: string; reasoningDefault?: string; contextWindow?: string };
 }
 
 export const MODEL_RUNTIME_MAX_BYTES = 4 * 1024;

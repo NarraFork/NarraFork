@@ -1,7 +1,7 @@
 import "@mantine/core/styles.css";
 import "@frontend/styles/wco.css";
-import { DockviewSurface } from "@frontend/components/dockview/DockviewSurface";
 import { bindDockWcoControls } from "@frontend/components/dockview/dock-wco";
+import { DockviewSurface } from "@frontend/components/dockview/DockviewSurface";
 import {
 	dockPanelId,
 	NARRATOR_DOCK_COMPONENT,

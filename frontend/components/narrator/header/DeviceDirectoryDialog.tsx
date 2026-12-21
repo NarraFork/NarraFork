@@ -18,13 +18,13 @@ import { useTranslation } from "react-i18next";
 import { useSwitchWorkspaceContext, useWorkspaceContext } from "../../../hooks/useWorkspaceContext";
 import { api } from "../../../lib/api";
 import { Z } from "../../../lib/z-index";
-import { DeviceDirectoryBrowser } from "../../common/DeviceDirectoryPicker";
-import { DirectoryPicker } from "../../common/DirectoryPicker";
 import { LOCAL_DEVICE } from "../../common/device-directory-options";
+import { DeviceDirectoryBrowser } from "../../common/DeviceDirectoryPicker";
 import {
 	DIRECTORY_BROWSER_MODAL_STYLES,
 	DIRECTORY_BROWSER_ROOT_STYLE,
 } from "../../common/directory-browser-modal";
+import { DirectoryPicker } from "../../common/DirectoryPicker";
 
 export interface DeviceDirectoryDialogProps {
 	narratorId: string;
@@ -57,7 +57,7 @@ export function DeviceDirectoryDialog({
 	// A directory from another device is meaningless here: start empty every time.
 	// `target` is a dependency even though the body only clears state — opening the
 	// dialog for a different device must not keep the previous device's path.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: reset on device change
+	// reset on device change
 	useEffect(() => {
 		if (!opened) return;
 		setCwd("");

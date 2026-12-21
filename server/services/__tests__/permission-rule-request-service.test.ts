@@ -192,20 +192,17 @@ test("explicit worktree tools enforce destination write ACLs without expanding r
 	}
 });
 const { requestPermissionRuleTool } = await import("../../lib/agent/tools/request-permission-rule");
-const { toolRegistry, resolveToolJsonSchema, zodToJsonSchema } = await import(
-	"../../lib/agent/tool-registry"
-);
+const { toolRegistry, resolveToolJsonSchema, zodToJsonSchema } =
+	await import("../../lib/agent/tool-registry");
 toolRegistry.register(requestPermissionRuleTool);
 const { pendingPermissions, pendingDangerReflections } = await import("../narrator-session-state");
 const { executionPolicyEngine } = await import("../execution-policy/engine");
 const { executionPolicyRepository } = await import("../execution-policy/repository");
 const { permissionRuleService } = await import("../permission-rule-service");
-const { isPermissionRuleAutoApproveMutation, narraforkAdminTool } = await import(
-	"../../lib/agent/tools/narrafork-admin"
-);
-const { dangerConfirmTool, dangerCancelTool } = await import(
-	"../../lib/agent/tools/danger-reflection"
-);
+const { isPermissionRuleAutoApproveMutation, narraforkAdminTool } =
+	await import("../../lib/agent/tools/narrafork-admin");
+const { dangerConfirmTool, dangerCancelTool } =
+	await import("../../lib/agent/tools/danger-reflection");
 const invalidReflections = [
 	"text",
 	"throw",
@@ -595,9 +592,8 @@ async function installRealOAuthFinalAuthority(
 		updatedAt: now(),
 	});
 	const { integrationAuthorityService } = await import("../integration-authority-service");
-	const { integrationResourceBindingService } = await import(
-		"../integration-resource-binding-service"
-	);
+	const { integrationResourceBindingService } =
+		await import("../integration-resource-binding-service");
 	await integrationAuthorityService.create({
 		id: grantId,
 		kind: "oauth_grant",
@@ -787,7 +783,14 @@ async function waitForManual(id: string) {
 	}
 	throw new Error("Manual request was not registered");
 }
-async function start(identity: Awaited<ReturnType<typeof seed>>, input: Record<string, unknown>) {
+async function start(
+	identity: Awaited<ReturnType<typeof seed>>,
+	input: Record<string, unknown>,
+	hooks?: Pick<
+		import("../../lib/agent/types").PermissionHandlerOptions,
+		"onInputResolved" | "onAwaitingUserDecision"
+	>,
+) {
 	return permission.handlePermission(
 		identity.narratorId,
 		new AbortController().signal,
@@ -801,9 +804,244 @@ async function start(identity: Awaited<ReturnType<typeof seed>>, input: Record<s
 			toolCallBinding: identity.binding,
 			executionBackend: identity.context.backend,
 			executionTarget: identity.context.target,
+			...hooks,
 		},
 	);
 }
+
+describe("delegated permission rule revocation", () => {
+	const autoApprove = settings.agent.permissionRuleAutoApprove;
+	afterEach(() => {
+		settings.agent.permissionRuleAutoApprove = autoApprove;
+	});
+	async function customDelegate(parentId: string, depth: 1 | 2) {
+		const identity = await seed(depth === 2 ? "bypassPermissions" : "default");
+		await db
+			.update(schema.narrators)
+			.set({
+				type: "subagent",
+				parentNarratorId: parentId,
+				policySourceNarratorId: parentId,
+				runtimeRegistrationJson: { version: 1 },
+				subagentType: "custom",
+				traits: appendRuntimePolicyTrait([], {
+					version: 1,
+					delegationDepth: depth,
+					tools: ["Read", "Write", "Agent", "RequestPermissionRule", "KnowledgeCreate"],
+				}),
+			})
+			.where(eq(schema.narrators.id, identity.narratorId));
+		return identity;
+	}
+	async function setup(automatic: boolean) {
+		settings.agent.permissionRuleAutoApprove = automatic;
+		const root = await seed();
+		const source = await customDelegate(root.narratorId, 1);
+		const child = await customDelegate(source.narratorId, 2);
+		const { updateAgentCapabilities } = await import("../agent-capabilities");
+		const revoke = (id: string) =>
+			updateAgentCapabilities(id, null, { capabilities: { write: "deny" } });
+		return { source, child, revoke, id: child.binding.toolCallId };
+	}
+	test("an unchanged proposal retains its original pending entry and human decision", async () => {
+		const identity = await seed();
+		const id = identity.binding.toolCallId;
+		const running = start(identity, proposal);
+		await waitForManual(id);
+		const entry = pendingPermissions.get(id);
+		expect(permission.reprocessAllPendingPermissions(identity.narratorId)).toBe(0);
+		expect(pendingPermissions.get(id)).toBe(entry);
+		expect(await permission.resolvePermission(id, "allow", { userId: "human" })).toBe(true);
+		expect((await running).behavior).toBe("allow");
+	});
+
+	test("a local trait edit invalidates the pending proposal even when the tool stays visible", async () => {
+		const { child, id } = await setup(false);
+		const running = start(child, proposal);
+		await waitForManual(id);
+		const { updateAgentCapabilities } = await import("../agent-capabilities");
+		await updateAgentCapabilities(child.narratorId, null, { locks: { terminal: true } });
+		expect(pendingPermissions.has(id)).toBe(false);
+		expect((await running).behavior).toBe("deny");
+		expect(count()).toBe(0);
+	});
+
+	for (const change of ["bypass", "inherited rule", "late approval"] as const) {
+		test(`cancel stale proposal on ${change} without attributing a human decision`, async () => {
+			const source = await seed();
+			const child = await customDelegate(source.narratorId, 1);
+			const id = child.binding.toolCallId;
+			const running = start(child, proposal);
+			await waitForManual(id);
+			if (change === "inherited rule") {
+				await permissionRuleService.createNarratorRule(source.narratorId, {
+					ruleType: "commandBlacklist",
+					value: { pattern: "pwd", selector: { kind: "host" } },
+				});
+				permission.reprocessAllPendingPermissions(source.narratorId);
+			} else {
+				await db
+					.update(schema.narrators)
+					.set({ permissionMode: change === "bypass" ? "bypassPermissions" : "dontAsk" })
+					.where(eq(schema.narrators.id, source.narratorId));
+				// A proposal belongs to its own session. An unrelated mode edit must not close it.
+				permission.reprocessAllPendingPermissions(source.narratorId);
+				expect(pendingPermissions.has(id)).toBe(true);
+				await db
+					.update(schema.narrators)
+					.set({ permissionMode: change === "bypass" ? "bypassPermissions" : "dontAsk" })
+					.where(eq(schema.narrators.id, child.narratorId));
+				if (change === "bypass") permission.reprocessAllPendingPermissions(child.narratorId);
+			}
+			if (change !== "late approval") expect(pendingPermissions.has(id)).toBe(false);
+			expect(await permission.resolvePermission(id, "allow", { userId: "human" })).toBe(false);
+			expect((await running).behavior).toBe("deny");
+			expect(
+				db
+					.select()
+					.from(schema.permissionRuleRequests)
+					.where(eq(schema.permissionRuleRequests.toolCallId, id))
+					.get(),
+			).toMatchObject({ status: "cancelled", approvalUserId: null, approvalSource: null });
+			expect(count()).toBe(change === "inherited rule" ? 1 : 0);
+		});
+	}
+	function expectCancelled(id: string) {
+		expect(pendingPermissions.has(id)).toBe(false);
+		expect(pendingDangerReflections.has(id)).toBe(false);
+		expect(
+			db
+				.select()
+				.from(schema.permissionRuleRequests)
+				.where(eq(schema.permissionRuleRequests.toolCallId, id))
+				.get(),
+		).toMatchObject({
+			status: "cancelled",
+			approvalUserId: null,
+			error: expect.stringContaining("capability ceiling"),
+		});
+		expect(
+			db.select().from(schema.narratorToolCalls).where(eq(schema.narratorToolCalls.id, id)).get(),
+		).toMatchObject({ status: "fail", permissionDecidedBy: null });
+		expect(count()).toBe(0);
+	}
+	test("a non-rule danger gate follows its source too and cannot confirm after revocation", async () => {
+		const { source, child, revoke, id } = await setup(false);
+		await db
+			.update(schema.narratorToolCalls)
+			.set({ toolName: "KnowledgeCreate" })
+			.where(eq(schema.narratorToolCalls.id, id));
+		await db
+			.update(schema.narrators)
+			.set({ dangerReflectionOverride: "standard" })
+			.where(eq(schema.narrators.id, child.narratorId));
+		const pause = await permission.handlePermission(
+			child.narratorId,
+			new AbortController().signal,
+			"KnowledgeCreate",
+			{ title: "Personal note", content: "review" },
+			child.toolUseId,
+			"/tmp",
+			"en",
+			undefined,
+			{ toolCallBinding: child.binding },
+		);
+		if (pause.behavior !== "dangerReflection") throw new Error("Expected a danger pause");
+		const pending = pendingDangerReflections.get(id);
+		if (!pending) throw new Error("Missing danger pause");
+		const reflection = new AbortController();
+		pending.reflectionAbortController = reflection;
+		await revoke(source.narratorId);
+		expect(reflection.signal.aborted).toBe(true);
+		expect((await pause.decision).behavior).toBe("deny");
+		expect(await permission.confirmDangerReflection(id)).toBe(false);
+		expect(count()).toBe(0);
+	});
+	for (const automatic of [false, true]) {
+		for (const target of ["self", "source"] as const) {
+			test(`${target} becoming read-only cancels a ${automatic ? "strict" : "manual"} rule approval`, async () => {
+				const { source, child, revoke, id } = await setup(automatic);
+				const running = start(child, proposal);
+				let decision = running;
+				const reflection = new AbortController();
+				if (automatic) {
+					const pause = await running;
+					if (pause.behavior !== "dangerReflection")
+						throw new Error("Expected strict rule reflection");
+					decision = pause.decision;
+					const pending = pendingDangerReflections.get(id);
+					if (!pending) throw new Error("Missing strict pause");
+					pending.reflectionAbortController = reflection;
+					expect(await permission.confirmDangerReflection(id, "candidate only")).toBe(true);
+				} else {
+					await waitForManual(id);
+					expect(await permission.resolvePermission(id, "allow", { decidedBy: "auto" })).toBe(
+						false,
+					);
+					expect(permission.reprocessAllPendingPermissions(child.narratorId)).toBe(0);
+				}
+				await revoke(target === "self" ? child.narratorId : source.narratorId);
+				expectCancelled(id);
+				expect((await decision).behavior).toBe("deny");
+				if (automatic) {
+					expect(reflection.signal.aborted).toBe(true);
+					expect(
+						await permission.completePermissionRuleRequestReflection(id, {
+							completedNormally: true,
+							validToolDecision: true,
+						}),
+					).toBe(false);
+				}
+				expect(
+					service.recordPermissionRuleRequestDecision(`${id}:1`, "allow", "user", "human"),
+				).toBe(false);
+				expect(count()).toBe(0);
+			});
+		}
+		test(`cancellation during status publication never announces a ${automatic ? "strict" : "manual"} wait`, async () => {
+			const { source, child, revoke, id } = await setup(automatic);
+			const { narratorService } = await import("../narrator-service");
+			const original = narratorService.updateStatus;
+			const updating = spyOn(narratorService, "updateStatus").mockImplementationOnce(
+				async (...args) => {
+					await revoke(source.narratorId);
+					return original(...args);
+				},
+			);
+			const approval = spyOn(
+				await import("../nested-subagent-routing"),
+				"broadcastPermissionFrame",
+			);
+			const reflection = spyOn(await import("../reflection-broadcast"), "broadcastReflectionFrame");
+			try {
+				const result = await start(child, proposal);
+				expect(result.behavior).toBe("deny");
+				expectCancelled(id);
+				expect(updating.mock.calls.map(([, status]) => status)).toEqual(["waiting", "working"]);
+				expect(approval).not.toHaveBeenCalled();
+				expect(reflection).not.toHaveBeenCalled();
+			} finally {
+				reflection.mockRestore();
+				approval.mockRestore();
+				updating.mockRestore();
+			}
+		});
+		test(`source revocation before ${automatic ? "strict" : "manual"} pause registration prevents a stale wait`, async () => {
+			const { source, child, revoke, id } = await setup(automatic);
+			const waiting = mock(() => {});
+			const result = await start(child, proposal, {
+				onInputResolved: async () => {
+					await revoke(source.narratorId);
+				},
+				onAwaitingUserDecision: waiting,
+			});
+			expect(result.behavior).toBe("deny");
+			expect(waiting).not.toHaveBeenCalled();
+			expectCancelled(id);
+		});
+	}
+});
+
 describe("permission request tool schema compatibility", () => {
 	test("exports a flat provider schema while retaining discriminated runtime validation", () => {
 		const original = zodToJsonSchema(service.requestPermissionRuleSchema);

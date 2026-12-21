@@ -6,10 +6,10 @@ import { IconDots, IconLayoutSidebarRight } from "@tabler/icons-react";
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { InlineRender } from "./InlineRender";
+import { previewDraftKey, type PreviewTarget } from "./preview-target";
 import { usePreview } from "./PreviewHost";
 import { PreviewWindowButton } from "./PreviewWindowButton";
-import { type PreviewTarget, previewDraftKey } from "./preview-target";
-import { type RequestIdentity, readRequestAnswer } from "./request-client";
+import { readRequestAnswer, type RequestIdentity } from "./request-client";
 import { type RequestCallbacks, useRequestState } from "./request-state";
 
 export interface GenUiRequestCardProps extends RequestIdentity, RequestCallbacks {

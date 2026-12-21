@@ -229,8 +229,7 @@ describe("a determinate progress bar reaches the card", () => {
 			.flatMap((section) => section.measuredBody.blocks)
 			.find((block) => block.kind === "fixed" && block.tag === "detail-meta-progress");
 		const data = (found?.kind === "fixed" ? found.data : undefined) as
-			| { progress?: { ratio: number | null; percent?: number } }
-			| undefined;
+			{ progress?: { ratio: number | null; percent?: number } } | undefined;
 		return data?.progress ?? null;
 	}
 

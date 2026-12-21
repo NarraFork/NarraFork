@@ -5,7 +5,7 @@
  */
 import { Anchor } from "@mantine/core";
 import { useTranslation } from "react-i18next";
-import { OutlineLink, outlineBlockTarget } from "./outline-nav";
+import { outlineBlockTarget, OutlineLink } from "./outline-nav";
 
 export function OpenInOutline({
 	spaceId,

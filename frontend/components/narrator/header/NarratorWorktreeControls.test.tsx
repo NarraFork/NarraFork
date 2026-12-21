@@ -74,13 +74,11 @@ const created = (path = "/wt/named"): WorktreeCreateResult & { worktree: Worktre
 	},
 	residuals: { destinationExists: true, branchExists: true },
 });
-const create = mock(
-	async (_id: string, input: unknown): Promise<WorktreeCreateResult> =>
-		created((input as WorktreeCreateRequest).destinationPath),
+const create = mock(async (_id: string, input: unknown): Promise<WorktreeCreateResult> =>
+	created((input as WorktreeCreateRequest).destinationPath),
 );
-const reconcile = mock(
-	async (_id: string, input: unknown): Promise<WorktreeCreateResult> =>
-		created((input as WorktreeCreateRequest).destinationPath),
+const reconcile = mock(async (_id: string, input: unknown): Promise<WorktreeCreateResult> =>
+	created((input as WorktreeCreateRequest).destinationPath),
 );
 mock.module("@frontend/hooks/useWorkspaceContext", () => ({
 	useWorkspaceContext: () => ({ data: activeContext, transitioning }),
@@ -95,8 +93,13 @@ class FakeApiError extends Error {
 		super(message);
 	}
 }
+const recoverRegistration = mock(async (_id: string, _input: unknown) => ({
+	outcome: "finalized",
+}));
+let deleteAllowed = false;
 mock.module("@frontend/lib/api", () => ({
 	api: {
+		reconcileNarratorWorktreeRemoval: recoverRegistration,
 		prepareNarratorWorktree: prepare,
 		createNarratorWorktree: create,
 		reconcileNarratorWorktree: reconcile,
@@ -126,7 +129,7 @@ mock.module("@tanstack/react-query", () => ({
 		return {
 			data: {
 				pages: [
-					{ entries: listEntries, capabilities: { create: true } },
+					{ entries: listEntries, capabilities: { create: true, delete: deleteAllowed } },
 					...extraPages.map((entries) => ({ entries })),
 				],
 			},
@@ -344,6 +347,8 @@ async function submit() {
 beforeEach(async () => {
 	activeContext = context;
 	transitioning = false;
+	deleteAllowed = false;
+	recoverRegistration.mockClear();
 	listEntries = [];
 	extraPages = [];
 	nextPageError = null;
@@ -375,6 +380,27 @@ afterAll(() => {
 		if (value) Object.defineProperty(globalThis, key, value);
 		else Reflect.deleteProperty(globalThis, key);
 	}
+});
+
+test("recovery by path is available only with delete capability, even for an empty Git list", async () => {
+	await click("worktree.switch");
+	expect(container.textContent).not.toContain("worktree.removeReconcileByPath");
+	deleteAllowed = true;
+	await act(async () => {
+		root.render(<NarratorWorktreeControls narratorId="n" />);
+	});
+	expect(container.textContent).toContain("worktree.removeReconcileByPath");
+	expect(recoverRegistration).not.toHaveBeenCalled();
+	await input("worktree.removeReconcilePath", "/repo/.worktrees/old checkout");
+	await click("worktree.removeReconcile");
+	expect(recoverRegistration).toHaveBeenCalledWith("n", {
+		path: "/repo/.worktrees/old checkout",
+		workspaceKey: "wk",
+		expectedRevision: 2,
+	});
+	expect(container.textContent).toContain("worktree.removeFinalized");
+	expect(reconcile).not.toHaveBeenCalled();
+	expect(container.textContent).not.toContain("worktree.removeConfirm");
 });
 
 test("switch dialog sends debounced search/sort to the server and closes after switching", async () => {
@@ -529,40 +555,43 @@ test.each([
 test.each([
 	["worktree.name", "HTTP name only", "name"],
 	["worktree.requirement", "HTTP requirement only", "requirement"],
-])("plaintext HTTP without crypto.subtle: %s prepares, persists before dispatch, and creates", async (label, value, key) => {
-	const original = Object.getOwnPropertyDescriptor(globalThis, "crypto");
-	const getRandomValues = globalThis.crypto.getRandomValues.bind(globalThis.crypto);
-	Object.defineProperty(globalThis, "crypto", { configurable: true, value: { getRandomValues } });
-	try {
-		expect(globalThis.crypto.subtle).toBeUndefined();
-		expect(typeof globalThis.crypto.getRandomValues).toBe("function");
-		create.mockImplementationOnce(async (_id, request) => {
-			const receipt = JSON.parse([...storage.values()][0] ?? "[]")[0];
-			expect(receipt.request).toEqual(request);
-			expect(receipt.scope).toEqual({
-				userId: "u1",
-				narratorId: "n",
-				deviceId: "local",
-				repositoryKey: "rk",
+])(
+	"plaintext HTTP without crypto.subtle: %s prepares, persists before dispatch, and creates",
+	async (label, value, key) => {
+		const original = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+		const getRandomValues = globalThis.crypto.getRandomValues.bind(globalThis.crypto);
+		Object.defineProperty(globalThis, "crypto", { configurable: true, value: { getRandomValues } });
+		try {
+			expect(globalThis.crypto.subtle).toBeUndefined();
+			expect(typeof globalThis.crypto.getRandomValues).toBe("function");
+			create.mockImplementationOnce(async (_id, request) => {
+				const receipt = JSON.parse([...storage.values()][0] ?? "[]")[0];
+				expect(receipt.request).toEqual(request);
+				expect(receipt.scope).toEqual({
+					userId: "u1",
+					narratorId: "n",
+					deviceId: "local",
+					repositoryKey: "rk",
+				});
+				expect(receipt.fingerprint).toMatch(/^[a-f0-9]{64}$/);
+				expect([...storage.values()].join("")).not.toContain(value);
+				return created((request as WorktreeCreateRequest).destinationPath);
 			});
-			expect(receipt.fingerprint).toMatch(/^[a-f0-9]{64}$/);
-			expect([...storage.values()].join("")).not.toContain(value);
-			return created((request as WorktreeCreateRequest).destinationPath);
-		});
-		await openForm();
-		await input(label, value);
-		await submit();
-		expect(prepare).toHaveBeenCalledTimes(1);
-		expect(prepare.mock.calls[0]?.[1]).toMatchObject({ [key]: value });
-		expect(create).toHaveBeenCalledTimes(1);
-		expect(switched).toHaveBeenCalledTimes(1);
-		expect(container.textContent).not.toContain("worktree.receiptStorage");
-		expect(container.querySelector("[data-modal]")).toBeNull();
-	} finally {
-		if (original) Object.defineProperty(globalThis, "crypto", original);
-		else Reflect.deleteProperty(globalThis, "crypto");
-	}
-});
+			await openForm();
+			await input(label, value);
+			await submit();
+			expect(prepare).toHaveBeenCalledTimes(1);
+			expect(prepare.mock.calls[0]?.[1]).toMatchObject({ [key]: value });
+			expect(create).toHaveBeenCalledTimes(1);
+			expect(switched).toHaveBeenCalledTimes(1);
+			expect(container.textContent).not.toContain("worktree.receiptStorage");
+			expect(container.querySelector("[data-modal]")).toBeNull();
+		} finally {
+			if (original) Object.defineProperty(globalThis, "crypto", original);
+			else Reflect.deleteProperty(globalThis, "crypto");
+		}
+	},
+);
 test("a successful switch retains the requirement as a composer prompt exactly once", async () => {
 	const retained = mock((_text: string) => {});
 	await act(async () =>
@@ -644,35 +673,35 @@ test("unknown creation outcome disables blind create retries and offers inspecti
 	expect(create).toHaveBeenCalledTimes(1);
 	expect(switched).not.toHaveBeenCalled();
 });
-test.each([
-	"branch",
-	"destination",
-])("advanced %s reaches prepare and avoids unused-default collision", async (kind) => {
-	prepare.mockImplementationOnce(async (_id, value) => {
-		const input = value as WorktreePrepareRequest;
-		if (
-			(kind === "branch" && !input.branchName) ||
-			(kind === "destination" && !input.destinationPath)
-		)
-			throw new Error("default collision");
-		return {
-			branchName: input.branchName ?? "fix",
-			worktreeName: "fix",
-			destinationPath: input.destinationPath ?? "/repo/fix-2",
-		};
-	});
-	await openForm();
-	await input("worktree.name", "fix");
-	await click("worktree.advanced");
-	if (kind === "branch") await input("worktree.branchOverride", "fix-2");
-	else await click("picker-select-custom");
-	await submit();
-	expect(prepare.mock.calls[0]?.[1]).toMatchObject(
-		kind === "branch" ? { branchName: "fix-2" } : { destinationPath: "/repo/custom-new" },
-	);
-	expect(create).toHaveBeenCalledTimes(1);
-	expect(switched).toHaveBeenCalledTimes(1);
-});
+test.each(["branch", "destination"])(
+	"advanced %s reaches prepare and avoids unused-default collision",
+	async (kind) => {
+		prepare.mockImplementationOnce(async (_id, value) => {
+			const input = value as WorktreePrepareRequest;
+			if (
+				(kind === "branch" && !input.branchName) ||
+				(kind === "destination" && !input.destinationPath)
+			)
+				throw new Error("default collision");
+			return {
+				branchName: input.branchName ?? "fix",
+				worktreeName: "fix",
+				destinationPath: input.destinationPath ?? "/repo/fix-2",
+			};
+		});
+		await openForm();
+		await input("worktree.name", "fix");
+		await click("worktree.advanced");
+		if (kind === "branch") await input("worktree.branchOverride", "fix-2");
+		else await click("picker-select-custom");
+		await submit();
+		expect(prepare.mock.calls[0]?.[1]).toMatchObject(
+			kind === "branch" ? { branchName: "fix-2" } : { destinationPath: "/repo/custom-new" },
+		);
+		expect(create).toHaveBeenCalledTimes(1);
+		expect(switched).toHaveBeenCalledTimes(1);
+	},
+);
 test("unknown creation verifies the original receipt, then only switches", async () => {
 	create.mockRejectedValueOnce(new Error("lost response"));
 	await openForm();
@@ -759,70 +788,67 @@ async function remount() {
 		await flush();
 	});
 }
-test.each([
-	"refresh",
-	"nonGit",
-])("%s restores same frozen receipt without create or requirement leakage", async (kind) => {
-	create.mockRejectedValueOnce(new Error("lost"));
-	await openForm();
-	await input("worktree.requirement", "private original requirement");
-	await submit();
-	const original = create.mock.calls[0]?.[1];
-	expect([...storage.values()].join("")).not.toContain("private original requirement");
-	if (kind === "refresh") await remount();
-	else {
-		activeContext = {
-			...context,
-			git: undefined,
-			contextKey: "nonGit",
-			cwd: "/plain",
-			revision: 3,
-		};
-		await act(async () => root.render(<NarratorWorktreeControls narratorId="n" />));
-		expect(container.textContent).toBe("");
-		activeContext = { ...context, revision: 4 };
+test.each(["refresh", "nonGit"])(
+	"%s restores same frozen receipt without create or requirement leakage",
+	async (kind) => {
+		create.mockRejectedValueOnce(new Error("lost"));
+		await openForm();
+		await input("worktree.requirement", "private original requirement");
+		await submit();
+		const original = create.mock.calls[0]?.[1];
+		expect([...storage.values()].join("")).not.toContain("private original requirement");
+		if (kind === "refresh") await remount();
+		else {
+			activeContext = {
+				...context,
+				git: undefined,
+				contextKey: "nonGit",
+				cwd: "/plain",
+				revision: 3,
+			};
+			await act(async () => root.render(<NarratorWorktreeControls narratorId="n" />));
+			expect(container.textContent).toBe("");
+			activeContext = { ...context, revision: 4 };
+			await act(async () => {
+				root.render(<NarratorWorktreeControls narratorId="n" />);
+				await flush();
+			});
+		}
+		await openForm();
+		expect(container.textContent).toContain("worktree.unknown");
+		await submit();
+		expect(create).toHaveBeenCalledTimes(1);
+		await click("worktree.verify");
+		expect(reconcile.mock.calls[0]?.[1]).toEqual(original);
+		await click("worktree.continueSwitch");
+		expect(create).toHaveBeenCalledTimes(1);
+		expect(JSON.parse([...storage.values()][0] ?? "[]")).toEqual([]);
+	},
+);
+test.each(["logout", "user", "narrator", "device", "repository"])(
+	"pending receipt is isolated on %s",
+	async (kind) => {
+		create.mockRejectedValueOnce(new Error("lost"));
+		await openForm();
+		await input("worktree.name", "old");
+		await submit();
+		if (kind === "logout") activeUser = undefined;
+		if (kind === "user") activeUser = { id: "u2" };
+		if (kind === "device") activeContext = { ...context, deviceId: "remote" };
+		if (kind === "repository")
+			activeContext = {
+				...context,
+				git: { workspaceKey: "wk", rootPath: "/repo", repositoryKey: "other" },
+			};
 		await act(async () => {
-			root.render(<NarratorWorktreeControls narratorId="n" />);
+			root.render(<NarratorWorktreeControls narratorId={kind === "narrator" ? "other" : "n"} />);
 			await flush();
 		});
-	}
-	await openForm();
-	expect(container.textContent).toContain("worktree.unknown");
-	await submit();
-	expect(create).toHaveBeenCalledTimes(1);
-	await click("worktree.verify");
-	expect(reconcile.mock.calls[0]?.[1]).toEqual(original);
-	await click("worktree.continueSwitch");
-	expect(create).toHaveBeenCalledTimes(1);
-	expect(JSON.parse([...storage.values()][0] ?? "[]")).toEqual([]);
-});
-test.each([
-	"logout",
-	"user",
-	"narrator",
-	"device",
-	"repository",
-])("pending receipt is isolated on %s", async (kind) => {
-	create.mockRejectedValueOnce(new Error("lost"));
-	await openForm();
-	await input("worktree.name", "old");
-	await submit();
-	if (kind === "logout") activeUser = undefined;
-	if (kind === "user") activeUser = { id: "u2" };
-	if (kind === "device") activeContext = { ...context, deviceId: "remote" };
-	if (kind === "repository")
-		activeContext = {
-			...context,
-			git: { workspaceKey: "wk", rootPath: "/repo", repositoryKey: "other" },
-		};
-	await act(async () => {
-		root.render(<NarratorWorktreeControls narratorId={kind === "narrator" ? "other" : "n"} />);
-		await flush();
-	});
-	expect(container.textContent).not.toContain("worktree.pendingAttempt");
-	expect(container.textContent).not.toContain("worktree.verify");
-	expect(reconcile).not.toHaveBeenCalled();
-});
+		expect(container.textContent).not.toContain("worktree.pendingAttempt");
+		expect(container.textContent).not.toContain("worktree.verify");
+		expect(reconcile).not.toHaveBeenCalled();
+	},
+);
 test("quota failure blocks dispatch and explicitly disclaims refresh recovery", async () => {
 	quotaFailure = true;
 	await openForm();

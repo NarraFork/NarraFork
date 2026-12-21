@@ -213,34 +213,34 @@ describe("pending question startup recovery", () => {
 		expect(db.select().from(narratorBufferedMessages).all()).toHaveLength(35);
 	});
 
-	test.each([
-		"answered",
-		"dismissed",
-	] as const)("recovers a committed %s GenUI form once, even across startup and delivery retries", async (status) => {
-		seedRecipient("form");
-		const messageId = seedReply("form", "request", status, "input_request");
-		const ids = new Set([messageId]);
-		const principal = { version: 1 as const, userId: "owner" };
-		// The question, event, message and ref committed before the process stopped.
-		expect(await recoverPendingQuestionAnswerDeliveries()).toBe(1);
-		const rows = db.select().from(narratorBufferedMessages).all();
-		expect(rows).toHaveLength(1);
-		expect(rows[0]).toMatchObject({ recipientMessageId: messageId, state: "queued" });
-		expect(JSON.parse(rows[0].metadataJson ?? "{}")).toMatchObject({
-			eventKind: "question_answer",
-			questionAnswer: { messageId, executionPrincipal: principal },
-		});
-		expect(await session.questionAnswersMatchRecallScope("form", ids, "owner")).toBe(true);
-		expect(await session.questionAnswersMatchRecallScope("form", ids, "reviewer")).toBe(false);
-		await recoverPendingQuestionAnswerDeliveries();
-		await session.scheduleQuestionAnswerDelivery("form", messageId, "Retry", principal);
-		expect(db.select().from(narratorBufferedMessages).all()).toEqual(rows);
-		await consumeQuestionAnswerModelReceipts("form", ids);
-		expect(await recoverPendingQuestionAnswerDeliveries()).toBe(0);
-		expect(db.select().from(narratorQuestionEvents).all()).toHaveLength(1);
-		expect(db.select().from(narratorMessageRefs).all()).toHaveLength(1);
-		expect(db.select().from(narratorMessages).all()).toHaveLength(2);
-	});
+	test.each(["answered", "dismissed"] as const)(
+		"recovers a committed %s GenUI form once, even across startup and delivery retries",
+		async (status) => {
+			seedRecipient("form");
+			const messageId = seedReply("form", "request", status, "input_request");
+			const ids = new Set([messageId]);
+			const principal = { version: 1 as const, userId: "owner" };
+			// The question, event, message and ref committed before the process stopped.
+			expect(await recoverPendingQuestionAnswerDeliveries()).toBe(1);
+			const rows = db.select().from(narratorBufferedMessages).all();
+			expect(rows).toHaveLength(1);
+			expect(rows[0]).toMatchObject({ recipientMessageId: messageId, state: "queued" });
+			expect(JSON.parse(rows[0].metadataJson ?? "{}")).toMatchObject({
+				eventKind: "question_answer",
+				questionAnswer: { messageId, executionPrincipal: principal },
+			});
+			expect(await session.questionAnswersMatchRecallScope("form", ids, "owner")).toBe(true);
+			expect(await session.questionAnswersMatchRecallScope("form", ids, "reviewer")).toBe(false);
+			await recoverPendingQuestionAnswerDeliveries();
+			await session.scheduleQuestionAnswerDelivery("form", messageId, "Retry", principal);
+			expect(db.select().from(narratorBufferedMessages).all()).toEqual(rows);
+			await consumeQuestionAnswerModelReceipts("form", ids);
+			expect(await recoverPendingQuestionAnswerDeliveries()).toBe(0);
+			expect(db.select().from(narratorQuestionEvents).all()).toHaveLength(1);
+			expect(db.select().from(narratorMessageRefs).all()).toHaveLength(1);
+			expect(db.select().from(narratorMessages).all()).toHaveLength(2);
+		},
+	);
 
 	test("merges both decisions in row order without inferring an absent principal", async () => {
 		seedRecipient("mixed");
@@ -399,40 +399,40 @@ describe("pending question startup recovery", () => {
 		expect(db.select().from(narratorBufferedMessages).all()).toEqual(rows);
 	});
 
-	test.each([
-		"missing",
-		"materialized",
-	] as const)("skips a resolved answer with a %s notice but recovers an unresolved answer", async (state) => {
-		seedRecipient("resolved");
-		seedReply("resolved", "old-reply");
-		seedAssistant("resolved", "old-reply", { text: "The decision was recorded." });
-		if (state === "materialized") {
-			expect(await recoverPendingQuestionAnswerDeliveries()).toBe(1);
-			db.update(narratorBufferedMessages)
-				.set({ state, recipientRefId: "ref-old-reply", currentMessageId: "answer-old-reply" })
-				.run();
-		}
-		resolveReply("resolved", "old-reply");
-		const before = db.select().from(narratorBufferedMessages).all();
+	test.each(["missing", "materialized"] as const)(
+		"skips a resolved answer with a %s notice but recovers an unresolved answer",
+		async (state) => {
+			seedRecipient("resolved");
+			seedReply("resolved", "old-reply");
+			seedAssistant("resolved", "old-reply", { text: "The decision was recorded." });
+			if (state === "materialized") {
+				expect(await recoverPendingQuestionAnswerDeliveries()).toBe(1);
+				db.update(narratorBufferedMessages)
+					.set({ state, recipientRefId: "ref-old-reply", currentMessageId: "answer-old-reply" })
+					.run();
+			}
+			resolveReply("resolved", "old-reply");
+			const before = db.select().from(narratorBufferedMessages).all();
 
-		seedRecipient("pending");
-		seedReply("pending", "new-reply");
-		expect(await recoverPendingQuestionAnswerDeliveries()).toBe(1);
-		expect(
-			db
-				.select()
-				.from(narratorBufferedMessages)
-				.where(eq(narratorBufferedMessages.narratorId, "resolved"))
-				.all(),
-		).toEqual(before);
-		expect(
-			db
-				.select()
-				.from(narratorBufferedMessages)
-				.where(eq(narratorBufferedMessages.narratorId, "pending"))
-				.get(),
-		).toMatchObject({ recipientMessageId: "answer-new-reply", state: "queued" });
-	});
+			seedRecipient("pending");
+			seedReply("pending", "new-reply");
+			expect(await recoverPendingQuestionAnswerDeliveries()).toBe(1);
+			expect(
+				db
+					.select()
+					.from(narratorBufferedMessages)
+					.where(eq(narratorBufferedMessages.narratorId, "resolved"))
+					.all(),
+			).toEqual(before);
+			expect(
+				db
+					.select()
+					.from(narratorBufferedMessages)
+					.where(eq(narratorBufferedMessages.narratorId, "pending"))
+					.get(),
+			).toMatchObject({ recipientMessageId: "answer-new-reply", state: "queued" });
+		},
+	);
 
 	test("an already queued notice stops authorizing a wake when its answer is resolved", async () => {
 		seedRecipient("resolved");

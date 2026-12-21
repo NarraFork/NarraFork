@@ -57,7 +57,7 @@ export function useDirectoryTypeahead({
 
 	// Another directory is a different list: an old prefix or an old row index would
 	// point at entries the user is no longer looking at.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: resetKey is the signal itself — only its identity change matters
+	// resetKey is the signal itself — only its identity change matters
 	useEffect(() => {
 		setCursorState(-1);
 		clearPrefix();

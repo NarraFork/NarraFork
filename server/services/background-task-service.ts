@@ -32,8 +32,8 @@ import {
 	notExists,
 	notInArray,
 	or,
-	type SQLWrapper,
 	sql,
+	type SQLWrapper,
 } from "drizzle-orm";
 import { db } from "../db";
 import {
@@ -43,7 +43,7 @@ import {
 	narratorToolCalls,
 	narratorTurns,
 } from "../db/schema";
-import { type ReadQueryOptions, readQuery, readQueryFirst } from "../db/worker-read";
+import { readQuery, readQueryFirst, type ReadQueryOptions } from "../db/worker-read";
 import type { ExecutorSessionBinding } from "../lib/agent/execution/backend";
 import { BASH_TOOL_NAME } from "../lib/agent/tool-name";
 import type { ToolCallBinding, ToolExecutionTarget } from "../lib/agent/types";
@@ -63,8 +63,8 @@ import type { PgStaleTaskRow } from "./agent-runtime/postgres-runtime-publicatio
 import {
 	getRuntimePublicationService,
 	type PublicationEvent,
-	type PublicationRun,
 	publicationEvent,
+	type PublicationRun,
 	runtimePublication,
 	taskPublicationRun,
 } from "./agent-runtime/publication";
@@ -87,10 +87,10 @@ import {
 } from "./recovery-observation";
 import { TERMINAL_WATCH_COMMAND_PREFIX, WATCH_COMMAND_PREFIX } from "./terminal-watch-constants";
 import {
-	type RestartWatchRow,
-	type ResumableWatchTarget,
 	restartResumableWatch,
 	restartWatchPrincipal,
+	type RestartWatchRow,
+	type ResumableWatchTarget,
 } from "./watch-restart";
 
 // Only claim what the watch itself did: the restart's own shutdown may have ended
@@ -166,8 +166,8 @@ interface StaleNarratorCheckpoint {
 function hasLegacyAgentTerminal(row: StaleNarratorCheckpoint): boolean {
 	return Boolean(
 		row.logicalRunId &&
-			row.backgroundCompletedAt &&
-			parseSubstatus(row.substatus).includes(`terminal_run:${row.logicalRunId}`),
+		row.backgroundCompletedAt &&
+		parseSubstatus(row.substatus).includes(`terminal_run:${row.logicalRunId}`),
 	);
 }
 function observeRestartTask(task: BackgroundTaskRecord): RestartTaskObservation {
@@ -214,10 +214,7 @@ function assertRestartTask(tx: RuntimeTx, task: RestartTaskObservation): void {
 export type BackgroundTaskRecord = typeof backgroundTasks.$inferSelect;
 
 export type BackgroundTaskEffectiveStatus =
-	| BackgroundTaskRecord["status"]
-	| "continued"
-	| "child_running"
-	| "taken_over";
+	BackgroundTaskRecord["status"] | "continued" | "child_running" | "taken_over";
 
 export interface BackgroundTaskSummary extends BackgroundTaskRecord {
 	effectiveStatus: BackgroundTaskEffectiveStatus;

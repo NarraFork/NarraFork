@@ -32,9 +32,8 @@ mock.module("../narrator-session", () => ({
 const admission = await import("../narrator-session-state");
 const { narratorService } = await import("../narrator-service");
 const { scheduledTaskService } = await import("../scheduled-task-service");
-const { cleanupScheduledTaskNarrators, TASK_CLEANUP_ROOT_LIMIT } = await import(
-	"../scheduled-task-cleanup"
-);
+const { cleanupScheduledTaskNarrators, TASK_CLEANUP_ROOT_LIMIT } =
+	await import("../scheduled-task-cleanup");
 
 const { scheduledTaskRoutes } = await import("../../routes/scheduled-tasks");
 

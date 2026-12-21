@@ -46,9 +46,9 @@ import {
 	writeOutline,
 } from "../write";
 import {
-	type ContractCase,
 	checkInProcess,
 	checkSpaceInvariants,
+	type ContractCase,
 	type OutlineContractContext,
 	type SpaceDump,
 } from "./contract";
@@ -57,9 +57,7 @@ const NOW = "2026-10-26T00:00:00.000Z";
 const MINUTE = 60_000;
 
 type Writer =
-	| { kind: "agent"; narratorId: string }
-	| { kind: "human"; userId: string }
-	| { kind: "system" };
+	{ kind: "agent"; narratorId: string } | { kind: "human"; userId: string } | { kind: "system" };
 
 function actorOf(writer: Writer): Pick<OutlineWriteInput, "actor" | "narratorId"> {
 	if (writer.kind === "agent")

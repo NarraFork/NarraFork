@@ -6,8 +6,8 @@
 import { describe, expect, test } from "bun:test";
 import {
 	isNoteHeading,
-	type NoteWriteBlock,
 	noteTextChars,
+	type NoteWriteBlock,
 	noteWriteIssues,
 	noteWriteRefused,
 	OUTLINE_NOTE_RULES,

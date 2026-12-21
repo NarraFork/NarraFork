@@ -20,9 +20,8 @@ const realDb = { ...(await import("../../db")) };
 // harness database exists.
 const runtime: { client: { db: unknown } } = { client: { db: undefined } };
 mock.module("../../db", () => ({ ...realDb, postgresRuntime: runtime }));
-const { narratorReferencesImage, narratorReferencesMedia } = await import(
-	"../narrator-media-access"
-);
+const { narratorReferencesImage, narratorReferencesMedia } =
+	await import("../narrator-media-access");
 const { createPostgresClient } = await import("../../db/postgres-client");
 afterAll(() => {
 	mock.module("../../db", () => realDb);

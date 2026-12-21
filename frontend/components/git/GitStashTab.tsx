@@ -2,7 +2,7 @@ import { Box, Button, Group, Loader, ScrollArea, Stack, Text, TextInput } from "
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useGitStash, useGitStashList } from "../../hooks/useGit";
-import { type GitTarget, gitCanWrite } from "../../lib/api/git";
+import { gitCanWrite, type GitTarget } from "../../lib/api/git";
 import { useConfirmDialog } from "../common/confirm-dialog-context";
 
 const MAX_GIT_STASH_TEXT_CHARS = 1_000;

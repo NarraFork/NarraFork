@@ -58,8 +58,8 @@ import {
 } from "./render/RenderToolRun";
 import { RenderTurnUsage } from "./render/RenderTurnUsage";
 import { RenderWebSearch } from "./render/RenderWebSearch";
-import type { VListViewControls } from "./VListContentViewHost";
 import type { VListViewOwner } from "./vlist-content-view-target";
+import type { VListViewControls } from "./VListContentViewHost";
 
 /**
  * Per-kind extra props supplied by the integration layer. Kept as an open record
@@ -67,7 +67,7 @@ import type { VListViewOwner } from "./vlist-content-view-target";
  */
 export type RenderExtra = Record<string, unknown>;
 
-// biome-ignore lint/suspicious/noExplicitAny: render dispatch boundary normalizes typed props
+// render dispatch boundary normalizes typed props
 type AnyMeasured = any;
 
 /**
@@ -373,13 +373,20 @@ export function renderElement(
 			return (
 				<RenderMedia
 					measured={m}
+					sharedFrame={extra.sharedFrame === true}
 					resolveImageSrc={extra.resolveImageSrc as never}
 					generating={extra.generating as boolean | undefined}
 					narratorId={extra.narratorId as string | undefined}
 				/>
 			);
 		case "web-search":
-			return <RenderWebSearch measured={m} isSearching={(extra.isSearching as boolean) ?? false} />;
+			return (
+				<RenderWebSearch
+					measured={m}
+					sharedFrame={extra.sharedFrame === true}
+					isSearching={(extra.isSearching as boolean) ?? false}
+				/>
+			);
 		case "system-simple":
 			return (
 				<RenderSystemSimple
@@ -471,6 +478,7 @@ export function renderElement(
 			return (
 				<RenderToolCall
 					measured={m}
+					sharedFrame={extra.sharedFrame === true}
 					labels={extra.labels as never}
 					narratorId={extra.narratorId as string | undefined}
 					onToggle={extra.onToggle as (() => void) | undefined}
@@ -565,6 +573,7 @@ export function renderElement(
 			return (
 				<RenderSubagent
 					measured={m}
+					sharedFrame={extra.sharedFrame === true}
 					description={(extra.description as string) ?? ""}
 					agentType={extra.agentType as string | undefined}
 					isBackground={extra.isBackground as boolean | undefined}

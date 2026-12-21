@@ -82,9 +82,8 @@ mock.module("../../db", () => ({
 	sqlite: unavailable,
 	postgresRuntime: { client: { db: pgDb } },
 }));
-const { narratorReferencesMedia, narratorReferencesImage } = await import(
-	"../narrator-media-access"
-);
+const { narratorReferencesMedia, narratorReferencesImage } =
+	await import("../narrator-media-access");
 afterAll(() => {
 	mock.module("../../db", () => realDb);
 	mock.restore();

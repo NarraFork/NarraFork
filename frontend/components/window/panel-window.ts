@@ -38,8 +38,8 @@ import {
 import {
 	HOST_SURFACE_VALUES,
 	jsonByteLength,
-	type PluginDockPanelParams,
 	parsePluginDockPanelParams,
+	type PluginDockPanelParams,
 } from "../plugins/protocol";
 
 export type PluginPanelWindowDescriptor = PluginDockPanelParams & {

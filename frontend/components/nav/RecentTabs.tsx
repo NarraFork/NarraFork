@@ -51,8 +51,8 @@ import {
 	pruneRecentTabsRuntimeVersions,
 	type RecentTab,
 	type RecentTabRuntimeVersions,
-	type RecentTabsInfiniteData,
 	recentTabsFlatQueryKey,
+	type RecentTabsInfiniteData,
 	recentTabsSectionQueryKey,
 	reconcileRecentTabsRuntimePatches,
 	refreshRecentTabsAfterReconnect,
@@ -80,22 +80,6 @@ import type { CreateNarratorResult } from "../narrator/CreateNarratorModal";
 import { PANEL_WINDOW_FEATURES, recentTabWindowHref } from "../window/panel-window";
 import { getNarratorStatusIconColor } from "./narrator-status-icon-logic";
 import {
-	type RecentTabCardActions,
-	RecentTabDetailCard,
-	useRecentTabHoverEnabled,
-} from "./RecentTabDetailCard";
-import { RecentTabDropIndicator } from "./RecentTabDropIndicator";
-import { RecentTabFolderEditModal } from "./RecentTabFolderEditModal";
-import {
-	RecentTabFolderHeader,
-	type RecentTabFolderHeaderProps,
-	RecentTabFolderPinDivider,
-	recentTabFolderCardStyle,
-} from "./RecentTabFolderRows";
-import { RecentTabIcon as TabIcon } from "./RecentTabIcon";
-import { RecentTabPinDivider, TabContextMenu } from "./RecentTabMenu";
-import { RecentTabMoveToFolderModal } from "./RecentTabMoveToFolderModal";
-import {
 	createRecentTabDragModel,
 	type FolderViewOptions,
 	planRecentTabDrop,
@@ -119,6 +103,22 @@ import {
 	tabSessionDirectory,
 } from "./recent-tab-new-session";
 import { activeTabRemoved, isBackgroundWorkSilencedStatus, isTabActive } from "./recent-tabs-logic";
+import {
+	type RecentTabCardActions,
+	RecentTabDetailCard,
+	useRecentTabHoverEnabled,
+} from "./RecentTabDetailCard";
+import { RecentTabDropIndicator } from "./RecentTabDropIndicator";
+import { RecentTabFolderEditModal } from "./RecentTabFolderEditModal";
+import {
+	recentTabFolderCardStyle,
+	RecentTabFolderHeader,
+	type RecentTabFolderHeaderProps,
+	RecentTabFolderPinDivider,
+} from "./RecentTabFolderRows";
+import { RecentTabIcon as TabIcon } from "./RecentTabIcon";
+import { RecentTabPinDivider, TabContextMenu } from "./RecentTabMenu";
+import { RecentTabMoveToFolderModal } from "./RecentTabMoveToFolderModal";
 import { useRecentTabExternalDrop } from "./useRecentTabExternalDrop";
 import { useRecentTabsDrag } from "./useRecentTabsDrag";
 import { SwipeMenuHint, useRowSwipe } from "./useRowSwipe";
@@ -1056,7 +1056,7 @@ function ScopedRecentTabList({
 			const narratorId = tab.type === "subagent" ? null : getRecentTabNarratorId(tab);
 			if (narratorId) {
 				const narrator = await api.getNarrator(narratorId);
-				// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+				// dynamic JSON structure
 				const cwd = (narrator as any)?.cwd;
 				if (cwd) await api.fsReveal(cwd);
 			}
@@ -1417,6 +1417,10 @@ function ScopedRecentTabList({
 							// `clip`, not `hidden`: `hidden` would make this box a scroll container.
 							overflow: "clip",
 							position: "relative",
+							// Reserve long press for sorting, not native selection or the iOS callout.
+							WebkitTouchCallout: "none",
+							WebkitUserSelect: "none",
+							userSelect: "none",
 							...(topLevelCount === 0 && filter === "narrator" ? { minHeight: 44 } : {}),
 						}}
 					>
@@ -1771,7 +1775,7 @@ interface TabItemBodyProps {
 	outerRef?: (node: HTMLElement | null) => void;
 	outerStyle?: React.CSSProperties;
 	/** dnd-kit attributes + listeners, spread onto the outer wrapper. */
-	// biome-ignore lint/suspicious/noExplicitAny: dnd-kit attribute/listener bags are untyped maps
+	// dnd-kit attribute/listener bags are untyped maps
 	dragProps?: Record<string, any>;
 }
 

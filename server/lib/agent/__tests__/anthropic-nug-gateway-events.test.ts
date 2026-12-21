@@ -105,26 +105,30 @@ describe("anthropic provider consuming NUG gateway streams", () => {
 		expect(events.filter((event) => event.metering != null).at(-1)?.metering?.usage).toBe(15);
 	});
 
-	test.each([
-		34.5, 0, 125, -5,
-	])("helper preserves gateway occupancy %s across trailing token usage", async (percentage) => {
-		installStream(
-			MIXED_SSE.replace('"contextUsagePercentage":34.5', `"contextUsagePercentage":${percentage}`),
-		);
-		const provider = new AnthropicProvider({
-			id: "nugtest",
-			prefix: "nugtest",
-			baseUrl: "https://gateway.invalid/v1",
-			apiKey: "test-key",
-			officialApi: false,
-			models: [{ id: "claude-sonnet-4.5", name: "Sonnet" }],
-		} as never);
-		const result = await provider.generateWithMeta("hello", MODEL);
-		expect(result.text).toBe("Hello world.");
-		expect(result.contextPercent).toBe(Math.min(Math.max(percentage, 0), 100));
-		// Occupancy must not be presented as measured token consumption.
-		expect(result.usage?.inputTokens ?? 0).toBe(0);
-	});
+	test.each([34.5, 0, 125, -5])(
+		"helper preserves gateway occupancy %s across trailing token usage",
+		async (percentage) => {
+			installStream(
+				MIXED_SSE.replace(
+					'"contextUsagePercentage":34.5',
+					`"contextUsagePercentage":${percentage}`,
+				),
+			);
+			const provider = new AnthropicProvider({
+				id: "nugtest",
+				prefix: "nugtest",
+				baseUrl: "https://gateway.invalid/v1",
+				apiKey: "test-key",
+				officialApi: false,
+				models: [{ id: "claude-sonnet-4.5", name: "Sonnet" }],
+			} as never);
+			const result = await provider.generateWithMeta("hello", MODEL);
+			expect(result.text).toBe("Hello world.");
+			expect(result.contextPercent).toBe(Math.min(Math.max(percentage, 0), 100));
+			// Occupancy must not be presented as measured token consumption.
+			expect(result.usage?.inputTokens ?? 0).toBe(0);
+		},
+	);
 
 	test("helper occupancy comes from measured tokens, not the gateway percentage", async () => {
 		installStream(

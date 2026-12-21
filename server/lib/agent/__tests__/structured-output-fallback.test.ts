@@ -70,7 +70,7 @@ async function drive<T>(
 			body: JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
 		};
 		return new Response(body, { status: 200, headers: { "content-type": contentType } });
-		// biome-ignore lint/suspicious/noExplicitAny: fetch stub
+		// fetch stub
 	}) as any;
 	try {
 		const result = await run(provider);
@@ -109,7 +109,7 @@ const chatProvider = () =>
 		apiKey: "sk-test",
 		apiMode: "completions",
 		baseUrl: "https://relay.test/v1",
-		// biome-ignore lint/suspicious/noExplicitAny: test config subset
+		// test config subset
 	} as any);
 
 const responsesProvider = () =>
@@ -119,7 +119,7 @@ const responsesProvider = () =>
 		apiKey: "sk-test",
 		apiMode: "responses",
 		baseUrl: "https://relay.test/v1",
-		// biome-ignore lint/suspicious/noExplicitAny: test config subset
+		// test config subset
 	} as any);
 
 const realFetch = globalThis.fetch;

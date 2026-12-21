@@ -7,17 +7,17 @@ import type {
 	PersistedRecentTab,
 	RecentTabFolderColor,
 	RecentTabFolderIcon,
-	RecentTabStateResult,
 	RecentTabsMutationResult,
 	RecentTabsPageResult,
 	RecentTabsRuntimeResult,
 	RecentTabsSection,
+	RecentTabStateResult,
 } from "@shared/recent-tabs";
 import type { RuntimeSettings } from "@shared/settings-runtime";
 import type { GitIdentity } from "./auth";
 import {
-	ApiError,
 	apiBase,
+	ApiError,
 	authorizedFetch,
 	pickRequestOptions,
 	readFetchError,

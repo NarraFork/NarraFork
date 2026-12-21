@@ -26,8 +26,8 @@ import { isStandaloneWindowPath } from "../lib/standalone-window";
 import { installThemeColorSync } from "../lib/theme-color-sync";
 import { installWcoTracking } from "../lib/wco";
 import { I18nNamespaceGate } from "./common/I18nNamespaceGate";
-import classes from "./StandaloneWindowLayout.module.css";
 import { UnattendedModeBanner } from "./UnattendedModeBanner";
+import classes from "./StandaloneWindowLayout.module.css";
 
 /**
  * Window-title channel between a /windows/* page and the layout's drag strip.

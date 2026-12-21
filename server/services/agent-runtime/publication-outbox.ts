@@ -2,11 +2,11 @@ import { readQuery } from "@server/db/worker-read";
 import { and, asc, eq, gt, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import {
 	backgroundTasks,
-	runtimeAwaitedTerminalConsumptions as consumptions,
 	narratorBufferedMessages as mailbox,
 	narrators,
 	narratorToolCalls,
 	narratorToolContinuations,
+	runtimeAwaitedTerminalConsumptions as consumptions,
 	runtimePublicationOutbox as outbox,
 } from "../../db/schema";
 import { ValidationError } from "../../lib/errors";
@@ -23,7 +23,7 @@ import {
 import { AWAITED_TERMINAL_CONSUMED_REASON, RETIRED_AGENT_NOTICE_REASON } from "./mailbox-shared";
 import type { NoticeKind, RuntimeDb, RuntimeStoreDb, RuntimeTx } from "./mailbox-types";
 import { publicationDedupeKey } from "./publication-key";
-import { type AwaitedTerminalConsumeOptions, agentSourceResultRef } from "./publication-result";
+import { agentSourceResultRef, type AwaitedTerminalConsumeOptions } from "./publication-result";
 import type { RuntimeReadOptions } from "./read-options";
 import { runAtomicWrite } from "./runtime-write";
 

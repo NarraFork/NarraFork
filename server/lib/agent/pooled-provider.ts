@@ -122,8 +122,7 @@ function retryAfterMs(err: ApiError): number | undefined {
 }
 
 export type KeyFault =
-	| { kind: "invalid" }
-	| { kind: "cooldown"; ms: number; reason: KeyCooldownReason };
+	{ kind: "invalid" } | { kind: "cooldown"; ms: number; reason: KeyCooldownReason };
 
 /** Whether an error was this key's fault, and what that means for it. */
 export function classifyKeyFault(err: unknown): KeyFault | null {

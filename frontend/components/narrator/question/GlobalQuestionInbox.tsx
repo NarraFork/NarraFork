@@ -41,22 +41,22 @@ import {
 	isAttentionGone,
 	useHumanAttentionDetail,
 } from "../../../hooks/useHumanAttention";
-import { ApiError, api } from "../../../lib/api";
+import { api, ApiError } from "../../../lib/api";
 import {
 	outlineRouterLink,
 	useOutlineRouterHrefNavigate,
 	useOutlineRouterNavigate,
 } from "../../../lib/outline-router";
 import { readSession, removeSession, writeSession } from "../../../lib/session-store";
-import { OutlineAttentionDetail } from "../../outline/OutlineQuestions";
 import { OutlineNavProvider } from "../../outline/outline-nav";
+import { OutlineAttentionDetail } from "../../outline/OutlineQuestions";
 import { OutlinePlanTree } from "../../outline/plan/OutlinePlanTree";
 import { FileReferenceScopeProvider } from "../composer/FileReferenceScope";
 import { InlinePermission } from "../permission/InlinePermission";
 import { PermEnterHintCtx } from "../tool-call/tool-call-contexts";
-import { AskUserQuestionBanner, askDraftKey, coerceQuestions } from "./AskUserQuestionBanner";
-import { AsyncQuestionSummary } from "./AsyncQuestionDetail";
+import { askDraftKey, AskUserQuestionBanner, coerceQuestions } from "./AskUserQuestionBanner";
 import { toBannerQuestions } from "./async-question-questions";
+import { AsyncQuestionSummary } from "./AsyncQuestionDetail";
 
 /** Keep Markdown and its plugins out of the bundle until a decision needs them. */
 const ReviewMarkdownBody = lazy(() =>
@@ -203,13 +203,7 @@ export function outlineRowText(
 }
 
 export type HumanAttentionDecision =
-	| "allow"
-	| "deny"
-	| "answer"
-	| "defer"
-	| "dismiss"
-	| "ignore"
-	| GenUiRequestReceipt["status"];
+	"allow" | "deny" | "answer" | "defer" | "dismiss" | "ignore" | GenUiRequestReceipt["status"];
 
 interface DecisionCardProps {
 	item: HumanAttentionItem;
@@ -445,7 +439,7 @@ function PermissionReviewContext({
 			)}
 			{targets.map((target, index) => (
 				<ExecutionTargetCard
-					// biome-ignore lint/suspicious/noArrayIndexKey: targets are a stable ordered list
+					// targets are a stable ordered list
 					key={index}
 					target={target}
 				/>
@@ -568,7 +562,7 @@ function ReflectionReviewCard({
 						</Text>
 						{reflection.mutations.map((mutation, index) => (
 							<TaskMutationRow
-								// biome-ignore lint/suspicious/noArrayIndexKey: mutations are a stable ordered list
+								// mutations are a stable ordered list
 								key={index}
 								mutation={mutation}
 							/>
@@ -894,7 +888,7 @@ function HumanAttentionForm({
 	const questionContext = question
 		? question.context
 		: permission?.toolName === "AskUserQuestion" &&
-				typeof permission.inputJson?.context === "string"
+			  typeof permission.inputJson?.context === "string"
 			? permission.inputJson.context
 			: null;
 	const readOnly = !summary.canAct || !item.canAct;

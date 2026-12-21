@@ -1,13 +1,10 @@
-import { userPreferencesQueryKey } from "../../hooks/useUserPreferences";
-import { confirmAuthUser, getAuthSnapshot } from "../../lib/api/client";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import type { RecentTab } from "@frontend/hooks/recent-tabs-utils";
 /**
  * Rows are one line and their details are a hover card, which touch cannot reach. These
  * tests hold the touch fallbacks: the row menu (left swipe) starts with the details, and
  * the clear button on the pinned divider does not wait for a hover.
  */
-
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import type { RecentTab } from "@frontend/hooks/recent-tabs-utils";
 import { MOBILE_VIEWPORT_MEDIA_QUERY } from "@frontend/lib/responsive";
 import { TOUCH_POINTER_MEDIA_QUERY, useMatchMedia } from "@frontend/lib/use-match-media";
 import { MantineProvider } from "@mantine/core";
@@ -22,16 +19,18 @@ import { parseHTML } from "linkedom";
 import { act, type ReactNode, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { I18nextProvider } from "react-i18next";
+import { userPreferencesQueryKey } from "../../hooks/useUserPreferences";
+import { confirmAuthUser, getAuthSnapshot } from "../../lib/api/client";
 import { appearanceStore } from "../../lib/appearance-preference-store";
 import commonEn from "../../locales/en/common.json";
 import navEn from "../../locales/en/nav.json";
+import { createRecentTabHoverStore, RECENT_TAB_HOVER_SHOW_DELAY_MS } from "./recent-tab-hover";
 import {
 	type RecentTabCardActions,
 	RecentTabDetailCard,
 	useRecentTabHoverEnabled,
 } from "./RecentTabDetailCard";
 import { RecentTabPinDivider, TabContextMenu, type TabContextMenuProps } from "./RecentTabMenu";
-import { createRecentTabHoverStore, RECENT_TAB_HOVER_SHOW_DELAY_MS } from "./recent-tab-hover";
 
 const fixtureUser = "recent-tab-menu-fixture-user";
 const fixtureToken = "recent-tab-menu-fixture-token";

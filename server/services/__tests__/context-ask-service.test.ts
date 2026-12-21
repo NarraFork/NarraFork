@@ -10,8 +10,8 @@ import { delegationRegistration } from "../../lib/validators/runtime-registratio
 import {
 	CONTEXT_ASK_MAX_CONCURRENCY,
 	CONTEXT_ASK_MAX_OUTPUT_CHARS,
-	ContextBriefTimeoutError,
 	contextAskService,
+	ContextBriefTimeoutError,
 } from "../context-ask-service";
 import type { ContextAskHistorySnapshot } from "../narrator-messages";
 import { narratorService } from "../narrator-service";

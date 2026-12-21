@@ -832,6 +832,14 @@
 			"prevId": "17b7717a-26dc-4932-a37c-37b840a2a865",
 			"version": "7",
 			"snapshotDigest": "4e005c1ee12be50f2e166302a232824a783bf50e987cf835686eaf7f0068f59c"
+		},
+		{
+			"idx": 104,
+			"tag": "0104_worktree_retirements",
+			"id": "4498b707-98ee-471a-9cef-63f5a4826166",
+			"prevId": "74624f47-6da3-4f6c-82e9-6813f61c41a4",
+			"version": "7",
+			"snapshotDigest": "04888ed275799fa1fcbb9b4018a42ba4de644c2cf810a6a0ee9a0e2ac9902856"
 		}
 	]
 }

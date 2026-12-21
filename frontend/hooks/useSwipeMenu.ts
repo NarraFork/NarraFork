@@ -143,7 +143,7 @@ export function useSwipeMenu(opts: UseSwipeMenuOptions): SwipeMenuState {
 	}, [swipeRevealed, closeSwipe, effectiveAnchor]);
 
 	// --- Touch handlers ---
-	// biome-ignore lint/correctness/useExhaustiveDependencies: ref.current is intentionally not a dependency
+	// ref.current is intentionally not a dependency
 	useEffect(() => {
 		if (!enabled || !touchEnabled) return;
 		const node = swipeBoxRef.current;
@@ -447,7 +447,7 @@ export function useSwipeMenu(opts: UseSwipeMenuOptions): SwipeMenuState {
 	// --- Reposition on scroll/resize while revealed; notify overlay when off-screen ---
 	const [, forceUpdate] = useState(0);
 	const offScreenRef = useRef<"top" | "bottom" | null>(null);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: ref.current is intentionally not a dependency
+	// ref.current is intentionally not a dependency
 	useEffect(() => {
 		if (!swipeRevealed) {
 			// If we were off-screen and swipe got closed externally, clear overlay
@@ -576,7 +576,7 @@ export function useSwipeMenu(opts: UseSwipeMenuOptions): SwipeMenuState {
 			? { transform: `translateX(-${swipeOffset}px)`, transition: swipeTransition }
 			: { transition: swipeTransition };
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: ref.current is intentionally not a dependency
+	// ref.current is intentionally not a dependency
 	const getSwipeMenuPosition = useCallback(
 		(menuHeight = 120) => {
 			// Use the layout position (swipeInitialRight) captured at touchstart.

@@ -16,6 +16,7 @@ anchors:
   - frontend/routes/settings/terminals.tsx
   - server/lib/validators/terminals.ts
   - server/services/__tests__/terminal-startup-recovery.test.ts
+  - server/services/__tests__/terminal-worktree-cleanup.test.ts
   - server/websocket/__tests__/terminal-session-revalidation.test.ts
   - server/services/__tests__/terminal-executor-session.test.ts
 keywords:
@@ -39,7 +40,7 @@ keywords:
   - 孤儿终端
   - /api/admin/terminals
 status: draft
-verified_at: f97fdf05327e8069a5f06fdb3a3d0f2563fffbe6
+verified_at: 1f5ef6a8b3d73b7dfb23d3e6561ce3e0231bc841
 ---
 # 终端运行时
 
@@ -71,7 +72,7 @@ verified_at: f97fdf05327e8069a5f06fdb3a3d0f2563fffbe6
 - 谁能使用某个终端（跟随叙述者 ACL、独立终端只属创建者与管理员）由 `terminal-access.ts` 判断，规则见 [访问控制](../security/acl.md)。
 - 终端的 REST 管理在 `routes/terminals.ts`（列表、树、创建、改名、删除、进程列表、视图状态）。
 - `terminal-service.ts` 的数据库读取都经读 Worker（`readQuery`，`worker-required`），Worker 不可用时这些调用直接失败，不回退主线程；写入仍在主线程。
-- worktree 移除时 `cleanupForWorktree` 按 id 分页扫描全部无 owner 终端（每页 500、最多 40 页），扫不完报 409 `WORKTREE_REMOVAL_TERMINAL_SCAN_INCOMPLETE`，见 [会话 worktree](../git/worktrees.md)。
+- 本机终端从启动 PTY 前到终端行写入完成一直持有 `withWorkspaceAdmission`，不能与正在退役的目录重叠。工作树预检和 `cleanupForWorktree` 共用 `terminalsForWorktree`：登记终端按资源 ID 匹配，其他终端只查本机，按 id 分页扫描（每页 500、最多 40 页），不会关闭远程同名目录的 shell。扫不完报 409 `WORKTREE_REMOVAL_TERMINAL_SCAN_INCOMPLETE`；关闭前数量与预检不符时，报 `WORKTREE_REMOVAL_CHANGED` 而不关闭任何终端。见 [会话 worktree](../git/worktrees.md)。
 - 用户终端的 shell 环境会恢复被 NarraFork 清空的环境代理变量（`envWithAmbientProxy`）。
 
 - 前端：`useCanOpenTerminals` 复用会话 ui-summary 的 `canWrite`，不为首屏额外读 `/access`；未知/失败不允许打开。`useNarratorTerminals` 只有真实可见、document 可见且写权限已知为 true 才拉实体，key 包含 narrator/user/token，AbortSignal 贯通（单次 512 KiB，30 秒 stale/60 秒 GC）；`useTreeTerminals` 仍为详情树按需读取。ui-summary 与 WS `terminal_count_changed`、普通终端实体列表统一排除 `worktreeResourceId` 非空的资源终端。管理员页 `/settings/terminals`（`routes/settings/terminals.tsx`）管理全部终端与孤儿 dtach socket（`/api/admin/terminals/*`：列表、终止、批量终止、`kill-orphan`），`/admin/terminals` 只是重定向到它。

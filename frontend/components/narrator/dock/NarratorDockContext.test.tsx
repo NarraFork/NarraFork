@@ -5,7 +5,7 @@ import { act, memo } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { usePluginUiSurface } from "../../plugins/PluginUiSurfaceContext";
 import { normalizePanelWindowDescriptor } from "../../window/panel-window";
-import { type UiPreviewPanelParams, uiPreviewPanelId } from "../panels/panel-kind";
+import { uiPreviewPanelId, type UiPreviewPanelParams } from "../panels/panel-kind";
 import { dockPanelId } from "./dock-panel-types";
 import {
 	type NarratorDockContextValue,

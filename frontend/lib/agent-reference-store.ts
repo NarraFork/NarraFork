@@ -1,8 +1,7 @@
 import type { narratorWSManager } from "./narrator-ws-manager";
 
 export type AgentReferenceState =
-	| { kind: "unknown" | "unavailable" }
-	| { kind: "ready"; status: string; substatus: string[] };
+	{ kind: "unknown" | "unavailable" } | { kind: "ready"; status: string; substatus: string[] };
 const UNKNOWN: AgentReferenceState = { kind: "unknown" };
 const UNAVAILABLE: AgentReferenceState = { kind: "unavailable" };
 type Manager = Pick<

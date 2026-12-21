@@ -213,19 +213,19 @@ describe("SaveDumpModal bounded history", () => {
 		await click(en.saveDump.more);
 		expect(cachedPages()?.pageParams).toEqual([undefined, "page-1"]);
 	});
-	test.each([
-		false,
-		true,
-	])("reopening starts at latest after five pages even with retained cache (unmount=%s)", async (unmount) => {
-		longHistory();
-		qc.setDefaultOptions({ queries: { retry: false, gcTime: Infinity } });
-		await readFivePages();
-		await render(false, !unmount);
-		const calls = list.mock.calls.length;
-		await render();
-		expect(list.mock.calls.slice(calls).map((call) => call[1])).toEqual([undefined]);
-		expectLatest();
-	});
+	test.each([false, true])(
+		"reopening starts at latest after five pages even with retained cache (unmount=%s)",
+		async (unmount) => {
+			longHistory();
+			qc.setDefaultOptions({ queries: { retry: false, gcTime: Infinity } });
+			await readFivePages();
+			await render(false, !unmount);
+			const calls = list.mock.calls.length;
+			await render();
+			expect(list.mock.calls.slice(calls).map((call) => call[1])).toEqual([undefined]);
+			expectLatest();
+		},
+	);
 	test("saving on the fifth page fetches the newest first page, not the retained first cursor", async () => {
 		const history = longHistory();
 		await readFivePages();
@@ -262,32 +262,32 @@ describe("SaveDumpModal bounded history", () => {
 		expect(document.body.textContent).toContain("command-evidence");
 		expect(document.body.textContent).not.toContain("old-modal-save");
 	});
-	test.each([
-		"resolve",
-		"reject",
-	])("reset cancels an in-flight older page and ignores its late %s without reverting", async (outcome) => {
-		const history = longHistory();
-		await render();
-		for (let index = 0; index < 3; index++) await click(en.saveDump.more);
-		const pending = Promise.withResolvers<RecordingPage>();
-		list.mockImplementation((_id, cursor) =>
-			cursor === "page-4" ? pending.promise : Promise.resolve(history.page(cursor)),
-		);
-		await click(en.saveDump.more);
-		const oldSignal = list.mock.calls.at(-1)?.[2];
-		await click(en.saveDump.latest);
-		expect(oldSignal?.aborted).toBeTrue();
-		expectLatest();
-		await act(async () =>
-			outcome === "resolve"
-				? pending.resolve(history.page("page-4"))
-				: pending.reject(new Error("old page failure")),
-		);
-		await flush();
-		expectLatest();
-		expect(notify).not.toHaveBeenCalled();
-		expect(document.body.textContent).not.toContain("old page failure");
-	});
+	test.each(["resolve", "reject"])(
+		"reset cancels an in-flight older page and ignores its late %s without reverting",
+		async (outcome) => {
+			const history = longHistory();
+			await render();
+			for (let index = 0; index < 3; index++) await click(en.saveDump.more);
+			const pending = Promise.withResolvers<RecordingPage>();
+			list.mockImplementation((_id, cursor) =>
+				cursor === "page-4" ? pending.promise : Promise.resolve(history.page(cursor)),
+			);
+			await click(en.saveDump.more);
+			const oldSignal = list.mock.calls.at(-1)?.[2];
+			await click(en.saveDump.latest);
+			expect(oldSignal?.aborted).toBeTrue();
+			expectLatest();
+			await act(async () =>
+				outcome === "resolve"
+					? pending.resolve(history.page("page-4"))
+					: pending.reject(new Error("old page failure")),
+			);
+			await flush();
+			expectLatest();
+			expect(notify).not.toHaveBeenCalled();
+			expect(document.body.textContent).not.toContain("old page failure");
+		},
+	);
 	test("closing during the latest reset cannot let its old completion overwrite a reopened query", async () => {
 		const history = longHistory();
 		await readFivePages();
@@ -310,76 +310,77 @@ describe("SaveDumpModal bounded history", () => {
 		expect(document.body.textContent).toContain("reopened-evidence");
 		expect(document.body.textContent).not.toContain("obsolete-evidence");
 	});
-	test.each([
-		"resolve",
-		"reject",
-	])("changing narrator cancels an old pending list and cannot show its late %s in the new owner", async (outcome) => {
-		const pending = Promise.withResolvers<RecordingPage>();
-		const next = {
-			...recording,
-			narratorId: "next",
-			id: "next-list",
-			requestIds: ["next-list-evidence"],
-		};
-		list.mockImplementation((owner) =>
-			owner === "n" ? pending.promise : Promise.resolve({ items: [next], nextCursor: null }),
-		);
-		await render();
-		const oldSignal = list.mock.calls[0]?.[2];
-		await render(true, true, "next");
-		expect(oldSignal?.aborted).toBeTrue();
-		expect(document.body.textContent).toContain("next-list-evidence");
-		await act(async () => {
-			if (outcome === "resolve") pending.resolve({ items: [recording], nextCursor: "old-cursor" });
-			else pending.reject(new Error("old-list-error"));
-		});
-		await flush();
-		expect(cachedPages("next")?.pageParams).toEqual([undefined]);
-		expect(cachedPages("next")?.pages[0].items).toEqual([next]);
-		expect(document.body.textContent).not.toContain("request-one");
-		expect(document.body.textContent).not.toContain("old-list-error");
-		expect(notify).not.toHaveBeenCalled();
-	});
-	test.each([
-		"resolve",
-		"reject",
-	])("changing narrator while open cancels old download and ignores old save %s", async (outcome) => {
-		const oldSave = Promise.withResolvers<SavedRecording>();
-		const oldDownload = Promise.withResolvers<{ blob: Blob; fileName: string }>();
-		save.mockReturnValueOnce(oldSave.promise);
-		download.mockReturnValueOnce(oldDownload.promise);
-		await render();
-		await click(en.saveDump.save);
-		await click(en.saveDump.download);
-		const oldSignal = download.mock.calls[0]?.[2];
-		const next = {
-			...recording,
-			narratorId: "next",
-			id: "next-save",
-			requestIds: ["next-evidence"],
-		};
-		list.mockResolvedValue({ items: [next], nextCursor: null });
-		save.mockResolvedValue(next);
-		await render(true, true, "next");
-		expect(oldSignal?.aborted).toBeTrue();
-		expect(document.body.textContent).not.toContain("request-one");
-		await click(en.saveDump.save);
-		expect(onSaved).toHaveBeenCalledTimes(1);
-		expect(onSaved).toHaveBeenCalledWith(next);
-		const calls = list.mock.calls.length;
-		await act(async () => {
-			if (outcome === "resolve") oldSave.resolve({ ...recording, id: "old-owner-save" });
-			else oldSave.reject(new Error("old owner failure"));
-			oldDownload.resolve({ blob: new Blob(["old"]), fileName: "old-owner.zip" });
-		});
-		await flush();
-		expect(onSaved).toHaveBeenCalledTimes(1);
-		expect(list).toHaveBeenCalledTimes(calls);
-		expect(blobDownload).not.toHaveBeenCalled();
-		expect(notify).not.toHaveBeenCalled();
-		expect(document.body.textContent).toContain("next-evidence");
-		expect(document.body.textContent).not.toContain("old-owner-save");
-	});
+	test.each(["resolve", "reject"])(
+		"changing narrator cancels an old pending list and cannot show its late %s in the new owner",
+		async (outcome) => {
+			const pending = Promise.withResolvers<RecordingPage>();
+			const next = {
+				...recording,
+				narratorId: "next",
+				id: "next-list",
+				requestIds: ["next-list-evidence"],
+			};
+			list.mockImplementation((owner) =>
+				owner === "n" ? pending.promise : Promise.resolve({ items: [next], nextCursor: null }),
+			);
+			await render();
+			const oldSignal = list.mock.calls[0]?.[2];
+			await render(true, true, "next");
+			expect(oldSignal?.aborted).toBeTrue();
+			expect(document.body.textContent).toContain("next-list-evidence");
+			await act(async () => {
+				if (outcome === "resolve")
+					pending.resolve({ items: [recording], nextCursor: "old-cursor" });
+				else pending.reject(new Error("old-list-error"));
+			});
+			await flush();
+			expect(cachedPages("next")?.pageParams).toEqual([undefined]);
+			expect(cachedPages("next")?.pages[0].items).toEqual([next]);
+			expect(document.body.textContent).not.toContain("request-one");
+			expect(document.body.textContent).not.toContain("old-list-error");
+			expect(notify).not.toHaveBeenCalled();
+		},
+	);
+	test.each(["resolve", "reject"])(
+		"changing narrator while open cancels old download and ignores old save %s",
+		async (outcome) => {
+			const oldSave = Promise.withResolvers<SavedRecording>();
+			const oldDownload = Promise.withResolvers<{ blob: Blob; fileName: string }>();
+			save.mockReturnValueOnce(oldSave.promise);
+			download.mockReturnValueOnce(oldDownload.promise);
+			await render();
+			await click(en.saveDump.save);
+			await click(en.saveDump.download);
+			const oldSignal = download.mock.calls[0]?.[2];
+			const next = {
+				...recording,
+				narratorId: "next",
+				id: "next-save",
+				requestIds: ["next-evidence"],
+			};
+			list.mockResolvedValue({ items: [next], nextCursor: null });
+			save.mockResolvedValue(next);
+			await render(true, true, "next");
+			expect(oldSignal?.aborted).toBeTrue();
+			expect(document.body.textContent).not.toContain("request-one");
+			await click(en.saveDump.save);
+			expect(onSaved).toHaveBeenCalledTimes(1);
+			expect(onSaved).toHaveBeenCalledWith(next);
+			const calls = list.mock.calls.length;
+			await act(async () => {
+				if (outcome === "resolve") oldSave.resolve({ ...recording, id: "old-owner-save" });
+				else oldSave.reject(new Error("old owner failure"));
+				oldDownload.resolve({ blob: new Blob(["old"]), fileName: "old-owner.zip" });
+			});
+			await flush();
+			expect(onSaved).toHaveBeenCalledTimes(1);
+			expect(list).toHaveBeenCalledTimes(calls);
+			expect(blobDownload).not.toHaveBeenCalled();
+			expect(notify).not.toHaveBeenCalled();
+			expect(document.body.textContent).toContain("next-evidence");
+			expect(document.body.textContent).not.toContain("old-owner-save");
+		},
+	);
 });
 
 describe("SaveDumpModal", () => {
@@ -414,53 +415,53 @@ describe("SaveDumpModal", () => {
 		expect(onDeleted).toHaveBeenCalledWith("s1");
 		expect(document.body.textContent).not.toContain("request-one");
 	});
-	test.each([
-		false,
-		true,
-	])("late save after close (unmount=%s) updates cache without delivering a UI result", async (unmount) => {
-		const pending = Promise.withResolvers<SavedRecording>();
-		save.mockReturnValue(pending.promise);
-		const invalidate = spyOn(qc, "invalidateQueries");
-		try {
+	test.each([false, true])(
+		"late save after close (unmount=%s) updates cache without delivering a UI result",
+		async (unmount) => {
+			const pending = Promise.withResolvers<SavedRecording>();
+			save.mockReturnValue(pending.promise);
+			const invalidate = spyOn(qc, "invalidateQueries");
+			try {
+				await render();
+				await click(en.saveDump.save);
+				await render(false, !unmount);
+				await act(async () => pending.resolve({ ...recording, id: "late" }));
+				await flush();
+				expect(onSaved).not.toHaveBeenCalled();
+				expect(notify).not.toHaveBeenCalled();
+				expect(invalidate).toHaveBeenCalledWith({
+					queryKey: ["request-recordings", "n"],
+					refetchType: "none",
+				});
+				expect(document.body.textContent).not.toContain("late");
+			} finally {
+				invalidate.mockRestore();
+			}
+		},
+	);
+	test.each([false, true])(
+		"old save cannot replace a new result after reopening (unmount=%s)",
+		async (unmount) => {
+			const oldSave = Promise.withResolvers<SavedRecording>();
+			const newSave = Promise.withResolvers<SavedRecording>();
+			save.mockReturnValueOnce(oldSave.promise).mockReturnValueOnce(newSave.promise);
 			await render();
 			await click(en.saveDump.save);
 			await render(false, !unmount);
-			await act(async () => pending.resolve({ ...recording, id: "late" }));
+			await render();
+			await click(en.saveDump.save);
+			expect(save).toHaveBeenCalledTimes(2);
+			await act(async () => newSave.resolve({ ...recording, id: "new-result" }));
 			await flush();
-			expect(onSaved).not.toHaveBeenCalled();
-			expect(notify).not.toHaveBeenCalled();
-			expect(invalidate).toHaveBeenCalledWith({
-				queryKey: ["request-recordings", "n"],
-				refetchType: "none",
-			});
-			expect(document.body.textContent).not.toContain("late");
-		} finally {
-			invalidate.mockRestore();
-		}
-	});
-	test.each([
-		false,
-		true,
-	])("old save cannot replace a new result after reopening (unmount=%s)", async (unmount) => {
-		const oldSave = Promise.withResolvers<SavedRecording>();
-		const newSave = Promise.withResolvers<SavedRecording>();
-		save.mockReturnValueOnce(oldSave.promise).mockReturnValueOnce(newSave.promise);
-		await render();
-		await click(en.saveDump.save);
-		await render(false, !unmount);
-		await render();
-		await click(en.saveDump.save);
-		expect(save).toHaveBeenCalledTimes(2);
-		await act(async () => newSave.resolve({ ...recording, id: "new-result" }));
-		await flush();
-		expect(onSaved).toHaveBeenCalledTimes(1);
-		expect(document.body.textContent).toContain("new-result");
-		await act(async () => oldSave.resolve({ ...recording, id: "old-result" }));
-		await flush();
-		expect(onSaved).toHaveBeenCalledTimes(1);
-		expect(document.body.textContent).toContain("new-result");
-		expect(document.body.textContent).not.toContain("old-result");
-	});
+			expect(onSaved).toHaveBeenCalledTimes(1);
+			expect(document.body.textContent).toContain("new-result");
+			await act(async () => oldSave.resolve({ ...recording, id: "old-result" }));
+			await flush();
+			expect(onSaved).toHaveBeenCalledTimes(1);
+			expect(document.body.textContent).toContain("new-result");
+			expect(document.body.textContent).not.toContain("old-result");
+		},
+	);
 	test("close button invalidates a save even before the parent commits closed state", async () => {
 		const pending = Promise.withResolvers<SavedRecording>();
 		save.mockReturnValue(pending.promise);

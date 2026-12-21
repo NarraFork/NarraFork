@@ -30,8 +30,8 @@ import { parseHTML } from "linkedom";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { MeasuredToolCall } from "../measure/measure-tool-call";
 import {
-	type MeasuredTraceRow,
 	measureActivityTrace,
+	type MeasuredTraceRow,
 	TRACE_ROW_HEIGHT,
 } from "../measure/measure-tool-run";
 import { installCanvasStub } from "../measure/test-canvas-stub";

@@ -97,9 +97,9 @@ describe("normalizeReportedPathRules", () => {
 					{ action: "allow", path: "/srv/ok" },
 					{ action: "sideways", path: "/srv/bad-action" },
 					{ action: "deny", path: "" },
-					// biome-ignore lint/suspicious/noExplicitAny: simulating a hostile peer
+					// simulating a hostile peer
 					{ action: "deny", path: 42 as any },
-					// biome-ignore lint/suspicious/noExplicitAny: simulating a hostile peer
+					// simulating a hostile peer
 					null as any,
 				],
 			}),
@@ -108,7 +108,7 @@ describe("normalizeReportedPathRules", () => {
 	});
 
 	test("a non-array value does not throw or become a bogus list", () => {
-		// biome-ignore lint/suspicious/noExplicitAny: simulating a hostile peer
+		// simulating a hostile peer
 		expect(normalizeReportedPathRules(hello({ pathRules: "nope" as any }))).toBeNull();
 	});
 

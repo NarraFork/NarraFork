@@ -37,13 +37,13 @@ import {
 import {
 	isPlanTreeAllExpanded,
 	PLAN_TREE_CLAMP_LINES,
+	planTextClamps,
 	type PlanTree,
 	type PlanTreeLine,
 	type PlanTreeNode,
 	type PlanTreeRole,
 	type PlanTreeRun,
 	type PlanTreeView,
-	planTextClamps,
 	visiblePlanRows,
 } from "@shared/outline-plan-tree";
 import { letterSpacingForFont } from "@shared/pretext-layout/typography";

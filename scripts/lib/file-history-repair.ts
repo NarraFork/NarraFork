@@ -23,8 +23,8 @@ import {
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import {
 	type InstanceProcessDomain,
-	type InstanceProcessIdentity,
 	instanceProcessEndReason,
+	type InstanceProcessIdentity,
 	isInstanceProcessIdentity,
 	sameInstanceProcessDomain,
 } from "../../server/lib/instance-process-identity";

@@ -3,8 +3,8 @@ import { genUiParameters } from "@server/lib/agent/tools/gen-ui";
 import type { GenUiRequestDefinition } from "@shared/gen-ui-request";
 import { QUESTION_ANSWER_MAX_BYTES } from "@shared/question-protocol";
 import {
-	validateGenUiRequestAnswer as answer,
 	GenUiRequestValidationError,
+	validateGenUiRequestAnswer as answer,
 	validateGenUiRequestDefinition as validate,
 } from "./request-definition";
 

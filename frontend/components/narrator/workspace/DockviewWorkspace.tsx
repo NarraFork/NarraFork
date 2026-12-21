@@ -49,7 +49,7 @@ import {
 	type WorkspaceDirectorState,
 } from "./dockview-layout";
 import { isOutlineMemberParams } from "./panel-types";
-import { type WorkspacePanelParams, workspacePanelComponents } from "./panels";
+import { workspacePanelComponents, type WorkspacePanelParams } from "./panels";
 import {
 	createWorkspaceDockStore,
 	WorkspaceDockProvider,

@@ -14,9 +14,8 @@ import {
 } from "../acl-sql";
 
 /** Import the ACL modules lazily: they pull in the SQLite bootstrap at module scope. */
-const { narratorReadableSqlFragment, narratorReadableSqlParamCount } = await import(
-	"../../narrator-acl"
-);
+const { narratorReadableSqlFragment, narratorReadableSqlParamCount } =
+	await import("../../narrator-acl");
 const { projectReadableSqlFragment } = await import("../../project-acl");
 
 function normalize(text: string): string {

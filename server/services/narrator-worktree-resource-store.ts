@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { and, eq, isNotNull, ne, or } from "drizzle-orm";
-import { narratorWorktreeResources } from "../db/schema";
+import { and, eq, isNotNull, ne, notExists, or } from "drizzle-orm";
+import { narratorWorktreeResources, narratorWorktreeRetirements } from "../db/schema";
 import { readQueryFirst } from "../db/worker-read";
 import { AppError } from "../lib/errors";
 
@@ -19,7 +19,7 @@ export interface WorktreeResourceRegistration {
 	scope?: VerifiedWorktreeScope;
 }
 export interface WorktreeResourceRegistry {
-	// biome-ignore lint/suspicious/noConfusingVoidType: Legacy registries return Promise<void>, not Promise<undefined>.
+	// Legacy registries return Promise<void>, not Promise<undefined>.
 	register(resource: WorktreeResourceRegistration): Promise<void | { inserted: boolean }>;
 	setState(resource: WorktreeResourceRegistration, state: "ready" | "unknown"): Promise<void>;
 	/** Only the fresh creator with this call's inserted:true evidence, before Git dispatch. No disk cleanup. */
@@ -49,7 +49,24 @@ export function validateVerifiedWorktreeScope(scope: VerifiedWorktreeScope): voi
 		);
 }
 
-type StoreDb = Pick<typeof import("../db").db, "insert" | "select" | "update" | "delete">;
+type StoreDb = Pick<typeof import("../db").db, "transaction" | "select" | "update" | "delete">;
+
+function pendingRetirement(
+	database: Pick<StoreDb, "select">,
+	deviceId: string,
+	worktreePath: string,
+) {
+	return database
+		.select({ id: narratorWorktreeRetirements.operationId })
+		.from(narratorWorktreeRetirements)
+		.where(
+			and(
+				eq(narratorWorktreeRetirements.deviceId, deviceId),
+				eq(narratorWorktreeRetirements.worktreePath, worktreePath),
+			),
+		)
+		.limit(1);
+}
 export type WorktreeResourceAdmission = <T>(
 	resource: Pick<WorktreeResourceRegistration, "deviceId" | "repositoryKey" | "worktreePath"> & {
 		scopeProjectId?: string | null;
@@ -68,18 +85,29 @@ export function createWorktreeResourceRegistry(
 			return admission({ ...resource, scopeProjectId: scope.scopeProjectId }, async () => {
 				const id = worktreeResourceId(resource.deviceId, resource.worktreePath);
 				const now = new Date().toISOString();
-				const inserted = await database
-					.insert(narratorWorktreeResources)
-					.values({
-						id,
-						...identity,
-						...scope,
-						state: "preparing",
-						createdAt: now,
-						updatedAt: now,
-					})
-					.onConflictDoNothing()
-					.returning({ id: narratorWorktreeResources.id });
+				// A retirement survives a server restart. Never recreate an owner in the gap
+				// between its removal and the final Git outcome, even on a request-id retry.
+				const inserted = database.transaction((tx) => {
+					if (pendingRetirement(tx, resource.deviceId, resource.worktreePath).get())
+						throw new AppError(
+							"Reconcile the pending worktree removal first.",
+							409,
+							"WORKTREE_REMOVAL_RECOVERY_REQUIRED",
+						);
+					return tx
+						.insert(narratorWorktreeResources)
+						.values({
+							id,
+							...identity,
+							...scope,
+							state: "preparing",
+							createdAt: now,
+							updatedAt: now,
+						})
+						.onConflictDoNothing()
+						.returning({ id: narratorWorktreeResources.id })
+						.get();
+				});
 				const existing = await readQueryFirst(
 					database
 						.select({
@@ -103,7 +131,7 @@ export function createWorktreeResourceRegistry(
 						409,
 						"WORKTREE_RESOURCE_CONFLICT",
 					);
-				return { inserted: inserted.length === 1 };
+				return { inserted: !!inserted };
 			});
 		},
 		async setState(
@@ -187,6 +215,8 @@ export function createWorktreeResourceRegistry(
 						and(
 							eq(narratorWorktreeResources.id, id),
 							eq(narratorWorktreeResources.ownershipRevision, expectedRevision),
+							eq(narratorWorktreeResources.createRequestId, identity.createRequestId),
+							notExists(pendingRetirement(database, identity.deviceId, identity.worktreePath)),
 							or(
 								ne(narratorWorktreeResources.scopeKind, "project"),
 								isNotNull(narratorWorktreeResources.scopeProjectId),

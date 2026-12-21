@@ -95,9 +95,8 @@ if (process.env[CHILD_ENV] !== "1") {
 		),
 	);
 	const { settings, FOLLOW_DEFAULT_MODEL } = await import("../../lib/settings");
-	const { narrators, narratorMessages, narratorMessageRefs, narratorToolCalls } = await import(
-		"../../db/schema"
-	);
+	const { narrators, narratorMessages, narratorMessageRefs, narratorToolCalls } =
+		await import("../../db/schema");
 	const { narratorService } = await import("../narrator-service");
 	const { runSubagent } = await import("../subagent-runner");
 	const session = await import("../narrator-session");
@@ -106,9 +105,8 @@ if (process.env[CHILD_ENV] !== "1") {
 	const { getRunControl } = await import("../agent-runtime/ownership");
 	const { resolveSubagentModelForRun } = await import("../subagent-model");
 	const { clearAliasRegistry } = await import("../subagent-alias");
-	const { upsertEncodedTrait, SUBAGENT_MODEL_RESTRICTION_TRAIT_PREFIX } = await import(
-		"../../lib/narrator-custom-traits"
-	);
+	const { upsertEncodedTrait, SUBAGENT_MODEL_RESTRICTION_TRAIT_PREFIX } =
+		await import("../../lib/narrator-custom-traits");
 	const A = "anthropic:claude-sonnet-4-20250514";
 	const B = "anthropic:claude-opus-4-20250514";
 	const C = "anthropic:claude-3-5-haiku-20241022";
@@ -535,9 +533,8 @@ if (process.env[CHILD_ENV] !== "1") {
 		});
 
 		test("legacy follow selection and fallback remain available to the activity card", async () => {
-			const { getRecentSubagentModelInheritance, formatSubagentModelFallbackNote } = await import(
-				"../subagent-model"
-			);
+			const { getRecentSubagentModelInheritance, formatSubagentModelFallbackNote } =
+				await import("../subagent-model");
 			settings.agent.subagentAllowedModels.general = [A, B];
 			const followed = await create();
 			await drive(followed.id);

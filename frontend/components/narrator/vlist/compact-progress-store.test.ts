@@ -1,8 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import {
-	type CompactProgressLabels,
 	clearAllCompactProgress,
 	clearCompactProgressAliases,
+	type CompactProgressLabels,
 	formatCompactProgressText,
 	getCompactProgress,
 	setCompactProgress,

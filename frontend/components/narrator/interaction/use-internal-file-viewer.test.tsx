@@ -10,8 +10,8 @@ import {
 	type FilePanelOpener,
 } from "../file-panel/file-panel-navigation";
 import {
-	type UseInternalFileViewerResult,
 	useInternalFileViewer,
+	type UseInternalFileViewerResult,
 } from "./use-internal-file-viewer";
 
 let root: Root;

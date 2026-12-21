@@ -4,8 +4,8 @@ import {
 	indexAnchors,
 	isNodeFile,
 	isSourceFile,
-	type KnowledgeNode,
 	knowledgeGaps,
+	type KnowledgeNode,
 } from "../../shared/knowledge-tree";
 
 function node(file: string, anchors: string[]): KnowledgeNode {

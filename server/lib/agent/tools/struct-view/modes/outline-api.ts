@@ -30,9 +30,9 @@ import {
 	headerWithDominant,
 	numberLines,
 	precisionOf,
-	type Resolved,
 	renderEmpty,
 	renderOutline,
+	type Resolved,
 	withFooter,
 } from "../render";
 

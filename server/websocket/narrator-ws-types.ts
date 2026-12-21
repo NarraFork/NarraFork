@@ -8,11 +8,6 @@ import type {
 	BackgroundTaskListDelta,
 	BackgroundTaskProgressFrame,
 } from "@shared/background-task-list";
-import type {
-	DrawioSessionChangedMessage,
-	DrawioSessionCountMessage,
-	DrawioSessionCreatedMessage,
-} from "@shared/drawio";
 import type { NativeMediaFallbackWarning } from "@shared/media-attachments";
 import type { SubagentModelInheritance } from "@shared/model-inheritance";
 import type { CatchUpCursor } from "@shared/narrator-catch-up";
@@ -65,10 +60,7 @@ export interface NarratorListStateSnapshotItem {
 
 /** Reflection gate families that report live progress. */
 export type ReflectionProgressKind =
-	| "danger_reflection"
-	| "plan_reflection"
-	| "task_reflection"
-	| "question_reflection";
+	"danger_reflection" | "plan_reflection" | "task_reflection" | "question_reflection";
 
 /** One row of an activity card's recent-tool list (`activity` subscriptions). */
 export interface NarratorActivityToolCall {
@@ -117,10 +109,6 @@ export type NarratorServerMessage =
 	| NarratorWsSubscriptionLimitError
 	| RecentTabsSnapshotMessage
 	| NarratorListStateSnapshotMessage
-	// draw.io canvas session lifecycle (see shared/drawio.ts)
-	| DrawioSessionCreatedMessage
-	| DrawioSessionChangedMessage
-	| DrawioSessionCountMessage
 	| { type: "message"; narratorId: string; message: unknown }
 	| { type: "stream_event"; narratorId: string; event: unknown }
 	| { type: "permission_request"; narratorId: string; request: unknown }
@@ -1309,10 +1297,7 @@ export type NarratorServerMessage =
 			type: "knowledge:review_inbox_changed";
 			/** Why the inbox/badge should refresh, for client-side toast wording. */
 			reason:
-				| "submission_created"
-				| "submission_reviewed"
-				| "submission_invalidated"
-				| "entry_published";
+				"submission_created" | "submission_reviewed" | "submission_invalidated" | "entry_published";
 			submissionId: string;
 			/** Set when the recipient is the submitter rather than a candidate reviewer. */
 			role: "reviewer" | "submitter";

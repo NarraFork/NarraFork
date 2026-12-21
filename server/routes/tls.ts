@@ -13,7 +13,6 @@ import {
 	regenerateCa,
 	saveCustomSans,
 } from "../lib/tls";
-
 import { requireAdmin } from "../middleware/auth";
 import { buildServerRestartUrl } from "./settings";
 

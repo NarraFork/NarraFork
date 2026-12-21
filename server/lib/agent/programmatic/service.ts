@@ -5,17 +5,19 @@ import { createSandboxBootstrap } from "./bootstrap";
 import { createGateway, type GatewayOptions } from "./gateway";
 import {
 	errorShape,
+	parseChildFrame,
 	PROGRAMMATIC_LIMITS,
 	ProgrammaticError,
-	parseChildFrame,
 	type RunBudgets,
 	type SandboxResult,
 	type StartFrame,
 } from "./protocol";
 import type { CleanupReport, IsolationDriver, SandboxSession } from "./sandbox";
 
-export interface ExecutionOptions
-	extends Pick<GatewayOptions, "identity" | "receivers" | "authorize" | "audit"> {
+export interface ExecutionOptions extends Pick<
+	GatewayOptions,
+	"identity" | "receivers" | "authorize" | "audit"
+> {
 	source: string;
 	signal: AbortSignal;
 	wallMs?: number;

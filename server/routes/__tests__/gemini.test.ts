@@ -7,9 +7,8 @@ import type { GeminiProviderConfig } from "../../lib/settings/types";
 const previousHome = process.env.NARRAFORK_HOME;
 const testHome = mkdtempSync(join(tmpdir(), "narrafork-gemini-route-"));
 process.env.NARRAFORK_HOME = testHome;
-const { fetchGeminiModels, isUsableGeminiModel, resolveGeminiModelPrefix } = await import(
-	"../gemini"
-);
+const { fetchGeminiModels, isUsableGeminiModel, resolveGeminiModelPrefix } =
+	await import("../gemini");
 
 afterAll(() => {
 	if (previousHome === undefined) delete process.env.NARRAFORK_HOME;

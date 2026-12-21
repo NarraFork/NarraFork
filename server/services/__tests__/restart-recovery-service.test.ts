@@ -249,9 +249,8 @@ afterEach(async () => {
 });
 
 afterAll(async () => {
-	const { runtimePublication, getRuntimePublicationService } = await import(
-		"../agent-runtime/publication"
-	);
+	const { runtimePublication, getRuntimePublicationService } =
+		await import("../agent-runtime/publication");
 	runtimePublication.stop();
 	getRuntimePublicationService().stop();
 	await drainCommunicationWork();
@@ -325,70 +324,71 @@ describe("restart classification Worker observations", () => {
 		);
 	});
 
-	test.each([
-		"renew",
-		"takeover",
-		"payload",
-	])("ordinary cold adoption checks the batch observation but tolerates lease-only %s", async (change) => {
-		await seedNarrator("owner");
-		await seedTool("approval", "owner", { status: "pending" });
-		await toolContinuationService.upsert({
-			toolCallId: "approval",
-			narratorId: "owner",
-			updateEpoch: "old-source",
-			kind: "pending_permission",
-			state: "waiting",
-		});
-		await toolContinuationService.claim("approval", {
-			claimToken: "old-token",
-			deadlineAt: new Date(Date.now() + 60_000).toISOString(),
-		});
-		await snapshotRuns("owner");
-		const original = reads.readQuery;
-		let fired = false;
-		spyOn(reads, "readQuery").mockImplementation((async (query, options) => {
-			const result = await original(query as Parameters<typeof reads.readQuery>[0], options);
-			if (
-				!fired &&
-				query.toSQL().sql.includes('from "narrator_tool_continuations"') &&
-				Array.isArray(result) &&
-				result.some((row) => row && typeof row === "object" && "toolCallId" in row)
-			) {
-				fired = true;
-				if (change === "renew")
-					await toolContinuationService.renewClaim("approval", {
-						claimToken: "old-token",
-						deadlineAt: new Date(Date.now() + 120_000).toISOString(),
-					});
-				else {
-					const { narratorToolContinuations } = await import("../../db/schema");
-					db.update(narratorToolContinuations)
-						.set(
-							change === "takeover"
-								? { claimToken: "new-token" }
-								: { payloadJson: { executionAttempt: 1, replacement: true } },
-						)
-						.run();
+	test.each(["renew", "takeover", "payload"])(
+		"ordinary cold adoption checks the batch observation but tolerates lease-only %s",
+		async (change) => {
+			await seedNarrator("owner");
+			await seedTool("approval", "owner", { status: "pending" });
+			await toolContinuationService.upsert({
+				toolCallId: "approval",
+				narratorId: "owner",
+				updateEpoch: "old-source",
+				kind: "pending_permission",
+				state: "waiting",
+			});
+			await toolContinuationService.claim("approval", {
+				claimToken: "old-token",
+				deadlineAt: new Date(Date.now() + 60_000).toISOString(),
+			});
+			await snapshotRuns("owner");
+			const original = reads.readQuery;
+			let fired = false;
+			spyOn(reads, "readQuery").mockImplementation((async (query, options) => {
+				const result = await original(query as Parameters<typeof reads.readQuery>[0], options);
+				if (
+					!fired &&
+					query.toSQL().sql.includes('from "narrator_tool_continuations"') &&
+					Array.isArray(result) &&
+					result.some((row) => row && typeof row === "object" && "toolCallId" in row)
+				) {
+					fired = true;
+					if (change === "renew")
+						await toolContinuationService.renewClaim("approval", {
+							claimToken: "old-token",
+							deadlineAt: new Date(Date.now() + 120_000).toISOString(),
+						});
+					else {
+						const { narratorToolContinuations } = await import("../../db/schema");
+						db.update(narratorToolContinuations)
+							.set(
+								change === "takeover"
+									? { claimToken: "new-token" }
+									: { payloadJson: { executionAttempt: 1, replacement: true } },
+							)
+							.run();
+					}
 				}
+				return result;
+			}) as typeof reads.readQuery);
+			beginRecoveryDiscovery();
+			try {
+				if (change === "renew") {
+					const prepared = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
+					expect((await toolContinuationService.getByToolCallId("approval"))?.updateEpoch).toBe(
+						prepared.manifest?.snapshot.updateEpoch,
+					);
+				} else
+					expectReadConflict(
+						await captureWorkerRejection(
+							recovery.prepareOrdinaryRestartRecovery(emptyProtection()),
+						),
+					);
+				expect(fired).toBe(true);
+			} finally {
+				finishRecoveryDiscovery();
 			}
-			return result;
-		}) as typeof reads.readQuery);
-		beginRecoveryDiscovery();
-		try {
-			if (change === "renew") {
-				const prepared = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
-				expect((await toolContinuationService.getByToolCallId("approval"))?.updateEpoch).toBe(
-					prepared.manifest?.snapshot.updateEpoch,
-				);
-			} else
-				expectReadConflict(
-					await captureWorkerRejection(recovery.prepareOrdinaryRestartRecovery(emptyProtection())),
-				);
-			expect(fired).toBe(true);
-		} finally {
-			finishRecoveryDiscovery();
-		}
-	});
+		},
+	);
 
 	test("pending tools reuse their batched execution receipts instead of probing per tool", async () => {
 		await seedNarrator("owner");
@@ -431,86 +431,84 @@ describe("restart classification Worker observations", () => {
 		expect(seen.length).toBeGreaterThan(0);
 	});
 
-	test.each([
-		"status",
-		"run",
-		"registration",
-	])("pending continuation rejects changed narrator %s", async (field) => {
-		await seedNarrator("owner");
-		await seedTool("approval", "owner", { status: "pending" });
-		await snapshotRuns("owner");
-		const fired = interleaveActiveNarrator(() => {
-			db.update(narrators)
-				.set(
-					field === "status"
-						? { status: "idle" }
-						: field === "run"
-							? { logicalRunId: "new-run" }
-							: { runtimeRegistrationJson: null },
-				)
-				.where(eq(narrators.id, "owner"))
-				.run();
-		});
-		expectReadConflict(
-			await captureWorkerRejection(recovery.prepareOrdinaryRestartRecovery(emptyProtection())),
-		);
-		fired();
-		expect(await toolContinuationService.getByToolCallId("approval")).toBeNull();
-		expect((await tool("approval"))?.status).toBe("pending");
-	});
-
-	test.each([
-		"status",
-		"attempt",
-		"execution",
-	])("unknown-result repair rejects changed tool %s", async (field) => {
-		await seedNarrator("owner");
-		await seedTool("started", "owner", { executionStartedAt: now });
-		await snapshotRuns("owner");
-		const original = reads.readQuery;
-		let fired = false;
-		spyOn(reads, "readQuery").mockImplementation((async (query, options) => {
-			const result = await original(query as Parameters<typeof reads.readQuery>[0], options);
-			if (
-				!fired &&
-				query.toSQL().sql.includes("execution_attempt") &&
-				query.toSQL().params.includes("initializing")
-			) {
-				fired = true;
-				db.update(narratorToolCalls)
+	test.each(["status", "run", "registration"])(
+		"pending continuation rejects changed narrator %s",
+		async (field) => {
+			await seedNarrator("owner");
+			await seedTool("approval", "owner", { status: "pending" });
+			await snapshotRuns("owner");
+			const fired = interleaveActiveNarrator(() => {
+				db.update(narrators)
 					.set(
 						field === "status"
-							? { status: "success" }
-							: field === "attempt"
-								? { executionAttempt: 2 }
-								: { executionStartedAt: "2026-10-08T00:00:00.000Z" },
+							? { status: "idle" }
+							: field === "run"
+								? { logicalRunId: "new-run" }
+								: { runtimeRegistrationJson: null },
 					)
-					.where(eq(narratorToolCalls.id, "started"))
+					.where(eq(narrators.id, "owner"))
 					.run();
-				if (field === "status") setStoredToolOutput(sqlite, "started", JSON.stringify("kept"));
-			}
-			return result;
-		}) as typeof reads.readQuery);
-		expectReadConflict(
-			await captureWorkerRejection(recovery.prepareOrdinaryRestartRecovery(emptyProtection())),
-		);
-		expect(fired).toBe(true);
-		expect((await tool("started"))?.errorMessage).not.toBe(recovery.RESTART_EXECUTION_UNKNOWN);
-	});
+			});
+			expectReadConflict(
+				await captureWorkerRejection(recovery.prepareOrdinaryRestartRecovery(emptyProtection())),
+			);
+			fired();
+			expect(await toolContinuationService.getByToolCallId("approval")).toBeNull();
+			expect((await tool("approval"))?.status).toBe("pending");
+		},
+	);
 
-	test.each([
-		false,
-		true,
-	])("old Agent destination and task row cannot authorize a cold restart (background=%s)", async (background) => {
-		await seedAgent(background);
-		const initial = await tool("agent-call");
-		const prepared = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
-		expect(prepared.manifest).toBeNull();
-		expect(await tool("agent-call")).toEqual(initial);
-		expect(await toolContinuationService.getByToolCallId("agent-call")).toBeNull();
-		expect(await recovery.restoreOrdinaryRestartRecovery(prepared)).toBeNull();
-		expect(runs).toEqual([]);
-	});
+	test.each(["status", "attempt", "execution"])(
+		"unknown-result repair rejects changed tool %s",
+		async (field) => {
+			await seedNarrator("owner");
+			await seedTool("started", "owner", { executionStartedAt: now });
+			await snapshotRuns("owner");
+			const original = reads.readQuery;
+			let fired = false;
+			spyOn(reads, "readQuery").mockImplementation((async (query, options) => {
+				const result = await original(query as Parameters<typeof reads.readQuery>[0], options);
+				if (
+					!fired &&
+					query.toSQL().sql.includes("execution_attempt") &&
+					query.toSQL().params.includes("initializing")
+				) {
+					fired = true;
+					db.update(narratorToolCalls)
+						.set(
+							field === "status"
+								? { status: "success" }
+								: field === "attempt"
+									? { executionAttempt: 2 }
+									: { executionStartedAt: "2026-10-08T00:00:00.000Z" },
+						)
+						.where(eq(narratorToolCalls.id, "started"))
+						.run();
+					if (field === "status") setStoredToolOutput(sqlite, "started", JSON.stringify("kept"));
+				}
+				return result;
+			}) as typeof reads.readQuery);
+			expectReadConflict(
+				await captureWorkerRejection(recovery.prepareOrdinaryRestartRecovery(emptyProtection())),
+			);
+			expect(fired).toBe(true);
+			expect((await tool("started"))?.errorMessage).not.toBe(recovery.RESTART_EXECUTION_UNKNOWN);
+		},
+	);
+
+	test.each([false, true])(
+		"old Agent destination and task row cannot authorize a cold restart (background=%s)",
+		async (background) => {
+			await seedAgent(background);
+			const initial = await tool("agent-call");
+			const prepared = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
+			expect(prepared.manifest).toBeNull();
+			expect(await tool("agent-call")).toEqual(initial);
+			expect(await toolContinuationService.getByToolCallId("agent-call")).toBeNull();
+			expect(await recovery.restoreOrdinaryRestartRecovery(prepared)).toBeNull();
+			expect(runs).toEqual([]);
+		},
+	);
 
 	test("Worker failure is not empty success and a later retry is admitted", async () => {
 		const failure = new Error("injected restart read failure");
@@ -828,22 +826,24 @@ describe("ordinary restart with real persisted recovery records", () => {
 		);
 	});
 
-	test.each([
-		false,
-		true,
-	])("captured child resumes without restarting its caller or rewriting its launch card (background=%s)", async (background) => {
-		await seedAgent(background);
-		const initial = await tool("agent-call");
-		await snapshotRuns("child");
-		const prepared = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
-		expect(prepared.protection.narratorIds).toEqual(new Set(["child"]));
-		await (await recovery.restoreOrdinaryRestartRecovery(prepared))?.completion;
-		expect(started()).toEqual(["child"]);
-		expect(runs[0]?.run).toMatchObject({ recovered: true, resumeRunId: "run-child" });
-		expect(runs[0]?.run?.binding?.deliverTo).toBeUndefined();
-		expect(await tool("agent-call")).toEqual(initial);
-		expect((await db.select().from(backgroundTasks)).length).toBe(background ? 1 : 0);
-	});
+	test.each([false, true])(
+		"captured child resumes without restarting its caller or rewriting its launch card (background=%s)",
+		async (background) => {
+			await seedAgent(background);
+			const initial = await tool("agent-call");
+			await snapshotRuns("child");
+			const prepared = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
+			expect(prepared.protection.narratorIds).toEqual(new Set(["child"]));
+			await (
+				await recovery.restoreOrdinaryRestartRecovery(prepared)
+			)?.completion;
+			expect(started()).toEqual(["child"]);
+			expect(runs[0]?.run).toMatchObject({ recovered: true, resumeRunId: "run-child" });
+			expect(runs[0]?.run?.binding?.deliverTo).toBeUndefined();
+			expect(await tool("agent-call")).toEqual(initial);
+			expect((await db.select().from(backgroundTasks)).length).toBe(background ? 1 : 0);
+		},
+	);
 
 	test("a started side-effect tool gets an explicit unknown result without being executed", async () => {
 		await seedNarrator("standalone");
@@ -856,7 +856,9 @@ describe("ordinary restart with real persisted recovery records", () => {
 		expect(repaired?.errorMessage).toContain("not automatically retried");
 		expect(repaired?.completedAt).not.toBeNull();
 		expect(await toolContinuationService.getByToolCallId("started-write")).toBeNull();
-		await (await recovery.restoreOrdinaryRestartRecovery(prepared))?.completion;
+		await (
+			await recovery.restoreOrdinaryRestartRecovery(prepared)
+		)?.completion;
 		expect(executedTools).toBe(0);
 		expect(started()).toEqual(["standalone"]);
 	});
@@ -974,7 +976,9 @@ describe("ordinary restart with real persisted recovery records", () => {
 		const prepared = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
 		expect(prepared.manifest).toBeNull();
 		expect(prepared.protection.toolCallIds.size).toBe(0);
-		await (await recovery.restoreOrdinaryRestartRecovery(prepared))?.completion;
+		await (
+			await recovery.restoreOrdinaryRestartRecovery(prepared)
+		)?.completion;
 		expect(started()).toEqual([]);
 		expect((await tool("legacy-success"))?.outputJson).toBe("kept");
 		expect((await tool("legacy-fail"))?.outputJson).toBe("kept failure");
@@ -997,7 +1001,9 @@ describe("ordinary restart with real persisted recovery records", () => {
 		prepared = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
 		expect(prepared.protection.narratorIds.has("parent")).toBe(false);
 		expect(await toolContinuationService.getByToolCallId("agent-call")).toBeNull();
-		await (await recovery.restoreOrdinaryRestartRecovery(prepared))?.completion;
+		await (
+			await recovery.restoreOrdinaryRestartRecovery(prepared)
+		)?.completion;
 		expect(started()).toEqual(["child"]);
 		// The call already has its result: the child's later run must not deliver into it.
 		expect(runs[0]?.run?.binding?.deliverTo).toBeUndefined();
@@ -1101,7 +1107,9 @@ describe("ordinary restart with real persisted recovery records", () => {
 		});
 		const cold = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
 		expect((await toolContinuationService.getByToolCallId("approval"))?.id).toBe(approvalId);
-		await (await recovery.restoreOrdinaryRestartRecovery(cold))?.completion;
+		await (
+			await recovery.restoreOrdinaryRestartRecovery(cold)
+		)?.completion;
 		expect(started().sort()).toEqual(["live", "paused"]);
 		expect((await tool("approval"))?.status).toBe("success");
 	});
@@ -1139,7 +1147,9 @@ describe("ordinary restart with real persisted recovery records", () => {
 		recovery.resetRestartRecoveryForTests();
 		resetRecoveryHandoffForTests();
 		const cold = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
-		await (await recovery.restoreOrdinaryRestartRecovery(cold))?.completion;
+		await (
+			await recovery.restoreOrdinaryRestartRecovery(cold)
+		)?.completion;
 		expect(started()).toEqual(["result-owner"]);
 		expect((await tool("finished"))?.outputJson).toBe("Durable signal result");
 		expect(
@@ -1252,7 +1262,9 @@ describe("ordinary restart with real persisted recovery records", () => {
 		);
 		const planned = await import("../update-recovery-service");
 		const first = await planned.getPlannedUpdateStartupProtection();
-		await (await planned.restoreNarratorsAfterPlannedUpdate(first))?.completion;
+		await (
+			await planned.restoreNarratorsAfterPlannedUpdate(first)
+		)?.completion;
 		expect(started()).toEqual(["primary"]);
 		expect(coordinator.consumePlannedUpdateRecoverySnapshot()).toBeNull();
 
@@ -1262,7 +1274,9 @@ describe("ordinary restart with real persisted recovery records", () => {
 		coordinator.markUpdateRestarting();
 		coldReset();
 		const second = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
-		await (await recovery.restoreOrdinaryRestartRecovery(second))?.completion;
+		await (
+			await recovery.restoreOrdinaryRestartRecovery(second)
+		)?.completion;
 		expect(started()).toEqual(["primary", "primary"]);
 		for (const entry of runs) {
 			expect(entry).toMatchObject({
@@ -1299,7 +1313,9 @@ describe("ordinary restart with real persisted recovery records", () => {
 		} finally {
 			Reflect.deleteProperty(globalThis, Symbol.for("narrafork.narrator.initialized"));
 		}
-		await (await recovery.restoreOrdinaryRestartRecovery(first))?.completion;
+		await (
+			await recovery.restoreOrdinaryRestartRecovery(first)
+		)?.completion;
 		expect(started().sort()).toEqual(["child", "parent", "primary"]);
 		expect(runs.find((entry) => entry.narratorId === "primary")).toMatchObject({
 			locale: "zh-CN",
@@ -1328,7 +1344,9 @@ describe("ordinary restart with real persisted recovery records", () => {
 		expect(second.manifest?.targets).toEqual([
 			{ narratorId: "primary", logicalRunId: "run-primary" },
 		]);
-		await (await recovery.restoreOrdinaryRestartRecovery(second))?.completion;
+		await (
+			await recovery.restoreOrdinaryRestartRecovery(second)
+		)?.completion;
 		const primaryRuns = runs.filter((entry) => entry.narratorId === "primary");
 		expect(primaryRuns).toHaveLength(2);
 		for (const entry of primaryRuns) {
@@ -1365,7 +1383,9 @@ describe("ordinary restart with real persisted recovery records", () => {
 		} finally {
 			Reflect.deleteProperty(globalThis, Symbol.for("narrafork.narrator.initialized"));
 		}
-		await (await recovery.restoreOrdinaryRestartRecovery(prepared))?.completion;
+		await (
+			await recovery.restoreOrdinaryRestartRecovery(prepared)
+		)?.completion;
 
 		// Nothing to continue: no model run, and the row is parked instead of left "working"
 		// for the next restart to pick up again.
@@ -1402,7 +1422,9 @@ describe("ordinary restart with real persisted recovery records", () => {
 			})
 			.where(eq(narrators.id, "replaced"));
 
-		await (await recovery.restoreOrdinaryRestartRecovery(prepared))?.completion;
+		await (
+			await recovery.restoreOrdinaryRestartRecovery(prepared)
+		)?.completion;
 
 		expect(started()).toEqual([]);
 		const row = await db.query.narrators.findFirst({ where: eq(narrators.id, "replaced") });
@@ -1479,7 +1501,9 @@ describe("ordinary restart with real persisted recovery records", () => {
 				invalidateBeforeClassification ? ["eligible"] : ["eligible", ...invalid].sort(),
 			);
 			if (!invalidateBeforeClassification) await invalidate();
-			await (await recovery.restoreOrdinaryRestartRecovery(prepared))?.completion;
+			await (
+				await recovery.restoreOrdinaryRestartRecovery(prepared)
+			)?.completion;
 			expect(started()).toEqual(["eligible"]);
 			expect(executedTools).toBe(0);
 		});
@@ -1501,7 +1525,9 @@ describe("ordinary restart with real persisted recovery records", () => {
 		process.argv = originalArgs.filter((arg) => arg !== recovery.NO_AUTO_RESUME_FLAG);
 		const resumed = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
 		expect(resumed.manifest?.snapshot.updateEpoch).toBe(paused.manifest?.snapshot.updateEpoch);
-		await (await recovery.restoreOrdinaryRestartRecovery(resumed))?.completion;
+		await (
+			await recovery.restoreOrdinaryRestartRecovery(resumed)
+		)?.completion;
 		expect(runs).toMatchObject([
 			{
 				narratorId: "primary",
@@ -1578,7 +1604,9 @@ describe("ordinary restart with real persisted recovery records", () => {
 		const planned = await import("../update-recovery-service");
 		const startup = await planned.getPlannedUpdateStartupProtection();
 		expect((await recovery.prepareOrdinaryRestartRecovery(startup.protection)).manifest).toBeNull();
-		await (await planned.restoreNarratorsAfterPlannedUpdate(startup))?.completion;
+		await (
+			await planned.restoreNarratorsAfterPlannedUpdate(startup)
+		)?.completion;
 		expect(runs).toMatchObject([
 			{
 				narratorId: "primary",
@@ -1770,7 +1798,9 @@ describe("ordinary restart with real persisted recovery records", () => {
 		resetRecoveryHandoffForTests();
 		const second = await recovery.prepareOrdinaryRestartRecovery(emptyProtection());
 		expect(second.manifest?.snapshot.updateEpoch).toBe(first.manifest?.snapshot.updateEpoch);
-		await (await recovery.restoreOrdinaryRestartRecovery(second))?.completion;
+		await (
+			await recovery.restoreOrdinaryRestartRecovery(second)
+		)?.completion;
 		const after = await tool("finished");
 		expect(after?.status).toBe("success");
 		expect(after?.outputJson).toBe("Successful durable side effect");

@@ -34,7 +34,7 @@ import {
 	NARRAFORK_AGENT_TOOL,
 } from "../tool-mapping";
 
-// biome-ignore lint/suspicious/noExplicitAny: raw JSONL entries are untyped external data
+// raw JSONL entries are untyped external data
 type RawEntry = Record<string, any>;
 
 /** Entry types that participate in the parentUuid chain. */

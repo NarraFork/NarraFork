@@ -27,8 +27,8 @@ import { workspaceQueryKey } from "../../../hooks/useWorkspace";
 import { api } from "../../../lib/api";
 import { describeApiError } from "../../../lib/api-error";
 import { readOutlineRecents } from "../../../lib/outline-recents";
-import classes from "../../outline/Outline.module.css";
 import { useOutlineSpaceName } from "../../outline/OutlineSpaceName";
+import classes from "../../outline/Outline.module.css";
 
 export function AddOutlinePanelModal({
 	workspaceId,

@@ -17,10 +17,10 @@ import {
 import { isInsidePath } from "../lib/platform-path";
 import { safeSpawn } from "../lib/spawn";
 import { extractZipArchive } from "../lib/zip-archive";
-import type { KnowledgeReadOptions } from "./knowledge/read-store";
-import { knowledgeWriteStore } from "./knowledge/store";
 import type { Principal } from "./knowledge-acl";
 import { knowledgePackService, type Pack } from "./knowledge-pack-service";
+import type { KnowledgeReadOptions } from "./knowledge/read-store";
+import { knowledgeWriteStore } from "./knowledge/store";
 
 /** Hard timeout for an extraction subprocess. */
 const EXTRACT_TIMEOUT_MS = 60_000;

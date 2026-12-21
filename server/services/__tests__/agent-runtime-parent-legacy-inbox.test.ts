@@ -70,9 +70,8 @@ legacy.set("recipient", [
 	mismatch,
 	valid,
 ]);
-const { migrateLegacyParentInjections, drainPendingInjections } = await import(
-	"../parent-injection-queue"
-);
+const { migrateLegacyParentInjections, drainPendingInjections } =
+	await import("../parent-injection-queue");
 const { runtimePublication } = await import("../agent-runtime/publication");
 runtimePublication.setWake(undefined);
 afterAll(async () => {

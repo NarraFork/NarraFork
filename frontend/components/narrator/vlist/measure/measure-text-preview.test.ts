@@ -15,9 +15,8 @@ const long = `${"A paragraph with text\n\n".repeat(1000)}END_MARKER`;
 describe("shared body budgets", () => {
 	test("registry long live reasoning never prepares the unbounded source cache", async () => {
 		const { measureElementCached } = await import("../registry");
-		const { resetStreamingBlockCache, streamingBlockCacheSize } = await import(
-			"../streaming-block-cache"
-		);
+		const { resetStreamingBlockCache, streamingBlockCacheSize } =
+			await import("../streaming-block-cache");
 		resetStreamingBlockCache();
 		const data = { text: long, isStreaming: true };
 		const live = measureElementCached("reasoning", data, 600, 4, {}, "__streaming__-preview");
@@ -43,9 +42,8 @@ describe("shared body budgets", () => {
 	});
 	test("registry short live reasoning retains its existing incremental path", async () => {
 		const { measureElementCached } = await import("../registry");
-		const { resetStreamingBlockCache, streamingBlockCacheSize } = await import(
-			"../streaming-block-cache"
-		);
+		const { resetStreamingBlockCache, streamingBlockCacheSize } =
+			await import("../streaming-block-cache");
 		resetStreamingBlockCache();
 		const result = measureElementCached(
 			"reasoning",

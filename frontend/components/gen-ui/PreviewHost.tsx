@@ -16,7 +16,7 @@ import {
 	useMemo,
 	useState,
 } from "react";
-import { type PreviewIdentity, type PreviewTarget, previewIdentity } from "./preview-target";
+import { type PreviewIdentity, previewIdentity, type PreviewTarget } from "./preview-target";
 
 const PreviewDrawer = lazy(() =>
 	import("./PreviewSurface").then((module) => ({ default: module.PreviewDrawer })),

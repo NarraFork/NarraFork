@@ -6,13 +6,13 @@ import { useRuntimeModel } from "../../../hooks/useModelCatalog";
 import { useModelRuntimeSettings } from "../../../hooks/useModels";
 import { FOLLOW_DEFAULT_MODEL, type ModelOption } from "../../../lib/constants";
 import { followDefaultLabel } from "../../../lib/follow-model-label";
-import { ModelMenuItems } from "./ModelMenuItems";
-import { ModelPriceModal } from "./ModelPriceModal";
 import {
 	MODEL_MENU_POSITIONING,
 	modelMenuSelection,
 	modelMenuTriggerLabel,
 } from "./model-menu-selection";
+import { ModelMenuItems } from "./ModelMenuItems";
+import { ModelPriceModal } from "./ModelPriceModal";
 import { useModelMenuCatalog } from "./use-model-menu-catalog";
 
 /**
@@ -94,7 +94,15 @@ export function ModelPickerMenu({
 				</Menu>
 			</Tooltip>
 			{priceModel && (
-				<ModelPriceModal model={priceModel} opened onClose={() => setPriceModel(null)} />
+				<ModelPriceModal
+					model={priceModel}
+					opened
+					onClose={() => setPriceModel(null)}
+					onUseModel={(model) => {
+						onChange(model);
+						setOpened(false);
+					}}
+				/>
 			)}
 		</>
 	);

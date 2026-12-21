@@ -302,55 +302,56 @@ test("paused pages issue no fallback GET and a pre-pause HTTP result cannot publ
 	expect(sent.filter((message) => message.type === "git_workspace_subscribe")).toHaveLength(1);
 });
 
-test.each([
-	401, 403, 404,
-])("automatic reauthorization retires an HTTP %s history refusal", async (status) => {
-	let history!: ReturnType<typeof useGitLog>;
-	function History() {
-		history = useGitLog(target);
-		return null;
-	}
-	const refusal = new ApiError("History read refused", status);
-	const commits = [
-		{
-			sha: "a".repeat(40),
-			shortSha: "aaaaaaa",
-			message: "Recovered commit",
-			author: "Alice",
-			date: "2026-06-10",
-		},
-	];
-	const read = spyOn(api, "getGitLog").mockRejectedValueOnce(refusal).mockResolvedValue(commits);
-	root.render(
-		<QueryClientProvider client={client}>
-			<History />
-		</QueryClientProvider>,
-	);
-	await flush();
-	expect(history.error).toBe(refusal);
-	expect(history.data).toBeUndefined();
-	transport.connected = false;
-	for (const callback of connections) callback(false, false);
-	await flush();
-	transport.connected = true;
-	for (const callback of connections) callback(true, true);
-	await flush();
-	expect(read).toHaveBeenCalledTimes(2);
-	expect(history.data).toEqual(commits);
-	expect(history.error).toBeNull();
-	expect(history.isError).toBe(false);
-	read.mockResolvedValue([]);
-	await history.refetch();
-	await flush();
-	expect(history.data).toEqual([]);
-	expect(history.error).toBeNull();
-	const nextRefusal = new ApiError("New history refusal", status);
-	read.mockRejectedValue(nextRefusal);
-	await history.refetch();
-	await flush();
-	expect(history.error).toBe(nextRefusal);
-	expect(history.data).toBeUndefined();
-});
+test.each([401, 403, 404])(
+	"automatic reauthorization retires an HTTP %s history refusal",
+	async (status) => {
+		let history!: ReturnType<typeof useGitLog>;
+		function History() {
+			history = useGitLog(target);
+			return null;
+		}
+		const refusal = new ApiError("History read refused", status);
+		const commits = [
+			{
+				sha: "a".repeat(40),
+				shortSha: "aaaaaaa",
+				message: "Recovered commit",
+				author: "Alice",
+				date: "2026-06-10",
+			},
+		];
+		const read = spyOn(api, "getGitLog").mockRejectedValueOnce(refusal).mockResolvedValue(commits);
+		root.render(
+			<QueryClientProvider client={client}>
+				<History />
+			</QueryClientProvider>,
+		);
+		await flush();
+		expect(history.error).toBe(refusal);
+		expect(history.data).toBeUndefined();
+		transport.connected = false;
+		for (const callback of connections) callback(false, false);
+		await flush();
+		transport.connected = true;
+		for (const callback of connections) callback(true, true);
+		await flush();
+		expect(read).toHaveBeenCalledTimes(2);
+		expect(history.data).toEqual(commits);
+		expect(history.error).toBeNull();
+		expect(history.isError).toBe(false);
+		read.mockResolvedValue([]);
+		await history.refetch();
+		await flush();
+		expect(history.data).toEqual([]);
+		expect(history.error).toBeNull();
+		const nextRefusal = new ApiError("New history refusal", status);
+		read.mockRejectedValue(nextRefusal);
+		await history.refetch();
+		await flush();
+		expect(history.error).toBe(nextRefusal);
+		expect(history.data).toBeUndefined();
+	},
+);
 
 test("ordinary facts and mutations cannot dispatch while paused or publish a pre-pause result after a new ack", async () => {
 	let log!: ReturnType<typeof useGitLog>;

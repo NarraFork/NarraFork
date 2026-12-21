@@ -169,7 +169,7 @@ export async function queryModelHistoryDelta(
 				bodySizes.set(row.id, bytes);
 			}
 		}
-		for (let index = 0; index < changed.length; ) {
+		for (let index = 0; index < changed.length;) {
 			let end = index;
 			let bytes = 0;
 			while (
@@ -282,7 +282,7 @@ export async function queryModelHistoryDelta(
 					toolSizes.set(tool.id, bytes);
 				}
 			}
-			for (let index = 0; index < changedTools.length; ) {
+			for (let index = 0; index < changedTools.length;) {
 				let end = index;
 				let bytes = 0;
 				while (

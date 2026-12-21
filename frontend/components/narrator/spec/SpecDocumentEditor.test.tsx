@@ -19,9 +19,9 @@ import {
 	TestMonacoEditor,
 } from "../file-editor/file-editor-test-model";
 import * as monacoComponent from "../file-editor/MonacoEditor";
+import type { SpecEditorMode } from "./spec-editor-mode";
 import { SpecDocumentEditor } from "./SpecDocumentEditor";
 import * as richComponent from "./SpecMarkdownEditor";
-import type { SpecEditorMode } from "./spec-editor-mode";
 
 const i18n = i18next.createInstance();
 const originalGlobals = new Map<string, PropertyDescriptor | undefined>();

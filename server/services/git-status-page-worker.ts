@@ -9,9 +9,9 @@ import {
 	GitStatusPageError,
 	type GitStatusPageRawResult,
 	type GitStatusPageRequest,
+	gitStatusPageSourceIdentity,
 	type GitStatusPageWorkerInput,
 	type GitStatusPageWorkerOutput,
-	gitStatusPageSourceIdentity,
 } from "./git-status-page-protocol";
 
 interface Job {

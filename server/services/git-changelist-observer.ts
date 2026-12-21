@@ -4,18 +4,16 @@ import { constants, type Stats } from "node:fs";
 import { lstat, mkdir, open, rm } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import {
+	GIT_STAGING_LIMITS as LIMITS,
 	GIT_STAGING_UNASSIGNED_LIST_ID,
 	type GitStagingUnit,
-	GIT_STAGING_LIMITS as LIMITS,
 } from "../../shared/git-staging-lists";
 import {
-	createTextOwnership,
 	materializeTextOwnership,
 	normalizeTextOwnership,
-	rebaseTextOwnership,
+	TEXT_DIFF_TIMEOUT_MS,
 	type TextCommitMapping,
 	type TextOwnershipSnapshot,
-	updateTextOwnership,
 } from "./git-changelist-ownership";
 import {
 	CHANGELIST_SNAPSHOT_LIMITS,
@@ -25,6 +23,7 @@ import {
 	type StoredFileMetadata,
 	type WorkspaceState,
 } from "./git-changelist-store";
+import { GitStagingDiffProcess } from "./git-staging-diff-process";
 import { GitStagingKernelError, stagingGit as runStagingGit } from "./git-staging-process";
 
 export interface ObservationDiagnostics {
@@ -80,7 +79,7 @@ export const OBSERVATION_LIMITS = {
 	maxTotalBytes: 64 * 1024 * 1024,
 	maxMergeHeadBytes: 64 * 1024,
 	maxLines: 100_000,
-	diffTimeoutMs: 500,
+	diffTimeoutMs: TEXT_DIFF_TIMEOUT_MS,
 };
 function assertSnapshotBudget(files: readonly StoredFileMetadata[]) {
 	let contentBytes = 0;
@@ -456,7 +455,7 @@ async function canonicalFiles(
 	);
 	const renames = new Map<string, string>();
 	const records = renamed.stdout.split("\0");
-	for (let i = 0; i < records.length - 1; ) {
+	for (let i = 0; i < records.length - 1;) {
 		const header = records[i++];
 		const match = /^:\d{6} \d{6} [a-f0-9]{40,64} [a-f0-9]{40,64} ([A-Z])(\d*)$/.exec(header);
 		if (!match) throw fail("GIT_STAGING_GIT_FAILED", "Malformed Git rename response");
@@ -938,11 +937,13 @@ export async function observeChangelists(
 		ownershipComputations: 0,
 	};
 	const start = performance.now();
+	const diff = new GitStagingDiffProcess(signal);
 	try {
 		return await observationDiagnostics.run(diagnostics, () =>
-			observeWithDiagnostics(repo, store, signal, rebase, authorizedPaths),
+			observeWithDiagnostics(repo, store, diff, signal, rebase, authorizedPaths),
 		);
 	} finally {
+		await diff.close();
 		diagnostics.durationMs = performance.now() - start;
 		if (diagnostics.durationMs >= 2_000 && Date.now() - lastSlowObservation >= 60_000) {
 			lastSlowObservation = Date.now();
@@ -986,6 +987,7 @@ async function observationBackoff(delay: number, deadline: number, signal?: Abor
 async function observeWithDiagnostics(
 	repo: ChangelistRepository,
 	store: ChangelistStore,
+	diff: GitStagingDiffProcess,
 	signal?: AbortSignal,
 	rebase?: CommitRebase,
 	authorizedPaths?: readonly string[],
@@ -1280,13 +1282,13 @@ async function observeWithDiagnostics(
 					diagnostics.ownershipComputations++;
 					if (prior?.ownership) {
 						if (prior.baseBytes.equals(baseBytes))
-							ownership = updateTextOwnership(prior.ownership, {
+							ownership = await diff.run("update", prior.ownership, {
 								workText,
 								activeGroupId: ordinaryGroupId,
 								mode: rebase ? "commit" : "observe",
 							});
 						else {
-							const result = rebaseTextOwnership(prior.ownership, {
+							const result = await diff.run("rebase", prior.ownership, {
 								baseText,
 								workText,
 								activeGroupId: expected.active_list_id,
@@ -1307,7 +1309,7 @@ async function observeWithDiagnostics(
 							headRebuilt = result.headRebuilt === true;
 						}
 					} else
-						ownership = createTextOwnership({
+						ownership = await diff.run("create", {
 							fileId,
 							baseText,
 							workText,
@@ -1502,7 +1504,7 @@ async function observeWithDiagnostics(
 			await markFailure(retryError, nextExpected);
 			throw retryError;
 		}
-		return observeWithDiagnostics(repo, store, signal, rebase, authorizedPaths, {
+		return observeWithDiagnostics(repo, store, diff, signal, rebase, authorizedPaths, {
 			expected: nextExpected,
 			deadline,
 			remaining: remaining - 1,

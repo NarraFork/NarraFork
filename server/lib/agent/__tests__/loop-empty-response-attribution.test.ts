@@ -38,8 +38,9 @@ let providerScenario:
 	| "tool_then_quiet" = "error_then_usage_only";
 /** What `tool_then_quiet` answers once its tool has run. */
 let quietTail:
-	| { usage: { promptTokens: number; completionTokens: number } }
-	| { stopReason: string } = { usage: { promptTokens: 900, completionTokens: 0 } };
+	{ usage: { promptTokens: number; completionTokens: number } } | { stopReason: string } = {
+	usage: { promptTokens: 900, completionTokens: 0 },
+};
 /** The call `tool_then_quiet` makes first; a stand-in replaces any real tool by that name. */
 let quietCall: { name: string; input: string } = { name: "__QuietFinishTest", input: "{}" };
 let providerAttempts = 0;
@@ -258,55 +259,55 @@ async function runLoop(overrides: Partial<AgentConfig> = {}): Promise<AgentEvent
 }
 
 describe("Anthropic broken tool recovery", () => {
-	test.each([
-		"broken_anthropic_single",
-		"broken_anthropic_mixed",
-	] as const)("%s removes both broken call and native tool_use_id result", async (scenario) => {
-		providerScenario = scenario;
-		providerAttempts = 0;
-		sentContents = [];
-		sentHistories = [];
-		const execute = mock(async () => ({ output: "valid result" }));
-		toolRegistry.register({
-			name: RECOVERY_TOOL,
-			description: "Recovery fixture",
-			parameters: z.object({ content: z.string() }),
-			execute,
-		});
-		try {
-			const events = await runLoop({ maxTurns: 3 });
-			expect(providerAttempts).toBe(2);
-			expect(
-				events.some((event) => event.type === "assistant_message" && event.text === "recovered"),
-			).toBe(true);
-			// The follow-up is the real Anthropic projection of the loop's rows: the valid
-			// call keeps its native result, the broken call and its result are gone.
-			const followUp = sentHistories[1] as Array<{ content: unknown }>;
-			const results = followUp.flatMap((message) =>
-				Array.isArray(message.content)
-					? (message.content as Array<Record<string, unknown>>).filter(
-							(block) => block.type === "tool_result",
-						)
-					: [],
-			);
-			expect(results).toEqual(
-				scenario === "broken_anthropic_mixed"
-					? [expect.objectContaining({ tool_use_id: "valid-call", content: "valid result" })]
-					: [],
-			);
-			expect(JSON.stringify(followUp)).not.toContain("broken-call");
-			if (scenario === "broken_anthropic_mixed") {
-				expect(JSON.stringify(followUp)).toContain("valid-call");
-				expect(execute).toHaveBeenCalledTimes(1);
-			} else {
-				expect(execute).not.toHaveBeenCalled();
+	test.each(["broken_anthropic_single", "broken_anthropic_mixed"] as const)(
+		"%s removes both broken call and native tool_use_id result",
+		async (scenario) => {
+			providerScenario = scenario;
+			providerAttempts = 0;
+			sentContents = [];
+			sentHistories = [];
+			const execute = mock(async () => ({ output: "valid result" }));
+			toolRegistry.register({
+				name: RECOVERY_TOOL,
+				description: "Recovery fixture",
+				parameters: z.object({ content: z.string() }),
+				execute,
+			});
+			try {
+				const events = await runLoop({ maxTurns: 3 });
+				expect(providerAttempts).toBe(2);
+				expect(
+					events.some((event) => event.type === "assistant_message" && event.text === "recovered"),
+				).toBe(true);
+				// The follow-up is the real Anthropic projection of the loop's rows: the valid
+				// call keeps its native result, the broken call and its result are gone.
+				const followUp = sentHistories[1] as Array<{ content: unknown }>;
+				const results = followUp.flatMap((message) =>
+					Array.isArray(message.content)
+						? (message.content as Array<Record<string, unknown>>).filter(
+								(block) => block.type === "tool_result",
+							)
+						: [],
+				);
+				expect(results).toEqual(
+					scenario === "broken_anthropic_mixed"
+						? [expect.objectContaining({ tool_use_id: "valid-call", content: "valid result" })]
+						: [],
+				);
+				expect(JSON.stringify(followUp)).not.toContain("broken-call");
+				if (scenario === "broken_anthropic_mixed") {
+					expect(JSON.stringify(followUp)).toContain("valid-call");
+					expect(execute).toHaveBeenCalledTimes(1);
+				} else {
+					expect(execute).not.toHaveBeenCalled();
+				}
+				expect(JSON.stringify(followUp)).toContain("invalid or missing input");
+				expect(JSON.stringify(followUp)).not.toContain("output was cut off by the token limit");
+			} finally {
+				toolRegistry.unregister(RECOVERY_TOOL);
 			}
-			expect(JSON.stringify(followUp)).toContain("invalid or missing input");
-			expect(JSON.stringify(followUp)).not.toContain("output was cut off by the token limit");
-		} finally {
-			toolRegistry.unregister(RECOVERY_TOOL);
-		}
-	});
+		},
+	);
 });
 
 describe("空响应归因链", () => {
@@ -382,68 +383,71 @@ describe("真实 WS 错误不落入空响应兜底", () => {
 		["completed", 503, false],
 		["completed", 400, true],
 		["completed", 503, true],
-	] as const)("保留错误并按状态重试，关闭请求证据也有效 (%s, %i, usage=%s)", async (delivery, status, withUsage) => {
-		const message = "backend rejected this request";
-		const code = "gateway_failure";
-		const frame =
-			delivery === "error"
-				? { type: "error", status, code, error: message }
-				: {
-						type: "response.completed",
-						response: {
-							id: "failed-response",
-							status: "failed",
-							statusCode: status,
-							error: { code, message },
-							...(withUsage ? { usage: { input_tokens: 4, output_tokens: 0 } } : {}),
-						},
-					};
-		const server = Bun.serve({
-			hostname: "127.0.0.1",
-			port: 0,
-			fetch(request, server) {
-				if (server.upgrade(request)) return;
-				return new Response("upgrade required", { status: 426 });
-			},
-			websocket: {
-				message(socket) {
-					socket.send(JSON.stringify(frame));
+	] as const)(
+		"保留错误并按状态重试，关闭请求证据也有效 (%s, %i, usage=%s)",
+		async (delivery, status, withUsage) => {
+			const message = "backend rejected this request";
+			const code = "gateway_failure";
+			const frame =
+				delivery === "error"
+					? { type: "error", status, code, error: message }
+					: {
+							type: "response.completed",
+							response: {
+								id: "failed-response",
+								status: "failed",
+								statusCode: status,
+								error: { code, message },
+								...(withUsage ? { usage: { input_tokens: 4, output_tokens: 0 } } : {}),
+							},
+						};
+			const server = Bun.serve({
+				hostname: "127.0.0.1",
+				port: 0,
+				fetch(request, server) {
+					if (server.upgrade(request)) return;
+					return new Response("upgrade required", { status: 426 });
 				},
-			},
-		});
-		wsBaseUrl = `http://127.0.0.1:${server.port}/backend-api/codex`;
-		providerScenario = "ws_error_response";
-		providerAttempts = 0;
-		// With request evidence fully off there is no recorder bridge at all; the error
-		// classification must not depend on one.
-		const evidence = settings.requestEvidence;
-		settings.requestEvidence = { ...evidence, ringEnabled: false, autoPin: "off" };
-		try {
-			const events = await runLoop({ maxTransientRetries: 1 });
-			const terminal = events.at(-1);
-			expect(terminal).toBeDefined();
-			if (!terminal || !("message" in terminal)) throw new Error("Missing terminal error");
-			expect(terminal.message).toContain(message);
-			expect(terminal.message).not.toContain("base URL");
-			if (status === 503) expect(terminal.type).toBe("retryable_error");
-			else expect(["error", "invalid_state"]).toContain(terminal.type);
-			expect(providerAttempts).toBe(status === 503 ? 2 : 1);
-			expect(events.filter((event) => event.type === "retrying")).toHaveLength(
-				status === 503 ? 1 : 0,
-			);
-			const requests = events.filter((event) => event.type === "api_request_end");
-			expect(requests).toHaveLength(providerAttempts);
-			for (const request of requests) {
-				expect(request.diagnostics).toMatchObject({ code, statusCode: status });
-				expect(request.diagnostics?.message).toContain(message);
-				expect(request.diagnostics?.reason).not.toMatch(/^empty_response/);
+				websocket: {
+					message(socket) {
+						socket.send(JSON.stringify(frame));
+					},
+				},
+			});
+			wsBaseUrl = `http://127.0.0.1:${server.port}/backend-api/codex`;
+			providerScenario = "ws_error_response";
+			providerAttempts = 0;
+			// With request evidence fully off there is no recorder bridge at all; the error
+			// classification must not depend on one.
+			const evidence = settings.requestEvidence;
+			settings.requestEvidence = { ...evidence, ringEnabled: false, autoPin: "off" };
+			try {
+				const events = await runLoop({ maxTransientRetries: 1 });
+				const terminal = events.at(-1);
+				expect(terminal).toBeDefined();
+				if (!terminal || !("message" in terminal)) throw new Error("Missing terminal error");
+				expect(terminal.message).toContain(message);
+				expect(terminal.message).not.toContain("base URL");
+				if (status === 503) expect(terminal.type).toBe("retryable_error");
+				else expect(["error", "invalid_state"]).toContain(terminal.type);
+				expect(providerAttempts).toBe(status === 503 ? 2 : 1);
+				expect(events.filter((event) => event.type === "retrying")).toHaveLength(
+					status === 503 ? 1 : 0,
+				);
+				const requests = events.filter((event) => event.type === "api_request_end");
+				expect(requests).toHaveLength(providerAttempts);
+				for (const request of requests) {
+					expect(request.diagnostics).toMatchObject({ code, statusCode: status });
+					expect(request.diagnostics?.message).toContain(message);
+					expect(request.diagnostics?.reason).not.toMatch(/^empty_response/);
+				}
+			} finally {
+				settings.requestEvidence = evidence;
+				await clearCodexResponsesWebSocketSessions();
+				server.stop(true);
 			}
-		} finally {
-			settings.requestEvidence = evidence;
-			await clearCodexResponsesWebSocketSessions();
-			server.stop(true);
-		}
-	});
+		},
+	);
 });
 
 describe("空响应细分归因", () => {
@@ -551,22 +555,22 @@ describe("空响应细分归因", () => {
 });
 
 describe("an empty reply after handing work off is a finish", () => {
-	test.each([
-		true,
-		false,
-	])("an empty reply without tools consults pending wake: %s", async (pending) => {
-		providerScenario = "usage_only_forever";
-		providerAttempts = 0;
-		const events = await runLoop({ hasPendingWake: () => pending });
-		if (pending) {
-			expect(events.at(-1)).toEqual({ type: "done", reason: "reasoning_only_idle" });
-			expect(providerAttempts).toBe(1);
-			expect(events.some((event) => event.type === "retrying")).toBe(false);
-		} else {
-			expect(events.at(-1)?.type).toBe("invalid_state");
-			expect(providerAttempts).toBeGreaterThan(1);
-		}
-	});
+	test.each([true, false])(
+		"an empty reply without tools consults pending wake: %s",
+		async (pending) => {
+			providerScenario = "usage_only_forever";
+			providerAttempts = 0;
+			const events = await runLoop({ hasPendingWake: () => pending });
+			if (pending) {
+				expect(events.at(-1)).toEqual({ type: "done", reason: "reasoning_only_idle" });
+				expect(providerAttempts).toBe(1);
+				expect(events.some((event) => event.type === "retrying")).toBe(false);
+			} else {
+				expect(events.at(-1)?.type).toBe("invalid_state");
+				expect(providerAttempts).toBeGreaterThan(1);
+			}
+		},
+	);
 
 	test("pending wake does not hide a refusal", async () => {
 		providerScenario = "stop_reason_without_content_forever";

@@ -65,8 +65,8 @@ import {
 	lineBoxHeight,
 	MONO_FAMILY,
 	SANS_FAMILY,
-	SPACING,
 	scaledLineBoxHeight,
+	SPACING,
 	typographyMetrics,
 } from "../pretext-fonts";
 import { pretextLineMetrics } from "./pretext-metrics";

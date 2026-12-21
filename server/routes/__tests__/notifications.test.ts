@@ -14,12 +14,10 @@ const { db, sqlite, ready } = getRuntimeTestDb();
 await ready;
 const realDb = { ...(await import("../../db")) };
 mock.module("../../db", () => ({ ...realDb, db, sqlite }));
-const { notificationRoutes, NOTIFICATION_READ_BODY_MAX_BYTES, readMarkReadBody } = await import(
-	"../notifications"
-);
-const { ensureNotificationsTableForTests } = await import(
-	"../../services/notification-center-service"
-);
+const { notificationRoutes, NOTIFICATION_READ_BODY_MAX_BYTES, readMarkReadBody } =
+	await import("../notifications");
+const { ensureNotificationsTableForTests } =
+	await import("../../services/notification-center-service");
 
 const app = new Hono();
 app.use("*", async (c, next) => {

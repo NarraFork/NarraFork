@@ -27,8 +27,7 @@ export interface GitStatusPageUnavailable {
 
 /** Ready keeps the existing page DTO at the top level. */
 export type GitStatusPageResult =
-	| (GitStatusPage & { status: "ready"; cache: GitStatusPageCacheState })
-	| GitStatusPageUnavailable;
+	(GitStatusPage & { status: "ready"; cache: GitStatusPageCacheState }) | GitStatusPageUnavailable;
 export type GitStatusPageStatsResponse =
 	| (GitStatusPageStatsResult & { status: "ready"; cache: GitStatusPageCacheState })
 	| GitStatusPageUnavailable;
@@ -69,11 +68,7 @@ export interface GitStatusPageFile {
 }
 
 export type GitStatusPageLimitReason =
-	| "records"
-	| "bytes"
-	| "timeout"
-	| "remote-truncated"
-	| "remote-incomplete";
+	"records" | "bytes" | "timeout" | "remote-truncated" | "remote-incomplete";
 
 export interface GitStatusPageCounts {
 	/** Counts describe the scanned snapshot, never the current page. */

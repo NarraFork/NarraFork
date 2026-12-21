@@ -101,7 +101,7 @@ function renderBubble(isSelf: boolean): { justifyContent: string; background: st
 		root.render(
 			<I18nextProvider i18n={testI18n}>
 				<MantineProvider>
-					{/* biome-ignore lint/a11y/useValidAriaRole: `role` is a domain prop, not an ARIA role */}
+					{/* `role` is a domain prop, not an ARIA role */}
 					<RenderMessageBubble
 						role="user"
 						measured={measured()}
@@ -160,7 +160,7 @@ describe("RenderMessageBubble — authorship decides the side", () => {
 			root.render(
 				<I18nextProvider i18n={testI18n}>
 					<MantineProvider>
-						{/* biome-ignore lint/a11y/useValidAriaRole: `role` is a domain prop, not an ARIA role */}
+						{/* `role` is a domain prop, not an ARIA role */}
 						<RenderMessageBubble role="user" measured={measured()} hasHeader={false} />
 					</MantineProvider>
 				</I18nextProvider>,
@@ -186,7 +186,7 @@ describe("RenderMessageBubble — chat Markdown geometry", () => {
 				currentRoot?.render(
 					<I18nextProvider i18n={testI18n}>
 						<MantineProvider>
-							{/* biome-ignore lint/a11y/useValidAriaRole: domain prop */}
+							{/* domain prop */}
 							<RenderMessageBubble role="user" measured={m} hasHeader={false} isSelf={isSelf} />
 						</MantineProvider>
 					</I18nextProvider>,
@@ -232,7 +232,7 @@ describe("RenderMessageBubble — the side is height-neutral", () => {
 				root.render(
 					<I18nextProvider i18n={testI18n}>
 						<MantineProvider>
-							{/* biome-ignore lint/a11y/useValidAriaRole: `role` is a domain prop, not an ARIA role */}
+							{/* `role` is a domain prop, not an ARIA role */}
 							<RenderMessageBubble role="user" measured={m} hasHeader={false} isSelf={isSelf} />
 						</MantineProvider>
 					</I18nextProvider>,

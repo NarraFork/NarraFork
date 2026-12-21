@@ -11,8 +11,8 @@ import { toolCallDetailQueryKey } from "../../../lib/api/narrators";
 import en from "../../../locales/en/narrator.json";
 import { mountedTestModels, TestMonacoEditor } from "../file-editor/file-editor-test-model";
 import * as monacoBoundary from "../file-editor/MonacoEditor";
-import { ToolEditFileViewer } from "./ToolEditFileViewer";
 import type { ToolEditReference } from "./tool-edit-reference";
+import { ToolEditFileViewer } from "./ToolEditFileViewer";
 
 const { installCanvasStub } = await import("../vlist/measure/test-canvas-stub");
 
@@ -147,36 +147,34 @@ function editor() {
 	return model;
 }
 
-test.each([
-	undefined,
-	"",
-	"  ",
-	"local",
-])("restored history resource with device=%s makes zero content requests and masks cached snapshots", async (deviceId) => {
-	const fetch = spyOn(globalThis, "fetch");
-	try {
-		const ref = { ...reference, deviceId };
-		client.setQueryData(
-			[...toolCallDetailQueryKey(ref.narratorId, ref.toolUseId, ref), "file-edit-preview"],
-			preview,
-		);
-		await mount(preview, ref);
-		expect(fetch).not.toHaveBeenCalled();
-		expect(editorSpy).not.toHaveBeenCalled();
-		expect(host.querySelector("[role=tab]")).toBeNull();
-		expect(host.textContent).not.toContain("HistoricalRemote");
-		expect(host.textContent).not.toContain("first");
-		expect(host.textContent).toContain(
-			en[
-				deviceId === "local"
-					? "editPreview.reason.unsupported"
-					: "editPreview.reason.identity_unverified"
-			],
-		);
-	} finally {
-		fetch.mockRestore();
-	}
-});
+test.each([undefined, "", "  ", "local"])(
+	"restored history resource with device=%s makes zero content requests and masks cached snapshots",
+	async (deviceId) => {
+		const fetch = spyOn(globalThis, "fetch");
+		try {
+			const ref = { ...reference, deviceId };
+			client.setQueryData(
+				[...toolCallDetailQueryKey(ref.narratorId, ref.toolUseId, ref), "file-edit-preview"],
+				preview,
+			);
+			await mount(preview, ref);
+			expect(fetch).not.toHaveBeenCalled();
+			expect(editorSpy).not.toHaveBeenCalled();
+			expect(host.querySelector("[role=tab]")).toBeNull();
+			expect(host.textContent).not.toContain("HistoricalRemote");
+			expect(host.textContent).not.toContain("first");
+			expect(host.textContent).toContain(
+				en[
+					deviceId === "local"
+						? "editPreview.reason.unsupported"
+						: "editPreview.reason.identity_unverified"
+				],
+			);
+		} finally {
+			fetch.mockRestore();
+		}
+	},
+);
 
 test("a verified remote target keeps the existing historical preview HTTP request", async () => {
 	const fetch = spyOn(globalThis, "fetch").mockResolvedValue(

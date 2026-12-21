@@ -15,18 +15,18 @@ import {
 	HumanAttentionDecisionCard,
 	QuestionLifecycleGroup,
 } from "../narrator/question/GlobalQuestionInbox";
-import { AttentionFilters, AttentionProjectRow } from "./AttentionProjectList";
 import {
+	advanceRound,
 	type AttentionFilter,
 	type AttentionProject,
-	type AttentionRound,
-	advanceRound,
 	attentionProjects,
+	type AttentionRound,
 	formReceiptTarget,
 	type Outcome,
 	projectKey,
 	startRound,
 } from "./attention-round";
+import { AttentionFilters, AttentionProjectRow } from "./AttentionProjectList";
 
 const PAGE_BATCH = 4;
 

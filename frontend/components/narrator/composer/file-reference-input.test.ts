@@ -95,15 +95,12 @@ describe("structured input sidecars", () => {
 });
 
 describe("file query boundaries", () => {
-	test.each([
-		"#",
-		"#src",
-		"看一下，#src/中文",
-		"(#my file",
-		"hello\n#src/sub/",
-	])("recognizes %s", (text) => {
-		expect(query(text)).not.toBeNull();
-	});
+	test.each(["#", "#src", "看一下，#src/中文", "(#my file", "hello\n#src/sub/"])(
+		"recognizes %s",
+		(text) => {
+			expect(query(text)).not.toBeNull();
+		},
+	);
 	test.each([
 		"# heading",
 		"## heading",

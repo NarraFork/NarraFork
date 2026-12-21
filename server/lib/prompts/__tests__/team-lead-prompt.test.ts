@@ -14,9 +14,8 @@ import {
 } from "../team-lead";
 
 const { runtimeBasePrompt } = await import("../../../services/agent-runtime/orchestrator");
-const { resolveRuntimePolicy, runtimeInteractionHint } = await import(
-	"../../../services/agent-runtime/policy"
-);
+const { resolveRuntimePolicy, runtimeInteractionHint } =
+	await import("../../../services/agent-runtime/policy");
 
 describe("team lead prompt", () => {
 	test("both locales, deterministic, no numbers or settings interpolated", () => {

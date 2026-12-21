@@ -643,7 +643,7 @@ function toError(error: unknown): AppError {
 
 function errorResponse(c: Context, error: unknown): Response {
 	const appError = toError(error);
-	// biome-ignore lint/suspicious/noExplicitAny: Hono requires a literal status union.
+	// Hono requires a literal status union.
 	return c.json({ error: appError.message, code: appError.code }, appError.statusCode as any);
 }
 

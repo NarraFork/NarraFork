@@ -51,7 +51,7 @@ keywords:
   - ThemeSwitcher
   - colorScheme
 status: draft
-verified_at: 8837491a4ce544b4efa741ff628c04e7f55105d2
+verified_at: 9789f07839015dd3f00fb98cb5b2e410d19d5876
 ---
 # 通用组件与主题
 

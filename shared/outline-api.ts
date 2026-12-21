@@ -21,15 +21,7 @@ export type OutlineLinkKind = "link" | "embed" | "depends" | "tag";
 
 /** What one version of a block changed, decoded from the stored change flags. */
 export type OutlineChange =
-	| "create"
-	| "content"
-	| "move"
-	| "delete"
-	| "restore"
-	| "task"
-	| "page"
-	| "props"
-	| "merge";
+	"create" | "content" | "move" | "delete" | "restore" | "task" | "page" | "props" | "merge";
 
 /** Why a revert left a block as it is. */
 export type OutlineRevertSkipReason = "changed-later" | "parent-gone" | "later-children" | "cycle";

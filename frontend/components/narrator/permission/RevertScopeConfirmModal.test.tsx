@@ -539,11 +539,12 @@ async function renderAction() {
 }
 
 async function waitFor(check: () => boolean) {
-	for (let attempt = 0; attempt < 100; attempt++) {
-		if (check()) return;
-		await flush();
+	// Zero-delay turns can finish before the real preview expiry and timeout timers fire.
+	const deadline = performance.now() + 1_000;
+	while (!check()) {
+		if (performance.now() >= deadline) throw new Error("UI condition did not settle");
+		await Bun.sleep(5);
 	}
-	throw new Error("UI condition did not settle");
 }
 
 function requestsTo(suffix: string) {

@@ -47,8 +47,8 @@ import {
 import type { RuntimeReadOptions } from "./read-options";
 import {
 	getRuntimeQueuePort,
-	type RuntimeMailboxRow,
 	requireRuntimeQueuePort,
+	type RuntimeMailboxRow,
 } from "./runtime-queue-port";
 import { runAtomicWrite } from "./runtime-write";
 
@@ -1206,7 +1206,7 @@ export interface MaterializedInboxUserMessage {
 	narratorId: string;
 	parentToolUseId: string | null;
 	role: "user";
-	// biome-ignore lint/suspicious/noExplicitAny: content blocks are dynamic JSON
+	// content blocks are dynamic JSON
 	contentJson: any[];
 	contentText: string;
 	commandText: string | null;
@@ -1244,7 +1244,7 @@ export async function materializeClaimedInboxUserMessage(input: {
 	/** contentText — the effective model-facing text. */
 	text: string;
 	/** contentJson — the reader-facing blocks exactly as persisted. */
-	// biome-ignore lint/suspicious/noExplicitAny: content blocks are dynamic JSON
+	// content blocks are dynamic JSON
 	contentBlocks: any[];
 	commandText?: string | null;
 	createdBy?: string | null;
@@ -1329,7 +1329,7 @@ export interface ClaimedUserInputMessage {
 	narratorId: string;
 	parentToolUseId: string | null;
 	role: "user";
-	// biome-ignore lint/suspicious/noExplicitAny: content blocks are dynamic JSON
+	// content blocks are dynamic JSON
 	contentJson: any[];
 	contentText: string;
 	commandText: string | null;
@@ -1354,7 +1354,7 @@ export async function persistClaimedUserInput(input: {
 	reservedMessageId?: string | null;
 	narratorId: string;
 	text: string;
-	// biome-ignore lint/suspicious/noExplicitAny: content blocks are dynamic JSON
+	// content blocks are dynamic JSON
 	contentBlocks: any[];
 	commandText?: string | null;
 	createdBy?: string | null;
@@ -1634,9 +1634,8 @@ export function wakeInboxIfEligible(
 		if (isBufferConsumptionHeld(narratorId) && !(await peekInbox(narratorId, readOptions())))
 			return false;
 		if (getExecutionOwner(narratorId)) return false;
-		const { isNarratorRuntimeBusy, compactLocks, isNarratorRevertAdmissionBlocked } = await import(
-			"../narrator-session-state"
-		);
+		const { isNarratorRuntimeBusy, compactLocks, isNarratorRevertAdmissionBlocked } =
+			await import("../narrator-session-state");
 		if (!canProbe()) return false;
 		if (
 			isNarratorRuntimeBusy(narratorId) ||
@@ -1688,9 +1687,8 @@ export function wakeInboxIfEligible(
 			if (started) return true;
 		}
 		if (!(await hasWakeEligibleInboxWork(narratorId, readOptions())) || !canProbe()) return false;
-		const { startParentInboundContinuationIfPossible, resumeBufferedMessagesIfIdle } = await import(
-			"../narrator-session"
-		);
+		const { startParentInboundContinuationIfPossible, resumeBufferedMessagesIfIdle } =
+			await import("../narrator-session");
 		if (!canProbe()) return false;
 		const first = await peekInbox(narratorId, readOptions());
 		if (!canProbe()) return false;

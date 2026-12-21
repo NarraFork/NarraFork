@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { SourceProtocol } from "@shared/sourcing/identify";
 import { readTemplateModelList, registerModelListReader } from "./model-list-readers";
-import { type SourceGroupView, sourceGroupForConnection } from "./source-groups";
+import { sourceGroupForConnection, type SourceGroupView } from "./source-groups";
 import { getServiceTemplate } from "./templates";
 
 const disposers: Array<() => void> = [];

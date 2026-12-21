@@ -554,12 +554,12 @@ async function getLatestNarratorMessageCreatedAt(narratorId?: string): Promise<s
 export function shouldTreatCodexStreamEventAsYielded(event: ParsedStreamEvent): boolean {
 	return Boolean(
 		(typeof event.text === "string" && event.text.length > 0) ||
-			(typeof event.reasoning === "string" && event.reasoning.length > 0) ||
-			(event.toolUses?.length ?? 0) > 0 ||
-			event.toolUseChunk != null ||
-			event.webSearch?.final === true ||
-			event.imageGeneration?.final === true ||
-			typeof event.imageGeneration?.partialImageB64 === "string",
+		(typeof event.reasoning === "string" && event.reasoning.length > 0) ||
+		(event.toolUses?.length ?? 0) > 0 ||
+		event.toolUseChunk != null ||
+		event.webSearch?.final === true ||
+		event.imageGeneration?.final === true ||
+		typeof event.imageGeneration?.partialImageB64 === "string",
 	);
 }
 

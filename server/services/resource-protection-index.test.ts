@@ -96,8 +96,10 @@ function narrator(id: string, path: string, context?: object) {
 }
 function registry(id: string, path: string, project: string | null = null, device = "local") {
 	database
-		.query(`INSERT INTO narrator_worktree_resources
-		(id, device_id, worktree_path, repository_key, scope_project_id, state) VALUES (?, ?, ?, ?, ?, 'ready')`)
+		.query(
+			`INSERT INTO narrator_worktree_resources
+		(id, device_id, worktree_path, repository_key, scope_project_id, state) VALUES (?, ?, ?, ?, ?, 'ready')`,
+		)
 		.run(id, device, path, `repo-${id}`, project);
 }
 function receipt(destination: string): WorktreeJournalRecord {
@@ -138,8 +140,10 @@ afterEach(async () => {
 describe("absent legacy namespace startup", () => {
 	function receiptHead() {
 		return database
-			.query(`SELECT cursor, complete FROM resource_protection_sources
-			WHERE source = 'receipt' AND source_id = ''`)
+			.query(
+				`SELECT cursor, complete FROM resource_protection_sources
+			WHERE source = 'receipt' AND source_id = ''`,
+			)
 			.get();
 	}
 	test("an absent namespace is ready before the first zero-write read", async () => {
@@ -177,8 +181,10 @@ describe("absent legacy namespace startup", () => {
 	});
 	test("a missing namespace cannot bypass an already dirty legacy receipt", async () => {
 		database
-			.query(`INSERT INTO resource_protection_sources(source, source_id)
-			VALUES ('receipt', ?)`)
+			.query(
+				`INSERT INTO resource_protection_sources(source, source_id)
+			VALUES ('receipt', ?)`,
+			)
 			.run(join(receipts, "unimported.json"));
 		const before = changes();
 		initializeAbsentReceiptProtectionSource(database, receipts);
@@ -196,8 +202,10 @@ describe("absent legacy namespace startup", () => {
 		expect(pins).toHaveLength(1);
 		await rm(receipts, { recursive: true });
 		database
-			.query(`UPDATE resource_protection_sources SET complete = 0
-			WHERE source = 'receipt' AND source_id = ''`)
+			.query(
+				`UPDATE resource_protection_sources SET complete = 0
+			WHERE source = 'receipt' AND source_id = ''`,
+			)
 			.run();
 		initializeAbsentReceiptProtectionSource(database, receipts);
 		expect(receiptHead()).toEqual({ cursor: "eof", complete: 1 });
@@ -261,14 +269,18 @@ describe("bounded protection maintenance reads", () => {
 			await service.maintain(deadline());
 			expect(
 				database
-					.query(`SELECT dirty FROM resource_protection_sources
-					WHERE source = 'narrator' AND source_id = 'n'`)
+					.query(
+						`SELECT dirty FROM resource_protection_sources
+					WHERE source = 'narrator' AND source_id = 'n'`,
+					)
 					.get(),
 			).toEqual({ dirty: 0 });
 			expect(
 				database
-					.query(`SELECT canonical_path FROM resource_protection_paths
-					WHERE source = 'narrator' AND source_id = 'n' AND slot = 0`)
+					.query(
+						`SELECT canonical_path FROM resource_protection_paths
+					WHERE source = 'narrator' AND source_id = 'n' AND slot = 0`,
+					)
 					.get(),
 			).toEqual({ canonical_path: path });
 		}
@@ -326,8 +338,10 @@ describe("bounded protection maintenance reads", () => {
 			await service.maintain(deadline());
 			expect(
 				database
-					.query(`SELECT cursor, complete FROM resource_protection_sources
-					WHERE source = 'receipt' AND source_id = ''`)
+					.query(
+						`SELECT cursor, complete FROM resource_protection_sources
+					WHERE source = 'receipt' AND source_id = ''`,
+					)
 					.get(),
 			).toEqual({ cursor: "eof", complete: 0 });
 			releaseSnapshot.resolve();
@@ -336,8 +350,10 @@ describe("bounded protection maintenance reads", () => {
 			expect(opens).toHaveBeenCalledTimes(1);
 			expect(
 				database
-					.query(`SELECT cursor, complete FROM resource_protection_sources
-					WHERE source = 'receipt' AND source_id = ''`)
+					.query(
+						`SELECT cursor, complete FROM resource_protection_sources
+					WHERE source = 'receipt' AND source_id = ''`,
+					)
 					.get(),
 			).toEqual({ cursor: "eof", complete: 1 });
 		} finally {
@@ -402,8 +418,10 @@ describe("resource protection reverse index", () => {
 		narrator("n", root);
 		await bootstrap();
 		const before = database
-			.query(`SELECT revision, dirty FROM resource_protection_sources
-			WHERE source = 'narrator' AND source_id = 'n'`)
+			.query(
+				`SELECT revision, dirty FROM resource_protection_sources
+			WHERE source = 'narrator' AND source_id = 'n'`,
+			)
 			.get();
 		database.exec(`DROP TRIGGER resource_protection_narrator_update;
 			CREATE TRIGGER resource_protection_narrator_update AFTER UPDATE ON narrators
@@ -411,8 +429,10 @@ describe("resource protection reverse index", () => {
 		installResourceProtectionTriggers(database);
 		expect(
 			database
-				.query(`SELECT revision, dirty FROM resource_protection_sources
-			WHERE source = 'narrator' AND source_id = 'n'`)
+				.query(
+					`SELECT revision, dirty FROM resource_protection_sources
+			WHERE source = 'narrator' AND source_id = 'n'`,
+				)
 				.get(),
 		).toEqual(before);
 		database.query("UPDATE narrators SET cwd = ? WHERE id = 'n'").run(join(root, "new"));
@@ -421,8 +441,10 @@ describe("resource protection reverse index", () => {
 		);
 		expect(
 			database
-				.query<{ dirty: number }, []>(`SELECT dirty FROM resource_protection_sources
-			WHERE source = 'narrator' AND source_id = 'n'`)
+				.query<{ dirty: number }, []>(
+					`SELECT dirty FROM resource_protection_sources
+			WHERE source = 'narrator' AND source_id = 'n'`,
+				)
 				.get()?.dirty,
 		).toBe(1);
 	});
@@ -508,8 +530,10 @@ describe("resource protection reverse index", () => {
 			expect(changes()).toBe(warm);
 			expect(
 				database
-					.query(`SELECT canonical_path, alias_sensitive FROM resource_protection_paths
-				WHERE source='narrator' AND source_id='parent-alias'`)
+					.query(
+						`SELECT canonical_path, alias_sensitive FROM resource_protection_paths
+				WHERE source='narrator' AND source_id='parent-alias'`,
+					)
 					.get(),
 			).toEqual({ canonical_path: canonical, alias_sensitive: 1 });
 		} finally {
@@ -789,8 +813,10 @@ describe("resource protection reverse index", () => {
 				const parameters = pathOrder ? "?,?,?,?" : "?,?,?";
 				const cursor = pathOrder ? ["", "", "", -1] : ["", "", -1];
 				const plan = database
-					.query(`EXPLAIN QUERY PLAN SELECT source, source_id, slot, claim_json, canonical_path FROM resource_protection_paths WHERE ${where}
-					AND (${order}) > (${parameters}) ORDER BY ${order} LIMIT 64`)
+					.query(
+						`EXPLAIN QUERY PLAN SELECT source, source_id, slot, claim_json, canonical_path FROM resource_protection_paths WHERE ${where}
+					AND (${order}) > (${parameters}) ORDER BY ${order} LIMIT 64`,
+					)
 					.all(...args, ...cursor);
 				expect(JSON.stringify(plan)).toContain(expected);
 				expect(JSON.stringify(plan)).not.toContain("USE TEMP B-TREE");
@@ -969,8 +995,10 @@ describe("device ownership and native path identities", () => {
 			await service.maintain(deadline());
 			expect(
 				database
-					.query(`SELECT dirty FROM resource_protection_sources
-				WHERE source='narrator' AND source_id='ambiguous'`)
+					.query(
+						`SELECT dirty FROM resource_protection_sources
+				WHERE source='narrator' AND source_id='ambiguous'`,
+					)
 					.get(),
 			).toEqual({ dirty: 1 });
 			await expect(claims([{ deviceId: "remote-device", path: cwd }], false)).rejects.toThrow(
@@ -984,8 +1012,10 @@ describe("device ownership and native path identities", () => {
 			const context = { cwd: remoteCwd, deviceId: "remote-device", revision: 3 };
 			narrator("legacy-switched", host, context);
 			database
-				.query(`UPDATE narrators SET default_device_id='remote-device', workspace_revision=3
-			WHERE id='legacy-switched'`)
+				.query(
+					`UPDATE narrators SET default_device_id='remote-device', workspace_revision=3
+			WHERE id='legacy-switched'`,
+				)
 				.run();
 			const before = changes();
 			expect(await claims([{ path: host }], false)).toEqual([
@@ -1056,8 +1086,10 @@ describe("device ownership and native path identities", () => {
 			expect((await claims([{ path: root }])).map((claim) => claim.id)).toEqual(["literal"]);
 			expect(
 				database
-					.query(`SELECT canonical_path, alias_sensitive FROM resource_protection_paths
-			WHERE source = 'narrator' AND source_id = 'literal'`)
+					.query(
+						`SELECT canonical_path, alias_sensitive FROM resource_protection_paths
+			WHERE source = 'narrator' AND source_id = 'literal'`,
+					)
 					.get(),
 			).toEqual({
 				canonical_path: literal,
@@ -1079,8 +1111,10 @@ describe("persisted projection upgrades", () => {
 	function localPaths() {
 		return (
 			database
-				.query(`SELECT count(*) AS n FROM resource_protection_paths
-			WHERE source = 'narrator' AND device_id = 'local'`)
+				.query(
+					`SELECT count(*) AS n FROM resource_protection_paths
+			WHERE source = 'narrator' AND device_id = 'local'`,
+				)
 				.get() as { n: number }
 		).n;
 	}
@@ -1097,16 +1131,20 @@ describe("persisted projection upgrades", () => {
 			await mkdir(path);
 			await writeFile(join(path, "history.bin"), `history-${i}`);
 			database
-				.query(`INSERT INTO resource_protection_sources(source, source_id, dirty)
-				VALUES ('receipt', ?, ?)`)
+				.query(
+					`INSERT INTO resource_protection_sources(source, source_id, dirty)
+				VALUES ('receipt', ?, ?)`,
+				)
 				.run(file, dirty.includes(i) ? 1 : 0);
 			if (dirty.includes(i)) {
 				await writeFile(file, JSON.stringify(receipt(path)));
 			} else {
 				database
-					.query(`INSERT INTO resource_protection_paths
+					.query(
+						`INSERT INTO resource_protection_paths
 					(source, source_id, slot, device_id, canonical_path, claim_json)
-					VALUES ('receipt', ?, 0, 'local', ?, ?)`)
+					VALUES ('receipt', ?, 0, 'local', ?, ?)`,
+					)
 					.run(
 						file,
 						join(root, `old-${i}`),
@@ -1121,16 +1159,20 @@ describe("persisted projection upgrades", () => {
 			}
 		}
 		database
-			.query(`UPDATE resource_protection_sources SET cursor='eof', complete=?
-			WHERE source='receipt' AND source_id=''`)
+			.query(
+				`UPDATE resource_protection_sources SET cursor='eof', complete=?
+			WHERE source='receipt' AND source_id=''`,
+			)
 			.run(dirty.length ? 0 : 1);
 		oldProjection();
 		installResourceProtectionTriggers(database);
 		service = createResourceProtectionIndex(database, receipts);
 		const progress = () =>
 			database
-				.query(`SELECT cursor, complete FROM resource_protection_sources
-			WHERE source='receipt' AND source_id=''`)
+				.query(
+					`SELECT cursor, complete FROM resource_protection_sources
+			WHERE source='receipt' AND source_id=''`,
+				)
 				.get() as { cursor: string; complete: number };
 		return { files, paths, progress };
 	}
@@ -1142,8 +1184,10 @@ describe("persisted projection upgrades", () => {
 		registry("registry-evidence", join(root, "retained"));
 		await bootstrap();
 		database
-			.query(`UPDATE resource_protection_paths SET device_id='local', canonical_path='/', claim_json=?
-			WHERE source='narrator'`)
+			.query(
+				`UPDATE resource_protection_paths SET device_id='local', canonical_path='/', claim_json=?
+			WHERE source='narrator'`,
+			)
 			.run(JSON.stringify({ kind: "narrator", id: "remote", deviceId: "local", path: "/" }));
 		const business = database.query("SELECT * FROM narrators").all();
 		const registryEvidence = database.query("SELECT * FROM narrator_worktree_resources").all();
@@ -1181,8 +1225,10 @@ describe("persisted projection upgrades", () => {
 		}
 		await bootstrap();
 		database
-			.query(`UPDATE resource_protection_paths SET device_id='local', canonical_path='/'
-			WHERE source='narrator'`)
+			.query(
+				`UPDATE resource_protection_paths SET device_id='local', canonical_path='/'
+			WHERE source='narrator'`,
+			)
 			.run();
 		oldProjection();
 		installResourceProtectionTriggers(database);
@@ -1196,8 +1242,10 @@ describe("persisted projection upgrades", () => {
 		await service.maintain(deadline());
 		expect(localPaths()).toBe(66);
 		const progress = database
-			.query(`SELECT cursor, complete FROM resource_protection_sources
-			WHERE source='narrator' AND source_id=''`)
+			.query(
+				`SELECT cursor, complete FROM resource_protection_sources
+			WHERE source='narrator' AND source_id=''`,
+			)
 			.get();
 		expect(progress).toEqual({ cursor: "remote-063", complete: 0 });
 		service = createResourceProtectionIndex(database, receipts);
@@ -1206,8 +1254,10 @@ describe("persisted projection upgrades", () => {
 		expect(changes()).toBe(restarting);
 		expect(
 			database
-				.query(`SELECT cursor, complete FROM resource_protection_sources
-			WHERE source='narrator' AND source_id=''`)
+				.query(
+					`SELECT cursor, complete FROM resource_protection_sources
+			WHERE source='narrator' AND source_id=''`,
+				)
 				.get(),
 		).toEqual(progress);
 		await service.maintain(deadline());
@@ -1241,21 +1291,27 @@ describe("persisted projection upgrades", () => {
 				2,
 			);
 			database
-				.query(`INSERT INTO resource_protection_sources(source, source_id, dirty)
-			VALUES ('receipt', ?, 0)`)
+				.query(
+					`INSERT INTO resource_protection_sources(source, source_id, dirty)
+			VALUES ('receipt', ?, 0)`,
+				)
 				.run(file);
 			database
-				.query(`INSERT INTO resource_protection_paths
+				.query(
+					`INSERT INTO resource_protection_paths
 			(source, source_id, slot, device_id, canonical_path, shadow_key, claim_json)
-			VALUES ('receipt', ?, -1, 'local', ?, ?, ?)`)
+			VALUES ('receipt', ?, -1, 'local', ?, ?, ?)`,
+				)
 				.run(file, oldPhysical, rawKey, rawJson);
 			oldProjection();
 			installResourceProtectionTriggers(database);
 			service = createResourceProtectionIndex(database, receipts);
 			await bootstrap();
 			const projected = database
-				.query(`SELECT slot, canonical_path, shadow_key, claim_json
-			FROM resource_protection_paths WHERE source='receipt' AND source_id=? ORDER BY slot`)
+				.query(
+					`SELECT slot, canonical_path, shadow_key, claim_json
+			FROM resource_protection_paths WHERE source='receipt' AND source_id=? ORDER BY slot`,
+				)
 				.all(file) as {
 				slot: number;
 				canonical_path: string;
@@ -1294,8 +1350,10 @@ describe("persisted projection upgrades", () => {
 			await bootstrap();
 			expect(
 				database
-					.query(`SELECT slot, canonical_path, shadow_key, claim_json
-			FROM resource_protection_paths WHERE source='receipt' AND source_id=? ORDER BY slot`)
+					.query(
+						`SELECT slot, canonical_path, shadow_key, claim_json
+			FROM resource_protection_paths WHERE source='receipt' AND source_id=? ORDER BY slot`,
+					)
 					.all(file),
 			).toEqual(projected);
 			const before = changes();
@@ -1346,8 +1404,10 @@ describe("persisted projection upgrades", () => {
 						expect(after).toBeLessThan(files.length - 1);
 						expect(
 							database
-								.query(`SELECT dirty FROM resource_protection_sources
-							WHERE source='receipt' AND source_id=?`)
+								.query(
+									`SELECT dirty FROM resource_protection_sources
+							WHERE source='receipt' AND source_id=?`,
+								)
 								.get(files[0]),
 						).toEqual({ dirty: 1 });
 						// A new instance must resume the durable prefix, not just an in-memory offset.
@@ -1361,8 +1421,10 @@ describe("persisted projection upgrades", () => {
 				expect(await claims([{ path: root }])).toHaveLength(70);
 				expect(
 					database
-						.query(`SELECT 1 FROM resource_protection_sources
-					WHERE source='receipt' AND source_id!='' AND dirty=1 LIMIT 1`)
+						.query(
+							`SELECT 1 FROM resource_protection_sources
+					WHERE source='receipt' AND source_id!='' AND dirty=1 LIMIT 1`,
+						)
 						.get(),
 				).toBeNull();
 				for (let i = 0; i < paths.length; i++)
@@ -1394,13 +1456,17 @@ describe("persisted projection upgrades", () => {
 					changed = true;
 					if (concurrentChange === "pin") {
 						database
-							.query(`UPDATE resource_protection_sources SET revision=revision+1
-							WHERE source='receipt' AND source_id=?`)
+							.query(
+								`UPDATE resource_protection_sources SET revision=revision+1
+							WHERE source='receipt' AND source_id=?`,
+							)
 							.run(files[0]);
 					} else {
 						database
-							.query(`UPDATE resource_protection_sources SET cursor=?, revision=revision+1
-							WHERE source='receipt' AND source_id=''`)
+							.query(
+								`UPDATE resource_protection_sources SET cursor=?, revision=revision+1
+							WHERE source='receipt' AND source_id=''`,
+							)
 							.run(advanced);
 					}
 				}
@@ -1421,8 +1487,10 @@ describe("persisted projection upgrades", () => {
 			);
 			expect(
 				database
-					.query(`SELECT canonical_path FROM resource_protection_paths
-				WHERE source='receipt' AND source_id=?`)
+					.query(
+						`SELECT canonical_path FROM resource_protection_paths
+				WHERE source='receipt' AND source_id=?`,
+					)
 					.get(files[0]),
 			).toEqual({
 				canonical_path: concurrentChange === "pin" ? join(root, "old-0") : paths[0],
@@ -1452,8 +1520,10 @@ describe("persisted projection upgrades", () => {
 		expect(progress()).toEqual(before);
 		expect(
 			database
-				.query(`SELECT canonical_path FROM resource_protection_paths
-			WHERE source='receipt' AND source_id=?`)
+				.query(
+					`SELECT canonical_path FROM resource_protection_paths
+			WHERE source='receipt' AND source_id=?`,
+				)
 				.get(files[0]),
 		).toEqual({ canonical_path: paths[0] });
 		expect(
@@ -1480,8 +1550,10 @@ describe("persisted projection upgrades", () => {
 		service = createResourceProtectionIndex(database, receipts);
 		const head = () =>
 			database
-				.query(`SELECT cursor, complete FROM resource_protection_sources
-			WHERE source='receipt' AND source_id=''`)
+				.query(
+					`SELECT cursor, complete FROM resource_protection_sources
+			WHERE source='receipt' AND source_id=''`,
+				)
 				.get();
 		const pins = database
 			.query("SELECT * FROM resource_protection_paths WHERE source='receipt'")
@@ -1523,13 +1595,17 @@ describe("persisted projection upgrades", () => {
 		await bootstrap();
 		const file = join(receipts, `${"a".repeat(64)}.json`);
 		database
-			.query(`INSERT INTO resource_protection_sources(source, source_id, dirty)
-			VALUES ('receipt', ?, 0)`)
+			.query(
+				`INSERT INTO resource_protection_sources(source, source_id, dirty)
+			VALUES ('receipt', ?, 0)`,
+			)
 			.run(file);
 		database
-			.query(`INSERT INTO resource_protection_paths
+			.query(
+				`INSERT INTO resource_protection_paths
 			(source, source_id, slot, device_id, canonical_path, claim_json)
-			VALUES ('receipt', ?, 0, 'local', ?, ?)`)
+			VALUES ('receipt', ?, 0, 'local', ?, ?)`,
+			)
 			.run(file, root, "x".repeat(200_000));
 		oldProjection();
 		installResourceProtectionTriggers(database);
@@ -1543,14 +1619,18 @@ describe("persisted projection upgrades", () => {
 		}).toThrow("row budget");
 		expect(
 			database
-				.query(`SELECT dirty FROM resource_protection_sources
-			WHERE source='receipt' AND source_id=?`)
+				.query(
+					`SELECT dirty FROM resource_protection_sources
+			WHERE source='receipt' AND source_id=?`,
+				)
 				.get(file),
 		).toEqual({ dirty: 0 });
 		expect(
 			database
-				.query(`SELECT canonical_path, length(claim_json) AS n FROM resource_protection_paths
-			WHERE source='receipt' AND source_id=?`)
+				.query(
+					`SELECT canonical_path, length(claim_json) AS n FROM resource_protection_paths
+			WHERE source='receipt' AND source_id=?`,
+				)
 				.get(file),
 		).toEqual({ canonical_path: root, n: 200_000 });
 		expect((await service.read([{ path: root }], deadline())).complete).toBe(false);
@@ -1586,8 +1666,10 @@ describe("persisted projection upgrades", () => {
 				);
 			}
 			database
-				.query(`UPDATE resource_protection_sources SET cursor='eof', complete=1
-			WHERE source='receipt' AND source_id=''`)
+				.query(
+					`UPDATE resource_protection_sources SET cursor='eof', complete=1
+			WHERE source='receipt' AND source_id=''`,
+				)
 				.run();
 			await writeFile(
 				join(receipts, `${"0".repeat(64)}.json`),
@@ -1598,8 +1680,10 @@ describe("persisted projection upgrades", () => {
 			installResourceProtectionTriggers(database);
 			const head = () =>
 				database
-					.query(`SELECT cursor, complete FROM resource_protection_sources
-			WHERE source='receipt' AND source_id=''`)
+					.query(
+						`SELECT cursor, complete FROM resource_protection_sources
+			WHERE source='receipt' AND source_id=''`,
+					)
 					.get() as { cursor: string; complete: number };
 			expect(head().cursor.startsWith(receiptProjectionPrefix)).toBe(true);
 			const open = spyOn(fs, "open");
@@ -1608,8 +1692,10 @@ describe("persisted projection upgrades", () => {
 				await service.maintain(deadline());
 				const updated = () =>
 					database
-						.query(`SELECT count(*) AS n FROM resource_protection_paths
-				WHERE source='receipt' AND canonical_path=?`)
+						.query(
+							`SELECT count(*) AS n FROM resource_protection_paths
+				WHERE source='receipt' AND canonical_path=?`,
+						)
 						.get(literal);
 				expect(updated()).toEqual({ n: 64 });
 				const progress = head();
@@ -1656,8 +1742,10 @@ describe("one-time legacy receipt pins", () => {
 			expect(await claims([{ path: root }])).toEqual([]);
 			const shadowKey = treeSnapshotKey("remote-device", path);
 			database
-				.query(`UPDATE resource_protection_paths SET claim_json=?, shadow_key=NULL
-				WHERE source='receipt' AND source_id=?`)
+				.query(
+					`UPDATE resource_protection_paths SET claim_json=?, shadow_key=NULL
+				WHERE source='receipt' AND source_id=?`,
+				)
 				.run(
 					JSON.stringify({
 						kind: "receipt",
@@ -2097,8 +2185,10 @@ describe("bounded protection fact batches", () => {
 					(source === "receipt" && slot === -1);
 				const claim: ResourceClaim = { kind: source, id: `${source}:${slot}`, path: root };
 				database
-					.query(`INSERT INTO resource_protection_paths(source,source_id,slot,device_id,canonical_path,repository_key,claim_json)
-				VALUES(?, 'shared', ?, 'local', ?, ?, ?)`)
+					.query(
+						`INSERT INTO resource_protection_paths(source,source_id,slot,device_id,canonical_path,repository_key,claim_json)
+				VALUES(?, 'shared', ?, 'local', ?, ?, ?)`,
+					)
 					.run(source, slot, root, wanted ? "wanted" : "decoy", JSON.stringify(claim));
 			}
 		}

@@ -1490,12 +1490,7 @@ async function removeLocalPartial(partPath: string, finalPath: string): Promise<
 // ── Persistent transfer task lifecycle ───────────────────────────────────────
 
 export type DeviceTransferTaskStatus =
-	| "queued"
-	| "running"
-	| "paused"
-	| "completed"
-	| "failed"
-	| "cancelled";
+	"queued" | "running" | "paused" | "completed" | "failed" | "cancelled";
 
 interface TransferTaskOperations {
 	statRemote: typeof statRemote;

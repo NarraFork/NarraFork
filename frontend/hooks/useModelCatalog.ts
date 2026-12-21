@@ -9,7 +9,7 @@ import {
 } from "@tanstack/react-query";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { getAuthSnapshot, subscribeAuth } from "../lib/api/client";
-import { type ModelCatalogOptionsInput, modelCatalogApi } from "../lib/api/model-catalog";
+import { modelCatalogApi, type ModelCatalogOptionsInput } from "../lib/api/model-catalog";
 import { narratorWSManager } from "../lib/narrator-ws-manager";
 
 export const modelCatalogKeys = {
@@ -300,10 +300,18 @@ function describe(model: string) {
 }
 
 /** One provider entry's effective fields, their origins and its overrides. */
-export function useModelDescription(model: string | undefined, enabled = true) {
+export function useModelDescription(model: string | undefined, enabled = true, editor = false) {
 	return useQuery({
-		queryKey: modelCatalogKeys.model(model ?? ""),
-		queryFn: () => describe(model as string),
+		queryKey: editor
+			? [...modelCatalogKeys.model(model ?? ""), "editor"]
+			: modelCatalogKeys.model(model ?? ""),
+		queryFn: async () => {
+			if (!model) throw new Error("Missing model");
+			if (!editor) return describe(model);
+			const info = (await modelCatalogApi.describe([model], true)).models[0];
+			if (!info) throw new Error(`No metadata for ${model}`);
+			return info;
+		},
 		enabled: enabled && !!model,
 		staleTime: 30_000,
 	});

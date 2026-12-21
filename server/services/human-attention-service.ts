@@ -9,7 +9,7 @@ import {
 	type SessionQuestionCursor,
 } from "@shared/human-attention";
 import { outlinePlanSubmissionOf } from "@shared/outline-plan-submission";
-import { and, eq, inArray, type SQLWrapper, sql } from "drizzle-orm";
+import { and, eq, inArray, sql, type SQLWrapper } from "drizzle-orm";
 import { db } from "../db";
 import {
 	narratorQuestions,

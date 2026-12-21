@@ -8,7 +8,7 @@ import {
 } from "../components/plugins/PluginContributionStore";
 import type { PluginUiContribution } from "../components/plugins/types";
 import { getToken } from "../lib/api/client";
-import { type PluginUiContributionItem, pluginsApi } from "../lib/api/plugins";
+import { pluginsApi, type PluginUiContributionItem } from "../lib/api/plugins";
 import { pluginKeys } from "./usePlugins";
 
 /** Convert typed backend contribution items into host-owned store records. */
@@ -77,7 +77,7 @@ export function usePluginContributions(
 		},
 	});
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: equal successful snapshots retain data but advance dataUpdatedAt.
+	// equal successful snapshots retain data but advance dataUpdatedAt.
 	useEffect(() => {
 		if (!query.data) return;
 		pluginContributionStore.beginSync();

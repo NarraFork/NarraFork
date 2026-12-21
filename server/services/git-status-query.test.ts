@@ -1,8 +1,8 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import type { GitStatusSummary } from "./git-service";
 import {
-	GitStatusQueryCoordinator,
 	getLocalGitStatusQueryKey,
+	GitStatusQueryCoordinator,
 	localGitStatusScopesOverlap,
 } from "./git-status-query";
 

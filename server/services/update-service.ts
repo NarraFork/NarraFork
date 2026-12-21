@@ -5,10 +5,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
 	chmodSync,
+	constants as fsConstants,
 	copyFileSync,
 	createReadStream,
 	existsSync,
-	constants as fsConstants,
 	lstatSync,
 	mkdirSync,
 	readdirSync,
@@ -23,9 +23,9 @@ import { inArray } from "drizzle-orm";
 import { type GithubPatchStep, MAX_RELEASE_BINARY_BYTES } from "../../shared/release-patch";
 import {
 	isLegacyMirrorSourceIdentity,
-	type PreparedUpdateIdentity,
 	parseRecoveryManifestVersions,
 	parseUpdateSourceIdentity,
+	type PreparedUpdateIdentity,
 	sameUpdateSourceIdentity,
 	type UpdateSourceIdentity,
 } from "../../shared/update-identity";
@@ -63,8 +63,8 @@ import {
 import {
 	downloadGithubBinaryToFile,
 	downloadGithubPatchToFile,
-	GithubUpdateError,
 	githubReleaseUpdater,
+	GithubUpdateError,
 	type UpdateNotesRequest,
 } from "./github-release-update";
 import { getReservedRecoverySourceEpochs } from "./recovery-handoff";

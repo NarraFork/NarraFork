@@ -5,6 +5,7 @@ import { useModelRuntimeSettings } from "../../../hooks/useModels";
 import { runtimeFastModeTiers } from "../interaction/fast-mode-state";
 import {
 	displayReasoningEffort,
+	modelReasoningDefaults,
 	runtimeReasoningEffortSupport,
 } from "../interaction/use-model-selection";
 
@@ -25,13 +26,14 @@ export function useDraftReasoningEffort(model: string): DraftReasoningEffort {
 	});
 	const support = summary ? runtimeReasoningEffortSupport(summary) : undefined;
 	const options = (support?.reasoningEffortOptions ?? []) as readonly ReasoningEffort[];
+	const { desired, legacyModel } = modelReasoningDefaults(
+		settingsData?.agent.defaultReasoningEffort,
+		summary,
+	);
 	return {
 		fastModeTiers: runtimeFastModeTiers(summary),
 		supported: support?.supportsReasoningEffort ?? false,
 		options,
-		defaultEffort: displayReasoningEffort(
-			settingsData?.agent.defaultReasoningEffort || "max",
-			options,
-		),
+		defaultEffort: displayReasoningEffort(desired, options, legacyModel),
 	};
 }

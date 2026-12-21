@@ -13,12 +13,10 @@ const { db, sqlite } = await import("../../db");
 const { closePrefixSnapshotStore } = await import("../narrator-prefix-snapshots");
 const { registerExternalProviderResolver } = await import("../../lib/agent/provider");
 const { settings } = await import("../../lib/settings");
-const { acceptUserMessage, closeNarrator, hasPendingBufferedWork } = await import(
-	"../narrator-session"
-);
-const { activeNarrators, resetActiveUpstreamSession, withNarratorMutationAdmission } = await import(
-	"../narrator-session-state"
-);
+const { acceptUserMessage, closeNarrator, hasPendingBufferedWork } =
+	await import("../narrator-session");
+const { activeNarrators, resetActiveUpstreamSession, withNarratorMutationAdmission } =
+	await import("../narrator-session-state");
 const { getExecutionOwner, getRunControl } = await import("../agent-runtime/ownership");
 const { backgroundOccupancyStore } = await import("../background-occupancy-store");
 const { runCustomCompact } = await import("../narrator-compact");

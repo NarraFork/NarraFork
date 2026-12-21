@@ -368,8 +368,6 @@ describe("PluginProviderSection model area", () => {
 			],
 			hiddenModels: new Set<string>(),
 			onToggleHidden: () => {},
-			modelProtocols: {},
-			onModelProtocolChange: () => {},
 			customModels: [],
 			onCustomModelsChange: () => {},
 			...overrides,

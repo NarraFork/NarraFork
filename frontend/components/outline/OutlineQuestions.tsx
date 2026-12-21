@@ -15,13 +15,13 @@ import {
 import { ApiError } from "../../lib/api";
 import type { AttentionDecisionEvents } from "../narrator/question/GlobalQuestionInbox";
 import { OpenInOutline } from "./OpenInOutline";
-import { OutlineDigestRow } from "./OutlineDigestRow";
-import { PendingDetail } from "./OutlinePendingPanel";
 import {
 	type OutlineAnswerDraft,
 	outlineAnswerInput,
 	useOutlineAnswerDrafts,
 } from "./outline-answer-draft";
+import { OutlineDigestRow } from "./OutlineDigestRow";
+import { PendingDetail } from "./OutlinePendingPanel";
 
 type Translate = ReturnType<typeof useTranslation>["t"];
 
@@ -105,7 +105,7 @@ function QuestionCard({
 							<Stack gap="xs">
 								{q.options.map((option, i) => (
 									<Radio
-										// biome-ignore lint/suspicious/noArrayIndexKey: options are positional
+										// options are positional
 										key={i}
 										size="sm"
 										value={String(i + 1)}

@@ -24,8 +24,8 @@ import { isClearedToolOutput } from "@shared/storage-retention";
 import type { SubagentNestedSummary } from "@shared/subagent-nested";
 import type { SubagentToolInputSummary } from "@shared/subagent-tool-summary";
 import {
-	type AnyColumn,
 	and,
+	type AnyColumn,
 	asc,
 	desc,
 	eq,
@@ -107,9 +107,9 @@ import {
 	loadModelHistorySource,
 } from "./agent-runtime/model-history-source";
 import {
+	attachAwaitAgentNarratorIds,
 	AWAIT_AGENT_RESOLVED_FIELD,
 	type AwaitAgentResolution,
-	attachAwaitAgentNarratorIds,
 	resolveAwaitAgentIdsForToolCalls,
 } from "./await-agent-resolution";
 import { liveCompactProgress } from "./compact-live-state";
@@ -123,8 +123,8 @@ import {
 	withRetiredBlocks,
 } from "./narrator-block-sync";
 import {
-	MAX_BLOCK_DELETE_ELEMENTS,
 	materializeTargets,
+	MAX_BLOCK_DELETE_ELEMENTS,
 	resolveBlockTargets,
 	targetElements,
 } from "./narrator-block-targets";
@@ -1958,11 +1958,11 @@ function attachMessageSeqs<T extends { id: string }>(
  * Messages with parentToolUseId are nested under the message whose
  * toolCalls contains the matching toolUseId.
  */
-// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+// dynamic JSON structure
 function buildMessageTree(flatMessages: any[]): any[] {
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	const cloned = flatMessages.map((msg) => ({ ...msg, children: [] as any[] }));
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	const toolUseIdToMsg = new Map<string, any>();
 	for (const msg of cloned) {
 		if (msg.toolCalls) {
@@ -1971,7 +1971,7 @@ function buildMessageTree(flatMessages: any[]): any[] {
 			}
 		}
 	}
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	const topLevel: any[] = [];
 	for (const msg of cloned) {
 		if (msg.parentToolUseId && toolUseIdToMsg.has(msg.parentToolUseId)) {
@@ -1984,7 +1984,7 @@ function buildMessageTree(flatMessages: any[]): any[] {
 }
 
 /** Collect all toolUseIds from a set of messages (for iterative child fetching) */
-// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+// dynamic JSON structure
 function collectToolUseIds(messages: any[]): string[] {
 	const ids: string[] = [];
 	for (const msg of messages) {
@@ -2005,7 +2005,7 @@ const SUBAGENT_TOOL_NAMES = new Set(["Agent", "Task", "Send"]);
  * These are the ones whose children may be omitted + lazy-loaded; children of
  * any other tool call (rare/legacy) are always inlined.
  */
-// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+// dynamic JSON structure
 function collectSubagentToolUseIds(messages: any[]): string[] {
 	const ids: string[] = [];
 	for (const msg of messages) {
@@ -2195,7 +2195,7 @@ function combineOrConditions(conditions: SQL<unknown>[]): SQL<unknown> | undefin
  * and the exact-layout page want very different budgets, and an ambient default
  * is how a high-frequency channel silently inflates.
  */
-// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+// dynamic JSON structure
 export function truncateJson(val: any, maxLen: number = DEFAULT_TOOL_IO_BUDGET): any {
 	if (val === null || val === undefined) return val;
 	// A small (broadcast) budget must not be overridden by the larger markdown
@@ -2247,7 +2247,7 @@ const SPEC_TASKS_URI = "spec://tasks.json";
  * pending taskReflection window, before the completed output carries the parsed
  * task metadata. tasks.json is small by design, so keeping the full input is cheap.
  */
-// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+// dynamic JSON structure
 function isSpecTasksInput(toolName: string, input: any): boolean {
 	if (toolName !== "Write" && toolName !== "Edit") return false;
 	if (!input || typeof input !== "object") return false;
@@ -2289,7 +2289,7 @@ export function latestToolCallAttempts<
 	return [...selected.values()];
 }
 
-// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+// dynamic JSON structure
 export function truncateToolIO(tree: any[], maxLen = DEFAULT_TOOL_IO_BUDGET): any[] {
 	return tree.map((msg) => {
 		const toolCalls = msg.toolCalls ? latestToolCallAttempts(msg.toolCalls) : msg.toolCalls;
@@ -2305,7 +2305,7 @@ export function truncateToolIO(tree: any[], maxLen = DEFAULT_TOOL_IO_BUDGET): an
 						),
 					}
 				: {}),
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+			// dynamic JSON structure
 			toolCalls: toolCalls?.map((tc: any) => {
 				if (isClearedToolOutput(tc.outputJson))
 					return toolCallWithExecutionTargets({ ...tc, inputJson: null });
@@ -2324,7 +2324,7 @@ export function truncateToolIO(tree: any[], maxLen = DEFAULT_TOOL_IO_BUDGET): an
 	});
 }
 
-// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+// dynamic JSON structure
 export function enrichToolUseBlocks(tree: any[]): any[] {
 	return tree.map((original) => {
 		const msg = original.toolCalls?.some((tc: { outputJson?: unknown }) =>
@@ -2340,11 +2340,11 @@ export function enrichToolUseBlocks(tree: any[]): any[] {
 		if (!msg.toolCalls?.length || !Array.isArray(msg.contentJson)) {
 			return msg.children?.length ? { ...msg, children: enrichToolUseBlocks(msg.children) } : msg;
 		}
-		// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+		// dynamic JSON structure
 		const tcMap = new Map<string, any>(
 			latestToolCallAttempts(msg.toolCalls).map((tc) => [tc.toolUseId, tc]),
 		);
-		// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+		// dynamic JSON structure
 		const enrichedContent = msg.contentJson.map((block: any) => {
 			if (block.type !== "tool_use") return block;
 			const tc = tcMap.get(block.id);
@@ -2427,7 +2427,7 @@ export function enrichToolUseBlocks(tree: any[]): any[] {
  * several call sites do `msg.toolCalls?.find(...)` / `Array.isArray(msg.toolCalls)`,
  * and an empty array keeps every one of those a well-typed no-op.
  */
-// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+// dynamic JSON structure
 export function stripRedundantToolCallRows(tree: any[]): any[] {
 	return tree.map((msg) => {
 		const hasRows = Array.isArray(msg.toolCalls) && msg.toolCalls.length > 0;
@@ -2484,9 +2484,9 @@ export function stripRedundantToolCallRows(tree: any[]): any[] {
  * `stripRedundantToolCallRows` is: the real value must survive on every path that
  * feeds history back to a provider.
  */
-// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+// dynamic JSON structure
 export function stripProviderMetadata(tree: any[]): any[] {
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	const stripBlock = (block: any) => {
 		const providerMetadata = block?.providerMetadata;
 		if (!providerMetadata || typeof providerMetadata !== "object") return block;
@@ -3412,7 +3412,7 @@ async function readHistoryWindow(
  * is the overwhelmingly common case.
  */
 async function resolveAwaitAgentIdsForMessages(
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+	// dynamic JSON structure
 	messages: any[],
 ): Promise<Map<string, AwaitAgentResolution>> {
 	const candidates: Array<{
@@ -5592,7 +5592,7 @@ const narratorMessageQueriesUnlocked = {
 		if (
 			msg.role !== "system" ||
 			!Array.isArray(msg.contentJson) ||
-			// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON structure
+			// dynamic JSON structure
 			!(msg.contentJson as any[]).some((b: any) => b.type === "error")
 		) {
 			throw new ValidationError("Message is not an error notice");

@@ -23,14 +23,13 @@ import {
 	GIT_STATUS_PAGE_RAW_MAX_CHARS,
 	GitStatusPageError,
 	type GitStatusPageScope,
+	gitStatusPageScopesOverlap,
 	type GitStatusPageSource,
+	gitStatusPageSourceIdentity,
 	type GitStatusPageWorkerInput,
 	type GitStatusPageWorkerOutput,
 	type GitStatusPageWorkerValue,
-	gitStatusPageScopesOverlap,
-	gitStatusPageSourceIdentity,
 } from "./git-status-page-protocol";
-
 import { validateGitStatusPageStatsQuery } from "./git-status-page-stats";
 
 export type {

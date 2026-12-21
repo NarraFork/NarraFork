@@ -34,9 +34,8 @@ const { aclGrants, narrators, projects, projectTeams, teamWorkEvents, teamWorkIt
 const { generateId } = await import("../../lib/id");
 const { narratorService } = await import("../../services/narrator-service");
 const { drainNarratorPurge } = await import("../../services/narrator-purge");
-const { createTeam, readTeamBrief, startTeamStatusSync } = await import(
-	"../../services/teams/team-service"
-);
+const { createTeam, readTeamBrief, startTeamStatusSync } =
+	await import("../../services/teams/team-service");
 const { runAsTeamStatusActor } = await import("../../services/teams/team-records");
 const { isGitWorkTree, teamGit } = await import("../../services/teams/team-git");
 const { resetProjectIndexStateForTests } = await import("../../services/project-index");

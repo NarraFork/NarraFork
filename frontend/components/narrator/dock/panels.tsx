@@ -19,7 +19,6 @@ import { Badge, Box, Button, Center, Loader, Stack, Text } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import type { FileReferenceEditorSelection, FileTarget } from "@shared/file-reference";
 import {
-	IconChartDots,
 	IconFileText,
 	IconFlask,
 	IconFolder,
@@ -73,8 +72,8 @@ import {
 	useDockviewPanelVisible,
 } from "../narrator-panel-visibility";
 import {
-	type FilePanelParams,
 	filePanelBaseName,
+	type FilePanelParams,
 	filePanelResourceId,
 	type KnowledgePanelParams,
 	type NarratorBoundPanelParams,
@@ -84,8 +83,8 @@ import {
 	type UiPreviewPanelParams,
 } from "../panels/panel-kind";
 import { usePanelCompact, usePanelGeometryReady, usePanelHeaderDrag } from "../panels/shared";
-import { ToolPanelHeader } from "../panels/ToolPanelHeader";
 import { fitTeamAttentionHeight, fitWidePanelHeight } from "../panels/tool-placement";
+import { ToolPanelHeader } from "../panels/ToolPanelHeader";
 import { toolEditReferenceKey } from "../tool-call/tool-edit-reference";
 import type { NarratorDockPanelType } from "./dock-panel-types";
 import { FocusChatSlot } from "./FocusChatHost";
@@ -106,11 +105,6 @@ const BackgroundTasksPanel = lazy(() =>
 );
 const BrowserPanel = lazy(() =>
 	import("../browser/BrowserPanel").then((m) => ({ default: m.BrowserPanel })),
-);
-// Deliberately lazy: the panel mounts a same-origin iframe whose editor bundle is tens of
-// megabytes, so it must never join the first-screen graph.
-const DrawioPanel = lazy(() =>
-	import("../drawio/DrawioPanel").then((m) => ({ default: m.DrawioPanel })),
 );
 const SpecPanel = lazy(() => import("../spec/SpecPanel").then((m) => ({ default: m.SpecPanel })));
 const AppearancePanel = lazy(() =>
@@ -222,7 +216,7 @@ export function ToolPanelShell({
 	actions?: React.ReactNode;
 	// Params-agnostic on purpose: the shell only touches `api` (drag + close), and
 	// secondary panels carry different param shapes (narrator-bound, file, …).
-	// biome-ignore lint/suspicious/noExplicitAny: shell is params-agnostic
+	// shell is params-agnostic
 	props: IDockviewPanelProps<any>;
 	subjectId: string;
 	/**
@@ -282,7 +276,7 @@ function ChatDockPanel(props: IDockviewPanelProps<NarratorBoundPanelParams>) {
 	const { ref, geometryReady } = usePanelGeometryReady(compactRef);
 	const onHeaderPointerDown = usePanelHeaderDrag(props, narratorId);
 	const { data: narratorData } = useNarrator(narratorId);
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic JSON entity
+	// dynamic JSON entity
 	const narratorTitle = (narratorData as any)?.title as string | undefined;
 
 	useLayoutEffect(() => {
@@ -351,7 +345,7 @@ export function SubagentSessionPanelContent({
 	const { data: narrator } = useNarrator(subagentNarratorId);
 	const recentTabsScope = useRecentTabsScope();
 	const { data: userPrefs, isLoading: userPrefsLoading } = useUserPreferences();
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic narrator entity
+	// dynamic narrator entity
 	const narratorData = narrator as any;
 	const title = (narratorData?.title as string | undefined)?.trim() || "Subagent";
 	const traits = Array.isArray(narratorData?.traits) ? (narratorData.traits as string[]) : [];
@@ -533,7 +527,7 @@ export function DetailsDockPanel(props: IDockviewPanelProps<NarratorBoundPanelPa
 
 	// Status badge is a small control → hoisted into the shell header. The
 	// narrator comes from the published details props (same source the panel uses).
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic narrator entity
+	// dynamic narrator entity
 	const status = (detailsProps?.narrator as any)?.status as string | undefined;
 	const statusLabel = status
 		? ((): string => {
@@ -700,66 +694,6 @@ export function BrowserDockPanel(props: IDockviewPanelProps<NarratorBoundPanelPa
 					narratorId={narratorId}
 					sessionCount={dock?.browserInfo.sessionCount}
 					visualChange={dock?.browserInfo.visualChange}
-					chromeless
-				/>
-			</LazyPanelBoundary>
-		</ToolPanelShell>
-	);
-}
-
-export function DrawioDockPanel(props: IDockviewPanelProps<NarratorBoundPanelParams>) {
-	const { t } = useTranslation("narrator");
-	const dock = useNarratorDockContext();
-	// Live context is the source of truth (see ChatDockPanel note).
-	const narratorId = dock?.narratorId ?? props.params.narratorId;
-
-	useLayoutEffect(() => {
-		const title = t("drawio.title");
-		if (title && title !== props.api.title) {
-			props.api.setTitle(title);
-		}
-	}, [t, props.api]);
-
-	// The canvas a panel shows is per-panel, not global: two tabs may sit on two
-	// different diagrams, so the subject id comes from this panel's own params.
-	const [sessionId, setSessionId] = useState<string | null>(props.params.drawioSessionId ?? null);
-	useEffect(() => {
-		setSessionId(props.params.drawioSessionId ?? null);
-	}, [props.params.drawioSessionId]);
-
-	const handleSelectSession = useCallback(
-		(nextSessionId: string) => {
-			setSessionId(nextSessionId);
-			props.api.updateParameters({ drawioSessionId: nextSessionId });
-		},
-		[props.api],
-	);
-
-	const handleSessionClosed = useCallback(
-		(closedId: string) => {
-			setSessionId((current) => {
-				if (current !== closedId) return current;
-				props.api.updateParameters({ drawioSessionId: undefined });
-				return null;
-			});
-		},
-		[props.api],
-	);
-
-	return (
-		<ToolPanelShell
-			title={t("drawio.title")}
-			icon={<IconChartDots size={16} color="var(--mantine-color-grape-5)" />}
-			props={props}
-			subjectId={sessionId ?? "__drawio__"}
-			detachKind="drawio"
-		>
-			<LazyPanelBoundary>
-				<DrawioPanel
-					narratorId={narratorId}
-					sessionId={sessionId}
-					onSelectSession={handleSelectSession}
-					onSessionClosed={handleSessionClosed}
 					chromeless
 				/>
 			</LazyPanelBoundary>
@@ -1521,7 +1455,7 @@ export function TeamItemDockPanel(props: IDockviewPanelProps<TeamItemPanelParams
 /** Component registry passed to <DockviewSurface components={...} />. */
 export const narratorDockComponents: Record<
 	NarratorDockPanelType,
-	// biome-ignore lint/suspicious/noExplicitAny: dockview panel registry is heterogeneous
+	// dockview panel registry is heterogeneous
 	React.FunctionComponent<IDockviewPanelProps<any>>
 > = {
 	chat: ChatDockPanel,
@@ -1530,7 +1464,6 @@ export const narratorDockComponents: Record<
 	spec: SpecDockPanel,
 	git: GitDockPanel,
 	browser: BrowserDockPanel,
-	drawio: DrawioDockPanel,
 	tasks: TasksDockPanel,
 	search: SearchDockPanel,
 	userchat: UserChatDockPanel,

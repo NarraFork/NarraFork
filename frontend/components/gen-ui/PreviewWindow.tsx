@@ -21,13 +21,13 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import type { PreviewWindowDescriptor } from "../window/panel-window";
-import { PreviewSurface } from "./PreviewSurface";
 import {
-	type PreviewIdentity,
-	type PreviewTarget,
 	previewFileTitle,
+	type PreviewIdentity,
 	previewIdentity,
+	type PreviewTarget,
 } from "./preview-target";
+import { PreviewSurface } from "./PreviewSurface";
 
 type PreviewResult = PreviewTarget | "unavailable" | "formEnded";
 

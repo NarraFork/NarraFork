@@ -18,8 +18,8 @@ import {
 	type AttentionEntry,
 	type RowTone,
 	type StatusPart,
-	type StatusTone,
 	statusSentence,
+	type StatusTone,
 	waitingToolKey,
 } from "../teams/team-page-model";
 

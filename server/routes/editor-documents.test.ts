@@ -148,32 +148,32 @@ test("revoked browser DELETE cannot drain an in-flight metadata owner; fixture d
 	}
 });
 
-test.each([
-	"failure",
-	"timeout",
-] as const)("fixture service drain reports %s without freeing its active owner", async (mode) => {
-	const response = await request(base(), "POST", { path, origin: "legacy", protocol: "raw-v2" });
-	const doc = (await response.json()) as EditorDocumentDescriptor;
-	const opened = await request(`${base()}/${doc.docId}/raw-reads`, "POST", {
-		versionHandle: doc.versionHandle,
-	});
-	expect(opened.status).toBe(200);
-	const failure = new Error("fixture close ACK unavailable");
-	const close = spyOn(service, "dispose").mockImplementation(() =>
-		mode === "failure" ? Promise.reject(failure) : new Promise(() => {}),
-	);
-	try {
-		if (mode === "failure") await expect(drainNativeEditorService(service)).rejects.toBe(failure);
-		else
-			await expect(drainNativeEditorService(service, Date.now())).rejects.toThrow(
-				"cleanup did not settle",
-			);
-		expect(close).toHaveBeenCalledTimes(1);
-		expect(service.diagnostics.streams).toMatchObject({ active: 1, streams: 1 });
-	} finally {
-		close.mockRestore();
-	}
-});
+test.each(["failure", "timeout"] as const)(
+	"fixture service drain reports %s without freeing its active owner",
+	async (mode) => {
+		const response = await request(base(), "POST", { path, origin: "legacy", protocol: "raw-v2" });
+		const doc = (await response.json()) as EditorDocumentDescriptor;
+		const opened = await request(`${base()}/${doc.docId}/raw-reads`, "POST", {
+			versionHandle: doc.versionHandle,
+		});
+		expect(opened.status).toBe(200);
+		const failure = new Error("fixture close ACK unavailable");
+		const close = spyOn(service, "dispose").mockImplementation(() =>
+			mode === "failure" ? Promise.reject(failure) : new Promise(() => {}),
+		);
+		try {
+			if (mode === "failure") await expect(drainNativeEditorService(service)).rejects.toBe(failure);
+			else
+				await expect(drainNativeEditorService(service, Date.now())).rejects.toThrow(
+					"cleanup did not settle",
+				);
+			expect(close).toHaveBeenCalledTimes(1);
+			expect(service.diagnostics.streams).toMatchObject({ active: 1, streams: 1 });
+		} finally {
+			close.mockRestore();
+		}
+	},
+);
 
 test("raw-v2 streams exact BOM bytes, has separate cache/hash domain and rejects all v1 writes", async () => {
 	await writeFile(path, "\ufeffone\r\ntwo\rthree\n\ufeff");
@@ -762,24 +762,24 @@ describe("fs preview bounded panel reads", () => {
 			).status,
 		).toBe(403);
 	});
-	test.each([
-		"editor-transfers",
-		"editor-native",
-		"editor-native-operations",
-	])("lexical %s paths and canonical aliases are forbidden", async (directory) => {
-		const { mkdir } = await import("node:fs/promises");
-		const secretRoot = join(narraforkDir, directory, generateId());
-		const secret = join(secretRoot, "private.txt");
-		await mkdir(secretRoot, { recursive: true });
-		await writeFile(secret, "private key");
-		const alias = join(root, "secret-alias.txt");
-		await symlink(secret, alias);
-		for (const endpoint of ["panel-info", "panel-page"])
-			for (const target of [secret, alias])
-				expect(
-					(await request(`/api/fs/${endpoint}?path=${encodeURIComponent(target)}&offset=0`)).status,
-				).toBe(403);
-	});
+	test.each(["editor-transfers", "editor-native", "editor-native-operations"])(
+		"lexical %s paths and canonical aliases are forbidden",
+		async (directory) => {
+			const { mkdir } = await import("node:fs/promises");
+			const secretRoot = join(narraforkDir, directory, generateId());
+			const secret = join(secretRoot, "private.txt");
+			await mkdir(secretRoot, { recursive: true });
+			await writeFile(secret, "private key");
+			const alias = join(root, "secret-alias.txt");
+			await symlink(secret, alias);
+			for (const endpoint of ["panel-info", "panel-page"])
+				for (const target of [secret, alias])
+					expect(
+						(await request(`/api/fs/${endpoint}?path=${encodeURIComponent(target)}&offset=0`))
+							.status,
+					).toBe(403);
+		},
+	);
 	test("preview metadata is stat-only and remote/over-limit pages are refused", async () => {
 		const stat = spyOn(LocalBackend.prototype, "statFile").mockResolvedValue({
 			isFile: true,
@@ -985,25 +985,25 @@ describe("legacy bounded panel reads", () => {
 });
 
 describe("editor HTTP identity, small metadata and policies", () => {
-	test.each([
-		"legacy",
-		"reference",
-	])("project session without explicit cwd can open and save a relative %s source", async (origin) => {
-		bindProject();
-		const response = await request(base(), "POST", {
-			path: "test.txt",
-			origin,
-			deviceId: "local",
-		});
-		expect(response.status).toBe(200);
-		const doc = (await response.json()) as EditorDocumentDescriptor;
-		expect(doc.target.path).toBe(path);
-		const { url } = await seal(doc);
-		const saved = await request(`${url}/commit`, "POST", {});
-		expect(saved.status).toBe(200);
-		expect(await saved.json()).toMatchObject({ status: "saved" });
-		expect(await readFile(path, "utf8")).toBe("new\r\n");
-	});
+	test.each(["legacy", "reference"])(
+		"project session without explicit cwd can open and save a relative %s source",
+		async (origin) => {
+			bindProject();
+			const response = await request(base(), "POST", {
+				path: "test.txt",
+				origin,
+				deviceId: "local",
+			});
+			expect(response.status).toBe(200);
+			const doc = (await response.json()) as EditorDocumentDescriptor;
+			expect(doc.target.path).toBe(path);
+			const { url } = await seal(doc);
+			const saved = await request(`${url}/commit`, "POST", {});
+			expect(saved.status).toBe(200);
+			expect(await saved.json()).toMatchObject({ status: "saved" });
+			expect(await readFile(path, "utf8")).toBe("new\r\n");
+		},
+	);
 	test("explicit narrator cwd takes precedence over the project directory", async () => {
 		bindProject({ cwd: root, gitPath: testEnvironment.isolatedHome });
 		const response = await request(base(), "POST", {

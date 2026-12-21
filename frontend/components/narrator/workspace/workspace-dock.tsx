@@ -62,8 +62,8 @@ import {
 	type KnowledgeEntryScope,
 	nextHighlightRequestId,
 	PANEL_DEFAULT_TITLE,
-	type UiPreviewPanelParams,
 	uiPreviewPanelId,
+	type UiPreviewPanelParams,
 } from "../panels/panel-kind";
 import { normalizeUiPreviewPanelParams } from "../panels/ui-preview";
 import type { ToolEditReference } from "../tool-call/tool-edit-reference";

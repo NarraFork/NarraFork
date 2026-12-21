@@ -88,7 +88,7 @@ function statementsOf(sql: string): Statement[] {
 	const statements: Statement[] = [];
 	let tokens: Token[] = [];
 	const deadline = performance.now() + 5000;
-	for (let offset = 0; offset < sql.length; ) {
+	for (let offset = 0; offset < sql.length;) {
 		if ((offset & 1023) === 0 && performance.now() > deadline)
 			throw new Error("Migration parse deadline exceeded");
 		const start = offset;

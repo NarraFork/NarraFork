@@ -286,18 +286,18 @@ test("confirmed repair runs once, disables repeats and closes modal with retry t
 	expect(toast).toHaveBeenCalledWith({ color: "green", message: "dataDirectorySecurity.success" });
 });
 
-test.each([
-	"restricted",
-	"unavailable",
-] as const)("repair returning %s keeps warning", async (status) => {
-	repair.mockResolvedValue({ status, canRepair: false });
-	await render();
-	await openModal();
-	await click("repair");
-	expect(document.body.textContent).toContain("repairFailed");
-	expect(document.body.textContent).toContain("manual");
-	expect(toast).not.toHaveBeenCalled();
-});
+test.each(["restricted", "unavailable"] as const)(
+	"repair returning %s keeps warning",
+	async (status) => {
+		repair.mockResolvedValue({ status, canRepair: false });
+		await render();
+		await openModal();
+		await click("repair");
+		expect(document.body.textContent).toContain("repairFailed");
+		expect(document.body.textContent).toContain("manual");
+		expect(toast).not.toHaveBeenCalled();
+	},
+);
 
 test("HTTP repair failure remains visible without disclosing raw errors", async () => {
 	repair.mockRejectedValue(new Error("/secret/error"));

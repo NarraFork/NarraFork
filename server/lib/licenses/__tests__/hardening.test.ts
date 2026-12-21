@@ -147,21 +147,18 @@ describe("extra-entry file paths cannot escape licenses/extra/", () => {
 });
 
 describe("license identifiers cannot reach Object.prototype", () => {
-	test.each([
-		["constructor"],
-		["toString"],
-		["hasOwnProperty"],
-		["__proto__"],
-		["valueOf"],
-	])("%s is not a template", (license) => {
-		// `TEMPLATES[license]` used to resolve through the prototype chain: for
-		// "constructor" it returned a *function*, which is truthy, so the code went on
-		// to call `template.replaceAll` and threw a TypeError. That escaped
-		// `scanLicenseManifest` entirely — a 500 on /api/licenses in development, and
-		// an uncaught exception aborting the cross-platform build.
-		expect(hasSpdxTemplate(license)).toBe(false);
-		expect(renderSpdxTemplate(license, "X")).toBeNull();
-	});
+	test.each([["constructor"], ["toString"], ["hasOwnProperty"], ["__proto__"], ["valueOf"]])(
+		"%s is not a template",
+		(license) => {
+			// `TEMPLATES[license]` used to resolve through the prototype chain: for
+			// "constructor" it returned a *function*, which is truthy, so the code went on
+			// to call `template.replaceAll` and threw a TypeError. That escaped
+			// `scanLicenseManifest` entirely — a 500 on /api/licenses in development, and
+			// an uncaught exception aborting the cross-platform build.
+			expect(hasSpdxTemplate(license)).toBe(false);
+			expect(renderSpdxTemplate(license, "X")).toBeNull();
+		},
+	);
 
 	test('a dependency declaring license "constructor" does not abort the scan', () => {
 		// The end-to-end shape: the field is whatever a third-party publisher wrote, so
@@ -232,7 +229,7 @@ describe("dual-license drift detection compares whole identifiers", () => {
 		// Unchanged behaviour, pinned so the tokenizing fix cannot quietly promote a
 		// dev-only untidiness into a release blocker.
 		const problems: LicenseProblem[] = [];
-		resolveSelectedLicense("@biomejs/biome", "MIT-0 OR Apache-2.0", problems, "development");
+		resolveSelectedLicense("type-fest", "MIT-0 OR CC0-1.0", problems, "development");
 		expect(problems.map((problem) => problem.severity)).toEqual(["warn"]);
 	});
 });

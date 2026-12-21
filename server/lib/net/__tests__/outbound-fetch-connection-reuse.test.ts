@@ -57,7 +57,9 @@ async function startSilentServer(): Promise<{ url: string; connections: () => nu
 	const server: Server = createServer((socket) => {
 		connectionCount++;
 		socket.on("error", () => {});
-		// Deliberately never writes a response and never closes.
+		// Consume the request so Bun 1.5 sees the client's FIN during teardown.
+		// The peer still never writes a response or initiates a close.
+		socket.resume();
 	});
 	await new Promise<void>((resolve, reject) => {
 		server.once("error", reject);

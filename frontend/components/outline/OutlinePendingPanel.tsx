@@ -40,7 +40,7 @@ import {
 	useOutlineLock,
 	useOutlinePendingDetail,
 } from "../../hooks/useOutline";
-import { ApiError, api } from "../../lib/api";
+import { api, ApiError } from "../../lib/api";
 import { formatSmartTime } from "../../lib/format";
 import type { AttentionDecisionEvents } from "../narrator/question/GlobalQuestionInbox";
 import classes from "./Outline.module.css";

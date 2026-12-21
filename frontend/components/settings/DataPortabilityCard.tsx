@@ -26,6 +26,7 @@ import { useMutation } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "../../lib/api";
+import { describeApiError } from "../../lib/api-error";
 import type {
 	ClearResult,
 	ClearTarget,
@@ -35,7 +36,6 @@ import type {
 	TransferSelection,
 } from "../../lib/api/storage-transfer";
 import { ALL_DATA_KINDS } from "../../lib/api/storage-transfer";
-import { describeApiError } from "../../lib/api-error";
 import { useConfirmDialog } from "../common/confirm-dialog-context";
 import { StepUpFields, useStepUpFields } from "./StepUpFields";
 

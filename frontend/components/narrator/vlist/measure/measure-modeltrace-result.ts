@@ -76,18 +76,16 @@ export function prepareModelTraceResult(data: ModelTraceResultBlock): ModelTrace
 		}
 	}
 	const sampleProgress = Array.isArray(data.sampleProgress)
-		? data.sampleProgress.slice(0, MODELTRACE_LAYOUT.maxSamples).map(
-				(slot): SampleProgress => ({
-					state: slot && SAMPLE_STATES.has(slot.state) ? slot.state : "pending",
-					attempt:
-						typeof slot?.attempt === "number" &&
-						Number.isSafeInteger(slot.attempt) &&
-						slot.attempt > 0
-							? slot.attempt
-							: undefined,
-					text: typeof slot?.text === "string" ? slot.text.slice(0, 500) : undefined,
-				}),
-			)
+		? data.sampleProgress.slice(0, MODELTRACE_LAYOUT.maxSamples).map((slot): SampleProgress => ({
+				state: slot && SAMPLE_STATES.has(slot.state) ? slot.state : "pending",
+				attempt:
+					typeof slot?.attempt === "number" &&
+					Number.isSafeInteger(slot.attempt) &&
+					slot.attempt > 0
+						? slot.attempt
+						: undefined,
+				text: typeof slot?.text === "string" ? slot.text.slice(0, 500) : undefined,
+			}))
 		: undefined;
 	return {
 		type: "modeltrace_result",

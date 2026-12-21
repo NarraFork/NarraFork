@@ -4,12 +4,12 @@ import { eq } from "drizzle-orm";
 import { cleanDb, readTestMessageContent } from "../../../tests/setup";
 import {
 	backgroundTasks,
-	narratorBufferedMessages as mailbox,
-	narratorMessages as messages,
 	narratorBlocks,
+	narratorBufferedMessages as mailbox,
+	narratorMessageRefs as refs,
+	narratorMessages as messages,
 	narrators,
 	runtimePublicationOutbox as outbox,
-	narratorMessageRefs as refs,
 } from "../../db/schema";
 import * as workerRead from "../../db/worker-read";
 import * as pool from "../../lib/db-worker/pool";

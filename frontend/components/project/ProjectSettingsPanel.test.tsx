@@ -161,7 +161,7 @@ describe("ordinary entry points", () => {
 						activity: new Map(),
 						attention: { isError: false, hasNextPage: false },
 						isLoading: false,
-						// biome-ignore lint/suspicious/noExplicitAny: only the fields the view reads
+						// only the fields the view reads
 					} as any
 				}
 			/>,
@@ -175,25 +175,28 @@ describe("ordinary entry points", () => {
 	test.each([
 		["model_unavailable", "status.narratorModelUnavailable"],
 		["quota_exhausted", "status.narratorQuotaExhausted"],
-	])("list status %s retains a distinct accessible label on desktop and mobile", (substatus, label) => {
-		const html = render(
-			<NarratorListCard
-				variant="active"
-				narrator={{
-					id: "status-session",
-					title: "Status session",
-					status: "waiting",
-					substatus: [substatus],
-					createdAt: "2026-01-01T00:00:00Z",
-				}}
-				localQuery=""
-				defaultModelValue="model"
-				onOpen={() => {}}
-				onArchive={() => {}}
-			/>,
-		);
-		expect(html.split(`aria-label="${label}"`).length - 1).toBe(2);
-	});
+	])(
+		"list status %s retains a distinct accessible label on desktop and mobile",
+		(substatus, label) => {
+			const html = render(
+				<NarratorListCard
+					variant="active"
+					narrator={{
+						id: "status-session",
+						title: "Status session",
+						status: "waiting",
+						substatus: [substatus],
+						createdAt: "2026-01-01T00:00:00Z",
+					}}
+					localQuery=""
+					defaultModelValue="model"
+					onOpen={() => {}}
+					onArchive={() => {}}
+				/>,
+			);
+			expect(html.split(`aria-label="${label}"`).length - 1).toBe(2);
+		},
+	);
 	test("project and legacy chapter routes have no destructive mutations or canvas mounts", () => {
 		for (const path of [
 			"../../routes/projects/$projectId.tsx",

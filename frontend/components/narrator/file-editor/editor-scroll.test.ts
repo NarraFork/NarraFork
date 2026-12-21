@@ -135,18 +135,19 @@ function fixture(scale = 1) {
 }
 
 describe("editor scroll boundary (Monaco migration)", () => {
-	test.each([
-		1, 0.7, 1.5,
-	])("scrolls internally and repeated centering is stable at scale %s", (scale) => {
-		const f = fixture(scale);
-		expect(f.reads).toBe(0);
-		expect(revealMonacoPosition(f.view, f.host, { lineNumber: 1, column: 1 })).toBe(true);
-		expect(f.top).toBeCloseTo(210);
-		expect(f.left).toBeCloseTo(200 + 12 / scale);
-		revealMonacoPosition(f.view, f.host, { lineNumber: 1, column: 1 });
-		expect(f.top).toBeCloseTo(210);
-		expect(f.left).toBeCloseTo(200 + 12 / scale);
-	});
+	test.each([1, 0.7, 1.5])(
+		"scrolls internally and repeated centering is stable at scale %s",
+		(scale) => {
+			const f = fixture(scale);
+			expect(f.reads).toBe(0);
+			expect(revealMonacoPosition(f.view, f.host, { lineNumber: 1, column: 1 })).toBe(true);
+			expect(f.top).toBeCloseTo(210);
+			expect(f.left).toBeCloseTo(200 + 12 / scale);
+			revealMonacoPosition(f.view, f.host, { lineNumber: 1, column: 1 });
+			expect(f.top).toBeCloseTo(210);
+			expect(f.left).toBeCloseTo(200 + 12 / scale);
+		},
+	);
 	test("clipped ancestors change centering bounds but are never themselves scrolled", () => {
 		const f = fixture();
 		f.clip();

@@ -422,14 +422,12 @@ describe("tasks in progress nobody holds", () => {
 				actor: { kind: "agent", id: narratorId },
 				narratorId,
 				responsibleUserId: null,
-				ops: [1, 2, 3, 4].map(
-					(i): OutlineOp => ({
-						op: "insert",
-						parent: null,
-						content: `legacy ${i}`,
-						task: { status: "doing" },
-					}),
-				),
+				ops: [1, 2, 3, 4].map((i): OutlineOp => ({
+					op: "insert",
+					parent: null,
+					content: `legacy ${i}`,
+					task: { status: "doing" },
+				})),
 			},
 			{ store },
 		);

@@ -45,8 +45,7 @@ function isLive(data: TurnTimelineResponse | undefined): boolean {
 export function useNarratorTimeline(narratorId: string, selectedTurnId: string | null) {
 	const queryClient = useQueryClient();
 	const narrator = useNarrator(narratorId).data as
-		| { status?: string; turnStartedAt?: string }
-		| undefined;
+		{ status?: string; turnStartedAt?: string } | undefined;
 	const working = narrator?.status === "working" || narrator?.status === "waiting";
 	const following = selectedTurnId === null;
 

@@ -171,12 +171,7 @@ export interface PluginToolCapabilityBroker {
 }
 
 export type PluginToolAuditOutcome =
-	| "succeeded"
-	| "failed"
-	| "denied"
-	| "timeout"
-	| "cancelled"
-	| "unavailable";
+	"succeeded" | "failed" | "denied" | "timeout" | "cancelled" | "unavailable";
 
 export interface PluginToolAuditEntry {
 	pluginId: string;

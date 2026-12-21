@@ -19,13 +19,13 @@ import {
 	validateDisplayPageRequest,
 } from "./display-page-protocol";
 import {
+	decodeDisplayRow,
 	DISPLAY_MESSAGE_COLUMNS,
 	DISPLAY_TOOL_COLUMNS,
 	type DisplayColumn,
-	decodeDisplayRow,
 } from "./display-page-query";
 import { boundedToolColumnSql } from "./display-page-tool-io";
-import { DisplayWindow, displayOutputLimit } from "./display-window";
+import { displayOutputLimit, DisplayWindow } from "./display-window";
 
 const CREATOR_COLUMNS = ["id", "username", "avatar_color", "avatar_image_id"];
 

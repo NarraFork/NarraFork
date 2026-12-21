@@ -101,6 +101,7 @@ async function measureInputCharacters(
 	let totalChars = 0;
 	let systemChars = 0;
 	let toolsChars = 0;
+	let hasMedia = false;
 	const ancestors = new Set<object>();
 	const fail: (reason: CountFailure) => never = (reason) => {
 		diagnostic.reason = reason;
@@ -330,6 +331,7 @@ async function measureInputCharacters(
 				return;
 			}
 			case "image_generation_call":
+				hasMedia ||= Object.hasOwn(part, "result");
 				text(part.revised_prompt, "toolCall", "image_generation");
 				return;
 			case "refusal":
@@ -338,6 +340,13 @@ async function measureInputCharacters(
 			case "image":
 			case "input_image":
 			case "image_url":
+			case "audio":
+			case "input_audio":
+			case "video":
+			case "input_video":
+			case "video_url":
+				hasMedia = true;
+				return;
 			case "redacted_thinking":
 				return;
 			case "tool_use":
@@ -417,6 +426,7 @@ async function measureInputCharacters(
 			].some((field) => Object.hasOwn(part, field))
 		)
 			fail("unsupported_input");
+		hasMedia ||= Object.hasOwn(part, "inlineData") || Object.hasOwn(part, "fileData");
 		text(part.text, category, owner);
 		if (part.functionCall) {
 			const fn = object(part.functionCall);
@@ -553,6 +563,7 @@ async function measureInputCharacters(
 			totalChars,
 			systemChars,
 			toolsChars,
+			...(hasMedia ? { hasMedia } : {}),
 			// Explicit null marks final-wire classification unavailable, not legacy provenance.
 			...(budget.includeComposition ? { compositionSegments: completeSegments } : {}),
 		};

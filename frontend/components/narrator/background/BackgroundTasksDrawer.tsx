@@ -64,7 +64,6 @@ import { CreateBackgroundTaskForm } from "../ManualResourceForms";
 import { useOpenAskInPassingNarrator } from "../question/AskInPassingCard";
 import { ToolCallInspector } from "../tool-call/ToolCallInspector";
 import { AskInPassingSessionRow } from "./AskInPassingSessionRow";
-import classes from "./BackgroundTasksDrawer.module.css";
 import {
 	activeWatchesByTarget,
 	BACKGROUND_TASK_KIND_FILTERS,
@@ -76,16 +75,17 @@ import {
 	watchTargetKey,
 } from "./background-task-filter";
 import { finishedTaskEndedAt, mergeFinishedEntries } from "./background-task-finish-order";
+import { groupMessageTasks, matchesMessageTaskQuery } from "./message-task-groups";
 import {
 	MessageTaskCaption,
 	MessageTaskDetails,
 	OtherMessageTasksSection,
 } from "./MessageTasksSection";
-import { groupMessageTasks, matchesMessageTaskQuery } from "./message-task-groups";
 import { useAgentMessageTasks } from "./useAgentMessageTasks";
 import { useAskInPassingSessions } from "./useAskInPassingSessions";
 import { useBackgroundTaskList } from "./useBackgroundTaskList";
 import { WatchAttachment, WatchTaskRow, type WatchTaskRowTask } from "./WatchTaskRow";
+import classes from "./BackgroundTasksDrawer.module.css";
 
 /** Poll interval for the live output tail of a running task. */
 const TAIL_POLL_INTERVAL_MS = 1_500;

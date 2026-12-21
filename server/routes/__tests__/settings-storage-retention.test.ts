@@ -5,9 +5,8 @@ import { Hono } from "hono";
 import type { AuthSessionStore } from "../../services/auth/session-store";
 import { authMfaStore, authSessionStore, setAuthStores } from "../../services/auth/store";
 
-const { settings, getDefaults, reloadSettings, saveSettings, narraforkDir } = await import(
-	"../../lib/settings"
-);
+const { settings, getDefaults, reloadSettings, saveSettings, narraforkDir } =
+	await import("../../lib/settings");
 const { settingsRoutes, updateSettingsSchema } = await import("../settings");
 const { AppError } = await import("../../lib/errors");
 const snapshot = structuredClone(settings);

@@ -34,9 +34,8 @@ describe("prepared markdown cache", () => {
 		// The font-generation seam (not the plain reset): several tests below advance
 		// the generation, and it is deliberately monotonic across an entry reset, so
 		// each test needs the baseline restored explicitly.
-		const { resetPreparedFontRevisionForTest, resetPreparedMarkdownCache } = await import(
-			"./prepared-markdown-cache"
-		);
+		const { resetPreparedFontRevisionForTest, resetPreparedMarkdownCache } =
+			await import("./prepared-markdown-cache");
 		resetPreparedFontRevisionForTest();
 		// Entries too: the cache is module-level, so bodies left behind by a SIBLING
 		// test file are still retained here. The ceiling test computes how many bodies
@@ -50,9 +49,8 @@ describe("prepared markdown cache", () => {
 		const { getPreparedMarkdownBlocks } = await import("./prepared-markdown-cache");
 		const { parseMarkdownToPreparedBlocks } = await import("./parse-markdown");
 		const { accumulateFrame } = await import("./prepared-block");
-		const { pretextLineMetrics } = await import(
-			"../../frontend/components/narrator/vlist/measure/pretext-metrics"
-		);
+		const { pretextLineMetrics } =
+			await import("../../frontend/components/narrator/vlist/measure/pretext-metrics");
 
 		for (const text of [LONG, TABLE]) {
 			for (const width of WIDTHS) {
@@ -78,9 +76,8 @@ describe("prepared markdown cache", () => {
 	});
 
 	it("returns the SAME array across widths (so the parse is actually reused)", async () => {
-		const { getPreparedMarkdownBlocks, preparedMarkdownCacheStats } = await import(
-			"./prepared-markdown-cache"
-		);
+		const { getPreparedMarkdownBlocks, preparedMarkdownCacheStats } =
+			await import("./prepared-markdown-cache");
 		const first = getPreparedMarkdownBlocks(LONG, undefined, 0);
 		for (const _width of WIDTHS) {
 			expect(getPreparedMarkdownBlocks(LONG, undefined, 0)).toBe(first);
@@ -210,9 +207,8 @@ describe("prepared markdown cache", () => {
 	// copy instead. This test fails if the in-place write returns.
 	it("plan-detail measurement leaves the cached blocks pristine", async () => {
 		const { getPreparedMarkdownBlocks } = await import("./prepared-markdown-cache");
-		const { measureMarkdownDetail } = await import(
-			"../../frontend/components/narrator/vlist/measure/measure-tool-call"
-		);
+		const { measureMarkdownDetail } =
+			await import("../../frontend/components/narrator/vlist/measure/measure-tool-call");
 
 		const planMarkdown = `${LONG}\n\nplan tail\n`;
 		const originalFirstMargin = getPreparedMarkdownBlocks(planMarkdown, undefined, 0)[0]?.marginTop;

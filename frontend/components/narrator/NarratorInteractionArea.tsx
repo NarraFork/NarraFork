@@ -20,12 +20,12 @@ import { PendingAgentMessagesPanel } from "./interaction/PendingAgentMessagesPan
 import { QueuedMessagesPanel } from "./interaction/QueuedMessagesPanel";
 import { UploadProgressBar } from "./interaction/UploadProgressBar";
 import {
-	type UseQueuedMessageActionsOptions,
 	useQueuedMessageActions,
+	type UseQueuedMessageActionsOptions,
 } from "./interaction/use-queued-message-actions";
 import {
-	type UseStatusBarPropsOptions,
 	useStatusBarProps,
+	type UseStatusBarPropsOptions,
 } from "./interaction/use-status-bar-props";
 import { useNarratorPanelCompact } from "./panels/compact-context";
 import { PermissionRulePolicySync } from "./permission/PermissionRuleResultNotice";

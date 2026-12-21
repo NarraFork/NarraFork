@@ -291,25 +291,24 @@ describe("the compact exit consumes the queue", () => {
 });
 
 describe("the compact exit rechecks the unified mailbox without user input", () => {
-	test.each([
-		"success",
-		"failure",
-		"cancellation",
-	])("a completed watch notice is eligible after compact %s", async (exit) => {
-		const lock = installCompactLock(NARRATOR_ID);
-		enqueueTaskNotice();
-		expect(await getBufferedMessages(NARRATOR_ID)).toEqual([]);
-		if (exit === "success") lock.settle();
-		else lock.fail(new Error(`compact ${exit}`));
-		compactLocks.delete(NARRATOR_ID);
+	test.each(["success", "failure", "cancellation"])(
+		"a completed watch notice is eligible after compact %s",
+		async (exit) => {
+			const lock = installCompactLock(NARRATOR_ID);
+			enqueueTaskNotice();
+			expect(await getBufferedMessages(NARRATOR_ID)).toEqual([]);
+			if (exit === "success") lock.settle();
+			else lock.fail(new Error(`compact ${exit}`));
+			compactLocks.delete(NARRATOR_ID);
 
-		await drainQueuedMessagesAfterCompact(NARRATOR_ID);
+			await drainQueuedMessagesAfterCompact(NARRATOR_ID);
 
-		expect(continuationCalls).toEqual([
-			{ narratorId: NARRATOR_ID, locale: "en", replyInUserLanguage: false },
-		]);
-		expect(resumeCalls).toEqual([]);
-	});
+			expect(continuationCalls).toEqual([
+				{ narratorId: NARRATOR_ID, locale: "en", replyInUserLanguage: false },
+			]);
+			expect(resumeCalls).toEqual([]);
+		},
+	);
 
 	test("a direct agent message also rechecks the notification continuation", async () => {
 		const lock = installCompactLock(NARRATOR_ID);
@@ -335,18 +334,18 @@ describe("the compact exit rechecks the unified mailbox without user input", () 
 		expect(resumeCalls).toEqual([]);
 	});
 
-	test.each([
-		"started",
-		"cancelled",
-	])("a %s-only notice does not authorize a wake", async (kind) => {
-		enqueueTaskNotice(kind);
+	test.each(["started", "cancelled"])(
+		"a %s-only notice does not authorize a wake",
+		async (kind) => {
+			enqueueTaskNotice(kind);
 
-		await drainQueuedMessagesAfterCompact(NARRATOR_ID);
+			await drainQueuedMessagesAfterCompact(NARRATOR_ID);
 
-		expect(continuationCalls).toEqual([]);
-		expect(resumeCalls).toEqual([]);
-		expect(getExecutionOwner(NARRATOR_ID)).toBeUndefined();
-	});
+			expect(continuationCalls).toEqual([]);
+			expect(resumeCalls).toEqual([]);
+			expect(getExecutionOwner(NARRATOR_ID)).toBeUndefined();
+		},
+	);
 
 	test("a cancelled mailbox delivery cannot authorize a wake", async () => {
 		const notice = enqueueTaskNotice();
@@ -397,18 +396,18 @@ describe("the compact exit rechecks the unified mailbox without user input", () 
 		expect(getExecutionOwner(NARRATOR_ID)).toBe(owner);
 	});
 
-	test.each([
-		"user_interrupt",
-		"error",
-	])("a %s stop is not overridden by a task notice", async (reason) => {
-		enqueueTaskNotice();
-		sqlite.run("UPDATE narrators SET last_stop_reason = ? WHERE id = ?", [reason, NARRATOR_ID]);
+	test.each(["user_interrupt", "error"])(
+		"a %s stop is not overridden by a task notice",
+		async (reason) => {
+			enqueueTaskNotice();
+			sqlite.run("UPDATE narrators SET last_stop_reason = ? WHERE id = ?", [reason, NARRATOR_ID]);
 
-		await drainQueuedMessagesAfterCompact(NARRATOR_ID);
+			await drainQueuedMessagesAfterCompact(NARRATOR_ID);
 
-		expect(continuationCalls).toEqual([]);
-		expect(resumeCalls).toEqual([]);
-	});
+			expect(continuationCalls).toEqual([]);
+			expect(resumeCalls).toEqual([]);
+		},
+	);
 
 	test("a question answer without its execution principal cannot authorize a wake", async () => {
 		enqueueTaskNotice("completed", { questionAnswer: {} });

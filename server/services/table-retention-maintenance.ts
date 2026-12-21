@@ -298,7 +298,12 @@ interface OrphanSweep {
 }
 
 function narratorGone(key: string) {
-	return notExists(db.select({ one: sql`1` }).from(narrators).where(eq(narrators.id, key)));
+	return notExists(
+		db
+			.select({ one: sql`1` })
+			.from(narrators)
+			.where(eq(narrators.id, key)),
+	);
 }
 
 /**
@@ -398,7 +403,10 @@ const outboxSweep: OrphanSweep = {
 						and(
 							eq(outbox.producerKind, "agent"),
 							notExists(
-								db.select({ one: sql`1` }).from(narrators).where(eq(narrators.id, outbox.taskId)),
+								db
+									.select({ one: sql`1` })
+									.from(narrators)
+									.where(eq(narrators.id, outbox.taskId)),
 							),
 						),
 						and(

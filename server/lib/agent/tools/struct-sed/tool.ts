@@ -38,6 +38,8 @@ import {
 } from "../../../../services/file-change-runtime";
 import { withFileWrite } from "../../../../services/file-write-queue";
 import { prepareRemoteStructSedChange } from "../../../../services/struct-sed-remote-change";
+import { runDiffTask } from "../../../diff-worker/client";
+import type { DiffResults } from "../../../diff-worker/protocol";
 import { toolSpecPathError } from "../../../spec-uri";
 import { rethrowConfirmedToolDiskError } from "../../disk-safety";
 import { withDeviceParam } from "../../execution/device-schema";
@@ -66,15 +68,9 @@ import {
 	normalizeLineEndings,
 } from "../encoding";
 import { trackFileChange, withOverlapHint } from "../track-file-change";
-import {
-	applyCommand,
-	changeLineStats,
-	type DiffHunks,
-	diffHunks,
-	diffMetadata,
-	previewRegion,
-} from "./apply";
+import { applyCommand, previewRegion } from "./apply";
 import { COMMANDS, MAX_BATCH_OPERATIONS, MAX_FILE_BYTES } from "./commands";
+import type { DiffHunks } from "./diff";
 import { resolveToRange, type ValidatedSpec, validateSpec } from "./resolve";
 
 const DESCRIPTION = `Change a file by STRUCTURE rather than by quoting its text.
@@ -673,16 +669,37 @@ export const structSedTool: ToolDefinition = {
 			// Default-on preview. The model sees the resolved range and the result before
 			// anything is written, which is the check a structural address does not carry.
 			const dryRun = args.dry_run !== false;
+			// Compute once, before any side effect or the local write lock. A preview
+			// needs its diff; an actual write may proceed without optional metadata.
+			let card: DiffResults["struct-sed"];
+			try {
+				card = await runDiffTask(
+					{ kind: "struct-sed", before: normalized, after: nextText },
+					{ signal: ctx.signal },
+				);
+			} catch (error) {
+				if (dryRun || ctx.signal?.aborted) {
+					return {
+						output: `StructSed diff unavailable: ${error instanceof Error ? error.message : String(error)}. Nothing written.`,
+						isError: true,
+						title: filePath,
+					};
+				}
+				card = {};
+			}
 			if (dryRun) {
 				flow.preview();
 				// Approval preview (see `previewStructSedChange`): hand over the whole before/after
 				// pair computed by THIS pipeline, so what the reviewer sees cannot drift from what
 				// the approved call will write.
-				(ctx as PreviewCaptureContext)[PREVIEW_CAPTURE]?.({
-					filePath: ioPath,
-					before: normalized,
-					after: nextText,
-				});
+				(ctx as PreviewCaptureContext)[PREVIEW_CAPTURE]?.(
+					{
+						filePath: ioPath,
+						before: normalized,
+						after: nextText,
+					},
+					card,
+				);
 				const afterRange: LineRange =
 					command === "delete"
 						? { startLine: Math.max(1, range.startLine - 1), endLine: range.startLine }
@@ -716,7 +733,7 @@ export const structSedTool: ToolDefinition = {
 						endLine: range.endLine,
 						...(isBatch ? { operations: resolvedOps.length } : {}),
 						...(replacements != null ? { replacements } : {}),
-						...diffMetadata(normalized, nextText),
+						...card,
 					},
 				};
 			}
@@ -773,7 +790,7 @@ export const structSedTool: ToolDefinition = {
 							command,
 							startLine: range.startLine,
 							endLine: range.endLine,
-							...diffMetadata(normalized, nextText),
+							...card,
 							diskOutcome: "applied",
 							historyStatus,
 							fileChangeEvidence: { version: 1, grade: "legacy_unverified" },
@@ -813,7 +830,10 @@ export const structSedTool: ToolDefinition = {
 						const ending = detectLineEnding(originalBytes === null ? nextText : originalText);
 						return {
 							nextBytes: encodeFileBytes(applyLineEnding(nextText, ending), originalEncoding),
-							lineStats: changeLineStats(normalized, nextText),
+							lineStats:
+								card.linesAdded !== undefined && card.linesRemoved !== undefined
+									? { added: card.linesAdded, removed: card.linesRemoved }
+									: null,
 							result: {
 								output:
 									`${command} applied to ${filePath} → ${addressLabel}` +
@@ -827,7 +847,7 @@ export const structSedTool: ToolDefinition = {
 									...(replacements != null ? { replacements } : {}),
 									// The verified bytes match the preview source. No `dryRun` flag:
 									// the card shows this applied diff without the PREVIEW banner.
-									...diffMetadata(normalized, nextText),
+									...card,
 								},
 							},
 						};
@@ -926,7 +946,7 @@ export interface StructSedChangePreview {
  */
 const PREVIEW_CAPTURE = Symbol("structSedPreviewCapture");
 type PreviewCaptureContext = ToolContext & {
-	[PREVIEW_CAPTURE]?: (preview: StructSedChangePreview) => void;
+	[PREVIEW_CAPTURE]?: (preview: StructSedChangePreview, card: DiffResults["struct-sed"]) => void;
 };
 
 /**
@@ -949,17 +969,20 @@ export async function previewStructSedChange(
 	  }
 	| { error: string }
 > {
-	const holder: { captured: StructSedChangePreview | null } = { captured: null };
+	let captured: { preview: StructSedChangePreview; diff: DiffHunks | null } | undefined;
 	const captureCtx: PreviewCaptureContext = {
 		...ctx,
-		[PREVIEW_CAPTURE]: (preview) => {
-			holder.captured = preview;
+		[PREVIEW_CAPTURE]: (preview, { diffHunks, diffOmittedHunks }) => {
+			captured = {
+				preview,
+				diff: diffHunks
+					? { hunks: diffHunks, ...(diffOmittedHunks ? { omittedHunks: diffOmittedHunks } : {}) }
+					: null,
+			};
 		},
 	};
 	const result = await structSedTool.execute({ ...args, dry_run: true }, captureCtx);
-	const preview = holder.captured;
-	if (!preview) return { error: result.output || "StructSed preview produced no change." };
-	return { preview, diff: diffHunks(preview.before, preview.after) };
+	return captured ?? { error: result.output || "StructSed preview produced no change." };
 }
 
 /**

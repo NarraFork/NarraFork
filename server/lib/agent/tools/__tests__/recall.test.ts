@@ -48,11 +48,9 @@ mock.module("../../../../services/search/recall-store", () => ({
 	recallToolCallPage: tool,
 }));
 type Authority = { principal: { userId: string; isAdmin: boolean } } | { denied: string };
-const authority = mock(
-	async (_scope: Record<string, unknown>): Promise<Authority> => ({
-		principal: { userId: "alice", isAdmin: false },
-	}),
-);
+const authority = mock(async (_scope: Record<string, unknown>): Promise<Authority> => ({
+	principal: { userId: "alice", isAdmin: false },
+}));
 mock.module("../../../../services/search/recall-authority", () => ({
 	resolveRecallAuthority: authority,
 }));

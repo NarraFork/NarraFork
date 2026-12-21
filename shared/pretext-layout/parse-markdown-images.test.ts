@@ -10,13 +10,11 @@ const {
 	parseMarkdownUnits,
 } = await import("./parse-markdown");
 const { accumulateFrame } = await import("./prepared-block");
-const { materializeRichInlineLineRange, walkRichInlineLineRanges } = await import(
-	"@chenglou/pretext/rich-inline"
-);
+const { materializeRichInlineLineRange, walkRichInlineLineRanges } =
+	await import("@chenglou/pretext/rich-inline");
 const { getPreparedMarkdownBlocks } = await import("./prepared-markdown-cache");
-const { StreamingBlockCache } = await import(
-	"../../frontend/components/narrator/vlist/streaming-block-cache"
-);
+const { StreamingBlockCache } =
+	await import("../../frontend/components/narrator/vlist/streaming-block-cache");
 const { default: katex } = await import("katex");
 
 function images(blocks: readonly PreparedBlock[]): PreparedFixedBlock[] {

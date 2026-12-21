@@ -3,15 +3,15 @@ import { resolveBackend } from "@server/lib/agent/execution/registry";
 import {
 	GEN_UI_DIRECTORY,
 	GEN_UI_ENTRY,
-	type GenUiPreview,
 	GEN_UI_FILE_LIMITS as LIMITS,
+	type GenUiPreview,
 } from "@shared/gen-ui-files";
 import { GEN_UI_KIT_LIMITS as KIT_LIMITS } from "@shared/gen-ui-kit";
 import type { WorkspaceContext } from "@shared/workspace-context";
 import { compilePreview } from "./compiler";
 import {
-	type AuthorizeFile,
 	assertReferenceWorkspace,
+	type AuthorizeFile,
 	checkedIdentity,
 	collectSources,
 	type PreviewReference,

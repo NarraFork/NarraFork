@@ -377,9 +377,8 @@ describe("exportNarratorSession", () => {
 
 	test("GenUI decisions are static user turns, including archived and child receipts", async () => {
 		const { readEnvelopeBody, writeEnvelopeBody } = await import("../narrator-body-writes");
-		const { commitInputRequest, setQuestionServiceSeam } = await import(
-			"../narrator-question-service"
-		);
+		const { commitInputRequest, setQuestionServiceSeam } =
+			await import("../narrator-question-service");
 		const { narratorStore } = await import("../narrator-store");
 		const { EXPORT_PAGE_REFS } = await import("../narrator-export");
 		const base = fixture(`receipts-${TAG}`);
@@ -574,42 +573,42 @@ describe("exportNarratorSession", () => {
 		).toContain("retained-session-secret");
 	});
 
-	test.each([
-		"cleared",
-		"suppressed",
-	] as const)("%s message bodies never replay their old tool ledger", async (kind) => {
-		const imported = await importRetentionFixture(`${kind}-body-${TAG}`);
-		const [oldMessage] = await db
-			.select({ id: narratorMessages.id })
-			.from(narratorMessages)
-			.where(eq(narratorMessages.narratorId, imported.narratorId))
-			.orderBy(narratorMessages.createdAt)
-			.limit(1);
-		const text = kind === "cleared" ? "[History cleared]" : "new human edit";
-		const contentJson =
-			kind === "cleared"
-				? [historyClearedText("2026-07-17T12:00:00.000Z")]
-				: [{ type: "text", text, historyToolsSuppressed: true }];
-		await db
-			.update(narratorMessages)
-			.set({ contentJson, contentText: text })
-			.where(eq(narratorMessages.id, oldMessage?.id ?? ""));
-		for (const format of ["claude-code", "codex"] as const) {
-			const result = await exportNarratorSession(imported.narratorId, { format });
-			const content = result.files.map((file) => file.content).join("\n");
-			expect(content).toContain(text);
-			expect(content).not.toContain("old-ledger-output-secret");
-			expect(content).not.toContain("old assistant prose");
-			expect(content).toContain("recent assistant prose");
-			expect(content).toContain("recent command");
-			expect(content).toContain("recent output");
-			const parsed =
-				format === "claude-code"
-					? parseClaudeCodeSession({ main: lines(result.files[0]?.content ?? "") })
-					: parseCodexSession({ main: lines(result.files[0]?.content ?? "") });
-			expect(parsed.messages.filter((message) => message.role === "tool_result")).toHaveLength(1);
-		}
-	});
+	test.each(["cleared", "suppressed"] as const)(
+		"%s message bodies never replay their old tool ledger",
+		async (kind) => {
+			const imported = await importRetentionFixture(`${kind}-body-${TAG}`);
+			const [oldMessage] = await db
+				.select({ id: narratorMessages.id })
+				.from(narratorMessages)
+				.where(eq(narratorMessages.narratorId, imported.narratorId))
+				.orderBy(narratorMessages.createdAt)
+				.limit(1);
+			const text = kind === "cleared" ? "[History cleared]" : "new human edit";
+			const contentJson =
+				kind === "cleared"
+					? [historyClearedText("2026-07-17T12:00:00.000Z")]
+					: [{ type: "text", text, historyToolsSuppressed: true }];
+			await db
+				.update(narratorMessages)
+				.set({ contentJson, contentText: text })
+				.where(eq(narratorMessages.id, oldMessage?.id ?? ""));
+			for (const format of ["claude-code", "codex"] as const) {
+				const result = await exportNarratorSession(imported.narratorId, { format });
+				const content = result.files.map((file) => file.content).join("\n");
+				expect(content).toContain(text);
+				expect(content).not.toContain("old-ledger-output-secret");
+				expect(content).not.toContain("old assistant prose");
+				expect(content).toContain("recent assistant prose");
+				expect(content).toContain("recent command");
+				expect(content).toContain("recent output");
+				const parsed =
+					format === "claude-code"
+						? parseClaudeCodeSession({ main: lines(result.files[0]?.content ?? "") })
+						: parseCodexSession({ main: lines(result.files[0]?.content ?? "") });
+				expect(parsed.messages.filter((message) => message.role === "tool_result")).toHaveLength(1);
+			}
+		},
+	);
 
 	test("Claude Code: files parse back with the same conversation and sidechain", async () => {
 		const imported = await importFixture(`cc-${TAG}`);

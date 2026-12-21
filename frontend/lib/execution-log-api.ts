@@ -4,7 +4,6 @@ import type {
 	ExecutionLogFilters,
 	ExecutionLogListResponse,
 } from "@frontend/types/execution-log";
-
 import { ApiError, authorizedFetch, readFetchError } from "./api/client";
 
 async function fetchJson<T>(url: string, signal?: AbortSignal): Promise<T> {

@@ -67,8 +67,7 @@ test("Chrome146 raw encoder/Monaco format/undo/spool/chunk/save/recovery through
 		lostChunk = false,
 		chunkRetries = 0;
 	let pause:
-		| { entered: ReturnType<typeof deferred>; released: ReturnType<typeof deferred> }
-		| undefined;
+		{ entered: ReturnType<typeof deferred>; released: ReturnType<typeof deferred> } | undefined;
 	const processGuard = denyHostEditorHelpers();
 	// Production Host IO; the HTTP identity is synthetic like the existing fixture.
 	const execute: EditorDocumentDependencies["execute"] = async (request) => {

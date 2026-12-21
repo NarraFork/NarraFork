@@ -4,9 +4,9 @@ import { isIgnoredEventPath } from "../lib/watcher/parcel-ignore";
 import { isWithinRoot } from "../lib/watcher/parcel-watcher";
 import {
 	CHANGE_SOURCE_SAFETY_POLL_MS,
+	workspaceChangeSource,
 	type WorkspaceChangeSourceLike,
 	type WorkspaceChangeSubscription,
-	workspaceChangeSource,
 } from "./workspace-change-source";
 
 export interface EditorWatchTarget {

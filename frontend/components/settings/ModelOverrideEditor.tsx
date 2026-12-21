@@ -1,4 +1,6 @@
 import {
+	Accordion,
+	ActionIcon,
 	Alert,
 	Badge,
 	Button,
@@ -6,9 +8,7 @@ import {
 	Loader,
 	Modal,
 	MultiSelect,
-	NumberInput,
 	SegmentedControl,
-	Select,
 	SimpleGrid,
 	Stack,
 	Switch,
@@ -21,19 +21,29 @@ import {
 	isEmptyOverride,
 	MODALITIES,
 	type ModelOverride,
+	normalizeOverride,
 	type OverrideField,
+	OverrideValidationError,
 	PRICE_FIELDS,
-	REASONING_LEVELS,
 	TOOL_LOADING_MODES,
 } from "@shared/model-catalog/override";
 import type { FieldOrigin, ModelDescription } from "@shared/model-catalog/schema/api";
-import { type ReactNode, useEffect, useState } from "react";
+import { IconArrowLeft } from "@tabler/icons-react";
+import { type ReactNode, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useCurrentUser } from "../../hooks/useAuth";
 import { useModelDescription, useSetModelOverride } from "../../hooks/useModelCatalog";
 import { ApiError } from "../../lib/api/client";
 import { formatLocaleNumber } from "../../lib/intl-format";
 import { Z } from "../../lib/z-index";
+import {
+	asDraft,
+	asOverride,
+	inheritedFields,
+	ModelOverrideBasics,
+	type OverrideDraft,
+	withAvailableDefault,
+} from "./ModelOverrideBasics";
 
 type Scope = "connection" | "model";
 
@@ -116,171 +126,311 @@ export function TimeOfUsePrices({ groups }: { groups?: TimeOfUsePriceGroup[] }) 
 	);
 }
 
-function FieldRow({
-	field,
-	description,
+function AdvancedFields({
+	info,
 	draft,
-	onToggle,
-	error,
+	onChange,
 	disabled,
-	children,
 }: {
-	field: OverrideField;
-	description: ModelDescription;
-	draft: ModelOverride;
-	onToggle: (on: boolean) => void;
-	error?: string;
+	info: ModelDescription;
+	draft: OverrideDraft;
+	onChange: (next: OverrideDraft) => void;
 	disabled: boolean;
-	children: ReactNode;
 }) {
 	const { t } = useTranslation("settings");
-	const effective = description.effective[field];
-	const customized = draft[field] !== undefined;
+	const effective = (field: OverrideField, label = t(`catalog.field.${field}`)) => {
+		const current = info.effective[field];
+		return (
+			<Group key={field} gap={6} wrap="nowrap">
+				<Text size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>
+					{label}: {formatFieldValue(field, current?.value, t)}
+				</Text>
+				{current && <OriginBadge origin={current.origin} />}
+			</Group>
+		);
+	};
+	const row = <K extends "nativeSearch" | "inputModalities" | "prices" | "toolLoadingModes">(
+		field: K,
+		fallback: ModelOverride[K],
+		input: ReactNode,
+	) => {
+		const customized = draft[field] !== undefined;
+		return (
+			<Stack gap={4} data-model-field={field}>
+				<Group justify="space-between" wrap="nowrap" gap="xs">
+					<Text size="sm" fw={500}>
+						{t(`catalog.field.${field}`)}
+					</Text>
+					<Switch
+						size="xs"
+						label={t("catalog.customize")}
+						aria-label={`${t("catalog.customize")} ${t(`catalog.field.${field}`)}`}
+						checked={customized}
+						disabled={disabled}
+						onChange={(event) =>
+							onChange({
+								...draft,
+								[field]: event.currentTarget.checked
+									? (info.effective[field]?.value ?? fallback)
+									: undefined,
+							})
+						}
+					/>
+				</Group>
+				{effective(field, t("catalog.effective"))}
+				{customized && input}
+			</Stack>
+		);
+	};
 	return (
-		<Stack gap={4} data-model-field={field}>
-			<Group justify="space-between" wrap="nowrap" gap="xs">
-				<Text size="sm" fw={500}>
-					{t(`catalog.field.${field}`)}
-				</Text>
-				<Switch
+		<>
+			<SimpleGrid cols={{ base: 1, sm: 2 }} spacing="md">
+				{row(
+					"inputModalities",
+					["text"],
+					<MultiSelect
+						size="xs"
+						aria-label={t("catalog.field.inputModalities")}
+						disabled={disabled}
+						comboboxProps={{ zIndex: Z.modal + 2 }}
+						data={MODALITIES.map((m) => ({ value: m, label: t(`catalog.modality.${m}`) }))}
+						value={draft.inputModalities ?? []}
+						onChange={(value) =>
+							onChange({ ...draft, inputModalities: value as ModelOverride["inputModalities"] })
+						}
+					/>,
+				)}
+				{row(
+					"nativeSearch",
+					false,
+					<Switch
+						size="sm"
+						disabled={disabled}
+						label={t("catalog.supported")}
+						checked={draft.nativeSearch ?? false}
+						onChange={(event) => onChange({ ...draft, nativeSearch: event.currentTarget.checked })}
+					/>,
+				)}
+			</SimpleGrid>
+			{row(
+				"toolLoadingModes",
+				[],
+				<MultiSelect
 					size="xs"
-					label={t("catalog.customize")}
-					checked={customized}
+					aria-label={t("catalog.field.toolLoadingModes")}
+					description={t("catalog.toolLoadingHint")}
 					disabled={disabled}
-					onChange={(event) => onToggle(event.currentTarget.checked)}
-				/>
-			</Group>
-			<Group gap={6} wrap="nowrap">
-				<Text size="xs" c="dimmed" style={{ minWidth: 0 }} truncate>
-					{t("catalog.effective")}: {formatFieldValue(field, effective?.value, t)}
-				</Text>
-				{effective && <OriginBadge origin={effective.origin} />}
-			</Group>
-			{customized && children}
-			{error && (
-				<Text size="xs" c="red">
-					{error}
-				</Text>
+					comboboxProps={{ zIndex: Z.modal + 2 }}
+					data={TOOL_LOADING_MODES.map((mode) => ({ value: mode, label: mode }))}
+					value={draft.toolLoadingModes ?? []}
+					onChange={(value) =>
+						onChange({ ...draft, toolLoadingModes: value as ModelOverride["toolLoadingModes"] })
+					}
+				/>,
 			)}
-		</Stack>
+			{row(
+				"prices",
+				{},
+				<SimpleGrid cols={{ base: 2, sm: 4 }} spacing="xs">
+					{PRICE_FIELDS.map((field) => (
+						<TextInput
+							key={field}
+							size="xs"
+							label={t(`catalog.price.${field}`)}
+							leftSection="$"
+							inputMode="decimal"
+							disabled={disabled}
+							value={draft.prices?.[field] ?? ""}
+							onChange={(event) =>
+								onChange({
+									...draft,
+									prices: { ...draft.prices, [field]: event.currentTarget.value.trim() },
+								})
+							}
+						/>
+					))}
+				</SimpleGrid>,
+			)}
+			<TimeOfUsePrices groups={info.timeOfUsePrices} />
+			<Stack gap={4}>
+				<Text size="sm" fw={500}>
+					{t("catalog.effective")}
+				</Text>
+				{effective("contextWindow")}
+				{effective("maxOutputTokens")}
+				{effective("reasoningLevels")}
+				{effective("canDisableReasoning")}
+				{effective("defaultReasoningLevel")}
+			</Stack>
+		</>
 	);
 }
 
-/** Sensible starting value when a field is switched to customized. */
-function seed(field: OverrideField, description: ModelDescription): ModelOverride[OverrideField] {
-	const current = description.effective[field]?.value;
-	if (current !== undefined) return structuredClone(current) as ModelOverride[OverrideField];
-	switch (field) {
-		case "inputModalities":
-			return ["text"];
-		case "nativeSearch":
-		case "canDisableReasoning":
-			return false;
-		case "reasoningLevels":
-		case "toolLoadingModes":
-			return [];
-		case "defaultReasoningLevel":
-			return "medium";
-		case "prices":
-			return {};
-		default:
-			return undefined;
+/** Normalize before comparing so empty prices and equivalent decimal spellings are not writes. */
+function changeFor(draft: OverrideDraft | undefined, saved: ModelOverride = {}) {
+	if (!draft) return {};
+	try {
+		const fields = normalizeOverride(asOverride(draft));
+		if (JSON.stringify(fields) === JSON.stringify(normalizeOverride(saved))) return {};
+		return { fields: isEmptyOverride(fields) ? null : fields };
+	} catch (error) {
+		if (!(error instanceof OverrideValidationError)) throw error;
+		return { error };
 	}
 }
 
-/**
- * Edit one model's metadata for one provider entry, or model-wide when the entry is a
- * catalog model. Every field shows what is in effect and where it comes from; switching
- * "Customize" on is what makes a field this scope's own.
- */
-export function ModelOverrideEditor({
-	model,
-	opened,
-	onClose,
-}: {
+interface ModelOverrideEditorProps {
 	/** Full model value, `provider:model`. */
 	model: string | undefined;
+	displayName?: string;
 	opened: boolean;
 	onClose: () => void;
-}) {
+	onBack?: () => void;
+	onTest?: (dirty: boolean) => void;
+	extraSettings?: {
+		control: ReactNode;
+		dirty: boolean;
+		canReset?: boolean;
+		save: () => Promise<void>;
+		reset: () => void;
+	};
+}
+
+export function ModelOverrideEditor(props: ModelOverrideEditorProps) {
+	if (!props.opened || !props.model) return null;
+	return <Editor key={props.model} {...props} model={props.model} />;
+}
+
+function Editor({
+	model,
+	displayName,
+	opened,
+	onClose,
+	onBack,
+	onTest,
+	extraSettings,
+}: ModelOverrideEditorProps & { model: string }) {
 	const { t, i18n } = useTranslation("settings");
 	const { data: user } = useCurrentUser();
 	const readOnly = user?.role !== "admin";
-	const description = useModelDescription(model, opened);
-	const save = useSetModelOverride();
-	const [scope, setScope] = useState<Scope>("connection");
-	const [draft, setDraft] = useState<ModelOverride>({});
-	const [errors, setErrors] = useState<Record<string, string>>({});
+	const description = useModelDescription(model, opened, true);
 	const info = description.data;
-
-	// Load the chosen scope's override when the entry or the scope changes. A background
-	// refetch of the same entry must not wipe what is being typed.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: keyed on identity, not on refetches
-	useEffect(() => {
-		if (!info) return;
-		const usable = scope === "model" && info.modelWideEditable ? "model" : "connection";
-		if (usable !== scope) setScope(usable);
-		setDraft(
-			structuredClone((usable === "model" ? info.modelOverride : info.connectionOverride) ?? {}),
-		);
-		setErrors({});
-	}, [info?.model, info !== undefined, scope]);
-
-	const set = <K extends OverrideField>(field: K, value: ModelOverride[K] | undefined) => {
-		setDraft((previous) => {
-			const next = { ...previous };
-			if (value === undefined) delete next[field];
-			else next[field] = value;
-			return next;
-		});
-		setErrors(({ [field]: _removed, ...rest }) => rest);
-	};
-	const toggle = (field: OverrideField) => (on: boolean) =>
-		set(field, on && info ? (seed(field, info) as never) : undefined);
-
-	const submit = async (fields: ModelOverride | null) => {
-		if (!info || !model) return;
-		try {
-			await save.mutateAsync({
-				scope,
-				key: scope === "model" ? (info.catalogModelId ?? "") : model,
-				fields: fields && !isEmptyOverride(fields) ? fields : null,
-				model,
-			});
-			notifications.show({ message: t("catalog.saved"), color: "green" });
-			onClose();
-		} catch (error) {
-			const field =
-				error instanceof ApiError && typeof error.data?.field === "string"
-					? (error.data.field.split(".")[0] ?? "")
-					: "";
-			const message = error instanceof Error ? error.message : String(error);
-			const key = `catalog.invalid.${field}`;
-			setErrors({ [field]: field && i18n.exists(key, { ns: "settings" }) ? t(key) : message });
+	const save = useSetModelOverride();
+	const [selected, setSelected] = useState<Scope>("connection");
+	const [drafts, setDrafts] = useState<Partial<Record<Scope, OverrideDraft>>>({});
+	const [busy, setBusy] = useState<"test" | "save">();
+	const [error, setError] = useState("");
+	const disabled = readOnly || !!busy;
+	const wideKey = info?.modelWideEditable ? info.catalogModelId : undefined;
+	const scope = wideKey ? selected : "connection";
+	const wide = wideKey ? (drafts.model ?? asDraft(info?.modelOverride)) : {};
+	const draft = scope === "model" ? wide : (drafts.connection ?? asDraft(info?.connectionOverride));
+	const inherited =
+		scope === "model" ? (info?.modelAutomatic ?? {}) : info ? inheritedFields(info, wide) : {};
+	const change = (next: OverrideDraft) => {
+		// Only a change to the selectable tiers can invalidate a pending choice. A saved
+		// default may legitimately be outside today's inherited tiers; preserve that intent.
+		const tiersChanged =
+			next.reasoningLevels !== draft.reasoningLevels ||
+			next.canDisableReasoning !== draft.canDisableReasoning;
+		const updated = {
+			...drafts,
+			[scope]: tiersChanged ? withAvailableDefault(next, inherited) : next,
+		};
+		if (tiersChanged && scope === "model" && info && drafts.connection) {
+			updated.connection = withAvailableDefault(drafts.connection, inheritedFields(info, next));
 		}
+		setDrafts(updated);
+		setError("");
+	};
+	const changes = {
+		model: changeFor(wideKey ? drafts.model : undefined, info?.modelOverride),
+		connection: changeFor(drafts.connection, info?.connectionOverride),
+	};
+	const wideDirty = changes.model.fields !== undefined || !!changes.model.error;
+	const localDirty =
+		changes.connection.fields !== undefined || !!changes.connection.error || !!extraSettings?.dirty;
+	const dirty = wideDirty || localDirty;
+	const invalid = changes.model.error ?? changes.connection.error;
+	const resettable =
+		Object.values(draft).some((value) => value !== undefined) ||
+		(scope === "connection" && (extraSettings?.canReset ?? extraSettings?.dirty));
+	const errorMessage = (cause: unknown) => {
+		const field =
+			cause instanceof OverrideValidationError
+				? cause.field
+				: cause instanceof ApiError && typeof cause.data?.field === "string"
+					? cause.data.field
+					: "";
+		const key = `catalog.invalid.${field.split(".")[0]}`;
+		if (field && i18n.exists(key, { ns: "settings" })) return t(key);
+		return cause instanceof Error ? cause.message : String(cause);
 	};
 
-	const levelOptions = REASONING_LEVELS.map((level) => ({ value: level, label: level }));
-	const row = (field: OverrideField, input: ReactNode) =>
-		info && (
-			<FieldRow
-				key={field}
-				field={field}
-				description={info}
-				draft={draft}
-				onToggle={toggle(field)}
-				error={errors[field]}
-				disabled={readOnly}
-			>
-				{input}
-			</FieldRow>
-		);
+	const submit = async (action: "test" | "save") => {
+		if (!info || disabled || invalid) return;
+		if (!dirty) {
+			if (action === "test") onTest?.(false);
+			return;
+		}
+		setError("");
+		setBusy(action);
+		let stage: Scope | "extra" = "model";
+		try {
+			// A local default can depend on new model-wide levels. Save in inheritance order.
+			for (const target of ["model", "connection"] as const) {
+				const key = target === "model" ? wideKey : model;
+				const fields = changes[target].fields;
+				if (!key || fields === undefined) continue;
+				stage = target;
+				await save.mutateAsync({ scope: target, key, fields, model });
+				setDrafts((previous) => ({ ...previous, [target]: undefined }));
+			}
+			stage = "extra";
+			if (extraSettings?.dirty) await extraSettings.save();
+		} catch (cause) {
+			setSelected(stage === "model" ? "model" : "connection");
+			const message = errorMessage(cause);
+			setError(
+				stage === "connection" && wideDirty
+					? t("catalog.editor.partial", { error: message })
+					: message,
+			);
+			return;
+		} finally {
+			setBusy(undefined);
+		}
+		notifications.show({ message: t("catalog.saved"), color: "green" });
+		if (action === "test") onTest?.(true);
+		else (onBack ?? onClose)();
+	};
 
 	return (
 		<Modal
 			opened={opened}
-			onClose={onClose}
-			title={t("catalog.editorTitle", { model: model ?? "" })}
+			onClose={() => {
+				if (!busy) onClose();
+			}}
+			closeButtonProps={{ disabled: !!busy }}
+			title={
+				<Group wrap="nowrap" gap="xs">
+					{onBack && (
+						<ActionIcon
+							variant="subtle"
+							aria-label={t("catalog.editor.back")}
+							disabled={!!busy}
+							onClick={onBack}
+						>
+							<IconArrowLeft size={16} />
+						</ActionIcon>
+					)}
+					<Text fw={600} style={{ overflowWrap: "anywhere" }}>
+						{t(onBack ? "catalog.editor.title" : "catalog.editorTitle", {
+							model: displayName ?? model,
+						})}
+					</Text>
+				</Group>
+			}
 			size="lg"
 			centered
 			zIndex={Z.modal + 1}
@@ -288,187 +438,139 @@ export function ModelOverrideEditor({
 			{description.isLoading && <Loader size="sm" />}
 			{description.error && <Alert color="red">{description.error.message}</Alert>}
 			{info && (
-				<Stack gap="md">
-					<Text size="sm" c="dimmed">
-						{info.catalogModelId
-							? t("catalog.matched", { name: info.catalogName ?? info.catalogModelId })
-							: t("catalog.unmatched")}
-					</Text>
-					<Stack gap={4}>
-						<SegmentedControl
-							value={scope}
-							onChange={(value) => setScope(value as Scope)}
-							data={[
-								{ value: "connection", label: t("catalog.scope.connection") },
-								{
-									value: "model",
-									label: t("catalog.scope.model", {
-										name: info.catalogName ?? info.catalogModelId ?? "",
-									}),
-									disabled: !info.modelWideEditable,
-								},
-							]}
-						/>
-						{info.catalogModelId && !info.modelWideEditable && (
-							<Text size="xs" c="dimmed">
-								{t("catalog.scope.weakHint")}
-							</Text>
-						)}
-					</Stack>
-					{readOnly && <Alert color="gray">{t("catalog.readOnly")}</Alert>}
-					{errors[""] && <Alert color="red">{errors[""]}</Alert>}
-					<SimpleGrid cols={{ base: 1, sm: 2 }} spacing="md" verticalSpacing="md">
-						{row(
-							"contextWindow",
-							<NumberInput
-								size="xs"
-								min={1}
-								thousandSeparator=","
-								disabled={readOnly}
-								value={draft.contextWindow ?? ""}
-								onChange={(value) =>
-									set("contextWindow", typeof value === "number" ? value : undefined)
-								}
-							/>,
-						)}
-						{row(
-							"maxOutputTokens",
-							<NumberInput
-								size="xs"
-								min={1}
-								thousandSeparator=","
-								disabled={readOnly}
-								value={draft.maxOutputTokens ?? ""}
-								onChange={(value) =>
-									set("maxOutputTokens", typeof value === "number" ? value : undefined)
-								}
-							/>,
-						)}
-						{row(
-							"inputModalities",
-							<MultiSelect
-								size="xs"
-								disabled={readOnly}
-								comboboxProps={{ zIndex: Z.modal + 2 }}
-								data={MODALITIES.map((m) => ({ value: m, label: t(`catalog.modality.${m}`) }))}
-								value={draft.inputModalities ?? []}
-								onChange={(value) =>
-									set("inputModalities", value as ModelOverride["inputModalities"])
-								}
-							/>,
-						)}
-						{row(
-							"nativeSearch",
-							<Switch
-								size="sm"
-								disabled={readOnly}
-								label={t("catalog.supported")}
-								checked={draft.nativeSearch ?? false}
-								onChange={(event) => set("nativeSearch", event.currentTarget.checked)}
-							/>,
-						)}
-						{row(
-							"reasoningLevels",
-							<MultiSelect
-								size="xs"
-								disabled={readOnly}
-								comboboxProps={{ zIndex: Z.modal + 2 }}
-								data={levelOptions}
-								value={draft.reasoningLevels ?? []}
-								onChange={(value) =>
-									set("reasoningLevels", value as ModelOverride["reasoningLevels"])
-								}
-							/>,
-						)}
-						{row(
-							"defaultReasoningLevel",
-							<Select
-								size="xs"
-								disabled={readOnly}
-								allowDeselect={false}
-								comboboxProps={{ zIndex: Z.modal + 2 }}
-								data={levelOptions}
-								value={draft.defaultReasoningLevel ?? null}
-								onChange={(value) =>
-									set(
-										"defaultReasoningLevel",
-										(value ?? undefined) as ModelOverride["defaultReasoningLevel"],
-									)
-								}
-							/>,
-						)}
-						{row(
-							"canDisableReasoning",
-							<Switch
-								size="sm"
-								disabled={readOnly}
-								label={t("catalog.supported")}
-								checked={draft.canDisableReasoning ?? false}
-								onChange={(event) => set("canDisableReasoning", event.currentTarget.checked)}
-							/>,
-						)}
-						{row(
-							"toolLoadingModes",
-							<Stack gap={2}>
-								<MultiSelect
-									size="xs"
-									disabled={readOnly}
-									comboboxProps={{ zIndex: Z.modal + 2 }}
-									data={TOOL_LOADING_MODES.map((mode) => ({ value: mode, label: mode }))}
-									value={draft.toolLoadingModes ?? []}
-									onChange={(value) =>
-										set("toolLoadingModes", value as ModelOverride["toolLoadingModes"])
-									}
-								/>
-								<Text size="xs" c="dimmed">
-									{t("catalog.toolLoadingHint")}
-								</Text>
-							</Stack>,
-						)}
-					</SimpleGrid>
-					{row(
-						"prices",
-						<SimpleGrid cols={{ base: 2, sm: 4 }} spacing="xs">
-							{PRICE_FIELDS.map((field) => (
-								<TextInput
-									key={field}
-									size="xs"
-									label={t(`catalog.price.${field}`)}
-									leftSection="$"
-									inputMode="decimal"
-									disabled={readOnly}
-									value={draft.prices?.[field] ?? ""}
-									onChange={(event) => {
-										const value = event.currentTarget.value.trim();
-										const prices = { ...draft.prices };
-										if (value) prices[field] = value;
-										else delete prices[field];
-										set("prices", prices);
-									}}
-								/>
-							))}
-						</SimpleGrid>,
+				<Stack gap="sm">
+					{readOnly && (
+						<Alert color="gray" p="xs">
+							{t("catalog.readOnly")}
+						</Alert>
 					)}
-					<TimeOfUsePrices groups={info.timeOfUsePrices} />
+					{scope === "model" && (
+						<Alert color="indigo" p="xs">
+							{t("catalog.editor.wideNotice", { name: info.catalogName ?? wideKey })}
+						</Alert>
+					)}
+					<ModelOverrideBasics
+						key={scope}
+						draft={draft}
+						inherited={inherited}
+						legacyModel={
+							scope === "model" ||
+							(!wide.reasoningLevels && info.effective.reasoningLevels?.origin === "catalog")
+								? info.catalogModelId
+								: undefined
+						}
+						limits={scope === "connection" ? info.limits : undefined}
+						disabled={disabled}
+						onChange={change}
+					/>
+					<Accordion variant="default">
+						<Accordion.Item value="advanced">
+							<Accordion.Control>
+								<Text size="sm">{t("catalog.editor.advanced")}</Text>
+							</Accordion.Control>
+							<Accordion.Panel>
+								<Stack gap="sm">
+									<Text size="xs" c="dimmed" style={{ overflowWrap: "anywhere" }}>
+										{displayName && (
+											<Text component="span" ff="monospace" display="block">
+												{model}
+											</Text>
+										)}
+										{info.catalogModelId
+											? t("catalog.matched", { name: info.catalogName ?? info.catalogModelId })
+											: t("catalog.unmatched")}
+									</Text>
+									{wideKey ? (
+										<SegmentedControl
+											size="xs"
+											disabled={!!busy}
+											value={scope}
+											onChange={(value) => setSelected(value as Scope)}
+											data={[
+												{ value: "connection", label: t("catalog.scope.connection") },
+												{ value: "model", label: t("catalog.origin.model") },
+											]}
+										/>
+									) : info.catalogModelId ? (
+										<Text size="xs" c="dimmed">
+											{t("catalog.scope.weakHint")}
+										</Text>
+									) : null}
+									{scope === "connection" && extraSettings && !readOnly && (
+										<fieldset
+											disabled={!!busy}
+											style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}
+										>
+											{extraSettings.control}
+										</fieldset>
+									)}
+									<AdvancedFields
+										key={scope}
+										info={info}
+										draft={draft}
+										onChange={change}
+										disabled={disabled}
+									/>
+								</Stack>
+							</Accordion.Panel>
+						</Accordion.Item>
+					</Accordion>
+					{(scope === "connection" ? wideDirty : localDirty) && (
+						<Text size="xs" c="dimmed">
+							{wideDirty && localDirty
+								? t("catalog.editor.both")
+								: t("catalog.editor.pending", {
+										scope: t(wideDirty ? "catalog.origin.model" : "catalog.scope.connection"),
+									})}
+						</Text>
+					)}
+					{invalid && (
+						<Alert color="red" p="xs">
+							{t(changes.model.error ? "catalog.origin.model" : "catalog.scope.connection")}:{" "}
+							{errorMessage(invalid)}
+						</Alert>
+					)}
+					{error && (
+						<Alert color="red" p="xs">
+							{error}
+						</Alert>
+					)}
 					{!readOnly && (
-						<Group justify="space-between">
+						<Group justify="space-between" gap={4}>
 							<Button
 								variant="subtle"
-								color="red"
-								size="xs"
-								disabled={isEmptyOverride(
-									scope === "model" ? info.modelOverride : info.connectionOverride,
-								)}
-								loading={save.isPending}
-								onClick={() => void submit(null)}
+								size="compact-xs"
+								disabled={!resettable || !!busy}
+								onClick={() => {
+									change({});
+									if (scope === "connection") extraSettings?.reset();
+								}}
 							>
-								{t("catalog.clearAll")}
+								{t("catalog.editor.reset")}
 							</Button>
-							<Group gap="xs">
-								<Button variant="default" size="xs" onClick={onClose}>
-									{t("catalog.cancel")}
-								</Button>
-								<Button size="xs" loading={save.isPending} onClick={() => void submit(draft)}>
+							<Group gap={6}>
+								{!onBack && (
+									<Button size="xs" variant="default" disabled={!!busy} onClick={onClose}>
+										{t("catalog.cancel")}
+									</Button>
+								)}
+								{onTest && (
+									<Button
+										size="xs"
+										variant="default"
+										loading={busy === "test"}
+										disabled={!!invalid || !!busy}
+										onClick={() => void submit("test")}
+									>
+										{t(dirty ? "catalog.editor.saveTest" : "catalog.editor.test")}
+									</Button>
+								)}
+								<Button
+									size="xs"
+									loading={busy === "save"}
+									disabled={!!invalid || !!busy || !dirty}
+									onClick={() => void submit("save")}
+								>
 									{t("catalog.save")}
 								</Button>
 							</Group>

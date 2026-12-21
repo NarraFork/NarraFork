@@ -13,10 +13,10 @@ import {
 	compileSpecTasks,
 	detectProtectedMutations,
 	parseSpecTasksDocument,
+	serializeSpecTasksDocument,
 	SPEC_TASKS_PATH,
 	SpecProtectedTaskError,
 	type SpecTasksDocument,
-	serializeSpecTasksDocument,
 	taskTextHash,
 } from "./spec-task-service";
 import { assertSpecWritable } from "./task-source/backend";

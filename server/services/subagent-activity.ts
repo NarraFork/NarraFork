@@ -1,7 +1,7 @@
 import { desc, eq, sql } from "drizzle-orm";
 import { db } from "../db";
 import { narratorToolCalls } from "../db/schema";
-import { type ReadQueryOptions, readQuery } from "../db/worker-read";
+import { readQuery, type ReadQueryOptions } from "../db/worker-read";
 
 const RECENT_ACTIVITY_LIMIT = 3;
 const MAX_ACTIVITY_ROWS = 5;

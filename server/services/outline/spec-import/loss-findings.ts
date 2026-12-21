@@ -41,11 +41,11 @@ import {
 	countSpecLossFindings,
 	listSpecLossFindings,
 	readSpecLossFinding,
+	setSpecLossAttachNote,
+	setSpecLossFindingStatus,
 	SPEC_LOSS_STORE_LIMITS,
 	type SpecLossCursor,
 	type SpecLossFindingRow,
-	setSpecLossAttachNote,
-	setSpecLossFindingStatus,
 	specLossListedNote,
 } from "./loss-store";
 import { readSpecImportSession } from "./read-port";

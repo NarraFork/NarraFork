@@ -26,7 +26,7 @@ anchors:
   - frontend/components/narrator/knowledge/
   - frontend/components/narrator/mock/
 status: draft
-verified_at: 7c5989d0c56091b15b70fd2f2de62a207afb8f07
+verified_at: 96bebdc5cfb5b82c18e1982df38d562820f8e3d9
 keywords:
   - NarratorPanel
   - onConnectionChange

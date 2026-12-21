@@ -91,9 +91,8 @@ if (process.env[CHILD_ENV] !== "1") {
 	);
 	const network = spyOn(globalThis, "fetch").mockImplementation(forbiddenFetch);
 	const { settings } = await import("../../lib/settings");
-	const { narrators, narratorMessages, narratorMessageRefs, narratorToolCalls } = await import(
-		"../../db/schema"
-	);
+	const { narrators, narratorMessages, narratorMessageRefs, narratorToolCalls } =
+		await import("../../db/schema");
 	const { narratorService } = await import("../narrator-service");
 	const realCreateSubagent = narratorService.createSubagent;
 	const creationInputs: Parameters<typeof realCreateSubagent>[0][] = [];
@@ -106,9 +105,8 @@ if (process.env[CHILD_ENV] !== "1") {
 	const { getExecutionOwner } = await import("../agent-runtime/ownership");
 	const { hasNarratorAdmissionWork } = await import("../narrator-session-state");
 	const { getRunControl } = await import("../agent-runtime/ownership");
-	const { upsertEncodedTrait, SUBAGENT_MODEL_RESTRICTION_TRAIT_PREFIX } = await import(
-		"../../lib/narrator-custom-traits"
-	);
+	const { upsertEncodedTrait, SUBAGENT_MODEL_RESTRICTION_TRAIT_PREFIX } =
+		await import("../../lib/narrator-custom-traits");
 	const encodeSubagentModelsTrait = (pools: Record<string, unknown[]>) =>
 		upsertEncodedTrait([], SUBAGENT_MODEL_RESTRICTION_TRAIT_PREFIX, { version: 1, pools })[0];
 	const { clearAliasRegistry } = await import("../subagent-alias");
@@ -306,6 +304,21 @@ if (process.env[CHILD_ENV] !== "1") {
 			await seedParent("high");
 			await assertChain(await run(), "high", "high");
 			expect(creationInputs[0].reasoningEffort).toBeUndefined();
+		});
+
+		test("a source default follows the selected model without persisting an override", async () => {
+			const { replaceModelOverridesForTests } = await import("../../lib/model-catalog");
+			const restore = replaceModelOverridesForTests({
+				connections: {
+					[MODEL]: { reasoningLevels: ["medium", "high"], defaultReasoningLevel: "medium" },
+				},
+			});
+			try {
+				await seedParent();
+				await assertChain(await run(), null, "medium");
+			} finally {
+				restore();
+			}
 		});
 
 		for (const mapState of ["missing", "empty", "unmatched"] as const) {

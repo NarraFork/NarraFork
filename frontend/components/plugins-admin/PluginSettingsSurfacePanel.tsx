@@ -21,10 +21,10 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import {
 	buildPluginDockPanelParams,
+	pluginContributionStore,
 	type PluginDockPanelHostApi,
 	PluginDockPanelView,
 	PluginUiSurfaceProvider,
-	pluginContributionStore,
 	syncPluginUiContributions,
 } from "../plugins";
 

@@ -423,28 +423,28 @@ test.each([
 	});
 });
 
-test.each([
-	"source",
-	"target",
-] as const)("exact search rereads the %s after a committed archive cascade even before notifications", async (child) => {
-	seed("parent");
-	seed(child, "parent", { type: "primary", aclRootNarratorId: null });
-	seed(child === "source" ? "target" : "source");
-	const pending = pauseExactCandidateSearch();
-	await pending.started;
-	const epoch = getCommunicationAccessEpoch();
-	// Model the real archive transaction's single commit for parent and child. Do not let
-	// status notifications mask the gap between durable status and event publication.
-	db.transaction((tx) => {
+test.each(["source", "target"] as const)(
+	"exact search rereads the %s after a committed archive cascade even before notifications",
+	async (child) => {
+		seed("parent");
+		seed(child, "parent", { type: "primary", aclRootNarratorId: null });
+		seed(child === "source" ? "target" : "source");
+		const pending = pauseExactCandidateSearch();
+		await pending.started;
+		const epoch = getCommunicationAccessEpoch();
+		// Model the real archive transaction's single commit for parent and child. Do not let
+		// status notifications mask the gap between durable status and event publication.
+		db.transaction((tx) => {
+			for (const id of ["parent", child])
+				tx.update(narrators).set({ status: "archived" }).where(eq(narrators.id, id)).run();
+		});
+		pending.release();
+		await expect(pending.result).rejects.toMatchObject({ code: "COMMUNICATION_DENIED" });
+		expect(getCommunicationAccessEpoch()).toBe(epoch);
 		for (const id of ["parent", child])
-			tx.update(narrators).set({ status: "archived" }).where(eq(narrators.id, id)).run();
-	});
-	pending.release();
-	await expect(pending.result).rejects.toMatchObject({ code: "COMMUNICATION_DENIED" });
-	expect(getCommunicationAccessEpoch()).toBe(epoch);
-	for (const id of ["parent", child])
-		eventBus.emit({ type: "narrator:status_changed", narratorId: id, status: "archived" });
-});
+			eventBus.emit({ type: "narrator:status_changed", narratorId: id, status: "archived" });
+	},
+);
 
 test("ordinary active status changes do not invalidate pending exact lookups", async () => {
 	seed("source");
@@ -478,19 +478,22 @@ test.each([
 	["same", "target"],
 	["different", "source"],
 	["different", "target"],
-] as const)("manual connect rejects archived %s-group endpoints (%s) after a positive lookup", async (group, endpoint) => {
-	const sameGroup = group === "same";
-	seed("source");
-	seed("target", sameGroup ? "source" : null, { type: "primary", aclRootNarratorId: null });
-	const candidate = (await searchCommunicationCandidates("source", actor, { targetId: "target" }))
-		.items[0];
-	expect(candidate).toMatchObject({ id: "target", canConnect: true, sameGroup });
-	db.update(narrators).set({ status: "archived" }).where(eq(narrators.id, endpoint)).run();
-	await expect(
-		core.mutateCommunication("source", actor, { kind: "connect", targetNarratorId: "target" }),
-	).rejects.toMatchObject({ code: "COMMUNICATION_DENIED" });
-	expect(sqlite.query("SELECT id FROM narrator_communication_peers").all()).toEqual([]);
-});
+] as const)(
+	"manual connect rejects archived %s-group endpoints (%s) after a positive lookup",
+	async (group, endpoint) => {
+		const sameGroup = group === "same";
+		seed("source");
+		seed("target", sameGroup ? "source" : null, { type: "primary", aclRootNarratorId: null });
+		const candidate = (await searchCommunicationCandidates("source", actor, { targetId: "target" }))
+			.items[0];
+		expect(candidate).toMatchObject({ id: "target", canConnect: true, sameGroup });
+		db.update(narrators).set({ status: "archived" }).where(eq(narrators.id, endpoint)).run();
+		await expect(
+			core.mutateCommunication("source", actor, { kind: "connect", targetNarratorId: "target" }),
+		).rejects.toMatchObject({ code: "COMMUNICATION_DENIED" });
+		expect(sqlite.query("SELECT id FROM narrator_communication_peers").all()).toEqual([]);
+	},
+);
 
 test("archiving preserves an existing peer and either endpoint's writer can still disconnect", async () => {
 	seed("source");
@@ -513,63 +516,63 @@ test("archiving preserves an existing peer and either endpoint's writer can stil
 	expect(sqlite.query("SELECT id FROM narrator_communication_peers").all()).toEqual([]);
 });
 
-test.each([
-	"acl",
-	"role",
-])("pending candidate results are discarded after %s change", async (kind) => {
-	seed("source", null, { ownerUserId: kind === "role" ? "admin" : "writer" });
-	seed("target", null, { ownerUserId: kind === "role" ? "other" : "writer" });
-	const pending = pausedReader((sql) => sql.includes("), eligible AS ("));
-	const search = createCommunicationCandidateSearcher({
-		execute: pending.read,
-		authorize: core.communicationCandidateSearchGuard,
-	});
-	const principal = kind === "role" ? { userId: "admin", isAdmin: true } : actor;
-	const result = search("source", principal);
-	await pending.started;
-	if (kind === "role") {
-		sqlite.run("UPDATE users SET role='user' WHERE id='admin'");
-		eventBus.emit({ type: "auth:changed", userId: "admin" });
-	} else {
-		db.update(narrators).set({ ownerUserId: "other" }).where(eq(narrators.id, "target")).run();
-		eventBus.emit({
-			type: "narrator:access_changed",
-			narratorId: "target",
-			reason: "owner_changed",
+test.each(["acl", "role"])(
+	"pending candidate results are discarded after %s change",
+	async (kind) => {
+		seed("source", null, { ownerUserId: kind === "role" ? "admin" : "writer" });
+		seed("target", null, { ownerUserId: kind === "role" ? "other" : "writer" });
+		const pending = pausedReader((sql) => sql.includes("), eligible AS ("));
+		const search = createCommunicationCandidateSearcher({
+			execute: pending.read,
+			authorize: core.communicationCandidateSearchGuard,
 		});
-	}
-	pending.release();
-	// The stale snapshot is discarded and reread under the new access: the revoked
-	// candidate is gone rather than leaked, and the search is not failed.
-	expect((await result).items.map(({ id }) => id)).not.toContain("target");
-});
-test.each([
-	"acl",
-	"role",
-])("pending Send/model-context contacts are discarded after %s change", async (kind) => {
-	seed("root", null, { ownerUserId: kind === "role" ? "admin" : "writer" });
-	seed("target", null, { ownerUserId: kind === "role" ? "other" : "writer" });
-	core.insertCommunicationPeerTx(db, "root", "target", { userId: "admin", source: "manual" });
-	const pending = pausedReader((sql) => sql.startsWith("WITH RECURSIVE ancestors"));
-	const list = core.createCommunicationTargetReader(pending.read);
-	const result = list("root");
-	await pending.started;
-	if (kind === "role") {
-		sqlite.run("UPDATE users SET role='user' WHERE id='admin'");
-		eventBus.emit({ type: "auth:changed", userId: "admin" });
-	} else {
-		db.update(narrators).set({ ownerUserId: "other" }).where(eq(narrators.id, "target")).run();
-		eventBus.emit({
-			type: "narrator:access_changed",
-			narratorId: "target",
-			reason: "owner_changed",
-		});
-	}
-	pending.release();
-	// The stale snapshot is discarded and the read is redone under the new access:
-	// the revoked contact is gone rather than leaked, and the caller is not failed.
-	expect((await result).map((target) => target.id)).not.toContain("target");
-});
+		const principal = kind === "role" ? { userId: "admin", isAdmin: true } : actor;
+		const result = search("source", principal);
+		await pending.started;
+		if (kind === "role") {
+			sqlite.run("UPDATE users SET role='user' WHERE id='admin'");
+			eventBus.emit({ type: "auth:changed", userId: "admin" });
+		} else {
+			db.update(narrators).set({ ownerUserId: "other" }).where(eq(narrators.id, "target")).run();
+			eventBus.emit({
+				type: "narrator:access_changed",
+				narratorId: "target",
+				reason: "owner_changed",
+			});
+		}
+		pending.release();
+		// The stale snapshot is discarded and reread under the new access: the revoked
+		// candidate is gone rather than leaked, and the search is not failed.
+		expect((await result).items.map(({ id }) => id)).not.toContain("target");
+	},
+);
+test.each(["acl", "role"])(
+	"pending Send/model-context contacts are discarded after %s change",
+	async (kind) => {
+		seed("root", null, { ownerUserId: kind === "role" ? "admin" : "writer" });
+		seed("target", null, { ownerUserId: kind === "role" ? "other" : "writer" });
+		core.insertCommunicationPeerTx(db, "root", "target", { userId: "admin", source: "manual" });
+		const pending = pausedReader((sql) => sql.startsWith("WITH RECURSIVE ancestors"));
+		const list = core.createCommunicationTargetReader(pending.read);
+		const result = list("root");
+		await pending.started;
+		if (kind === "role") {
+			sqlite.run("UPDATE users SET role='user' WHERE id='admin'");
+			eventBus.emit({ type: "auth:changed", userId: "admin" });
+		} else {
+			db.update(narrators).set({ ownerUserId: "other" }).where(eq(narrators.id, "target")).run();
+			eventBus.emit({
+				type: "narrator:access_changed",
+				narratorId: "target",
+				reason: "owner_changed",
+			});
+		}
+		pending.release();
+		// The stale snapshot is discarded and the read is redone under the new access:
+		// the revoked contact is gone rather than leaked, and the caller is not failed.
+		expect((await result).map((target) => target.id)).not.toContain("target");
+	},
+);
 test("Send contacts survive an unrelated run start during the read", async () => {
 	seed("root");
 	seed("target", "root");
@@ -648,43 +651,41 @@ test("write ACL SQL matches real capability, role and domain-credential grants",
 				expect(actual).toBe(expected);
 			}
 });
-test.each([
-	"creation",
-	"runtime",
-	"timeout",
-	"disabled",
-])("topology Worker %s failures never produce an inline success", async (kind) => {
-	seed("root");
-	const previous = process.env.NARRAFORK_DB_WORKER;
-	try {
-		if (kind === "disabled") {
-			process.env.NARRAFORK_DB_WORKER = "off";
-			await expect(
-				core.getCommunicationTopology({ kind: "narrator", narratorId: "root" }, actor),
-			).rejects.toMatchObject({ code: "SEARCH_QUERY_UNAVAILABLE" });
-		} else {
-			const { createSqliteSearchQueryExecutor } = await import("../search/sqlite-worker-runner");
-			let calls = 0;
-			const run = createSqliteSearchQueryExecutor("/fixture/worker-only.sqlite", {
-				timeoutMs: 10,
-				runTask: async () => {
-					calls++;
-					if (kind === "timeout") return new Promise(() => {});
-					throw new Error(kind);
-				},
-			});
-			await expect(
-				core.createCommunicationReader(run)({ kind: "narrator", narratorId: "root" }, actor),
-			).rejects.toMatchObject({
-				code: kind === "timeout" ? "SEARCH_QUERY_TIMEOUT" : "SEARCH_QUERY_UNAVAILABLE",
-			});
-			expect(calls).toBe(1);
+test.each(["creation", "runtime", "timeout", "disabled"])(
+	"topology Worker %s failures never produce an inline success",
+	async (kind) => {
+		seed("root");
+		const previous = process.env.NARRAFORK_DB_WORKER;
+		try {
+			if (kind === "disabled") {
+				process.env.NARRAFORK_DB_WORKER = "off";
+				await expect(
+					core.getCommunicationTopology({ kind: "narrator", narratorId: "root" }, actor),
+				).rejects.toMatchObject({ code: "SEARCH_QUERY_UNAVAILABLE" });
+			} else {
+				const { createSqliteSearchQueryExecutor } = await import("../search/sqlite-worker-runner");
+				let calls = 0;
+				const run = createSqliteSearchQueryExecutor("/fixture/worker-only.sqlite", {
+					timeoutMs: 10,
+					runTask: async () => {
+						calls++;
+						if (kind === "timeout") return new Promise(() => {});
+						throw new Error(kind);
+					},
+				});
+				await expect(
+					core.createCommunicationReader(run)({ kind: "narrator", narratorId: "root" }, actor),
+				).rejects.toMatchObject({
+					code: kind === "timeout" ? "SEARCH_QUERY_TIMEOUT" : "SEARCH_QUERY_UNAVAILABLE",
+				});
+				expect(calls).toBe(1);
+			}
+		} finally {
+			if (previous === undefined) delete process.env.NARRAFORK_DB_WORKER;
+			else process.env.NARRAFORK_DB_WORKER = previous;
 		}
-	} finally {
-		if (previous === undefined) delete process.env.NARRAFORK_DB_WORKER;
-		else process.env.NARRAFORK_DB_WORKER = previous;
-	}
-});
+	},
+);
 test("pending topology is reread when an ACL event invalidates its read snapshot", async () => {
 	seed("root");
 	seed("child", "root");

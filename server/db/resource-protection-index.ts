@@ -16,12 +16,14 @@ export function initializeAbsentReceiptProtectionSource(
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") return;
 	}
 	database
-		.query(`UPDATE resource_protection_sources
+		.query(
+			`UPDATE resource_protection_sources
 		SET cursor = 'eof', complete = 1, revision = revision + 1
 		WHERE source = 'receipt' AND source_id = '' AND complete = 0
 		AND (cursor IS NULL OR cursor NOT LIKE ?)
 		AND NOT EXISTS (SELECT 1 FROM resource_protection_sources
-			WHERE dirty = 1 AND source = 'receipt' AND source_id != '' LIMIT 1)`)
+			WHERE dirty = 1 AND source = 'receipt' AND source_id != '' LIMIT 1)`,
+		)
 		.run(`${receiptProjectionPrefix}%`);
 }
 
@@ -54,14 +56,18 @@ export function installResourceProtectionTriggers(database: Database): void {
 			.query("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?")
 			.get("resource_protection_narrator_insert") as { sql: string } | null;
 		const receipt = database
-			.query(`SELECT cursor, complete FROM resource_protection_sources
-				WHERE source = 'receipt' AND source_id = ''`)
+			.query(
+				`SELECT cursor, complete FROM resource_protection_sources
+				WHERE source = 'receipt' AND source_id = ''`,
+			)
 			.get() as { cursor: string | null; complete: number } | null;
 		const upgrade = !previous?.sql.includes(protectionProjectionVersion);
 		for (const source of protectionSources) {
 			database
-				.query(`INSERT INTO resource_protection_sources
-				(source, source_id, dirty) VALUES (?, '', 0) ON CONFLICT DO NOTHING`)
+				.query(
+					`INSERT INTO resource_protection_sources
+				(source, source_id, dirty) VALUES (?, '', 0) ON CONFLICT DO NOTHING`,
+				)
 				.run(source);
 		}
 		if (upgrade) {
@@ -69,16 +75,20 @@ export function installResourceProtectionTriggers(database: Database): void {
 			// business rows in bounded bootstrap pages, including already-clean claims.
 			for (const source of ["narrator", "registry"])
 				database
-					.query(`UPDATE resource_protection_sources
+					.query(
+						`UPDATE resource_protection_sources
 					SET cursor = NULL, complete = 0, revision = revision + 1
-					WHERE source = ? AND source_id = '' AND (cursor IS NOT NULL OR complete != 0)`)
+					WHERE source = ? AND source_id = '' AND (cursor IS NOT NULL OR complete != 0)`,
+					)
 					.run(source);
 			if (receipt && !receipt.cursor?.startsWith(receiptProjectionPrefix)) {
 				const progress: ReceiptProjectionProgress = { after: "", ...receipt };
 				database
-					.query(`UPDATE resource_protection_sources
+					.query(
+						`UPDATE resource_protection_sources
 					SET cursor = ?, complete = 0, revision = revision + 1
-					WHERE source = 'receipt' AND source_id = ''`)
+					WHERE source = 'receipt' AND source_id = ''`,
+					)
 					.run(receiptProjectionPrefix + JSON.stringify(progress));
 			}
 		}

@@ -15,16 +15,16 @@
 
 import type { Database } from "bun:sqlite";
 import {
-	DEFAULT_DATABASE_STORAGE_SCAN_BUDGET_MS,
-	runWithScanBudget,
-} from "../../services/storage/database-storage-port";
-import {
 	aggregateObjectStorage,
 	type DatabaseObjectStorageResult,
 	type DatabaseStorageCategoryKey,
 	type DatabaseStorageTableSummary,
 	type DatabaseTableKind,
 } from "../../services/storage-scan-queries";
+import {
+	DEFAULT_DATABASE_STORAGE_SCAN_BUDGET_MS,
+	runWithScanBudget,
+} from "../../services/storage/database-storage-port";
 import { logger } from "../logger";
 import {
 	DbReadTaskExecutionError,

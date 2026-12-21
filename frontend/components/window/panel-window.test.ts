@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { defaultParseSearch } from "@tanstack/react-router";
 import type { PluginUiSessionContext } from "../plugins/PluginUiSurfaceContext";
-import { type PluginDockPanelParams, parsePluginDockPanelParams } from "../plugins/protocol";
+import { parsePluginDockPanelParams, type PluginDockPanelParams } from "../plugins/protocol";
 import {
 	buildPanelWindowHref,
 	normalizePanelWindowDescriptor,

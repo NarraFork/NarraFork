@@ -95,8 +95,10 @@ describe("populated legacy request storage upgrade", () => {
 			).toBe(42);
 			expect(
 				database
-					.prepare(`SELECT raw_dump_json, token_accounting_version, token_accounting_review_version
-				FROM api_requests WHERE id='new'`)
+					.prepare(
+						`SELECT raw_dump_json, token_accounting_version, token_accounting_review_version
+				FROM api_requests WHERE id='new'`,
+					)
 					.get(),
 			).toEqual({
 				raw_dump_json: null,

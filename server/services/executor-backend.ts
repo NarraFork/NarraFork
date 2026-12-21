@@ -85,8 +85,8 @@ import { SESSION_DURABLE_FEATURE, SESSION_EXEC_FEATURE } from "../terminal/remot
 import {
 	getDeviceConnectionGeneration,
 	hasDeviceProtocolFeature,
-	type SendRpcOptions,
 	sendRpc,
+	type SendRpcOptions,
 } from "./device-connection-service";
 import type { EditorRemoteRawSource } from "./editor-document-streams";
 

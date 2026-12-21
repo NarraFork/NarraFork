@@ -40,8 +40,7 @@ async function createUserPreferenceQueryDependencies() {
 }
 
 let userPreferenceQueryDependencies:
-	| ReturnType<typeof createUserPreferenceQueryDependencies>
-	| undefined;
+	ReturnType<typeof createUserPreferenceQueryDependencies> | undefined;
 
 function loadUserPreferenceQueryDependencies() {
 	userPreferenceQueryDependencies ??= createUserPreferenceQueryDependencies();

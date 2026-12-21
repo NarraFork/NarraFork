@@ -258,18 +258,19 @@ test("two conflicting reads stop recovery without forgetting the attempt", async
 	expect(answers).toHaveLength(1);
 });
 
-test.each([
-	401, 403, 404, 410,
-])("access failure %i immediately removes the frame without a retry", async (status) => {
-	await mount();
-	post = () => new Response(null, { status: 503 });
-	read = () => new Response(null, { status });
-	await submit();
-	expect(requests).toHaveLength(3);
-	expect(document.querySelector("[data-frame]")).toBeNull();
-	expect(document.body.textContent).not.toContain(detail.context);
-	expect(events).toEqual([true, false]);
-});
+test.each([401, 403, 404, 410])(
+	"access failure %i immediately removes the frame without a retry",
+	async (status) => {
+		await mount();
+		post = () => new Response(null, { status: 503 });
+		read = () => new Response(null, { status });
+		await submit();
+		expect(requests).toHaveLength(3);
+		expect(document.querySelector("[data-frame]")).toBeNull();
+		expect(document.body.textContent).not.toContain(detail.context);
+		expect(events).toEqual([true, false]);
+	},
+);
 
 test("a stale version, a competing answer and a withdrawn form never advance the inbox", async () => {
 	for (const different of [

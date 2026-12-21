@@ -18,11 +18,11 @@ import { MonacoEditor, type MonacoEditorHandle } from "../file-editor/MonacoEdit
 import { MarkdownContent } from "../markdown/MarkdownContent";
 import {
 	availableSpecEditorModes,
+	selectSpecEditorMode,
 	type SpecEditorMode,
 	type SpecEditorView,
 	type SpecEditorViewInput,
 	type SpecRichUnsupportedKind,
-	selectSpecEditorMode,
 	syncSpecEditorView,
 } from "./spec-editor-mode";
 

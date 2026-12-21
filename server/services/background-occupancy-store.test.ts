@@ -228,50 +228,50 @@ describe("background occupancy coordinator", () => {
 		{ mode: "task", fail: true },
 		{ mode: "legacy", fail: false },
 		{ mode: "legacy", fail: true },
-	])("cold $mode read then removed in the same batch stays unknown, retry=$fail", async ({
-		mode,
-		fail,
-	}) => {
-		const { source, store } = fixture();
-		if (mode === "task") source.tasks.set("cold", task("cold", "root", { status: "completed" }));
-		await store.start();
-		await new Promise<void>((resolve) => setImmediate(resolve));
-		const changed: string[][] = [];
-		store.subscribe("semantic-list", (_ids, metadata) =>
-			changed.push([...metadata.listChangedParentIds]),
-		);
-		let reads = 0;
-		source.onRead = async (label) => {
-			if (label !== (mode === "task" ? "getTasks" : "getNarrators")) return;
-			reads++;
-			if (reads === 1) {
-				await new Promise<void>((resolve) => setImmediate(resolve));
-				// The reader already copied this cold row. Replay its removal after
-				// accepting that stale read, all before the next publication.
-				if (mode === "task") {
-					source.tasks.delete("cold");
-					store.refreshTask("cold");
-				} else {
-					source.narrators.delete("child");
-					store.removeNarrators(["child"]);
+	])(
+		"cold $mode read then removed in the same batch stays unknown, retry=$fail",
+		async ({ mode, fail }) => {
+			const { source, store } = fixture();
+			if (mode === "task") source.tasks.set("cold", task("cold", "root", { status: "completed" }));
+			await store.start();
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			const changed: string[][] = [];
+			store.subscribe("semantic-list", (_ids, metadata) =>
+				changed.push([...metadata.listChangedParentIds]),
+			);
+			let reads = 0;
+			source.onRead = async (label) => {
+				if (label !== (mode === "task" ? "getTasks" : "getNarrators")) return;
+				reads++;
+				if (reads === 1) {
+					await new Promise<void>((resolve) => setImmediate(resolve));
+					// The reader already copied this cold row. Replay its removal after
+					// accepting that stale read, all before the next publication.
+					if (mode === "task") {
+						source.tasks.delete("cold");
+						store.refreshTask("cold");
+					} else {
+						source.narrators.delete("child");
+						store.removeNarrators(["child"]);
+					}
+				} else if (reads === 2 && fail) {
+					throw new Error("cold replay failure");
 				}
-			} else if (reads === 2 && fail) {
-				throw new Error("cold replay failure");
+			};
+			if (mode === "task") store.refreshTask("cold");
+			else store.refreshNarrator("child");
+			if (fail) {
+				await expect(store.flush()).rejects.toThrow("cold replay failure");
+				expect(changed).toEqual([]);
 			}
-		};
-		if (mode === "task") store.refreshTask("cold");
-		else store.refreshNarrator("child");
-		if (fail) {
-			await expect(store.flush()).rejects.toThrow("cold replay failure");
-			expect(changed).toEqual([]);
-		}
-		await store.flush();
-		await new Promise<void>((resolve) => setImmediate(resolve));
-		expect(store.getActiveTaskIds("root")).toEqual([]);
-		expect(store.getActiveLegacyIds("root")).toEqual([]);
-		expect(changed).toEqual([["root"]]);
-		await store.stop();
-	});
+			await store.flush();
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			expect(store.getActiveTaskIds("root")).toEqual([]);
+			expect(store.getActiveLegacyIds("root")).toEqual([]);
+			expect(changed).toEqual([["root"]]);
+			await store.stop();
+		},
+	);
 
 	test("terminal narrator invalidations do not issue one empty projection read per leaf", async () => {
 		const { source, store } = fixture();
@@ -788,102 +788,102 @@ describe("background occupancy coordinator", () => {
 		{ mode: "remove", fail: true },
 		{ mode: "hydrate", fail: false },
 		{ mode: "hydrate", fail: true },
-	])("mixed removal via $mode, failed read=$fail preserves projections and owners", async ({
-		mode,
-		fail,
-	}) => {
-		const { source, store } = fixture();
-		for (const row of [
-			narrator("other-root"),
-			narrator("other-owner", "other-root"),
-			narrator("external-root"),
-			narrator("external-owner", "external-root"),
-			narrator("doomed", "child", { status: "working" }),
-		])
-			source.narrators.set(row.id, row);
-		for (const row of [
-			task("work", "leaf"),
-			task("doomed-work", "doomed"),
-			task("service", "child", { backgroundKind: "service" }),
-			task("moving-projection", "child", {
-				type: "agent",
-				status: "completed",
-				subagentNarratorId: "leaf",
-			}),
-			task("second-projection", "root", {
-				type: "agent",
-				status: "completed",
-				subagentNarratorId: "leaf",
-			}),
-			task("deleted-projection", "external-owner", {
-				type: "agent",
-				status: "completed",
-				subagentNarratorId: "doomed",
-			}),
-		])
-			source.tasks.set(row.id, row);
-		await store.start();
-		await new Promise<void>((resolve) => setImmediate(resolve));
-		const delivered = deferred();
-		let notified: readonly string[] = [];
-		store.subscribe("list", (ids) => {
-			notified = ids;
-			delivered.resolve();
-		});
-		source.narrators.delete("child");
-		source.narrators.delete("doomed");
-		source.narrators.set("leaf", narrator("leaf", "other-owner"));
-		source.tasks.delete("doomed-work");
-		source.tasks.delete("deleted-projection");
-		source.tasks.set("service", task("service", "other-owner", { backgroundKind: "service" }));
-		source.tasks.set(
-			"moving-projection",
-			task("moving-projection", "other-owner", {
-				type: "agent",
-				status: "completed",
-				subagentNarratorId: "leaf",
-			}),
-		);
-		source.calls = [];
-		let shouldFail = fail;
-		source.onRead = async (label) => {
-			if (label === "getTasks" && shouldFail) {
-				shouldFail = false;
-				throw new Error("expected batch removal read failure");
+	])(
+		"mixed removal via $mode, failed read=$fail preserves projections and owners",
+		async ({ mode, fail }) => {
+			const { source, store } = fixture();
+			for (const row of [
+				narrator("other-root"),
+				narrator("other-owner", "other-root"),
+				narrator("external-root"),
+				narrator("external-owner", "external-root"),
+				narrator("doomed", "child", { status: "working" }),
+			])
+				source.narrators.set(row.id, row);
+			for (const row of [
+				task("work", "leaf"),
+				task("doomed-work", "doomed"),
+				task("service", "child", { backgroundKind: "service" }),
+				task("moving-projection", "child", {
+					type: "agent",
+					status: "completed",
+					subagentNarratorId: "leaf",
+				}),
+				task("second-projection", "root", {
+					type: "agent",
+					status: "completed",
+					subagentNarratorId: "leaf",
+				}),
+				task("deleted-projection", "external-owner", {
+					type: "agent",
+					status: "completed",
+					subagentNarratorId: "doomed",
+				}),
+			])
+				source.tasks.set(row.id, row);
+			await store.start();
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			const delivered = deferred();
+			let notified: readonly string[] = [];
+			store.subscribe("list", (ids) => {
+				notified = ids;
+				delivered.resolve();
+			});
+			source.narrators.delete("child");
+			source.narrators.delete("doomed");
+			source.narrators.set("leaf", narrator("leaf", "other-owner"));
+			source.tasks.delete("doomed-work");
+			source.tasks.delete("deleted-projection");
+			source.tasks.set("service", task("service", "other-owner", { backgroundKind: "service" }));
+			source.tasks.set(
+				"moving-projection",
+				task("moving-projection", "other-owner", {
+					type: "agent",
+					status: "completed",
+					subagentNarratorId: "leaf",
+				}),
+			);
+			source.calls = [];
+			let shouldFail = fail;
+			source.onRead = async (label) => {
+				if (label === "getTasks" && shouldFail) {
+					shouldFail = false;
+					throw new Error("expected batch removal read failure");
+				}
+			};
+			if (mode === "remove") store.removeNarrators(["child", "doomed", "cold"]);
+			else store.refreshNarrators(["child", "doomed"]);
+			if (fail) {
+				await expect(store.flush()).rejects.toThrow("batch removal read failure");
+				expect(notified).toEqual([]);
+				expect(() => store.snapshot(["root"])).toThrow("batch removal read failure");
 			}
-		};
-		if (mode === "remove") store.removeNarrators(["child", "doomed", "cold"]);
-		else store.refreshNarrators(["child", "doomed"]);
-		if (fail) {
-			await expect(store.flush()).rejects.toThrow("batch removal read failure");
-			expect(notified).toEqual([]);
-			expect(() => store.snapshot(["root"])).toThrow("batch removal read failure");
-		}
-		await store.flush();
-		await delivered.promise;
-		expect(notified).toEqual(
-			expect.arrayContaining([
-				"root",
-				"child",
-				"doomed",
-				"leaf",
-				"other-owner",
-				"other-root",
-				"external-owner",
-				"external-root",
-			]),
-		);
-		expect(notified).not.toContain("cold");
-		expect(store.getActiveTaskIds("root")).toEqual(["second-projection"]);
-		expect(store.getActiveTaskIds("other-owner")).toEqual(["service", "moving-projection"]);
-		expect(store.getActiveTaskIds("external-owner")).toEqual([]);
-		expect(new Set(store.getAncestorIds("leaf"))).toEqual(
-			new Set(["other-owner", "other-root", "root"]),
-		);
-		expect(store.snapshot(["child", "doomed", "external-root"]).occupied.size).toBe(0);
-		expect(source.calls).not.toContain("scanNarrators");
-		expect(source.calls).not.toContain("scanTasks");
-	});
+			await store.flush();
+			await delivered.promise;
+			expect(notified).toEqual(
+				expect.arrayContaining([
+					"root",
+					"child",
+					"doomed",
+					"leaf",
+					"other-owner",
+					"other-root",
+					"external-owner",
+					"external-root",
+				]),
+			);
+			expect(notified).not.toContain("cold");
+			expect(store.getActiveTaskIds("root")).toEqual(["second-projection"]);
+			expect(store.getActiveTaskIds("other-owner")).toEqual(["service", "moving-projection"]);
+			expect(store.getActiveTaskIds("external-owner")).toEqual([]);
+			expect(new Set(store.getAncestorIds("leaf"))).toEqual(
+				new Set(["other-owner", "other-root", "root"]),
+			);
+			expect(store.snapshot(["child", "doomed", "external-root"]).occupied.size).toBe(0);
+			expect(source.calls).not.toContain("scanNarrators");
+			expect(source.calls).not.toContain("scanTasks");
+		},
+	);
 
 	test("reset cancels old shadow generations without overwriting the new graph", async () => {
 		const { source, store } = fixture();
@@ -1083,48 +1083,48 @@ describe("background occupancy coordinator", () => {
 		expect(store.snapshot(["other"]).counts.get("other")?.activeServiceCount).toBe(1);
 	});
 
-	test.each([
-		"delete",
-		"move",
-	] as const)("failed %s maintenance retains old owners until successful notification", async (action) => {
-		const { source, store } = fixture();
-		source.narrators.set("other", narrator("other"));
-		source.tasks.set("work", task("work", "leaf"));
-		await store.start();
-		await new Promise<void>((resolve) => setImmediate(resolve));
-		const delivered = deferred();
-		let notified: readonly string[] = [];
-		let listChanged: readonly string[] = [];
-		store.subscribe("list", (ids, metadata) => {
-			notified = ids;
-			listChanged = metadata.listChangedParentIds;
-			delivered.resolve();
-		});
-		let fail = true;
-		source.onRead = async (label) => {
-			if (label === "getTasks" && fail) {
-				fail = false;
-				throw new Error("expected single read failure");
+	test.each(["delete", "move"] as const)(
+		"failed %s maintenance retains old owners until successful notification",
+		async (action) => {
+			const { source, store } = fixture();
+			source.narrators.set("other", narrator("other"));
+			source.tasks.set("work", task("work", "leaf"));
+			await store.start();
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			const delivered = deferred();
+			let notified: readonly string[] = [];
+			let listChanged: readonly string[] = [];
+			store.subscribe("list", (ids, metadata) => {
+				notified = ids;
+				listChanged = metadata.listChangedParentIds;
+				delivered.resolve();
+			});
+			let fail = true;
+			source.onRead = async (label) => {
+				if (label === "getTasks" && fail) {
+					fail = false;
+					throw new Error("expected single read failure");
+				}
+			};
+			if (action === "delete") source.tasks.delete("work");
+			else source.tasks.set("work", task("work", "other"));
+			store.refreshTask("work");
+			await expect(store.flush()).rejects.toThrow("single read failure");
+			expect(notified).toHaveLength(0);
+			await store.flush();
+			await delivered.promise;
+			expect(notified).toEqual(expect.arrayContaining(["leaf", "child", "root"]));
+			expect(listChanged).toEqual(expect.arrayContaining(["leaf", "child", "root"]));
+			if (action === "move") {
+				expect(notified).toContain("other");
+				expect(listChanged).toContain("other");
 			}
-		};
-		if (action === "delete") source.tasks.delete("work");
-		else source.tasks.set("work", task("work", "other"));
-		store.refreshTask("work");
-		await expect(store.flush()).rejects.toThrow("single read failure");
-		expect(notified).toHaveLength(0);
-		await store.flush();
-		await delivered.promise;
-		expect(notified).toEqual(expect.arrayContaining(["leaf", "child", "root"]));
-		expect(listChanged).toEqual(expect.arrayContaining(["leaf", "child", "root"]));
-		if (action === "move") {
-			expect(notified).toContain("other");
-			expect(listChanged).toContain("other");
-		}
-		expect(store.snapshot(["root"]).counts.get("root")?.activeCount).toBe(0);
-		expect(store.snapshot(["other"]).counts.get("other")?.activeCount).toBe(
-			action === "move" ? 1 : 0,
-		);
-	});
+			expect(store.snapshot(["root"]).counts.get("root")?.activeCount).toBe(0);
+			expect(store.snapshot(["other"]).counts.get("other")?.activeCount).toBe(
+				action === "move" ? 1 : 0,
+			);
+		},
+	);
 
 	test("deep initial closure yields to timers without an ancestry depth cap", async () => {
 		const source = new FakeSource();

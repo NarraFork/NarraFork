@@ -5,7 +5,13 @@
  */
 import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import type { TeamDetail } from "@shared/project-teams";
-import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
+import {
+	defaultScheduler,
+	notifyManager,
+	QueryClient,
+	QueryClientProvider,
+	QueryObserver,
+} from "@tanstack/react-query";
 import { createInstance } from "i18next";
 import { parseHTML } from "linkedom";
 import { act } from "react";
@@ -15,8 +21,8 @@ import { api } from "../../lib/api";
 import { ApiError } from "../../lib/api/client";
 import en from "../../locales/en/projects.json";
 import zh from "../../locales/zh-CN/projects.json";
-import { type TeamDraft, useTeamDraft } from "./TeamCreateFields";
 import { canOfferTeamUpgrade, TEAM_UPGRADE_EXCLUDED_TRAITS } from "./team-upgrade-eligibility";
+import { type TeamDraft, useTeamDraft } from "./TeamCreateFields";
 import { buildUpgradePayload, teamErrorMessage } from "./UpgradeToTeamModal";
 
 const keys = ["window", "document", "navigator", "IS_REACT_ACT_ENVIRONMENT"] as const;
@@ -24,6 +30,7 @@ const originals = keys.map(
 	(key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const,
 );
 afterAll(() => {
+	notifyManager.setScheduler(defaultScheduler);
 	for (const [key, descriptor] of originals) {
 		if (descriptor) Object.defineProperty(globalThis, key, descriptor);
 		else Reflect.deleteProperty(globalThis, key);
@@ -202,6 +209,8 @@ function mountHook<T>(useHook: () => T, client: QueryClient): { current: T; unmo
 		navigator: window.navigator,
 		IS_REACT_ACT_ENVIRONMENT: true,
 	});
+	// Deliver mutation notifications within async act, before linkedom is torn down.
+	notifyManager.setScheduler(queueMicrotask);
 	const ref = {} as { current: T; unmount: () => void };
 	function Probe() {
 		ref.current = useHook();

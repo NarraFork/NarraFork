@@ -25,9 +25,8 @@ const { toolRegistry } = await import("../tool-registry");
 const { writeTool } = await import("../tools/write");
 const { handlePermission } = await import("../../../services/narrator-permission");
 const { narratorPersistence } = await import("../../../services/narrator-persistence");
-const { buildFinalToolStartAuthorization } = await import(
-	"../../../services/tool-final-start-authorization"
-);
+const { buildFinalToolStartAuthorization } =
+	await import("../../../services/tool-final-start-authorization");
 const restorers: Array<() => void> = [];
 const directories: string[] = [];
 

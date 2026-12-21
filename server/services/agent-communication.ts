@@ -160,14 +160,7 @@ export interface SendTargetResult extends SendDeliveryTarget {
 	label?: string;
 	title?: string | null;
 	status:
-		| "queued"
-		| "started"
-		| "completed"
-		| "failed"
-		| "timeout"
-		| "aborted"
-		| "cancelled"
-		| "blocked";
+		"queued" | "started" | "completed" | "failed" | "timeout" | "aborted" | "cancelled" | "blocked";
 	/** Stable original receiving message ID even when the message ref is later edited. */
 	taskId?: string;
 	receiptMessageId?: string;
@@ -645,7 +638,7 @@ export async function resolveSubagentTargets(input: ResolveTargetsInput): Promis
 export async function resolveAgentLifecycleTarget(
 	callerNarratorId: string,
 	selector: string,
-	action: "archive" | "unarchive",
+	action: "archive" | "unarchive" | "update",
 ): Promise<string> {
 	const trimmed = selector.trim();
 	const byId = await narratorService.getById(trimmed).catch(() => null);

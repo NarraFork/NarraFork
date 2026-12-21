@@ -28,10 +28,10 @@
  */
 
 import {
-	type MessageBodySource,
-	type MessageWithBody,
 	mapRowElements,
 	messageBody,
+	type MessageBodySource,
+	type MessageWithBody,
 	withoutBody,
 } from "@shared/narrator-blocks/message-blocks";
 import { mergeToolRecordWithSubagentActivity } from "../message/message-tree-utils";

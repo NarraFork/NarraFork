@@ -4,8 +4,8 @@ import { rm } from "node:fs/promises";
 import { resolve } from "node:path";
 import puppeteer, { type Browser, type Page } from "puppeteer-core";
 import { build, createServer, type ViteDevServer } from "vite";
-import type { fixture } from "./MonacoEditor.browser-fixture";
 import type { fixture as workerFixture } from "./monaco-worker-policy.browser-fixture";
+import type { fixture } from "./MonacoEditor.browser-fixture";
 
 type FixtureWindow = Window & { monacoQuoteFixture: typeof fixture };
 type WorkerFixtureWindow = Window & { monacoWorkerFixture: typeof workerFixture };

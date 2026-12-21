@@ -2,9 +2,9 @@ import { describe, expect, test } from "bun:test";
 import type { PluginUiContributionItem } from "../../lib/api/plugins";
 import {
 	fromPluginUiContributionItem,
-	PluginContributionStore,
 	parsePluginContributionItems,
 	pluginContributionKey,
+	PluginContributionStore,
 	toPluginUiContribution,
 } from "./PluginContributionStore";
 import type { PluginContributionRecord } from "./types";

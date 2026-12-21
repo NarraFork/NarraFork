@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
-import { and, eq, gt, type SQLWrapper, sql } from "drizzle-orm";
+import { and, eq, gt, sql, type SQLWrapper } from "drizzle-orm";
 import type { BunSQLiteDatabase } from "drizzle-orm/bun-sqlite";
 import { z } from "zod";
 import * as schema from "../db/schema";
 import {
-	type CurrentResourceAuthority,
 	createWorktreeResourceAccess,
+	type CurrentResourceAuthority,
 	validateResourceAuthority,
 	type WorktreeResourceAccessPorts,
 	type WorktreeResourceAuthorization,

@@ -22,13 +22,13 @@ import { hotSafe } from "./hot-safe";
 import { logger } from "./logger";
 import { getNarraforkHome } from "./narrafork-home";
 import {
+	type RecorderMessage,
+	type RecorderOperation,
+	type RecorderReply,
 	RECORDING_CHUNK_BYTES,
 	RECORDING_DOWNLOAD_LEASE_MS,
 	RECORDING_MAX_DOWNLOADS,
 	RECORDING_QUEUE_BYTES,
-	type RecorderMessage,
-	type RecorderOperation,
-	type RecorderReply,
 	type RecordingSide,
 } from "./request-recorder-protocol";
 import { sanitizeRecordingMetadata } from "./request-recorder-sanitize";

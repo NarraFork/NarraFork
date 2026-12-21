@@ -149,23 +149,22 @@ describe("MCP directory preparation and atomic delta commit", () => {
 		expect(definition.rawJsonSchema).toEqual(original);
 	});
 
-	test.each([
-		true,
-		false,
-		{ type: "number" },
-	])("execution never filters dynamic arguments, even when additionalProperties is %j", async (additionalProperties) => {
-		const tool = entry("read");
-		tool.tool.inputSchema.additionalProperties = additionalProperties;
-		await publish([tool]);
-		const [definition] = registry.all();
-		const args = { value: "input", dynamic: 42, nested: { extra: [1, 2] } };
-		const parsed = definition.parameters.parse(args) as Record<string, unknown>;
-		await definition.execute(parsed, {
-			signal: new AbortController().signal,
-		} as ToolContext);
-		expect(calls).toEqual([{ serverId: "server-1", name: "read", args }]);
-		expect(calls[0].args).toBe(parsed);
-	});
+	test.each([true, false, { type: "number" }])(
+		"execution never filters dynamic arguments, even when additionalProperties is %j",
+		async (additionalProperties) => {
+			const tool = entry("read");
+			tool.tool.inputSchema.additionalProperties = additionalProperties;
+			await publish([tool]);
+			const [definition] = registry.all();
+			const args = { value: "input", dynamic: 42, nested: { extra: [1, 2] } };
+			const parsed = definition.parameters.parse(args) as Record<string, unknown>;
+			await definition.execute(parsed, {
+				signal: new AbortController().signal,
+			} as ToolContext);
+			expect(calls).toEqual([{ serverId: "server-1", name: "read", args }]);
+			expect(calls[0].args).toBe(parsed);
+		},
+	);
 
 	test("unused output schemas and server-side execution metadata do not rebuild model declarations", async () => {
 		const tool = entry("read");

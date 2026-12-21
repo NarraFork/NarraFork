@@ -10,8 +10,8 @@ import type { MeasuredToolCall } from "./measure/measure-tool-call";
 import type { MeasuredCollapsibleTrace } from "./measure/measure-tool-run";
 import { installCanvasStub } from "./measure/test-canvas-stub";
 import {
-	type BuildPretextDocumentLayoutOptions,
 	buildPretextDocumentLayout,
+	type BuildPretextDocumentLayoutOptions,
 } from "./pretext-document-layout";
 import { measureElementCached } from "./registry";
 import { RenderToolCall } from "./render/RenderToolCall";
@@ -67,56 +67,57 @@ function layout(msg: NarratorMsg, overrides: Partial<BuildPretextDocumentLayoutO
 	return { row, card, body: card.detail?.sections[0]?.measuredBody, items };
 }
 
-test.each([
-	1, 2, 3, 4, 5,
-] as const)("L%s: consecutive history requests remain independent and foldable", (lod) => {
-	const neighbour = {
-		type: "tool_use",
-		name: "Read",
-		status: "success",
-		input: { file_path: "/a" },
-	};
-	const msg = message(
-		{ ...neighbour, id: "before" },
-		form,
-		{
-			...form,
-			id: "second",
-			tcId: "other",
-			outputJson: { _metadata: { genUiRequest: { version: 1, requestId: "request2" } } },
-		},
-		{ ...neighbour, id: "after" },
-	);
-	for (const compactAuxiliaryContent of [true, false]) {
-		const prefs = { lod, compactAuxiliaryContent, recentMessageIds: new Set<string>() };
-		const open = layout(msg, prefs);
-		const ordinary = lod <= 2 ? "activity-trace" : "tool-call";
-		expect(open.items.map(({ spec }) => spec.kind)).toEqual([
-			ordinary,
-			"tool-call",
-			"tool-call",
-			ordinary,
-		]);
-		expect(open.row.spec.opts?.collapsesByLod).toBe(false);
-		expect(open.card.summary).toBe("交互表单");
-		expect(open.body?.height).toBe(580);
-		expect(open.body?.model).toMatchObject({
-			kind: "gen-ui",
-			requestId: "request1",
-			toolCallId: "visible-row",
-			stateKey: "form",
-		});
-		expect(JSON.stringify(open.card)).not.toMatch(/private|internal-use-only/);
-		const folded = layout(msg, {
-			...prefs,
-			isExpanded: (key) => (key === "tool-form" ? false : undefined),
-		});
-		expect(folded.card.height).toBe(open.card.collapsedHeight);
-		expect(folded.card.detail).toBeNull();
-		expect(folded.items[2].measured.height).toBe(open.items[2].measured.height);
-		expect(layout(msg, { ...prefs, isExpanded: () => true }).card.height).toBe(open.card.height);
-	}
-});
+test.each([1, 2, 3, 4, 5] as const)(
+	"L%s: consecutive history requests remain independent and foldable",
+	(lod) => {
+		const neighbour = {
+			type: "tool_use",
+			name: "Read",
+			status: "success",
+			input: { file_path: "/a" },
+		};
+		const msg = message(
+			{ ...neighbour, id: "before" },
+			form,
+			{
+				...form,
+				id: "second",
+				tcId: "other",
+				outputJson: { _metadata: { genUiRequest: { version: 1, requestId: "request2" } } },
+			},
+			{ ...neighbour, id: "after" },
+		);
+		for (const compactAuxiliaryContent of [true, false]) {
+			const prefs = { lod, compactAuxiliaryContent, recentMessageIds: new Set<string>() };
+			const open = layout(msg, prefs);
+			const ordinary = lod <= 2 ? "activity-trace" : "tool-call";
+			expect(open.items.map(({ spec }) => spec.kind)).toEqual([
+				ordinary,
+				"tool-call",
+				"tool-call",
+				ordinary,
+			]);
+			expect(open.row.spec.opts?.collapsesByLod).toBe(false);
+			expect(open.card.summary).toBe("交互表单");
+			expect(open.body?.height).toBe(580);
+			expect(open.body?.model).toMatchObject({
+				kind: "gen-ui",
+				requestId: "request1",
+				toolCallId: "visible-row",
+				stateKey: "form",
+			});
+			expect(JSON.stringify(open.card)).not.toMatch(/private|internal-use-only/);
+			const folded = layout(msg, {
+				...prefs,
+				isExpanded: (key) => (key === "tool-form" ? false : undefined),
+			});
+			expect(folded.card.height).toBe(open.card.collapsedHeight);
+			expect(folded.card.detail).toBeNull();
+			expect(folded.items[2].measured.height).toBe(open.items[2].measured.height);
+			expect(layout(msg, { ...prefs, isExpanded: () => true }).card.height).toBe(open.card.height);
+		}
+	},
+);
 
 test("both live completions hand off to the same authorized row and reject stale cached row ids", () => {
 	const store: StreamingToolStore = new Map([

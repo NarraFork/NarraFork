@@ -34,7 +34,6 @@ import { useRouter } from "@tanstack/react-router";
 import { type MouseEvent, Suspense, useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { teamSessionLocation } from "../../../lib/team-session-link";
-import type { TeamBadgeDialog } from "../../teams/TeamSessionPanels";
 import {
 	TEAM_ATTENTION_COLOR,
 	type TeamPanelKind,
@@ -43,6 +42,7 @@ import {
 	useTeamSession,
 	useTeamSessionState,
 } from "../../teams/team-session-context";
+import type { TeamBadgeDialog } from "../../teams/TeamSessionPanels";
 import { headerBadgeLayoutWidth } from "./header-title-width";
 
 const loadTeamPanels = () => import("../../teams/TeamSessionPanels");

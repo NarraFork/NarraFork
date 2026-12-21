@@ -14,9 +14,8 @@ mock.module("../proxy-env", () => ({
 }));
 const { createUpdateFetchContext, fetchUpdateSameOrigin, fetchUpdateWithTimeout, readUpdateJson } =
 	await import("../update-fetch");
-const { GithubReleaseUpdater, fetchGithubAsset } = await import(
-	"../../../services/github-release-update"
-);
+const { GithubReleaseUpdater, fetchGithubAsset } =
+	await import("../../../services/github-release-update");
 let fetchSpy: ReturnType<typeof spyOn<typeof globalThis, "fetch">>;
 
 beforeEach(() => {

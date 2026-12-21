@@ -50,7 +50,7 @@ export interface MessageEditorPanelProps {
 	narratorId?: string;
 	messageId: string;
 	imageNarratorId?: string;
-	// biome-ignore lint/suspicious/noExplicitAny: persisted SDK blocks
+	// persisted SDK blocks
 	blocks: readonly any[];
 	creator?: {
 		id: string;

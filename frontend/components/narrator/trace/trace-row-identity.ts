@@ -125,9 +125,9 @@ export interface TraceRowToolCallLike extends ToolFileExecution {
 	fileNarratorId?: string;
 	toolName: string;
 	toolUseId?: string;
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic tool JSON
+	// dynamic tool JSON
 	inputJson?: any;
-	// biome-ignore lint/suspicious/noExplicitAny: dynamic tool JSON
+	// dynamic tool JSON
 	outputJson?: any;
 	_metadata?: Record<string, unknown>;
 	/** Tool-call status — gates the detach / cancel items. */

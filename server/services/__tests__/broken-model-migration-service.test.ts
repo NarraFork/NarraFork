@@ -33,7 +33,7 @@ const settingsKeys = Object.keys(settings) as Array<keyof typeof settings>;
 
 function restoreSettings(): void {
 	for (const key of settingsKeys) {
-		// biome-ignore lint/suspicious/noExplicitAny: generic key/value restoration in test helper
+		// generic key/value restoration in test helper
 		(settings as any)[key] = structuredClone(settingsSnapshot)[key];
 	}
 }
