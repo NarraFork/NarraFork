@@ -1,4 +1,7 @@
-import { invalidateAsyncQuestionQueries } from "@frontend/hooks/useAsyncQuestions";
+import {
+	asyncQuestionDetailKey,
+	invalidateAsyncQuestionQueries,
+} from "@frontend/hooks/useAsyncQuestions";
 import { useAttentionAuth } from "@frontend/hooks/useHumanAttention";
 import { api } from "@frontend/lib/api";
 import { readSession, removeSession, writeSession } from "@frontend/lib/session-store";
@@ -159,7 +162,7 @@ function AsyncQuestionLiveDetail({
 	const { t } = useTranslation("narrator");
 	const client = useQueryClient();
 	const query = useInfiniteQuery({
-		queryKey: ["async-question-detail", narratorId, questionId, userId, generation],
+		queryKey: asyncQuestionDetailKey(narratorId, questionId, userId, generation),
 		initialPageParam: undefined as string | undefined,
 		queryFn: ({ pageParam }) => api.getAsyncQuestionDetail(narratorId, questionId, pageParam),
 		getNextPageParam: (page) => page.nextCursor ?? undefined,
