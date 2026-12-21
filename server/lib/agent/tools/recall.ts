@@ -887,7 +887,7 @@ async function handleSearch(
 			search_cursor: nextCursor,
 			limit,
 		};
-		lines.push(`\nNext page: ${JSON.stringify(pageArgs)}`);
+		lines.push(`\nNext page: ${recipe(pageArgs)}`);
 	} else if (hasMore)
 		lines.push(
 			`More matches exist. Narrow query/sender_kinds/roles/origins/time, or browse a matching conversation with read_conversation.${input.sort === "relevance" || input.sort === undefined ? ' Relevance is top-K only; to page through every match, rerun with sort "newest" or "oldest" and follow search_cursor.' : ""}`,
