@@ -111,6 +111,29 @@ describe("PretextExactMessageList", () => {
 		expect(evaluate(true, manual, true)).toEqual({ ready: true, top: 56, button: true });
 		expect(evaluate(true, undefined, true)).toEqual({ ready: true, top: 16, button: false });
 	});
+	it("never reserves an empty footer for automatic paging or puts recovery inside the scrollport", () => {
+		const source = shellModule("PretextExactMessageList.tsx");
+		const gate = source.match(/const showNewerButton =\s*([^;]+);/)?.[1];
+		if (!gate) throw new Error("Missing newer history button gate");
+		const show = new Function(
+			"hasNext",
+			"autoLoadEnabled",
+			"exactLayout",
+			"viewportHeight",
+			`return ${gate};`,
+		);
+		expect(show(true, true, { totalHeight: 1200 }, 600)).toBe(false);
+		expect(show(true, true, { totalHeight: 600 }, 600)).toBe(true);
+		expect(show(true, false, { totalHeight: 1200 }, 600)).toBe(true);
+		expect(show(false, false, { totalHeight: 500 }, 600)).toBe(false);
+		expect(source).toMatch(/\{showNewerButton \? \(\s*<div\s+data-pretext-exact-newer-footer/);
+		const viewport = sliceBracketedRegion(source, "const messageViewport = (");
+		expect(viewport).toContain("data-pretext-exact-message-list");
+		expect(viewport).not.toContain("<HistorySyncNotice");
+		expect(source.indexOf("<HistorySyncNotice")).toBeGreaterThan(
+			source.indexOf("{messageViewport}"),
+		);
+	});
 	it("suspension tears down the external subscription and resume installs exactly one owner", () => {
 		const run = shellEffectHarness("return externalSubscribeMessages(stableExternalHandlers);");
 		let owners = 0;

@@ -573,6 +573,54 @@ describe("verified history window", () => {
 			co.cancel();
 		}
 	});
+	test("paging older messages preserves the sync state, suspending clears it", async () => {
+		const co = new PretextLayoutCoordinator();
+		await co.load("retry-while-paging", options, {
+			fetchPage: async (_, opts) =>
+				opts.beforeSeq == null ? { ...page([text("B", 1)]), hasPrev: true } : page([text("A", 0)]),
+			fetchManifest: async () => {
+				throw new Error("offline");
+			},
+			locateMessage: async () => ({ seq: 1 }),
+		});
+		try {
+			await co.historyRecovery("ready", view);
+			expect(co.getSnapshot().historyRetrying).toBe(true);
+			expect(await co.loadOlder(options, view)).toBe(1);
+			expect(co.getSnapshot().historyRetrying).toBe(true);
+			co.setSuspended(true);
+			expect(co.getSnapshot().historyRetrying).toBe(false);
+		} finally {
+			co.cancel();
+		}
+	});
+	test("resubscribing during a retry never publishes a false recovery between checks", async () => {
+		const co = new PretextLayoutCoordinator();
+		const a = text("A", 0);
+		const { source } = fixture([a], [a, text("B", 1)]);
+		const fetchManifest = source.fetchManifest;
+		source.fetchManifest = async () => {
+			throw new Error("offline");
+		};
+		await co.load("resubscribe-retry", options, source);
+		try {
+			await co.historyRecovery("ready", view);
+			expect(co.getSnapshot().historyRetrying).toBe(true);
+			const transitions: boolean[] = [];
+			co.subscribe(() => transitions.push(!!co.getSnapshot().historyRetrying));
+			await co.historyRecovery("begin", view);
+			source.fetchManifest = fetchManifest;
+			// REST can fill the gap before the new subscription snapshot arrives.
+			expect(await co.historyRecovery("check", view)).toBe(true);
+			expect(ids(co)).toEqual(["A", "B"]);
+			expect(transitions).not.toContain(false);
+			expect(await co.historyRecovery("ready", view)).toBe(true);
+			expect(transitions.filter((retrying) => !retrying)).toHaveLength(1);
+			expect(co.getSnapshot().historyRetrying).toBe(false);
+		} finally {
+			co.cancel();
+		}
+	});
 	test("a fresh subscription and a late deletion each fence the old response, including an unknown id", async () => {
 		const a = text("A", 0),
 			b = text("B", 1),
