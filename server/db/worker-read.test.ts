@@ -18,6 +18,7 @@ import { drizzle } from "drizzle-orm/bun-sqlite";
 import { integer as pgInteger, pgTable } from "drizzle-orm/pg-core";
 import { drizzle as drizzlePg } from "drizzle-orm/pg-proxy";
 import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";
+import { SQLiteRelationalQuery } from "drizzle-orm/sqlite-core/query-builders/query";
 import { DOMAIN_READ_STREAM_CHUNK_BYTES } from "../lib/db-worker/domain-protocol";
 import { DbReadError } from "../lib/db-worker/errors";
 import {
@@ -288,16 +289,18 @@ describe("strict and extended read bridge", () => {
 			prepare.mockRestore();
 		}
 	});
-	test("a query template compiles once and fills its values on each read", async () => {
+	test("a query template compiles once per connection and fills its values on each read", async () => {
 		const relational = drizzle(sqlite, { schema: { owners, items } });
-		let builds = 0;
-		const byOwner = readQueryTemplate((value) => {
-			builds++;
-			return relational.query.items.findMany({
+		const byOwner = readQueryTemplate((value) =>
+			relational.query.items.findMany({
 				where: eq(items.ownerId, value<string>("ownerId")),
 				columns: { id: true },
-			});
-		});
+			}),
+		);
+		const compiles = spyOn(
+			SQLiteRelationalQuery.prototype as unknown as { _prepare(): unknown },
+			"_prepare",
+		);
 		const prepare = spyOn(sqlite, "prepare").mockImplementation(() => {
 			throw new Error("main connection prepared SQL");
 		});
@@ -305,10 +308,11 @@ describe("strict and extended read bridge", () => {
 			expect(await byOwner({ ownerId: "o1" }, strict)).toEqual([{ id: "i1" }]);
 			expect(await byOwner({ ownerId: "missing" }, strict)).toEqual([]);
 			expect(await byOwner({ ownerId: "o1" }, strict)).toEqual([{ id: "i1" }]);
+			expect(compiles).toHaveBeenCalledTimes(1);
 		} finally {
 			prepare.mockRestore();
+			compiles.mockRestore();
 		}
-		expect(builds).toBe(1);
 	});
 	test("raw/native, wrapper and first queries execute off the owning connection", async () => {
 		const prepare = spyOn(sqlite, "prepare").mockImplementation(() => {

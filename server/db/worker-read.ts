@@ -267,25 +267,25 @@ type ReadableQuery<T> = PromiseLike<T> & { toSQL(): { sql: string; params: unkno
 export function readQueryTemplate<T>(
 	build: (value: <X>(name: string) => X) => ReadableQuery<T>,
 ): (values: Record<string, unknown>, options?: ReadQueryOptions) => Promise<T> {
-	let template:
-		| {
-				adapter: CompiledReadAdapter;
-				compiled: { sql: string; params: unknown[] };
-		  }
-		| null
-		| undefined;
+	// Per connection: building the placeholder query and finding its client is cheap;
+	// compiling it is what the template saves. A new connection compiles its own.
+	const templates = new WeakMap<
+		Database,
+		{ adapter: CompiledReadAdapter; compiled: { sql: string; params: unknown[] } }
+	>();
 	const withValues = (values: Record<string, unknown>) =>
 		build(<X>(name: string) => values[name] as X);
 	return (values, options = {}) => {
-		if (template === undefined) {
-			const query = build(<X>(name: string) => drizzleSql.placeholder(name) as X);
-			const adapter = isPostgresQuery(query) ? undefined : adaptReadQuery(query);
-			template = adapter?.client
-				? { adapter: adapter as CompiledReadAdapter, compiled: adapter.compile() }
-				: null;
+		const query = build(<X>(name: string) => drizzleSql.placeholder(name) as X);
+		const adapter = isPostgresQuery(query) ? undefined : adaptReadQuery(query);
+		const client = adapter?.client;
+		if (!client || inlineReason(client)) return readQuery(withValues(values), options);
+		let template = templates.get(client);
+		if (!template) {
+			template = { adapter: adapter as CompiledReadAdapter, compiled: adapter.compile() };
+			templates.set(client, template);
 		}
 		const ready = template;
-		if (!ready || inlineReason(ready.adapter.client)) return readQuery(withValues(values), options);
 		return observeBridge(options, async (options) => {
 			const observation = fanoutSpan(options);
 			const execution = taskOptions(options);
