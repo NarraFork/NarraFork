@@ -533,7 +533,9 @@ function FileEditorDocument({
 	const reading = useFileReadingPosition(narratorId, deviceId, filePath, visible);
 	// A resumed panel keeps its mode without changing the user's default for new files.
 	const [resume] = useState(() => (selection ? undefined : reading.current));
-	const [lineWrapping, setLineWrapping] = useState(resume?.source?.wrap ?? false);
+	const [lineWrapping, setLineWrapping] = useState(
+		() => (reading.current?.wrap ?? reading.current?.source?.wrap) === true,
+	);
 	const [savedModePref, setSavedModePref] = useState<EditorMode>(() => readEditorModePref());
 	const [mode, setMode] = useState<EditorMode>(() =>
 		resolveInitialMode(resume?.mode ?? savedModePref, modes),
@@ -857,11 +859,8 @@ function FileEditorDocument({
 			if (saved.source && model) {
 				const { line, column, inset } = saved.source;
 				const target = model.validatePosition({ lineNumber: line, column });
-				editor.setScrollTop(
-					saved.offset === 0
-						? 0
-						: editor.getTopForPosition(target.lineNumber, target.column) + inset,
-				);
+				const rowTop = editor.getTopForPosition(target.lineNumber, target.column);
+				editor.setScrollTop(saved.offset === 0 ? 0 : Math.max(0, rowTop + inset));
 			} else {
 				editor.setScrollTop(saved.offset);
 			}
@@ -874,11 +873,11 @@ function FileEditorDocument({
 				return;
 			}
 			const { startLineNumber: line, startColumn: column } = first;
-			// A layout change can briefly report the previous visible range. Never save a
-			// whole row as an inset: it would move the reader to another line on restore.
+			// Monaco starts the range at the first fully visible visual row. A negative
+			// delta preserves the clipped row above it, including within a wrapped line.
 			const delta = top - editor.getTopForPosition(line, column);
-			const inset = delta >= 0 && delta < MONACO_LINE_HEIGHT ? delta : 0;
-			reading.remember("raw", top, { line, column, inset, wrap: lineWrapping });
+			const inset = Math.abs(delta) < MONACO_LINE_HEIGHT ? delta : 0;
+			reading.remember("raw", top, { line, column, inset });
 		};
 		restore();
 		const layout = pendingSource.current ? editor.onDidLayoutChange(restore) : undefined;
@@ -1479,7 +1478,11 @@ function FileEditorDocument({
 								aria-label={t("fileEditor.wrap")}
 								aria-pressed={lineWrapping}
 								disabled={!editorActive || history?.longLine}
-								onClick={() => setLineWrapping((old) => !old)}
+								onClick={() => {
+									const next = !lineWrapping;
+									reading.rememberWrap(mode, next, editor?.getScrollTop?.() ?? 0);
+									setLineWrapping(next);
+								}}
 							>
 								<IconTextWrap size={14} />
 							</ActionIcon>

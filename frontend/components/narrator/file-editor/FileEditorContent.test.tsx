@@ -1789,10 +1789,38 @@ test("returning to a narrator restores its own preview after lazy layout, includ
 	expect(top.scrollTop ?? 0).toBe(0);
 });
 
+test("word wrap persists on a new file without scrolling or overriding explicit navigation", async () => {
+	installReadingStorage();
+	const setScrollTop = mock((_top: number) => {});
+	const factory = spyOn(workingCopies, "createWorkingCopyModel").mockImplementation(
+		async (filePath, documentKey) => {
+			const model = new TestEditorModel({ filePath, documentKey, initialValue: "" });
+			Object.assign(model, { getScrollTop: () => 0, setScrollTop });
+			return model.getModel();
+		},
+	);
+	restores.push(() => factory.mockRestore());
+	const model = await mount({ selection: undefined });
+	expect(model.props.lineWrapping).toBe(false);
+	await click(iconButton("text-wrap"));
+	await act(async () => root?.render(null));
+	const reopened = await mount({ selection: undefined });
+	expect(reopened.props.lineWrapping).toBe(true);
+	await act(async () => root?.render(null));
+	setScrollTop.mockClear();
+	const linked = await mount({ selection, navigationRequestId: "target" });
+	expect(setScrollTop).not.toHaveBeenCalled();
+	expect(linked.props.lineWrapping).toBe(true);
+	expect(linked.navigation).toEqual(selection);
+	await click(iconButton("text-wrap"));
+	await act(async () => root?.render(null));
+	expect((await mount({ selection: undefined })).props.lineWrapping).toBe(false);
+});
 test("wrapped source restores the visible line and column after layout, unless a link takes priority", async () => {
 	installReadingStorage();
 	let top = 3005;
-	let rowTop = 3000;
+	// Only the next fully visible row is returned for the clipped top row at 3000.
+	let rowTop = 3020;
 	let width = 600;
 	let layout = () => {};
 	let scroll = (_event: { scrollTopChanged: boolean; scrollTop: number }) => {};
@@ -1829,7 +1857,7 @@ test("wrapped source restores the visible line and column after layout, unless a
 	await act(async () => root?.render(null));
 	width = 0;
 	top = 0;
-	rowTop = 2400;
+	rowTop = 2420;
 	positionTop.mockClear();
 	const restored = await mount({ selection: undefined });
 	expect(restored.props.lineWrapping).toBe(true);

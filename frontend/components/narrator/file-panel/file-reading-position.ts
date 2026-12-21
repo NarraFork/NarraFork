@@ -6,8 +6,14 @@ const STORAGE_KEY = "narrafork_file_reading_positions_v1";
 const MAX_POSITIONS = 100;
 
 // Rendered previews reflow by fraction. For source, retain the pixel fallback for older records.
-type SourceAnchor = { line: number; column: number; inset: number; wrap: boolean };
-type Position = { key: string; mode: EditorMode; offset: number; source?: SourceAnchor };
+type SourceAnchor = { line: number; column: number; inset: number; wrap?: boolean };
+type Position = {
+	key: string;
+	mode: EditorMode;
+	offset: number;
+	source?: SourceAnchor;
+	wrap?: boolean;
+};
 
 function validSource(source: SourceAnchor) {
 	return (
@@ -16,9 +22,7 @@ function validSource(source: SourceAnchor) {
 		Number.isSafeInteger(source.column) &&
 		source.column > 0 &&
 		Number.isFinite(source.inset) &&
-		source.inset >= 0 &&
-		source.inset < MONACO_LINE_HEIGHT &&
-		typeof source.wrap === "boolean"
+		Math.abs(source.inset) < MONACO_LINE_HEIGHT
 	);
 }
 
@@ -56,12 +60,22 @@ export function useFileReadingPosition(
 			get current() {
 				return current;
 			},
+			// Wrapping is a per-file preference, independent of scrolling and preview mode.
+			rememberWrap(mode: EditorMode, wrap: boolean, top: number) {
+				if (!narratorId) return;
+				current =
+					current?.mode === mode
+						? { ...current, wrap }
+						: { key, mode, wrap, offset: mode === "raw" ? top : 0 };
+				changed = true;
+			},
 			remember(mode: EditorMode, offset: number, source?: SourceAnchor) {
 				if (!narratorId || !Number.isFinite(offset)) return;
 				current = {
 					key,
 					mode,
 					source,
+					wrap: current?.wrap ?? current?.source?.wrap,
 					offset: Math.max(0, mode === "raw" ? offset : Math.min(1, offset)),
 				};
 				changed = true;
