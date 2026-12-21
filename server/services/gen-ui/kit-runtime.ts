@@ -320,6 +320,8 @@ async function waitForForm(
 	};
 }
 
+export const FILE_APP_GUIDANCE =
+	"File apps run offline, including with a project kit. Bundle assets and data locally; do not rely on live requests or remote images, styles or fonts.";
 async function status(env: KitToolEnvironment): Promise<ToolResult> {
 	const snapshot = await readKit(env.backend, env.workspace, authorizer(env), env.ctx.signal);
 	await env.check();
@@ -338,7 +340,7 @@ async function status(env: KitToolEnvironment): Promise<ToolResult> {
 		if (snapshot.manifest) lines.push(describeGenUiKitCatalog(snapshot.manifest));
 		if (state !== "ready") lines.push(KIT_AUTHORING_GUIDE);
 	}
-	lines.push(describeRequest(request).trim());
+	lines.push(FILE_APP_GUIDANCE, describeRequest(request).trim());
 	return {
 		output: lines.filter(Boolean).join("\n\n"),
 		metadata: { genUiKit: notice(snapshot.status, request) },
@@ -398,7 +400,7 @@ async function build(
 	}
 	consumeKitApproval(env.ctx.narratorId, key);
 	return {
-		output: `Built the component kit: ${result.status.components.length} components. Inline UI and previews in this workspace now use the project's components.\n\n${describeGenUiKitCatalog(result.manifest)}`,
+		output: `Built the component kit: ${result.status.components.length} components. Inline UI and previews in this workspace now use the project's components. ${FILE_APP_GUIDANCE}\n\n${describeGenUiKitCatalog(result.manifest)}`,
 		metadata: { genUiKit: notice(result.status, null) },
 	};
 }

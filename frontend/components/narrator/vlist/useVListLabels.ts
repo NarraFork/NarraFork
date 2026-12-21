@@ -321,6 +321,12 @@ export function useVListLabels(): VListLabels {
 			historyCleared: t("historyCleared"),
 			toolDetailsCleared: t("toolDetailsCleared"),
 			toolSummaryUnavailable: t("toolSummaryUnavailable"),
+			genUiRequest: t("genUi.summary.request"),
+			genUiPreview: t("genUi.summary.preview"),
+			genUiFailed: t("genUi.summary.failed"),
+			genUiInspect: t("genUi.summary.inspect"),
+			genUiCreate: t("genUi.summary.create"),
+			genUiKit: t("genUi.kit.title"),
 			status_fail: t("traceRowMark.failed"),
 			// ── compact / segment-compact indicator lines ───────────────────────────
 			compacting: t("compacting"),

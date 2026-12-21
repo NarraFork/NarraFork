@@ -61,6 +61,52 @@ const BUILTIN_CSP =
 const KIT_CSP =
 	"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' https: http:; connect-src *; img-src * data: blob:; font-src * data:; media-src * data: blob:; frame-src 'none'; child-src 'none'; worker-src blob:; object-src 'none'; base-uri 'none'; form-action 'none'";
 
+/** The app can navigate its own document even with connect-src 'none'. Put the
+ * navigation policy in a separate opaque parent, before installing any app code.
+ * Only this fixed bridge, never a workspace file, executes in the outer frame.
+ * Both frames occupy the same viewport. The child inherits the offline policy
+ * even when using a project kit. This is not a replacement for host confirmation. */
+export function createIsolatedAppShell(
+	source: PreviewShellSource,
+	theme: PreviewTheme,
+	failureMessage: string,
+	options: Pick<PreviewShellOptions, "kit" | "restored">,
+): string {
+	const app = createPreviewShell(source, theme, failureMessage, { ...options, mode: "app" });
+	return `<!doctype html><html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="${BUILTIN_CSP}">
+<meta name="referrer" content="no-referrer">
+<style>html,body,iframe{display:block;width:100%;height:100%;margin:0;border:0;overflow:hidden}</style>
+</head><body><script>
+(() => {
+  const app = document.createElement("iframe");
+  app.sandbox = "allow-scripts";
+  app.referrerPolicy = "no-referrer";
+  app.title = "Canvas";
+  let loaded = false;
+  const stop = () => {
+    app.remove();
+    parent.postMessage({type:"narrafork:preview-left"}, "*");
+  };
+  addEventListener("securitypolicyviolation", event => {
+    if (event.effectiveDirective === "frame-src") stop();
+  });
+  app.onload = () => { if (loaded) stop(); loaded = true; };
+  addEventListener("message", event => {
+    const type = event.data?.type;
+    if (!app.contentWindow) return;
+    if (event.source === parent && (type === "narrafork:preview-check" || type === "narrafork:preview-theme")) {
+      app.contentWindow.postMessage(event.data, "*");
+    } else if (event.source === app.contentWindow && ["narrafork:ui-action", "narrafork:ui-persist", "narrafork:preview-limited", "narrafork:preview-present", "narrafork:preview-left"].includes(type)) {
+      parent.postMessage(event.data, "*");
+    }
+  });
+  app.srcdoc = ${scriptJson(app)};
+  document.body.append(app);
+  document.currentScript.remove();
+})();
+</script></body></html>`;
+}
 /**
  * The host fetches the runtime without credentials. The opaque frame has no host DOM
  * access or token; its only channel to the host is `postMessage`, carrying theme updates
@@ -100,7 +146,7 @@ export function createPreviewShell(
 	return `<!doctype html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="${kit && !options.inspection ? KIT_CSP : BUILTIN_CSP}">
 <meta name="referrer" content="no-referrer">
-<style>html,body,#root{min-height:100%;margin:0}${base}#root{padding:${mode === "markup" ? 12 : 16}px;box-sizing:border-box}#failure{white-space:pre-wrap;overflow-wrap:anywhere;padding:16px}</style>
+<style>html,body,#root{min-height:100%;margin:0}${base}#root{${mode === "markup" ? "padding:12px" : "height:100dvh"};box-sizing:border-box}#root:empty{min-height:0;height:auto}#failure{white-space:pre-wrap;overflow-wrap:anywhere;padding:16px}</style>
 </head><body><div id="root"></div><pre id="failure" role="alert" hidden></pre><script>
 (() => {
   const config = ${config};
@@ -151,7 +197,12 @@ export function createPreviewShell(
     failure.hidden = false;
     failure.textContent = config.failureMessage + (error && error.message ? "\\n" + String(error.message).slice(0, 2000) : "");
   };
+  let limited = false;
   window.addEventListener("securitypolicyviolation", event => {
+    if (!limited && config.mode === "app" && !config.inspection && /^https?:/.test(event.blockedURI)) {
+      limited = true;
+      parent.postMessage({type: "narrafork:preview-limited"}, "*");
+    }
     diagnose("csp", "Blocked " + event.effectiveDirective + ": " + String(event.blockedURI).slice(0, 1000), "warning");
   });
   // A React commit plus two animation frames, not root.render() returning. The host

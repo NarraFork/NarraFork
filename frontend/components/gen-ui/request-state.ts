@@ -31,7 +31,7 @@ export interface RequestCallbacks {
 	onDecided?: (status: Decision) => void;
 	onAnsweredElsewhere?: () => void;
 	onBusyChange?: (busy: boolean) => void;
-	onStatusChange?: (status: GenUiRequestDetail["status"]) => void;
+	onStatusChange?: (status: GenUiRequestDetail["status"] | "unavailable") => void;
 }
 
 type Listener = (state: RequestState, saved?: Decision) => void;
@@ -244,7 +244,9 @@ export function useRequestState(
 	useLayoutEffect(() => {
 		latest.current = props;
 	});
-	const status = owner && state.detail?.status;
+	// A failed read has no form to fill. Release the large reserve until an
+	// authorized retry supplies an open form; never count this as a decision.
+	const status = owner && (state.detail?.status ?? (state.error ? "unavailable" : undefined));
 	useLayoutEffect(() => {
 		if (status) latest.current.onStatusChange?.(status);
 	}, [status]);

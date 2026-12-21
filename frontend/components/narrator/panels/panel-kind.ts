@@ -38,6 +38,7 @@ import { isToolEditReference, type ToolEditReference } from "../tool-call/tool-e
  *   spacing / block spacing), so the reader can adjust while watching the effect.
  * - `subagent` — a multi-instance child-narrator session in the cluster's secondary area.
  * - `file`     — a multi-instance read-only file viewer in the secondary area.
+ * - `ui-preview` — a GenUI tool row (one tab per host, source session and invocation).
  * - `filetree` — a singleton browser of the narrator's cwd, which opens `file` panels.
  * - `webview`  — a standalone webview (workspace only).
  * - `outline`  — a multi-instance outline page (or a space's pages, or the outline home):
@@ -63,6 +64,7 @@ export type PanelKind =
 	| "filetree"
 	| "subagent"
 	| "file"
+	| "ui-preview"
 	| "knowledge"
 	| "outline"
 	| "team-attention"
@@ -82,7 +84,15 @@ export type PanelKind =
  */
 export type ResourcePanelKind = Exclude<
 	PanelKind,
-	"chat" | "subagent" | "file" | "knowledge" | "outline" | "team-item" | "webview" | "plugin"
+	| "chat"
+	| "subagent"
+	| "file"
+	| "ui-preview"
+	| "knowledge"
+	| "outline"
+	| "team-item"
+	| "webview"
+	| "plugin"
 >;
 
 /**
@@ -91,8 +101,23 @@ export type ResourcePanelKind = Exclude<
  * here is only a serialization hint (see `stripIdentityFromLayout`).
  */
 export interface NarratorBoundPanelParams {
-	panelType: Exclude<PanelKind, "subagent" | "webview">;
+	panelType: Exclude<PanelKind, "subagent" | "ui-preview" | "webview">;
 	narratorId: string;
+}
+
+/** `narratorId` identifies the source row, not necessarily its layout host. */
+export interface UiPreviewPanelParams {
+	panelType: "ui-preview";
+	hostNarratorId: string;
+	narratorId: string;
+	toolUseId: string;
+	toolCallId: string;
+}
+
+/** Provider ids may themselves contain separators; encode each field before joining. */
+export function uiPreviewPanelId(params: UiPreviewPanelParams): string {
+	const parts = [params.hostNarratorId, params.narratorId, params.toolUseId, params.toolCallId];
+	return `ndock-ui-preview-${parts.map(encodeURIComponent).join(":")}`;
 }
 
 /** Params carried by a multi-instance subagent session panel. */
@@ -313,6 +338,7 @@ export type AnyPanelParams =
 	| NarratorBoundPanelParams
 	| SubagentPanelParams
 	| FilePanelParams
+	| UiPreviewPanelParams
 	| KnowledgePanelParams
 	| OutlinePanelParams
 	| TeamItemPanelParams
@@ -344,6 +370,7 @@ export const PANEL_COMPONENT: Record<PanelKind, string> = {
 	filetree: "filetree",
 	subagent: "subagent",
 	file: "file",
+	"ui-preview": "ui-preview",
 	knowledge: "knowledge",
 	outline: "outline",
 	"team-attention": "team-attention",
@@ -378,6 +405,7 @@ export const PANEL_DEFAULT_TITLE: Record<PanelKind, string> = {
 	filetree: "Files",
 	subagent: "Subagent",
 	file: "File",
+	"ui-preview": "GenUI",
 	knowledge: "Knowledge",
 	outline: "Outline",
 	"team-attention": "Needs you",

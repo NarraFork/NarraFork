@@ -1,3 +1,11 @@
+import { useDockviewPanelVisible } from "@frontend/components/narrator/narrator-panel-visibility";
+import {
+	uiPreviewPanelId,
+	type UiPreviewPanelParams,
+} from "@frontend/components/narrator/panels/panel-kind";
+import { usePanelHeaderDrag } from "@frontend/components/narrator/panels/shared";
+import { ToolPanelHeader } from "@frontend/components/narrator/panels/ToolPanelHeader";
+import { normalizeUiPreviewPanelParams } from "@frontend/components/narrator/panels/ui-preview";
 import { api } from "@frontend/lib/api";
 import { type AuthSnapshot, getAuthSnapshot, subscribeAuth } from "@frontend/lib/api/client";
 import { Button, Center, Loader, Stack, Text } from "@mantine/core";
@@ -6,10 +14,23 @@ import { UI_MARKUP_LIMITS } from "@shared/gen-ui-markup";
 import { GEN_UI_TOOL_NAME } from "@shared/gen-ui-public";
 import { classifyToolDetail } from "@shared/pretext-layout/tool-detail";
 import { isClearedToolOutput } from "@shared/storage-retention";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import type { IDockviewPanelProps } from "dockview-react";
+import {
+	type PointerEventHandler,
+	useCallback,
+	useEffect,
+	useLayoutEffect,
+	useState,
+	useSyncExternalStore,
+} from "react";
 import { useTranslation } from "react-i18next";
 import type { PreviewWindowDescriptor } from "../window/panel-window";
-import { type PreviewIdentity, previewIdentity, type PreviewTarget } from "./preview-target";
+import {
+	previewFileTitle,
+	type PreviewIdentity,
+	previewIdentity,
+	type PreviewTarget,
+} from "./preview-target";
 import { PreviewSurface } from "./PreviewSurface";
 
 type PreviewResult = PreviewTarget | "unavailable" | "formEnded";
@@ -125,28 +146,116 @@ function resolvePreview(
 			return "unavailable";
 		file = { ...stored, toolCallId };
 	}
-	return { ...identity, kind: "file", title: body.title || file.title || fallbackTitle, file };
+	return {
+		...identity,
+		kind: "file",
+		title: body.title || previewFileTitle(file) || fallbackTitle,
+		file,
+	};
 }
 
 const closeWindow = () => window.close();
 
-export function PreviewWindow({ descriptor }: { descriptor: PreviewWindowDescriptor }) {
-	const auth = useSyncExternalStore(subscribeAuth, getAuthSnapshot, getAuthSnapshot);
-	const [generation] = useState(auth.generation);
-	const [attempt, setAttempt] = useState(0);
-	if (!auth.hasToken || auth.generation !== generation) return null;
-	// The outer layout may already be showing a cached user while /auth/me is pending.
-	if (!auth.userId)
-		return (
-			<Center h="100%">
-				<Loader size="sm" />
+/** A restored dock layout supplies identity, not the authorization or contents of a card. */
+export function UiPreviewDockPanel(props: IDockviewPanelProps<UiPreviewPanelParams>) {
+	const { api: panel } = props;
+	const visible = useDockviewPanelVisible(panel);
+	const descriptor = normalizeUiPreviewPanelParams(props.params);
+	const drag = usePanelHeaderDrag(props, "__ui-preview__", "tool");
+	const close = useCallback(() => panel.close(), [panel]);
+	return <PreviewById descriptor={descriptor} dock={{ panel, visible, drag, close }} />;
+}
+
+type PreviewDock = {
+	panel: IDockviewPanelProps<UiPreviewPanelParams>["api"];
+	visible: boolean;
+	drag: PointerEventHandler;
+	close: () => void;
+};
+
+/** Temporary workspace panels have no native tab strip to drag or close. */
+function PreviewStatus({
+	dock,
+	error,
+	retry,
+}: {
+	dock?: PreviewDock;
+	error?: "unavailable" | "formEnded" | null;
+	retry?: () => void;
+}) {
+	const { t } = useTranslation("narrator");
+	const title = t("genUi.title");
+	const panel = dock?.panel;
+	useLayoutEffect(() => {
+		if (panel && panel.title !== title) panel.setTitle(title);
+	}, [panel, title]);
+	if (dock && !dock.visible) return null;
+	const refresh =
+		error === "unavailable" && retry ? (
+			<Button size="compact-xs" variant="subtle" onClick={retry}>
+				{t("genUi.reload")}
+			</Button>
+		) : null;
+	return (
+		<Stack h="100%" gap={0}>
+			{dock && (
+				<ToolPanelHeader
+					title={title}
+					actions={refresh}
+					onPointerDown={dock.drag}
+					onClose={dock.close}
+				/>
+			)}
+			<Center flex={1}>
+				{error ? (
+					<Stack align="center" gap="xs">
+						<Text role="alert">
+							{t(error === "formEnded" ? "genUi.formEnded" : "genUi.unavailable")}
+						</Text>
+						{!dock && refresh}
+					</Stack>
+				) : (
+					<Loader size="sm" />
+				)}
 			</Center>
-		);
+		</Stack>
+	);
+}
+
+export function PreviewWindow({ descriptor }: { descriptor: PreviewWindowDescriptor }) {
+	return <PreviewById descriptor={descriptor} />;
+}
+
+function PreviewById({
+	descriptor,
+	dock,
+}: {
+	descriptor: PreviewWindowDescriptor | UiPreviewPanelParams | null;
+	dock?: PreviewDock;
+}) {
+	const auth = useSyncExternalStore(subscribeAuth, getAuthSnapshot, getAuthSnapshot);
+	const [owner, setOwner] = useState(auth);
+	const [attempt, setAttempt] = useState(0);
+	// Only the initial /auth/me confirmation may replace the original snapshot. A different
+	// user or token invalidates the whole panel, even when hidden or navigating to another row.
+	const revoked =
+		!auth.hasToken || auth.generation !== owner.generation || (!!owner.userId && owner !== auth);
+	const close = dock?.close;
+	useLayoutEffect(() => {
+		if (revoked) close?.();
+		else if (!owner.userId && auth.userId) setOwner(auth);
+	}, [revoked, auth, owner, close]);
+	if (revoked) return null;
+	if (!descriptor) return <PreviewStatus dock={dock} error="unavailable" />;
+	if (!owner.userId) return <PreviewStatus dock={dock} />;
+	const identity =
+		"hostNarratorId" in descriptor ? uiPreviewPanelId(descriptor) : previewIdentity(descriptor);
 	return (
 		<AuthorizedPreview
-			key={`${previewIdentity(descriptor)}:${attempt}`}
+			key={`${identity}:${attempt}`}
 			descriptor={descriptor}
-			auth={auth}
+			dock={dock}
+			owner={owner}
 			retry={() => setAttempt((current) => current + 1)}
 		/>
 	);
@@ -154,20 +263,29 @@ export function PreviewWindow({ descriptor }: { descriptor: PreviewWindowDescrip
 
 function AuthorizedPreview({
 	descriptor,
-	auth,
+	owner,
+	dock,
 	retry,
 }: {
 	descriptor: PreviewWindowDescriptor;
-	auth: AuthSnapshot;
+	dock?: PreviewDock;
+	owner: AuthSnapshot;
 	retry: () => void;
 }) {
 	const { t } = useTranslation("narrator");
-	const [owner] = useState(auth);
 	const [result, setResult] = useState<PreviewResult | null>(null);
 	const { narratorId, toolUseId, toolCallId } = descriptor;
 	const fallbackTitle = t("genUi.title");
+	// Dockview hides the mounted tab. Only gate the initial read, not the iframe or form
+	// subscriptions: a reopened tab must retain even app state that has never been persisted.
+	const canRead = !dock || dock.visible || result !== null;
+	const title = typeof result === "object" && result?.title;
+	const panel = dock?.panel;
+	useLayoutEffect(() => {
+		if (panel && title && panel.title !== title) panel.setTitle(title);
+	}, [panel, title]);
 	useEffect(() => {
-		if (auth !== owner || getAuthSnapshot() !== owner) return;
+		if (!canRead || getAuthSnapshot() !== owner) return;
 		const controller = new AbortController();
 		const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]);
 		void api
@@ -181,26 +299,16 @@ function AuthorizedPreview({
 				if (!controller.signal.aborted && getAuthSnapshot() === owner) setResult("unavailable");
 			});
 		return () => controller.abort();
-	}, [auth, owner, narratorId, toolUseId, toolCallId, fallbackTitle]);
+	}, [canRead, owner, narratorId, toolUseId, toolCallId, fallbackTitle]);
 
-	if (auth !== owner) return null;
-	if (!result)
-		return (
-			<Center h="100%">
-				<Loader size="sm" />
-			</Center>
-		);
-	if (typeof result === "string") {
-		return (
-			<Center h="100%">
-				<Stack align="center" gap="xs">
-					<Text role="alert">
-						{t(result === "formEnded" ? "genUi.formEnded" : "genUi.unavailable")}
-					</Text>
-					{result === "unavailable" && <Button onClick={retry}>{t("genUi.reload")}</Button>}
-				</Stack>
-			</Center>
-		);
-	}
-	return <PreviewSurface target={result} standalone onClose={closeWindow} />;
+	if (!result || typeof result === "string")
+		return <PreviewStatus dock={dock} error={result} retry={retry} />;
+	return (
+		<PreviewSurface
+			target={result}
+			standalone={!dock}
+			onHeaderPointerDown={dock?.drag}
+			onClose={dock?.close ?? closeWindow}
+		/>
+	);
 }

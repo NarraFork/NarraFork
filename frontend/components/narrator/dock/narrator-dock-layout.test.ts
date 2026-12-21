@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { DockviewApi, SerializedDockview } from "dockview-react";
+import { uiPreviewPanelId } from "../panels/panel-kind";
 import { dockPanelId, subagentDockPanelId } from "./dock-panel-types";
 import {
 	applyNarratorDockLayout,
@@ -180,6 +181,43 @@ describe("save / load round-trip", () => {
 		const loaded = loadNarratorDockLayout("narr_1", "desktop");
 		expect(loaded).not.toBeNull();
 		expect(Object.keys((loaded as SerializedDockview).panels)).toEqual(["chat", "term"]);
+	});
+
+	test("GenUI stores only the host and exact source row; foreign or malformed tabs are pruned", () => {
+		const params = {
+			panelType: "ui-preview" as const,
+			hostNarratorId: "root",
+			narratorId: "child",
+			toolUseId: "p/row",
+			toolCallId: "pk",
+		};
+		const id = uiPreviewPanelId(params);
+		const chat = dockPanelId("chat");
+		const layout = fakeLayout([chat, id], {
+			[chat]: { panelType: "chat", narratorId: "root" },
+			[id]: { ...params, source: "secret", draft: { field: "secret" }, title: "secret" },
+		});
+		layout.panels[id].title = "secret";
+		layout.grid.root = {
+			type: "branch",
+			data: [{ type: "leaf", data: { id: "main", views: [chat, id], activeView: id } }],
+		};
+		saveNarratorDockLayout(makeApi({ toJSON: layout }).api, "root", "desktop");
+		expect(mem.getItem("narrafork_ndock_root_desktop")).not.toContain("secret");
+		expect(layout.panels[id].title).toBe("secret");
+		const restored = loadNarratorDockLayout("root", "desktop");
+		expect(restored?.panels[chat].params).toEqual({ panelType: "chat" });
+		expect(restored?.panels[id]).toEqual({
+			id,
+			contentComponent: "ui-preview",
+			params,
+			title: "GenUI",
+		});
+		mem.setItem("narrafork_ndock_other_desktop", JSON.stringify({ layout }));
+		expect(panelKeys("other", "desktop")).toEqual([chat]);
+		layout.panels[id].params = { ...params, toolCallId: "different" };
+		mem.setItem("narrafork_ndock_root_desktop", JSON.stringify({ layout }));
+		expect(panelKeys("root", "desktop")).toEqual([chat]);
 	});
 
 	test("desktop and mobile layouts are stored under independent keys", () => {

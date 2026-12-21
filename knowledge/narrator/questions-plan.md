@@ -49,7 +49,7 @@ keywords:
   - .narrafork/plans
   - Question 工具
 status: draft
-verified_at: f5e0925f443a80354323c3a69397b34fe38a1267
+verified_at: 96bebdc5cfb5b82c18e1982df38d562820f8e3d9
 ---
 # 提问与计划模式
 
@@ -79,6 +79,7 @@ Agent 向人提问有两档：同步（阻塞等待）和异步（不停工，�
 - 模型侧瘦身：文件型 `ExitPlanMode` 的计划全文在重建的模型历史中被短引用句替换，`isModelPlanReference` 等判断前后端共用，卡片遇到引用句要回退显示权威计划正文（`lib/agent/strip-plan-body.ts`、`shared/plan-reference.ts`）；AskUserQuestion 输入/回执投影给模型时只保留作者字段（`lib/agent/question-model-input.ts`）。
 - 历史回退时的提问对账：回退/删除消息时按固定行程序删除对应提问事件、必要时把提问置为 withdrawn（原因 `Question creation was removed from history.`），并取消指向被删消息的缓冲收件；单次最多处理 2048 个提问、4 MiB（`narrator-question-history.ts`，由 `narrator-messages.ts` 与 `revert-history-commit.ts` 调用）。
 - 全局待答项走 `/api/narrators/human-attention`，通知中心按需展开的待处理答复和问题历史走分页的 `/api/narrators/questions`。`/questions/all` 只保留服务端兼容，不再由前端另取一份。会话问卷仍走 `/:id/questions`、`/:id/questions/:questionId` 及 `supplement` / `answer` / `dismiss` / `ignore`。`useAsyncQuestions` 同时刷新会话内表单与全局列表，“顺带提问”事件走 `lib/ask-in-passing-events.ts`（start / resolved / deleted）。
+- 当前会话的待答入口用 `human-attention` 的会话限定游标，展示本人可操作的普通异步问题和指派表单。它不依赖全局待处理已翻到哪一页，也不会把持久表单混入普通问卷的详情与决策接口。
 
 ## 从哪读起
 - `server/lib/agent/tools/ask-user-question.ts`：同步/异步/撤回三种入口。

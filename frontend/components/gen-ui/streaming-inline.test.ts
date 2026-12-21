@@ -39,7 +39,7 @@ interface Body {
 	revision?: string;
 }
 
-function row(mod: Mod, store: Store) {
+function row(mod: Mod, store: Store, expanded?: boolean) {
 	const message = mod.buildStreamingMsg({
 		streamingBlocks: [{ type: "text", text: "Here are the plans" }] as never,
 		toolChunksMsg: mod.buildTopLevelStreamingChunksMsg(mod.streamingToolChunks(store), "n1", null),
@@ -63,6 +63,7 @@ function row(mod: Mod, store: Store) {
 			resolveToolCategory: () => "generic",
 			resolveToolColor: () => "gray",
 			resolveToolSummary: () => "ui",
+			isExpanded: () => expanded,
 		} as never,
 	);
 	const item = built.items.find((entry) => entry.spec.kind === "tool-call");
@@ -191,7 +192,7 @@ describe("render streams into the chat", () => {
 		expect(done.height).toBe(streaming.height);
 	});
 
-	test("a failed render shows its error text, not an empty frame", async () => {
+	test("a failed render marks the row and reveals the diagnostic only on expansion", async () => {
 		const mod = await load();
 		const store = mod.createStreamingToolStore();
 		mod.applyStreamingToolStarted(store, {
@@ -207,7 +208,10 @@ describe("render streams into the chat", () => {
 		} as never);
 		const failed = row(mod, store);
 		expect(failed.body?.kind).not.toBe("gen-ui");
-		expect(failed.painted).toContain("Unknown tags");
+		expect(JSON.parse(failed.painted)).toMatchObject({ status: "error", effectiveOpened: false });
+		expect(failed.painted).not.toContain("Unknown tags");
+		const expanded = row(mod, store, true);
+		expect(expanded.painted).toContain("Nothing was rendered. Unknown tags: <Nope>.");
 	});
 
 	test("a kit build waiting for confirmation is a card to act on, not output text", async () => {

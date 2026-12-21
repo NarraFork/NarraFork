@@ -194,7 +194,8 @@ export async function buildGenUiPreview(
 	requestSignal: AbortSignal,
 	overrides: Partial<PreviewDependencies> = {},
 ): Promise<GenUiPreview> {
-	if (activePreviews >= 2) throw uiError("UI preview is busy; retry shortly", 429);
+	if (activePreviews >= LIMITS.concurrentPreviews)
+		throw uiError("UI preview is busy; retry shortly", 429);
 	activePreviews++;
 	const deps = { ...defaults, ...overrides };
 	const controller = new AbortController();

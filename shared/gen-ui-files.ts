@@ -34,6 +34,7 @@ export const GEN_UI_FILE_LIMITS = Object.freeze({
 	fileBytes: 512 * 1024,
 	sourceBytes: 2 * 1024 * 1024,
 	files: 128,
+	concurrentPreviews: 2,
 	outputBytes: 4 * 1024 * 1024,
 	timeoutMs: 15_000,
 });

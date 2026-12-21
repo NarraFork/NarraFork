@@ -433,6 +433,18 @@ describe("componentForParams", () => {
 		).toBe(PANEL_COMPONENT.subagent);
 	});
 
+	test("maps GenUI previews to a resource, never a narrator cell", () => {
+		expect(
+			componentForParams({
+				panelType: "ui-preview",
+				hostNarratorId: "host-1",
+				narratorId: "child-1",
+				toolUseId: "use-1",
+				toolCallId: "call-1",
+			}),
+		).toBe(PANEL_COMPONENT.uiPreview);
+	});
+
 	test("maps plugin panels to the stable host component", () => {
 		expect(
 			componentForParams({

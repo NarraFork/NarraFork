@@ -21,6 +21,7 @@ import {
 	type SubagentPanelParams,
 	type TeamItemPanelParams,
 	type TeamPanelParams,
+	type UiPreviewPanelParams,
 } from "../panels/panel-kind";
 import { type ToolEditReference, toolEditReferenceKey } from "../tool-call/tool-edit-reference";
 
@@ -35,6 +36,7 @@ export type NarratorDockPanelParams =
 	| NarratorBoundPanelParams
 	| SubagentPanelParams
 	| FilePanelParams
+	| UiPreviewPanelParams
 	| KnowledgePanelParams
 	| OutlinePanelParams
 	| TeamPanelParams
@@ -58,6 +60,7 @@ export const NARRATOR_DOCK_COMPONENT: Record<NarratorDockPanelType, string> = {
 	filetree: PANEL_COMPONENT.filetree,
 	subagent: PANEL_COMPONENT.subagent,
 	file: PANEL_COMPONENT.file,
+	"ui-preview": PANEL_COMPONENT["ui-preview"],
 	knowledge: PANEL_COMPONENT.knowledge,
 	outline: PANEL_COMPONENT.outline,
 	"team-attention": PANEL_COMPONENT["team-attention"],
@@ -70,7 +73,10 @@ export const NARRATOR_DOCK_COMPONENT: Record<NarratorDockPanelType, string> = {
 
 /** Stable dockview panel id for a singleton panel type within one narrator surface. */
 export function dockPanelId(
-	type: Exclude<NarratorDockPanelType, "subagent" | "file" | "knowledge" | "outline" | "team-item">,
+	type: Exclude<
+		NarratorDockPanelType,
+		"subagent" | "file" | "ui-preview" | "knowledge" | "outline" | "team-item"
+	>,
 ): string {
 	return sharedDockPanelId(type);
 }
@@ -218,6 +224,7 @@ export const NARRATOR_DOCK_DEFAULT_TITLE: Record<NarratorDockPanelType, string> 
 	filetree: PANEL_DEFAULT_TITLE.filetree,
 	subagent: PANEL_DEFAULT_TITLE.subagent,
 	file: PANEL_DEFAULT_TITLE.file,
+	"ui-preview": PANEL_DEFAULT_TITLE["ui-preview"],
 	knowledge: PANEL_DEFAULT_TITLE.knowledge,
 	outline: PANEL_DEFAULT_TITLE.outline,
 	"team-attention": PANEL_DEFAULT_TITLE["team-attention"],

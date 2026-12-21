@@ -54,7 +54,7 @@ import { OutlinePlanTree } from "../../outline/plan/OutlinePlanTree";
 import { FileReferenceScopeProvider } from "../composer/FileReferenceScope";
 import { InlinePermission } from "../permission/InlinePermission";
 import { PermEnterHintCtx } from "../tool-call/tool-call-contexts";
-import { AskUserQuestionBanner, coerceQuestions } from "./AskUserQuestionBanner";
+import { askDraftKey, AskUserQuestionBanner, coerceQuestions } from "./AskUserQuestionBanner";
 import { toBannerQuestions } from "./async-question-questions";
 import { AsyncQuestionSummary } from "./AsyncQuestionDetail";
 
@@ -207,6 +207,8 @@ export type HumanAttentionDecision =
 
 interface DecisionCardProps {
 	item: HumanAttentionItem;
+	/** A session-local drawer already identifies the owner; do not navigate out of its composer. */
+	inSession?: boolean;
 	awaitingFormReceipt?: boolean;
 	onDecided: (result?: HumanAttentionDecision) => void;
 	onAnsweredElsewhere?: () => void;
@@ -214,7 +216,7 @@ interface DecisionCardProps {
 }
 
 /** Optional for the same forms used outside the single-card flow. */
-export interface AttentionDecisionEvents extends Omit<DecisionCardProps, "item"> {
+export interface AttentionDecisionEvents extends Omit<DecisionCardProps, "item" | "inSession"> {
 	/** For independent outline endpoints that do not invalidate the inbox themselves. */
 	refresh: () => void;
 	/** Only the outline plan feedback and pending reason lack their own draft store. */
@@ -224,6 +226,7 @@ export interface AttentionDecisionEvents extends Omit<DecisionCardProps, "item">
 
 export function HumanAttentionDecisionCard({
 	item,
+	inSession,
 	onDecided,
 	onAnsweredElsewhere,
 	onBusyChange,
@@ -248,7 +251,11 @@ export function HumanAttentionDecisionCard({
 	};
 	return (
 		<PermEnterHintCtx.Provider value={isolatedPermissionKeys}>
-			<HumanAttentionReview key={item.id} item={item} attention={attention} />
+			{inSession ? (
+				<HumanAttentionForm key={item.id} item={item} attention={attention} />
+			) : (
+				<HumanAttentionReview key={item.id} item={item} attention={attention} />
+			)}
 		</PermEnterHintCtx.Provider>
 	);
 }
@@ -776,8 +783,9 @@ function HumanAttentionForm({
 	const [previewPlan, setPreviewPlan] = useState<string | null>(null);
 	const preview = useCallback((_id: string, plan: string | null) => setPreviewPlan(plan), []);
 	const actionLock = useRef(false);
-	const askDraft =
+	const askId =
 		question?.toolCallId ?? (permission?.toolName === "AskUserQuestion" ? item.toolCallId : null);
+	const askDraft = askId && askDraftKey(askId);
 	// Only InlinePermission clears its draft before confirmation. Questions keep theirs until success.
 	const permissionDraft = useRef<string | null>(null);
 	const captureDraft = useCallback(() => {

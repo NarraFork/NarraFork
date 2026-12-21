@@ -9,9 +9,9 @@ import {
 	useQuery,
 	useQueryClient,
 } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { api } from "../lib/api";
-import { ApiError } from "../lib/api/client";
+import { ApiError, getAuthSnapshot, subscribeAuth } from "../lib/api/client";
 import { narratorWSManager } from "../lib/narrator-ws-manager";
 import { asyncQuestionsQueryKey, globalQuestionsQueryKey } from "./useAsyncQuestions";
 
@@ -71,15 +71,27 @@ function retainListener(client: QueryClient) {
 	};
 }
 
-/** Summaries only. A next cursor means the displayed count is a lower bound. */
-export function useHumanAttention() {
+/** A session owns its cursor: filtering a page of the global inbox would miss older questions. */
+export function useHumanAttention(session?: {
+	narratorId: string;
+	generation: number;
+	userId: string;
+	enabled: boolean;
+}) {
 	const client = useQueryClient();
 	useEffect(() => retainListener(client), [client]);
 	return useInfiniteQuery({
-		queryKey: humanAttentionListKey,
+		queryKey: session
+			? [...humanAttentionListKey, session.narratorId, session.userId, session.generation]
+			: humanAttentionListKey,
+		enabled: session?.enabled ?? true,
 		queryFn: ({ pageParam, signal }) =>
 			api.getHumanAttention(
-				{ cursor: pageParam ?? undefined, limit: HUMAN_ATTENTION_DEFAULT_PAGE_SIZE },
+				{
+					...(session && { narratorId: session.narratorId }),
+					cursor: pageParam ?? undefined,
+					limit: HUMAN_ATTENTION_DEFAULT_PAGE_SIZE,
+				},
 				signal,
 			),
 		initialPageParam: null as string | null,
@@ -91,8 +103,9 @@ export function useHumanAttention() {
 
 export function useHumanAttentionDetail(id: string) {
 	const client = useQueryClient();
+	const auth = useSyncExternalStore(subscribeAuth, getAuthSnapshot, getAuthSnapshot);
 	const query = useQuery({
-		queryKey: humanAttentionDetailKey(id),
+		queryKey: [...humanAttentionDetailKey(id), auth.userId, auth.generation],
 		queryFn: ({ signal }) => api.getHumanAttentionDetail(id, signal),
 		staleTime: 0,
 		gcTime: 30_000,
@@ -119,6 +132,10 @@ export function invalidateHumanAttentionDecision(client: QueryClient, item: Huma
 	return Promise.all([
 		client.invalidateQueries({ queryKey: humanAttentionQueryKey }),
 		client.invalidateQueries({ queryKey: globalQuestionsQueryKey }),
+		item.source === "question" &&
+			client.invalidateQueries({
+				queryKey: ["async-question-detail", item.narratorId, item.requestId],
+			}),
 		...[...ids]
 			.filter((id): id is string => !!id)
 			.flatMap((id) => [
