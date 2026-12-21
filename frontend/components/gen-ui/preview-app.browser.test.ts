@@ -6,7 +6,7 @@ import { LocalBackend } from "@server/lib/agent/execution/local-backend";
 import { buildGenUiPreview } from "@server/services/gen-ui/preview";
 import { localWorkspaceContext } from "@server/services/workspace-context-service";
 import puppeteer, { type Frame, type Page } from "puppeteer-core";
-import { buildBrowserAssets, previewDockResponse } from "./browser-test-assets";
+import { buildBrowserAssets, fileAppFrame, previewDockResponse } from "./browser-test-assets";
 import { browserLaunchEnvironment, fileReference } from "./test-fixtures";
 
 /**
@@ -25,9 +25,7 @@ export default function App() {
 }`;
 
 async function appFrame(page: Page): Promise<Frame> {
-	const element = await page.waitForSelector('iframe[title="Demo preview"]');
-	const frame = await element?.contentFrame();
-	if (!frame) throw new Error("Missing app frame");
+	const frame = await fileAppFrame(page, 'iframe[title="Demo preview"]');
 	await frame.waitForSelector("#ask", { timeout: 8000 });
 	return frame;
 }
@@ -172,7 +170,9 @@ browserTest(
 			expect(await alert?.evaluate((el) => el.textContent)).toBe("This form has closed");
 			expect(await page.$("[data-preview-surface], [data-preview-confirm]")).toBeNull();
 			expect(builds).toBe(2);
-			await page.click(".dv-active-group .dv-active-tab .dv-default-tab-action");
+			expect(await page.evaluate(() => window.previewFixture.floatPreview())).toBe("floating");
+			await page.waitForSelector(".dv-resize-container .dv-active-tab", { hidden: true });
+			await page.click(".nf-panel-header > button:last-of-type");
 			await page.waitForFunction(() => document.querySelectorAll(".dv-groupview").length === 1);
 
 			// A terminal update in the conversation closes an already running waiting panel, too.
@@ -188,10 +188,7 @@ browserTest(
 			expect(await page.$("iframe")).toBeNull();
 			await page.evaluate(() => window.previewFixture.wait(true));
 			await open();
-			const app = await (
-				await page.waitForSelector("[data-preview-surface] iframe")
-			)?.contentFrame();
-			if (!app) throw new Error("Missing waiting app");
+			const app = await fileAppFrame(page, "[data-preview-surface] iframe");
 			await app.waitForSelector("#submit");
 			for (let i = 0; i < 5; i++) await page.click("[data-zoom-in]");
 			expect(await page.$eval("[data-zoom-reset]", (node) => node.textContent)).toBe("200%");

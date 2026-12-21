@@ -53,7 +53,7 @@ keywords:
   - 拖放分区
   - swapPanels
 status: draft
-verified_at: 96bebdc5cfb5b82c18e1982df38d562820f8e3d9
+verified_at: 359af055ea7256b95b5e775239c6818724ce7d9e
 ---
 # 面板与布局
 
@@ -76,7 +76,7 @@ verified_at: 96bebdc5cfb5b82c18e1982df38d562820f8e3d9
 
 - 拖拽状态：`lib/panel-drag.ts` 是与框架无关的指针拖拽单例（侧栏最近标签、面板头都经它拖到 dockview 表面上），拖拽对象分 `narrator`（只有它能新建工作区或实体化成叙述者面板）与 `tool`（只在表面内重排，永不新建工作区）；另有 @dnd-kit 路径 `startDragManual/moveDrag/endDrag`（此时指针归 @dnd-kit 管）。
 - 独立窗口：任一 dock 面板可经 `window/panel-window.ts` 把规范化后的参数序列化进 `/windows/panel` 的 `d` 查询参数，`StandalonePanelWindow` 直接渲染面板内容组件而不是 dockview 适配器；描述符丢弃面板行 ID、一次性高亮请求和未知字段，新旧版本互相降级到共同字段，调试用 `mock` 面板不可打开（`panel-window.ts` 里对 `mock` 直接返回 null）。侧栏标签的「在窗口中打开」（`recentTabWindowHref`）：会话与子代理开聊天面板窗口，工作区开整个表面，项目开完整应用的项目页，团队开完整应用的协调者会话页并铺开团队列（`team-session-link.ts:teamSessionHref`，聊天窗口没有团队面板）。窗口是独立的 JS 环境，自行应用账户排版与语言后放行历史首次布局，自带叙述者 WS 连接（`StandaloneWindowLayout` 自己不连）；它在没有令牌或会话丢失时跳 `/login`，临时的鉴权查询失败不会清掉会话。依赖 dock 的跨面板桥（聊天↔终端推送、详情上下文、文件引用发布）在窗口里缺席。窗口没有来处，聊天窗口头部左上角的返回按钮由 `StandalonePanelWindow.tsx:ChatWindow` 显式传 `onBack` 回首页 `/`；不传时 `NarratorPanel` 会退到 `navigate({ to: ".." })`，从 `/windows/panel` 落到只有布局、没有页面的 `/windows`。裸 `/windows` 本身由 `routes/windows/index.tsx` 在 `beforeLoad` 里重定向到 `/`（`replace`）。
-- GenUI `ui-preview` 是单会话和工作区的多实例 Dockview 面板。`openUiPreviewPanel` 以宿主、来源会话、工具使用 ID 和可见行 ID 定位；重复打开激活原标签，另一张卡可以同组或分栏。子会话由 `PreviewDockBridge` 继承预览入口。工作区把它当作宿主的依赖资源，不创建成员行。标题栏复用 `ToolPanelHeader`，拖放、关闭、固定、窗口按钮让位由现有面板体系负责。无 dock 的手机和独立聊天使用抽屉。
+- GenUI `ui-preview` 是单会话和工作区的多实例 Dockview 面板。`openUiPreviewPanel` 以宿主、来源会话、工具使用 ID 和可见行 ID 定位；重复打开激活原标签，另一张卡可以同组或分栏。子会话由 `PreviewDockBridge` 继承预览入口。工作区把它当作宿主的依赖资源，不创建成员行。已加载的同组标签切换不卸载预览，加载、失权、无效或表单结束时也复用可拖可关的 `ToolPanelHeader`，拖放、关闭、固定、窗口按钮让位由现有面板体系负责。无 dock 的手机和独立聊天使用抽屉。
 - `layout-envelope.ts` 只保存已校验的预览 ID 和通用标签名，不保存源码、绝对路径、实际标题或草稿。独窗仍用 `/windows/panel`、`noopener,noreferrer` 和 `narratorId/toolUseId/toolCallId`。两者由 `gen-ui/PreviewWindow.tsx` 以当前登录重读可见工具行；共享历史可以保留不同作者，等待表单和 `request` 必须是本会话的原始调用。文件另走原预览路由鉴权。
 - 手机端终端抽屉：`useMobileTerminalDrawerOpen` 打开抽屉前，若终端受支持且没有运行中的终端，先建一个名为 `Terminal 1` 的终端。
 - 通讯拓扑面板在会话 dock、工作区与手机抽屉共用同一内容组件（协调者自己的会话上用 team scope）。背景框表达通讯组内互发，框外实线只连接两个具体会话；拖动可建联系、移出通讯子树或恢复原通讯父边，不改变委派控制、任务结果回传、ACL 或团队归属。图和详情均提供按钮/键盘替代，窄容器纵向排布而不是缩小文字。

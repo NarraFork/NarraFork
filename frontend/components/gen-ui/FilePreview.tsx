@@ -15,7 +15,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { useFormDelivery } from "./form-delivery";
 import type { PreviewBundle } from "./preview-loader";
-import { createPreviewShell, readPreviewTheme } from "./preview-shell";
+import { createIsolatedAppShell, readPreviewTheme } from "./preview-shell";
 import { readAppState, writeAppState } from "./preview-state";
 import { httpUrl, type PreviewAction, PreviewActionBar } from "./PreviewActionBar";
 import { previewFrameStyle, PreviewViewport } from "./PreviewViewport";
@@ -85,7 +85,7 @@ function PreviewFrame({
 	const [navigated, setNavigated] = useState(false);
 	// Theme changes update only tokens/provider state, never recreate the user's open UI.
 	const [srcDoc] = useState(() =>
-		createPreviewShell(bundle, readPreviewTheme(), t("genUi.renderFailed"), {
+		createIsolatedAppShell(bundle, readPreviewTheme(), t("genUi.renderFailed"), {
 			kit: bundle.kitRuntime,
 			// 应用上次交出来的草稿；它在挂载时就能读到，晚一步注入就来不及了。
 			restored: stateKey ? readAppState(stateKey) : null,
@@ -184,11 +184,10 @@ function PreviewFrame({
 					referrerPolicy="no-referrer"
 					srcDoc={srcDoc}
 					onLoad={() => {
-						// Best-effort teardown, NOT a network firewall: navigation has already happened.
+						// The outer frame is a fixed relay. Its navigation is always unexpected.
 						if (++loads.current > 1) setNavigated(true);
 						else {
-							// Immediate navigation can replace srcdoc before its first load. Probe only
-							// for best-effort teardown, not authentication or proof of zero external IO.
+							// Check that the nested app booted as well, not just the relay.
 							loadProbe.current = setTimeout(() => setNavigated(true), 1000);
 							frame.current?.contentWindow?.postMessage(
 								{ type: "narrafork:preview-check", id: loads.current },

@@ -25,6 +25,7 @@ import {
 	createRouter,
 	RouterContextProvider,
 } from "@tanstack/react-router";
+import type { DockviewApi } from "dockview-react";
 import { createInstance } from "i18next";
 import { createContext, type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -82,10 +83,28 @@ const components = {
 	[NARRATOR_DOCK_COMPONENT["ui-preview"]]: UiPreviewDockPanel,
 };
 
+let dockApi: DockviewApi | undefined;
+
+// Workspace temporary resources are single-panel floating groups without a tab strip.
+function floatPreview() {
+	const panel = dockApi?.activePanel;
+	if (!dockApi || !panel || panel.params?.panelType !== "ui-preview")
+		throw new Error("No active preview panel");
+	dockApi.addFloatingGroup(panel);
+	panel.group.header.hidden = true;
+	return panel.api.location.type;
+}
+
 function DesktopDock() {
 	const dock = useNarratorDockContext();
 	const binding = useRef<ReturnType<typeof bindDockWcoControls>>(null);
-	useEffect(() => () => binding.current?.dispose(), []);
+	useEffect(
+		() => () => {
+			binding.current?.dispose();
+			dockApi = undefined;
+		},
+		[],
+	);
 	if (!dock) throw new Error("Missing narrator dock provider");
 	return (
 		<DockviewSurface
@@ -94,6 +113,7 @@ function DesktopDock() {
 			defaultRenderer="always"
 			surfaceId={`focus:${narratorId}`}
 			onReady={(api) => {
+				dockApi = api;
 				const chat = api.addPanel({
 					id: dockPanelId("chat"),
 					component: NARRATOR_DOCK_COMPONENT.chat,
@@ -111,6 +131,7 @@ function Fixture() {
 	const titlebar = useWcoTitlebarRows(!mobile);
 	const [scheme, setScheme] = useState<"light" | "dark">("dark");
 	const [mounted, setMounted] = useState(true);
+	const [other, setOther] = useState<typeof fileReference>();
 	const [shared, setShared] = useState(false);
 	const [shownAt, setShownAt] = useState<string | undefined>(undefined);
 	const [waiting, setWaiting] = useState<boolean | "ended">(false);
@@ -119,6 +140,8 @@ function Fixture() {
 		previewFixture: {
 			theme: setScheme,
 			mount: setMounted,
+			other: setOther,
+			floatPreview,
 			share: setShared,
 			show: setShownAt,
 			back: () => router.history.back(),
@@ -156,6 +179,17 @@ function Fixture() {
 						appShownAt={shownAt}
 						height={shownAt ? 400 : 88}
 					/>
+				)}
+				{other && (
+					<div id="other-card">
+						<GenUICard
+							narratorId={narratorId}
+							toolCallId={other.toolCallId}
+							file={other}
+							publicSummary={shared}
+							height={88}
+						/>
+					</div>
 				)}
 			</div>
 		</PreviewHost>

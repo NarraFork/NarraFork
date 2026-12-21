@@ -1,5 +1,20 @@
 import { join } from "node:path";
+import type { Page } from "puppeteer-core";
 import { fileReference } from "./test-fixtures";
+
+/** The visible surface owns the navigation guard; only its sandboxed child runs App.tsx. */
+export async function fileAppFrame(page: Page, selector: string) {
+	const guard = await (await page.waitForSelector(selector))?.contentFrame();
+	const app = await (await guard?.waitForSelector("iframe"))?.contentFrame();
+	if (!app) throw new Error("Missing isolated app frame");
+	return app;
+}
+export const otherFile = {
+	...fileReference,
+	toolUseId: "tool/2",
+	toolCallId: "call/2",
+	title: "Another preview",
+};
 
 /** Surface tabs read user preferences; panels must also request the exact private tool row. */
 export function previewDockResponse(
@@ -15,22 +30,23 @@ export function previewDockResponse(
 	if (!url.pathname.includes("/tool-calls/")) return;
 	if (!authorized || mode === "revoked")
 		return Response.json({ error: "Revoked" }, { status: 403 });
-	if (
-		url.pathname + url.search !==
-		"/nf/api/narrators/narrator-id/tool-calls/tool%2F1?toolCallId=call%2F1"
-	)
-		return Response.json({ error: "No such tool call" }, { status: 404 });
+	const file = [fileReference, otherFile].find(
+		({ toolUseId, toolCallId }) =>
+			url.pathname + url.search ===
+			`/nf/api/narrators/narrator-id/tool-calls/${encodeURIComponent(toolUseId)}?toolCallId=${encodeURIComponent(toolCallId)}`,
+	);
+	if (!file) return Response.json({ error: "No such tool call" }, { status: 404 });
 	const form = mode === "waiting" || mode === "expired";
 	return Response.json({
-		id: mode === "wrong-id" ? "different-call" : fileReference.toolCallId,
+		id: mode === "wrong-id" ? "different-call" : file.toolCallId,
 		narratorId: "narrator-id",
-		toolUseId: fileReference.toolUseId,
+		toolUseId: file.toolUseId,
 		toolName: "GenUI",
 		status: mode === "waiting" ? "running" : "success",
 		inputJson: form
-			? { action: "render", path: fileReference.directory, title: fileReference.title, wait: true }
+			? { action: "render", path: file.directory, title: file.title, wait: true }
 			: { action: "create", prefix: "demo" },
-		outputJson: form ? null : { _metadata: { genUi: fileReference } },
+		outputJson: form ? null : { _metadata: { genUi: file } },
 	});
 }
 

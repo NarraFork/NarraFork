@@ -6,7 +6,12 @@ import { LocalBackend } from "@server/lib/agent/execution/local-backend";
 import { compilePreview } from "@server/services/gen-ui/compiler";
 import { collectSources } from "@server/services/gen-ui/files";
 import puppeteer, { type Page } from "puppeteer-core";
-import { buildBrowserAssets, previewDockResponse } from "./browser-test-assets";
+import {
+	buildBrowserAssets,
+	fileAppFrame,
+	otherFile,
+	previewDockResponse,
+} from "./browser-test-assets";
 import { browserLaunchEnvironment } from "./test-fixtures";
 
 function appSource(label: string): string {
@@ -27,6 +32,8 @@ export default function App() {
 interface FixtureControls {
 	theme(value: "light" | "dark"): void;
 	mount(value: boolean): void;
+	other(file?: typeof otherFile): void;
+	floatPreview(): string;
 	share(value: boolean): void;
 	logout(): void;
 	login(): void;
@@ -107,9 +114,7 @@ async function checkDockControls(page: Page) {
 }
 
 async function previewFrame(page: Page) {
-	const element = await page.waitForSelector('[data-preview-surface] iframe[title="Demo preview"]');
-	const frame = await element?.contentFrame();
-	if (!frame) throw new Error("Missing preview frame");
+	const frame = await fileAppFrame(page, '[data-preview-surface] iframe[title="Demo preview"]');
 	await frame.waitForSelector("#increment", { timeout: 5000 });
 	return frame;
 }
@@ -369,12 +374,42 @@ browserTest(
 				expect(await alert?.evaluate((el) => el.textContent)).toBe("Preview unavailable");
 				expect(await page.$("iframe")).toBeNull();
 				expect(builds).toBe(2);
-				await closePreviewTab(page);
+				// A temporary workspace resource has no native tab close action.
+				expect(await page.evaluate(() => window.previewFixture.floatPreview())).toBe("floating");
+				await page.waitForSelector(".dv-resize-container .dv-active-tab", { hidden: true });
+				await page.click(".nf-panel-header > button:last-of-type");
+				await waitForChatOnly(page);
 			}
 			detail = "created";
 			await openPreview(page);
-			await previewFrame(page);
+			frame = await previewFrame(page);
 			expect(builds).toBe(3);
+
+			// This app has no persist() call. A newly opened sibling tab must leave its
+			// original browsing context alive, not reconstruct it from saved fields.
+			await frame.type("#name", "unsaved draft");
+			await page.evaluate((file) => window.previewFixture.other(file), otherFile);
+			await page.locator("#other-card button:not([data-preview-window])").click();
+			await page.waitForSelector('[data-preview-surface] iframe[title="Another preview"]', {
+				visible: true,
+			});
+			expect(await page.$$(".dv-groupview")).toHaveLength(2);
+			expect(
+				await page.$$eval(".dv-active-group .dv-default-tab-content", (tabs) =>
+					tabs.map((tab) => tab.textContent),
+				),
+			).toEqual(["Demo preview", "Another preview"]);
+			expect(builds).toBe(4);
+			await page.click(".dv-active-group .dv-inactive-tab");
+			await page.waitForSelector('[data-preview-surface] iframe[title="Demo preview"]', {
+				visible: true,
+			});
+			expect(await previewFrame(page)).toBe(frame);
+			expect(await frame.$eval("#name", (node) => (node as HTMLInputElement).value)).toBe(
+				"unsaved draft",
+			);
+			expect(builds).toBe(4);
+			await page.evaluate(() => window.previewFixture.other());
 			await page.evaluate(() => window.previewFixture.logout());
 			await waitForChatOnly(page);
 			expect(await page.$("iframe, #chat button")).toBeNull();
@@ -465,34 +500,30 @@ browserTest(
 			expect(await page.$eval("[data-preview-surface]", (node) => node.textContent)).not.toContain(
 				"secret files",
 			);
-			// A sandbox is not an outbound firewall: even 204 navigation can send data
-			// without committing another document or firing a second load event.
-			let destination = `http://127.0.0.1:${server.port}/empty-navigation`;
-			let navigationResponse = page.waitForResponse(destination);
-			await frame.evaluate((url) => location.replace(url), destination);
-			expect((await navigationResponse).status()).toBe(204);
-			expect(await page.$("iframe")).not.toBeNull();
-			destination = `http://127.0.0.1:${server.port}/escape`;
-			navigationResponse = page.waitForResponse(destination);
-			await frame.evaluate((url) => location.replace(url), destination);
-			await navigationResponse;
-			await page.waitForFunction(() => !document.querySelector("iframe"));
-			await page.waitForFunction(() =>
-				document.body.textContent?.includes("a request may already have been sent"),
+			// A load listener alone is too late for a self-navigation, including HTTP 204.
+			// Assert against the receiving server, not just the warning or browser event.
+			const stopped = () =>
+				page.waitForFunction(
+					() =>
+						!document.querySelector("iframe") &&
+						document.body.textContent?.includes("Preview navigated away"),
+				);
+			await frame.evaluate(
+				(url) => location.replace(url),
+				`http://127.0.0.1:${server.port}/empty-navigation`,
 			);
+			await stopped();
+			expect(received.some((entry) => entry.path === "/empty-navigation")).toBe(false);
 			await page.keyboard.press("Escape");
 			await closed();
-			// Also exercise top-level navigation before the srcdoc's first load completes.
+			// A changed historical app tries to leave immediately as it scrolls into view.
+			// No click or explicit preview action is needed to exercise this path.
 			navigateImmediately = true;
-			navigationResponse = page.waitForResponse(destination);
-			await openPreview(page);
-			await navigationResponse;
-			await page.waitForFunction(() =>
-				document.body.textContent?.includes("a request may already have been sent"),
-			);
-			expect(await page.$("iframe")).toBeNull();
-			for (const request of received.filter((entry) => entry.path === "/escape"))
-				expect(request.token).toBeNull();
+			const beforeAuto = builds;
+			await page.evaluate(() => window.previewFixture.show(new Date(0).toISOString()));
+			await stopped();
+			expect(builds).toBe(beforeAuto + 1);
+			expect(received.some((entry) => entry.path === "/escape")).toBe(false);
 			expect(errors).toEqual([]);
 		} finally {
 			await browser?.close();

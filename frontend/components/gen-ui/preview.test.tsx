@@ -5,7 +5,7 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { loadGenUiPreview } from "./preview-loader";
-import { createPreviewShell } from "./preview-shell";
+import { createIsolatedAppShell, createPreviewShell } from "./preview-shell";
 import { fileReference, previewResult } from "./test-fixtures";
 
 const originalFetch = globalThis.fetch;
@@ -249,6 +249,23 @@ for (const [field, limit] of [
 	});
 }
 
+test("the file app navigation guard keeps kit code and restored values outside its own document", () => {
+	const value = '</script><img src="https://example.invalid/escape">';
+	const html = createIsolatedAppShell(
+		{ runtimeJs: value, runtimeCss: "", js: value },
+		{ colorScheme: "dark", tokenCss: "" },
+		"Render failed",
+		{ kit: true, restored: { note: value } },
+	);
+	expect(html.match(/<script>/g)).toHaveLength(1);
+	expect(html.match(/<\/script>/g)).toHaveLength(1);
+	expect(html).not.toContain("<img");
+	const guard = html.slice(0, html.indexOf("app.srcdoc ="));
+	expect(guard).toContain("frame-src 'none'");
+	expect(guard).toContain("connect-src 'none'");
+	expect(guard).not.toContain("example.invalid");
+	expect(guard).toContain("event.source === app.contentWindow");
+});
 test("shell safely embeds JS/CSS with no host credentials and restricted resource connections", () => {
 	const js = 'globalThis.test = "</script><script>parent.stolen=1</script>"';
 	const css = '/* </style><img src="https://example.invalid/leak"> */';
