@@ -1725,6 +1725,161 @@ test("explicit reload resets model only once and installs new hash without reset
 	setValue.mockRestore();
 });
 
+function installReadingStorage() {
+	const store = new Map<string, string>();
+	originalGlobals.set(
+		"sessionStorage",
+		Object.getOwnPropertyDescriptor(globalThis, "sessionStorage"),
+	);
+	Object.defineProperty(globalThis, "sessionStorage", {
+		configurable: true,
+		value: {
+			getItem: (key: string) => store.get(key) ?? null,
+			setItem: (key: string, value: string) => void store.set(key, value),
+		},
+	});
+	return store;
+}
+
+function previewViewport(height: number) {
+	const el = host.querySelector<HTMLElement>(
+		"[data-file-editor-preview], [data-file-viewer-viewport]",
+	);
+	if (!el) throw new Error("Missing preview");
+	Object.defineProperties(el, {
+		clientHeight: { value: 200, configurable: true },
+		scrollHeight: { value: height, configurable: true },
+	});
+	return el;
+}
+
+test("returning to a narrator restores its own preview after lazy layout, including a return to top", async () => {
+	const store = installReadingStorage();
+	const props = { filePath: "/work/notes.md", selection: undefined };
+	read.mockResolvedValue("# Private file contents\n");
+	await mount(props);
+	await switchFileMode("preview");
+	const first = previewViewport(1200);
+	first.scrollTop = 450;
+	first.dispatchEvent(new Event("scroll"));
+	expect(store.size).toBe(0);
+	await act(async () => root?.render(null));
+	expect(store.size).toBe(1);
+	expect([...store.values()][0]).not.toContain("Private file contents");
+
+	await mount({ ...props, narratorId: "other" });
+	expect(host.querySelector("[data-file-editor-preview]")).toBeNull();
+	await switchFileMode("preview");
+	const second = previewViewport(1200);
+	second.scrollTop = 110;
+	second.dispatchEvent(new Event("scroll"));
+	await act(async () => root?.render(null));
+
+	await mount(props);
+	const restored = previewViewport(2200);
+	restored.dispatchEvent(new Event("load"));
+	expect(restored.scrollTop).toBe(900);
+	restored.scrollTop = 0;
+	restored.dispatchEvent(new Event("scroll"));
+	await act(async () => root?.render(null));
+	await mount(props);
+	const top = previewViewport(1200);
+	top.dispatchEvent(new Event("load"));
+	expect(top.scrollTop ?? 0).toBe(0);
+});
+
+test("source position survives view disposal and storage failures don't block opening a file", async () => {
+	const store = installReadingStorage();
+	const setScrollTop = mock((_top: number) => {});
+	type Scroll = (event: { scrollTopChanged: boolean; scrollTop: number }) => void;
+	const listeners = new Set<Scroll>();
+	const factory = spyOn(workingCopies, "createWorkingCopyModel").mockImplementation(
+		async (filePath, documentKey) => {
+			const model = new TestEditorModel({ filePath, documentKey, initialValue: "" });
+			Object.assign(model, {
+				setScrollTop,
+				onDidScrollChange(listener: Scroll) {
+					listeners.add(listener);
+					return { dispose: () => listeners.delete(listener) };
+				},
+			});
+			return model.getModel();
+		},
+	);
+	restores.push(() => factory.mockRestore());
+	await mount({ selection: undefined });
+	for (const listener of listeners) listener({ scrollTopChanged: true, scrollTop: 325 });
+	await act(async () => root?.render(null));
+	expect(listeners.size).toBe(0);
+	await mount({ selection: undefined });
+	expect(setScrollTop).toHaveBeenCalledWith(325);
+	await act(async () => root?.render(null));
+	for (const key of store.keys()) store.set(key, "not valid JSON");
+	setScrollTop.mockClear();
+	await mount({ selection: undefined });
+	expect(setScrollTop).not.toHaveBeenCalled();
+	Object.defineProperty(globalThis, "sessionStorage", {
+		configurable: true,
+		get() {
+			throw new Error("blocked");
+		},
+	});
+	for (const listener of listeners) listener({ scrollTopChanged: true, scrollTop: 400 });
+	await act(async () => root?.render(null));
+	await mount({ selection: undefined });
+	expect(setScrollTop).not.toHaveBeenCalled();
+});
+
+test("read-only document preview restores after content arrives, but not after the user scrolls", async () => {
+	installReadingStorage();
+	const fetch = spyOn(apiModule, "authorizedFetch").mockImplementation(async () =>
+		Response.json({ ok: true, result: { markdown: "# Report", truncated: false } }),
+	);
+	restores.push(() => fetch.mockRestore());
+	const open = async () => {
+		await act(async () =>
+			root?.render(
+				<I18nextProvider i18n={i18n}>
+					<MantineProvider env="test">
+						<FileViewerContent narratorId="reader" filePath="/work/report.docx" />
+					</MantineProvider>
+				</I18nextProvider>,
+			),
+		);
+		const viewport = previewViewport(1200);
+		expect(viewport.textContent).toContain("Report");
+		return viewport;
+	};
+	const first = await open();
+	first.scrollTop = 410;
+	first.dispatchEvent(new Event("scroll"));
+	await act(async () => root?.render(null));
+	const second = await open();
+	second.dispatchEvent(new Event("load"));
+	expect(second.scrollTop).toBe(410);
+	second.scrollTop = 230;
+	second.dispatchEvent(new Event("scroll"));
+	second.dispatchEvent(new Event("load"));
+	expect(second.scrollTop).toBe(230);
+});
+
+test("preview resume does not override another file or a new line reference", async () => {
+	installReadingStorage();
+	const filePath = "/work/notes.md";
+	await mount({ filePath, selection: undefined });
+	await switchFileMode("preview");
+	const el = previewViewport(1200);
+	el.scrollTop = 700;
+	el.dispatchEvent(new Event("scroll"));
+	await act(async () => root?.render(null));
+	await mount({ filePath: "/work/other.md", selection: undefined });
+	expect(host.querySelector("[data-file-editor-preview]")).toBeNull();
+	await act(async () => root?.render(null));
+	const model = await mount({ filePath, selection, navigationRequestId: "explicit" });
+	expect(host.querySelector("[data-file-editor-preview]")).toBeNull();
+	expect(model.navigation).toEqual(selection);
+});
+
 test("reload from disk keeps markdown preview mode and re-renders the new content", async () => {
 	const model = await mount({ filePath: "/work/a.md", selection: undefined });
 	await switchFileMode("preview");

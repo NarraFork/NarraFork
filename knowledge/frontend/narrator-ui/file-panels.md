@@ -28,7 +28,7 @@ keywords:
   - tree-patch
   - editor-draft-store
 status: draft
-verified_at: 2c639f086aef21d60357f1e002e62767938833e8
+verified_at: 78dc1e41054485b5e5022e67bb8116669e4b179d
 ---
 # 文件面板
 
@@ -42,6 +42,8 @@ verified_at: 2c639f086aef21d60357f1e002e62767938833e8
   - 三者都是 `lazy()` 懒加载；面板从未可见过不渲染内容（`displayed` ref）。远程设备不回退到本地读取。
 - 大文件闸门（`LargeFileGate.tsx:filePanelLoadPolicy`）：>`MAX_FILE_PANEL_BYTES`（1GiB，`shared/file-reference.ts`）`blocked`；>1MiB（`FILE_PANEL_AUTO_LOAD_BYTES`）`confirm`；否则 `auto`。分页读取单页 `FILE_PANEL_PAGE_BYTES`=256KiB。
 - 查看器（`file-viewer/`）三种模式 `preview | node | raw`；markdown 才有 preview，json/toml/ini 才有 node，yaml 不做 node 视图（`structured-parse.ts`：任何不完全理解的结构整体解析失败，回落 raw；节点数与深度有上限）。`FileViewerContent` 经 `/api/fs/preview` 流式读取并按字符数封顶；`FilePreviewModal` 文本上限 `MAX_FILE_PREVIEW_TEXT_CHARS`=120000，图片/PDF blob 上限 25MiB。
+- 文本与代码的左侧行号：Monaco 源码使用原生行号；只读文本、预览弹窗和分页视图使用[内容渲染器](message-list.md)的行号。软换行不增加编号，分页查看的行号每页从 1 开始，不表示全文件位置。
+- 阅读位置（`file-panel/file-reading-position.ts`）：按会话、设备和文件路径区分，滚动时只更新内存，隐藏、卸载或 `pagehide` 时写入当前标签页的 `sessionStorage`（最近 100 条，不含正文）。编辑器重新挂载时优先恢复该文件的模式；源码保存 Monaco 垂直像素位置，Markdown、节点、分屏预览和只读文档按可滚动范围的比例恢复。懒加载时等容器可滚动再定位，明确指定的行号优先于缓存。浏览器原生 PDF 框架内的滚动不由面板控制。
 - 文件树（`file-tree/`）按目录层级懒加载（`/api/fs/browse`），每个已加载目录一条缓存（`tree-store.ts`）；`.git` 目录被过滤（`omitGitDirectory`，其他点文件保留）；重新校验并发 3（`REVALIDATE_CONCURRENCY`）。
 - 文件变更事件转为目录补丁（`tree-patch.ts:computeTreePatch`）：
   - 普通变更：只让**父目录**失效，且仅限已加载目录；未加载的不抓取。

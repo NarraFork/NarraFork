@@ -56,6 +56,7 @@ import { getShikiLang } from "../../../lib/shiki-lang";
 import { savedSelectionReference } from "../composer/file-reference-input";
 import { useFileReferenceScope } from "../composer/FileReferenceScope";
 import type { DiffLine } from "../diff/DiffView";
+import { restoreWhenScrollable, useFileReadingPosition } from "../file-panel/file-reading-position";
 import { LargeFileLocationActions } from "../file-panel/LargeFileGate";
 import { availableModes } from "../file-viewer/file-viewer-modes";
 import { useEditorPanelVisible, useRetainedEditorView } from "../narrator-panel-visibility";
@@ -519,11 +520,12 @@ function FileEditorDocument({
 		}
 	};
 	const modes = useMemo(() => availableModes(filePath), [filePath]);
-	// The remembered default mode applies only where it makes sense for this file
-	// (resolveInitialMode); "设为默认" writes the current mode back to the same key.
+	const reading = useFileReadingPosition(narratorId, deviceId, filePath, visible);
+	// A resumed panel keeps its mode without changing the user's default for new files.
+	const [resume] = useState(() => (selection ? undefined : reading.current));
 	const [savedModePref, setSavedModePref] = useState<EditorMode>(() => readEditorModePref());
 	const [mode, setMode] = useState<EditorMode>(() =>
-		resolveInitialMode(readEditorModePref(), availableModes(filePath)),
+		resolveInitialMode(resume?.mode ?? savedModePref, modes),
 	);
 	// applyContent runs inside the session (created before callbacks below exist), so
 	// both the current mode and the preview regenerator reach it through refs.
@@ -544,9 +546,10 @@ function FileEditorDocument({
 	// Reading position kept across a disk reload: the preview keeps its fractional
 	// scroll, the raw editor keeps its absolute scroll line.
 	const previewScrollRef = useRef<HTMLDivElement | null>(null);
-	const previewScrollFraction = useRef<number | null>(null);
-	const previewLastScrollFraction = useRef<number | null>(null);
-	const previewResumeAuthoritative = useRef(false);
+	const initialFraction = mode !== "raw" && resume?.mode === mode ? resume.offset : null;
+	const previewScrollFraction = useRef<number | null>(initialFraction);
+	const previewLastScrollFraction = useRef<number | null>(initialFraction);
+	const previewResumeAuthoritative = useRef(initialFraction !== null);
 	const previewVisible = useRef(visible);
 	previewVisible.current = visible;
 	const endPreviewResume = useCallback(() => {
@@ -561,6 +564,7 @@ function FileEditorDocument({
 			!previewVisible.current ||
 			!el ||
 			previewScrollFraction.current !== null ||
+			el.clientHeight <= 0 ||
 			el.scrollHeight <= el.clientHeight
 		)
 			return;
@@ -569,7 +573,8 @@ function FileEditorDocument({
 			el.scrollHeight,
 			el.clientHeight,
 		);
-	}, []);
+		reading.remember(modeRef.current, previewLastScrollFraction.current);
+	}, [reading]);
 	useLayoutEffect(() => {
 		if (!visible && previewLastScrollFraction.current !== null) {
 			previewScrollFraction.current = previewLastScrollFraction.current;
@@ -795,6 +800,7 @@ function FileEditorDocument({
 	// Reading position the source editor resumes from after a mode switch (0-based line).
 	const pendingEditorLineRef = useRef<number | null>(null);
 	const navigationKey = JSON.stringify([deviceId, filePath, navigationRequestId, selection]);
+	const pendingSourceTop = useRef(resume?.mode === "raw" ? resume.offset : null);
 	// Explicit host navigation wins before the child's passive Monaco reveal; ordinary
 	// reattachment with the same navigation identity is not an intent. Raw and split
 	// show the target through Monaco's own reveal (split's scroll sync follows it);
@@ -805,6 +811,7 @@ function FileEditorDocument({
 		handledNavigation.current = navigationKey;
 		if (initial && !selection) return;
 		endPreviewResume();
+		pendingSourceTop.current = null;
 		pendingEditorLineRef.current = null;
 		if (!selection) return;
 		if (modeRef.current === "preview" || modeRef.current === "node")
@@ -815,6 +822,18 @@ function FileEditorDocument({
 			});
 		else previewJumpRef.current = null;
 	}, [navigationKey, selection, endPreviewResume, handledNavigation, requestPreviewJump]);
+	useLayoutEffect(() => {
+		if (!visible || mode !== "raw" || !state.loaded || !editor) return;
+		if (pendingSourceTop.current !== null) {
+			editor.setScrollTop(pendingSourceTop.current);
+			pendingSourceTop.current = null;
+		}
+		const subscription = editor.onDidScrollChange?.((event) => {
+			if (event.scrollTopChanged && previewVisible.current && modeRef.current === "raw")
+				reading.remember("raw", event.scrollTop);
+		});
+		return () => subscription?.dispose();
+	}, [visible, mode, state.loaded, editor, reading]);
 	useEffect(() => {
 		if (mode === "raw") {
 			previewController.current?.abort();
@@ -1026,11 +1045,15 @@ function FileEditorDocument({
 	useLayoutEffect(() => {
 		const el = previewScrollRef.current;
 		const fraction = previewScrollFraction.current;
-		if (!visible || previewText == null || !el || fraction == null) return;
-		previewScrollFraction.current = null;
-		previewLastScrollFraction.current = fraction;
-		el.scrollTop = fraction * (el.scrollHeight - el.clientHeight);
-	}, [visible, previewText]);
+		if (!visible || previewText == null || previewError || !el || fraction == null) return;
+		return restoreWhenScrollable(el, () => {
+			// A line link or a split-view gesture may have superseded the pending restore.
+			if (previewScrollFraction.current !== fraction) return;
+			previewScrollFraction.current = null;
+			previewLastScrollFraction.current = fraction;
+			el.scrollTop = fractionToScroll(fraction, el.scrollHeight, el.clientHeight);
+		});
+	}, [visible, previewText, previewError]);
 	// Bring a requested source line into the rendered preview. Rendering is lazy and
 	// late layout (highlighting, diagrams, images) moves blocks, so the jump re-applies
 	// on anchor changes for a short settle window, until the user scrolls themselves.
@@ -1142,6 +1165,8 @@ function FileEditorDocument({
 		const line = visible ? readingLine() : null;
 		previewController.current?.abort();
 		setMode(next);
+		pendingSourceTop.current = null;
+		reading.remember(next, 0);
 		setPreviewText(null);
 		setPreviewError(null);
 		previewScrollFraction.current = null;

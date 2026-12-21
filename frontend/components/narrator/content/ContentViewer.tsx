@@ -132,6 +132,7 @@ interface ContentViewerProps {
 	language?: string;
 	/** Optional file-panel budget, applied to both inline and fullscreen source. */
 	maxHighlightChars?: number;
+	lineNumbers?: boolean;
 	/** Element index within the parent message's body (`messageBody`) */
 	blockIndex?: number;
 	/** Whether this content is currently being streamed (enables per-char animation) */
@@ -222,6 +223,7 @@ export const ContentViewer = memo(
 			contentType = "code",
 			language,
 			maxHighlightChars,
+			lineNumbers,
 			blockIndex,
 			streaming,
 			bodyId,
@@ -541,10 +543,14 @@ export const ContentViewer = memo(
 						truncated: true,
 					}
 				: { content: modalContent, truncated: false };
-		const modalRenderContent = truncated
-			? `${modalPreview.content}\n\n${tNarrator("contentSourceIncomplete")}`
+		const modalNotice = truncated
+			? tNarrator("contentSourceIncomplete")
 			: modalPreview.truncated
-				? `${modalPreview.content}\n\n${t("contentViewerTruncated")}`
+				? t("contentViewerTruncated")
+				: null;
+		const modalRenderContent =
+			modalNotice && !lineNumbers
+				? `${modalPreview.content}\n\n${modalNotice}`
 				: modalPreview.content;
 		const modalCopyBtn = fullContent ? makeCopyBtn(modalContent) : copyBtn;
 
@@ -643,6 +649,7 @@ export const ContentViewer = memo(
 					showSource={showSource}
 					language={language}
 					maxHighlightChars={maxHighlightChars}
+					lineNumbers={lineNumbers}
 					streaming={streaming}
 					style={paintStyle}
 				/>
@@ -907,9 +914,11 @@ export const ContentViewer = memo(
 								showSource={showSource}
 								language={language}
 								maxHighlightChars={maxHighlightChars}
+								lineNumbers={lineNumbers}
 								streaming={streaming}
 								style={{ ...paintStyle, fontSize: isMobile ? 11 : 12 }}
 							/>
+							{lineNumbers && modalNotice && <small>{modalNotice}</small>}
 						</AutoFollowScroll>
 					</Modal>
 				)}

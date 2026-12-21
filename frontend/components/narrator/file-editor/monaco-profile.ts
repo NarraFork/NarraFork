@@ -29,6 +29,8 @@ export function monacoEditorOptions(
 		fontSize: 13,
 		fontFamily: "var(--mantine-font-family-monospace)",
 		lineHeight: 20,
+		lineNumbers: "on",
+		lineNumbersMinChars: 3,
 		minimap: { enabled: false },
 		wordWrap: wrapping && !longLine ? "on" : "off",
 		wrappingStrategy: "simple",

@@ -286,13 +286,18 @@ export function FilePreviewModal({
 			{!error && !loading && previewType === "text" && textContent != null && (
 				<Box p="xs">
 					<ContentViewer
-						content={
-							textPreviewTruncated ? `${textContent}\n\n${t("filePreview_truncated")}` : textContent
-						}
+						content={textContent}
+						truncated={textPreviewTruncated}
+						lineNumbers
 						style={{ fontSize: 12, maxHeight: "75vh", overflow: "auto" }}
 						title={fileName}
 						language={lang}
 					/>
+					{textPreviewTruncated && (
+						<Text size="xs" c="dimmed">
+							{t("filePreview_truncated")}
+						</Text>
+					)}
 				</Box>
 			)}
 		</Modal>
