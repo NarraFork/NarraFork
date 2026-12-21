@@ -142,7 +142,7 @@ describe("ModelTrace result adapter → measure → render", () => {
 			expect(text).not.toContain("ModelTrace");
 			expect(container.querySelector(".mantine-Paper-root")).toBeNull();
 			expect(text).toContain("62.1%");
-			expect(text).toContain(en.modelTraceFootnote);
+			expect(container.querySelectorAll("p")).toHaveLength(10);
 			const bars = Array.from(container.querySelectorAll('[role="progressbar"]'));
 			expect(bars).toHaveLength(5);
 			for (const [index, bar] of bars.entries()) {
@@ -167,7 +167,7 @@ describe("ModelTrace result adapter → measure → render", () => {
 		const wide = await renderCard(SUCCESS, { width: 900 });
 		try {
 			expect(narrow.measured.height).toBe(wide.measured.height);
-			expect(textOnly(narrow.container)).toContain(zh.modelTraceFootnote);
+			expect(narrow.container.querySelectorAll("p")).toHaveLength(10);
 			expect(narrow.container.querySelectorAll('[role="progressbar"]')).toHaveLength(5);
 		} finally {
 			narrow.unmount();
@@ -207,7 +207,7 @@ describe("ModelTrace result adapter → measure → render", () => {
 			const text = textOnly(container);
 			expect(text).toContain(zh.modelTraceStopped);
 			expect(text).not.toContain("ModelTrace canceled");
-			expect(container.querySelector('[data-modeltrace-sample-state="cancelled"]')).not.toBeNull();
+			expect(container.querySelector("[data-modeltrace-sample-state]")).toBeNull();
 			expect(measured.height).toBeGreaterThan(0);
 		} finally {
 			unmount();
@@ -229,7 +229,8 @@ describe("ModelTrace result adapter → measure → render", () => {
 				Number(bar.getAttribute("aria-valuenow")),
 			);
 		try {
-			expect(textOnly(container)).toContain(zh.modelTracePartial);
+			expect(textOnly(container)).not.toContain(zh.modelTracePartial);
+			expect(container.querySelector(`p[title="${zh.modelTracePartial}"]`)).not.toBeNull();
 			expect(textOnly(container)).not.toContain("Candidate 5");
 			expect(bars()).toEqual([60, 20, 10, 10]);
 			expect(results[0]?.probability).toBe(0.3);
@@ -248,7 +249,7 @@ describe("ModelTrace result adapter → measure → render", () => {
 		});
 		try {
 			expect(textOnly(container)).toContain("0.0%");
-			expect(textOnly(container)).toContain(en.modelTracePartial);
+			expect(textOnly(container)).not.toContain(en.modelTracePartial);
 		} finally {
 			unmount();
 		}
@@ -262,7 +263,7 @@ describe("ModelTrace result adapter → measure → render", () => {
 			progressOnly: true,
 			sampleProgress: [
 				{ state: "complete" },
-				{ state: "running", attempt: 1 },
+				{ state: "running", attempt: 1, numberCount: 124, text: "123, ".repeat(23) + "777" },
 				{ state: "pending" },
 			],
 		};
@@ -271,12 +272,32 @@ describe("ModelTrace result adapter → measure → render", () => {
 			Array.from(container.querySelectorAll("[data-modeltrace-sample-state]"), (slot) =>
 				slot.getAttribute("data-modeltrace-sample-state"),
 			);
-		const slotHeight = MODELTRACE_LAYOUT.footnote + MODELTRACE_LAYOUT.gap;
+		const { sampleLine, padding, gap } = MODELTRACE_LAYOUT;
 		try {
-			expect(textOnly(container)).toContain(en.modelTraceSampling);
+			expect(textOnly(container)).not.toContain(en.modelTraceSampling);
 			expect(textOnly(container)).not.toContain(en.modelTraceCalibrationIncomplete);
 			expect(states()).toEqual(["complete", "running", "pending"]);
-			expect(measured.height).toBe(modelTraceResultHeight(0) + 3 * slotHeight);
+			expect(measured.height).toBe(2 * padding + 6 * sampleLine + 2 * gap);
+			const running = () => container.querySelector('[data-modeltrace-sample-state="running"]');
+			expect(running()?.children).toHaveLength(2);
+			expect(running()?.firstElementChild?.textContent).toContain("Sample 2 · Attempt 1");
+			expect(running()?.firstElementChild?.textContent).toContain("124 numbers");
+			const tail = running()?.lastElementChild;
+			expect(tail?.getAttribute("style")).toContain("direction:rtl");
+			expect(tail?.getAttribute("style")).toContain("overflow:hidden");
+			expect(tail?.querySelector("span")?.getAttribute("style")).toContain("direction:ltr");
+			expect(tail?.querySelector("span")?.getAttribute("style")).toContain("unicode-bidi:isolate");
+			expect(tail?.textContent?.endsWith("777")).toBe(true);
+			rerender({
+				...progress,
+				sampleProgress: [
+					{ state: "complete" },
+					{ state: "running", attempt: 1, numberCount: 125, text: "123, ".repeat(23) + "888" },
+					{ state: "pending" },
+				],
+			});
+			expect(running()?.firstElementChild?.textContent).toContain("125 numbers");
+			expect(running()?.lastElementChild?.textContent?.endsWith("888")).toBe(true);
 			const updated = rerender({
 				...progress,
 				sampleProgress: [
@@ -286,15 +307,19 @@ describe("ModelTrace result adapter → measure → render", () => {
 				],
 			});
 			expect(states()).toEqual(["failed", "retrying", "cancelled"]);
-			expect(textOnly(container)).toContain("Sample 2: Retrying · Attempt 2 · Transient failure");
+			expect(textOnly(container)).toContain("Sample 2 · Attempt 2 · Retrying");
+			expect(textOnly(container)).toContain("Transient failure");
 			expect(updated.height).toBe(measured.height);
 			const final = rerender({
 				...SUCCESS,
 				decision: "scored",
 				calibrationRequested: true,
+				cacheReadTokens: [null, null, null],
 				sampleProgress: [{ state: "complete" }, { state: "complete" }, { state: "complete" }],
 			});
-			expect(final.height).toBe(modelTraceResultHeight(5) + 3 * slotHeight);
+			expect(final.height).toBe(modelTraceResultHeight(5));
+			expect(states()).toEqual([]);
+			expect(textOnly(container)).not.toContain(en.modelTraceCacheUnknown);
 			expect(textOnly(container)).toContain("62.1%");
 			expect(textOnly(container)).not.toContain(en.modelTraceSampling);
 		} finally {
@@ -361,12 +386,13 @@ describe("ModelTrace result adapter → measure → render", () => {
 		});
 		try {
 			expect(container.querySelector("button")?.textContent).toBe(zh.modelTraceContinueCalibration);
-			expect(textOnly(container)).toContain(zh.modelTraceCalibrationIncomplete);
+			expect(textOnly(container)).toBe(zh.modelTraceUnscorable);
 			const inProgress = rerender({ ...source, progressOnly: true, decision: undefined });
 			expect(container.querySelector("button")).toBeNull();
-			expect(measured.height - inProgress.height).toBe(
-				MODELTRACE_LAYOUT.calibration + MODELTRACE_LAYOUT.footnote + 2 * MODELTRACE_LAYOUT.gap,
+			expect(measured.height).toBe(
+				modelTraceResultHeight(0) + MODELTRACE_LAYOUT.calibration + MODELTRACE_LAYOUT.gap,
 			);
+			expect(inProgress.height).toBeGreaterThan(measured.height);
 		} finally {
 			unmount();
 		}
@@ -397,10 +423,10 @@ describe("ModelTrace result adapter → measure → render", () => {
 			{ language: "zh-CN" },
 		);
 		try {
-			expect(textOnly(container)).toContain(zh.modelTraceCalibrationIncomplete);
+			expect(textOnly(container)).not.toContain(zh.modelTraceCalibrationIncomplete);
 			expect(textOnly(container)).toContain("512 · 0 · 未知");
 			expect(measured.height).toBe(
-				modelTraceResultHeight(0) + 2 * (MODELTRACE_LAYOUT.footnote + MODELTRACE_LAYOUT.gap),
+				modelTraceResultHeight(0) + MODELTRACE_LAYOUT.footnote + MODELTRACE_LAYOUT.gap,
 			);
 		} finally {
 			unmount();
@@ -415,7 +441,7 @@ describe("ModelTrace result adapter → measure → render", () => {
 		});
 		try {
 			expect(textOnly(container)).toContain("Candidate");
-			expect(textOnly(container)).toContain(en.modelTracePartial);
+			expect(textOnly(container)).not.toContain(en.modelTracePartial);
 			expect(textOnly(container)).not.toContain("%");
 			expect(container.querySelector('[role="progressbar"]')).toBeNull();
 		} finally {
@@ -443,7 +469,7 @@ describe("ModelTrace result adapter → measure → render", () => {
 		const { container, measured, unmount } = await renderCard(SUCCESS, { lod });
 		try {
 			expect(container.querySelectorAll('[role="progressbar"]')).toHaveLength(5);
-			expect(measured.height).toBe(248);
+			expect(measured.height).toBe(222);
 		} finally {
 			unmount();
 		}

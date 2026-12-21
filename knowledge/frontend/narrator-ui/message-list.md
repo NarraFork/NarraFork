@@ -92,7 +92,7 @@ keywords:
   - team-event
   - Mermaid
 status: draft
-verified_at: 96bebdc5cfb5b82c18e1982df38d562820f8e3d9
+verified_at: 242fff71d55c2ec891938d13069a694de7a16872
 ---
 # 消息列表
 
@@ -185,6 +185,7 @@ verified_at: 96bebdc5cfb5b82c18e1982df38d562820f8e3d9
 - `scroll/AutoFollowScroll.tsx`：自动跟随与“回到底部”；`message/message-list-handle.ts`：列表命令句柄（跳转到消息）。
 
 ## 改它时
+- [模型鉴别](../../agent/modeltrace.md)的进度卡与最终结果使用同一消息键。`prepareModelTraceResult` 同时供测量和缓存签名使用，进度期每个样本占两行，计数或末尾文本变化都要重绘；最终卡片不为样本预留行高。
 - 新增一种行元件：`measure/measure-xxx.ts` + `render/RenderXxx.tsx` + `registry.ts`/`render-registry.tsx` 注册；测量文件放进 `zero-dom-measure.guard.test.ts` 的纯路径清单后必须零 DOM API。
 - 改 LOD 档位或数量：同步 `lod/RenderLodCtx.ts`、`hooks/useNarratorLod.ts` 的迁移与 `SCHEMA_VERSION`，否则已存的档位会被误读。
 - 从 vlist 之外引用 vlist 内容必须动态 import，否则 `vlist-isolation.guard.test.ts` 失败。

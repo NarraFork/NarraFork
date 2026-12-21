@@ -6,6 +6,9 @@ export interface ModelTraceOptions {
 export interface ModelTraceSampleProgress {
 	state: "pending" | "running" | "retrying" | "complete" | "failed" | "cancelled";
 	attempt?: number;
+	/** Total digit runs in this attempt, including those outside the preview. */
+	numberCount?: number;
+	/** Bounded tail of the latest output. */
 	text?: string;
 }
 
